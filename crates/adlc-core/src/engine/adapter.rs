@@ -2895,7 +2895,7 @@ mod done_running_tests {
             let mut waiting = original_state.clone();
             waiting.waiting_for = WaitingFor::Owner;
             waiting.questions.push(state::Question {
-                id: "synthetic-choice".into(),
+                id: "handover-stub-one".into(),
                 text: "Choose how to proceed.".into(),
                 options: vec!["retry".into(), "stop".into()],
                 ..Default::default()
@@ -2907,7 +2907,7 @@ mod done_running_tests {
                 "{name}: {waiting_packet}"
             );
             assert_eq!(
-                waiting_packet["questions"][0]["id"], "synthetic-choice",
+                waiting_packet["questions"][0]["id"], "handover-stub-one",
                 "{name}: {waiting_packet}"
             );
             state::save_atomic(&dir, &original_state).unwrap();

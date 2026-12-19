@@ -638,7 +638,7 @@ fn refuses_state_closed_by_the_lock_holder_while_stop_waits() {
             st.status = status;
             st.waiting_for = WaitingFor::Owner;
             st.questions.push(Question {
-                id: "concurrent-question".into(),
+                id: "handover-stub-one".into(),
                 text: "Keep this?".into(),
                 options: vec![],
                 recommended: None,

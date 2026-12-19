@@ -68,7 +68,7 @@ mod native_question;
 mod next_step;
 pub mod node_version;
 pub mod owner_page;
-pub mod owner_waits;
+pub(crate) mod owner_waits;
 mod path_text;
 mod plan_diagram;
 mod plan_hygiene;

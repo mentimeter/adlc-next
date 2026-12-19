@@ -129,9 +129,10 @@ impl AnswerBy {
         }
     }
 
-    /// Whether a later answer of the owner replaces this answer before plan approval.
-    pub(crate) fn replaceable(self) -> bool {
-        matches!(self, Self::Away | Self::Recommended)
+    /// Whether a later answer of the owner replaces this answer before plan approval. With
+    /// `frozen`, a recommended answer is final.
+    pub(crate) fn replaceable(self, frozen: bool) -> bool {
+        self == Self::Away || self == Self::Recommended && !frozen
     }
 }
 
@@ -519,6 +520,14 @@ pub struct RunState {
     /// owner question (contract §7.2, "Rules for `done`: the automatic retry").
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub auto_retried: BTreeSet<String>,
+    /// The owner's other options for recommended answers in the open change round, one line
+    /// each, for the planner (contract §7.2, "Recommended answers").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recommended_changes: Vec<String>,
+    /// Whether the recommended answers are final: the plan approval opened again after the
+    /// owner replaced one of them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recommended_frozen: bool,
     /// Consecutive waits for dispatched output, by step id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub waits: BTreeMap<String, u32>,
@@ -1456,6 +1465,19 @@ fn parse_state(path: &Path, run: &str, text: &str) -> Result<RunState, Refusal> 
 /// ordered, such as two builds without a commit, log nothing.
 pub fn save_atomic(dir: &Path, state: &RunState) -> io::Result<()> {
     crate::owner_waits::check_save(dir, state);
+    save_checked(dir, state)
+}
+
+/// Saves a test fixture state, as [`save_atomic`] does, but without the owner-wait check of
+/// a debug build. Use it only for a synthetic owner moment that the core itself never asks,
+/// such as an unknown question for an eval policy. Test builds only.
+#[cfg(feature = "fixture-tables")]
+pub fn save_fixture(dir: &Path, state: &RunState) -> io::Result<()> {
+    save_checked(dir, state)
+}
+
+/// [`save_atomic`] after its owner-wait check.
+fn save_checked(dir: &Path, state: &RunState) -> io::Result<()> {
     crate::forward::invalidate_closed(dir, state);
     if state.status == RunStatus::Stopped {
         adlc_packs::command::end_recorded_groups(dir);
@@ -2014,6 +2036,8 @@ pub(crate) mod tests {
             flail: BTreeMap::from([("stub-one".to_string(), 2)]),
             setup_refusals: BTreeMap::new(),
             auto_retried: BTreeSet::new(),
+            recommended_changes: Vec::new(),
+            recommended_frozen: false,
             waits: BTreeMap::new(),
             counted_refusal: None,
             planning_dirty: None,

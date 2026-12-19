@@ -27,7 +27,7 @@ fn inject(repo: &std::path::Path, run: &str, id: &str, options: &[&str]) {
         ..Default::default()
     });
     st.waiting_for = state::WaitingFor::Owner;
-    state::save_atomic(&dir, &st).unwrap();
+    state::save_fixture(&dir, &st).unwrap();
 }
 
 /// Settles the scenario's owner moments and returns the final status.

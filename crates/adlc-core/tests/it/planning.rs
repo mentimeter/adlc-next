@@ -838,7 +838,12 @@ fn plan_files_commit_after_init_unignores_them() {
 /// may quote, keeps its answer and check instructions, and stays within the brief word limit.
 #[test]
 fn planner_brief_preserves_answer_and_check_instructions() {
-    let (mut model, _) = start("planning-exact-instructions");
+    // The default question level, which has its own brief text.
+    let mut model = Model::builtin("planning-exact-instructions");
+    model.one(Call::send_with(
+        "start",
+        json!({"request":"Export rows as text"}),
+    ));
     let reply = model.one(Call::send("next"));
     let brief = reply["dispatch"]["brief"].as_str().unwrap();
     for instruction in [
@@ -2694,135 +2699,459 @@ fn approval_request_lists_away_answers() {
     assert_refusal(&answer(&mut model, "D1", "TSV"), "answer-after-approval");
 }
 
+/// One row of the recommended answers table (contract §7.2, "Recommended answers").
+struct Recommended {
+    label: &'static str,
+    /// The planner's `questions.json`.
+    questions: Value,
+    /// The personal settings, if any.
+    settings: Option<Value>,
+    /// The `humanGates` section of the run base, if any.
+    gates: Option<Value>,
+    /// The settings for one run in the owner's words, if any.
+    overrides: Option<Value>,
+    /// The questions that the core answers with their recommendation.
+    taken: &'static [&'static str],
+    /// The owner's answers at `questions`.
+    asked: &'static [(&'static str, &'static str)],
+    /// The owner's other options at the first approval, sent with `answer`.
+    other: &'static [(&'static str, &'static str)],
+    /// The owner's picks in the fields of the first approval prompt, if the owner uses them.
+    form: Option<&'static [&'static str]>,
+    /// An other option at the second approval, which the core refuses.
+    late: Option<(&'static str, &'static str)>,
+    /// The final answer of each question, with who gave it.
+    decisions: &'static [(&'static str, &'static str, &'static str)],
+    /// How many times the owner waits in planning.
+    wakes: usize,
+}
+
 #[test]
-fn the_plan_approval_carries_the_recommended_answers_and_the_owner_wakes_once_per_plan() {
-    // (label, the owner's other option, owner wakes in planning)
-    for (label, other, wakes) in [
-        ("recommended-accepted", None, 1),
-        ("recommended-replaced", Some("TSV"), 2),
-    ] {
-        // Default settings: `questions.atApproval` is on and away answers are off.
+fn the_plan_approval_carries_the_recommended_answers_and_the_owner_wakes_at_most_twice() {
+    let one = || json!([two_formats()[0].clone()]);
+    let agent_asked = || {
+        let mut questions = two_formats();
+        questions[0]["askedByAgent"] = json!(true);
+        questions[0]["earlierAnswer"] = json!("TSV");
+        questions
+    };
+    let rows = [
+        Recommended {
+            label: "rec-accepted",
+            questions: one(),
+            settings: None,
+            gates: None,
+            overrides: None,
+            taken: &["D1"],
+            asked: &[],
+            other: &[],
+            form: None,
+            late: None,
+            decisions: &[("D1", "CSV", "recommended")],
+            wakes: 1,
+        },
+        Recommended {
+            label: "rec-replaced",
+            questions: one(),
+            settings: None,
+            gates: None,
+            overrides: None,
+            taken: &["D1"],
+            asked: &[],
+            other: &[("D1", "TSV")],
+            form: None,
+            late: None,
+            decisions: &[("D1", "TSV", "owner")],
+            wakes: 2,
+        },
+        Recommended {
+            label: "rec-two-accepted",
+            questions: two_formats(),
+            settings: None,
+            gates: None,
+            overrides: None,
+            taken: &["D1", "D2"],
+            asked: &[],
+            other: &[],
+            form: None,
+            late: None,
+            decisions: &[
+                ("D1", "CSV", "recommended"),
+                ("D2", "Add a header row", "recommended"),
+            ],
+            wakes: 1,
+        },
+        Recommended {
+            label: "rec-final-after-one-round",
+            questions: two_formats(),
+            settings: None,
+            gates: None,
+            overrides: None,
+            taken: &["D1", "D2"],
+            asked: &[],
+            other: &[("D1", "TSV")],
+            form: None,
+            late: Some(("D2", "No header row")),
+            decisions: &[
+                ("D1", "TSV", "owner"),
+                ("D2", "Add a header row", "recommended"),
+            ],
+            wakes: 2,
+        },
+        Recommended {
+            label: "rec-two-in-one-round",
+            questions: two_formats(),
+            settings: None,
+            gates: None,
+            overrides: None,
+            taken: &["D1", "D2"],
+            asked: &[],
+            other: &[("D1", "TSV"), ("D2", "No header row")],
+            form: None,
+            late: None,
+            decisions: &[("D1", "TSV", "owner"), ("D2", "No header row", "owner")],
+            wakes: 2,
+        },
+        Recommended {
+            label: "rec-form-accepted",
+            questions: two_formats(),
+            settings: None,
+            gates: None,
+            overrides: None,
+            taken: &["D1", "D2"],
+            asked: &[],
+            other: &[],
+            form: Some(&["CSV", ""]),
+            late: None,
+            decisions: &[
+                ("D1", "CSV", "recommended"),
+                ("D2", "Add a header row", "recommended"),
+            ],
+            wakes: 1,
+        },
+        Recommended {
+            label: "rec-form-changed",
+            questions: two_formats(),
+            settings: None,
+            gates: None,
+            overrides: None,
+            taken: &["D1", "D2"],
+            asked: &[],
+            other: &[],
+            form: Some(&["TSV", "Add a header row"]),
+            late: Some(("D2", "No header row")),
+            decisions: &[
+                ("D1", "TSV", "owner"),
+                ("D2", "Add a header row", "recommended"),
+            ],
+            wakes: 2,
+        },
+        // The agent's earlier answer of a question that it asked counts as the agent's
+        // answer, never as a recommendation. With `questions.agentAnswers` off, the owner
+        // confirms it at `questions` (contract §4, "Questions the agent asked").
+        Recommended {
+            label: "rec-agent-asked",
+            questions: agent_asked(),
+            settings: None,
+            gates: None,
+            overrides: None,
+            taken: &["D2"],
+            asked: &[],
+            other: &[],
+            form: None,
+            late: None,
+            decisions: &[
+                ("D1", "TSV", "agent"),
+                ("D2", "Add a header row", "recommended"),
+            ],
+            wakes: 1,
+        },
+        // The human gate policy of the run base keeps the questions with a person.
+        Recommended {
+            label: "rec-human-gates",
+            questions: two_formats(),
+            settings: None,
+            gates: Some(json!({"level":"strict"})),
+            overrides: None,
+            taken: &[],
+            asked: &[("D1", "CSV"), ("D2", "No header row")],
+            other: &[],
+            form: None,
+            late: None,
+            decisions: &[("D1", "CSV", "owner"), ("D2", "No header row", "owner")],
+            wakes: 2,
+        },
+        // The owner asks for close calls for this run: the questions come before the plan.
+        Recommended {
+            label: "rec-close-calls-for-one-run",
+            questions: one(),
+            settings: None,
+            gates: None,
+            overrides: Some(
+                json!([{"key":"questions.level","value":"close-calls","quote":"Ask me about close calls."}]),
+            ),
+            taken: &[],
+            asked: &[("D1", "TSV")],
+            other: &[],
+            form: None,
+            late: None,
+            decisions: &[("D1", "TSV", "owner")],
+            wakes: 2,
+        },
+    ];
+    for row in rows {
+        let label = row.label;
         let mut model = Model::builtin(label);
-        let started = model.one(Call::send_with(
-            "start",
-            json!({"request":"Export rows", "capabilities":{"approvalPrompt":true}}),
-        ));
+        if let Some(settings) = &row.settings {
+            model = model.with_personal_settings();
+            model.replay(vec![Call::write(
+                ".git/personal/settings.json",
+                settings.to_string(),
+            )]);
+        }
+        if let Some(gates) = &row.gates {
+            std::fs::write(
+                model.repo.join(".adlc/config.json"),
+                json!({"signing":{"mode":"unsigned"},"test":{"command":"git status --short"},"humanGates":gates}).to_string(),
+            )
+            .unwrap();
+            support::git(&model.repo, &["add", "--", ".adlc/config.json"]);
+            support::git(
+                &model.repo,
+                &["commit", "-q", "--no-gpg-sign", "-m", "Policy"],
+            );
+        }
+        let mut start = json!({"request":"Export rows", "capabilities":{"approvalPrompt":true}});
+        if let Some(overrides) = &row.overrides {
+            start["request"] = json!("Export rows. Ask me about close calls.");
+            start["overrides"] = overrides.clone();
+        }
+        let started = model.one(Call::send_with("start", start));
+        assert_eq!(started["ok"], true, "{label}: {started}");
+        assert_eq!(
+            started.get("settingsChanged").is_some(),
+            row.overrides.is_some(),
+            "{label}: {started}"
+        );
         let run = started["run"].as_str().unwrap().to_string();
-        let mut replies = vec![started];
+        let mut wakes = 0;
         valid_files(&mut model, &run);
         write(
             &mut model,
             &run,
             "questions.json",
-            &json!([{"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV","reason":"Keeps rows portable."}]).to_string(),
+            &row.questions.to_string(),
         );
-        // The core takes the recommendation. The planner links it, with no owner wait.
-        let linked = model.one(Call::send("done"));
-        assert_eq!(linked["waitingFor"], "agent", "{label}: {linked}");
-        assert_eq!(linked["dispatch"]["role"], "planner", "{label}: {linked}");
-        assert!(linked["questions"].is_null(), "{label}: {linked}");
-        replies.push(linked);
-        let answers = run_state(&model, &run)["answers"].clone();
-        assert_eq!(answers[0]["question"], "D1", "{label}: {answers}");
-        assert_eq!(answers[0]["text"], "CSV", "{label}: {answers}");
-        assert_eq!(answers[0]["by"], "recommended", "{label}: {answers}");
-        assert!(
+        let mut reply = model.one(Call::send("done"));
+        if label == "rec-agent-asked" {
+            // The core records the agent's earlier answer at the next packet.
+            reply = model.one(Call::send("next"));
+        }
+        assert_eq!(reply["step"], "questions", "{label}: {reply}");
+        if row.asked.is_empty() {
+            // The core takes the recommendations. The planner links them, with no owner wait.
+            assert_eq!(reply["waitingFor"], "agent", "{label}: {reply}");
+            assert_eq!(reply["dispatch"]["role"], "planner", "{label}: {reply}");
+        } else {
+            assert_eq!(reply["waitingFor"], "owner", "{label}: {reply}");
+            wakes += 1;
+            let open: Vec<&str> = reply["questions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|q| q["id"].as_str().unwrap())
+                .collect();
+            let wanted: Vec<&str> = row.asked.iter().map(|(id, _)| *id).collect();
+            assert_eq!(open, wanted, "{label}: {reply}");
+            for (id, text) in row.asked {
+                let reply = answer(&mut model, id, text);
+                assert_eq!(reply["ok"], true, "{label}: {id}: {reply}");
+            }
+        }
+        let state = run_state(&model, &run);
+        let taken: Vec<&str> = state["answers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["by"] == "recommended")
+            .map(|a| a["question"].as_str().unwrap())
+            .collect();
+        assert_eq!(taken, row.taken, "{label}: {state}");
+        let logged = model
+            .log(&run)
+            .iter()
+            .filter(|e| e["event"] == "recommended-answer")
+            .count();
+        assert_eq!(logged, row.taken.len(), "{label}");
+
+        // The planner links each answer, with its source as the run state records it.
+        let link = |model: &mut Model| {
+            let mut value = ticket(model, &run);
+            let answers = run_state(model, &run)["answers"].clone();
+            for decision in value["decisions"].as_array_mut().unwrap() {
+                decision["noChange"] = json!(true);
+                if let Some(answer) = answers
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|a| a["question"] == decision["id"])
+                {
+                    decision["by"] = answer["by"].clone();
+                }
+            }
+            save_ticket(model, &run, &value);
+            let asked = model.one(Call::send("done"));
+            assert_eq!(asked["step"], "plan-approval", "{label}: {asked}");
+            assert_eq!(asked["waitingFor"], "owner", "{label}: {asked}");
+            asked
+        };
+        let repo = adlc_core::git::discover(&model.repo).unwrap();
+        let prompt = |model: &mut Model, answers: Value| {
+            let forwarded = model.one(Call::send("next"));
+            let args = forwarded["approvalPrompt"]["args"].clone();
+            let result = adlc_core::approve::chat(
+                &repo,
+                &json!({"session":"s-1","input":args,"answers":answers,"nonces":[forwarded["forward"]]}),
+            );
+            (args, result)
+        };
+        // The approval is signed when the log records `plan-approved`.
+        let approved = |model: &Model| {
             model
                 .log(&run)
                 .iter()
-                .any(|e| e["event"] == "recommended-answer" && e["question"] == "D1"),
-            "{label}"
-        );
-        let mut value = ticket(&model, &run);
-        value["decisions"][0]["noChange"] = json!(true);
-        save_ticket(&mut model, &run, &value);
-        let asked = model.one(Call::send("done"));
-        assert_eq!(asked["step"], "plan-approval", "{label}: {asked}");
-        assert_eq!(asked["waitingFor"], "owner", "{label}: {asked}");
-        let text = asked["questions"][0]["text"].as_str().unwrap().to_owned();
-        for part in [
-            "#### Recommended answers",
-            "- D1: `CSV` is selected. Other options: `TSV`.",
-            "Approve the plan to accept them.",
-        ] {
-            assert!(text.contains(part), "{label}: {part}: {text}");
-        }
-        replies.push(asked.clone());
-        let repo = adlc_core::git::discover(&model.repo).unwrap();
-        let approve = |model: &mut Model, asked: &Value| {
-            let forwarded = model.one(Call::send("next"));
-            adlc_core::approve::chat(
-                &repo,
-                &json!({"session":"s-1","input":asked["approvalPrompt"]["args"],"answers":[["Approve"]],"nonces":[forwarded["forward"]]}),
-            )
+                .filter(|e| e["event"] == "plan-approved")
+                .count()
         };
-        if let Some(other) = other {
-            // Another option replaces the recommended answer. The planner changes the plan.
-            let reply = answer(&mut model, "D1", other);
-            assert_eq!(reply["dispatch"]["role"], "planner", "{label}: {reply}");
-            let brief = reply["dispatch"]["brief"].as_str().unwrap();
-            let change = std::fs::read_to_string(named_file(brief)).unwrap();
-            assert!(
-                change.contains(&format!("The owner answered `D1`: `{other}`")),
-                "{label}: {change}"
-            );
-            replies.push(reply);
-            let mut value = ticket(&model, &run);
-            value["decisions"][0]["noChange"] = json!(true);
-            save_ticket(&mut model, &run, &value);
-            let again = model.one(Call::send("done"));
-            assert_eq!(again["step"], "plan-approval", "{label}: {again}");
-            assert_eq!(again["waitingFor"], "owner", "{label}: {again}");
-            let text = again["questions"][0]["text"].as_str().unwrap();
-            assert!(
-                !text.contains("#### Recommended answers"),
-                "{label}: {text}"
-            );
-            replies.push(again.clone());
-            assert!(
-                model
-                    .log(&run)
-                    .iter()
-                    .any(|e| e["event"] == "recommended-answer-replaced"),
-                "{label}"
-            );
-            let result = approve(&mut model, &again);
-            assert!(
-                result["text"]
-                    .as_str()
-                    .unwrap()
-                    .contains("approved the plan"),
-                "{label}: {result}"
-            );
-        } else {
-            let result = approve(&mut model, &asked);
-            assert!(
-                result["text"]
-                    .as_str()
-                    .unwrap()
-                    .contains("approved the plan"),
-                "{label}: {result}"
-            );
-            // The approval accepted the recommendation, so it can no longer change.
-            assert_refusal(&answer(&mut model, "D1", "TSV"), "answer-after-approval");
-        }
-        let decision = &ticket(&model, &run)["decisions"][0];
-        assert_eq!(
-            decision["answer"],
-            other.unwrap_or("CSV"),
-            "{label}: {decision}"
-        );
-        let by = if other.is_some() {
-            "owner"
-        } else {
-            "recommended"
-        };
-        assert_eq!(decision["by"], by, "{label}: {decision}");
-        let woken = replies
+        let first = link(&mut model);
+        wakes += 1;
+        let fields: Vec<Value> = first["approvalPrompt"]["args"]["questions"]
+            .as_array()
+            .unwrap()[1..]
+            .to_vec();
+        let headers: Vec<&str> = fields
             .iter()
-            .filter(|r| r["waitingFor"] == "owner")
+            .map(|f| f["header"].as_str().unwrap())
+            .collect();
+        assert_eq!(headers, row.taken, "{label}: {first}");
+        for (field, id) in fields.iter().zip(row.taken) {
+            let selected = state["answers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|a| a["question"] == *id)
+                .unwrap()["text"]
+                .clone();
+            assert_eq!(field["options"][0]["label"], selected, "{label}: {field}");
+        }
+        let instruction = first["instruction"].as_str().unwrap();
+        assert_eq!(
+            instruction.contains("call answer with the question id"),
+            !row.taken.is_empty(),
+            "{label}: {instruction}"
+        );
+        let mut other: Vec<(&str, &str)> = row.other.to_vec();
+        if let Some(picks) = row.form {
+            let mut answers = vec![json!(["Approve"])];
+            answers.extend(picks.iter().map(|pick| {
+                if pick.is_empty() {
+                    json!([])
+                } else {
+                    json!([pick])
+                }
+            }));
+            let (_, result) = prompt(&mut model, json!(answers));
+            let text = result["text"].as_str().unwrap();
+            let signed = approved(&model);
+            let changed: Vec<(&str, &str)> = row
+                .taken
+                .iter()
+                .zip(picks)
+                .zip(&row.decisions[..row.taken.len()])
+                .filter(|((_, pick), (_, _, by))| !pick.is_empty() && *by == "owner")
+                .map(|((id, pick), _)| (*id, *pick))
+                .collect();
+            if changed.is_empty() {
+                assert_eq!(signed, 1, "{label}: {result}");
+            } else {
+                // Nothing is signed. The agent sends each other option with `answer`.
+                assert_eq!(signed, 0, "{label}: {result}");
+                for (id, pick) in &changed {
+                    assert!(
+                        text.contains(&format!("question {id} with text `{pick}`")),
+                        "{label}: {result}"
+                    );
+                }
+                other = changed;
+            }
+        }
+        if other.is_empty() && row.form.is_none() {
+            let (_, result) = prompt(&mut model, json!([["Approve"]]));
+            assert_eq!(approved(&model), 1, "{label}: {result}");
+        }
+        if !other.is_empty() {
+            // The first other option dispatches the planner. Each later one of the same round
+            // adds its line to the change request that the planner reads.
+            let mut dispatch = Value::Null;
+            for (id, text) in &other {
+                let reply = answer(&mut model, id, text);
+                assert_eq!(reply["ok"], true, "{label}: {id}: {reply}");
+                if dispatch.is_null() {
+                    dispatch = reply["dispatch"].clone();
+                }
+            }
+            assert_eq!(dispatch["role"], "planner", "{label}: {dispatch}");
+            let brief = dispatch["brief"].as_str().unwrap();
+            let change = std::fs::read_to_string(named_file(brief)).unwrap();
+            for (id, text) in &other {
+                assert!(
+                    change.contains(&format!("The owner answered `{id}`: `{text}`")),
+                    "{label}: {change}"
+                );
+            }
+            let second = link(&mut model);
+            wakes += 1;
+            // The second approval is final for the recommended answers: no fields and no
+            // way to change them.
+            assert_eq!(
+                second["approvalPrompt"]["args"]["questions"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                1,
+                "{label}: {second}"
+            );
+            let instruction = second["instruction"].as_str().unwrap();
+            assert!(
+                !instruction.contains("call answer with the question id"),
+                "{label}: {instruction}"
+            );
+            if let Some((id, text)) = row.late {
+                assert_refusal(&answer(&mut model, id, text), "recommended-answer-final");
+            }
+            assert_eq!(approved(&model), 0, "{label}");
+            let (_, result) = prompt(&mut model, json!([["Approve"]]));
+            assert_eq!(approved(&model), 1, "{label}: {result}");
+        }
+        assert_eq!(approved(&model), 1, "{label}");
+        let replaced = model
+            .log(&run)
+            .iter()
+            .filter(|e| e["event"] == "recommended-answer-replaced")
             .count();
-        assert_eq!(woken, wakes, "{label}");
+        assert_eq!(replaced, other.len(), "{label}");
+        let value = ticket(&model, &run);
+        for (id, text, by) in row.decisions {
+            let decision = value["decisions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|d| d["id"] == *id)
+                .unwrap();
+            assert_eq!(decision["answer"], *text, "{label}: {decision}");
+            assert_eq!(decision["by"], *by, "{label}: {decision}");
+        }
+        assert_eq!(wakes, row.wakes, "{label}");
     }
 }
 
@@ -3734,24 +4063,26 @@ fn personal_question_levels_change_only_the_planner_brief_and_the_title_rule_nev
     let settings = ".git/personal/settings.json";
     let next = |model: &mut Model| model.one(Call::send_with("next", json!({"id":"preferences"})));
     for step in ["plan", "questions"] {
-        model.replay(vec![Call::write(settings, asking_first(json!({})))]);
         if step == "questions" {
+            // The owner who asks for close calls answers at `questions`.
+            model.replay(vec![Call::write(settings, asking_first(json!({})))]);
             questions(&mut model, run);
             // An open question makes the run wait for the owner, with no
             // dispatch. The answer leaves the planner dispatch to link it.
             answer(&mut model, "D1", "CSV");
         }
+        model.replay(vec![Call::write(settings, "{}")]);
         let baseline = next(&mut model);
         assert_eq!(baseline["step"], step, "{baseline}");
         for defaults in [
-            json!({"questions":{"level":"default"}}),
-            json!({"pullRequest":{"titleRule":""}}),
-            json!({"pullRequest":{"titleRule":"Use imperative verbs"}}),
-            json!({"branch":{"nameRule":""}}),
-            json!({"branch":{"nameRule":"topic/{request}"}}),
-            json!({"notify":{"waiting":false}}),
+            r#"{"questions":{"level":"default"}}"#,
+            r#"{"pullRequest":{"titleRule":""}}"#,
+            r#"{"pullRequest":{"titleRule":"Use imperative verbs"}}"#,
+            r#"{"branch":{"nameRule":""}}"#,
+            r#"{"branch":{"nameRule":"topic/{request}"}}"#,
+            r#"{"notify":{"waiting":false}}"#,
         ] {
-            model.replay(vec![Call::write(settings, asking_first(defaults.clone()))]);
+            model.replay(vec![Call::write(settings, defaults)]);
             assert_eq!(next(&mut model), baseline, "{defaults}");
         }
         for (level, expected) in [
@@ -3760,7 +4091,7 @@ fn personal_question_levels_change_only_the_planner_brief_and_the_title_rule_nev
         ] {
             model.replay(vec![Call::write(
                 settings,
-                asking_first(json!({"questions":{"level":level},"pullRequest":{"titleRule":"Use imperative verbs"}})),
+                json!({"questions":{"level":level},"pullRequest":{"titleRule":"Use imperative verbs"}}).to_string(),
             )]);
             let mut packet = next(&mut model);
             let brief = packet["dispatch"]["brief"].as_str().unwrap();
@@ -3775,7 +4106,7 @@ fn personal_question_levels_change_only_the_planner_brief_and_the_title_rule_nev
         }
         model.replay(vec![Call::write(
             settings,
-            asking_first(json!({"questions":{"level":"close-calls"},"pullRequest":{"titleRule":"a ".repeat(100)}})),
+            json!({"questions":{"level":"close-calls"},"pullRequest":{"titleRule":"a ".repeat(100)}}).to_string(),
         )]);
         let packet = next(&mut model);
         let brief = packet["dispatch"]["brief"].as_str().unwrap();

@@ -730,7 +730,7 @@ fn all_other_owner_moments_stop_before_status_replies() {
             ..Default::default()
         });
         st.waiting_for = state::WaitingFor::Owner;
-        state::save_atomic(&state::run_dir(&repo.common_dir, &st.run), &st).unwrap();
+        state::save_fixture(&state::run_dir(&repo.common_dir, &st.run), &st).unwrap();
         let status = ask(&e, "status", json!({}));
         assert_eq!(status["status"], "stopped", "{status}");
         assert_eq!(status["stopped"]["moment"], moment, "{status}");
@@ -1452,7 +1452,7 @@ fn inject(repo: &Path, run: &str, id: &str, options: &[&str], recommended: Optio
         ..Default::default()
     });
     st.waiting_for = state::WaitingFor::Owner;
-    state::save_atomic(&state::run_dir(&discovered.common_dir, run), &st).unwrap();
+    state::save_fixture(&state::run_dir(&discovered.common_dir, run), &st).unwrap();
 }
 
 #[test]
@@ -1495,9 +1495,16 @@ fn planning_relays_a_request_concern_and_eval_takes_its_recommendation() {
             Some((mode, _, eval)) => (Some(mode), Some(eval)),
             None => (None, None),
         };
-        // The owner answers planner questions before the plan approval.
+        // Without eval, the owner answers planner questions before the plan approval at the
+        // level `close-calls`. An eval run keeps the default level: it never takes
+        // recommended answers.
         let asking = repo.join(".git/asking-first.json");
-        std::fs::write(&asking, support::planning::asking_first(json!({}))).unwrap();
+        let settings = if recommended {
+            "{}".to_string()
+        } else {
+            support::planning::asking_first(json!({}))
+        };
+        std::fs::write(&asking, settings).unwrap();
         let engine = Engine::new(repo.path.clone(), adlc_core::planning::table())
             .with_eval(mode)
             .with_settings(Some(asking));
@@ -1509,7 +1516,13 @@ fn planning_relays_a_request_concern_and_eval_takes_its_recommendation() {
         assert_eq!(started["ok"], true, "{started}");
         assert_eq!(started["dispatch"]["role"], "planner", "{started}");
         let brief = started["dispatch"]["brief"].as_str().unwrap();
-        for text in ["Ask per concern", "2–3 options"] {
+        // Each level has its own question rules in the brief.
+        let texts: &[&str] = if recommended {
+            &["Ask per concern", "2–3 options"]
+        } else {
+            &["per question: name file/behavior", "offer 2–3 alternatives"]
+        };
+        for text in texts {
             assert!(brief.contains(text), "Missing {text}: {brief}");
         }
 
@@ -1643,6 +1656,22 @@ fn script_answer_outside_the_options_uses_otherwise() {
     }
 }
 
+/// Runs out of tries once at `stub-one`. An eval run gets the automatic retry of a real run:
+/// it opens no question, so the eval policy answers nothing and spends no retry (contract
+/// §7.5, "Automatic retry (no question)").
+fn spend_the_automatic_retry(e: &Engine, repo: &Path, run: &str) {
+    for _ in 0..adlc_core::engine::FLAIL_LIMIT {
+        ask(e, "done", json!({}));
+    }
+    assert_eq!(support::auto_retries(repo, run, "stub-one"), 1);
+    let status = ask(e, "status", json!({}));
+    assert_eq!(status["status"], "open", "{status}");
+    assert_eq!(status["waitingFor"], "agent", "{status}");
+    assert_eq!(status["interventions"], json!({}), "{status}");
+    let st = saved(repo, run);
+    assert!(st.questions.is_empty() && st.answers.is_empty(), "{status}");
+}
+
 #[test]
 fn handover_retries_n_times_then_stops() {
     for retries in [0, 1, 2, 10] {
@@ -1651,6 +1680,7 @@ fn handover_retries_n_times_then_stops() {
         let (mut e, path, _eval) = engine(&repo, value);
         let started = start(&e);
         let run = started["run"].as_str().unwrap();
+        spend_the_automatic_retry(&e, &repo, run);
         for attempt in 0..=retries {
             // Retry counts are answers in saved state, so a restart cannot reset them.
             e = Engine::new(repo.path.clone(), steps::stubs())
@@ -2452,6 +2482,7 @@ fn handover_settlement_keeps_the_refusal_and_logs_the_true_reply() {
         json!({"schema":"adlc.eval/1","handover":{"policy":"retry","retries":1}}),
     );
     let started = start(&e);
+    spend_the_automatic_retry(&e, &repo, started["run"].as_str().unwrap());
     let mut reply = Value::Null;
     for _ in 0..adlc_core::engine::FLAIL_LIMIT {
         reply = ask(&e, "done", json!({}));

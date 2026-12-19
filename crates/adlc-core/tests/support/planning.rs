@@ -38,11 +38,14 @@ pub fn write_plan(repo: &Path, run: &str) {
     .unwrap();
 }
 
-/// `settings` with `questions.atApproval` off, as text. Planner questions then wait for the
-/// owner at `questions`, before the plan approval.
+/// `settings` with the question level `close-calls`, unless they set a level, as text. The
+/// owner who asks for more than the default questions answers them at `questions`, before
+/// the plan approval.
 #[allow(dead_code)]
 pub fn asking_first(mut settings: Value) -> String {
-    settings["questions"]["atApproval"] = json!(false);
+    if settings["questions"]["level"].is_null() {
+        settings["questions"]["level"] = json!("close-calls");
+    }
     settings.to_string()
 }
 

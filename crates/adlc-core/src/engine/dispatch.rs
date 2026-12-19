@@ -1441,12 +1441,13 @@ impl Engine {
         // In a run with a later `plan-approval`, the core takes the recommendations of the
         // planner questions that are still open, so the owner sees them once, with the plan
         // (contract §7.2, "Recommended answers").
-        let policy_settled = policy_settled
-            || (self.eval.is_none()
-                && interrupted_mutant.is_none()
-                && unrecorded.is_none()
-                && result.is_ok()
-                && self.take_recommended_answers(&repo, &mut st));
+        let recommended_taken = matches!(op, "next" | "done" | "answer")
+            && self.eval.is_none()
+            && !policy_settled
+            && interrupted_mutant.is_none()
+            && unrecorded.is_none()
+            && result.is_ok()
+            && self.take_recommended_answers(&repo, &mut st);
         let result = match unrecorded {
             Some(refusal) => Err(refusal),
             None if waiting_done && policy_settled => Ok(json!({})),
@@ -1469,6 +1470,7 @@ impl Engine {
             && !crate::test_command::pending(&st);
         let rolls_back = !settled
             && !policy_settled
+            && !recommended_taken
             && !committed_test_answer
             && result.as_ref().is_err_and(|refusal| {
                 matches!(refusal.code, "config" | "judge-timeout" | "judge-dispatch")
@@ -1546,6 +1548,10 @@ impl Engine {
                 || self.status(&st, &repo),
                 || self.packet(&st, &repo),
             ),
+            // The packet of the state with the recommended answers.
+            Ok(_) if recommended_taken => self
+                .packet(&st, &repo)
+                .unwrap_or_else(|refusal| refusal.to_json()),
             Ok(reply) => reply,
             Err(refusal) => refusal.to_json(),
         };

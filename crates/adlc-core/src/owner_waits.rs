@@ -1,13 +1,36 @@
 //! The owner waits that the core may save after planning (contract §7.2, "Owner waits after
-//! planning"). Every question and wait state that a run saves after its first `plan-approval`
-//! step must match this list. A debug build checks each save, so a test that makes the core
-//! ask something new after planning fails until the list and its vectors name the new ask.
-use crate::state::{self, RunState, RunStatus, WaitingFor};
+//! planning"). A step outside `plan`, `questions` and `plan-approval` comes after planning, in
+//! every run. Each question and wait state that a run saves at such a step must match this
+//! list. A debug build checks each save, so a test that makes the core ask something new after
+//! planning fails until the list and its vectors name the new ask.
+use crate::state::{self, Question, RunState, RunStatus, WaitingFor};
 use std::path::Path;
+
+/// The steps of planning. Every other step comes after planning.
+pub(crate) const PLANNING: &[&str] = &["plan", "questions", "plan-approval"];
+
+/// The steps that can ask the owner whether to go on without them.
+pub(crate) const NOT_RUN: &[&str] = &[
+    "test-first",
+    "base-proof",
+    "build",
+    "static-checks",
+    "removal-check",
+    "advisory-check",
+    "mutation",
+    "review",
+    "second-opinion",
+    "visual-check",
+];
 
 /// How a question id matches one entry of the list.
 #[derive(Debug, Clone, Copy)]
-pub enum Match {
+pub(crate) enum Match {
+    /// `handover-` and a step of the run.
+    Handover,
+    /// `not-run-` and a step of [`NOT_RUN`], or a step that the signals want and the run's
+    /// step table does not have.
+    NotRun,
     /// The id is this text.
     Exact(&'static str),
     /// The id starts with this text and has more after it.
@@ -17,8 +40,16 @@ pub enum Match {
 }
 
 impl Match {
-    fn matches(self, id: &str) -> bool {
+    fn matches(self, id: &str, steps: &[String]) -> bool {
         match self {
+            Self::Handover => id
+                .strip_prefix(crate::engine::HANDOVER_PREFIX)
+                .is_some_and(|step| steps.iter().any(|s| s == step)),
+            Self::NotRun => id.strip_prefix("not-run-").is_some_and(|step| {
+                NOT_RUN.contains(&step)
+                    || adlc_signals::steps::ORDER.contains(&step)
+                        && !steps.iter().any(|s| s == step)
+            }),
             Self::Exact(text) => id == text,
             Self::Prefix(prefix) => id.len() > prefix.len() && id.starts_with(prefix),
             Self::Planner => crate::answer_choice::is_planner_question(id),
@@ -28,20 +59,19 @@ impl Match {
 
 /// The owner questions that the core may save after planning, by the pattern that the
 /// vectors name.
-pub const QUESTIONS: &[(&str, Match)] = &[
-    // The handover after the tries, an immediate cause, setup or spent reminders.
-    (
-        "handover-<step>",
-        Match::Prefix(crate::engine::HANDOVER_PREFIX),
-    ),
-    // A step that could not run, such as review without a provider key.
-    ("not-run-<step>", Match::Prefix("not-run-")),
+pub(crate) const QUESTIONS: &[(&str, Match)] = &[
+    // The handover at a step of the run: after the tries, for an immediate cause, after
+    // setup refusals or after spent reminders.
+    ("handover-<step>", Match::Handover),
+    // A step that could not run, such as review without a provider key, or a step that the
+    // run's step table does not have.
+    ("not-run-<step>", Match::NotRun),
     // An advisory that blocks the run.
     (
         "advisory-<id>",
         Match::Prefix(crate::advisory_step::QUESTION_PREFIX),
     ),
-    // A plan approval that a late signal or a lapsed policy decision reopens.
+    // A plan approval that a lapsed policy decision reopens.
     ("approval-<digest>", Match::Prefix("approval-")),
     // The settle question before a reopened approval.
     (
@@ -55,57 +85,122 @@ pub const QUESTIONS: &[(&str, Match)] = &[
 ];
 
 /// The wait states that a run may save after planning.
-pub const STATES: &[WaitingFor] = &[WaitingFor::Agent, WaitingFor::Owner];
+pub(crate) const STATES: &[WaitingFor] = &[WaitingFor::Agent, WaitingFor::Owner];
 
-/// The pattern of the list entry that `id` matches, if any.
-pub fn pattern(id: &str) -> Option<&'static str> {
+/// The pattern of the list entry that `id` matches in a run with `steps`, if any.
+pub(crate) fn pattern(id: &str, steps: &[String]) -> Option<&'static str> {
     QUESTIONS
         .iter()
-        .find(|(_, rule)| rule.matches(id))
+        .find(|(_, rule)| rule.matches(id, steps))
         .map(|(pattern, _)| *pattern)
 }
 
-/// Whether the step at index `open` of the run's step list comes after the run's first
-/// `plan-approval` step. A step list without `plan-approval` has no such step.
-pub fn past_approval(steps: &[String], open: usize) -> bool {
-    steps
-        .iter()
-        .position(|id| id == "plan-approval")
-        .is_some_and(|approval| open > approval)
+/// Whether step `step` comes after planning.
+pub(crate) fn after_planning(step: &str) -> bool {
+    !PLANNING.contains(&step)
 }
 
-/// The problems of a state that `run_dir`'s run would save after planning: each question
-/// and wait state that the list does not name. Empty before planning ends and for a
-/// stopped run.
-pub fn unlisted(steps: &[String], st: &RunState) -> Vec<String> {
-    if st.status == RunStatus::Stopped || !past_approval(steps, st.open) {
+/// The problems of a run state with `steps`: each question in `questions` and the wait state
+/// that the list does not name. Empty at a planning step and for a stopped run. Also empty when
+/// `steps` does not reach the open step, such as a damaged step table: then the open step is
+/// not known. [`check_handover`] still checks a handover there, with the true step.
+pub(crate) fn unlisted(steps: &[String], st: &RunState, questions: &[Question]) -> Vec<String> {
+    unlisted_with(steps, st, questions, true)
+}
+
+/// [`unlisted`], with the wait state only if `wait`.
+fn unlisted_with(
+    steps: &[String],
+    st: &RunState,
+    questions: &[Question],
+    wait: bool,
+) -> Vec<String> {
+    match steps.get(st.open) {
+        Some(open) => unlisted_at(open, steps, st, questions, wait),
+        None => Vec::new(),
+    }
+}
+
+/// [`unlisted_with`] at the open step `open`.
+fn unlisted_at(
+    open: &str,
+    steps: &[String],
+    st: &RunState,
+    questions: &[Question],
+    wait: bool,
+) -> Vec<String> {
+    if st.status == RunStatus::Stopped || !after_planning(open) {
         return Vec::new();
     }
-    let mut problems: Vec<String> = st
-        .questions
+    let mut problems: Vec<String> = questions
         .iter()
-        .filter(|q| pattern(&q.id).is_none())
+        .filter(|q| pattern(&q.id, steps).is_none())
         .map(|q| format!("question `{}`", q.id))
         .collect();
-    if !STATES.contains(&st.waiting_for) {
+    if wait && !STATES.contains(&st.waiting_for) {
         problems.push(format!("wait state `{:?}`", st.waiting_for));
     }
     problems
 }
 
-/// Checks a state before the core saves it. Debug builds only: a release build never stops
-/// a person's run for this list.
-pub(crate) fn check_save(dir: &Path, st: &RunState) {
+/// Checks the questions that the core is about to ask, or a state before the core saves it.
+/// Debug builds only: a release build never stops a person's run for this list.
+pub(crate) fn check(dir: &Path, st: &RunState, questions: &[Question]) {
     if cfg!(debug_assertions)
         && let Some(steps) = state::step_ids(dir)
     {
-        let problems = unlisted(&steps, st);
-        assert!(
-            problems.is_empty(),
-            "The core saved an owner wait after planning that crates/adlc-core/src/owner_waits.rs does not list: {}. Add it to the list and to conformance/vectors/run-state/post-plan-owner-waits.jsonl, or do not ask after planning.",
-            problems.join(", ")
-        );
+        assert_listed(&unlisted(&steps, st, questions));
     }
+}
+
+/// Checks a handover question at the open step `step` before the core asks it, as [`check`]
+/// does.
+pub(crate) fn check_handover(step: &str, st: &RunState, question: &Question) {
+    if cfg!(debug_assertions) {
+        let steps = [step.to_string()];
+        assert_listed(&unlisted_at(
+            step,
+            &steps,
+            st,
+            std::slice::from_ref(question),
+            true,
+        ));
+    }
+}
+
+fn assert_listed(problems: &[String]) {
+    assert!(
+        problems.is_empty(),
+        "The core asked the owner after planning in a way that crates/adlc-core/src/owner_waits.rs does not list: {}. Add it to the list and to conformance/vectors/run-state/post-plan-owner-waits.jsonl, or do not ask after planning.",
+        problems.join(", ")
+    );
+}
+
+/// Checks a state before the core saves it, as [`check`] does. Only what the save adds counts:
+/// a question whose id the saved state does not have, and a wait state that differs from the
+/// saved one. So a later save of a test fixture state does not fail for what the fixture wrote.
+pub(crate) fn check_save(dir: &Path, st: &RunState) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let Some(steps) = state::step_ids(dir) else {
+        return;
+    };
+    // Only a regular file: a test can put a pipe in its place.
+    let saved: Option<RunState> = crate::writer::saved_state(&dir.join("state.json"))
+        .and_then(|value| serde_json::from_value(value).ok());
+    let added: Vec<Question> = st
+        .questions
+        .iter()
+        .filter(|q| {
+            saved
+                .as_ref()
+                .is_none_or(|saved| saved.questions.iter().all(|old| old.id != q.id))
+        })
+        .cloned()
+        .collect();
+    let wait = saved.is_none_or(|saved| saved.waiting_for != st.waiting_for);
+    assert_listed(&unlisted_with(&steps, st, &added, wait));
 }
 
 #[cfg(test)]
@@ -125,11 +220,12 @@ mod tests {
             let v: Value = serde_json::from_str(line).unwrap();
             let name = v["id"].as_str().unwrap();
             let allowed = v["expect"]["allowed"] == true;
+            let steps: Vec<String> = serde_json::from_value(v["steps"].clone()).unwrap();
             if v["kind"] == "question" {
                 let sample = v["sample"].as_str().unwrap();
-                assert_eq!(pattern(sample).is_some(), allowed, "{name}");
+                assert_eq!(pattern(sample, &steps).is_some(), allowed, "{name}");
                 if let Some(wanted) = v["pattern"].as_str() {
-                    assert_eq!(pattern(sample), Some(wanted), "{name}");
+                    assert_eq!(pattern(sample, &steps), Some(wanted), "{name}");
                     named.insert(wanted.to_string());
                 }
                 continue;
@@ -152,13 +248,8 @@ mod tests {
                 "answers": [],
             }))
             .unwrap();
-            let steps: Vec<String> = serde_json::from_value(v["steps"].clone()).unwrap();
-            assert_eq!(
-                unlisted(&steps, &st).is_empty(),
-                allowed,
-                "{name}: {:?}",
-                unlisted(&steps, &st)
-            );
+            let problems = unlisted(&steps, &st, &st.questions);
+            assert_eq!(problems.is_empty(), allowed, "{name}: {problems:?}");
         }
         let listed: BTreeSet<String> = QUESTIONS
             .iter()

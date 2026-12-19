@@ -246,7 +246,7 @@ impl Engine {
     ) -> Result<Value, Refusal> {
         let dir = state::run_dir(&repo.common_dir, &st.run);
         let covered = crate::planning::covered_plan(&repo.top, &st.run)?;
-        let paths = [
+        let mut paths = vec![
             repo.top
                 .join(format!(".adlc/changes/{}/ticket.json", st.folder())),
             dir.join("ticket-seal.json"),
@@ -259,6 +259,10 @@ impl Engine {
             )),
             dir.join("log.jsonl"),
         ];
+        // A later other option of the same change round rewrites that round's request.
+        if let Some(change) = open_change_round(st) {
+            paths.push(dir.join(format!("{change}.txt")));
+        }
         let saved = paths
             .iter()
             .map(|path| match std::fs::read(path) {
@@ -336,24 +340,44 @@ impl Engine {
             let covered = crate::planning::covered_plan(&repo.top, &st.run)?;
             let approval = format!("approval-{}", &covered.hash()[7..19]);
             let change = adlc_ticket::approval::change_id(&covered);
-            let request = format!("The owner answered `{id}`: `{text}`");
-            adlc_ticket::approval::decide(&dir, &covered, &[(&approval, "change")]).map_err(io)?;
-            adlc_ticket::approval::record_change(&dir, &covered, &request).map_err(io)?;
-            for (question, text) in [(approval, "change".into()), (change, request)] {
-                st.answers.push(Answer {
-                    reply: None,
-                    question,
-                    text,
-                    by: AnswerBy::Owner,
-                    at: now_millis(),
-                });
+            let mut request = format!("The owner answered `{id}`: `{text}`");
+            let recommended = st
+                .answers
+                .iter()
+                .any(|a| a.question == id && a.by == AnswerBy::Recommended);
+            let round = recommended.then(|| open_change_round(st)).flatten();
+            // The planner gets each other option of this change round, not only the last one.
+            if recommended {
+                st.recommended_changes.push(request);
+                request = st.recommended_changes.join("\n");
             }
-            st.questions.clear();
+            if let Some(round) = round {
+                // The change round is open already: its request gets the new line, and the
+                // planner that the first answer dispatched reads all of them.
+                std::fs::write(dir.join(format!("{round}.txt")), &request).map_err(io)?;
+                if let Some(answer) = st.answers.iter_mut().rev().find(|a| a.question == round) {
+                    answer.text = request;
+                }
+            } else {
+                adlc_ticket::approval::decide(&dir, &covered, &[(&approval, "change")])
+                    .map_err(io)?;
+                adlc_ticket::approval::record_change(&dir, &covered, &request).map_err(io)?;
+                for (question, text) in [(approval, "change".into()), (change, request)] {
+                    st.answers.push(Answer {
+                        reply: None,
+                        question,
+                        text,
+                        by: AnswerBy::Owner,
+                        at: now_millis(),
+                    });
+                }
+                st.questions.clear();
+            }
         }
         let answer = st
             .answers
             .iter_mut()
-            .find(|a| a.question == id && a.by.replaceable())
+            .find(|a| a.question == id && a.by.replaceable(st.recommended_frozen))
             .unwrap();
         let event = if answer.by == AnswerBy::Recommended {
             "recommended-answer-replaced"
@@ -377,4 +401,20 @@ impl Engine {
         .map_err(io)?;
         Ok(packet)
     }
+}
+
+/// The change request of the open change round for recommended answers: the last `change-`
+/// answer, while no approval question is open after the owner's first other option.
+fn open_change_round(st: &RunState) -> Option<String> {
+    if st.recommended_changes.is_empty()
+        || st.recommended_frozen
+        || st.questions.iter().any(|q| q.id.starts_with("approval-"))
+    {
+        return None;
+    }
+    st.answers
+        .iter()
+        .rev()
+        .find(|a| a.question.starts_with("change-"))
+        .map(|a| a.question.clone())
 }

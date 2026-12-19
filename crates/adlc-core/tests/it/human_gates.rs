@@ -475,14 +475,27 @@ fn send(engine: &Engine, op: &str) -> Value {
     support::handle(engine, &json!({"op":op,"session":"gates-test"}))
 }
 
+/// Runs out of tries once. The core retries the step itself before any policy or person
+/// decides a handover (contract §7.2, "Rules for `done`: the automatic retry").
+fn spend_the_automatic_retry(engine: &Engine, repo: &Path, run: &str) {
+    for _ in 0..adlc_core::engine::FLAIL_LIMIT {
+        send(engine, "done");
+    }
+    assert_eq!(support::auto_retries(repo, run, "stub-one"), 1);
+    let status = send(engine, "status");
+    assert_eq!(status["waitingFor"], "agent", "{status}");
+    assert!(status.get("automated").is_none(), "{status}");
+}
+
 #[test]
 fn standard_retries_a_handover_once() {
-    let (engine, _repo) = handover_engine("gates-handover", standard());
+    let (engine, repo) = handover_engine("gates-handover", standard());
     let started = support::handle(
         &engine,
         &json!({"op":"start","session":"gates-test","request":"Synthetic change"}),
     );
     assert_eq!(started["ok"], true, "{started}");
+    spend_the_automatic_retry(&engine, &repo, started["run"].as_str().unwrap());
     for _ in 0..adlc_core::engine::FLAIL_LIMIT {
         send(&engine, "done");
     }
@@ -500,11 +513,12 @@ fn standard_retries_a_handover_once() {
 
 #[test]
 fn strict_leaves_a_handover_to_a_person() {
-    let (engine, _repo) = handover_engine("gates-handover-strict", Some(json!({"level":"strict"})));
-    support::handle(
+    let (engine, repo) = handover_engine("gates-handover-strict", Some(json!({"level":"strict"})));
+    let started = support::handle(
         &engine,
         &json!({"op":"start","session":"gates-test","request":"Synthetic change"}),
     );
+    spend_the_automatic_retry(&engine, &repo, started["run"].as_str().unwrap());
     for _ in 0..adlc_core::engine::FLAIL_LIMIT {
         send(&engine, "done");
     }

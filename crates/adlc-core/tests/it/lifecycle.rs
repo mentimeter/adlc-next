@@ -501,6 +501,14 @@ fn root_session_title_tracks_waiting_retry_and_stop() {
     let start = model.one(Call::send_with("start", json!({"request":"Export rows"})));
     let run = start["run"].as_str().unwrap();
     assert_eq!(start["sessionTitle"], "stub-one · Export rows");
+    // The automatic retry asks no one, so the title does not wait.
+    for _ in 0..3 {
+        model.one(Call::send("done"));
+    }
+    assert_eq!(
+        model.one(Call::send("status"))["sessionTitle"],
+        "stub-one · Export rows"
+    );
     for _ in 0..3 {
         model.one(Call::send("done"));
     }
@@ -1041,9 +1049,11 @@ fn notification_handover_is_scrubbed_and_stop_is_silent() {
         "request": format!("Export\trows {secret} ``private_example()`` src/private.rs\nfn private_example() {{}}")
     })));
     let run = started["run"].as_str().unwrap();
-    for _ in 0..2 {
+    // The first set of tries ends in the automatic retry, which notifies no one.
+    for _ in 0..5 {
         assert_refusal(&model.one(Call::send("done")), "not-ready");
     }
+    assert_eq!(support::auto_retries(&model.repo, run, "stub-one"), 1);
     let reply = model.one(Call::send("done"));
     assert!(
         reply["refusal"]["next"]
@@ -1447,13 +1457,23 @@ fn kill_mid_step_resumes_with_new_session() {
 #[test]
 fn flail_counter_hands_over_to_owner() {
     let mut model = Model::new("lifecycle-flail");
-    start(&mut model);
+    let run = start(&mut model);
+    // The first time the tries run out, the core retries the step itself and asks no one.
+    for _ in 0..3 {
+        assert_refusal(&model.one(Call::send("done")), "not-ready");
+    }
+    assert_eq!(support::auto_retries(&model.repo, &run, "stub-one"), 1);
+    let next = model.one(Call::send("next"));
+    assert_eq!(next["waitingFor"], "agent", "{next}");
+    assert!(next["questions"].is_null(), "{next}");
+    // The second time, it hands over to the owner.
     let first = model.one(Call::send("done"));
     assert_refusal(&first, "not-ready");
     let second = model.one(Call::send("done"));
     assert_refusal(&second, "not-ready");
     let third = model.one(Call::send("done"));
     assert_refusal(&third, "not-ready");
+    assert_eq!(support::auto_retries(&model.repo, &run, "stub-one"), 1);
     let next_action = third["refusal"]["next"].as_str().unwrap();
     assert!(next_action.contains("owner"), "{next_action}");
     assert!(next_action.contains("handover-stub-one"), "{next_action}");
@@ -1476,7 +1496,8 @@ fn flail_counter_hands_over_to_owner() {
 fn answer_uses_reply_when_text_is_missing() {
     let mut model = Model::new("lifecycle-answer-reply");
     let run = start(&mut model);
-    for _ in 0..3 {
+    // The first set of tries ends in the automatic retry, the second in the handover.
+    for _ in 0..6 {
         model.one(Call::send("done"));
     }
     for text in [Value::Null, json!(["retry"])] {
@@ -1502,7 +1523,8 @@ fn answer_uses_reply_when_text_is_missing() {
 fn every_request_and_answer_is_logged() {
     let mut model = Model::new("lifecycle-log");
     let run = start(&mut model);
-    for _ in 0..3 {
+    // The first set of tries ends in the automatic retry, the second in the handover.
+    for _ in 0..6 {
         model.one(Call::send("done"));
     }
     let answer = model.one(Call::send_with(
@@ -1518,12 +1540,13 @@ fn every_request_and_answer_is_logged() {
 
     let log = model.log(&run);
     let exchanges: Vec<&Value> = log.iter().filter(|e| e.get("request").is_some()).collect();
-    assert_eq!(exchanges.len(), 6, "start, 3 done, 2 answers: {log:?}");
+    assert_eq!(exchanges.len(), 9, "start, 6 done, 2 answers: {log:?}");
     assert_eq!(exchanges[0]["request"]["op"], "start");
-    assert_eq!(exchanges[4]["request"]["text"], "retry");
-    assert_eq!(exchanges[4]["reply"]["ok"], true);
-    assert_eq!(exchanges[5]["request"]["text"], "  Exactly   this  ");
-    assert_eq!(exchanges[5]["reply"]["refusal"]["code"], "unknown-question");
+    assert_eq!(exchanges[7]["request"]["text"], "retry");
+    assert_eq!(exchanges[7]["reply"]["ok"], true);
+    assert_eq!(exchanges[8]["request"]["text"], "  Exactly   this  ");
+    assert_eq!(exchanges[8]["reply"]["refusal"]["code"], "unknown-question");
+    assert_eq!(support::auto_retries(&model.repo, &run, "stub-one"), 1);
     assert!(exchanges.iter().all(|e| e["ts"].is_number()));
 }
 

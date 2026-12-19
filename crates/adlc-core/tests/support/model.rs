@@ -68,8 +68,8 @@ impl Model {
         Self::with_table(label, "planning")
     }
 
-    /// A planning model whose owner turned `questions.atApproval` off. Planner questions wait
-    /// for the owner at `questions`, before the plan approval.
+    /// A planning model whose owner set the question level `close-calls`. Planner questions
+    /// wait for the owner at `questions`, before the plan approval.
     #[allow(dead_code)]
     pub fn asking_first(label: &str) -> Model {
         let model = Self::builtin(label);

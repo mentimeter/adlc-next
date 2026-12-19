@@ -541,9 +541,10 @@ pub const SPECS: &[Spec] = &[
             opt("pattern", Ty::NonEmptyStr),
             // `question` only: the question id.
             opt("sample", Ty::Str),
-            // `state` only: the run's step list, the open step's index, the run status, the
-            // wait state and the ids of the open questions.
-            opt("steps", Ty::StrList),
+            // The run's step list.
+            req("steps", Ty::StrList),
+            // `state` only: the open step's index, the run status, the wait state and the ids
+            // of the open questions.
             opt("open", Ty::Count),
             opt("status", Ty::OneOf(&["open", "finished", "stopped"])),
             opt(
@@ -557,7 +558,6 @@ pub const SPECS: &[Spec] = &[
             let question = v["kind"] == "question";
             for (field, wanted) in [
                 ("sample", question),
-                ("steps", !question),
                 ("open", !question),
                 ("status", !question),
                 ("waitingFor", !question),
@@ -1006,7 +1006,14 @@ pub const SPECS: &[Spec] = &[
                         opt("reply", Ty::Str),
                         req(
                             "by",
-                            Ty::OneOf(&["owner", "away", "eval", "express", "policy"]),
+                            Ty::OneOf(&[
+                                "owner",
+                                "away",
+                                "eval",
+                                "express",
+                                "policy",
+                                "recommended",
+                            ]),
                         ),
                         req("at", Ty::Count),
                     ],
@@ -1043,7 +1050,14 @@ pub const SPECS: &[Spec] = &[
                         ),
                         req(
                             "source",
-                            Ty::OneOf(&["owner", "away", "express", "policy", "agent"]),
+                            Ty::OneOf(&[
+                                "owner",
+                                "away",
+                                "express",
+                                "policy",
+                                "agent",
+                                "recommended",
+                            ]),
                         ),
                         opt("question", Ty::Str),
                         opt("options", Ty::StrList),

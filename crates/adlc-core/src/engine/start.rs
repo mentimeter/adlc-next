@@ -1165,6 +1165,8 @@ impl Engine {
                 flail: BTreeMap::new(),
                 setup_refusals: BTreeMap::new(),
                 auto_retried: std::collections::BTreeSet::new(),
+                recommended_changes: Vec::new(),
+                recommended_frozen: false,
                 waits: BTreeMap::new(),
                 counted_refusal: None,
                 planning_dirty: None,

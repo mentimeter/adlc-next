@@ -348,13 +348,8 @@ fn scenario_with_usage(
         // "Rules for `done`: the automatic retry"). The eval policy answers the second one.
         let auto = ask(&mut serve, &mut judge, "done");
         assert_eq!(auto["refusal"]["code"], "not-ready", "{auto}");
-        assert!(
-            auto["refusal"]["next"]
-                .as_str()
-                .unwrap()
-                .contains("The core gave you 3 more tries at step `test-first`."),
-            "{auto}"
-        );
+        assert!(auto["questions"].is_null(), "{auto}");
+        assert_eq!(support::auto_retries(&repo.0, run, "test-first"), 1);
         for _ in 0..2 {
             assert_eq!(
                 ask(&mut serve, &mut judge, "done")["refusal"]["code"],

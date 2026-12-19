@@ -906,6 +906,7 @@ fn finish(
     for step in &queued {
         st.flail.remove(step);
         st.setup_refusals.remove(step);
+        st.auto_retried.remove(step);
         st.waits.remove(step);
     }
     state::save_atomic(&dir, st).map_err(|error| {

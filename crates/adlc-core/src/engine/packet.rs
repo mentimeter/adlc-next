@@ -1190,7 +1190,7 @@ impl Engine {
             && !st.eval
             && st.status == RunStatus::Open
             && st.questions.iter().any(|q| q.id.starts_with("approval-"))
-            && crate::recommended::any(st)
+            && crate::recommended::changeable(st)
         {
             let instruction = packet["instruction"].as_str().unwrap_or_default();
             packet["instruction"] = json!(format!(
