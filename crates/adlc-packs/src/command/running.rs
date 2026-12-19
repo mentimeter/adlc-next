@@ -27,6 +27,9 @@ thread_local! {
     static FINISHED: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
     static RUNNING: RefCell<Value> = const { RefCell::new(Value::Null) };
     static MUTANTS: RefCell<Option<(usize, usize)>> = const { RefCell::new(None) };
+    /// When the check first decided a mutant, in Unix milliseconds, and how many mutants had
+    /// an outcome then. The pace of the mutants after it gives the time left.
+    static PACE: RefCell<Option<(u64, usize)>> = const { RefCell::new(None) };
 }
 
 /// Clears the finished commands of an earlier check on this thread.
@@ -34,11 +37,19 @@ pub(super) fn reset() {
     FINISHED.with(|finished| finished.borrow_mut().clear());
     RUNNING.with(|running| *running.borrow_mut() = Value::Null);
     MUTANTS.with(|mutants| *mutants.borrow_mut() = None);
+    PACE.with(|pace| *pace.borrow_mut() = None);
 }
 
 /// Records how many mutants the mutation check has decided, of `total`, for `status`
 /// (contract §7.2, "`status`: a running check"). Best effort, like the rest of [`FILE`].
 pub fn mutants(completed: usize, total: usize) {
+    let before = MUTANTS.with(|mutants| mutants.borrow().map(|(completed, _)| completed));
+    if before.is_some_and(|before| completed > before) {
+        PACE.with(|pace| {
+            pace.borrow_mut()
+                .get_or_insert((super::group::now_millis(), completed));
+        });
+    }
     MUTANTS.with(|mutants| *mutants.borrow_mut() = Some((completed, total)));
     if let Some(dir) = super::group::run_dir() {
         let running = RUNNING.with(|running| running.borrow().clone());
@@ -119,6 +130,9 @@ fn write(dir: &Path, running: Value) {
     let mut body = json!({"running": running, "finished": finished});
     if let Some((completed, total)) = MUTANTS.with(|mutants| *mutants.borrow()) {
         body["mutants"] = json!({"completed": completed, "total": total});
+        if let Some((at, from)) = PACE.with(|pace| *pace.borrow()) {
+            body["mutants"]["paceFrom"] = json!({"at": at, "completed": from});
+        }
     }
     let _ = std::fs::write(dir.join(FILE), format!("{body}\n"));
 }
@@ -169,12 +183,16 @@ mod tests {
             serde_json::from_slice(&std::fs::read(dir.join(FILE)).unwrap()).unwrap()
         };
         super::super::recording_groups_in(&dir, || {
-            for (completed, total) in [(0, 14), (4, 14), (14, 14)] {
-                mutants(completed, total);
-                assert_eq!(
-                    read()["mutants"],
-                    json!({"completed": completed, "total": total})
-                );
+            mutants(0, 14);
+            assert_eq!(read()["mutants"], json!({"completed": 0, "total": 14}));
+            // The first decided mutant sets the start of the pace, and later ones keep it.
+            for completed in [4, 14] {
+                mutants(completed, 14);
+                let record = read()["mutants"].clone();
+                assert_eq!(record["completed"], completed);
+                assert_eq!(record["total"], 14);
+                assert_eq!(record["paceFrom"]["completed"], 4);
+                assert!(record["paceFrom"]["at"].as_u64().is_some_and(|at| at > 0));
             }
         });
         assert!(

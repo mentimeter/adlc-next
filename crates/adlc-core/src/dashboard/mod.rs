@@ -32,6 +32,11 @@ pub const ABANDON_AFTER: u64 = 7 * 24 * 60 * 60 * 1000;
 pub const DONE_AFTER: u64 = 24 * 60 * 60 * 1000;
 /// The time an open step takes when no earlier run of the repository has finished it.
 pub const STEP_TYPICAL: u64 = 10 * 60 * 1000;
+/// The least time that a step weighs in the progress of a run, so a step that takes no
+/// measurable time still counts and no weight is zero.
+pub const STEP_LEAST: u64 = 1000;
+/// The part of a step, in thousandths, that the progress shows at the step's typical time.
+const PART_AT_TYPICAL: u128 = 900;
 /// How long the dashboard keeps the step times that it reads from a repository's logs.
 const STEP_TIMES_KEPT: u64 = 60 * 1000;
 /// The load for each CPU at which the dashboard warns that the machine is under heavy load. It
@@ -164,10 +169,11 @@ pub struct Row {
     /// The branch's page on the repository's GitHub origin. Only the live view and the table use it.
     #[serde(skip)]
     pub branch_url: Option<String>,
-    /// The estimated part of the open step that is done, in thousandths: see [`step_part`].
-    /// Only the live view and the table use it.
+    /// The estimated part of the whole run that is done, in thousandths: see [`run_part`].
+    /// `None` when it was not estimated: the progress then counts completed steps only. Only
+    /// the live view and the table use it.
     #[serde(skip)]
-    pub step_part: u16,
+    pub run_part: Option<u16>,
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct Step {
@@ -186,6 +192,10 @@ pub struct Times {
     pub started: u64,
     pub last_event: u64,
     pub step_since: u64,
+    /// The time that the open step waited for the owner in waits that have ended. The step's
+    /// clock leaves it out.
+    #[serde(skip)]
+    pub step_owner_wait: u64,
     pub waiting_since: Option<u64>,
     pub finished: Option<u64>,
 }
@@ -201,6 +211,10 @@ pub struct Session {
     pub gone: Option<bool>,
     pub busy: Option<bool>,
     pub cost: Option<f64>,
+    /// True when `cost` is a lower bound of the spend for the run: the run is open and an
+    /// OpenCode child session holds it, so its spend so far is not in the open session's cost.
+    #[serde(rename = "costPartial", skip_serializing_if = "std::ops::Not::not")]
+    pub cost_partial: bool,
     /// The session name. Claude Code sessions only: the live view gets OpenCode names from
     /// the OpenCode server.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -352,7 +366,7 @@ pub fn collect(cwd: &Path, list: Option<&Path>, all: bool, now: u64) -> Result<D
         };
         // Read the origin and the step times once per repository, and only when it has a row.
         let mut origin: Option<Option<String>> = None;
-        let mut typical: Option<BTreeMap<String, u64>> = None;
+        let mut typical: Option<crate::typical_times::Typical> = None;
         if repo.found
             && let Ok(entries) = std::fs::read_dir(state::runs_dir(&repo.common_dir))
         {
@@ -391,10 +405,7 @@ pub fn collect(cwd: &Path, list: Option<&Path>, all: bool, now: u64) -> Result<D
                             if row.state != State::Done && row.progress.done < row.progress.total {
                                 let typical = typical
                                     .get_or_insert_with(|| step_times(&repo.common_dir, now));
-                                let id = row.step.as_ref().map(|step| step.id.as_str());
-                                let elapsed = step_elapsed(row.state, &row.times, now);
-                                row.step_part =
-                                    step_part(elapsed, id.and_then(|id| typical.get(id)).copied());
+                                row.run_part = run_part(&row, typical, now);
                             }
                             rows.push(row);
                         }
@@ -477,35 +488,103 @@ pub fn heavy_load_warning(load: Option<f64>) -> Warning {
     }
 }
 
-/// The time the open step has run. The clock runs while the run works or waits. In every
-/// other state it stops at the last event, so a stalled run does not seem to move.
+/// The active time of the open step: the time it has run, without the time it waited for
+/// the owner. The clock runs while the run works. While the run waits for the owner it stops
+/// at the start of the wait. In every other state it stops at the last event, so a stalled run
+/// does not seem to move.
 pub fn step_elapsed(state: State, times: &Times, now: u64) -> u64 {
     if times.step_since == 0 {
         return 0;
     }
     let end = match state {
-        State::Working | State::Waiting => now,
+        State::Working => now,
+        State::Waiting => times.waiting_since.unwrap_or(now).min(now),
         _ => times.last_event,
     };
     end.saturating_sub(times.step_since)
+        .saturating_sub(times.step_owner_wait)
 }
 
 /// The estimated part of the open step that is done, in thousandths, after `elapsed`
-/// milliseconds. `typical` is the median time of the step in earlier runs, else
-/// [`STEP_TYPICAL`]. The part is `elapsed / (elapsed + typical)`: it rises fastest at the
-/// start, is a half at the typical time, and stays below a whole until the step closes.
+/// milliseconds of active time. `typical` is the expected active time of the step, else
+/// [`STEP_TYPICAL`]. The part rises in a straight line to nine tenths at the typical time. After
+/// that it moves on towards a whole, `900 + 99 × (elapsed − typical) / elapsed`, and stays
+/// below a whole until the step closes.
 pub fn step_part(elapsed: u64, typical: Option<u64>) -> u16 {
     let typical = u128::from(typical.filter(|ms| *ms > 0).unwrap_or(STEP_TYPICAL));
     let elapsed = u128::from(elapsed);
-    let part = elapsed * 1000 / (elapsed + typical);
+    let part = if elapsed <= typical {
+        elapsed * PART_AT_TYPICAL / typical
+    } else {
+        PART_AT_TYPICAL + (999 - PART_AT_TYPICAL) * (elapsed - typical) / elapsed
+    };
     u16::try_from(part.min(999)).unwrap_or(999)
 }
 
-/// The median time of each step in the finished visits of the repository's runs. A
-/// repository whose logs cannot be read has none. The live view collects every few seconds,
-/// so the times are kept for [`STEP_TIMES_KEPT`].
-fn step_times(common_dir: &Path, now: u64) -> BTreeMap<String, u64> {
-    type Kept = BTreeMap<PathBuf, (u64, BTreeMap<String, u64>)>;
+/// The weight of each step of the schedule `steps` in the progress of a run: its typical active
+/// time, else [`STEP_TYPICAL`], and at least [`STEP_LEAST`]. A step id that occurs earlier in the
+/// schedule is a later visit, and takes the typical time of later visits.
+pub fn step_weights(steps: &[String], typical: &crate::typical_times::Typical) -> Vec<u64> {
+    steps
+        .iter()
+        .enumerate()
+        .map(|(index, id)| {
+            let later = steps[..index].contains(id);
+            typical
+                .of(id, later)
+                .unwrap_or(STEP_TYPICAL)
+                .max(STEP_LEAST)
+        })
+        .collect()
+}
+
+/// The expected active time of the open step while its `done` check runs: the time before the
+/// check plus the time the check has left. The time left is the pace of the mutants when the
+/// mutation check has one, else the estimate of earlier checks. `None` without either, or when
+/// the check is not one of the open step.
+fn expected_with_check(row: &Row, elapsed: u64) -> Option<u64> {
+    let check = row.running_check.as_ref()?;
+    let step = row.step.as_ref()?;
+    if check["step"] != step.id.as_str()
+        || check
+            .get("stepIndex")
+            .is_some_and(|index| index.as_u64() != Some(step.index as u64))
+    {
+        return None;
+    }
+    let left = check["mutants"]["leftMs"]
+        .as_u64()
+        .or_else(|| check["estimate"]["leftMs"].as_u64())?;
+    Some(elapsed.saturating_add(left))
+}
+
+/// The estimated part of the whole run that is done, in thousandths. Each step weighs its
+/// typical time (see [`step_weights`]). The completed steps count whole, and the open step
+/// counts the part that [`step_part`] gives. `None` when the row has no known open step.
+pub fn run_part(row: &Row, typical: &crate::typical_times::Typical, now: u64) -> Option<u16> {
+    let step = row.step.as_ref()?;
+    if row.steps.is_empty() || step.index >= row.steps.len() {
+        return None;
+    }
+    let weights = step_weights(&row.steps, typical);
+    let elapsed = step_elapsed(row.state, &row.times, now);
+    let expected = expected_with_check(row, elapsed).or(Some(weights[step.index]));
+    let part = u128::from(step_part(elapsed, expected));
+    let total: u128 = weights.iter().map(|w| u128::from(*w)).sum();
+    let done: u128 = weights[..row.progress.done.min(step.index)]
+        .iter()
+        .map(|w| u128::from(*w))
+        .sum();
+    let open = u128::from(weights[step.index]);
+    let whole = (done * 1000 + open * part) / total;
+    u16::try_from(whole.min(999)).ok()
+}
+
+/// The typical times of the repository's steps (see [`crate::typical_times`]). A repository
+/// whose logs cannot be read has none. The live view collects every few seconds, so the times
+/// are kept for [`STEP_TIMES_KEPT`].
+fn step_times(common_dir: &Path, now: u64) -> crate::typical_times::Typical {
+    type Kept = BTreeMap<PathBuf, (u64, crate::typical_times::Typical)>;
     static KEPT: std::sync::Mutex<Kept> = std::sync::Mutex::new(BTreeMap::new());
     let mut kept = KEPT
         .lock()
@@ -516,15 +595,7 @@ fn step_times(common_dir: &Path, now: u64) -> BTreeMap<String, u64> {
     {
         return times.clone();
     }
-    let times: BTreeMap<String, u64> = crate::stats::read_logs(common_dir)
-        .map(|logs| {
-            crate::stats::step_times(&logs)
-                .0
-                .into_iter()
-                .filter_map(|row| Some((row.step, row.wall_p50_ms?)))
-                .collect()
-        })
-        .unwrap_or_default();
+    let times = crate::typical_times::Typical::read(common_dir);
     kept.insert(common_dir.to_path_buf(), (now, times.clone()));
     times
 }
@@ -607,6 +678,8 @@ pub(crate) fn row(
     let mut session = Session {
         holder: st.session.clone(),
         open: open_session.clone(),
+        // A Claude Code session's cost already holds the spend of its subagents.
+        cost_partial: !claude && st.status == RunStatus::Open && open_session != st.session,
         ..Session::default()
     };
     let mut remote = false;
@@ -660,6 +733,7 @@ pub(crate) fn row(
             started: facts.started,
             last_event: facts.last_event,
             step_since: facts.step_since,
+            step_owner_wait: facts.step_owner_wait,
             waiting_since: (state == State::Waiting)
                 .then_some(facts.waiting_since)
                 .flatten(),
@@ -695,7 +769,7 @@ pub(crate) fn row(
         folder,
         open,
         branch_url: None,
-        step_part: 0,
+        run_part: None,
     })
 }
 
@@ -719,6 +793,7 @@ fn unreadable(repo: &Repository, run: String) -> Row {
             started: 0,
             last_event: 0,
             step_since: 0,
+            step_owner_wait: 0,
             waiting_since: None,
             finished: None,
         },
@@ -733,7 +808,7 @@ fn unreadable(repo: &Repository, run: String) -> Row {
         folder: None,
         open: None,
         branch_url: None,
-        step_part: 0,
+        run_part: None,
     }
 }
 

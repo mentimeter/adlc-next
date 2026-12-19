@@ -688,6 +688,35 @@ pub const SPECS: &[Spec] = &[
         check: |_| Ok(()),
     },
     Spec {
+        file: "run-state/status-cost.jsonl",
+        id_prefix: "status-cost.",
+        fields: &[
+            // The run's `log.jsonl`, one object for each line. The run is open.
+            req("log", Ty::List),
+            // `usage` reports, in order, as in `run-stats.jsonl`.
+            opt("usage", Ty::List),
+            // The lines of the run's `spend.jsonl`, one object for each line.
+            opt("spend", Ty::List),
+            // The time of the `status` call, in Unix milliseconds.
+            req("now", Ty::Count),
+            // `costUsd` and `costText` of the `usage` that `status` gives.
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            for field in ["log", "usage", "spend"] {
+                if !v[field]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .all(Value::is_object)
+                {
+                    return Err(format!("each entry of `{field}` is an object"));
+                }
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "run-state/record-totals.jsonl",
         id_prefix: "record-totals.",
         fields: &[

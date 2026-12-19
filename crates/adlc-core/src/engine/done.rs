@@ -1044,6 +1044,7 @@ impl Engine {
                         &dir,
                         open.id,
                         u64::try_from(ms).unwrap_or(u64::MAX),
+                        crate::host_load::busy_before_check(),
                     );
                 }
                 outcome

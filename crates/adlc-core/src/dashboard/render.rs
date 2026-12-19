@@ -127,9 +127,6 @@ const STARTED_MIN: usize = "Started at".len();
 /// A long request wraps onto at most this many lines of its row.
 pub const REQUEST_LINES: usize = 3;
 
-/// Costs at or above this are not plausible for one session and would widen the column.
-pub const MAX_COST: f64 = 1e9;
-
 pub fn layout(cols: usize) -> Widths {
     layout_with(
         cols,
@@ -495,22 +492,12 @@ fn clock_cell(row: &Row, now: u64) -> (String, u64) {
     (clock, age)
 }
 
-/// US dollars with thousands separators and cents, such as `$1,200.43`.
-/// Unknown, negative, non-finite or implausibly large amounts show `N/A`.
-pub fn cost_cell(cost: Option<f64>) -> String {
-    let Some(cost) = cost.filter(|c| c.is_finite() && *c >= 0.0 && *c < MAX_COST) else {
-        return "N/A".into();
-    };
-    let cents = (cost * 100.0).round() as u64;
-    let dollars = (cents / 100).to_string();
-    let mut grouped = String::new();
-    for (i, digit) in dollars.chars().enumerate() {
-        if i > 0 && (dollars.len() - i).is_multiple_of(3) {
-            grouped.push(',');
-        }
-        grouped.push(digit);
-    }
-    format!("${grouped}.{:02}", cents % 100)
+/// US dollars with thousands separators and cents, such as `$1,200.43`, then `+` when the
+/// amount is a lower bound (see [`crate::lower_bound`]). Unknown, negative, non-finite or
+/// implausibly large amounts show `N/A`.
+pub fn cost_cell(cost: Option<f64>, complete: bool) -> String {
+    cost.and_then(|cost| crate::lower_bound::usd(cost, complete))
+        .unwrap_or_else(|| "N/A".into())
 }
 
 fn known_step(row: &Row) -> bool {
@@ -523,13 +510,15 @@ fn percentage(row: &Row) -> Option<u128> {
     }
     let done = row.progress.done.min(row.progress.total) as u128;
     let total = row.progress.total as u128;
-    // The open step adds its estimated part, so the percentage moves while the step runs.
-    let part = if done < total {
-        u128::from(row.step_part.min(999))
-    } else {
-        0
-    };
-    Some(((done * 1000 + part) * 100 / (total * 1000)).min(100))
+    if done >= total {
+        return Some(100);
+    }
+    // The estimate weighs each step by its typical time and adds the part of the open step, so
+    // the percentage moves while the step runs. Without one, the completed steps count alone.
+    Some(match row.run_part {
+        Some(part) => (u128::from(part.min(999)) * 100 / 1000).min(99),
+        None => done * 100 / total,
+    })
 }
 
 fn percentage_digits(view: &Dashboard) -> usize {
@@ -814,7 +803,7 @@ fn table_inner(
     let cost = view
         .runs
         .iter()
-        .map(|row| width::display_width(&cost_cell(row.session.cost)))
+        .map(|row| width::display_width(&cost_cell(row.session.cost, !row.session.cost_partial)))
         .max()
         .unwrap_or(4)
         .max(4);
@@ -1008,7 +997,10 @@ fn table_inner(
                 phase_cell(row, style, display_digits),
                 started_cell(row.times.started, view.now),
                 clock,
-                format!("{:>cost$}", cost_cell(row.session.cost)),
+                format!(
+                    "{:>cost$}",
+                    cost_cell(row.session.cost, !row.session.cost_partial)
+                ),
             ];
             let mut codes = [None; 9];
             if style.color && !done {

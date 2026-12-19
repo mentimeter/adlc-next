@@ -6718,8 +6718,8 @@ The phase table covers the steps up to the first finish of the run. …
 - `Models` lists the aliases of the entries, sorted, and `other` when an entry has no alias.
 - A time is `<1s` under a second, `Ns`, `Nm SSs` or `Nh MMm`. A count is a plain number below 1000, then `12.5k` or
   `2.7M`.
-- `≥` before a value marks a partial value: a part of it is unknown, so the real value is at least this much. `–` marks
-  a phase with no usage entry. With `usageStatus` other than `recorded`, every usage cell of a phase is partial, and a
+- `+` after a value marks a partial value: a part of it is unknown, so the real value is at least this much. This is
+  the lower-bound form of §7.2, "`status`: usage". `–` marks a phase with no usage entry. With `usageStatus` other than `recorded`, every usage cell of a phase is partial, and a
   phase with no entry shows `–`.
 - Under the table and the settings line, the block shows the other parts of the section, each only when the section
   holds it:
@@ -6730,7 +6730,7 @@ The phase table covers the steps up to the first finish of the run. …
   - `findings`: a table with one row for each reviewer of each step, with the columns `Raised`, `Confirmed`,
     `Dismissed`, `Not fixed` and `Follow-ups`;
   - `feedbackRounds`: a table with one row for each round, with its source, its item counts by kind, its adopted
-    commits, the sums of its steps' wall, owner wait and core times, and its cost. `≥` marks a partial cost and `–`
+    commits, the sums of its steps' wall, owner wait and core times, and its cost. `+` after the cost marks a partial cost and `–`
     a round without `costUsd`.
 - The note at the end says that the phase table covers the steps up to the first finish, without the pull-request
   step, and that each later feedback round has its own row.
@@ -9310,15 +9310,9 @@ does not change, and the session does not join it. A request is separate work wh
   the core can read both chains.
 - The core is not in eval mode, and the run is not an eval run.
 - There is a local ref of origin's default branch.
-- For `start`: the call has no `startMessage` and does not resume from an owner's answer.
-- The checkout and the request match a new-work row of this table:
-
-| Checkout | Request | Result |
-|---|---|---|
-| The main checkout on origin's default branch | A direction for this branch | The `run-open` rules (§8, "Guarded sessions"). |
-| The main checkout on origin's default branch | Anything else | New work. |
-| Another branch, or a linked worktree | A direction for new work | New work. |
-| Another branch, or a linked worktree | Anything else | The `run-open` rules. |
+- For `start`: the call does not resume from an owner's answer.
+- The request is not a direction for this branch. On any branch and in any checkout, every other request is new
+  work. A direction for this branch follows the `run-open` rules (§8, "Guarded sessions").
 
 For separate work, the core:
 
@@ -9334,12 +9328,14 @@ Rules for a hand-off from a branch with an open run:
   the message names the failure.
 - An error in steps 1 to 3, for example a policy that cannot be saved, refuses with that error. In `command`, that
   refusal is the reply.
-- In OpenChamber, the move text tells the agent to tell the owner and stop when the move fails. It does not call
-  `start` here. A `start` with `params.worktreeMoveFailed: true` and no `startMessage` creates a managed worktree.
+- In OpenChamber, when the move fails, the agent calls `start` here with `params.worktreeMoveFailed: true`. That
+  `start` creates a managed worktree. Its text tells the agent to call OpenChamber's `session.create` in the worktree
+  and send the start text after the line `Prompt for the new session:` as the first message. When the agent cannot
+  create the session, it gives the owner the open command.
 - A `start` hand-off keeps the call's `artifacts`, `diagram` and `context`. The text gives them as one JSON object on
   the line before the request, word for word. Secrets are removed from `context`.
-- A `start` with a `startMessage` keeps the `run-open` refusal. An Undo of that message is not reliable across a
-  session move.
+- A `start` with a `startMessage` hands off too. The hand-off comes before Undo: an Undo of the starting message
+  during the move or before the new session starts may not stop the new run.
 
 Except for a pull request link selected above, `start` also hands off a merged branch, with or without a request.
 Its clean-tree check still applies. If the core cannot prepare a worktree, or is in eval mode, a request starts here
@@ -10086,15 +10082,38 @@ cut at the end with the shortening mark. The width rules for Request apply to Se
 **The Phase column.** Phase shows the run's percentage, then the step's phase label. An example is
 `5% · P4 Build`. A stopped run shows `stopped`.
 
-The percentage counts the completed steps and an estimated part of the open step, so it moves while the step runs.
+The percentage is the part of the run's expected time that is done, so it moves while the step runs.
+[`run_part`](../crates/adlc-core/src/dashboard/mod.rs) computes it. The progress is a display only. No check, gate
+or reply of a run reads it.
 
-- The part is `elapsed / (elapsed + typical)`. It is a half at the typical time and stays below a whole until the
-  step closes. [`step_part`](../crates/adlc-core/src/dashboard/mod.rs) computes it.
-- `elapsed` is the time since the open step started. The clock runs while the run is working or waiting. In any other
-  state it stops at the last event.
-- `typical` is the median wall time of the step in the repository's run logs, as `stats` gives it. Without such a
-  time it is 10 minutes. The dashboard reads the logs again at most once a minute.
-- A done run shows 100. The JSON `progress` keeps the completed-step count only.
+- Each step of the schedule weighs its typical time, at least 1 second. A step without a typical time weighs 10
+  minutes. [`step_weights`](../crates/adlc-core/src/dashboard/mod.rs) gives the weights.
+- The completed steps count whole. The open step counts its part.
+- The percentage is the sum of the counted weights divided by the sum of all weights.
+
+**Typical time.** [`Typical`](../crates/adlc-core/src/typical_times.rs) gives the typical time of each step.
+
+- It counts the latest 20 finished runs of the repository, newest log change first. A stopped or open run counts in
+  no time, because its visits were cut short or still run.
+- A visit's active time is its wall time (§7.2, "`status`: timing") without the time the run waited for the owner in
+  it.
+- The first visit of a step in a run and the later visits are separate. A later visit is a step id that occurs earlier
+  in the schedule, such as a build in a feedback round. A later visit without a typical time of its own takes the time
+  of the first visit.
+- The typical time is the median, as `stats` takes it. The dashboard reads the logs again at most once a minute.
+
+**The part of the open step.** [`step_part`](../crates/adlc-core/src/dashboard/mod.rs) computes it in thousandths.
+
+- `elapsed` is the active time of the open step since it started. The clock runs while the run works. While the run
+  waits for the owner, it stops at the start of the wait. In any other state it stops at the last event. Ended owner
+  waits of the step do not count.
+- `expected` is the typical time of the step. While a `done` check of the open step runs, `expected` is `elapsed` plus
+  the time that the check has left: `mutants.leftMs` of `runningCheck` when it is present, else `estimate.leftMs`
+  (§7.2, "`status`: a running check").
+- Up to `expected`, the part rises in a straight line to 900. After it, the part is
+  `900 + 99 × (elapsed − expected) / elapsed`. It stays below 1000 until the step closes.
+
+A done run shows 100. The JSON `progress` keeps the completed-step count only.
 
 The phase label is fixed for each step. It does not depend on which steps the run skips, so `P4` is always the build.
 It is the label of the session title, from the one step-to-phase table (§12, "Phases in titles"). A step with no
@@ -10170,6 +10189,10 @@ does not guess a link from the branch name. JSON does not carry the page.
 
 - It shows `session.cost` in US dollars, rounded to cents, with a comma between thousands. An example is
   `$1,200.43`.
+- When `session.costPartial` is true, the cell ends with `+`, such as `$2.41+` (§7.2, "`status`: usage", the
+  lower-bound form). `costPartial` is true while the run is open and an OpenCode child session holds it. The child's
+  spend so far is not in the cost of the session that `--open` opens. A Claude Code session's cost already holds its
+  subagents' spend, so a Claude Code row never has it. The field is absent when it is false.
 - It shows `N/A` when the cost is unknown. This includes a run without a session and a dashboard without an OpenCode
   server. A cost of $1,000,000,000 or more also shows `N/A`.
 - The cells and the header are right-aligned. The widest cell sets the column width. The header takes at least four
@@ -10200,7 +10223,7 @@ does not guess a link from the branch name. JSON does not carry the page.
    "times":{"started":1999999900000,"lastEvent":1999999990000,"stepSince":1999999950000,
             "waitingSince":null,"finished":null},
    "questions":[],"handover":null,"harness":"opencode",
-   "session":{"holder":"child","open":"root","gone":null,"busy":null,"cost":null},
+   "session":{"holder":"child","open":"root","gone":null,"busy":null,"cost":null,"costPartial":true},
    "folder":"/sample","open":{"command":["opencode","--session","root"],"cwd":"/sample"}}]}
 ```
 
@@ -10940,6 +10963,7 @@ Totals follow these rules:
 
 - There is no combined token total. The core never adds core tokens to harness tokens.
 - `costUsd` adds only the known costs of the two parts. The sum is complete only when both parts are complete.
+- `costText` is `costUsd` as text, in the lower-bound form below, or null when the value is unknown.
 - Missing values stay unknown, not zero.
 - Partial totals have `complete: false`.
 
@@ -10957,6 +10981,16 @@ Model time follows these rules:
 - `otherMs` is unknown with reason `model-time-partial` if any interval or dispatch usage is missing.
 - A dispatch without usage has null usage and reason `no-usage-reported`.
 - `unattributedMessages` counts in-run messages outside the available step windows.
+
+**The lower-bound form.** A value with an unknown part shows as the known part, then `+`. An example is `$2.41+`: the
+real cost is at least $2.41. All surfaces use this one form: `costText`, the dashboard's Cost column, `stats`, and the
+run stats block of the pull request description. `costText` and the dashboard show US dollars with a comma between
+thousands and with cents. The core makes the text; an adapter shows it as it is.
+
+- While a dispatch of the run has `no-usage-reported`, the harness part is not complete. So `costUsd` is not complete,
+  and `costText` ends with `+`.
+- When every part is known, `costText` has no `+`.
+- The [status cost vectors](../conformance/vectors/run-state/status-cost.jsonl) pin `costUsd` and `costText`.
 
 | Case | Result |
 |---|---|
@@ -11007,7 +11041,7 @@ adapter"). Otherwise it reports an operation busy with an uncertain check state.
 | `elapsedMs` | The time from `since` to this `status`. |
 | `command` | The command that the check runs now, or null between commands. |
 | `finished` | `{id, kind, ms, exit}` for each command that the check finished, at most 50, oldest first. |
-| `mutants` | `{completed, total}` while the `mutation` check runs mutants: how many mutants have an outcome, of how many. Absent otherwise. |
+| `mutants` | `{completed, total}` while the `mutation` check runs mutants: how many mutants have an outcome, of how many. It adds `leftMs`, the time that the pending mutants have left at the pace of this check, when the pace is known. Absent otherwise. |
 | `estimate` | `{ms, leftMs, samples}` when earlier passing checks of the same step in this repository have a recorded time. Absent otherwise. |
 
 `command` holds these fields:
@@ -11029,11 +11063,23 @@ How the core keeps the record:
   step, at most 50 steps. Every run of the repository adds to it. The time runs from the start of the check to its
   result, as `elapsedMs` does. A check that does not pass adds nothing. See
   [check_times.rs](../crates/adlc-core/src/check_times.rs).
-- `estimate.ms` is the median of the kept times of the running step. With an even count, it is the mean of the two
-  middle times, rounded down. `leftMs` is `ms` minus `elapsedMs`, and 0 when the check runs longer. `samples` is the
-  count of kept times. A missing, unreadable or larger-than-64-KiB file gives no estimate. The core never guesses a
-  time without a recorded one.
+- A time of a check that started on a busy machine is marked `busy`: the sample before the check (§7.2, "Run
+  conditions") shows a load of 1.0 or more for each CPU, or another live check of the repository. A
+  busy time is `{"ms": <ms>, "busy": true}`; any other time is a number.
+- A new file starts with the check times of earlier runs. They are the passing `done` lines of the newest 20 run
+  logs: an accepted `done` whose reply opens another step or finishes the run. The time is the `check` phase of the
+  line. A line without that phase adds nothing. `status` never writes the file. See
+  [check_times.rs](../crates/adlc-core/src/check_times.rs).
+- `estimate.ms` is the median of the kept times of the running step. The busy times count only when the step has no
+  other kept time. With an even count, it is the mean of the two middle times, rounded down. `leftMs` is `ms` minus
+  `elapsedMs`, and 0 when the check runs longer. `samples` is the count of the times that count. A missing,
+  unreadable or larger-than-64-KiB file gives no estimate. The core never guesses a time without a recorded one.
 - Two runs that record at the same time can lose one of the two times. The file is a measurement, never evidence.
+- `mutants.leftMs` starts from the first mutant that the check decides. The record `check-command.json` keeps it as
+  `paceFrom: {at, completed}`: the time and the count of decided mutants then. `leftMs` is
+  `(now − at) / (completed − paceFrom.completed)` for each pending mutant, rounded down, times the pending mutants.
+  It is absent until the check decides another mutant after the first one. Mutants that run in worker copies report
+  only at the end, so they give no pace.
 - A marker beside a free lock is stale. `status` takes the lock and has no `runningCheck`. It shows
   `interruptedCheck` instead. The field has the marker's `step`, `since` and `pid`, optional `stepIndex`, and an
   `instruction` to check the current step and call `done` again when appropriate. The result is uncertain: the
