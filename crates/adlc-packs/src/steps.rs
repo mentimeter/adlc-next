@@ -467,13 +467,13 @@ fn test_first_at_head_with_data_fallback(
     tests: &[String],
     has_data_only: bool,
 ) -> Result<(), PackError> {
-    match test_first_at_head(ctx, at_head, selected, tests) {
+    match test_first_at_head(ctx, at_head, selected, tests, has_data_only) {
         Err(error)
             if error.cause == Some("test-passed")
                 && has_data_only
                 && at_head.commands() != selected.commands() =>
         {
-            test_first_at_head(ctx, selected, selected, tests)
+            test_first_at_head(ctx, selected, selected, tests, has_data_only)
         }
         other => other,
     }
@@ -595,16 +595,18 @@ fn module_tests(ctx: &Ctx, base: Option<&str>, files: &[String]) -> Result<Vec<S
 
 /// The selected commands count as one: the first command that fails is the proof.
 /// `configured` holds the commands before Cargo was limited to the changed tests: the
-/// failed tests are read with them.
+/// failed tests are read with them. `has_data` is true when a test of `test-first` is a
+/// test data file, which no test name can match.
 fn test_first_at_head(
     ctx: &Ctx,
     selected: &config::SelectedTest,
     configured: &config::SelectedTest,
     tests: &[String],
+    has_data: bool,
 ) -> Result<(), PackError> {
     let run = setup::RunTests::read(ctx.top, tests);
     removing_check_outputs(ctx, || {
-        run_test_first_at_head(ctx, selected, configured, &run, tests)
+        run_test_first_at_head(ctx, selected, configured, &run, tests, has_data)
     })
 }
 
@@ -614,6 +616,7 @@ fn run_test_first_at_head(
     configured: &config::SelectedTest,
     run: &setup::RunTests,
     tests: &[String],
+    has_data: bool,
 ) -> Result<(), PackError> {
     let configured = configured.commands();
     for (index, command) in selected.commands().into_iter().enumerate() {
@@ -632,18 +635,25 @@ fn run_test_first_at_head(
         match ran.exit {
             Exit::Code(0) => {}
             Exit::Code(_) => {
-                let output = limits
+                let log = limits
                     .log
                     .as_deref()
                     .and_then(|log| std::fs::read(log).ok())
-                    .filter(|bytes| bytes.len() < command::LOG_BYTES)
-                    .map_or_else(
-                        || ran.tail.clone(),
-                        |bytes| String::from_utf8_lossy(&bytes).into_owned(),
-                    );
+                    .filter(|bytes| bytes.len() < command::LOG_BYTES);
+                let whole = log.is_some();
+                let output = log.map_or_else(
+                    || ran.tail.clone(),
+                    |bytes| String::from_utf8_lossy(&bytes).into_owned(),
+                );
+                let read_as = configured.get(index).copied().unwrap_or(command);
+                if !has_data
+                    && let Some(error) =
+                        outside_run(ctx.top, run, tests, &output, whole, command, read_as)
+                {
+                    return Err(error);
+                }
                 // The limit to the changed tests adds target and filter words that the
                 // reader of failed tests does not take; the output has the same shape.
-                let read_as = configured.get(index).copied().unwrap_or(command);
                 crate::test_failure::save_before(
                     ctx.run_dir,
                     &failed_before_change(ctx.top, read_as, &output, tests),
@@ -671,11 +681,63 @@ fn run_test_first_at_head(
     .with_cause("test-passed"))
 }
 
+/// The refusal when the failed `test-first` output of `command` names failed tests and none
+/// of them is a run test (contract §6, "`test-first`: only a run test is proof"). A run
+/// test is named by a function of the run's test files, or is in one of its standalone
+/// test modules. A changed Rust file under a `tests/` folder that is neither a target nor
+/// a standalone test module can hold any test, so then every failure is proof.
+///
+/// `whole` is true when `output` is the whole log. A cut tail can leave out the line of a
+/// failed run test, so it refuses only when its `failures:` lists are complete. When the
+/// output names the target of each failed test, read as `read_as`, a module test must be
+/// in the module's target too: a source module of the same name is not the module.
+fn outside_run(
+    top: &Path,
+    run: &setup::RunTests,
+    tests: &[String],
+    output: &str,
+    whole: bool,
+    command: &str,
+    read_as: &str,
+) -> Option<PackError> {
+    if !whole && !complete_named_failures(output, setup::failed_test_names(output).len()) {
+        return None;
+    }
+    let mut modules = Vec::new();
+    for path in tests.iter().filter(|path| unowned_test_file(path)) {
+        modules.push(standalone_test_module(top, path)?);
+    }
+    let found = crate::test_targets::cargo_failed_tests(read_as, output);
+    setup::outside_run_refusal(
+        output,
+        &format!("The test command `{command}`"),
+        run,
+        |name| {
+            modules.iter().any(|module| {
+                if !name.starts_with(&format!("{}::", module.module)) {
+                    return false;
+                }
+                let Some(found) = &found else {
+                    return true;
+                };
+                let named: Vec<_> = found
+                    .tests
+                    .iter()
+                    .filter(|test| test.name == name)
+                    .collect();
+                named.is_empty() || named.iter().any(|test| module.contains(test))
+            })
+        },
+    )
+}
+
 /// The failed tests in the `test-first` output of `command` that are not tests of
 /// `test-first` (contract §6, "Tests that failed before the change"). A test counts as one
-/// of the run's tests as at `build`: an integration test by its target, a unit test by a
-/// function of its name in a test of `test-first`. When such a test is a Rust file under a
-/// `tests/` folder that is no target of its own, any target can use it, so none counts.
+/// of the run's tests as at `build`: an integration test by its target or its standalone
+/// test module, a unit test by a function of its name in a test of `test-first`. When such
+/// a test is a Rust file under a `tests/` folder that is no target of its own and no
+/// standalone test module, any target can use it, so none counts. A standalone test module
+/// needs a complete list of failed tests.
 fn failed_before_change(
     top: &Path,
     command: &str,
@@ -683,11 +745,17 @@ fn failed_before_change(
     tests: &[String],
 ) -> crate::test_failure::BeforeChange {
     let mut before = crate::test_failure::BeforeChange::default();
-    let unsure = tests.iter().any(|path| unowned_test_file(path));
     let Some(found) = crate::test_targets::cargo_failed_tests(command, output) else {
         return before;
     };
-    if unsure {
+    let mut modules = Vec::new();
+    for path in tests.iter().filter(|path| unowned_test_file(path)) {
+        match standalone_test_module(top, path) {
+            Some(module) => modules.push(module),
+            None => return before,
+        }
+    }
+    if !modules.is_empty() && !complete_named_failures(output, found.tests.len()) {
         return before;
     }
     let targets: BTreeSet<String> = tests
@@ -696,7 +764,9 @@ fn failed_before_change(
         .collect();
     for test in &found.tests {
         let own = match test.integration_target() {
-            Some(target) => targets.contains(target),
+            Some(target) => {
+                targets.contains(target) || modules.iter().any(|module| module.contains(test))
+            }
             None => defines_function(
                 top,
                 tests,
@@ -1519,12 +1589,12 @@ fn standalone_test_module(top: &Path, path: &str) -> Option<StandaloneTestModule
     }) {
         return None;
     }
-    let mentions_module = |text: &str| {
-        text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-            .any(|word| word == module)
-    };
     // A different package can include this file by path, so inspect the repository,
-    // not only the package that owns the ordinary module declaration.
+    // not only the package that owns the ordinary module declaration. A file includes
+    // this one only by a path that resolves to it: a source module of the same name
+    // does not (`module_paths`).
+    let own = crate::module_paths::normalize(&own);
+    let main = crate::module_paths::normalize(&main);
     let mut pending = vec![top.to_path_buf()];
     let mut count = 0;
     while let Some(folder) = pending.pop() {
@@ -1534,7 +1604,7 @@ fn standalone_test_module(top: &Path, path: &str) -> Option<StandaloneTestModule
         for entry in std::fs::read_dir(folder).ok()? {
             let entry = entry.ok()?;
             let kind = entry.file_type().ok()?;
-            let file = entry.path();
+            let file = crate::module_paths::normalize(&entry.path());
             if kind.is_symlink() {
                 return None;
             }
@@ -1559,12 +1629,15 @@ fn standalone_test_module(top: &Path, path: &str) -> Option<StandaloneTestModule
                 } else {
                     text
                 };
-                if mentions_module(&text) || has_include(&text) {
+                if crate::module_paths::rust_includes(&file, &text, &own, &module) {
                     return None;
                 }
             } else if file.file_name().is_some_and(|name| name == "Cargo.toml")
-                && file != root.join("Cargo.toml")
-                && mentions_module(&std::fs::read_to_string(&file).ok()?)
+                && crate::module_paths::manifest_includes(
+                    &file,
+                    &std::fs::read_to_string(&file).ok()?,
+                    &own,
+                )
             {
                 return None;
             }
@@ -1586,6 +1659,32 @@ fn has_include(text: &str) -> bool {
         !before.is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
             && text[at + "include".len()..].trim_start().starts_with('!')
     })
+}
+
+/// Whether the whole output of a failed test command names exactly the failed tests
+/// `found` (contract §6, "A test outside the change fails": a complete report). `output`
+/// is the full log, which must be under its size limit. The core holds the whole standard
+/// error, no process held the output open after the exit, every line that names a failed
+/// target agrees with `found`, and each `failures:` list has the count of its summary.
+fn complete_report(
+    ran: &command::Ran,
+    output: &str,
+    found: &crate::test_targets::FailedTests,
+) -> bool {
+    let agrees = |text: &str| {
+        let named = crate::test_targets::cargo_named_failures(text);
+        named.lists <= usize::from(!found.fail_fast)
+            && named.targets.iter().all(|target| {
+                found
+                    .tests
+                    .iter()
+                    .any(|test| test.integration_target() == Some(target))
+            })
+    };
+    ran.stderr.as_deref().is_some_and(agrees)
+        && agrees(output)
+        && !ran.late_output
+        && complete_named_failures(output, found.tests.len())
 }
 
 /// The named-failure reader selects the names, but does not compare their count to
@@ -1725,8 +1824,6 @@ impl Reruns {
     ) -> Option<Vec<String>> {
         let before = self.before.as_ref()?;
         if !self.unsure.is_empty()
-            || !self.frozen_modules.is_empty()
-            || !self.changed_modules.is_empty()
             || !matches!(check.source, CheckSource::Test { .. })
             || !matches!(ran.exit, Exit::Code(_))
         {
@@ -1734,6 +1831,10 @@ impl Reruns {
         }
         let output = full_output(ctx, step, check, ran);
         let found = crate::test_targets::cargo_failed_tests(&check.command, &output)?;
+        // A standalone test module sorts its tests only from a complete report.
+        if self.has_modules() && !self.complete(ctx, step, check, ran, &found) {
+            return None;
+        }
         let mut names = Vec::new();
         for test in &found.tests {
             if self.kind_of(ctx, test) != (false, false) || !before.has(test) {
@@ -1744,6 +1845,26 @@ impl Reruns {
             }
         }
         Some(names)
+    }
+
+    fn has_modules(&self) -> bool {
+        !self.frozen_modules.is_empty() || !self.changed_modules.is_empty()
+    }
+
+    /// Whether the log of `check` is under its size limit and names exactly `found`
+    /// ([`complete_report`]).
+    fn complete(
+        &self,
+        ctx: &Ctx,
+        step: &str,
+        check: &CheckCommand,
+        ran: &command::Ran,
+        found: &crate::test_targets::FailedTests,
+    ) -> bool {
+        std::fs::read(log_path(ctx, step, &check.id))
+            .ok()
+            .filter(|bytes| bytes.len() < command::LOG_BYTES)
+            .is_some_and(|bytes| complete_report(ran, &String::from_utf8_lossy(&bytes), found))
     }
 
     /// Records failed targets and tests. A standalone module needs complete named failures;
@@ -1783,23 +1904,8 @@ impl Reruns {
             });
         if !self.unsure.is_empty() || !modules.is_empty() {
             let complete = found.as_ref().filter(|found| {
-                if complete_log.is_none() {
-                    return false;
-                }
-                let agrees = |text: &str| {
-                    let named = crate::test_targets::cargo_named_failures(text);
-                    named.lists <= usize::from(!found.fail_fast)
-                        && named.targets.iter().all(|target| {
-                            found
-                                .tests
-                                .iter()
-                                .any(|test| test.integration_target() == Some(target))
-                        })
-                };
-                ran.stderr.as_deref().is_some_and(agrees)
-                    && agrees(&output)
-                    && !ran.late_output
-                    && complete_named_failures(&output, found.tests.len())
+                complete_log.is_some()
+                    && complete_report(ran, &output, found)
                     && found.tests.iter().all(|test| {
                         let (frozen, changed) = self.kind_of(ctx, test);
                         let recorded = &self.failed.tests;
@@ -1923,13 +2029,13 @@ impl Reruns {
         if !matches!(check.source, CheckSource::Test { .. }) || !self.allow_rerun {
             return Rerun::None;
         }
-        // A target rerun can include a changed module, and a named rerun must not turn
-        // these newly classified failures into a pass.
-        if !self.unsure.is_empty()
-            || !self.frozen_modules.is_empty()
-            || !self.changed_modules.is_empty()
-        {
+        if !self.unsure.is_empty() {
             return Rerun::None;
+        }
+        // A rerun of a whole target can include a standalone test module of the run and
+        // turn its failure into a pass. Only a rerun by name can leave the module out.
+        if self.has_modules() {
+            return self.attempt_by_name(ctx, step, check, ran, exit);
         }
         // Cargo prints its list on standard error. The mixed output can end with a line of
         // standard output that a reader thread delivered late.
@@ -2034,6 +2140,10 @@ impl Reruns {
         let Some(found) = crate::test_targets::cargo_failed_tests(&check.command, &output) else {
             return Rerun::None;
         };
+        // A test of a standalone test module that the list leaves out could be the run's.
+        if self.has_modules() && !self.complete(ctx, step, check, ran, &found) {
+            return Rerun::None;
+        }
         if found.tests.iter().any(|test| {
             let (frozen, changed) = self.kind_of(ctx, test);
             frozen || changed
@@ -2699,7 +2809,7 @@ pub fn unclassified_text(files: &[String]) -> String {
 
 /// The next action for a failed test command whose tests the core cannot sort (contract §6,
 /// "A test outside the change fails").
-pub const UNCLASSIFIED_NEXT: &str = " A report with `--test-report` cannot reach the owner while the core cannot tell which failed tests are the run's own. Read each failure in the log. When a failed test reads state of this machine instead of a fixture of its own, such as personal settings, the home folder or an environment variable, give the test its own fixture. Do not ask the owner to change their settings or machine so that tests pass.";
+pub const UNCLASSIFIED_NEXT: &str = " A report with `--test-report` cannot reach the owner while the core cannot tell which failed tests are the run's own. Read each failure in the log. Fix only a failure that the change causes, in the change or in a test that this run wrote or changed. Do not change a test that this run did not write or change: it is outside the approved plan. When such a test still fails, end your turn and name the test and why it fails in your turn-end report. Do not ask the owner to change their settings or machine so that tests pass.";
 
 /// The output of a failed check for its refusal (contract §6, "`build`: the failure text").
 /// A test command's output leaves out passing `test … ok` lines and says so, with the

@@ -1842,6 +1842,56 @@ fn static_base_vectors_pass() {
 }
 
 #[test]
+fn test_outside_run_vectors_pass() {
+    const FILE: &str = "test-first/test-outside-run.jsonl";
+    let cases = adlc_conformance::vectors::parse(
+        FILE,
+        include_str!("../../../../conformance/vectors/test-first/test-outside-run.jsonl"),
+    )
+    .expect("read test-outside-run vectors");
+    let mut failures = Vec::new();
+    for case in cases {
+        adlc_conformance::schema::check_vector(FILE, &case.value)
+            .unwrap_or_else(|error| panic!("{}: {error}", case.at()));
+        let texts = |field: &str| -> Vec<String> {
+            case.value
+                .get(field)
+                .and_then(|v| v.as_array())
+                .map(|list| {
+                    list.iter()
+                        .map(|text| text.as_str().unwrap().to_owned())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let refusal = adlc_packs::test_first_outside_run_refusal(
+            &texts("output").join("\n"),
+            &texts("runTests"),
+            &texts("modules"),
+        );
+        let cause = refusal
+            .as_ref()
+            .map_or("pass", |error| error.cause.unwrap_or("none"));
+        if cause != case.get("expect").as_str().unwrap() {
+            failures.push(format!("{}: judged {cause}", case.at()));
+            continue;
+        }
+        let Some(refusal) = refusal else { continue };
+        for (field, text) in [
+            ("messageIncludes", &refusal.message),
+            ("nextIncludes", &refusal.next),
+        ] {
+            for part in texts(field) {
+                if !text.contains(&part) {
+                    failures.push(format!("{}: {field} {part:?} in {text:?}", case.at()));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn test_timeout_vectors_pass() {
     const FILE: &str = "test-first/test-timeout.jsonl";
     let cases = adlc_conformance::vectors::parse(
@@ -1934,7 +1984,7 @@ fn test_first_refuses_tests_that_timed_out_without_a_record() {
     assert!(next.contains("fail fast"), "{next}");
     // A slow test that passes is not a timeout; the failure of a fast test is proof.
     s.script(
-        "echo 'test slow has been running for over 60 seconds'\necho 'test slow ... ok'\necho 'test missing ... FAILED'\nexit 101",
+        "echo 'test slow has been running for over 60 seconds'\necho 'test slow ... ok'\necho 'test new::waits_for_serve ... FAILED'\nexit 101",
     );
     assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
     // Only the run's tests are proof (rows: name, script, refusal message or pass).
@@ -1970,6 +2020,171 @@ fn test_first_refuses_tests_that_timed_out_without_a_record() {
                 );
             }
             (verdict, _) => panic!("{name}: {verdict:?}"),
+        }
+    }
+}
+
+/// At `test-first` only a failed run test is proof (contract §6, "`test-first`: only a run
+/// test is proof"). Each row: label, the run's test file and its text, the fake Cargo
+/// output, whether a test data file changed too, and the refusal cause or `None` with the
+/// tests that `failed-before-change.json` records.
+#[cfg(unix)]
+#[test]
+fn test_first_proof_needs_a_failed_run_test() {
+    type Row<'a> = (
+        &'a str,
+        &'a str,
+        String,
+        bool,
+        Result<&'a [&'a str], &'a str>,
+    );
+    let new = "tests/new.rs";
+    let module = "tests/it/foo.rs";
+    let lines = |failed: &[&str], list: String| {
+        let failed: Vec<String> = failed
+            .iter()
+            .map(|name| format!("'test {name} ... FAILED'"))
+            .collect();
+        format!("{} {list}", failed.join(" "))
+    };
+    let rows: [Row; 8] = [
+        (
+            "only other tests",
+            new,
+            lines(&["lock::tests::free"], unit_failure_lines(&["lock::tests::free"])),
+            false,
+            Err("test-failed-outside-run"),
+        ),
+        (
+            "a run test and another test",
+            new,
+            lines(
+                &["missing", "lock::tests::free"],
+                unit_failure_lines(&["missing", "lock::tests::free"]),
+            ),
+            false,
+            Ok(&["lock::tests::free"]),
+        ),
+        (
+            "no test names",
+            new,
+            "'error[E0425]: cannot find function `parse_flag` in this scope'".into(),
+            false,
+            Ok(&[]),
+        ),
+        (
+            "a changed test data file",
+            new,
+            lines(&["lock::tests::free"], unit_failure_lines(&["lock::tests::free"])),
+            true,
+            Ok(&["lock::tests::free"]),
+        ),
+        (
+            "a standalone test module",
+            module,
+            lines(
+                &["foo::case_one", "sibling::broken"],
+                "'failures:' '    foo::case_one' '    sibling::broken' '' 'test result: FAILED. 0 passed; 2 failed' '' 'error: test failed, to rerun pass `-p shipping --test it`'".into(),
+            ),
+            false,
+            Ok(&["sibling::broken"]),
+        ),
+        (
+            "only another module of the target",
+            module,
+            lines(
+                &["sibling::broken"],
+                "'failures:' '    sibling::broken' '' 'test result: FAILED. 0 passed; 1 failed' '' 'error: test failed, to rerun pass `-p shipping --test it`'".into(),
+            ),
+            false,
+            Err("test-failed-outside-run"),
+        ),
+        (
+            "a unit test of a same-named source module",
+            module,
+            lines(
+                &["foo::tests::case_one"],
+                "'failures:' '    foo::tests::case_one' '' 'test result: FAILED. 0 passed; 1 failed' '' 'error: test failed, to rerun pass `-p shipping --lib`'".into(),
+            ),
+            false,
+            Err("test-failed-outside-run"),
+        ),
+        (
+            // The log passes its size limit, so the core reads the tail, which lost the
+            // run test's line.
+            "a cut tail",
+            new,
+            r#"'test missing ... FAILED' "$(head -c 1100000 /dev/zero | tr '\0' x)" 'test lock::tests::free ... FAILED'"#.into(),
+            false,
+            Ok(&[]),
+        ),
+    ];
+    for (label, test_file, output, data, expected) in rows {
+        let s = Scenario::new(
+            &format!("outside-run-{}", label.replace(' ', "-")),
+            true,
+            "./cargo test",
+        );
+        std::fs::write(
+            s.top.join(".adlc/config.json"),
+            json!({
+                "test": {"command": "./cargo test", "dataFiles": ["testdata/*.jsonl"]},
+                "staticChecks": {"rust/format": "true", "rust/clippy": "true"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::create_dir_all(s.top.join("tests/it")).unwrap();
+        std::fs::write(s.top.join("tests/it/main.rs"), "mod foo;\nmod sibling;\n").unwrap();
+        std::fs::write(
+            s.top.join("tests/it/sibling.rs"),
+            "#[test]\nfn broken() {}\n",
+        )
+        .unwrap();
+        // A source module of the same name does not include the test module.
+        std::fs::write(s.top.join("src/lib.rs"), "pub mod foo;\n").unwrap();
+        std::fs::write(s.top.join("src/foo.rs"), "pub fn case_one() {}\n").unwrap();
+        std::fs::create_dir_all(s.top.join("testdata")).unwrap();
+        std::fs::write(s.top.join("testdata/cases.jsonl"), "{\"id\":\"base\"}\n").unwrap();
+        support::commit(&s.top);
+        changes::record_base(&s.top, &s.state).unwrap();
+        evidence_repo::write_executable(
+            &s.top.join("cargo"),
+            &format!("#!/bin/sh\nprintf '%s\\n' {output}\nexit 101\n"),
+            0o755,
+        );
+        std::fs::write(
+            s.top.join(test_file),
+            "#[test]\nfn missing() {\n    panic!(\"missing behaviour\");\n}\n",
+        )
+        .unwrap();
+        if data {
+            std::fs::write(
+                s.top.join("testdata/cases.jsonl"),
+                "{\"id\":\"base\"}\n{\"id\":\"new\"}\n",
+            )
+            .unwrap();
+        }
+        let (verdict, trace) = adlc_packs::trace::recording(|| steps::test_first(&s.ctx()));
+        let recorded = adlc_packs::test_failure::before_change(&s.state)
+            .map(|record| record.names())
+            .unwrap_or_default();
+        match expected {
+            Ok(names) => {
+                assert_eq!(verdict, Verdict::Pass, "{label}");
+                assert_eq!(recorded, names, "{label}");
+            }
+            Err(cause) => {
+                let Verdict::NotReady { .. } = verdict else {
+                    panic!("{label}: expected a refusal, got {verdict:?}");
+                };
+                assert!(trace.causes.contains(&cause), "{label}: {:?}", trace.causes);
+                assert!(recorded.is_empty(), "{label}: {recorded:?}");
+                assert!(
+                    !s.state.join(adlc_packs::test_failure::BEFORE_FILE).exists(),
+                    "{label}"
+                );
+            }
         }
     }
 }
@@ -3225,6 +3440,60 @@ fn standalone_module_failure_cases() {
             expected: "unknown",
         },
         Row {
+            label: "same-named source module",
+            target: "-p shipping --test it",
+            names: &["sibling::broken"],
+            failed_count: 1,
+            frozen: false,
+            shared: false,
+            expected: "untouched",
+        },
+        Row {
+            label: "fixture text in strings and comments",
+            target: "-p shipping --test it",
+            names: &["sibling::broken"],
+            failed_count: 1,
+            frozen: false,
+            shared: false,
+            expected: "untouched",
+        },
+        Row {
+            label: "include of the build output",
+            target: "-p shipping --test it",
+            names: &["sibling::broken"],
+            failed_count: 1,
+            frozen: false,
+            shared: false,
+            expected: "untouched",
+        },
+        Row {
+            label: "literal include",
+            target: "-p shipping --test it",
+            names: &["sibling::broken"],
+            failed_count: 1,
+            frozen: false,
+            shared: false,
+            expected: "unknown",
+        },
+        Row {
+            label: "unknown include",
+            target: "-p shipping --test it",
+            names: &["sibling::broken"],
+            failed_count: 1,
+            frozen: false,
+            shared: false,
+            expected: "unknown",
+        },
+        Row {
+            label: "manifest path",
+            target: "-p shipping --test it",
+            names: &["sibling::broken"],
+            failed_count: 1,
+            frozen: false,
+            shared: false,
+            expected: "unknown",
+        },
+        Row {
             label: "missing failure names",
             target: "-p shipping --test it",
             names: &[],
@@ -3275,6 +3544,37 @@ fn standalone_module_failure_cases() {
                 format!("{manifest}\n[[test]]\nname = \"it\"\npath = \"tests/it/main.rs\"\n"),
             )
             .unwrap();
+        }
+        // Other files that name the module `foo`: only a path that reaches
+        // `tests/it/foo.rs` keeps the core from sorting its tests.
+        let others: &[(&str, &str)] = match row.label {
+            "same-named source module" => &[
+                ("src/lib.rs", "pub mod foo;\n"),
+                ("src/foo.rs", "pub fn foo() {}\n"),
+            ],
+            "fixture text in strings and comments" => &[(
+                "src/fixtures.rs",
+                "// include!(env!(\"X\"));\npub const A: &str = \"include!(\\\"tests.rs\\\");\";\npub const B: &str = r#\"#[path = \"../tests/it/foo.rs\"]\nmod foo;\"#;\n",
+            )],
+            "include of the build output" => &[(
+                "src/generated.rs",
+                "include!(concat!(env!(\"OUT_DIR\"), \"/foo.rs\"));\n",
+            )],
+            "literal include" => &[("src/foo.rs", "include!(\"../tests/it/foo.rs\");\n")],
+            "unknown include" => &[(
+                "src/foo.rs",
+                "include!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/tests/it/foo.rs\"));\n",
+            )],
+            "manifest path" => &[(
+                "other/Cargo.toml",
+                "[package]\nname = \"other\"\nversion = \"0.1.0\"\n\n[[bin]]\nname = \"other\"\npath = \"../tests/it/foo.rs\"\n",
+            )],
+            _ => &[],
+        };
+        for (path, text) in others {
+            let path = s.top.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
         }
         if row.label == "module referenced from example" {
             std::fs::write(
@@ -3344,8 +3644,12 @@ fn standalone_module_failure_cases() {
         let Verdict::NotReady { message, next } = steps::build(&ctx) else {
             panic!("{}: the failure must refuse", row.label);
         };
-        assert!(
-            !s.state.join("output/build/test-rerun.log").exists(),
+        // Only failed tests outside the module rerun, alone and by name, and only from a
+        // complete report of a command that the pack can name tests for. Here the rerun
+        // fails too.
+        assert_eq!(
+            s.state.join("output/build/test-rerun.log").exists(),
+            row.expected == "untouched" && row.label != "targeted sibling",
             "{}",
             row.label
         );
@@ -3378,6 +3682,13 @@ fn standalone_module_failure_cases() {
         assert_eq!(
             !record.unclassified.is_empty(),
             row.expected == "unknown",
+            "{}: {record:?}",
+            row.label
+        );
+        // Only a record of untouched tests lets `done --test-report` ask the owner.
+        assert_eq!(
+            record.only_untouched(),
+            row.expected == "untouched",
             "{}: {record:?}",
             row.label
         );
