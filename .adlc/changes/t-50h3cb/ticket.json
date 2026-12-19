@@ -1,5 +1,13 @@
 {
-  "decisions": [],
+  "decisions": [
+    {
+      "answer": "If on main, --yes updates to the latest main.",
+      "by": "owner",
+      "id": "D1",
+      "question": "With --yes on a terminal, what happens when the target is older than the installed core? Today a person can answer yes to go back to an older core (crates/adlc-core/src/update.rs, refuse_older).",
+      "specSection": "Done when"
+    }
+  ],
   "id": "T-01MA85DACXDPZFCK9XZN50H3CB",
   "links": {
     "issue": null,
