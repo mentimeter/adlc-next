@@ -271,7 +271,7 @@ the alias prefix in `models.virtualFamilies`. Each alias under it is then its ow
 
 | Key | What it does |
 |---|---|
-| `models` | The model for each strength (`cheap`, `mid`, `frontier`) and role, and the virtual family prefixes (see [model families](#model-families)). `init` writes defaults. |
+| `models` | The model for each strength (`cheap`, `mid`, `frontier`) and role, and the virtual family prefixes (see [model families](#model-families)). `init` writes defaults. `adlc-next start --model <role>=<model>` sets the model of `planner`, `builder` or `fixer` for one run. See [models for one run](contract.md#models-for-one-run). |
 | `mutation.workers` | How many [workers](contract.md#mutation-parallel-workers) run mutants at the same time: from 1 to 8, or `auto` for half of the cores that the process may use. The default is 1, which turns workers off. Only packs that allow workers use them: the TypeScript pack in worker copies, and the Rust pack on its switched build. The core uses at most one worker per core. |
 | `mutation.runawayMinutes` | The estimated time, in whole minutes from 0 to 1440, above which a mutation run [pauses for the owner](contract.md#mutation-runaway-pause) before its first mutant. A run that takes this long beyond its estimate pauses again. The default is two step budgets (normally 50 minutes). Set 0 to pause every fresh run with pending mutants, with no later pause. The core reads this setting from the run's [config commit](contract.md#the-runs-config). |
 | `review.rounds` | Still valid, from 1 to 5, but it does not change a run. Review runs one round of reviewers and proves a fix by the core's checks. |

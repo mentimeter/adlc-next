@@ -1654,9 +1654,25 @@ pub const SPECS: &[Spec] = &[
             req("models", Ty::Obj),
             opt("harness", Ty::Obj),
             req("modelPerDispatch", Ty::Bool),
-            req("expect", Ty::Obj),
+            // More `start` fields, such as `models` for one run (§7.2, "Models for one run").
+            opt("start", Ty::Obj),
+            // The refusal code of `start`. Such a vector has no `expect`.
+            opt("refusal", Ty::NonEmptyStr),
+            // The model question that `start` asks, and the owner's answer to it.
+            opt("question", Ty::Obj),
+            opt("expect", Ty::Obj),
         ],
         check: |v| {
+            if v.get("refusal").is_some() == v.get("expect").is_some() {
+                return Err("give exactly one of refusal and expect".into());
+            }
+            if let Some(question) = v.get("question") {
+                check_fields(
+                    question,
+                    &[req("options", Ty::StrList), req("answer", Ty::NonEmptyStr)],
+                    "question",
+                )?;
+            }
             if let Some(harness) = v.get("harness") {
                 check_fields(
                     harness,
@@ -1668,11 +1684,14 @@ pub const SPECS: &[Spec] = &[
                         req("agents", Ty::StrList),
                         opt("defaultAgent", Ty::NonEmptyStr),
                         opt("sessionModel", Ty::NonEmptyStr),
+                        opt("models", Ty::StrList),
                     ],
                     "harness",
                 )?;
             }
-            let expected = &v["expect"];
+            let Some(expected) = v.get("expect") else {
+                return Ok(());
+            };
             let nullable = |name| {
                 if expected[name].is_null() {
                     Ty::Null
@@ -1693,6 +1712,8 @@ pub const SPECS: &[Spec] = &[
                     req("unmappedFields", Ty::StrList),
                     // Text that the reason of the `model` entry of `unmapped` contains.
                     opt("modelReasonContains", Ty::NonEmptyStr),
+                    // The run's `overrides`, as key to value.
+                    opt("overrides", Ty::Obj),
                 ],
                 "expect",
             )?;

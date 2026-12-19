@@ -45,6 +45,16 @@ test("forwards provider base without credentials, query or fragment", async t =>
       await fake.drive({ args: { action: "next" } });
       assert.deepEqual(requests.at(-1).harness, expected);
     }
+    // The provider's family/name model ids go in the report; other keys stay out.
+    for (const [models, listed] of [
+      [{ "acme/big": {}, "small": {}, "globex/x y": {} }, ["acme/big"]],
+      [{ "small": {} }, undefined],
+      [undefined, undefined],
+    ]) {
+      fake.ctx.provider.get = async () => ({ models });
+      await fake.drive({ args: { action: "next" } });
+      assert.deepEqual(requests.at(-1).harness, listed ? { ...expected, models: listed } : expected);
+    }
     fake.ctx.provider.get = async () => { throw new Error("unavailable"); };
     await fake.drive({ args: { action: "next" } });
     assert.deepEqual(requests.at(-1).harness, expected);

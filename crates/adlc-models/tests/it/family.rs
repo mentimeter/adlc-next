@@ -353,3 +353,38 @@ fn invalid_virtual_families_are_refused() {
             .is_empty()
     );
 }
+
+#[test]
+fn run_models_set_work_roles_and_reviewers_follow_the_run_builder() {
+    // The reviewer's first mid model shares the family of the configured builder, so it moves
+    // to globex. A run builder from globex keeps the reviewer on acme.
+    let cfg = ModelsConfig::from_config_json(Some(r#"{"models":{"strengths":{"cheap":"acme/c","mid":["acme/m","globex/m"],"frontier":"acme/f"},"roles":{"builder":"acme/b","reviewer":{"strength":"mid"}}}}"#)).unwrap();
+    for (run, role, expected) in [
+        (vec![], Role::Builder, "acme/b"),
+        (vec![("builder", "globex/x")], Role::Builder, "globex/x"),
+        (vec![("builder", "globex/x")], Role::Planner, "acme/f"),
+        (vec![("planner", "globex/x")], Role::Planner, "globex/x"),
+        (vec![("fixer", "globex/x")], Role::Fixer, "globex/x"),
+        (vec![("builder", "globex/x")], Role::Fixer, "acme/m"),
+        // Only work roles take a run model.
+        (vec![("judge", "globex/x")], Role::Judge, "acme/c"),
+        (vec![], Role::Reviewer("tests".into()), "globex/m"),
+        (
+            vec![("builder", "globex/x")],
+            Role::Reviewer("tests".into()),
+            "acme/m",
+        ),
+    ] {
+        let run: std::collections::BTreeMap<String, String> = run
+            .into_iter()
+            .map(|(role, id)| (role.to_string(), id.to_string()))
+            .collect();
+        let builder = resolve_for_run(&cfg, &Role::Builder, &run);
+        let got = if matches!(role, Role::Reviewer(_)) {
+            resolve_reviewer(&cfg, &role, &builder)
+        } else {
+            resolve_for_run(&cfg, &role, &run)
+        };
+        assert_eq!(got.model.as_str(), expected, "{run:?} {role:?}");
+    }
+}

@@ -526,6 +526,18 @@ impl Engine {
             .questions
             .iter()
             .find(|q| crate::links::hosts::is_question(&q.id));
+        // A model that the owner named waits for the owner (contract §7.2, "Models for one
+        // run").
+        let model_question = st
+            .questions
+            .iter()
+            .find(|q| crate::run_models::is_question(&q.id));
+        if let Some(question) = model_question {
+            instruction = format!(
+                "Show the owner question {} as written, with its options numbered from 1. Submit their reply word for word with answer {}. Do not pick a model for them and do not dispatch a planner or change files.",
+                question.id, question.id
+            );
+        }
         if let Some(question) = host_question {
             instruction = format!(
                 "Show the owner question {} as written, with its options numbered from 1. Submit their reply word for word with answer {}. Do not open the links it names, do not read the issue's links and do not dispatch a planner or change files.",
@@ -545,6 +557,7 @@ impl Engine {
                     && !test_command_question
                     && !issue_question
                     && host_question.is_none()
+                    && model_question.is_none()
                     && !review_rebuild
                     && !handover_open
                     && !selecting_tests
@@ -849,11 +862,15 @@ impl Engine {
                         "Use a supported model role for the step dispatch.",
                     )
                 })?;
-                let builder = adlc_models::resolve(&config, &adlc_models::Role::Builder);
+                // A work role takes the model that the owner set for this run. Reviewers keep
+                // the config, and compare families with the builder of this run.
+                let run_models = st.run_models();
+                let builder =
+                    adlc_models::resolve_for_run(&config, &adlc_models::Role::Builder, &run_models);
                 let resolution = if matches!(role, adlc_models::Role::Reviewer(_)) {
                     adlc_models::resolve_reviewer(&config, &role, &builder)
                 } else {
-                    adlc_models::resolve(&config, &role)
+                    adlc_models::resolve_for_run(&config, &role, &run_models)
                 };
                 let mut dispatch = resolution.dispatch(&brief, harness.as_ref());
                 if let Some(note) = &resolution.note {

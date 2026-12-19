@@ -190,6 +190,16 @@ fn usage_errors_exit_2() {
         &["start", "--grant"],
         &["start", "--artifacts"],
         &["start", "--diagram"],
+        &["start", "--model"],
+        &["start", "--set", "pullRequest.draft=true", "Add a note"],
+        &[
+            "start",
+            "--model",
+            "builder=acme/big",
+            "--set",
+            "models.builder=acme/small",
+            "Add a note",
+        ],
         &["answer", "q"],
         &["answer", "q", "--reply"],
         &["answer", "q", "text", "--reply", "words"],
@@ -420,6 +430,13 @@ fn start_sets_the_artifacts_level_of_one_run() {
     let (code, refused) = run(&repo, &["start", "--diagram", "all", "Add a note"]);
     assert_eq!(code, 1, "{refused}");
     assert_eq!(refused["refusal"]["code"], "bad-request", "{refused}");
+    // The plain CLI reports no modelPerDispatch, so the harness chooses each model.
+    for model in ["planner=acme/big", "big", "reviewer.security=acme/big"] {
+        let (code, refused) = run(&repo, &["start", "--model", model, "Add a note"]);
+        assert_eq!(code, 1, "{refused}");
+        assert_eq!(refused["refusal"]["code"], "bad-request", "{refused}");
+    }
+    assert!(!repo.join(".adlc/changes").exists());
     let (code, started) = run(
         &repo,
         &[

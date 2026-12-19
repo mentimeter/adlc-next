@@ -681,6 +681,13 @@ function agentTool(ctx, { ask, checking, cancelled, look, calls, undo, titles, t
         },
         kind: text(), reason: text(), artifacts: { ...text(), enum: ["off", "complex", "most", "every"] },
         diagram: { ...text(), enum: ["off", "complex", "most", "every"] },
+        // The owner's words for a model, by work role. The core matches them; the agent does not pick an id.
+        models: {
+          type: "object",
+          additionalProperties: text(),
+          description: "Only for start, and only when the owner names a model: the owner's words for the model, "
+            + "under planner, builder or fixer, or under * when they name no role. Pass their words; do not pick or look up a model id yourself.",
+        },
         // The agent's own summary of the chat. The request stays the owner's words. The last sentences are the
         // core's hint for a start with no request.
         context: {
@@ -767,8 +774,11 @@ export function pollCheckTitle(ctx, ask, checking, titles, sessionID, run, call,
   return stop;
 }
 
-// The `harness` report of start and next: the session's model provider and, when OpenCode gives it within
-// 2 s, the origin and path of the provider's base URL.
+// The most model ids that a harness report lists; the core refuses more.
+const MAX_MODELS = 2000;
+
+// The `harness` report of start and next: the session's model provider and, when OpenCode gives them within
+// 2 s, the origin and path of the provider's base URL and the provider's family/name model ids.
 async function harness(ctx, look, sessionID) {
   const { model } = await look(sessionID), providerID = model?.providerID ?? ctx.options?.modelProvider;
   const report = { modelProvider: providerID, modelNaming: "provider-prefix", agents: ["general"], defaultAgent: "general" };
@@ -777,11 +787,14 @@ async function harness(ctx, look, sessionID) {
     const wait = new Promise(resolve => {
       timer = setTimeout(resolve, 2000);
     });
-    const base = (await Promise.race([ctx.provider?.get({ providerID }), wait]))?.settings?.baseURL;
+    const provider = await Promise.race([ctx.provider?.get({ providerID }), wait]);
+    const base = provider?.settings?.baseURL;
     if (typeof base === "string") {
       const u = new URL(base);
       report.modelBaseURL = u.origin + u.pathname;
     }
+    const ids = Object.keys(provider?.models ?? {}).filter(id => /^[^\s/]+\/\S+$/.test(id));
+    if (ids.length > 0 && ids.length <= MAX_MODELS) report.models = ids;
   } catch {
   } finally {
     clearTimeout(timer);

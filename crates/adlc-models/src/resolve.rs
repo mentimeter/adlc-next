@@ -53,6 +53,39 @@ pub fn resolve(cfg: &ModelsConfig, role: &Role) -> Resolution {
     }
 }
 
+/// The work roles whose model the owner can set for one run (contract §7.2, "Models for one
+/// run"). Reviewer, verifier, second-opinion, approver and judge models stay with the run base.
+pub const WORK_ROLES: [&str; 3] = ["planner", "builder", "fixer"];
+
+/// The role's model for this run: the owner's model when `models` names the role, else the
+/// models config. `models` maps a work role to a model id.
+pub fn resolve_for_run(
+    cfg: &ModelsConfig,
+    role: &Role,
+    models: &std::collections::BTreeMap<String, String>,
+) -> Resolution {
+    let name = role.as_str();
+    let chosen = WORK_ROLES
+        .contains(&name.as_str())
+        .then(|| models.get(&name))
+        .flatten()
+        .and_then(|id| ModelId::parse(id).ok());
+    let Some(model) = chosen else {
+        return resolve(cfg, role);
+    };
+    Resolution {
+        role: role.clone(),
+        family: cfg.family(&model),
+        model,
+        strength: None,
+        effort: None,
+        timeout: role.default_strength().timeout(),
+        same_family: false,
+        note: None,
+        fallback: crate::config::RoleFallback::Off,
+    }
+}
+
 pub fn resolve_reviewer(cfg: &ModelsConfig, role: &Role, builder: &Resolution) -> Resolution {
     let mut reviewer = resolve(cfg, role);
     if !matches!(role, Role::Reviewer(_)) || reviewer.family != builder.family {

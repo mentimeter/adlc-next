@@ -91,7 +91,8 @@ pub(crate) fn decide(
     let Ok(models) = adlc_models::ModelsConfig::from_config_json(config.as_deref()) else {
         return Ok(Verdict::Escalate("config"));
     };
-    let planner = adlc_models::resolve(&models, &Role::Planner);
+    // The approver never shares the family of the planner that this run used.
+    let planner = adlc_models::resolve_for_run(&models, &Role::Planner, &st.run_models());
     let Ok(resolution) = adlc_models::resolve_approver(&models, &planner) else {
         return Ok(Verdict::Escalate("planner-family"));
     };

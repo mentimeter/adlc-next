@@ -101,6 +101,7 @@ pub mod run_attention;
 mod run_config;
 mod run_documents;
 mod run_merge;
+mod run_models;
 pub mod run_record;
 mod run_signer;
 pub mod run_stats;

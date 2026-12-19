@@ -423,6 +423,23 @@ impl Engine {
         };
         let capabilities = adapter::parse_capabilities(obj.get("capabilities"))?;
         let harness = adapter::parse_harness(obj.get("harness"))?;
+        // The owner's words for the model of a work role, for this run only (contract §7.2,
+        // "Models for one run").
+        let named_models = crate::run_models::parse(obj)?;
+        let harness_models = harness
+            .as_ref()
+            .map(|h| h.models.clone())
+            .unwrap_or_default();
+        if !named_models.is_empty()
+            && self.eval.is_none()
+            && capabilities.get("modelPerDispatch") != Some(&true)
+        {
+            return Err(Refusal::new(
+                "bad-request",
+                "This harness chooses the model of each subagent itself, so a run cannot set one.",
+                "Start again without models, and tell the owner that the harness's own model setting chooses the model.",
+            ));
+        }
         let harness_base_gateway = if approved_work.is_some() {
             obj.get("_pendingHarnessBaseGateway")
                 .and_then(Value::as_bool)
@@ -593,14 +610,20 @@ impl Engine {
                             &mut reply,
                             text,
                             &[
-                                ("artifacts", artifacts.as_deref()),
-                                ("diagram", diagram.as_deref()),
+                                ("artifacts", artifacts.as_deref().map(Value::from)),
+                                ("diagram", diagram.as_deref().map(Value::from)),
+                                (
+                                    crate::run_models::FIELD,
+                                    obj.get(crate::run_models::FIELD)
+                                        .filter(|_| !named_models.is_empty())
+                                        .cloned(),
+                                ),
                                 (
                                     crate::start_context::FIELD,
                                     crate::start_context::carried(
                                         obj.get(crate::start_context::FIELD),
                                     )
-                                    .as_deref(),
+                                    .map(Value::from),
                                 ),
                             ],
                         );
@@ -1144,6 +1167,7 @@ impl Engine {
                 review_autofix: None,
                 pull_request_artifacts: artifacts,
                 plan_diagram: diagram,
+                overrides: vec![],
             };
             // The run fixes its autofix level now, so a later change of a setting cannot
             // change it (contract §6, "Review: rounds").
@@ -1228,6 +1252,16 @@ impl Engine {
             // Eval runs stay hermetic: they list no links, so no link rule applies.
             if self.table.steps().iter().any(|s| s.dispatch.is_some()) {
                 Self::save_links(&mut st, repo, &dir)?;
+            }
+            // Eval runs keep the models config.
+            if !st.eval && !named_models.is_empty() {
+                let step = crate::state::step_id(&dir, st.open).unwrap_or_else(|| "start".into());
+                let placed = crate::run_models::place(&named_models, &harness_models, &step);
+                crate::run_models::apply(&mut st.overrides, placed.set);
+                if let Some(question) = placed.question {
+                    st.questions.push(question);
+                    st.waiting_for = WaitingFor::Owner;
+                }
             }
             let base_notice = crate::signals::start(
                 repo,

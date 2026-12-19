@@ -64,10 +64,14 @@ pub fn command_text(arguments: &str) -> String {
 
 /// Adds the `start` fields that a hand-off reply must carry to the next `start`, as one JSON
 /// line before the request at the end of the text. Each value stays word for word.
-pub(super) fn keep_start_fields(reply: &mut Value, request: &str, fields: &[(&str, Option<&str>)]) {
+pub(super) fn keep_start_fields(
+    reply: &mut Value,
+    request: &str,
+    fields: &[(&str, Option<Value>)],
+) {
     let kept: Map<String, Value> = fields
         .iter()
-        .filter_map(|(name, value)| value.map(|value| ((*name).to_owned(), json!(value))))
+        .filter_map(|(name, value)| value.clone().map(|value| ((*name).to_owned(), value)))
         .collect();
     if kept.is_empty() {
         return;

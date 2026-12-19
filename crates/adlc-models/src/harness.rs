@@ -10,7 +10,13 @@ pub struct Harness {
     pub default_agent: Option<String>,
     /// The model the harness runs dispatches on when it cannot pick one per dispatch.
     pub session_model: Option<String>,
+    /// The model ids that the harness can run, as gateway ids. A model that the owner names
+    /// for a run is matched against them. The core does not store the list.
+    pub models: Vec<String>,
 }
+
+/// The most model ids that a `harness` report may list.
+pub const MAX_MODELS: usize = 2000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModelNaming {
@@ -32,11 +38,12 @@ impl Harness {
                 "agents",
                 "defaultAgent",
                 "sessionModel",
+                "models",
             ]
             .contains(&field.as_str())
             {
                 return Err(invalid(format!(
-                    "unknown field `{field}`, expected one of `modelProvider`, `modelBaseURL`, `modelNaming`, `agents`, `defaultAgent`, `sessionModel`"
+                    "unknown field `{field}`, expected one of `modelProvider`, `modelBaseURL`, `modelNaming`, `agents`, `defaultAgent`, `sessionModel`, `models`"
                 )));
             }
         }
@@ -71,6 +78,33 @@ impl Harness {
                     .ok_or_else(|| invalid("`agents` must be a list of text".into()))
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let mut models = match object.get("models") {
+            None | Some(Value::Null) => vec![],
+            Some(Value::Array(list)) => list
+                .iter()
+                .map(|model| {
+                    model
+                        .as_str()
+                        .filter(|id| crate::ModelId::parse(id).is_ok())
+                        .map(str::to_string)
+                        .ok_or_else(|| {
+                            invalid("`models` must be a list of family/name model ids".into())
+                        })
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+            Some(_) => {
+                return Err(invalid(
+                    "`models` must be a list of family/name model ids".into(),
+                ));
+            }
+        };
+        if models.len() > MAX_MODELS {
+            return Err(invalid(format!(
+                "`models` lists more than {MAX_MODELS} ids"
+            )));
+        }
+        models.sort();
+        models.dedup();
         let report = Self {
             model_provider: optional_text("modelProvider")?,
             model_base_url: optional_text("modelBaseURL")?.and_then(|base| normalize_base(&base)),
@@ -78,6 +112,7 @@ impl Harness {
             agents,
             default_agent: optional_text("defaultAgent")?,
             session_model: optional_text("sessionModel")?,
+            models,
         };
         let name = |s: &str| !s.is_empty() && !s.chars().any(char::is_whitespace);
         if report

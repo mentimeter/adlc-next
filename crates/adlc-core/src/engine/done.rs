@@ -1530,6 +1530,7 @@ impl Engine {
                     )?);
                     evidence.extend(crate::statements::gate_record_evidence(repo, st)?);
                     evidence.extend(crate::grant::evidence(repo, st)?);
+                    evidence.extend(crate::run_models::evidence(repo, st)?);
                     evidence.extend(crate::run_signer::evidence(repo, st)?);
                     evidence.extend(crate::learn::evidence(repo, st)?);
                     let signals = crate::signals::signal_ids(&dir, &self.table)?;

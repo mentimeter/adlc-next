@@ -61,10 +61,57 @@ fn dispatch_vectors_pass_over_serve() {
         if let Some(harness) = v.get("harness") {
             request["harness"] = harness.clone();
         }
+        for (field, value) in v["start"].as_object().into_iter().flatten() {
+            request[field] = value.clone();
+        }
         let reply = model.one(Call::send_with("start", request));
+        if let Some(code) = v.get("refusal") {
+            assert_eq!(reply["refusal"]["code"], *code, "{v}: {reply}");
+            continue;
+        }
         assert_eq!(reply["ok"], true, "{v}: {reply}");
-        let dispatch = &reply["dispatch"];
+        let run = reply["run"].as_str().unwrap().to_string();
+        let reply = match v.get("question") {
+            None => reply,
+            Some(asked) => {
+                assert!(reply["dispatch"].is_null(), "{v}: {reply}");
+                let question = reply["questions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|q| q["id"].as_str().unwrap().starts_with("model-"))
+                    .unwrap_or_else(|| panic!("{v}: no model question: {reply}"));
+                assert_eq!(question["options"], asked["options"], "{v}: {reply}");
+                let answered = model.one(Call::send_with(
+                    "answer",
+                    json!({"question":question["id"],"text":asked["answer"]}),
+                ));
+                assert_eq!(answered["ok"], true, "{v}: {answered}");
+                model.one(Call::send("next"))
+            }
+        };
         let expected = &v["expect"];
+        let state: Value = serde_json::from_str(
+            &std::fs::read_to_string(
+                model
+                    .repo
+                    .join(format!(".git/adlc-next/runs/{run}/state.json")),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let overrides: serde_json::Map<String, Value> = state["overrides"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|o| (o["key"].as_str().unwrap().to_string(), o["value"].clone()))
+            .collect();
+        assert_eq!(
+            Value::Object(overrides),
+            expected.get("overrides").cloned().unwrap_or(json!({})),
+            "{v}: {state}"
+        );
+        let dispatch = &reply["dispatch"];
         for field in ["gatewayModel", "role", "model", "agent", "effort", "title"] {
             assert!(
                 dispatch.get(field).is_some(),
