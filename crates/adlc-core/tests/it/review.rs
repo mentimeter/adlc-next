@@ -1255,6 +1255,12 @@ fn a_waiting_verifier_keeps_an_earlier_count() {
     refuse_invalid();
     assert_eq!(ask(&engine, "next")["waitingFor"], "agent");
     refuse_invalid();
+    // The earlier count ends the first set of tries: the core retries the step itself.
+    assert_eq!(crate::support::auto_retries(&repo.top, &run, "review"), 1);
+    assert_eq!(ask(&engine, "next")["waitingFor"], "agent");
+    for _ in 0..adlc_core::engine::FLAIL_LIMIT {
+        refuse_invalid();
+    }
     assert_eq!(
         review_handover(&ask(&engine, "next"))["options"],
         json!(["retry", "stop"])
@@ -1363,27 +1369,36 @@ fn waits_past_the_limit_count_as_tries() {
             assert!(next["questions"].is_null(), "{next}");
             assert_eq!(ask(&engine, "status")["flail"]["count"], 0);
         };
-        for _ in 0..10 {
-            wait_without_a_try();
-        }
-        for count in 1..=adlc_core::engine::FLAIL_LIMIT {
-            let reply = ask(&engine, "done");
-            assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
-            assert!(
-                reply["refusal"]["message"]
-                    .as_str()
-                    .unwrap()
-                    .contains("after many checks"),
-                "{reply}"
-            );
-            assert_eq!(ask(&engine, "status")["flail"]["count"], count);
-            let next = ask(&engine, "next");
-            if count < adlc_core::engine::FLAIL_LIMIT {
-                assert_eq!(next["waitingFor"], "agent", "{next}");
-                assert!(next["questions"].is_null(), "{next}");
-            } else {
-                assert_eq!(review_handover(&next)["options"], json!(["retry", "stop"]));
+        // The first set of tries ends in the automatic retry, which also clears the waits.
+        // The second set ends in the handover.
+        for set in 0..2 {
+            for _ in 0..10 {
+                wait_without_a_try();
             }
+            for count in 1..=adlc_core::engine::FLAIL_LIMIT {
+                let reply = ask(&engine, "done");
+                assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+                assert!(
+                    reply["refusal"]["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("after many checks"),
+                    "{reply}"
+                );
+                let retried = set == 0 && count == adlc_core::engine::FLAIL_LIMIT;
+                assert_eq!(
+                    ask(&engine, "status")["flail"]["count"],
+                    if retried { 0 } else { count }
+                );
+                let next = ask(&engine, "next");
+                if count < adlc_core::engine::FLAIL_LIMIT || retried {
+                    assert_eq!(next["waitingFor"], "agent", "{next}");
+                    assert!(next["questions"].is_null(), "{next}");
+                } else {
+                    assert_eq!(review_handover(&next)["options"], json!(["retry", "stop"]));
+                }
+            }
+            assert_eq!(crate::support::auto_retries(&repo.top, &run, "review"), 1);
         }
 
         assert_eq!(answer_review(&engine, "retry")["waitingFor"], "agent");
@@ -1692,20 +1707,26 @@ fn an_empty_fix_hands_over_after_three_tries() {
     assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
     verdict(&repo, &run, "confirmed");
     assert_eq!(ask(&engine, "done")["dispatch"]["role"], "fixer");
-    for _ in 0..2 {
-        let refused = ask(&engine, "done");
-        assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
-        assert!(
-            refused["refusal"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("made no change"),
-            "{refused}"
-        );
-        let next = ask(&engine, "next");
-        assert_eq!(next["waitingFor"], "agent", "{next}");
-        assert!(next["questions"].is_null(), "{next}");
-    }
+    let empty_fix = |tries: usize| {
+        for _ in 0..tries {
+            let refused = ask(&engine, "done");
+            assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+            assert!(
+                refused["refusal"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("made no change"),
+                "{refused}"
+            );
+            let next = ask(&engine, "next");
+            assert_eq!(next["waitingFor"], "agent", "{next}");
+            assert!(next["questions"].is_null(), "{next}");
+        }
+    };
+    // The first set of tries ends in the automatic retry, with no owner question.
+    empty_fix(3);
+    assert_eq!(crate::support::auto_retries(&repo.top, &run, "review"), 1);
+    empty_fix(2);
     let third = ask(&engine, "done");
     assert_eq!(third["refusal"]["code"], "not-ready", "{third}");
     assert!(
@@ -2536,16 +2557,23 @@ fn a_reviewer_cut_off_at_its_step_limit_hands_over_and_is_never_clean() {
         repo.write(path, text);
     }
     commit(&repo);
-    for _ in 0..3 {
-        let refused = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
-        assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
-        assert!(
-            refused["refusal"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("reviewer.correctness did not state that its review finished"),
-            "{refused}"
-        );
+    // The first set of tries ends in the automatic retry, the second in the handover.
+    for set in 0..2 {
+        for _ in 0..3 {
+            let refused = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
+            assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+            assert!(
+                refused["refusal"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("reviewer.correctness did not state that its review finished"),
+                "{refused}"
+            );
+        }
+        assert_eq!(crate::support::auto_retries(&repo.top, &run, "review"), 1);
+        if set == 0 {
+            assert_eq!(ask(&engine, "next")["waitingFor"], "agent");
+        }
     }
     let question = review_handover(&ask(&engine, "next")).clone();
     assert!(

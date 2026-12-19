@@ -13,7 +13,7 @@ fn answer(model: &mut Model, id: &str, text: &str) -> Value {
 }
 
 fn questions() -> (Model, String) {
-    let mut model = Model::builtin("plan-hygiene-questions");
+    let mut model = Model::asking_first("plan-hygiene-questions");
     let started = model.one(Call::send_with("start", json!({"request":"Export rows"})));
     let run = started["run"].as_str().unwrap().to_owned();
     let run_folder = adlc_evidence::run_folder::name(&run, None);

@@ -1566,6 +1566,7 @@ fn finish(
         st.planner = None;
         st.flail.clear();
         st.setup_refusals.clear();
+        st.auto_retried.clear();
         st.waits.clear();
         st.plan_problems.clear();
         st.shown_questions.clear();

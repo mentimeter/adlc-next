@@ -231,6 +231,7 @@ impl Engine {
                             question.text.push_str(&crate::away::notice(st));
                             question.text.push_str(&crate::proxy_answer::notice(st));
                             question.text.push_str(&crate::agent_question::notice(st));
+                            question.text.push_str(&crate::recommended::notice(st));
                         }
                         if crate::test_command::is_legacy_handover(&question)
                             && !st.test_command_recovery
@@ -1182,6 +1183,21 @@ impl Engine {
         if step == "plan-approval" {
             let instruction = packet["instruction"].as_str().unwrap_or_default();
             packet["instruction"] = json!(approval_text(repo, st, instruction));
+        }
+        // The owner can change a recommended answer at the approval (contract §7.2,
+        // "Recommended answers").
+        if step == "plan-approval"
+            && !st.eval
+            && st.status == RunStatus::Open
+            && st.questions.iter().any(|q| q.id.starts_with("approval-"))
+            && crate::recommended::changeable(st)
+        {
+            let instruction = packet["instruction"].as_str().unwrap_or_default();
+            packet["instruction"] = json!(format!(
+                "{} {}",
+                instruction.trim_end(),
+                crate::recommended::CHANGE
+            ));
         }
         // The plan diagram beside the approval request (contract §7.2, "Packet field:
         // `planDiagram`"). A plan review that blocks approval shows no request, so no diagram.

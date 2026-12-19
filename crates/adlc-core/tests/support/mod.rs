@@ -20,6 +20,48 @@ pub fn run_file_text(repo: &std::path::Path, run: &str, file: &str) -> String {
     format!("{}/.git/adlc-next/runs/{run}/{file}", repo.display())
 }
 
+/// The number of automatic retries that the core recorded at `step` of `run` in `repo`
+/// (contract §7.2, "Rules for `done`: the automatic retry"). It counts the `auto-retry` events
+/// of the core in the run log. The run state must name the step when the count is not zero.
+pub fn auto_retries(repo: &std::path::Path, run: &str, step: &str) -> usize {
+    let discovered = adlc_core::git::discover(repo).unwrap();
+    let dir = adlc_core::state::run_dir(&discovered.common_dir, run);
+    let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap_or_default();
+    let count = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|event| {
+            event["event"] == "auto-retry" && event["by"] == "core" && event["step"] == step
+        })
+        .count();
+    let st = adlc_core::state::load(&discovered.common_dir, run).unwrap();
+    assert_eq!(st.auto_retried.contains(step), count > 0, "{log}");
+    count
+}
+
+/// Runs out of tries once at `step` of `run` in `repo`, with `done` calls from `session`. The
+/// core retries the step itself and asks no one (contract §7.2, "Rules for `done`: the
+/// automatic retry"). Returns the status after the retry.
+pub fn spend_the_automatic_retry(
+    engine: &adlc_core::engine::Engine,
+    session: &str,
+    repo: &std::path::Path,
+    run: &str,
+    step: &str,
+) -> serde_json::Value {
+    for _ in 0..adlc_core::engine::FLAIL_LIMIT {
+        handle(engine, &serde_json::json!({"op":"done","session":session}));
+    }
+    assert_eq!(auto_retries(repo, run, step), 1);
+    let status = handle(
+        engine,
+        &serde_json::json!({"op":"status","session":session}),
+    );
+    assert_eq!(status["status"], "open", "{status}");
+    assert_eq!(status["waitingFor"], "agent", "{status}");
+    status
+}
+
 /// Tools the core finds through its trusted lookup. That lookup skips every PATH folder
 /// inside a checkout, including Cargo's target folder, so a fake one there never runs.
 pub const TRUSTED_TOOLS: [&str; 4] = ["git", "gh", "curl", "ssh-keygen"];
