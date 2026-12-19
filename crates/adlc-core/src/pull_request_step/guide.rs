@@ -184,6 +184,9 @@ pub(crate) fn caveats(top: &Path, dir: &Path, run: &str, without_you: Option<&st
     {
         lines.push(caveat);
     }
+    if let Some(caveat) = super::early_draft::caveat(dir) {
+        lines.push(caveat);
+    }
     if let Some(items) = without_you {
         lines.push(format!(
             "Decided without the owner, by the human gate policy or an away answer: {items}."

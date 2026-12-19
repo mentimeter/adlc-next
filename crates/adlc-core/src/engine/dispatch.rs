@@ -1499,6 +1499,19 @@ impl Engine {
                     announce_publication(&repo, announce);
                 },
             );
+            // Before the first review step, the core opens a draft pull request (contract §6,
+            // "`pull-request`: the early draft"). Personal settings that cannot be read open
+            // none, because they may hold the pull request.
+            let hold = settings
+                .as_ref()
+                .is_none_or(|read| !read.as_ref().is_ok_and(|s| !s.pull_request_hold));
+            if reply["ok"] != false
+                && let Some(step) = self.open_step(&st, &repo)
+            {
+                crate::pull_request_step::early_draft::after_done(
+                    &repo, &st, step.id, hold, &mut reply,
+                );
+            }
         }
         if matches!(op, "next" | "done" | "status") {
             crate::approve::tell_approval(&dir, &mut reply);

@@ -710,9 +710,7 @@ impl Engine {
             && obj.get("question").is_none_or(Value::is_null)
             && let Some(text) = description(obj)?
         {
-            let open_pull = crate::team_review::stored(&dir)
-                .and_then(|review| review.draft)
-                .map(|pull| pull.number);
+            let open_pull = crate::pull_request_step::opened_draft(&dir).map(|pull| pull.number);
             let save = || {
                 crate::pull_request_step::guide::save_description(
                     &repo.top, &dir, &st.run, text, open_pull,

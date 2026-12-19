@@ -75,6 +75,8 @@ pub struct Settings {
     pub pull_request_description: Option<DescriptionChoice>,
     pub pull_request_title_rule: String,
     pub pull_request_description_rule: String,
+    /// The personal `commit.subjectRule`: a sentence that the builder applies to commit subjects.
+    pub commit_subject_rule: String,
     pub branch_name_rule: String,
     pub session_title_rule: String,
     pub task_name_rule: String,
@@ -105,6 +107,7 @@ impl Default for Settings {
             pull_request_description: None,
             pull_request_title_rule: String::new(),
             pull_request_description_rule: String::new(),
+            commit_subject_rule: String::new(),
             branch_name_rule: String::new(),
             session_title_rule: DEFAULT_SESSION_TITLE_RULE.into(),
             task_name_rule: DEFAULT_TASK_NAME_RULE.into(),
@@ -283,7 +286,7 @@ fn definitions() -> Vec<Definition> {
         Definition {
             key: "pullRequest.draft",
             title: "📝 Draft or ready",
-            meaning: "When the run ends, should the pull request be ready for review, or stay a draft?",
+            meaning: "The pull request opens as a draft before review. When the run ends, should it be ready for review, or stay a draft?",
             default: json!(false),
             options: vec![
                 option(
@@ -386,12 +389,17 @@ fn definitions() -> Vec<Definition> {
         text(
             "pullRequest.titleRule",
             "✏️ PR title rule",
-            "Type a rule for pull request titles, for example \"Start the summary with a verb\". Commit subjects keep the conventional commit form. An empty answer clears it.",
+            "Type a rule for pull request titles, for example \"Start the summary with a verb\". The repository's own title rule wins over it. Commit subjects keep the conventional commit form. An empty answer clears it.",
         ),
         text(
             "pullRequest.descriptionRule",
             "🧾 PR description rule",
             "Type a rule for pull request descriptions, for example \"Lead with the user\". It never removes a heading of the repository's template. An empty answer clears it.",
+        ),
+        text(
+            "commit.subjectRule",
+            "🧷 Commit subject rule",
+            "Type a rule for commit subjects, for example \"Name the ticket in the scope\". Subjects keep the conventional commit form, and the repository's commit pattern wins over it. An empty answer clears it.",
         ),
         text(
             "branch.nameRule",
@@ -932,6 +940,7 @@ impl Settings {
                     )?),
                     pull_request_title_rule: text("pullRequest.titleRule")?,
                     pull_request_description_rule: text("pullRequest.descriptionRule")?,
+                    commit_subject_rule: text("commit.subjectRule")?,
                     branch_name_rule: text("branch.nameRule")?,
                     session_title_rule: text("session.titleRule")?,
                     task_name_rule: text("task.nameRule")?,
