@@ -43,9 +43,15 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ("second-opinion", "verifier", "Verify 2nd"),
     ("second-opinion", "fixer", "Fix 2nd"),
     ("*", "judge", "Pick checks"),
+    // The judge that picks related tests at `build` and `static-checks`. A title key only: its
+    // dispatch role is `judge`, so this key keeps its title apart from the judge of the diff.
+    ("*", RELATED_TESTS, "Pick tests"),
     ("*", "approver", "Approve for you"),
     ("*", "eval-owner", "Eval answer"),
 ];
+
+/// The title key of the judge that picks related tests (§11, "Related test selection").
+pub(crate) const RELATED_TESTS: &str = "related-tests";
 
 /// The phase of every reviewer dispatch, also of a pre-review that starts at `mutation`.
 const REVIEW_PHASE: &str = "P5 Review";
@@ -733,6 +739,13 @@ mod tests {
             ("premortem", "premortem", none, "P1 Plan · List risks"),
             ("plan", "judge", none, "P1 Plan · Pick checks"),
             ("build", "judge", none, "P4 Build · Pick checks"),
+            ("build", RELATED_TESTS, none, "P4 Build · Pick tests"),
+            (
+                "static-checks",
+                RELATED_TESTS,
+                none,
+                "P4 Build · Pick tests",
+            ),
             ("plan-approval", "judge", none, "P1 Plan · Read approval"),
             (
                 "plan-approval",

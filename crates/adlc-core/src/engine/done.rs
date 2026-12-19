@@ -258,7 +258,11 @@ impl Engine {
                     .dispatch(brief, harness.as_ref()),
                 None => adlc_models::harness_dispatch(harness.as_ref(), "judge", None, None, brief),
             };
-            value["title"] = json!("Select related tests");
+            value["title"] = json!(crate::session_title::dispatch_title(
+                step,
+                crate::session_title::RELATED_TESTS,
+                crate::session_title::Marks::default(),
+            ));
             value
         };
         let dispatch = (st.capabilities.get("subagents") == Some(&true))

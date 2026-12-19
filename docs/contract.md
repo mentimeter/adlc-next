@@ -22712,7 +22712,7 @@ only`.
 
 - The `done` refusal has the code `judge-dispatch` and spends no try. The core asks the owner no question.
 - When the harness has subagents, the refusal holds a `dispatch` with the role `judge` and the title
-  `Select related tests`. Otherwise its next action tells the current agent to investigate.
+  `P4 Build · Pick tests`. Otherwise its next action tells the current agent to investigate.
 - The brief names the request file `related-tests-pending.json` in the run folder, schema
   `adlc.related-tests-request/1`. The file holds the inputs: the checked tree, a fingerprint of the working changes,
   the run base, the commit of the test-first proof, the changed paths, the files of the tests of test-first with
@@ -25158,6 +25158,7 @@ The actions of child session titles (§7.2, "Packet field: `dispatch`"):
 | `second-opinion` | `fixer` | `Fix 2nd` |
 | Any step | a reviewer | The reviewer ID as words, such as `Correctness`, in phase `P5 Review` |
 | Any step | `judge` | `Pick checks`. The judge at `start` takes the phase of `plan`. |
+| `build`, `static-checks` | `judge` that picks related tests | `Pick tests` |
 | Any step | `approver` | `Approve for you` |
 | Any step | `eval-owner` | `Eval answer` |
 
