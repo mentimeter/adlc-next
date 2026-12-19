@@ -52,7 +52,8 @@ enum Counted {
     Handover(String, String),
 }
 
-/// The causes that get no automatic retry: more tries do not give the checks more time.
+/// The causes that get no automatic retry: a time-out that the same checks would repeat. More
+/// tries do not give the checks more time.
 const NO_AUTO_RETRY: [&str; 4] = [
     adlc_packs::steps::TIMED_OUT_CAUSE,
     "test-timed-out",
@@ -1139,8 +1140,8 @@ impl Engine {
             )),
         };
         // Only a cause that the agent can fix may get an automatic retry. A refusal with an
-        // owner fix waits for the owner. So do a cause that more time would fix and a cause
-        // that waits for an owner decision, such as a red base (contract §7.2, "Rules for
+        // owner fix waits for the owner. So do a time-out that the same checks would repeat and
+        // a cause that waits for an owner decision, such as a red base (contract §7.2, "Rules for
         // `done`: the automatic retry").
         let cause = failure.facts.as_ref().and_then(|f| f.cause.clone());
         let auto = failure.facts.as_ref().is_none_or(|f| f.owner_fix.is_none())
@@ -1148,6 +1149,8 @@ impl Engine {
                 !NO_AUTO_RETRY.contains(&cause) && !handover::OWNER_DECISIONS.contains(&cause)
             })
             && crate::owner_waits::after_planning(step);
+        // The state before this try, so a retry that the log does not record is not saved.
+        let before = auto.then(|| st.clone());
         let counted = Self::count_refusal_unless(st, failure, free, auto, || {
             adlc_packs::changes::checkout_fingerprint_in(&repo.top, Some(&run_dir))
         });
@@ -1155,6 +1158,9 @@ impl Engine {
             Counted::Saved => next,
             Counted::AutoRetried => {
                 if let Err(error) = Self::log_auto_retry(&run_dir, step, code, cause.as_deref()) {
+                    if let Some(before) = before {
+                        *st = before;
+                    }
                     return Refusal::new(
                         "state-io",
                         format!("Cannot record the automatic retry in the run log: {error}."),
@@ -1786,6 +1792,14 @@ impl Engine {
                 ));
             }
             let Some(question) = st.questions.iter().find(|q| q.id == id) else {
+                // A final recommended answer gets the same refusal as in a single answer.
+                if st
+                    .answers
+                    .iter()
+                    .any(|a| a.question == id && a.by == AnswerBy::Recommended)
+                {
+                    return Err(crate::recommended::final_refusal(id));
+                }
                 return Err(Refusal::new(
                     "unknown-question",
                     format!("There is no open question `{id}`. Nothing was recorded."),
@@ -2725,8 +2739,10 @@ fn asks_for_approval(args: &Value) -> bool {
 }
 
 /// The denial of a `question` call that asks for plan approval but is not the core's exact
-/// `approvalPrompt` call: a reworded question, other options or a second question (contract
-/// §8, "The approval prompt guard"). Such a prompt would sign nothing after the click.
+/// `approvalPrompt` call: a reworded question, other options, or a question that the core did
+/// not issue. The core's call has the approval question first, and the fields of the
+/// recommended answers can follow it (contract §8, "The approval prompt guard"). Such a prompt
+/// would sign nothing after the click.
 fn approval_question_denial<'a>(
     runs: &'a [RunState],
     repo: &Repo,

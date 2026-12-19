@@ -543,9 +543,10 @@ pub const SPECS: &[Spec] = &[
             opt("sample", Ty::Str),
             // The run's step list.
             req("steps", Ty::StrList),
-            // `state` only: the open step's index, the run status, the wait state and the ids
-            // of the open questions.
+            // The open step's index. A `question` row without it is at a step after planning
+            // that the row does not name.
             opt("open", Ty::Count),
+            // `state` only: the run status, the wait state and the ids of the open questions.
             opt("status", Ty::OneOf(&["open", "finished", "stopped"])),
             opt(
                 "waitingFor",
@@ -558,7 +559,6 @@ pub const SPECS: &[Spec] = &[
             let question = v["kind"] == "question";
             for (field, wanted) in [
                 ("sample", question),
-                ("open", !question),
                 ("status", !question),
                 ("waitingFor", !question),
                 ("questions", !question),
@@ -566,6 +566,9 @@ pub const SPECS: &[Spec] = &[
                 if v.get(field).is_some() != wanted {
                     return Err(format!("{field} does not fit kind {}", v["kind"]));
                 }
+            }
+            if !question && v.get("open").is_none() {
+                return Err("a state row needs open".into());
             }
             if v.get("pattern").is_some() && !(question && v["expect"]["allowed"] == true) {
                 return Err("pattern is only for an allowed question".into());

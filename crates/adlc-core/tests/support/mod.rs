@@ -39,6 +39,29 @@ pub fn auto_retries(repo: &std::path::Path, run: &str, step: &str) -> usize {
     count
 }
 
+/// Runs out of tries once at `step` of `run` in `repo`, with `done` calls from `session`. The
+/// core retries the step itself and asks no one (contract §7.2, "Rules for `done`: the
+/// automatic retry"). Returns the status after the retry.
+pub fn spend_the_automatic_retry(
+    engine: &adlc_core::engine::Engine,
+    session: &str,
+    repo: &std::path::Path,
+    run: &str,
+    step: &str,
+) -> serde_json::Value {
+    for _ in 0..adlc_core::engine::FLAIL_LIMIT {
+        handle(engine, &serde_json::json!({"op":"done","session":session}));
+    }
+    assert_eq!(auto_retries(repo, run, step), 1);
+    let status = handle(
+        engine,
+        &serde_json::json!({"op":"status","session":session}),
+    );
+    assert_eq!(status["status"], "open", "{status}");
+    assert_eq!(status["waitingFor"], "agent", "{status}");
+    status
+}
+
 /// Tools the core finds through its trusted lookup. That lookup skips every PATH folder
 /// inside a checkout, including Cargo's target folder, so a fake one there never runs.
 pub const TRUSTED_TOOLS: [&str; 4] = ["git", "gh", "curl", "ssh-keygen"];

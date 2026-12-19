@@ -1660,13 +1660,7 @@ fn script_answer_outside_the_options_uses_otherwise() {
 /// it opens no question, so the eval policy answers nothing and spends no retry (contract
 /// §7.5, "Automatic retry (no question)").
 fn spend_the_automatic_retry(e: &Engine, repo: &Path, run: &str) {
-    for _ in 0..adlc_core::engine::FLAIL_LIMIT {
-        ask(e, "done", json!({}));
-    }
-    assert_eq!(support::auto_retries(repo, run, "stub-one"), 1);
-    let status = ask(e, "status", json!({}));
-    assert_eq!(status["status"], "open", "{status}");
-    assert_eq!(status["waitingFor"], "agent", "{status}");
+    let status = support::spend_the_automatic_retry(e, "eval-test", repo, run, "stub-one");
     assert_eq!(status["interventions"], json!({}), "{status}");
     let st = saved(repo, run);
     assert!(st.questions.is_empty() && st.answers.is_empty(), "{status}");

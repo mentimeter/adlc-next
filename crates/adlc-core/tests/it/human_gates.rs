@@ -478,12 +478,7 @@ fn send(engine: &Engine, op: &str) -> Value {
 /// Runs out of tries once. The core retries the step itself before any policy or person
 /// decides a handover (contract §7.2, "Rules for `done`: the automatic retry").
 fn spend_the_automatic_retry(engine: &Engine, repo: &Path, run: &str) {
-    for _ in 0..adlc_core::engine::FLAIL_LIMIT {
-        send(engine, "done");
-    }
-    assert_eq!(support::auto_retries(repo, run, "stub-one"), 1);
-    let status = send(engine, "status");
-    assert_eq!(status["waitingFor"], "agent", "{status}");
+    let status = support::spend_the_automatic_retry(engine, "gates-test", repo, run, "stub-one");
     assert!(status.get("automated").is_none(), "{status}");
 }
 

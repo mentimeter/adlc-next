@@ -2720,6 +2720,11 @@ struct Recommended {
     form: Option<&'static [&'static str]>,
     /// An other option at the second approval, which the core refuses.
     late: Option<(&'static str, &'static str)>,
+    /// A new planner question that the planner's revision adds after the owner's other option.
+    added: Option<Value>,
+    /// The row checks only that the questions wait for the owner, as a run that takes no
+    /// recommendation. Its approval follows another path.
+    only_questions: bool,
     /// The final answer of each question, with who gave it.
     decisions: &'static [(&'static str, &'static str, &'static str)],
     /// How many times the owner waits in planning.
@@ -2747,6 +2752,8 @@ fn the_plan_approval_carries_the_recommended_answers_and_the_owner_wakes_at_most
             other: &[],
             form: None,
             late: None,
+            added: None,
+            only_questions: false,
             decisions: &[("D1", "CSV", "recommended")],
             wakes: 1,
         },
@@ -2761,6 +2768,8 @@ fn the_plan_approval_carries_the_recommended_answers_and_the_owner_wakes_at_most
             other: &[("D1", "TSV")],
             form: None,
             late: None,
+            added: None,
+            only_questions: false,
             decisions: &[("D1", "TSV", "owner")],
             wakes: 2,
         },
@@ -2775,6 +2784,8 @@ fn the_plan_approval_carries_the_recommended_answers_and_the_owner_wakes_at_most
             other: &[],
             form: None,
             late: None,
+            added: None,
+            only_questions: false,
             decisions: &[
                 ("D1", "CSV", "recommended"),
                 ("D2", "Add a header row", "recommended"),
@@ -2792,6 +2803,8 @@ fn the_plan_approval_carries_the_recommended_answers_and_the_owner_wakes_at_most
             other: &[("D1", "TSV")],
             form: None,
             late: Some(("D2", "No header row")),
+            added: None,
+            only_questions: false,
             decisions: &[
                 ("D1", "TSV", "owner"),
                 ("D2", "Add a header row", "recommended"),
@@ -2809,6 +2822,8 @@ fn the_plan_approval_carries_the_recommended_answers_and_the_owner_wakes_at_most
             other: &[("D1", "TSV"), ("D2", "No header row")],
             form: None,
             late: None,
+            added: None,
+            only_questions: false,
             decisions: &[("D1", "TSV", "owner"), ("D2", "No header row", "owner")],
             wakes: 2,
         },
@@ -2823,6 +2838,8 @@ fn the_plan_approval_carries_the_recommended_answers_and_the_owner_wakes_at_most
             other: &[],
             form: Some(&["CSV", ""]),
             late: None,
+            added: None,
+            only_questions: false,
             decisions: &[
                 ("D1", "CSV", "recommended"),
                 ("D2", "Add a header row", "recommended"),
@@ -2840,6 +2857,8 @@ fn the_plan_approval_carries_the_recommended_answers_and_the_owner_wakes_at_most
             other: &[],
             form: Some(&["TSV", "Add a header row"]),
             late: Some(("D2", "No header row")),
+            added: None,
+            only_questions: false,
             decisions: &[
                 ("D1", "TSV", "owner"),
                 ("D2", "Add a header row", "recommended"),
@@ -2860,6 +2879,8 @@ fn the_plan_approval_carries_the_recommended_answers_and_the_owner_wakes_at_most
             other: &[],
             form: None,
             late: None,
+            added: None,
+            only_questions: false,
             decisions: &[
                 ("D1", "TSV", "agent"),
                 ("D2", "Add a header row", "recommended"),
@@ -2878,8 +2899,99 @@ fn the_plan_approval_carries_the_recommended_answers_and_the_owner_wakes_at_most
             other: &[],
             form: None,
             late: None,
+            added: None,
+            only_questions: false,
             decisions: &[("D1", "CSV", "owner"), ("D2", "No header row", "owner")],
             wakes: 2,
+        },
+        // The planner's revision adds a question. The core takes its recommendation at once,
+        // and it is final, so the owner does not wake a third time.
+        Recommended {
+            label: "rec-revision-adds-a-question",
+            questions: one(),
+            settings: None,
+            gates: None,
+            overrides: None,
+            taken: &["D1"],
+            asked: &[],
+            other: &[("D1", "TSV")],
+            form: None,
+            late: Some(("D2", "No header row")),
+            added: Some(two_formats()[1].clone()),
+            only_questions: false,
+            decisions: &[
+                ("D1", "TSV", "owner"),
+                ("D2", "Add a header row", "recommended"),
+            ],
+            wakes: 2,
+        },
+        // Express approval can approve the plan without the owner. The core takes no recommendation.
+        Recommended {
+            label: "rec-express",
+            questions: one(),
+            settings: Some(json!({"approval":{"express":true}})),
+            gates: None,
+            overrides: None,
+            taken: &[],
+            asked: &[("D1", "TSV")],
+            other: &[],
+            form: None,
+            late: None,
+            added: None,
+            only_questions: true,
+            decisions: &[],
+            wakes: 1,
+        },
+        // Team review decides the plan approval with the team. The core takes no recommendation.
+        Recommended {
+            label: "rec-team-review",
+            questions: one(),
+            settings: Some(json!({"planReview":{"team":true}})),
+            gates: None,
+            overrides: None,
+            taken: &[],
+            asked: &[("D1", "TSV")],
+            other: &[],
+            form: None,
+            late: None,
+            added: None,
+            only_questions: true,
+            decisions: &[],
+            wakes: 1,
+        },
+        // The run base allows proxy answers. The core takes no recommendation.
+        Recommended {
+            label: "rec-proxy-answers",
+            questions: one(),
+            settings: None,
+            gates: Some(json!({"proxyAnswers":"allowed"})),
+            overrides: None,
+            taken: &[],
+            asked: &[("D1", "TSV")],
+            other: &[],
+            form: None,
+            late: None,
+            added: None,
+            only_questions: true,
+            decisions: &[],
+            wakes: 1,
+        },
+        // Away answers are on, so their own rule answers the questions. The core takes no recommendation.
+        Recommended {
+            label: "rec-owner-away",
+            questions: one(),
+            settings: Some(json!({"owner":{"away":"5m"}})),
+            gates: None,
+            overrides: None,
+            taken: &[],
+            asked: &[("D1", "TSV")],
+            other: &[],
+            form: None,
+            late: None,
+            added: None,
+            only_questions: true,
+            decisions: &[],
+            wakes: 1,
         },
         // The owner asks for close calls for this run: the questions come before the plan.
         Recommended {
@@ -2895,6 +3007,8 @@ fn the_plan_approval_carries_the_recommended_answers_and_the_owner_wakes_at_most
             other: &[],
             form: None,
             late: None,
+            added: None,
+            only_questions: false,
             decisions: &[("D1", "TSV", "owner")],
             wakes: 2,
         },
@@ -2983,9 +3097,23 @@ fn the_plan_approval_carries_the_recommended_answers_and_the_owner_wakes_at_most
             .filter(|e| e["event"] == "recommended-answer")
             .count();
         assert_eq!(logged, row.taken.len(), "{label}");
+        if row.only_questions {
+            for (id, text) in row.asked {
+                let answer = state["answers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|a| a["question"] == *id)
+                    .unwrap_or_else(|| panic!("{label}: {state}"));
+                assert_eq!(answer["text"], *text, "{label}: {answer}");
+                assert_eq!(answer["by"], "owner", "{label}: {answer}");
+            }
+            assert_eq!(wakes, row.wakes, "{label}");
+            continue;
+        }
 
         // The planner links each answer, with its source as the run state records it.
-        let link = |model: &mut Model| {
+        let relink = |model: &mut Model| {
             let mut value = ticket(model, &run);
             let answers = run_state(model, &run)["answers"].clone();
             for decision in value["decisions"].as_array_mut().unwrap() {
@@ -3000,7 +3128,10 @@ fn the_plan_approval_carries_the_recommended_answers_and_the_owner_wakes_at_most
                 }
             }
             save_ticket(model, &run, &value);
-            let asked = model.one(Call::send("done"));
+            model.one(Call::send("done"))
+        };
+        let link = |model: &mut Model| {
+            let asked = relink(model);
             assert_eq!(asked["step"], "plan-approval", "{label}: {asked}");
             assert_eq!(asked["waitingFor"], "owner", "{label}: {asked}");
             asked
@@ -3109,6 +3240,15 @@ fn the_plan_approval_carries_the_recommended_answers_and_the_owner_wakes_at_most
                     "{label}: {change}"
                 );
             }
+            if let Some(added) = &row.added {
+                let mut questions = row.questions.clone();
+                questions.as_array_mut().unwrap().push(added.clone());
+                write(&mut model, &run, "questions.json", &questions.to_string());
+                // The core takes the new recommendation at once, and the planner links it.
+                let taken = relink(&mut model);
+                assert_eq!(taken["waitingFor"], "agent", "{label}: {taken}");
+                assert_eq!(taken["dispatch"]["role"], "planner", "{label}: {taken}");
+            }
             let second = link(&mut model);
             wakes += 1;
             // The second approval is final for the recommended answers: no fields and no
@@ -3116,7 +3256,7 @@ fn the_plan_approval_carries_the_recommended_answers_and_the_owner_wakes_at_most
             assert_eq!(
                 second["approvalPrompt"]["args"]["questions"]
                     .as_array()
-                    .unwrap()
+                    .unwrap_or_else(|| panic!("{label}: {second}"))
                     .len(),
                 1,
                 "{label}: {second}"
@@ -3128,6 +3268,12 @@ fn the_plan_approval_carries_the_recommended_answers_and_the_owner_wakes_at_most
             );
             if let Some((id, text)) = row.late {
                 assert_refusal(&answer(&mut model, id, text), "recommended-answer-final");
+                // A batch answer gets the same refusal.
+                let batch = model.one(Call::send_with(
+                    "answer",
+                    json!({"answers":[{"question":id,"text":text}]}),
+                ));
+                assert_refusal(&batch, "recommended-answer-final");
             }
             assert_eq!(approved(&model), 0, "{label}");
             let (_, result) = prompt(&mut model, json!([["Approve"]]));

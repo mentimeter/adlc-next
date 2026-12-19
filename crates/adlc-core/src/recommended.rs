@@ -29,24 +29,36 @@ impl Engine {
     /// A question qualifies as for away answers. The planner's checked `questions.json` lists
     /// it with a recommendation. The agent did not ask it. The core takes answers only in a
     /// real run at `questions`, when a `plan-approval` step comes later, and when the run's
-    /// question level is `default`. [`skipped`] lists the runs that keep their questions for
+    /// question level is `default`. In the change round after the owner's other options, it
+    /// also takes a question that the planner's revision adds at `plan-approval`. [`skipped`] lists the runs that keep their questions for
     /// the owner or for another rule. An answer that fails stays open for the owner.
     pub(crate) fn take_recommended_answers(&self, repo: &Repo, st: &mut RunState) -> bool {
         if st.eval || st.status != RunStatus::Open || st.questions.is_empty() {
             return false;
         }
         let dir = state::run_dir(&repo.common_dir, &st.run);
-        let approval_later = state::step_ids(&dir).is_some_and(|steps| {
-            steps
-                .iter()
-                .skip(st.open + 1)
-                .any(|step| step == "plan-approval")
-        });
-        if !approval_later || skipped(repo, st, &dir) {
+        let steps = state::step_ids(&dir).unwrap_or_default();
+        let approval_later = steps
+            .iter()
+            .skip(st.open + 1)
+            .any(|step| step == "plan-approval");
+        // In the change round after the owner's other options, a question that the planner's
+        // revision adds gets its recommendation at once. The next approval shows it as final,
+        // so the owner does not wake a third time.
+        let revision = steps
+            .get(st.open)
+            .is_some_and(|step| step == "plan-approval")
+            && !st.recommended_changes.is_empty();
+        if !(approval_later || revision) || skipped(repo, st, &dir) {
             return false;
         }
         let mut changed = false;
-        for question in self.eligible_away_questions(st, repo, &[]) {
+        let at: &[&str] = if revision {
+            &["plan-approval"]
+        } else {
+            &["questions"]
+        };
+        for question in self.eligible_planner_questions(st, repo, &[], at) {
             let Some(index) = st.questions.iter().position(|q| q.id == question.id) else {
                 continue;
             };
@@ -231,4 +243,41 @@ pub(crate) fn changed_fields(fields: &[Value], picks: &[&str]) -> Vec<(String, S
             (!pick.is_empty() && *pick != selected).then(|| (id.to_string(), pick.to_string()))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::Engine;
+    use crate::testutil::git;
+
+    /// A retroactive run takes no recommendation: a GitHub approval can settle its plan
+    /// approval. The other exclusions have rows in the planning table of the integration
+    /// tests; a retroactive run needs commits made before the run.
+    #[test]
+    fn a_retroactive_run_takes_no_recommendation() {
+        let top = crate::testutil::temp_repo("recommended-retroactive");
+        std::fs::create_dir_all(top.join(".adlc")).unwrap();
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            json!({"signing":{"mode":"unsigned"}}).to_string(),
+        )
+        .unwrap();
+        git(&top, &["add", "--", ".adlc/config.json"]).unwrap();
+        git(&top, &["commit", "-q", "-m", "Base"]).unwrap();
+        let engine = Engine::new(top.to_path_buf(), crate::steps::stubs());
+        let started = engine
+            .handle(&json!({"op":"start","session":"recommended","request":"Synthetic change"}));
+        assert_eq!(started["ok"], true, "{started}");
+        let repo = crate::git::discover(&top).unwrap();
+        let mut st = state::load(&repo.common_dir, started["run"].as_str().unwrap()).unwrap();
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        for (retroactive, wanted) in [
+            (None, false),
+            (Some(json!({"intent":{"source":"none"}})), true),
+        ] {
+            st.retroactive = retroactive;
+            assert_eq!(skipped(&repo, &st, &dir), wanted, "{:?}", st.retroactive);
+        }
+    }
 }

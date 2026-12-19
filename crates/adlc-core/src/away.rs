@@ -103,9 +103,22 @@ impl Engine {
         repo: &Repo,
         except: &[&str],
     ) -> Vec<Question> {
+        self.eligible_planner_questions(st, repo, except, &["questions"])
+    }
+
+    /// [`Self::eligible_away_questions`] at any open step of `steps`.
+    pub(crate) fn eligible_planner_questions(
+        &self,
+        st: &RunState,
+        repo: &Repo,
+        except: &[&str],
+        steps: &[&str],
+    ) -> Vec<Question> {
         if st.eval
             || st.status != RunStatus::Open
-            || self.open_step(st, repo).is_none_or(|s| s.id != "questions")
+            || self
+                .open_step(st, repo)
+                .is_none_or(|s| !steps.contains(&s.id))
             || !st
                 .questions
                 .iter()
