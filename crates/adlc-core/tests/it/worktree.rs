@@ -354,6 +354,109 @@ fn only_plain_directions_say_what_a_request_is_for() {
     ] {
         assert_eq!(worktree::about(request), None, "{request}");
     }
+    // Separate work on a branch with an open run (contract §7.1, "A branch with an open run").
+    let occupied = |branch, default, main_checkout| worktree::Occupied {
+        branch,
+        default,
+        main_checkout,
+    };
+    let main = occupied("main", Some("main"), true);
+    let linked = occupied("main", Some("main"), false);
+    let topic = occupied("topic", Some("main"), true);
+    let new_work = "Start new unrelated work: add csv export";
+    let open = "Fix the login form";
+    use WorktreeMode::{Ask, New, Off, Reuse};
+    for (name, checkout, mode, request, separate) in [
+        (
+            "default branch, other request",
+            main,
+            Reuse,
+            "Add CSV export",
+            true,
+        ),
+        ("new mode", main, New, "Add CSV export", true),
+        ("ask mode", main, Ask, "Add CSV export", false),
+        ("off mode", main, Off, "Add CSV export", false),
+        (
+            "the run's request",
+            main,
+            Reuse,
+            " Fix the login form\n",
+            false,
+        ),
+        ("blank request", main, Reuse, " \n", false),
+        ("go-ahead", main, Reuse, "go", false),
+        (
+            "pull request link",
+            main,
+            Reuse,
+            "https://github.com/example/project/pull/7",
+            false,
+        ),
+        (
+            "this-branch direction on default",
+            main,
+            Reuse,
+            "continue",
+            false,
+        ),
+        (
+            "these commits on default",
+            main,
+            Reuse,
+            "Check these commits",
+            false,
+        ),
+        ("new-work direction on default", main, Reuse, new_work, true),
+        (
+            "topic branch, unclear",
+            topic,
+            Reuse,
+            "Add CSV export",
+            false,
+        ),
+        (
+            "topic branch, new-work direction",
+            topic,
+            Reuse,
+            new_work,
+            true,
+        ),
+        (
+            "topic branch, this branch",
+            topic,
+            New,
+            "this branch",
+            false,
+        ),
+        (
+            "linked default branch, unclear",
+            linked,
+            Reuse,
+            "Add CSV export",
+            false,
+        ),
+        (
+            "linked worktree, new-work direction",
+            linked,
+            New,
+            "new work",
+            true,
+        ),
+        (
+            "no origin ref",
+            occupied("main", None, true),
+            Reuse,
+            new_work,
+            false,
+        ),
+    ] {
+        assert_eq!(
+            worktree::open_run_target(&checkout, mode, request, open),
+            separate,
+            "{name}"
+        );
+    }
 }
 
 /// Puts a topic branch with every kind of uncommitted change in the main checkout.
@@ -765,6 +868,252 @@ fn the_command_reply_hands_the_request_to_the_worktree() {
     let reply = command(&f.main, &settings, "");
     assert!(reply.get("worktree").is_none(), "{reply}");
     assert_eq!(worktree::list(&f.common()).len(), 1);
+    open_run_cases(&f, &settings);
+}
+
+fn serve_as(cwd: &Path, settings: &Path, op: &str, session: &str, fields: Value) -> Value {
+    let mut request = json!({"id":"c-1","session":session,"op":op});
+    request
+        .as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+    serve(cwd, settings, request)
+}
+
+/// The one run of the fixture, with its state file.
+fn the_run(f: &Fixture) -> (PathBuf, Vec<u8>) {
+    let runs: Vec<_> = std::fs::read_dir(f.common().join("adlc-next/runs"))
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.join("state.json").is_file())
+        .collect();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    let state = std::fs::read(runs[0].join("state.json")).unwrap();
+    (runs[0].clone(), state)
+}
+
+/// A different request from outside an open run on `main` moves to its own worktree. It never
+/// starts, adopts or changes the open run (contract §7.1, "A branch with an open run").
+fn open_run_cases(f: &Fixture, settings: &Path) {
+    std::fs::write(settings, r#"{"worktree":{"mode":"off"}}"#).unwrap();
+    let open = "Fix the login form";
+    let started = serve_as(
+        &f.main,
+        settings,
+        "start",
+        "holder",
+        json!({"request":open}),
+    );
+    assert!(started.get("refusal").is_none(), "{started}");
+    std::fs::remove_file(settings).unwrap();
+    let (run, before) = the_run(f);
+    let is_hand_off = |reply: &Value| {
+        reply["ok"] == true
+            && reply.get("request").is_none()
+            && reply["worktree"]["path"].as_str().is_some_and(|path| {
+                Path::new(path).starts_with(f.main.with_file_name("main.worktrees"))
+            })
+    };
+
+    let command_from = |session: &str, request: &str| {
+        serve_as(
+            &f.main,
+            settings,
+            "command",
+            session,
+            json!({"arguments":request}),
+        )
+    };
+    let moved = command_from("other", "Add CSV export");
+    assert!(is_hand_off(&moved), "{moved}");
+    assert!(
+        moved["text"].as_str().unwrap().ends_with("Add CSV export"),
+        "{moved}"
+    );
+    let policy = std::fs::read_to_string(run.join("adoption-policy.json")).unwrap_or_default();
+    assert!(
+        policy.contains("\"other\""),
+        "the block is recorded: {policy}"
+    );
+
+    // These keep the usual routing: `start` then follows the `run-open` rules.
+    adlc_core::state::record_parent(&f.common(), "holder-child", "holder").unwrap();
+    for (name, session, request, mode) in [
+        ("the run's own session", "holder", "Add CSV export", None),
+        (
+            "a child of the run's session",
+            "holder-child",
+            "Add CSV export",
+            None,
+        ),
+        ("off mode", "other", "Add CSV export", Some("off")),
+        ("the run's request", "other", " Fix the login form ", None),
+        (
+            "a this-branch direction",
+            "other",
+            "continue this branch",
+            None,
+        ),
+        ("a go-ahead", "other", "go", None),
+        ("ask mode", "other", "Add CSV export", Some("ask")),
+    ] {
+        match mode {
+            Some(mode) => {
+                std::fs::write(settings, format!(r#"{{"worktree":{{"mode":"{mode}"}}}}"#)).unwrap()
+            }
+            None => drop(std::fs::remove_file(settings)),
+        }
+        let reply = command_from(session, request);
+        assert_eq!(reply["request"], request, "{name}: {reply}");
+        assert!(reply.get("worktree").is_none(), "{name}: {reply}");
+    }
+    let _ = std::fs::remove_file(settings);
+
+    // A direct start hands off too, and keeps its fields word for word.
+    let context = "Agreed: keep the owner's columns.\n\n- Open question: the date format?  ";
+    let handed = serve_as(
+        &f.main,
+        settings,
+        "start",
+        "direct",
+        json!({"request":"Add JSON export","artifacts":"most","diagram":"every","context":context}),
+    );
+    assert!(is_hand_off(&handed), "{handed}");
+    let text = handed["text"].as_str().unwrap();
+    let fields = text
+        .strip_suffix("\n\nAdd JSON export")
+        .and_then(|head| head.lines().last())
+        .and_then(|line| line.find('{').map(|at| &line[at..]))
+        .map(|fields| serde_json::from_str::<Value>(fields).unwrap());
+    assert_eq!(
+        fields,
+        Some(json!({"artifacts":"most","diagram":"every","context":context})),
+        "{text}"
+    );
+    // A this-branch direction on the default branch is about the open run.
+    let continued = serve_as(
+        &f.main,
+        settings,
+        "start",
+        "direct",
+        json!({"request":"continue this branch"}),
+    );
+    assert_eq!(continued["refusal"]["code"], "run-open", "{continued}");
+    // A start with a captured message keeps the refusal; Undo cannot follow a session move.
+    let captured = serve_as(
+        &f.main,
+        settings,
+        "start",
+        "captured",
+        json!({"request":"Add JSON export","startMessage":"msg-1"}),
+    );
+    assert_eq!(captured["refusal"]["code"], "run-open", "{captured}");
+    assert!(
+        captured["refusal"]["next"]
+            .as_str()
+            .is_some_and(|next| next.contains("resume-run") && next.contains("separate work")),
+        "{captured}"
+    );
+
+    // A failed move stops: OpenCode's start carries a captured message, which keeps the refusal.
+    let env = [("OPENCHAMBER_RUNTIME", "desktop")];
+    let planned = serve_with(
+        &f.main,
+        settings,
+        json!({"id":"c-1","session":"chamber","op":"command","arguments":"Add XML export"}),
+        &env,
+    );
+    assert_eq!(
+        planned["worktree"]["move"]["startRef"], "origin/main",
+        "{planned}"
+    );
+    assert!(
+        !planned["text"]
+            .as_str()
+            .unwrap()
+            .contains("worktreeMoveFailed"),
+        "{planned}"
+    );
+    let request = |params: Value, message: Option<&str>| json!({"id":"c-1","session":"chamber","op":"start","request":"Add XML export","params":params,"startMessage":message});
+    let failed = json!({"worktreeMoveFailed":true});
+    let refused = serve_with(
+        &f.main,
+        settings,
+        request(failed.clone(), Some("msg-2")),
+        &env,
+    );
+    assert_eq!(refused["refusal"]["code"], "run-open", "{refused}");
+    let fallback = serve_with(&f.main, settings, request(failed, None), &env);
+    assert!(is_hand_off(&fallback), "{fallback}");
+
+    // An unreadable policy refuses with its cause, in `command` too.
+    let policy = run.join("adoption-policy.json");
+    let saved = std::fs::read(&policy).unwrap();
+    std::fs::remove_file(&policy).unwrap();
+    std::fs::create_dir(&policy).unwrap();
+    let unreadable = command_from("unreadable", "Add INI export");
+    assert!(
+        unreadable["refusal"]["code"].is_string() && unreadable.get("worktree").is_none(),
+        "{unreadable}"
+    );
+    std::fs::remove_dir(&policy).unwrap();
+    std::fs::write(&policy, saved).unwrap();
+
+    // Concurrent hand-offs take separate worktrees.
+    std::fs::write(settings, r#"{"worktree":{"mode":"new"}}"#).unwrap();
+    let paths: std::collections::BTreeSet<String> = std::thread::scope(|scope| {
+        let threads: Vec<_> = ["one", "two"]
+            .map(|session| scope.spawn(move || command_from(session, "Add YAML export")))
+            .into_iter()
+            .collect();
+        threads
+            .into_iter()
+            .map(|thread| {
+                let reply = thread.join().unwrap();
+                assert!(is_hand_off(&reply), "{reply}");
+                reply["worktree"]["path"].as_str().unwrap().to_owned()
+            })
+            .collect()
+    });
+    assert_eq!(paths.len(), 2, "{paths:?}");
+
+    // A failed hand-off refuses and never starts here.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let hook = f.common().join("hooks/post-checkout");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for op in ["command", "start"] {
+            let field = if op == "command" {
+                "arguments"
+            } else {
+                "request"
+            };
+            let failed = serve_as(
+                &f.main,
+                settings,
+                op,
+                "failing",
+                json!({field:"Add TOML export"}),
+            );
+            assert_eq!(failed["refusal"]["code"], "run-open", "{op}: {failed}");
+            assert!(
+                failed["refusal"]["message"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("could not prepare a separate worktree")),
+                "{op}: {failed}"
+            );
+        }
+        std::fs::remove_file(&hook).unwrap();
+    }
+    std::fs::remove_file(settings).unwrap();
+
+    let (_, after) = the_run(f);
+    assert_eq!(after, before, "the open run did not change");
+    assert_eq!(git(&f.main, &["branch", "--show-current"]), "main");
 }
 
 #[test]
@@ -1304,7 +1653,7 @@ fn pr_link_routing_cases() {
     use std::os::unix::fs::PermissionsExt;
 
     const LINK: &str = "https://github.com/example/project/pull/7";
-    for (name, op, state, fork, stale, move_failed, request) in [
+    let rows = [
         ("open command", "command", "open", false, false, false, LINK),
         ("open start", "start", "open", false, false, false, LINK),
         (
@@ -1486,7 +1835,17 @@ fn pr_link_routing_cases() {
             false,
             "Review https://github.com/example/project/pull/7",
         ),
-    ] {
+    ];
+    // Each row has its own fixture, so the rows run on a few threads at once.
+    let row = |(name, op, state, fork, stale, move_failed, request): (
+        &str,
+        &str,
+        &str,
+        bool,
+        bool,
+        bool,
+        &str,
+    )| {
         let f = Fixture::new("worktree-pr-link");
         let home = f.main.parent().unwrap();
         let settings = home.join("settings.json");
@@ -1705,7 +2064,7 @@ fn pr_link_routing_cases() {
                     .unwrap();
             assert_eq!(state["retroactive"]["base"], base, "{state}");
             assert_eq!(state["retroactive"]["head"], head, "{state}");
-            continue;
+            return;
         }
         let no_run = !runs.exists() || std::fs::read_dir(&runs).unwrap().next().is_none();
         assert!(no_run && reply["run"].is_null(), "{name}: {reply}");
@@ -2182,5 +2541,17 @@ fn pr_link_routing_cases() {
                 );
             }
         }
-    }
+    };
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                while let Some(&case) =
+                    rows.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                {
+                    row(case);
+                }
+            });
+        }
+    });
 }

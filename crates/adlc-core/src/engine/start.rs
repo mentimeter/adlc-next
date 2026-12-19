@@ -519,12 +519,19 @@ impl Engine {
                 "Call next and answer that question, or start the other request in a new session.",
             ));
         }
+        let host = worktree::Host::detect();
+        let move_failed = host == worktree::Host::OpenChamber
+            && obj
+                .get("params")
+                .and_then(|params| params.get(worktree::MOVE_FAILED))
+                .and_then(Value::as_bool)
+                == Some(true);
         if let Some(open) = state::find_run(&repo.common_dir, branch)
             && open.status == RunStatus::Open
         {
             let dir = state::run_dir(&repo.common_dir, &open.run);
             // This lock is independent of the run lock, which a long operation may hold.
-            let _policy_lock = crate::adoption::lock(&dir)?;
+            let policy_lock = crate::adoption::lock(&dir)?;
             let open = state::load(&repo.common_dir, &open.run)?;
             if open.status != RunStatus::Open {
                 return Err(Refusal::new(
@@ -556,6 +563,49 @@ impl Engine {
                     crate::eval::check_process(self.eval.as_ref(), repo, &open)?;
                     policy.record(&open, session)?;
                     policy.save(&dir)?;
+                    // Separate work moves to its own worktree and leaves the open run alone. A
+                    // start with a captured message keeps the refusal: Undo cannot follow a move.
+                    if approved_work.is_none()
+                        && let Some(text) = request.as_deref()
+                        && let Some(target) =
+                            self.separate_work_target(repo, &open, text, start_message.is_some())
+                    {
+                        drop(policy_lock);
+                        if phased {
+                            check_start_git_deadline(phased)?;
+                        }
+                        crate::named_issue::check_repository(&repo.top, text)?;
+                        if phased {
+                            check_start_git_deadline(phased)?;
+                            announce(ReplyBudget::Staged(
+                                worktree::FETCH_LIMIT + Duration::from_secs(10),
+                                "git",
+                            ));
+                        }
+                        // After a failed OpenChamber move, the core makes the worktree itself.
+                        let host = if move_failed {
+                            worktree::Host::Other
+                        } else {
+                            host
+                        };
+                        let mut reply = Self::hand_off_open_run(repo, &open, &target, host, text)?;
+                        adapter::keep_start_fields(
+                            &mut reply,
+                            text,
+                            &[
+                                ("artifacts", artifacts.as_deref()),
+                                ("diagram", diagram.as_deref()),
+                                (
+                                    crate::start_context::FIELD,
+                                    crate::start_context::carried(
+                                        obj.get(crate::start_context::FIELD),
+                                    )
+                                    .as_deref(),
+                                ),
+                            ],
+                        );
+                        return Ok(reply);
+                    }
                 }
             }
             let blocked = policy.blocks_session(&repo.common_dir, &open, session)?;
@@ -570,10 +620,7 @@ impl Engine {
                 "Continue in the eval run's holder session, or stop the eval and start it again."
                     .into()
             } else if blocked {
-                format!(
-                    "Ask the owner whether to resume {}. Request confirm in the session whose start was refused, with kind `resume-run`, params containing that run id, and a reason. A child session must relay the page to an eligible ancestor.",
-                    open.run
-                )
+                blocked_next(&open.run)
             } else {
                 format!("Call next to resume {}.", open.run)
             };
@@ -609,13 +656,6 @@ impl Engine {
         let mut screened_work = None;
         let mut merged_here = false;
         let mut worktree_notice = None;
-        let host = worktree::Host::detect();
-        let move_failed = host == worktree::Host::OpenChamber
-            && obj
-                .get("params")
-                .and_then(|params| params.get(worktree::MOVE_FAILED))
-                .and_then(Value::as_bool)
-                == Some(true);
         // A pull request link selects retroactive mode before any new-work hand-off or
         // ignore-file repair. In particular, a failed move must not start on main.
         let mut pr_head = None;
@@ -1400,6 +1440,147 @@ impl Engine {
             reply["notice"] = json!(combined);
         }
         result.map_err(report_repair)
+    }
+}
+
+/// Separate work that leaves a branch with an open run: the worktree mode and origin's default
+/// branch, from which the request gets its own worktree.
+pub(super) struct SeparateWork {
+    mode: crate::settings::WorktreeMode,
+    default: String,
+}
+
+/// The next action when a different request from outside an open run meets it.
+pub(super) fn blocked_next(run: &str) -> String {
+    format!(
+        "Ask the owner whether to resume {run}, or to start this request as separate work in its own worktree. To resume, request confirm in the session whose start was refused, with kind `resume-run`, params containing that run id, and a reason. A child session must relay the page to an eligible ancestor. For separate work, the owner sends `/adlc-next Start new unrelated work: <request>` while `worktree.mode` is `reuse` or `new`."
+    )
+}
+
+impl Engine {
+    /// Where a request from outside the open run `open` goes instead of the occupied branch
+    /// (contract §7.1, "A branch with an open run"). `None` keeps the `run-open` rules. The
+    /// caller has checked that the session does not belong to the run.
+    pub(super) fn separate_work_target(
+        &self,
+        repo: &Repo,
+        open: &RunState,
+        request: &str,
+        start_message: bool,
+    ) -> Option<SeparateWork> {
+        if self.eval.is_some() || open.eval || start_message {
+            return None;
+        }
+        let mode = crate::settings::effective_worktree_mode(&repo.top).ok()?;
+        let default = worktree::default_branch(&repo.top)?;
+        let occupied = worktree::Occupied::of(repo, Some(&default))?;
+        if worktree::open_run_target(&occupied, mode, request, &open.request) {
+            Some(SeparateWork { mode, default })
+        } else {
+            None
+        }
+    }
+
+    /// Hands `request` off to its own worktree from origin's default branch. It never starts
+    /// here: a failed hand-off refuses `run-open` and names why.
+    pub(super) fn hand_off_open_run(
+        repo: &Repo,
+        open: &RunState,
+        target: &SeparateWork,
+        host: worktree::Host,
+        request: &str,
+    ) -> Result<Value, Refusal> {
+        let branch = repo.branch.as_deref().unwrap_or_default();
+        let why = match worktree::hand_off_default_branch(
+            host,
+            repo,
+            &target.default,
+            target.mode,
+            worktree::now_secs(),
+        ) {
+            worktree::Decision::Move(planned) => {
+                let text = worktree::open_run_move_text(&planned, request);
+                let mut reply = Self::decision_reply(worktree::Decision::Move(planned), request);
+                reply["text"] = json!(text);
+                return Ok(reply);
+            }
+            decision @ worktree::Decision::HandOff(_) => {
+                return Ok(Self::decision_reply(decision, request));
+            }
+            worktree::Decision::Here(_, Some(why)) => why,
+            _ => "the worktree mode does not hand off".into(),
+        };
+        Err(Refusal::new(
+            "run-open",
+            format!(
+                "Branch `{branch}` already has an open run, {}. adlc-next could not prepare a separate worktree for this request ({why}), so it did not start here.",
+                open.run
+            ),
+            blocked_next(&open.run),
+        ))
+    }
+
+    /// The `command` reply for a separate request on a branch with an open run, or `None` for
+    /// the usual routing. An error names its cause; it never falls through to a start here.
+    pub(super) fn open_run_command_reply(
+        &self,
+        repo: &Repo,
+        session: &str,
+        request: &str,
+        announce: &mut dyn FnMut(ReplyBudget),
+    ) -> Option<Value> {
+        let branch = repo.branch.as_deref()?;
+        let open = state::find_run(&repo.common_dir, branch)
+            .filter(|run| run.status == RunStatus::Open)?;
+        // A quick check first, so a request that stays here takes no lock.
+        self.separate_work_target(repo, &open, request, false)?;
+        let (open, target) = match self.claim_separate_work(repo, &open.run, session, request) {
+            Ok(Some(claimed)) => claimed,
+            Ok(None) => return None,
+            Err(refusal) => return Some(refusal.to_json()),
+        };
+        announce(ReplyBudget::Work(
+            crate::named_issue::TIMEOUT + worktree::FETCH_LIMIT + Duration::from_secs(10),
+        ));
+        if let Err(refusal) = crate::named_issue::check_repository(&repo.top, request) {
+            return Some(refusal.to_json());
+        }
+        let host = worktree::Host::detect();
+        Some(
+            Self::hand_off_open_run(repo, &open, &target, host, request)
+                .unwrap_or_else(|refusal| refusal.to_json()),
+        )
+    }
+
+    /// Under the run's policy lock: checks the run again, then records the block that a
+    /// different request from outside the run gets (contract §8, "Guarded sessions").
+    fn claim_separate_work(
+        &self,
+        repo: &Repo,
+        run: &str,
+        session: &str,
+        request: &str,
+    ) -> Result<Option<(RunState, SeparateWork)>, Refusal> {
+        let dir = state::run_dir(&repo.common_dir, run);
+        let _policy_lock = crate::adoption::lock(&dir)?;
+        let open = state::load(&repo.common_dir, run)?;
+        if open.status != RunStatus::Open {
+            return Ok(None);
+        }
+        self.table.check_binding(&dir)?;
+        // `start` records the block for an unreadable chain and names the cause.
+        if crate::adoption::related(&repo.common_dir, &open, session).unwrap_or(true) {
+            return Ok(None);
+        }
+        let target = match self.separate_work_target(repo, &open, request, false) {
+            Some(target) => target,
+            None => return Ok(None),
+        };
+        crate::eval::check_process(self.eval.as_ref(), repo, &open)?;
+        let mut policy = crate::adoption::Policy::load(&dir)?;
+        policy.record(&open, session)?;
+        policy.save(&dir)?;
+        Ok(Some((open, target)))
     }
 }
 

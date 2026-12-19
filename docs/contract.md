@@ -8898,7 +8898,7 @@ of these is true. A merged branch can hand off from a linked worktree.
 - HEAD is detached.
 - There is no local ref of origin's default branch. The default branch comes from `refs/remotes/origin/HEAD`, else
   from `refs/remotes/origin/main` or `refs/remotes/origin/master`.
-- The branch has an open run.
+- The branch has an open run, except for separate work (see "A branch with an open run" below).
 - The core runs in eval mode, or it cannot read the settings.
 
 **What the request is for.** A whole-request GitHub pull request link for the origin repository selects the pull
@@ -8951,6 +8951,47 @@ in the main checkout when it has a request and `worktree.mode` is `reuse` or `ne
 clean-tree check, so uncommitted changes or locally excluded linked worktrees in the main checkout do not stop it.
 When `worktree.mode` is `off` or `ask`, in eval mode, without a request, or when preparing a worktree fails, `start`
 stays here. When preparing a worktree fails and the clean-tree check then refuses, the refusal names the failure.
+
+**A branch with an open run.** Separate work is a request from a session outside the open run of its branch. With
+`reuse` or `new`, `command` and `start` hand separate work off as new work from origin's default branch. The open run
+does not change, and the session does not join it. A request is separate work when all of these are true:
+
+- The trimmed request is not empty and differs from the open run's trimmed request.
+- The request is not a go-ahead request (§7.2, "The start context") and not a pull request link.
+- The caller is not related to the run: no session in its parent chain is in the parent chain of a run member, and
+  the core can read both chains.
+- The core is not in eval mode, and the run is not an eval run.
+- There is a local ref of origin's default branch.
+- For `start`: the call has no `startMessage` and does not resume from an owner's answer.
+- The checkout and the request match a new-work row of this table:
+
+| Checkout | Request | Result |
+|---|---|---|
+| The main checkout on origin's default branch | A direction for this branch | The `run-open` rules (§8, "Guarded sessions"). |
+| The main checkout on origin's default branch | Anything else | New work. |
+| Another branch, or a linked worktree | A direction for new work | New work. |
+| Another branch, or a linked worktree | Anything else | The `run-open` rules. |
+
+For separate work, the core:
+
+1. Takes the run's policy lock, loads the run again and checks its binding. When the run closed meanwhile, `command`
+   uses the usual routing and `start` refuses `run-closed`.
+2. Records the session's block on the run, as for a refused `start` (§8, "Guarded sessions").
+3. Checks the issue repository of the request (§7.2).
+4. Hands off as in "Hand-off of new work" below, or in OpenChamber as a move of new work.
+
+Rules for a hand-off from a branch with an open run:
+
+- The core never starts a run on the occupied branch. When preparing the worktree fails, it refuses `run-open`, and
+  the message names the failure.
+- An error in steps 1 to 3, for example a policy that cannot be saved, refuses with that error. In `command`, that
+  refusal is the reply.
+- In OpenChamber, the move text tells the agent to tell the owner and stop when the move fails. It does not call
+  `start` here. A `start` with `params.worktreeMoveFailed: true` and no `startMessage` creates a managed worktree.
+- A `start` hand-off keeps the call's `artifacts`, `diagram` and `context`. The text gives them as one JSON object on
+  the line before the request, word for word. Secrets are removed from `context`.
+- A `start` with a `startMessage` keeps the `run-open` refusal. An Undo of that message is not reliable across a
+  session move.
 
 Except for a pull request link selected above, `start` also hands off a merged branch, with or without a request.
 Its clean-tree check still applies. If the core cannot prepare a worktree, or is in eval mode, a request starts here
@@ -12932,7 +12973,7 @@ Before it creates a run folder, the core checks these entry refusals, in this or
 | Code | Reason | Next action |
 |---|---|---|
 | `detached-head` | No branch | Check out a branch |
-| `run-open` | This branch has an open run | Call `next`, unless a different request from outside the run requires owner confirmation (§8) |
+| `run-open` | This branch has an open run | Call `next`, unless a different request from outside the run requires owner confirmation (§8). Separate work hands off instead (§7.1, "A branch with an open run") |
 | `run-documents-ignored` | Git ignores `.adlc/changes/`, and the root ignore file cannot safely fix it | See below |
 | `uncommitted-changes` | Dirty tree | Ask the owner how to handle each change as above |
 | `no-retroactive` | Unborn HEAD: this branch has no commits | See below |
@@ -15875,7 +15916,8 @@ comparison, not a judgment of the requests' meaning.
 
 - The core saves the block under a separate policy lock. It does not wait for a long operation holding the run lock.
 - If ancestry cannot be read, the core records the block for a session not already known to hold the run, then refuses.
-- The refusal asks the owner whether to resume the existing run, not the agent to call `next`.
+- The refusal asks the owner whether to resume the existing run or to start the request as separate work in its own
+  worktree (§7.1, "A branch with an open run"). It does not ask the agent to call `next`.
 - Until the owner confirms the resume (§7.2), `next`, `done` and `answer` from a blocked session or its descendants
   refuse `resume-confirmation-required`. An unconfirmed session with intersecting ancestry also refuses unless an
   earlier run member already covered it. A separately confirmed session can continue.
