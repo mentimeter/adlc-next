@@ -9610,6 +9610,12 @@ it scrolls, waiting runs stay at the top when space permits.
   A FIFO or a device reads as no log.
 - Each redraw overwrites the previous frame in place and clears what is left. Only entering the view clears the whole
   screen, so old frames cannot pile up in the scrollback.
+- The live view sets the terminal tab title, which
+  [`tab_title`](../crates/adlc-core/src/dashboard/render.rs) computes. When a run waits, fails or stalls, the title
+  starts with the state symbol of the most urgent of these, in that order, and the number of runs in that state, for
+  example `🙋 2 · adlc`. Otherwise the title is `🧭 adlc`, or `adlc` in ASCII mode.
+- The live view saves the prior tab title when it starts and asks the terminal to restore it when it ends. A terminal
+  without a title stack keeps the last title until the shell sets one.
 - The live view starts with `🧭 ADLC`, bold on a capable terminal, then a blank line. In ASCII mode or under seven
   columns, the title is `ADLC`. It omits both on a screen under four columns or seven rows, or when the selected row
   and candidate waiting rows, with their group title, header and intervening lines, do not fit. It also omits them

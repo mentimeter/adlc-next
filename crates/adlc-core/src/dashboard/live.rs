@@ -254,7 +254,8 @@ mod unix {
             stty(&["raw", "-echo", "min", "0", "time", "2"])?;
             self.alternate = true;
             let mut out = io::stdout().lock();
-            write!(out, "\x1b[?1049h\x1b[?25l\x1b[H\x1b[2J")?;
+            // Save the tab title on the terminal's title stack; `leave` puts it back.
+            write!(out, "\x1b[22;0t\x1b[?1049h\x1b[?25l\x1b[H\x1b[2J")?;
             out.flush()
         }
         fn leave(&mut self) -> io::Result<()> {
@@ -272,7 +273,7 @@ mod unix {
             let output = if self.alternate {
                 (|| {
                     let mut out = io::stdout().lock();
-                    write!(out, "\x1b[0m\x1b[?25h\x1b[?1049l")?;
+                    write!(out, "\x1b[0m\x1b[?25h\x1b[?1049l\x1b[23;0t")?;
                     out.flush()
                 })()
             } else {
@@ -410,6 +411,8 @@ mod unix {
         let mut last_refresh = Instant::now();
         let mut input = io::stdin();
         let mut redraw = true;
+        // The tab title last written, so an unchanged title is not sent again.
+        let mut title: Option<String> = None;
         // OpenCode data loads on a worker so a slow server cannot delay keys or redraws.
         let mut known = std::collections::BTreeMap::new();
         let start_loading = |rows: &[super::super::Row]| {
@@ -486,9 +489,15 @@ mod unix {
             }
             if redraw {
                 let (rows, cols) = dimensions();
-                let screen = view.draw(cols, rows, render::Style::from_env(true, ascii));
+                let style = render::Style::from_env(true, ascii);
+                let screen = view.draw(cols, rows, style);
+                let tab = render::tab_title(&view.dashboard.runs, style);
                 let _terminal_lock = lock_guard(&terminal.guard);
                 let mut out = io::stdout().lock();
+                if title.as_ref() != Some(&tab) {
+                    write!(out, "\x1b]2;{tab}\x07")?;
+                    title = Some(tab);
+                }
                 write!(out, "{}", frame(&screen, cols, rows))?;
                 out.flush()?;
                 redraw = false;
@@ -510,6 +519,8 @@ mod unix {
                         terminal.leave()?;
                         let message = open(&row);
                         terminal.enter()?;
+                        // Leaving put the old tab title back, so write the title again.
+                        title = None;
                         view.message = message;
                     }
                     Action::Stop(rows) => {

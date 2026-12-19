@@ -513,6 +513,35 @@ fn ascii_one_symbol() {
     }
 }
 
+#[test]
+fn tab_title_shows_the_most_urgent_state() {
+    use State::*;
+    let ascii = Style {
+        emoji: false,
+        ..PLAIN
+    };
+    for (states, emoji, plain) in [
+        (&[][..], "🧭 adlc", "adlc"),
+        (&[Done, Abandoned][..], "🧭 adlc", "adlc"),
+        (&[Idle, Working, Done][..], "🧭 adlc", "adlc"),
+        (&[Working, Stalled][..], "🧊 1 · adlc", "~ 1 | adlc"),
+        (&[Stalled, Failed, Failed][..], "❌ 2 · adlc", "! 2 | adlc"),
+        (&[Failed, Waiting, Waiting][..], "🙋 2 · adlc", "? 2 | adlc"),
+    ] {
+        let template = snapshot().runs.remove(0);
+        let runs: Vec<Row> = states
+            .iter()
+            .map(|state| Row {
+                state: *state,
+                group: state.group(),
+                ..template.clone()
+            })
+            .collect();
+        assert_eq!(render::tab_title(&runs, PLAIN), emoji, "{states:?}");
+        assert_eq!(render::tab_title(&runs, ascii), plain, "{states:?}");
+    }
+}
+
 /// The Claude Code session that [`colour_only_ignores_the_session_variables_of_the_test_process`]
 /// names. The colour test records it in its repository, as a session-start hook of an outer
 /// Claude Code session would.
