@@ -10,14 +10,15 @@ Write for the reviewer who must understand the change.
 
 | Part | What it holds |
 | --- | --- |
-| Why | Who asked, where, and what hurt; what changes for them; a link to the thread or issue. |
+| Why | Who asked, where, and what changes for them; a link to the thread or issue. |
+| What it solves | What was broken or missing, and who it affected. |
 | What changes | What the spec lacks: the before and after that a reviewer sees, as an artifact when possible. |
 | Evidence | What the checks proved that CI and the spec do not already show. |
 | Unknowns | Only what a reviewer must do, decide or watch, and the caveats that this run recorded. |
 
 The repository's template and its pull request docs win for the names, the order and the emoji of the headings. Keep
 every template heading, in its order. Write "N/A" under a heading that does not apply. When the repository has no
-template, use the four parts as headings.
+template, use the five parts as headings.
 
 The spec holds the design, the acceptance criteria, the files and the test plan. Link it once, as its own list item in
 the first section: `- See [spec](url).` Use the spec link that "The facts to cite" names. It points at a commit, so it
@@ -68,6 +69,8 @@ Lead with the intent:
 
 Say what is proven and what is open:
 
+- Under Testing, tell a person how to try the change: the steps to take in the product, and what they should see. Write
+  for someone who has not read the code. When the change has nothing a person can try, write "N/A".
 - Under Testing or Evidence, say what the checks proved, not how to run them. Agents and CI run the checks. Do not
   list test files, test counts, lint results or local suite runs.
 - Put a command that CI does not run in a folded "Test commands" block, for a person who wants to run it again.
@@ -144,9 +147,14 @@ each sentence that restates the spec. Check that every number and claim matches 
 ````markdown
 ## Why
 
-[Support](https://example.com/support/basket) asked to stop losing saved baskets on restart. Shoppers can return without adding each item again.
+[Support](https://example.com/support/basket) asked for saved baskets to survive a restart. Shoppers can return and check out at once.
 
 - See [spec](https://github.com/example/shop/blob/8d12ca4/.adlc/changes/T-01EXAMPLE/spec.md).
+
+## What it solves
+
+- A restart emptied every saved basket.
+- Shoppers had to add each item again.
 
 ## What changes
 

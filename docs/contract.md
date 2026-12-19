@@ -6480,7 +6480,7 @@ The core reads the template from the run base only, never from the working tree:
 
 - A symlink, a file over 64 KB or text that is not UTF-8 is skipped with a notice, as team rules are (§11.2).
 - The core redacts secrets in the template text.
-- Without a template, the guide asks for the four parts as headings: Why, What changes, Evidence, Unknowns.
+- Without a template, the guide asks for the five parts as headings: Why, What it solves, What changes, Evidence, Unknowns.
 
 A fact that the core cannot read becomes a notice in the guide. Only a failed write of the guide refuses, with
 `state-io`.

@@ -23,7 +23,9 @@
 
 ## 🧪 Testing
 
-<!-- Commands run and exit status; omit or say N/A if nothing to run. -->
+<!-- How a person can try what this PR changes: the steps to take in the product, and what they should see. Write it for someone who has not read the code.
+Do not list the commands, test counts or lint results that agents and CI already ran; CI shows them. Put a command that CI does not run in a folded "Test commands" block.
+Say N/A if a person has nothing to try. ASD-STE100 -->
 
 ## ❓ Unknowns
 
