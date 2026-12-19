@@ -6119,7 +6119,8 @@ description with care. So the run decides once whether it keeps that description
 The `pull-request` step never asks this question.
 
 - On `keep`, the instruction tells the agent not to edit the authors' text. The check skips the structure rules. Every
-  other check of the step stays, including the CI-skip markers, the title pattern and the footer block.
+  other check of the step stays, including the CI-skip markers, the title pattern and the footer block. The core still
+  adds the link line of each published artifact (see "`pull-request`: artifacts").
 - On `update`, the step runs as for any run.
 
 The answer is in the run's answers and run record. It is not in the ticket, and the gate does not read it,
@@ -6517,7 +6518,9 @@ The level of a run comes from the first of these that is set:
 2. The personal `pullRequest.artifacts`.
 3. The run base's `.adlc/config.json`.
 
-The default is `off`. An eval run never publishes an artifact.
+Without a value, the default is `complex` when origin has a GitHub destination and `off` otherwise. The core uses the
+same origin and API binding rules as the pull request host, without looking up credentials. A local origin is not a
+GitHub remote, even with an explicit API binding. An eval run is always `off`, even when a value is set.
 
 The core publishes `adlc-run-report`. Below `every`, it publishes the report only when the run has an **exception**:
 
@@ -6541,6 +6544,13 @@ report from run data only, and no model writes any of it:
 | Caveats | The check caveats of the guide file (see "`pull-request`: the guide file"). When `relatedTests` in run state has an unverified command or a command that ran zero tests, one more line: `Related tests: <n> commands unverified, <m> ran zero tests.` (§11.1, "Related test selection") |
 | Review findings and explained mutants | The records that the description lists |
 | Large files that grew, with the limit and the note | The diff from the run base to the commit (§6, "Review: large files that grow") |
+| Links to the commit, the run base, the pull request and the named issue | The origin of the repository, the open pull request and run state. A reference without a known web address stays plain text |
+| Validation overview: statements by result | The statements of the certificate chain. It counts statements, not single tests or checks |
+| Visual evidence: each shot and its changed pixels | The `visual-check` statement's record. The images stay in `adlc-visual-diff` |
+| Added registry package versions | The changed lockfiles at the run base and the commit (§5, "`advisory-check`"). Other dependency kinds are not listed |
+
+A part whose source the core cannot read shows that it is unavailable. It never shows as a pass or as no change. Counts
+use thousands separators.
 
 The report links the spec and never copies a section of it. Unplanned files come first, and the totals show how many
 there are. So growth beyond the plan shows at a glance.
@@ -6581,7 +6591,30 @@ Publishing is best effort, and a refused call never blocks a step:
 `saved`), and `number` and `url`, or `reason` and `command`. The log adds a `pull-request-artifact` event for each
 attempt. The finished reply tells the owner each URL, or each reason and command.
 
-The core never edits the pull request description for an artifact. The tests are in
+After each publish that GitHub accepts with an artifact number, the core links the artifact from the pull request
+description. It reads the description with `GET /repos/<repo>/pulls/<number>` and writes it with
+`PATCH /repos/<repo>/pulls/<number>`. Each artifact has one **link line**:
+
+| Artifact | Link line |
+|---|---|
+| `adlc-architecture-tour` | `- 🗺️ [Visual code tour](<url>).` |
+| `adlc-run-report` | `- 📋 [Run report](<url>).` |
+| `adlc-visual-diff` | `- 🖼️ [Visual diff](<url>).` |
+
+The core puts the line in the first place that applies, and changes no other line:
+
+1. In place of a line that starts like it, up to `(`. A changed URL replaces the old one.
+2. After the last link line of another artifact.
+3. After the first paragraph of the first section: the first lines of prose after the leading headings and blank lines.
+   A `- ` list that follows the paragraph gets the line as its first item. Else blank lines set the line apart.
+4. At the top of the description, when the first section starts with no paragraph.
+
+The core keeps the line ends of the description, `\r\n` or `\n`. When the description already holds the same line,
+the core does not write it. The link line is the core's, like the footer block, so the core also adds it when the run
+keeps an earlier description (see "`pull-request`: an earlier description").
+
+The link is best effort too. A failed read or write never blocks a step. The artifact's record and its log event add
+`descriptionLink`: `written`, `present` or `failed`. A failed link also adds `descriptionReason`. The tests are in
 [pull_request_step.rs](../crates/adlc-core/src/pull_request_step.rs),
 [run_report.rs](../crates/adlc-core/src/pull_request_step/run_report.rs),
 [visual_report.rs](../crates/adlc-core/src/pull_request_step/visual_report.rs),
@@ -24414,8 +24447,8 @@ working tree. Keys under `pullRequest` other than `skipTokens`, `feedbackRounds`
 `.adlc/config.json` may hold `{"pullRequest":{"artifacts":"complex"}}`. It sets the artifacts level for the team (§6,
 "`pull-request`: artifacts").
 
-- The value is `off`, `complex`, `most` or `every`. Absent means `off`. Any other value, also a boolean, refuses
-  `config` with its fix.
+- The value is `off`, `complex`, `most` or `every`. When absent, the origin-dependent default applies. Any other value,
+  also a boolean, refuses `config` with its fix.
 - The core reads it from the config of the run base only.
 - A personal `pullRequest.artifacts` wins over it.
 
@@ -24996,7 +25029,8 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
   from it (§6, "`pull-request`: the issue comment").
 - `pullRequest.artifacts`: the artifacts level (§6, "`pull-request`: artifacts"). The settings questions show each
   level with its meter: ○○○ Off, ●○○ Complex changes, ●●○ Most changes, ●●● Every change. Unset, the run base's
-  `pullRequest.artifacts` applies, and then `off`. `start --artifacts` wins over it for one run.
+  `pullRequest.artifacts` applies, then `complex` with a GitHub origin or `off` without one. The settings listing shows
+  that origin-dependent default. `start --artifacts` wins over it for one run.
 - `pullRequest.description`: what a run does with the description of a pull request that the branch had before the
   run (§6, "`pull-request`: an earlier description"). `keep` and `update` answer the question `pr-description`, so the
   core never asks it. `ask`, or no value, asks it at the `questions` step. The footer block is written in every case.

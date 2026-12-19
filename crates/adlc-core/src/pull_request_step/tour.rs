@@ -932,13 +932,40 @@ pub(crate) fn render_for(top: &Path, dir: &Path, commit: &str) -> Option<String>
     let tree = tree(top, commit)?;
     let graph = accepted(dir, &tree)?;
     let link = |path: &str, start: u64, end: u64| {
-        super::blob_url(top, commit, path).map(|url| format!("{url}#L{start}-L{end}"))
+        super::view_url(top, commit, path).map(|url| format!("{url}#L{start}-L{end}"))
     };
     let handle = dir
         .file_name()
         .and_then(|run| run.to_str())
         .and_then(|run| crate::state::readable_handle_in_dir(dir, run));
-    Some(render(&graph, commit, handle.as_deref(), link))
+    let destination =
+        super::resolve_destination(top, std::env::var("GITHUB_REPOSITORY").ok(), false).ok();
+    let commit_url = destination
+        .as_ref()
+        .filter(|_| super::valid_commit(commit))
+        .map(|dest| format!("https://{}/{}/commit/{commit}", dest.host, dest.repository));
+    let pull = read_json(&dir.join("pull-request.json"))
+        .and_then(|record| {
+            Some((
+                record["number"].as_u64()?,
+                record["url"].as_str()?.to_owned(),
+            ))
+        })
+        .or_else(|| super::artifacts::open_pull(dir))
+        .filter(|(number, url)| {
+            destination.as_ref().is_some_and(|dest| {
+                url.trim_end_matches('/')
+                    == format!("https://{}/{}/pull/{number}", dest.host, dest.repository)
+            })
+        });
+    Some(render(
+        &graph,
+        commit,
+        handle.as_deref(),
+        commit_url.as_deref(),
+        pull.as_ref().map(|(number, url)| (*number, url.as_str())),
+        link,
+    ))
 }
 
 /// The page of `graph`. `link` gives the web link of a tour stop, when the host has one.
@@ -946,6 +973,8 @@ pub(crate) fn render(
     graph: &Value,
     commit: &str,
     handle: Option<&str>,
+    commit_url: Option<&str>,
+    pull: Option<(u64, &str)>,
     link: impl Fn(&str, u64, u64) -> Option<String>,
 ) -> String {
     let known = adlc_evidence::known_from_env();
@@ -981,7 +1010,8 @@ pub(crate) fn render(
     let mut svg = String::new();
     let _ = write!(
         svg,
-        "<svg viewBox=\"0 0 {width:.0} {height:.0}\" role=\"img\" aria-label=\"Modules and flows\"><defs><marker id=\"arrow\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" fill=\"currentColor\"/></marker></defs>"
+        "<svg viewBox=\"0 0 {width:.0} {height:.0}\" style=\"min-width:{:.0}px\" role=\"img\" aria-label=\"Modules and flows\"><defs><marker id=\"arrow\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" fill=\"currentColor\"/></marker></defs>",
+        (width * 0.8).max(300.0)
     );
     for flow in &flows {
         let (Some(a), Some(b)) = (
@@ -991,6 +1021,27 @@ pub(crate) fn render(
             continue;
         };
         let ((ax, ay), (bx, by)) = (position(a), position(b));
+        let state = match flow["state"].as_str() {
+            Some("before") => "before",
+            Some("after") => "after",
+            _ => "both",
+        };
+        if a == b {
+            let _ = write!(
+                svg,
+                "<g class=\"flow {state}\"><path d=\"M {:.0} {ay:.0} C {:.0} {:.0}, {:.0} {:.0}, {:.0} {ay:.0}\" marker-end=\"url(#arrow)\"/><text x=\"{:.0}\" y=\"{:.0}\">{}</text></g>",
+                ax + w * 0.6,
+                ax + w * 0.6,
+                ay - 35.0,
+                ax + w * 0.9,
+                ay - 35.0,
+                ax + w * 0.9,
+                ax + w * 0.75,
+                ay - 30.0,
+                e(&s(&flow["label"]))
+            );
+            continue;
+        }
         let (x1, y1, x2, y2) = (ax + w / 2.0, ay + h / 2.0, bx + w / 2.0, by + h / 2.0);
         // Stop the line at the edge of the target box.
         let (dx, dy) = (x2 - x1, y2 - y1);
@@ -1009,7 +1060,6 @@ pub(crate) fn render(
             };
             1.0 - tx.min(ty)
         };
-        let state = flow["state"].as_str().unwrap_or("both");
         let _ = write!(
             svg,
             "<g class=\"flow {state}\"><line x1=\"{x1:.0}\" y1=\"{y1:.0}\" x2=\"{:.0}\" y2=\"{:.0}\" marker-end=\"url(#arrow)\"/><text x=\"{:.0}\" y=\"{:.0}\">{}</text></g>",
@@ -1023,7 +1073,12 @@ pub(crate) fn render(
     for (i, module) in modules.iter().enumerate() {
         let (x, y) = position(i);
         let id = s(&module["id"]);
-        let change = module["change"].as_str().unwrap_or("unchanged");
+        let change = match module["change"].as_str() {
+            Some("added") => "added",
+            Some("modified") => "modified",
+            Some("removed") => "removed",
+            _ => "unchanged",
+        };
         let warn = if warned.contains(&id) { " warn" } else { "" };
         let label: String = s(&module["label"]).chars().take(26).collect();
         let _ = write!(
@@ -1044,16 +1099,76 @@ pub(crate) fn render(
         Some(handle) => format!("{handle} · Architecture tour"),
         None => "Architecture tour".to_owned(),
     });
+    let commit_label = format!("<code>{}</code>", e(commit.get(..12).unwrap_or(commit)));
+    let commit_link = match commit_url {
+        Some(url) => format!("<a href=\"{}\">{commit_label}</a>", e(url)),
+        None => commit_label,
+    };
+    let pull_link = pull.map_or_else(String::new, |(number, url)| {
+        format!(" · <a href=\"{}\">Pull request #{number}</a>", e(url))
+    });
     let _ = write!(
         out,
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title}</title><style>{STYLE}</style></head><body><main><header><p class=\"kicker\">adlc-next architecture tour</p><h1>{title}</h1><p class=\"meta\">Commit <code>{}</code></p><p class=\"ai\">A model wrote this explanation from the diff. The core checked that every path is in the change, and drew the picture. It did not verify the claims. The run report holds the verified facts.</p></header><section><h2>Summary</h2><p>{}</p></section>",
-        e(commit.get(..12).unwrap_or(commit)),
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title}</title><style>{STYLE}{LAYOUT}</style></head><body><main><header><p class=\"kicker\">Architecture tour</p><h1>{title}</h1><p class=\"meta\">Commit {commit_link}{pull_link}</p><p class=\"lead\">{}</p><p class=\"ai\"><strong>Model-written explanation.</strong> The core checked paths and lines and drew the picture. It did not verify the claims. The run report, when published, holds recorded facts.</p></header>",
         e(&s(&graph["summary"]))
     );
     let _ = write!(
         out,
-        "<section><h2>Modules and flows</h2><div class=\"modes\" role=\"group\"><button type=\"button\" data-show=\"all\" aria-pressed=\"true\">Both</button><button type=\"button\" data-show=\"before\">Before</button><button type=\"button\" data-show=\"after\">After</button></div><div class=\"legend\"><span class=\"k after\">added flow</span><span class=\"k before\">removed flow</span><span class=\"k both\">kept flow</span><span class=\"k warnk\">coupling warning</span></div><div class=\"graph\">{svg}</div><ul class=\"modlist\">"
+        "<section aria-labelledby=\"flow-heading\"><div class=\"section-head\"><div><p class=\"eyebrow\">01 / The flow</p><h2 id=\"flow-heading\">Modules and flows</h2></div><div class=\"modes\" role=\"group\" aria-label=\"Show flows\" hidden><button type=\"button\" data-show=\"all\" aria-pressed=\"true\">Both</button><button type=\"button\" data-show=\"before\" aria-pressed=\"false\">Before</button><button type=\"button\" data-show=\"after\" aria-pressed=\"false\">After</button></div></div><div class=\"graph\" role=\"region\" tabindex=\"0\" aria-label=\"Diagram, scroll sideways when needed\">{svg}</div><p class=\"graph-hint\">Scroll sideways if the diagram does not fit.</p><div class=\"legend\" aria-label=\"Diagram legend\"><span class=\"k after\">Added flow</span><span class=\"k before\">Gone flow</span><span class=\"k both\">Kept flow</span><span class=\"node-key added\">Added module</span><span class=\"node-key modified\">Changed module</span><span class=\"node-key removed\">Gone module</span><span class=\"node-key unchanged\">Unchanged module</span><span class=\"k warnk\">Coupling warning</span></div>"
     );
+    if !flows.is_empty() {
+        out.push_str("<details><summary>Flow details</summary><ul class=\"flowlist\">");
+        for flow in &flows {
+            let name = |end: &str| {
+                modules
+                    .iter()
+                    .find(|module| module["id"] == flow[end])
+                    .map(|module| e(&s(&module["label"])))
+                    .unwrap_or_default()
+            };
+            let state = match flow["state"].as_str() {
+                Some("before") => "gone",
+                Some("after") => "added",
+                _ => "kept",
+            };
+            let _ = write!(
+                out,
+                "<li><strong>{}</strong> → <strong>{}</strong> · {} <span class=\"badge\">{state}</span></li>",
+                name("from"),
+                name("to"),
+                e(&s(&flow["label"]))
+            );
+        }
+        out.push_str("</ul></details>");
+    }
+    out.push_str("</section>");
+    if let Some(stops) = graph["stops"].as_array().filter(|n| !n.is_empty()) {
+        out.push_str("<section aria-labelledby=\"stops-heading\"><p class=\"eyebrow\">02 / Follow the code</p><h2 id=\"stops-heading\">Code tour</h2><ol class=\"tour\" role=\"list\">");
+        for (index, stop) in stops.iter().enumerate() {
+            let path = s(&stop["path"]);
+            let (start, end) = (
+                stop["startLine"].as_u64().unwrap_or(1),
+                stop["endLine"].as_u64().unwrap_or(1),
+            );
+            let place = e(&format!("{path}:{start}-{end}"));
+            let content = format!(
+                "<span class=\"stop-number\" aria-hidden=\"true\">{:02}</span><div><h3>{}</h3><p>{}</p><p class=\"place\"><code>{place}</code></p></div>",
+                index + 1,
+                e(&s(&stop["title"])),
+                e(&s(&stop["why"]))
+            );
+            let _ = match link(&path, start, end) {
+                Some(url) => write!(
+                    out,
+                    "<li><a class=\"stop-card\" href=\"{}\">{content}</a></li>",
+                    e(&url)
+                ),
+                None => write!(out, "<li><div class=\"stop-card\">{content}</div></li>"),
+            };
+        }
+        out.push_str("</ol></section>");
+    }
+    out.push_str("<section aria-labelledby=\"details-heading\"><p class=\"eyebrow\">Details</p><h2 id=\"details-heading\">Modules and notes</h2><details><summary>Module paths</summary><ul class=\"modlist\">");
     for module in &modules {
         let paths: Vec<String> = module["paths"]
             .as_array()
@@ -1070,9 +1185,9 @@ pub(crate) fn render(
             paths.join(" ")
         );
     }
-    out.push_str("</ul></section>");
+    out.push_str("</ul></details>");
     if let Some(notes) = graph["couplingNotes"].as_array().filter(|n| !n.is_empty()) {
-        out.push_str("<section><h2>Coupling and scope</h2><ul>");
+        out.push_str("<details open><summary>Coupling and scope</summary><ul class=\"notelist\">");
         for note in notes {
             let names: Vec<String> = note["modules"]
                 .as_array()
@@ -1095,37 +1210,43 @@ pub(crate) fn render(
                 names.join(", ")
             );
         }
-        out.push_str("</ul></section>");
+        out.push_str("</ul></details>");
     }
-    if let Some(stops) = graph["stops"].as_array().filter(|n| !n.is_empty()) {
-        out.push_str("<section><h2>Code tour</h2><ol class=\"tour\">");
-        for stop in stops {
-            let path = s(&stop["path"]);
-            let (start, end) = (
-                stop["startLine"].as_u64().unwrap_or(1),
-                stop["endLine"].as_u64().unwrap_or(1),
-            );
-            let place = format!("{path}:{start}-{end}");
-            let place = match link(&path, start, end) {
-                Some(url) => format!("<a href=\"{}\"><code>{}</code></a>", e(&url), e(&place)),
-                None => format!("<code>{}</code>", e(&place)),
-            };
-            let _ = write!(
-                out,
-                "<li><strong>{}</strong> {place}<p>{}</p></li>",
-                e(&s(&stop["title"])),
-                e(&s(&stop["why"]))
-            );
-        }
-        out.push_str("</ol></section>");
-    }
+    out.push_str("</section>");
     let _ = writeln!(out, "</main><script>{SCRIPT}</script></body></html>");
     out
 }
 
 const STYLE: &str = ":root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--muted:#59636e;--line:#d1d9e0;--card:#f6f8fa;--add:#1a7f37;--del:#cf222e;--mod:#0969da;--warn:#9a6700;--warnbg:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--muted:#9198a1;--line:#3d444d;--card:#151b23;--add:#3fb950;--del:#f85149;--mod:#4493f8;--warn:#d29922;--warnbg:#2e2512}}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 -apple-system,BlinkMacSystemFont,\"Segoe UI\",Helvetica,Arial,sans-serif}main{max-width:1100px;margin:0 auto;padding:24px 16px 48px}h1{font-size:1.6em;margin:.1em 0 .3em}h2{font-size:1.15em;border-bottom:1px solid var(--line);padding-bottom:.3em;margin-top:1.8em}code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--card);padding:.1em .35em;border-radius:6px;overflow-wrap:anywhere}a{color:var(--mod)}.kicker{margin:0;color:var(--muted);font-size:.8em;text-transform:uppercase;letter-spacing:.06em}.meta,.muted{color:var(--muted)}.ai{background:var(--warnbg);border:1px solid var(--warn);border-radius:8px;padding:8px 12px;font-size:.9em}.graph{overflow-x:auto;border:1px solid var(--line);border-radius:12px;background:var(--card);padding:8px}svg{display:block;min-width:520px;width:100%;height:auto;color:var(--muted)}.node rect{fill:var(--bg);stroke:var(--line);stroke-width:1.5}.node.added rect{stroke:var(--add);stroke-width:2.5}.node.removed rect{stroke:var(--del);stroke-dasharray:6 4;stroke-width:2.5}.node.modified rect{stroke:var(--mod);stroke-width:2.5}.node.warn rect{fill:var(--warnbg)}.node text{text-anchor:middle;fill:var(--fg)}.node .label{font-size:13px;font-weight:600}.node .kind{font-size:11px;fill:var(--muted)}.flow line{stroke:currentColor;stroke-width:1.6}.flow.after{color:var(--add)}.flow.before{color:var(--del)}.flow.before line{stroke-dasharray:5 4}.flow text{font-size:11px;fill:var(--muted);text-anchor:middle}.show-before .flow.after,.show-after .flow.before{display:none}.modes{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;margin:4px 0 8px}.modes button{font:inherit;background:transparent;color:var(--fg);border:0;padding:4px 12px;cursor:pointer}.modes button[aria-pressed=true]{background:var(--mod);color:#fff}.legend{display:flex;flex-wrap:wrap;gap:12px;font-size:.8em;color:var(--muted);margin-bottom:8px}.k:before{content:'';display:inline-block;width:18px;height:0;border-top:2px solid;margin-right:6px;vertical-align:middle}.k.after:before{border-color:var(--add)}.k.before:before{border-color:var(--del);border-top-style:dashed}.k.both:before{border-color:var(--muted)}.k.warnk:before{height:10px;width:14px;border:1px solid var(--warn);background:var(--warnbg)}.badge{display:inline-block;font-size:.75em;padding:.05em .55em;border:1px solid currentColor;border-radius:2em;color:var(--muted)}.badge.added{color:var(--add)}.badge.removed{color:var(--del)}.badge.modified{color:var(--mod)}.badge.warning{color:var(--warn)}li.warning{background:var(--warnbg);border-radius:6px;padding:2px 6px}.modlist li,ol.tour li{margin:.35em 0}ol.tour p{margin:.2em 0 0}";
 
-const SCRIPT: &str = "var g=document.querySelector('.graph');document.querySelectorAll('.modes button').forEach(function(b){b.addEventListener('click',function(){document.querySelectorAll('.modes button').forEach(function(o){o.setAttribute('aria-pressed',String(o===b))});g.className='graph'+(b.dataset.show==='all'?'':' show-'+b.dataset.show)})});";
+const LAYOUT: &str = r#"
+main{max-width:1120px;padding:40px 24px 72px}
+header{max-width:850px;margin-bottom:38px;overflow-wrap:anywhere}
+h1{font-size:clamp(1.8rem,4vw,2.7rem);line-height:1.12;letter-spacing:-.035em;margin:10px 0}
+h2{font-size:1.35rem;letter-spacing:-.02em;border:0;padding:0;margin:0 0 16px}
+h3{font-size:1rem;margin:0 0 8px}
+section{margin-top:40px}.kicker,.eyebrow{font-size:.72rem;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
+.eyebrow{margin:0 0 5px}.meta{font-size:.85rem}.lead{font-size:1.1rem;line-height:1.55;margin:22px 0}
+.ai{border:0;border-left:3px solid var(--warn);border-radius:0 8px 8px 0;padding:12px 16px;line-height:1.5}
+.section-head{display:flex;align-items:end;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.modes{margin:0 0 16px}.modes[hidden]{display:none}.modes button{min-height:36px}
+button:focus-visible,summary:focus-visible,a:focus-visible,.graph:focus-visible{outline:2px solid var(--mod);outline-offset:3px}
+.graph{padding:18px;border-radius:14px}.graph-hint{color:var(--muted);font-size:.75rem;margin:8px 2px 0}.legend{padding:14px 2px;gap:8px 18px;font-size:.8rem}
+.flow path{fill:none;stroke:currentColor;stroke-width:1.6}.flow.before path{stroke-dasharray:5 4}
+.modes button[aria-pressed=true]{color:var(--bg)}
+.node-key:before{content:'';display:inline-block;width:15px;height:11px;border:2px solid var(--line);border-radius:3px;margin-right:6px;vertical-align:middle}
+.node-key.added:before{border-color:var(--add)}.node-key.modified:before{border-color:var(--mod)}.node-key.removed:before{border-color:var(--del);border-style:dashed}
+details{border-top:1px solid var(--line);padding:12px 0}summary{cursor:pointer;font-weight:600}details ul{padding-left:24px;margin:12px 0 4px}.flowlist li,.modlist li,.notelist li{margin:8px 0;overflow-wrap:anywhere}
+.tour{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:12px;padding:0;margin:0;list-style:none}
+ol.tour li{min-width:0;margin:0}.stop-card{display:flex;gap:14px;height:100%;padding:20px;border:1px solid var(--line);border-radius:12px;background:var(--card)}
+.stop-card>div{min-width:0;overflow-wrap:anywhere}a.stop-card{color:inherit;text-decoration:none}a.stop-card:hover{border-color:var(--mod)}a.stop-card .place{color:var(--mod);text-decoration:underline}
+.stop-number{flex:none;display:grid;place-items:center;width:32px;height:32px;border-radius:50%;background:var(--bg);color:var(--mod);font-size:.75rem;font-weight:700;border:1px solid var(--line)}
+ol.tour p{margin:0}.tour .place{margin-top:14px}.place code{background:var(--bg)}
+@media(max-width:600px){main{padding:24px 16px 48px}section{margin-top:32px}.graph{padding:8px}.section-head{align-items:start}}
+@media(prefers-reduced-motion:reduce){*,*:before,*:after{scroll-behavior:auto;animation:none;transition:none}}
+"#;
+
+const SCRIPT: &str = "var g=document.querySelector('.graph'),m=document.querySelector('.modes');m.hidden=false;m.querySelectorAll('button').forEach(function(b){b.addEventListener('click',function(){m.querySelectorAll('button').forEach(function(o){o.setAttribute('aria-pressed',String(o===b))});g.className='graph'+(b.dataset.show==='all'?'':' show-'+b.dataset.show)})});";
 
 #[cfg(test)]
 mod tests {
@@ -1396,11 +1517,20 @@ mod tests {
     fn the_page_escapes_the_graph_and_marks_it_as_unverified() {
         let mut g = graph();
         g["summary"] = json!("<img src=x onerror=alert(1)>");
-        let html = render(&g, &"a".repeat(40), Some("ABC-12"), |path, s, e| {
-            Some(format!(
-                "https://github.com/example/project/blob/c/{path}#L{s}-L{e}"
-            ))
-        });
+        let sha = "a".repeat(40);
+        let commit_url = format!("https://github.com/example/project/commit/{sha}");
+        let html = render(
+            &g,
+            &sha,
+            Some("ABC-12"),
+            Some(&commit_url),
+            Some((7, "https://github.com/example/project/pull/7")),
+            |path, s, e| {
+                Some(format!(
+                    "https://github.com/example/project/blob/{sha}/{path}#L{s}-L{e}"
+                ))
+            },
+        );
         assert!(!html.contains("<img"), "markup leaked");
         assert!(html.contains("Drawer &lt;b&gt;"));
         assert!(html.contains("did not verify"));
@@ -1413,12 +1543,70 @@ mod tests {
         assert_eq!(html.matches("modified warn\"").count(), 2);
         // Nothing loads from outside the page.
         assert!(!html.contains("src=\"") && !html.contains("<link"));
+        for expected in [
+            format!("href=\"{commit_url}\""),
+            "href=\"https://github.com/example/project/pull/7\"".into(),
+            format!("blob/{sha}/src/drawer.ts#L3-L9"),
+            format!(
+                "<a class=\"stop-card\" href=\"https://github.com/example/project/blob/{sha}/src/drawer.ts#L3-L9\">"
+            ),
+            "class=\"tour\" role=\"list\"".into(),
+            "aria-label=\"Show flows\" hidden".into(),
+            "data-show=\"before\" aria-pressed=\"false\"".into(),
+            "Added module".into(),
+            "Changed module".into(),
+            "Gone module".into(),
+            "Flow details".into(),
+            "prefers-color-scheme:dark".into(),
+            "prefers-reduced-motion:reduce".into(),
+        ] {
+            assert!(html.contains(&expected), "missing {expected}");
+        }
+        assert!(html.find("Modules and flows") < html.find("Code tour"));
+        assert!(html.find("Code tour") < html.find("Module paths"));
+        // A small tour needs no notes, stops, fabricated validation, or invented links.
+        let mut small = graph();
+        small["flows"] = json!([]);
+        small["couplingNotes"] = json!([]);
+        small["stops"] = json!([]);
+        let plain = render(&small, &sha, None, None, None, |_, _, _| None);
+        for absent in [
+            "Code tour",
+            "Flow details",
+            "Coupling and scope",
+            "Validation",
+            "href=",
+        ] {
+            assert!(!plain.contains(absent), "unexpected {absent}");
+        }
+        let plain_stop = render(&graph(), &sha, None, None, None, |_, _, _| None);
+        assert!(plain_stop.contains("<code>src/drawer.ts:3-9</code>"));
+        assert!(!plain_stop.contains("href="));
+        for (state, label) in [("before", "gone"), ("after", "added"), ("both", "kept")] {
+            let mut looping = graph();
+            looping["flows"] = json!([
+                {"from": "stage", "to": "stage", "label": "retry", "state": state}
+            ]);
+            let page = render(&looping, &sha, None, None, None, |_, _, _| None);
+            assert!(page.contains(&format!("class=\"flow {state}\"><path")));
+            assert!(page.contains(&format!("retry <span class=\"badge\">{label}</span>")));
+        }
     }
 
     #[test]
     fn the_tour_is_asked_inline_kept_by_tree_and_asked_again_when_the_tree_changes() {
         use crate::testutil::git;
         let repo = crate::testutil::temp_repo("tour-inline");
+        git(
+            &repo,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/example/project.git",
+            ],
+        )
+        .unwrap();
         let write = |path: &str, text: &str| {
             let path = repo.join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1446,6 +1634,7 @@ mod tests {
         adlc_packs::changes::record_base(&repo, &dir).unwrap();
         write("src/a.rs", "fn a() { b() }\n");
         write("src/b.rs", "pub fn b() {}\n");
+        write("notes.md", "# Notes\nNew text.\n");
         commit("Synthetic build");
         let personal = repo.join(".git/personal-settings.json");
         std::fs::write(&personal, r#"{"pullRequest":{"artifacts":"every"}}"#).unwrap();
@@ -1473,10 +1662,29 @@ mod tests {
                         {"id": "b", "label": "B", "paths": ["src/b.rs"], "change": "added"}],
             "flows": [{"from": "a", "to": "b", "label": "call", "state": "after"}],
             "couplingNotes": [],
-            "stops": [{"title": "Call", "path": "src/a.rs", "startLine": 1, "endLine": 1, "why": "The new call."}]});
+            "stops": [{"title": "Call", "path": "src/a.rs", "startLine": 1, "endLine": 1, "why": "The new call."},
+                      {"title": "Notes", "path": "notes.md", "startLine": 2, "endLine": 2, "why": "The new text."}]});
         let notice = submit(&repo, &dir, ctx.run, &graph).unwrap();
         assert!(notice.contains("accepted"), "{notice}");
         assert!(asked().is_none(), "the kept tour covers HEAD");
+        let sha = text(&repo, &["rev-parse", "HEAD"]).unwrap();
+        let sha = sha.trim();
+        for (url, linked) in [
+            ("https://github.com/example/project/pull/7", true),
+            ("https://example.invalid/pull/7", false),
+        ] {
+            std::fs::write(
+                dir.join("pull-request.json"),
+                json!({"number": 7, "url": url}).to_string(),
+            )
+            .unwrap();
+            let html = render_for(&repo, &dir, sha).unwrap();
+            assert!(html.contains(&format!("/commit/{sha}")));
+            assert!(html.contains(&format!("/blob/{sha}/src/a.rs#L1-L1")));
+            assert!(html.contains(&format!("/blob/{sha}/notes.md?plain=1#L2-L2")));
+            assert_eq!(html.contains(&format!("href=\"{url}\"")), linked);
+        }
+        std::fs::remove_file(dir.join("pull-request.json")).unwrap();
         // Review adds a commit that keeps the tree: the kept tour still covers it.
         commit("Synthetic review, no change");
         assert!(asked().is_none(), "same tree, same tour");

@@ -32,10 +32,22 @@ pub(crate) struct Report {
     pub title: String,
     /// The commit that the page describes.
     pub commit: String,
+    pub commit_url: Option<String>,
     pub base: Option<String>,
+    pub base_url: Option<String>,
     pub spec_url: Option<String>,
+    pub pull_url: Option<String>,
+    pub issue: Option<(String, Option<String>)>,
     pub scope: Vec<String>,
+    /// The ticket or its scope could not be read.
+    pub scope_missing: bool,
     pub files: Vec<ChangedFile>,
+    /// Whether the diff was read, including an empty diff.
+    pub diff_available: bool,
+    /// The recorded visual check, when its evidence could be read and validated.
+    pub visual: Option<adlc_evidence::visual::VisualEvidence>,
+    /// Added registry package versions from supported changed lockfiles, when readable.
+    pub added_packages: Option<Vec<crate::advisories::lockfiles::Package>>,
     /// `(id, from, reason)`.
     pub signals: Vec<(String, String, String)>,
     /// `(id, question, answer, by)`.
@@ -81,6 +93,50 @@ fn git(top: &Path, args: &[&str]) -> Option<Vec<u8>> {
 /// Added and deleted lines of one file; `None` for a binary file.
 type Lines = Option<(u64, u64)>;
 
+/// Check each supported changed lockfile can be read on both sides before comparing it.
+/// `added_packages` treats a failed blob read as an absent file, so distinguish the two here.
+fn added_packages(
+    top: &Path,
+    base: &str,
+    commit: &str,
+    files: &[ChangedFile],
+) -> Option<Vec<crate::advisories::lockfiles::Package>> {
+    let lockfiles: Vec<_> = files
+        .iter()
+        .filter(|file| crate::advisories::lockfiles::kind(&file.path).is_some())
+        .collect();
+    if lockfiles.is_empty() {
+        return None;
+    }
+    for file in lockfiles {
+        for revision in [base, commit] {
+            let tree = git(
+                top,
+                &[
+                    "--literal-pathspecs",
+                    "ls-tree",
+                    "-z",
+                    "--full-tree",
+                    revision,
+                    "--",
+                    &file.path,
+                ],
+            )?;
+            let suffix = format!("\t{}", file.path);
+            let exists = tree
+                .split(|byte| *byte == 0)
+                .any(|entry| entry.ends_with(suffix.as_bytes()));
+            if exists {
+                git(
+                    top,
+                    &["cat-file", "blob", &format!("{revision}:{}", file.path)],
+                )?;
+            }
+        }
+    }
+    crate::advisories::added_packages(top, base, commit).ok()
+}
+
 /// The changed files of `base..commit`, from `git diff --numstat -z`.
 fn changed_files(top: &Path, base: &str, commit: &str) -> Option<Vec<(String, Lines)>> {
     let raw = git(
@@ -121,6 +177,13 @@ impl Report {
             run: run.into(),
             handle: crate::state::readable_handle_in_dir(dir, run),
             commit: commit.into(),
+            scope_missing: true,
+            commit_url: commit_url(top, commit),
+            pull_url: super::artifacts::open_pull(dir).map(|(_, url)| url),
+            issue: crate::state::load_from_dir(dir, run)
+                .ok()
+                .and_then(|state| state.named_issue)
+                .map(|issue| (issue.reference, issue.url)),
             ..Self::default()
         };
         let spec_path = super::guide::spec_path(&folder);
@@ -131,6 +194,9 @@ impl Report {
             show("ticket.json").and_then(|text| serde_json::from_str::<Value>(&text).ok())
         {
             report.title = ticket["title"].as_str().unwrap_or_default().into();
+            report.scope_missing = ticket["scope"]
+                .as_array()
+                .is_none_or(|scope| scope.iter().any(|item| !item.is_string()));
             report.scope = ticket["scope"]
                 .as_array()
                 .into_iter()
@@ -174,6 +240,7 @@ impl Report {
         if let Ok(base) = adlc_packs::changes::base(dir) {
             report.large_files = adlc_review::large_files::advisory(top, &base, &base, commit);
             if let Some(files) = changed_files(top, &base, commit) {
+                report.diff_available = true;
                 report.files = files
                     .into_iter()
                     .map(|(path, lines)| ChangedFile {
@@ -182,11 +249,28 @@ impl Report {
                         lines,
                     })
                     .collect();
+                report.added_packages = added_packages(top, &base, commit, &report.files);
             }
+            report.base_url = commit_url(top, &base);
             report.base = Some(base);
         }
         for (_, bytes) in adlc_evidence::read_chain(top, run).unwrap_or_default() {
             if let Ok(statement) = serde_json::from_slice::<adlc_evidence::Statement>(&bytes) {
+                if report.visual.is_none()
+                    && statement.predicate.step == adlc_evidence::visual::VISUAL_EVIDENCE
+                {
+                    report.visual = statement
+                        .predicate
+                        .evidence
+                        .iter()
+                        .find(|entry| entry.name == adlc_evidence::visual::VISUAL_EVIDENCE)
+                        .and_then(|entry| adlc_evidence::read_evidence(top, run, entry).ok()?)
+                        .and_then(|bytes| {
+                            serde_json::from_slice::<adlc_evidence::visual::VisualEvidence>(&bytes)
+                                .ok()
+                        })
+                        .filter(|record| record.shape_problem().is_none());
+                }
                 // A `test-first` that passed without a failing test says so (contract §6,
                 // "`test-first` after `build`").
                 let no_proof = statement
@@ -234,9 +318,10 @@ impl Report {
     pub(crate) fn exceptions(&self) -> Vec<String> {
         let mut out = Vec::new();
         let unplanned = self.files.iter().filter(|f| !f.planned).count();
-        if unplanned > 0 {
+        if unplanned > 0 && !self.scope_missing {
             out.push(format!(
-                "{unplanned} changed files are outside the planned scope."
+                "{} changed files are outside the planned scope.",
+                number(unplanned as u64)
             ));
         }
         for (step, result) in &self.steps {
@@ -245,7 +330,7 @@ impl Report {
             }
         }
         if !self.caveats.is_empty() {
-            out.push(format!("{} caveats.", self.caveats.len()));
+            out.push(format!("{} caveats.", number(self.caveats.len() as u64)));
         }
         for (key, what) in [("notFixed", "not fixed"), ("disputed", "disputed")] {
             let count = self
@@ -254,17 +339,20 @@ impl Report {
                 .and_then(|groups| groups[key].as_array())
                 .map_or(0, Vec::len);
             if count > 0 {
-                out.push(format!("{count} review findings {what}."));
+                out.push(format!("{} review findings {what}.", number(count as u64)));
             }
         }
         if !self.mutants.is_empty() {
-            out.push(format!("{} mutants survived.", self.mutants.len()));
+            out.push(format!(
+                "{} mutants survived.",
+                number(self.mutants.len() as u64)
+            ));
         }
         if let Some(large) = &self.large_files {
             out.push(format!(
                 "{} large source files grew past {} non-blank lines.",
-                large.files.len(),
-                large.limit
+                number(large.files.len() as u64),
+                number(large.limit)
             ));
         }
         out
@@ -292,15 +380,34 @@ impl Report {
         );
         let _ = write!(
             out,
-            "<header><p class=\"kicker\">adlc-next run report</p><h1>{}</h1><p class=\"meta\">Run <code>{}</code> · commit <code>{}</code>",
+            "<header><p class=\"kicker\">Run report</p><h1>{}</h1><p class=\"meta\">Run <code>{}</code> · commit ",
             e(&title),
-            e(&self.run),
-            e(short(&self.commit))
+            e(&self.run)
         );
+        let reference = |label: &str, url: Option<&str>| {
+            if let Some(url) = url.filter(|url| web_url(url)) {
+                format!("<a href=\"{}\">{}</a>", e(url), e(label))
+            } else {
+                format!("<code>{}</code>", e(label))
+            }
+        };
+        out.push_str(&reference(short(&self.commit), self.commit_url.as_deref()));
         if let Some(base) = &self.base {
-            let _ = write!(out, " · base <code>{}</code>", e(short(base)));
+            out.push_str(" · base ");
+            out.push_str(&reference(short(base), self.base_url.as_deref()));
         }
-        if let Some(url) = &self.spec_url {
+        if let Some(url) = self.pull_url.as_deref().filter(|url| web_url(url)) {
+            let _ = write!(out, " · <a href=\"{}\">pull request</a>", e(url));
+        }
+        if let Some((issue, url)) = &self.issue {
+            out.push_str(" · issue ");
+            if let Some(url) = url.as_deref().filter(|url| web_url(url)) {
+                let _ = write!(out, "<a href=\"{}\">{}</a>", e(url), e(issue));
+            } else {
+                let _ = write!(out, "<code>{}</code>", e(issue));
+            }
+        }
+        if let Some(url) = self.spec_url.as_deref().filter(|url| web_url(url)) {
             let _ = write!(out, " · <a href=\"{}\">spec</a>", e(url));
         }
         out.push_str("</p><p class=\"note\">The core wrote this page from the run's records. No model wrote it.</p></header>");
@@ -311,15 +418,39 @@ impl Report {
             let (fa, fd) = f.lines.unwrap_or((0, 0));
             (a + fa, d + fd)
         });
-        out.push_str("<section class=\"stats\">");
+        let diff_available = self.diff_available || !self.files.is_empty();
+        let stat = |value: String| {
+            if diff_available {
+                value
+            } else {
+                "Unavailable".into()
+            }
+        };
+        out.push_str("<section class=\"stats\" aria-label=\"Change statistics\">");
         for (label, value, tone) in [
-            ("Files changed", self.files.len().to_string(), ""),
-            ("Lines added", format!("+{added}"), "add"),
-            ("Lines deleted", format!("−{deleted}"), "del"),
+            ("Files changed", stat(number(self.files.len() as u64)), ""),
+            (
+                "Text lines added",
+                stat(format!("+{}", number(added))),
+                "add",
+            ),
+            (
+                "Text lines deleted",
+                stat(format!("−{}", number(deleted))),
+                "del",
+            ),
             (
                 "Outside the planned scope",
-                unplanned.to_string(),
-                if unplanned > 0 { "warn" } else { "" },
+                if self.scope_missing {
+                    "Unavailable".into()
+                } else {
+                    stat(number(unplanned as u64))
+                },
+                if unplanned > 0 && !self.scope_missing {
+                    "warn"
+                } else {
+                    ""
+                },
             ),
         ] {
             let _ = write!(
@@ -331,10 +462,10 @@ impl Report {
         }
         out.push_str("</section>");
 
-        out.push_str("<section><h2>What is unusual</h2>");
+        out.push_str("<section class=\"exceptions-panel\"><h2>What is unusual</h2>");
         let exceptions = self.exceptions();
         if exceptions.is_empty() {
-            out.push_str("<p class=\"muted\">Nothing: every file is planned, every step passed, and no finding or mutant is left.</p>");
+            out.push_str("<p class=\"muted\">No exceptions recorded in the available data.</p>");
         } else {
             out.push_str("<ul class=\"exceptions\">");
             for line in &exceptions {
@@ -342,7 +473,7 @@ impl Report {
             }
             out.push_str("</ul>");
         }
-        match &self.spec_url {
+        match self.spec_url.as_deref().filter(|url| web_url(url)) {
             Some(url) => {
                 let _ = write!(
                     out,
@@ -350,14 +481,120 @@ impl Report {
                     e(url)
                 );
             }
-            None => {
-                out.push_str("<p class=\"muted\">The spec is in the run folder of this commit.</p>")
-            }
+            None => out.push_str("<p class=\"muted\">Spec link unavailable.</p>"),
         }
         out.push_str("</section>");
 
+        out.push_str("<section><div class=\"section-heading\"><div><p class=\"eyebrow\">Recorded evidence</p><h2>Visual evidence</h2></div></div>");
+        if let Some(visual) = &self.visual {
+            if visual.shots.is_empty() {
+                out.push_str("<p class=\"muted\">The visual check recorded no shots.</p>");
+            } else {
+                out.push_str("<div class=\"shot-grid\">");
+                for shot in &visual.shots {
+                    use adlc_evidence::visual::ShotOutcome;
+                    let (outcome, tone) = match shot.outcome {
+                        ShotOutcome::Same => ("same", "ok"),
+                        ShotOutcome::Changed => ("changed", "warn"),
+                        ShotOutcome::Added => ("added", "warn"),
+                        ShotOutcome::Removed => ("removed", "warn"),
+                        ShotOutcome::Flaky => ("flaky", "warn"),
+                    };
+                    let _ = write!(
+                        out,
+                        "<article class=\"shot\"><div><code>{}</code> <span class=\"badge {tone}\">{outcome}</span></div>",
+                        e(&shot.name)
+                    );
+                    match shot.changed_pixels {
+                        Some(pixels) => {
+                            let _ = write!(out, "<p>{} changed pixels</p>", number(pixels));
+                        }
+                        None => out.push_str("<p>Changed pixels unavailable</p>"),
+                    }
+                    let (base, head) = visual.shot_links(shot);
+                    for (label, link) in [("base image", base), ("head image", head)] {
+                        if let Some(url) = link.as_deref().filter(|url| web_url(url)) {
+                            let _ = write!(out, "<a href=\"{}\">{label}</a> ", e(url));
+                        }
+                    }
+                    out.push_str("</article>");
+                }
+                out.push_str("</div><p class=\"note\">Image links are shown when they are available in the record. Flaky shots are warnings.</p>");
+            }
+        } else {
+            out.push_str("<p class=\"muted\">Visual evidence unavailable. No readable visual-check record was found.</p>");
+        }
+        out.push_str("</section>");
+
+        out.push_str(
+            "<section><p class=\"eyebrow\">Certificate chain</p><h2>Validation overview</h2>",
+        );
+        if self.steps.is_empty() {
+            out.push_str("<p class=\"muted\">Validation unavailable: the certificate holds no readable statement.</p>");
+        } else {
+            let passed = self
+                .steps
+                .iter()
+                .filter(|(_, result)| result.starts_with("pass"))
+                .count();
+            let failed = self
+                .steps
+                .iter()
+                .filter(|(_, result)| result == "fail")
+                .count();
+            let other = self.steps.len() - passed - failed;
+            let _ = write!(
+                out,
+                "<div class=\"validation-summary\"><span><strong>{}</strong> pass</span><span><strong>{}</strong> fail</span><span><strong>{}</strong> other</span></div><p class=\"note\">Statement results, not individual test or check counts.</p>",
+                number(passed as u64),
+                number(failed as u64),
+                number(other as u64)
+            );
+            out.push_str("<h3>Steps</h3><ol class=\"steps\">");
+            for (step, result) in &self.steps {
+                let tone = match result.as_str() {
+                    result if result.starts_with("pass") => "ok",
+                    "fail" => "bad",
+                    _ => "warn",
+                };
+                let _ = write!(
+                    out,
+                    "<li><code>{}</code> <span class=\"badge {tone}\">{}</span></li>",
+                    e(step),
+                    e(result)
+                );
+            }
+            out.push_str("</ol>");
+        }
+        out.push_str("</section>");
+
+        out.push_str("<section><details class=\"package-summary\"><summary>Changed packages and dependencies</summary><div class=\"details-body\"><p class=\"muted\">Changed workspace packages and dependency relationships are unavailable in this report.</p>");
+        if let Some(packages) = &self.added_packages {
+            out.push_str("<h3>Added registry package versions</h3><p class=\"note\">From changed Cargo, npm, pnpm and yarn lockfiles. This includes version changes and transitive packages; path, git, link and workspace entries are excluded.</p>");
+            if packages.is_empty() {
+                out.push_str("<p class=\"muted\">No added registry package versions found in the supported changed lockfiles.</p>");
+            } else {
+                out.push_str("<ul class=\"package-list\">");
+                for package in packages {
+                    let _ = write!(
+                        out,
+                        "<li><span class=\"badge warn\">added version</span> <code>{}</code> <strong>{}</strong> <span class=\"muted\">{}</span></li>",
+                        e(&package.name),
+                        e(&package.version),
+                        e(package.ecosystem.osv())
+                    );
+                }
+                out.push_str("</ul>");
+            }
+        } else {
+            out.push_str("<p class=\"muted\">Added registry package versions unavailable: no readable supported changed lockfile was compared.</p>");
+        }
+        out.push_str("</div></details></section>");
+
         out.push_str("<section><h2>Files changed</h2>");
-        if !self.scope.is_empty() {
+        if self.scope_missing {
+            out.push_str("<p class=\"muted\">Planned scope unavailable.</p>");
+        } else if !self.scope.is_empty() {
             out.push_str("<p class=\"muted\">Planned scope: ");
             let scope: Vec<String> = self
                 .scope
@@ -367,7 +604,11 @@ impl Report {
             out.push_str(&scope.join(", "));
             out.push_str("</p>");
         }
-        if self.files.is_empty() {
+        if !diff_available {
+            out.push_str(
+                "<p class=\"muted\">Changed files unavailable: the diff could not be read.</p>",
+            );
+        } else if self.files.is_empty() {
             out.push_str("<p class=\"muted\">No changed files.</p>");
         } else {
             out.push_str("<div class=\"table\"><table><thead><tr><th>File</th><th class=\"num\">Added</th><th class=\"num\">Deleted</th><th>Plan</th></tr></thead><tbody>");
@@ -376,18 +617,20 @@ impl Report {
             files.sort_by(|a, b| a.planned.cmp(&b.planned).then(a.path.cmp(&b.path)));
             for file in files.iter().take(MAX_FILES) {
                 let (a, d) = match file.lines {
-                    Some((a, d)) => (format!("+{a}"), format!("−{d}")),
+                    Some((a, d)) => (format!("+{}", number(a)), format!("−{}", number(d))),
                     None => ("binary".into(), String::new()),
                 };
-                let plan = if file.planned {
-                    "<span class=\"badge\">planned</span>"
+                let (plan, class) = if file.planned {
+                    ("<span class=\"badge\">planned</span>", "planned")
+                } else if self.scope_missing {
+                    ("<span class=\"badge\">unavailable</span>", "unknown")
                 } else {
-                    "<span class=\"badge warn\">unplanned</span>"
+                    ("<span class=\"badge warn\">unplanned</span>", "unplanned")
                 };
                 let _ = write!(
                     out,
                     "<tr class=\"{}\"><td><code>{}</code></td><td class=\"num add\">{}</td><td class=\"num del\">{}</td><td>{plan}</td></tr>",
-                    if file.planned { "planned" } else { "unplanned" },
+                    class,
                     e(&file.path),
                     e(&a),
                     e(&d)
@@ -398,7 +641,7 @@ impl Report {
                 let _ = write!(
                     out,
                     "<p class=\"muted\">And {} more files.</p>",
-                    files.len() - MAX_FILES
+                    number((files.len() - MAX_FILES) as u64)
                 );
             }
         }
@@ -406,7 +649,7 @@ impl Report {
 
         out.push_str("<section><h2>Signals</h2>");
         if self.signals.is_empty() {
-            out.push_str("<p class=\"muted\">No signal: the run took the minimal path.</p>");
+            out.push_str("<p class=\"muted\">No signals recorded in the available data.</p>");
         } else {
             out.push_str("<ul>");
             for (id, from, reason) in &self.signals {
@@ -436,28 +679,6 @@ impl Report {
             }
             out.push_str("</tbody></table></div></section>");
         }
-
-        out.push_str("<section><h2>Steps</h2>");
-        if self.steps.is_empty() {
-            out.push_str("<p class=\"muted\">The certificate holds no statement yet.</p>");
-        } else {
-            out.push_str("<ol class=\"steps\">");
-            for (step, result) in &self.steps {
-                let tone = match result.as_str() {
-                    result if result.starts_with("pass") => "ok",
-                    "fail" => "bad",
-                    _ => "warn",
-                };
-                let _ = write!(
-                    out,
-                    "<li><code>{}</code> <span class=\"badge {tone}\">{}</span></li>",
-                    e(step),
-                    e(result)
-                );
-            }
-            out.push_str("</ol>");
-        }
-        out.push_str("</section>");
 
         if !self.caveats.is_empty() {
             out.push_str("<section><h2>Caveats</h2><ul>");
@@ -512,15 +733,15 @@ impl Report {
                 out,
                 "<section><h2>Large files that grew</h2><p class=\"muted\">{} Limit: {} non-blank lines.</p><ul>",
                 e(&large.note),
-                large.limit
+                number(large.limit)
             );
             for file in &large.files {
                 let _ = write!(
                     out,
                     "<li><code>{}</code> — {} → {} non-blank lines</li>",
                     e(&file.path),
-                    file.before,
-                    file.after
+                    number(file.before),
+                    number(file.after)
                 );
             }
             out.push_str("</ul></section>");
@@ -548,6 +769,31 @@ impl Report {
     }
 }
 
+fn commit_url(top: &Path, commit: &str) -> Option<String> {
+    if !super::valid_commit(commit) {
+        return None;
+    }
+    let blob = super::blob_url(top, commit, "")?;
+    let repository = blob.strip_suffix(&format!("/blob/{commit}/"))?;
+    Some(format!("{repository}/commit/{commit}"))
+}
+
+fn web_url(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://")
+}
+
+fn number(value: u64) -> String {
+    let digits = value.to_string();
+    let mut formatted = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            formatted.push(',');
+        }
+        formatted.push(digit);
+    }
+    formatted
+}
+
 fn short(commit: &str) -> &str {
     commit.get(..12).unwrap_or(commit)
 }
@@ -571,7 +817,11 @@ pub(crate) fn escape(text: &str) -> String {
     out
 }
 
-const STYLE: &str = ":root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--muted:#59636e;--line:#d1d9e0;--card:#f6f8fa;--add:#1a7f37;--del:#cf222e;--warn:#9a6700;--warnbg:#fff8c5;--ok:#1a7f37}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--muted:#9198a1;--line:#3d444d;--card:#151b23;--add:#3fb950;--del:#f85149;--warn:#d29922;--warnbg:#2e2512;--ok:#3fb950}}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 -apple-system,BlinkMacSystemFont,\"Segoe UI\",Helvetica,Arial,sans-serif}main{max-width:960px;margin:0 auto;padding:24px 16px 48px}h1{font-size:1.6em;margin:.1em 0 .3em}h2{font-size:1.15em;border-bottom:1px solid var(--line);padding-bottom:.3em;margin-top:2em}h3{font-size:1em;margin:1.2em 0 .4em}code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--card);padding:.1em .35em;border-radius:6px;overflow-wrap:anywhere}a{color:#0969da}.kicker{margin:0;color:var(--muted);font-size:.8em;text-transform:uppercase;letter-spacing:.06em}.meta,.muted,.note{color:var(--muted)}.note{font-size:.85em}.prose{white-space:pre-wrap}.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-top:20px}.stat{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px}.stat span{display:block;color:var(--muted);font-size:.8em}.stat strong{font-size:1.5em}.stat.add strong,.add{color:var(--add)}.stat.del strong,.del{color:var(--del)}.stat.warn{background:var(--warnbg);border-color:var(--warn)}.stat.warn strong{color:var(--warn)}.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:.92em}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}tr.unplanned td{background:var(--warnbg)}.badge{display:inline-block;font-size:.75em;padding:.05em .55em;border:1px solid var(--line);border-radius:2em;color:var(--muted)}.badge.warn{color:var(--warn);border-color:var(--warn)}.badge.ok{color:var(--ok);border-color:var(--ok)}.badge.bad{color:var(--del);border-color:var(--del)}ol.steps{padding-left:1.4em}ol.steps li{margin:.2em 0}";
+const STYLE: &str = r#"
+:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--muted:#59636e;--line:#d1d9e0;--card:#f6f8fa;--add:#1a7f37;--del:#cf222e;--warn:#9a6700;--warnbg:#fff8c5;--ok:#1a7f37;--link:#0969da}
+@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--muted:#9198a1;--line:#3d444d;--card:#151b23;--add:#3fb950;--del:#f85149;--warn:#d29922;--warnbg:#2e2512;--ok:#3fb950;--link:#58a6ff}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}main{max-width:960px;margin:0 auto;padding:32px 20px 64px}header{padding-bottom:12px}h1{font-size:1.7em;line-height:1.2;margin:.25em 0 .45em;overflow-wrap:anywhere}h2{font-size:1.15em;margin:.2em 0 .7em}h3{font-size:1em;margin:1.2em 0 .4em}section:not(.stats){margin-top:28px}code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--card);padding:.1em .35em;border-radius:6px;overflow-wrap:anywhere}a{color:var(--link)}.kicker,.eyebrow{margin:0;color:var(--muted);font-size:.75em;font-weight:600;text-transform:uppercase;letter-spacing:.08em}.meta,.muted,.note{color:var(--muted)}.meta{overflow-wrap:anywhere}.note{font-size:.85em}.stats{display:flex;flex-wrap:wrap;gap:8px 24px;border-block:1px solid var(--line);padding:12px 0}.stat{display:flex;gap:7px;align-items:baseline;font-size:.84em}.stat span{color:var(--muted)}.stat strong{font-size:1em;font-variant-numeric:tabular-nums}.stat.add strong,.add{color:var(--add)}.stat.del strong,.del{color:var(--del)}.stat.warn strong{color:var(--warn)}.exceptions-panel{border:1px solid var(--line);border-left:3px solid var(--warn);border-radius:8px;padding:16px 18px;background:var(--card)}.exceptions-panel h2{margin-top:0}.exceptions{padding-left:1.3em}.shot-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:10px}.shot{border:1px solid var(--line);border-radius:8px;padding:14px;background:var(--card);min-width:0}.shot p{font-variant-numeric:tabular-nums;margin:.7em 0;color:var(--muted);font-size:.9em}.shot a{font-size:.85em;margin-right:8px}.validation-summary{display:flex;flex-wrap:wrap;gap:8px}.validation-summary span{border:1px solid var(--line);border-radius:6px;background:var(--card);padding:6px 12px;font-size:.9em}.validation-summary strong{font-variant-numeric:tabular-nums}.package-summary{border:1px solid var(--line);border-radius:8px}.package-summary summary{cursor:pointer;font-weight:600;padding:14px 16px}.details-body{border-top:1px solid var(--line);padding:0 16px 12px}.package-list li{margin:.4em 0}.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:.92em}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}tr.unplanned td{background:var(--warnbg)}.badge{display:inline-block;font-size:.75em;padding:.05em .55em;border:1px solid var(--line);border-radius:2em;color:var(--muted)}.badge.warn{color:var(--warn);border-color:var(--warn)}.badge.ok{color:var(--ok);border-color:var(--ok)}.badge.bad{color:var(--del);border-color:var(--del)}ol.steps{padding-left:1.4em}ol.steps li{margin:.35em 0}@media (max-width:480px){main{padding:22px 16px 48px}.stats{gap:8px 16px}}@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+"#;
 
 #[cfg(test)]
 mod tests {
@@ -682,7 +932,7 @@ mod tests {
         assert!(
             report
                 .exceptions()
-                .contains(&"1 large source files grew past 1000 non-blank lines.".to_string()),
+                .contains(&"1 large source files grew past 1,000 non-blank lines.".to_string()),
             "{html}"
         );
         assert!(html.contains("\">spec</a> holds the intent"), "{html}");
@@ -690,6 +940,136 @@ mod tests {
         for attribute in ["src=", "<link", "@import", "url("] {
             assert!(!html.contains(attribute), "{attribute}");
         }
+        assert_eq!(html, report.render(), "rendering must be deterministic");
+
+        for (value, expected) in [
+            (0, "0"),
+            (999, "999"),
+            (1_000, "1,000"),
+            (1_234_567, "1,234,567"),
+            (u64::MAX, "18,446,744,073,709,551,615"),
+        ] {
+            assert_eq!(number(value), expected);
+        }
+        let empty = Report::default().render();
+        assert!(empty.contains("Changed files unavailable"));
+        assert!(empty.contains("Validation unavailable"));
+        assert!(empty.contains("Visual evidence unavailable"));
+        assert!(empty.contains("Added registry package versions unavailable"));
+        assert!(!empty.contains("every step passed"));
+        assert!(!empty.contains("No changed files."));
+        let empty_diff = Report {
+            diff_available: true,
+            ..Report::default()
+        }
+        .render();
+        assert!(empty_diff.contains("No changed files."));
+
+        let mut detailed = report.clone();
+        detailed.commit_url = Some("https://example.com/commit/123".into());
+        detailed.base = Some("b".repeat(40));
+        detailed.base_url = Some("https://example.com/commit/base".into());
+        detailed.pull_url = Some("https://example.com/pull/1".into());
+        detailed.issue = Some((hostile.into(), Some("https://example.com/issue/1".into())));
+        detailed.files[0].lines = Some((1_234, 5_678));
+        detailed
+            .steps
+            .push(("visual-check".into(), "not run".into()));
+        detailed.steps.push(("review".into(), "fail".into()));
+        detailed.added_packages = Some(vec![crate::advisories::lockfiles::Package {
+            ecosystem: crate::advisories::lockfiles::Ecosystem::Npm,
+            name: hostile.into(),
+            version: "1.2.3".into(),
+        }]);
+        detailed.visual = Some(adlc_evidence::visual::VisualEvidence {
+            schema: adlc_evidence::visual::VISUAL_SCHEMA.into(),
+            rung: "preview".into(),
+            tree: "a".repeat(40),
+            retakes: 1,
+            tolerance: adlc_evidence::visual::Tolerance {
+                pixels: 0,
+                channel: 0,
+            },
+            shots: vec![adlc_evidence::visual::Shot {
+                name: hostile.into(),
+                outcome: adlc_evidence::visual::ShotOutcome::Changed,
+                changed_pixels: Some(1234),
+                base: vec![],
+                head: vec![],
+            }],
+            links: None,
+        });
+        let html = detailed.render();
+        for expected in [
+            "<strong>+1,274</strong>",
+            "−5,678",
+            "1,234 changed pixels",
+            "<strong>2</strong> pass",
+            "<strong>1</strong> fail",
+            "<strong>1</strong> other",
+            "added version",
+            "href=\"https://example.com/commit/123\"",
+            "href=\"https://example.com/commit/base\"",
+            "href=\"https://example.com/pull/1\"",
+            "href=\"https://example.com/issue/1\"",
+        ] {
+            assert!(html.contains(expected), "missing {expected}: {html}");
+        }
+        assert!(!html.contains("<script"));
+        detailed.commit_url = Some("javascript:alert(1)".into());
+        detailed.issue = Some(("ISSUE-1".into(), Some("javascript:alert(1)".into())));
+        let html = detailed.render();
+        assert!(!html.contains("href=\"javascript:"));
+        assert!(html.contains("issue <code>ISSUE-1</code>"));
+
+        let missing_scope = Report {
+            scope_missing: true,
+            ..report.clone()
+        };
+        let html = missing_scope.render();
+        assert!(html.contains("Planned scope unavailable"));
+        assert!(html.contains("class=\"unknown\""));
+        assert!(!html.contains("changed files are outside the planned scope"));
+        assert!(
+            !missing_scope
+                .exceptions()
+                .iter()
+                .any(|line| line.contains("outside the planned scope"))
+        );
+
+        let repo = crate::testutil::temp_repo("report-lockfiles");
+        let command = |args: &[&str]| crate::testutil::git(&repo, args).unwrap();
+        std::fs::write(repo.join("readme.txt"), "base").unwrap();
+        command(&["add", "."]);
+        command(&["commit", "-m", "base"]);
+        let base = command(&["rev-parse", "HEAD"]).trim().to_owned();
+        std::fs::create_dir(repo.join("web")).unwrap();
+        std::fs::write(
+            repo.join("web/package-lock.json"),
+            r#"{"lockfileVersion":1,"dependencies":{"widget":{"version":"2.0.0"}}}"#,
+        )
+        .unwrap();
+        command(&["add", "."]);
+        command(&["commit", "-m", "add lockfile"]);
+        let head = command(&["rev-parse", "HEAD"]).trim().to_owned();
+        let files = vec![ChangedFile {
+            path: "web/package-lock.json".into(),
+            lines: Some((1, 0)),
+            planned: true,
+        }];
+        let packages = added_packages(&repo, &base, &head, &files).unwrap();
+        assert_eq!(packages.len(), 1);
+        assert_eq!(
+            (&*packages[0].name, &*packages[0].version),
+            ("widget", "2.0.0")
+        );
+        assert!(added_packages(&repo, "missing", &head, &files).is_none());
+        assert!(added_packages(&repo, &base, &head, &[]).is_none());
+        std::fs::write(repo.join("web/package-lock.json"), "not json").unwrap();
+        command(&["add", "."]);
+        command(&["commit", "-m", "bad lockfile"]);
+        let broken = command(&["rev-parse", "HEAD"]).trim().to_owned();
+        assert!(added_packages(&repo, &base, &broken, &files).is_none());
 
         // The report reads related checks from run state, not from the page's caller.
         let repo = crate::testutil::temp_repo("related-tests-report");

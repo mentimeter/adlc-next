@@ -148,8 +148,8 @@ Before `pull-request`, the core closes the run itself: it signs the final record
 The `pullRequest.artifacts` level says how often the core publishes pages on the pull request's Artifacts tab: `off`,
 `complex`, `most` or `every`. Below `every`, a page appears only when it shows the reviewer something new. The run
 report appears only when something is unusual, such as a file that the plan did not name or a step that did not pass.
-The architecture tour appears only when the judge says that the reviewer needs it. See
-[artifacts](contract.md#pull-request-artifacts).
+The architecture tour appears only when the judge says that the reviewer needs it. The core links each published page
+from one line near the top of the description. See [artifacts](contract.md#pull-request-artifacts).
 
 After `pull-request`, `adlc-next feedback` lists the CI failures, review comments and bot findings on the pull
 request, with reviews and comments from people outside the repository in their own group. It also lists the run's own

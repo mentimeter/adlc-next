@@ -171,24 +171,45 @@ impl VisualPage {
         });
         let _ = write!(
             out,
-            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title}</title><style>{STYLE}</style></head><body><main><header><p class=\"kicker\">adlc-next visual check</p><h1>{title}</h1><p class=\"meta\">{} shots differ · {} same · rung <code>{}</code> · {} retakes · tolerance {} pixels, channel {}</p><p class=\"note\">The core compared decoded pixels. No model judged an image. A flaky shot is a warning only.</p></header>",
-            self.shots.len(),
-            self.same,
-            escape(&self.rung),
-            self.retakes,
-            self.tolerance.0,
-            self.tolerance.1
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title}</title><style>{STYLE}</style></head><body><main><header><p class=\"kicker\">Visual check</p><h1>{title}</h1><p class=\"intro\">{} shot{} to review · {} same</p><div class=\"summary\" aria-label=\"Shot outcomes\">",
+            number(self.shots.len()),
+            if self.shots.len() == 1 { "" } else { "s" },
+            number(self.same)
         );
+        for shot_outcome in [
+            ShotOutcome::Changed,
+            ShotOutcome::Added,
+            ShotOutcome::Removed,
+            ShotOutcome::Flaky,
+        ] {
+            let count = self
+                .shots
+                .iter()
+                .filter(|s| s.outcome == shot_outcome)
+                .count();
+            if count > 0 {
+                let _ = write!(
+                    out,
+                    "<span class=\"summary-item\">{} {}</span>",
+                    number(count),
+                    outcome(shot_outcome)
+                );
+            }
+        }
+        out.push_str("</div></header>");
         let dropped: Vec<&PageShot> = self.shots.iter().filter(|s| s.dropped).collect();
         if !dropped.is_empty() {
             let _ = write!(
                 out,
-                "<p class=\"warn\">The page holds at most {} MiB of images, so it leaves out the images of {} shots. Their links follow each shot.</p>",
+                "<p class=\"warn\">The page holds at most {} MiB of images, so it leaves out the images of {} shot{}. Their links follow each shot.</p>",
                 MAX_INLINE_BYTES / (1024 * 1024),
-                dropped.len()
+                number(dropped.len()),
+                if dropped.len() == 1 { "" } else { "s" }
             );
         }
-        out.push_str("<nav>");
+        out.push_str(
+            "<details class=\"jump\"><summary>Jump to a shot</summary><nav aria-label=\"Shots\">",
+        );
         for (index, shot) in self.shots.iter().enumerate() {
             let _ = write!(
                 out,
@@ -198,37 +219,23 @@ impl VisualPage {
                 outcome(shot.outcome)
             );
         }
-        out.push_str("</nav>");
+        out.push_str("</nav></details>");
         for (index, shot) in self.shots.iter().enumerate() {
             let _ = write!(
                 out,
-                "<section id=\"shot-{index}\" class=\"shot\"><h2><code>{}</code> <span class=\"badge {}\">{}</span></h2><p class=\"meta\">",
+                "<section id=\"shot-{index}\" class=\"shot\"><div class=\"shot-heading\"><div><p class=\"eyebrow\">Shot {}</p><h2><code>{}</code></h2></div><span class=\"badge {}\">{}</span></div>",
+                number(index + 1),
                 escape(&shot.name),
                 tone(shot.outcome),
                 outcome(shot.outcome)
             );
-            match shot.changed_pixels {
-                Some(count) => {
-                    let _ = write!(out, "{count} pixels differ.");
-                }
-                None => out.push_str("No pixel count: a side lacks the shot, or the sizes differ."),
-            }
-            let masks: Vec<String> = self
-                .masks
-                .iter()
-                .filter(|(name, ..)| *name == shot.name)
-                .map(|(_, x, y, w, h)| format!("{w}×{h} at {x},{y}"))
-                .collect();
-            if !masks.is_empty() {
-                let _ = write!(out, " Masked: {}.", escape(&masks.join("; ")));
-            }
-            out.push_str("</p>");
+            let name = escape(&shot.name);
             match (&shot.base, &shot.head) {
                 (Some(base), Some(head)) => {
                     let (base, head) = (data_uri(base), data_uri(head));
                     let _ = write!(
                         out,
-                        "<div class=\"modes\" role=\"group\"><button type=\"button\" data-mode=\"slider\" aria-pressed=\"true\">Slider</button><button type=\"button\" data-mode=\"side\">Side by side</button><button type=\"button\" data-mode=\"overlay\">Overlay</button></div><div class=\"view slider\"><div class=\"stage\"><img alt=\"Base\" src=\"{base}\"><div class=\"top\"><img alt=\"Head\" src=\"{head}\"></div></div><input type=\"range\" min=\"0\" max=\"100\" value=\"50\" aria-label=\"Head shown\"><div class=\"pair\"><figure><figcaption>Base</figcaption><img alt=\"Base\" src=\"{base}\"></figure><figure><figcaption>Head</figcaption><img alt=\"Head\" src=\"{head}\"></figure></div></div>"
+                        "<div class=\"modes\" role=\"group\" aria-label=\"Comparison mode\" hidden><button type=\"button\" data-mode=\"side\" aria-pressed=\"true\">Side by side</button><button type=\"button\" data-mode=\"slider\" aria-pressed=\"false\">Slider</button><button type=\"button\" data-mode=\"overlay\" aria-pressed=\"false\">Overlay</button></div><div class=\"view side\"><p class=\"compare-key\">Base underneath · Head on top</p><div class=\"stage\" role=\"group\" aria-label=\"Base underneath; head on top\"></div><div class=\"adjust\"><label for=\"range-{index}\">Head shown</label><input id=\"range-{index}\" type=\"range\" min=\"0\" max=\"100\" value=\"50\"></div><div class=\"pair\"><figure><figcaption>Before <span>Base</span></figcaption><img alt=\"Base screenshot of {name}\" src=\"{base}\"></figure><figure><figcaption>After <span>Head</span></figcaption><img alt=\"Head screenshot of {name}\" src=\"{head}\"></figure></div></div>"
                     );
                 }
                 (base, head) => {
@@ -238,14 +245,16 @@ impl VisualPage {
                             Some(bytes) => {
                                 let _ = write!(
                                     out,
-                                    "<figure><figcaption>{label}</figcaption><img alt=\"{label}\" src=\"{}\"></figure>",
+                                    "<figure><figcaption>{} <span>{label}</span></figcaption><img alt=\"{label} screenshot of {name}\" src=\"{}\"></figure>",
+                                    if label == "Base" { "Before" } else { "After" },
                                     data_uri(bytes)
                                 );
                             }
                             None => {
                                 let _ = write!(
                                     out,
-                                    "<figure><figcaption>{label}</figcaption><p class=\"muted\">No image.</p></figure>"
+                                    "<figure><figcaption>{} <span>{label}</span></figcaption><div class=\"empty\">Image not available in this page.</div></figure>",
+                                    if label == "Base" { "Before" } else { "After" }
                                 );
                             }
                         }
@@ -253,6 +262,33 @@ impl VisualPage {
                     out.push_str("</div>");
                 }
             }
+            out.push_str(
+                "<div class=\"evidence\"><span class=\"evidence-label\">Evidence</span><p>",
+            );
+            match shot.changed_pixels {
+                Some(count) => {
+                    let _ = write!(out, "{} pixels differ.", number(count));
+                }
+                None => out.push_str("No pixel count: a side lacks the shot, or the sizes differ."),
+            }
+            let masks: Vec<String> = self
+                .masks
+                .iter()
+                .filter(|(name, ..)| *name == shot.name)
+                .map(|(_, x, y, w, h)| {
+                    let (x, y) = (number(x), number(y));
+                    let separator = if x.contains(',') || y.contains(',') {
+                        ", "
+                    } else {
+                        ","
+                    };
+                    format!("{}×{} at {x}{separator}{y}", number(w), number(h))
+                })
+                .collect();
+            if !masks.is_empty() {
+                let _ = write!(out, " Masked: {}.", escape(&masks.join("; ")));
+            }
+            out.push_str("</p></div>");
             if shot.dropped {
                 out.push_str("<p class=\"muted\">Images left out of this page. Evidence links: ");
                 let links: Vec<String> = [("base", &shot.links.0), ("head", &shot.links.1)]
@@ -271,9 +307,31 @@ impl VisualPage {
             }
             out.push_str("</section>");
         }
+        let _ = write!(
+            out,
+            "<section class=\"validation\" aria-labelledby=\"validation-title\"><p class=\"eyebrow\">How to read this</p><h2 id=\"validation-title\">Visual check</h2><p>The core compared decoded pixels. No model judged an image. A flaky shot is a warning only.</p><p class=\"meta\">Rung <code>{}</code> · {} retake{} · tolerance {} pixels, channel {}</p></section>",
+            escape(&self.rung),
+            number(self.retakes),
+            if self.retakes == 1 { "" } else { "s" },
+            number(self.tolerance.0),
+            number(self.tolerance.1)
+        );
         let _ = writeln!(out, "</main><script>{SCRIPT}</script></body></html>");
         out
     }
+}
+
+/// Format recorded counts without making large numbers hard to scan.
+fn number(n: impl std::fmt::Display) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
 }
 
 fn outcome(outcome: ShotOutcome) -> &'static str {
@@ -318,9 +376,40 @@ pub(crate) fn base64(bytes: &[u8]) -> String {
     out
 }
 
-const STYLE: &str = ":root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--muted:#59636e;--line:#d1d9e0;--card:#f6f8fa;--find:#cf222e;--warn:#9a6700;--warnbg:#fff8c5;--accent:#0969da}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--muted:#9198a1;--line:#3d444d;--card:#151b23;--find:#f85149;--warn:#d29922;--warnbg:#2e2512;--accent:#4493f8}}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 -apple-system,BlinkMacSystemFont,\"Segoe UI\",Helvetica,Arial,sans-serif}main{max-width:1100px;margin:0 auto;padding:24px 16px 48px}h1{font-size:1.6em;margin:.1em 0 .3em}h2{font-size:1.1em;margin:0 0 .3em}code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--card);padding:.1em .35em;border-radius:6px}a{color:var(--accent)}.kicker{margin:0;color:var(--muted);font-size:.8em;text-transform:uppercase;letter-spacing:.06em}.meta,.muted,.note{color:var(--muted)}.note{font-size:.85em}.warn{background:var(--warnbg);border:1px solid var(--warn);border-radius:8px;padding:8px 12px}nav{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0}nav a{text-decoration:none;border:1px solid var(--line);border-radius:8px;padding:4px 8px;color:var(--fg)}.badge{display:inline-block;font-size:.75em;padding:.05em .55em;border:1px solid currentColor;border-radius:2em}.badge.find{color:var(--find)}.badge.warn{color:var(--warn)}.shot{border:1px solid var(--line);border-radius:12px;padding:16px;margin:16px 0;background:var(--card)}.modes{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;margin-bottom:10px}.modes button{font:inherit;background:transparent;color:var(--fg);border:0;padding:4px 12px;cursor:pointer}.modes button[aria-pressed=true]{background:var(--accent);color:#fff}img{max-width:100%;display:block;image-rendering:pixelated}.stage{position:relative;display:inline-block;max-width:100%;border:1px solid var(--line)}.stage .top{position:absolute;inset:0;overflow:hidden;width:50%;border-right:2px solid var(--accent)}.stage .top img{max-width:none;height:100%}.view input[type=range]{display:block;width:100%;max-width:600px;margin:8px 0}.pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}figure{margin:0}figcaption{font-size:.8em;color:var(--muted)}.view.slider .pair,.view.side .stage,.view.side input,.view.overlay .pair{display:none}.view.overlay .top{width:100%!important;border:0;opacity:.5}";
+const STYLE: &str = r#"
+:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--muted:#59636e;--line:#d1d9e0;--soft:#f6f8fa;--find:#a40e26;--findbg:#ffebe9;--warn:#7d4e00;--warnbg:#fff8c5;--accent:#0969da;--on-accent:#fff}
+@media(prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--muted:#9198a1;--line:#3d444d;--soft:#151b23;--find:#ffb3ad;--findbg:#3b1b20;--warn:#e3b341;--warnbg:#302512;--accent:#4493f8;--on-accent:#0d1117}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}main{max-width:1200px;margin:auto;padding:36px 24px 72px}header{margin-bottom:18px}h1{font-size:clamp(1.7rem,3vw,2.35rem);letter-spacing:-.035em;line-height:1.2;margin:8px 0}h2{font-size:1.1rem;margin:0;overflow-wrap:anywhere}p{margin:0}code{font: .9em ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere}a{color:var(--accent)}:focus-visible{outline:2px solid var(--accent);outline-offset:3px}.kicker,.eyebrow,.evidence-label{color:var(--muted);font-size:.73rem;font-weight:600;letter-spacing:.07em;text-transform:uppercase}.intro,.meta,.muted{color:var(--muted)}.intro{font-size:.9rem}.summary{display:flex;flex-wrap:wrap;gap:6px;margin-top:15px}.summary-item{border:1px solid var(--line);border-radius:20px;color:var(--muted);font-size:.78rem;padding:3px 10px;font-variant-numeric:tabular-nums}.warn:not(.badge){background:var(--warnbg);border:1px solid var(--warn);border-radius:8px;padding:10px 12px;font-size:.85rem}.jump{margin:16px 0 20px;font-size:.85rem;color:var(--muted)}summary{cursor:pointer}nav{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}nav a{text-decoration:none;border:1px solid var(--line);border-radius:8px;padding:5px 9px;color:var(--fg)}.badge{display:inline-block;font-size:.72rem;font-weight:600;padding:3px 10px;border-radius:20px;white-space:nowrap}.badge.find{color:var(--find);background:var(--findbg)}.badge.warn{color:var(--warn);background:var(--warnbg)}.shot{border:1px solid var(--line);border-radius:12px;padding:20px;margin:0 0 20px;scroll-margin-top:16px}.shot-heading{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:16px}.eyebrow{margin-bottom:4px}.modes{display:inline-flex;flex-wrap:wrap;gap:3px;background:var(--soft);border:1px solid var(--line);border-radius:8px;padding:3px;margin-bottom:16px}.modes[hidden]{display:none}.modes button{font:inherit;font-size:.82rem;background:transparent;color:var(--fg);border:0;border-radius:5px;padding:6px 11px;cursor:pointer}.modes button[aria-pressed=true]{background:var(--accent);color:var(--on-accent)}.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}figure{min-width:0;margin:0}figcaption{font-weight:600;font-size:.83rem;margin-bottom:8px}figcaption span{font-weight:400;color:var(--muted);margin-left:4px}figure img{display:block;max-width:100%;height:auto;border:1px solid var(--line);border-radius:6px}.empty{display:grid;place-items:center;min-height:150px;background:var(--soft);border:1px dashed var(--line);border-radius:6px;color:var(--muted);font-size:.85rem;text-align:center;padding:16px}.compare-key{margin:0 0 8px;color:var(--muted);font-size:.82rem}.stage{position:relative;max-width:100%;overflow:hidden;background:var(--soft);outline:1px solid var(--line)}.stage>img,.stage .top{position:absolute;top:0;left:0}.stage img{display:block;height:auto}.stage .top{height:100%;overflow:hidden;border-right:2px solid var(--accent)}.stage .top img{max-width:none}.adjust{display:flex;align-items:center;gap:12px;margin-top:14px;color:var(--muted);font-size:.82rem}.adjust input{width:min(100%,400px);accent-color:var(--accent)}.view.slider .pair,.view.overlay .pair,.view.side .compare-key,.view.side .stage,.view.side .adjust{display:none}.view.overlay .top{border:0}.evidence{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 14px;margin-top:16px;padding-top:14px;border-top:1px solid var(--line);font-size:.85rem;color:var(--muted);font-variant-numeric:tabular-nums}.shot>.muted{margin-top:12px;font-size:.85rem;overflow-wrap:anywhere}.validation{background:var(--soft);border:1px solid var(--line);border-radius:12px;padding:20px;margin-top:32px}.validation p:not(.eyebrow){margin-top:8px;font-size:.85rem}.validation .meta{font-variant-numeric:tabular-nums}@media(max-width:600px){main{padding:24px 16px 48px}.shot{padding:14px}.pair{grid-template-columns:minmax(0,1fr)}.adjust{align-items:flex-start;flex-direction:column;gap:4px}.adjust input{width:100%}}@media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation:none!important;transition:none!important}}
+"#;
 
-const SCRIPT: &str = "document.querySelectorAll('.shot').forEach(function(s){var v=s.querySelector('.view');if(!v)return;var top=v.querySelector('.top'),base=v.querySelector('.stage>img'),r=v.querySelector('input');function size(){var i=top.querySelector('img');i.style.width=base.clientWidth+'px'}base.addEventListener('load',size);window.addEventListener('resize',size);size();function set(){if(v.classList.contains('overlay')){top.style.opacity=r.value/100}else{top.style.width=r.value+'%';top.style.opacity=''}}r.addEventListener('input',set);s.querySelectorAll('.modes button').forEach(function(b){b.addEventListener('click',function(){s.querySelectorAll('.modes button').forEach(function(o){o.setAttribute('aria-pressed',String(o===b))});v.className='view '+b.dataset.mode;if(b.dataset.mode==='overlay'){r.style.display='block';top.style.width='100%'}else{r.style.display=''}set()})})});";
+const SCRIPT: &str = r#"
+document.querySelectorAll('.shot').forEach(function(shot){
+  var view=shot.querySelector('.view'), modes=shot.querySelector('.modes');
+  if(!view || !modes)return;
+  var images=view.querySelectorAll('.pair img'), stage=view.querySelector('.stage'), range=view.querySelector('input'), label=view.querySelector('label');
+  function ready(){
+    if(stage.children.length || !images[0].naturalWidth || !images[1].naturalWidth)return;
+    var width=Math.max(images[0].naturalWidth,images[1].naturalWidth), height=Math.max(images[0].naturalHeight,images[1].naturalHeight);
+    var base=images[0].cloneNode(), head=images[1].cloneNode(), top=document.createElement('div');
+    top.className='top'; top.appendChild(head); stage.appendChild(base); stage.appendChild(top);
+    stage.style.width=width+'px'; stage.style.aspectRatio=width+' / '+height;
+    base.style.width=(images[0].naturalWidth/width*100)+'%';
+    function size(){head.style.width=(stage.clientWidth*images[1].naturalWidth/width)+'px'}
+    function set(){
+      var overlay=view.classList.contains('overlay');
+      top.style.width=overlay?'100%':range.value+'%'; top.style.opacity=overlay?range.value/100:'';
+      label.textContent=overlay?'Head opacity':'Head shown';
+    }
+    range.addEventListener('input',set); window.addEventListener('resize',size);
+    modes.querySelectorAll('button').forEach(function(button){button.addEventListener('click',function(){
+      modes.querySelectorAll('button').forEach(function(other){other.setAttribute('aria-pressed',String(other===button))});
+      view.className='view '+button.dataset.mode; size(); set();
+    })});
+    set(); modes.hidden=false;
+  }
+  images.forEach(function(image){image.addEventListener('load',ready)}); ready();
+});
+"#;
 
 #[cfg(test)]
 mod tests {
@@ -450,5 +539,52 @@ mod tests {
         assert!(!html.contains("<link") && !html.contains("url("));
         let masked = page.render();
         assert!(masked.contains("Masked: 3×4 at 1,2."));
+        assert!(masked.contains("1 changed") && masked.contains("1 added"));
+        assert!(masked.contains("1 flaky") && masked.contains("A flaky shot is a warning only."));
+        assert!(
+            masked.find("Before <span>Base</span>").unwrap()
+                < masked.find("Evidence</span>").unwrap()
+        );
+        assert!(masked.contains("class=\"view side\""));
+        assert!(masked.contains("aria-label=\"Comparison mode\" hidden"));
+        assert!(masked.contains("data-mode=\"side\" aria-pressed=\"true\""));
+        assert!(masked.contains("Image not available in this page."));
+        // Each recorded image appears once, even when comparison controls are available.
+        assert_eq!(masked.matches("src=\"data:image/png;base64,").count(), 5);
+        assert!(masked.contains("prefers-color-scheme:dark"));
+        assert!(masked.contains("prefers-reduced-motion:reduce"));
+
+        let mut readable = page.clone();
+        readable.shots[0].changed_pixels = Some(1_234_567);
+        readable.tolerance = (10_000, 12);
+        let html = readable.render();
+        assert!(html.contains("1,234,567 pixels differ."));
+        assert!(html.contains("tolerance 10,000 pixels, channel 12"));
+        readable.shots.truncate(1);
+        readable.shots[0].outcome = ShotOutcome::Removed;
+        readable.shots[0].changed_pixels = None;
+        readable.shots[0].head = None;
+        readable.shots[0].name = "<untrusted>".into();
+        readable
+            .masks
+            .push(("<untrusted>".into(), 1_234, 5_678, 12_000, 34_000));
+        let missing = readable.render();
+        assert!(missing.contains("1 shot to review"));
+        assert!(missing.contains("1 removed"));
+        assert!(missing.contains("&lt;untrusted&gt;"));
+        assert!(missing.contains("alt=\"Base screenshot of &lt;untrusted&gt;\""));
+        assert!(!missing.contains("<untrusted>"));
+        assert!(missing.contains("No pixel count: a side lacks the shot, or the sizes differ."));
+        assert!(missing.contains("Masked: 12,000×34,000 at 1,234, 5,678."));
+        assert!(missing.contains("Image not available in this page."));
+        assert!(!missing.contains("aria-label=\"Comparison mode\" hidden"));
+        for (value, expected) in [
+            (0, "0"),
+            (999, "999"),
+            (1_000, "1,000"),
+            (1_000_000, "1,000,000"),
+        ] {
+            assert_eq!(number(value), expected);
+        }
     }
 }

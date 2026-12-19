@@ -222,6 +222,18 @@ pub trait PullRequests {
             "This host cannot publish pull request artifacts.",
         ))
     }
+    /// The description of pull request `number`, empty when it has none.
+    fn description(&self, _number: u64) -> Result<String, Refusal> {
+        Err(host_error(
+            "This host cannot read pull request descriptions.",
+        ))
+    }
+    /// Set the description of pull request `number` to `body`.
+    fn set_description(&self, _number: u64, _body: &str) -> Result<(), Refusal> {
+        Err(host_error(
+            "This host cannot edit pull request descriptions.",
+        ))
+    }
 }
 pub struct GitHubPullRequests(GitHub);
 fn host_error(message: impl Into<String>) -> Refusal {
@@ -272,6 +284,25 @@ impl PullRequests for GitHubPullRequests {
     fn put_artifact(&self, number: u64, name: &str, body: &Value) -> Result<Value, Refusal> {
         self.0
             .put_pull_request_artifact(number, name, body)
+            .map_err(|error| host_error(error.message))
+    }
+    fn description(&self, number: u64) -> Result<String, Refusal> {
+        let path = format!("/repos/{}/pulls/{number}", self.0.repository());
+        let pull = self
+            .0
+            .api_call("GET", &path, None)
+            .map_err(|error| host_error(error.message))?;
+        match &pull["body"] {
+            Value::String(body) if pull.is_object() => Ok(body.clone()),
+            Value::Null if pull.is_object() => Ok(String::new()),
+            _ => Err(host_error("GitHub returned an invalid pull request.")),
+        }
+    }
+    fn set_description(&self, number: u64, body: &str) -> Result<(), Refusal> {
+        let path = format!("/repos/{}/pulls/{number}", self.0.repository());
+        self.0
+            .api_call("PATCH", &path, Some(&json!({ "body": body })))
+            .map(|_| ())
             .map_err(|error| host_error(error.message))
     }
     fn for_commit(&self, sha: &str) -> Result<Vec<PullRequest>, Refusal> {
@@ -467,12 +498,30 @@ pub(crate) fn origin_repository(top: &Path) -> Option<String> {
     (same && host.eq_ignore_ascii_case("github.com")).then_some(repository)
 }
 
+/// Whether origin has a GitHub destination, without looking up credentials.
+pub(crate) fn has_github_origin(top: &Path) -> bool {
+    let Ok(urls) = origin_destinations(top) else {
+        return false;
+    };
+    // An explicit API binding can make a local origin publishable, but it is not a GitHub remote.
+    urls.iter().any(|url| !adlc_evidence::local_url(url))
+        && destination_from_urls(&urls, std::env::var("GITHUB_REPOSITORY").ok(), false).is_ok()
+}
+
 fn resolve_destination(
     top: &Path,
     explicit_repo: Option<String>,
     prefer_explicit: bool,
 ) -> Result<Destination, DestinationError> {
     let urls = origin_destinations(top)?;
+    destination_from_urls(&urls, explicit_repo, prefer_explicit)
+}
+
+fn destination_from_urls(
+    urls: &[String],
+    explicit_repo: Option<String>,
+    prefer_explicit: bool,
+) -> Result<Destination, DestinationError> {
     let mut bindings = urls.iter().map(|url| origin_parts(url));
     let first = bindings.next().flatten();
     let binding = first.filter(|(host, repo)| {
@@ -1938,9 +1987,20 @@ mod tests {
     #[test]
     fn the_run_report_is_published_once_per_head_and_a_refusal_never_blocks() {
         const PUT: &str = "PUT /repos/example/project/pulls/7/artifacts/adlc-run-report";
+        const PULL: &str = "GET /repos/example/project/pulls/7";
+        const EDIT: &str = "PATCH /repos/example/project/pulls/7";
         // (name, base config, personal, put status, puts, published)
         for (name, base, personal, status, puts, published) in [
             ("off by default", "{}", None, 201, false, false),
+            ("GitHub default complex", "{}", None, 201, false, false),
+            (
+                "GitHub base off",
+                r#"{"pullRequest":{"artifacts":"off"}}"#,
+                None,
+                201,
+                false,
+                false,
+            ),
             (
                 "personal every",
                 "{}",
@@ -1992,8 +2052,32 @@ mod tests {
             ),
         ] {
             let pull = PullRun::new(Some(base), "{}", "Update", "Synthetic change");
+            if name.starts_with("GitHub ") {
+                git(
+                    &pull.repo,
+                    &[
+                        "remote",
+                        "add",
+                        "origin",
+                        "https://github.com/example/project.git",
+                    ],
+                )
+                .unwrap();
+                assert_eq!(
+                    artifacts::level(&pull.repo, &pull.dir, personal, false).unwrap(),
+                    if name == "GitHub base off" {
+                        ArtifactsLevel::Off
+                    } else {
+                        ArtifactsLevel::Complex
+                    }
+                );
+            }
             pull.server
                 .respond_path(PUT, status, json!({"number": 3, "name": "adlc-run-report"}));
+            // A refused edit of the description never blocks the step either.
+            pull.server
+                .respond_path(PULL, 200, json!({"body": "Synthetic lead.\n"}));
+            pull.server.respond_path(EDIT, 500, json!({}));
             let settings = Settings {
                 pull_request_artifacts: personal,
                 ..Settings::default()
@@ -2051,6 +2135,13 @@ mod tests {
                     record["url"],
                     "https://github.com/example/project/pull/7/artifacts/3"
                 );
+                assert_eq!(record["descriptionLink"], "failed", "{name}");
+                assert!(
+                    record["descriptionReason"]
+                        .as_str()
+                        .is_some_and(|reason| reason.contains("500")),
+                    "{name}: {record}"
+                );
             } else {
                 assert_eq!(record["status"], "saved", "{name}");
                 assert!(
@@ -2064,6 +2155,116 @@ mod tests {
             // A second done on the same head publishes again only after a refusal.
             assert_eq!(check(), Outcome::Pass, "{name}");
             assert_eq!(put_count(), if published { 1 } else { 2 }, "{name}");
+        }
+
+        // A published artifact gets one link line in the description, after the lead.
+        const REPORT: &str =
+            "- 📋 [Run report](https://github.com/example/project/pull/7/artifacts/3).";
+        const OLD: &str =
+            "- 📋 [Run report](https://github.com/example/project/pull/7/artifacts/2).";
+        const TOUR: &str =
+            "- 🗺️ [Visual code tour](https://github.com/example/project/pull/7/artifacts/4).";
+        const SPEC: &str = "- See [spec](https://github.com/example/project/blob/abc/spec.md).";
+        let lead = "## Summary\n\nSynthetic lead.\nSecond line.\n\n";
+        // (name, description, PATCH status, recorded link, description after)
+        for (name, before, edit, link, after) in [
+            (
+                "insert before the spec line",
+                format!("{lead}{SPEC}\n\n## Why\n\nBecause.\n"),
+                200,
+                "written",
+                Some(format!("{lead}{REPORT}\n{SPEC}\n\n## Why\n\nBecause.\n")),
+            ),
+            (
+                "insert after a lead alone",
+                "Synthetic lead.\n\n## Why\n\nBecause.".to_owned(),
+                200,
+                "written",
+                Some(format!("Synthetic lead.\n\n{REPORT}\n\n## Why\n\nBecause.")),
+            ),
+            (
+                "insert after a lead that a heading follows",
+                "Synthetic lead.\n## Why".to_owned(),
+                200,
+                "written",
+                Some(format!("Synthetic lead.\n\n{REPORT}\n\n## Why")),
+            ),
+            (
+                "insert after another link line",
+                format!("{lead}{TOUR}\n{SPEC}\n"),
+                200,
+                "written",
+                Some(format!("{lead}{TOUR}\n{REPORT}\n{SPEC}\n")),
+            ),
+            (
+                "the same line again changes nothing",
+                format!("{lead}{REPORT}\n{SPEC}\n"),
+                200,
+                "present",
+                None,
+            ),
+            (
+                "a new URL replaces the old line",
+                format!("{lead}{OLD}\n{SPEC}\n"),
+                200,
+                "written",
+                Some(format!("{lead}{REPORT}\n{SPEC}\n")),
+            ),
+            (
+                "no paragraph puts the line at the top",
+                format!("## Summary\n\n{SPEC}\n"),
+                200,
+                "written",
+                Some(format!("{REPORT}\n\n## Summary\n\n{SPEC}\n")),
+            ),
+            (
+                "an empty description holds the line alone",
+                String::new(),
+                200,
+                "written",
+                Some(REPORT.to_owned()),
+            ),
+            (
+                "CRLF line ends stay",
+                "Synthetic lead.\r\n\r\n## Why\r\n".to_owned(),
+                200,
+                "written",
+                Some(format!("Synthetic lead.\r\n\r\n{REPORT}\r\n\r\n## Why\r\n")),
+            ),
+            (
+                "a refused edit is recorded",
+                format!("{lead}{SPEC}\n"),
+                422,
+                "failed",
+                Some(format!("{lead}{REPORT}\n{SPEC}\n")),
+            ),
+        ] {
+            let server = host_fixture::Server::new();
+            let dir = crate::testutil::temp_repo("artifact-link");
+            server.respond_path(PUT, 201, json!({"number": 3}));
+            server.respond_path(PULL, 200, json!({"body": before}));
+            server.respond_path(EDIT, edit, json!({}));
+            let record = artifacts::publish(
+                &dir,
+                &host(&server),
+                (7, "https://github.com/example/project/pull/7"),
+                run_report::NAME,
+                "<!doctype html>",
+                Some("abc"),
+            );
+            assert_eq!(record["status"], "published", "{name}");
+            assert_eq!(record["descriptionLink"], link, "{name}: {record}");
+            let edits: Vec<Value> = server
+                .bodies
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|body| body.get("type").is_none())
+                .cloned()
+                .collect();
+            let sent = edits.first().and_then(|body| body["body"].as_str());
+            assert_eq!(sent, after.as_deref(), "{name}");
+            assert!(edits.len() <= 1, "{name}");
         }
     }
 

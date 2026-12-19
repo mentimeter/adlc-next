@@ -345,7 +345,7 @@ fn sentences(text: &str) -> Vec<&str> {
     result
 }
 
-fn is_heading(line: &str) -> bool {
+pub(crate) fn is_heading(line: &str) -> bool {
     IS_HEADING.is_match(line)
 }
 
@@ -353,7 +353,7 @@ fn is_bullet(line: &str) -> bool {
     BULLET.is_match(line)
 }
 
-fn is_prose(line: &str) -> bool {
+pub(crate) fn is_prose(line: &str) -> bool {
     let text = line.trim();
     !text.is_empty()
         && !is_heading(line)
