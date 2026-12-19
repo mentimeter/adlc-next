@@ -295,7 +295,7 @@ impl Engine {
                     WaitingFor::Ci => ("waiting-for-ci", "CI"),
                     _ => ("waiting-for-engineer", "an engineer"),
                 };
-                let next = if Self::is_builder_session(st) {
+                let next = if Self::is_subagent_holder(st) {
                     crate::build_steps::HAND_BACK
                 } else {
                     "Call next to see the open question, ask it, and submit the reply with answer <question id> <text>."
@@ -959,7 +959,9 @@ impl Engine {
                     .ok()
                     .flatten()
                     .is_some_and(|review| review.phase == adlc_review::state::Phase::Answering);
-                let next = if st.builder.as_deref() == Some(st.session.as_str()) {
+                let next = if st.builder.as_deref() == Some(st.session.as_str())
+                    || Self::is_planner_session(st)
+                {
                     crate::build_steps::HAND_BACK
                 } else if reviewers {
                     "If reviewers are still running, wait for them to return, commit their answers, then call done. If one ended without writing, call next to see its dispatch again."

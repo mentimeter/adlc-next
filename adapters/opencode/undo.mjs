@@ -915,6 +915,17 @@ export function sessionTitles(ctx, signal) {
   return { apply, release, begin };
 }
 
+// The chat size at start: input, cache-read and cache-write tokens of the latest completed assistant message before
+// the current one. The core decides what the size means. Without a complete count, the adapter sends nothing.
+function contextTokens(messages, current) {
+  const count = n => Number.isSafeInteger(n) && n >= 0;
+  const last = Array.isArray(messages) ? messages.findLast(message => message?.type === "assistant"
+    && message.id !== current && typeof message.time?.completed === "number" && message.tokens) : undefined;
+  if (!last) return {};
+  const input = last.tokens.input, read = last.tokens.cache?.read ?? 0, write = last.tokens.cache?.write ?? 0;
+  return [input, read, write].every(count) ? { contextTokens: input + read + write } : {};
+}
+
 function snapshot(messages) {
   const compaction = messages.findLast(message => message.type === "compaction" && message.status === "completed");
   const ids = messages.map(message => message.id);
@@ -959,8 +970,14 @@ export function undoReports(ctx, ask, titles, events = new Map()) {
   };
   const capture = async context => {
     const startedAt = Date.now();
+    let messages;
     try {
-      const messages = await ctx.session.context({ sessionID: context.sessionID });
+      messages = await ctx.session.context({ sessionID: context.sessionID });
+    } catch { return {}; }
+    return { ...identity(messages, context, startedAt), ...contextTokens(messages, context.messageID) };
+  };
+  const identity = (messages, context, startedAt) => {
+    try {
       const assistant = messages.findIndex(message => message.id === context.messageID && message.type === "assistant");
       if (assistant < 0) return {};
       const before = messages.slice(0, assistant), start = before.findLastIndex(message => message.type === "user");

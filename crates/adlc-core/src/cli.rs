@@ -1198,14 +1198,19 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         request["run"] = json!(run_id);
     }
     if let Some(claude) = &claude {
+        let common_dir = || crate::git::discover(&cwd).ok().map(|repo| repo.common_dir);
         if verb == "start" {
             request["capabilities"] = crate::claude_code::capabilities();
+            if let Some(tokens) =
+                crate::claude_code::recorded_context_tokens(common_dir().as_deref(), &session)
+            {
+                request[crate::long_chat::FIELD] = json!(tokens);
+            }
         }
         if matches!(verb.as_str(), "start" | "next") {
             // The hook's model comes first. Without it, the session's transcript names it.
             let model = claude.model.clone().or_else(|| {
-                let common_dir = crate::git::discover(&cwd).ok().map(|repo| repo.common_dir);
-                crate::claude_code::recorded_session_model(common_dir.as_deref(), &session).ok()
+                crate::claude_code::recorded_session_model(common_dir().as_deref(), &session).ok()
             });
             request["harness"] = crate::claude_code::harness_report(model.as_deref());
         }
@@ -2216,9 +2221,10 @@ fn mcp_stdio() -> i32 {
             });
         match engine {
             Ok(engine) => {
-                // The server does not see the hook's model. The session's transcript names it.
+                // The server does not see the hook's model. The session's transcript names it,
+                // and the chat size at start.
                 let mut request = request.clone();
-                crate::claude_code::add_session_model(&mut request, common_dir.as_deref());
+                crate::claude_code::add_transcript_facts(&mut request, common_dir.as_deref());
                 engine.handle(&request)
             }
             Err(refusal) => refusal.to_json(),

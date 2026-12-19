@@ -1627,6 +1627,83 @@ fn the_transcript_model_is_the_last_main_thread_model() {
 }
 
 #[test]
+fn the_chat_size_is_the_usage_of_the_last_main_thread_message() {
+    let session = "s-1";
+    let line = |usage: Value, sidechain: bool, model: &str| {
+        json!({"type":"assistant","sessionId":session,"isSidechain":sidechain,
+            "message":{"role":"assistant","model":model,"usage":usage}})
+        .to_string()
+            + "\n"
+    };
+    let full = json!({"input_tokens":5,"cache_read_input_tokens":60000,
+        "cache_creation_input_tokens":2000,"output_tokens":40});
+    let cases = [
+        (
+            "all three counts",
+            line(full.clone(), false, "model-a"),
+            Some(62005),
+        ),
+        (
+            "the last message counts",
+            line(json!({"input_tokens":1}), false, "model-a")
+                + &line(full.clone(), false, "model-a"),
+            Some(62005),
+        ),
+        (
+            "a subagent's and a synthetic message do not count",
+            line(full.clone(), false, "model-a")
+                + &line(json!({"input_tokens":1}), true, "model-a")
+                + &line(json!({"input_tokens":0}), false, "<synthetic>"),
+            Some(62005),
+        ),
+        (
+            "a message without usage does not count",
+            line(full.clone(), false, "model-a") + &line(Value::Null, false, "model-a"),
+            Some(62005),
+        ),
+        (
+            "missing cache counts are zero",
+            line(json!({"input_tokens":7}), false, "model-a"),
+            Some(7),
+        ),
+        (
+            "no input count",
+            line(json!({"output_tokens":7}), false, "model-a"),
+            None,
+        ),
+        (
+            "a negative count",
+            line(
+                json!({"input_tokens":7,"cache_read_input_tokens":-1}),
+                false,
+                "model-a",
+            ),
+            None,
+        ),
+        (
+            "a line still being written",
+            line(json!({"input_tokens":7}), false, "model-a")
+                .trim_end()
+                .to_string(),
+            None,
+        ),
+        (
+            "another session",
+            line(full.clone(), false, "model-a").replace("s-1", "s-2"),
+            None,
+        ),
+        ("no message", String::new(), None),
+    ];
+    for (case, text, expected) in cases {
+        assert_eq!(
+            transcript::context_tokens_in(text.as_bytes(), session),
+            expected,
+            "{case}: {text}"
+        );
+    }
+}
+
+#[test]
 fn a_doubtful_transcript_gives_no_model() {
     let session = "s-1";
     let assistant = |extra: Value| {
@@ -1804,22 +1881,25 @@ fn start_and_next_take_the_model_of_the_recorded_transcript() {
             request["harness"].get("sessionModel").is_none(),
             "{request}"
         );
-        add_session_model(&mut request, Some(&common));
+        add_transcript_facts(&mut request, Some(&common));
         assert_eq!(
             request["harness"],
             harness_report(Some("claude-synthetic-1"))
         );
+        // Only start gets the chat size: the usage of the last main-thread message.
+        let size = (action == "start").then_some(json!(10));
+        assert_eq!(request.get("contextTokens"), size.as_ref(), "{request}");
     }
     let mut status =
         crate::claude_mcp::core_request(&json!({"session":session,"action":"status"})).unwrap();
     let before = status.clone();
-    add_session_model(&mut status, Some(&common));
+    add_transcript_facts(&mut status, Some(&common));
     assert_eq!(status, before);
     // A subagent's child session has no model of its own here.
     let mut child = crate::claude_mcp::core_request(
         &json!({"session":format!("{session}:agent"),"action":"next"}),
     )
     .unwrap();
-    add_session_model(&mut child, Some(&common));
+    add_transcript_facts(&mut child, Some(&common));
     assert!(child["harness"].get("sessionModel").is_none(), "{child}");
 }

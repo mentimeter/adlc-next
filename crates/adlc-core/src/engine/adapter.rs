@@ -1986,7 +1986,12 @@ impl Engine {
 
     /// Whether `session` holds the run as a builder whose packet says to return to the main
     /// agent, as `next` would give it.
+    /// A planner that holds the run never gets a nudge: when it ends its turn, the main agent
+    /// takes the run back with `next`, and calls `done` itself if the step did not pass.
     fn builder_handed_back(&self, st: &RunState, repo: &Repo, dir: &Path, session: &str) -> bool {
+        if st.planner.as_deref() == Some(session) && st.root_session.as_deref() != Some(session) {
+            return true;
+        }
         if st.builder.as_deref() != Some(session) || st.root_session.as_deref() == Some(session) {
             return false;
         }

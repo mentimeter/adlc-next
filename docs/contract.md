@@ -12555,6 +12555,27 @@ holds the chat that agreed the plan, so the core never asks the owner what to bu
 
 The vectors are in [`start-context.jsonl`](../conformance/vectors/planning/start-context.jsonl).
 
+#### A long chat at `start`
+
+Every call of the main agent rereads the whole chat. So a run that starts in a long chat pays for that chat on every
+later call. The adapter sends the chat size at `start` in `contextTokens` (§8, "The chat size at `start`").
+
+- When `contextTokens` is at least 60,000, `LONG_CHAT_TOKENS` in [`long_chat.rs`](../crates/adlc-core/src/long_chat.rs),
+  `start` refuses `long-chat`, and no run starts.
+- The refusal is for the agent. Its next action tells the agent to ask the owner one question: start the run in a fresh
+  session, or continue here.
+- For a fresh session, the agent writes a short summary of what the chat agreed. It gives the owner the steps: open a
+  new session in the same checkout, paste the summary as the first message, and send the same `/adlc-next` request.
+  The agent there passes the summary as `context` (see "The start context"). The agent does not call `start` again.
+- To continue here, the agent calls `start` again with the same request and context. The refusal marks the session
+  in `adlc-next/long-chat/` in the shared git folder, so a later `start` in that session does not ask again.
+- When the core cannot write the mark, `start` does not refuse, so the question never repeats.
+- `start` checks the size after the checks for an open run on the branch. A `start` that resumes from an owner answer,
+  an eval run, and a size that is absent or not a non-negative integer skip the check. `start` then works as without
+  the field.
+
+The vectors are in [`serve.jsonl`](../conformance/vectors/adapter/serve.jsonl).
+
 #### Retroactive mode: selecting it
 
 After a successful entry decision, `start` checks whether merging the branch into origin's latest default tip
@@ -13100,6 +13121,19 @@ no started, live dispatch record exists:
 - the instruction says to wait if that builder is still running;
 - the dispatch stays available if the builder ended without finishing;
 - a stale record's recovery warning comes first.
+
+A direct child of the holder that calls `next`, `done` or `answer` at `plan`, `questions` or `plan-approval` is the
+run's planner. The main agent's next request ends that role.
+
+- While the plan step waits for the planner, with no open question, its packet has `dispatch: null` and an
+  instruction that starts `Continue as the planner in this session`.
+- Otherwise its packet says to return to the main agent, with `dispatch: null`. This includes a passing `done` that
+  leads to an owner question, a later step, or a handover.
+- A refusal of its `done` names the fix, as for the main agent. Tries count the same.
+- Its turn end gets no nudge. The main agent takes the run back with `next`.
+
+The pinning test is `planner_commits_and_calls_done_contract` in
+[`planning.rs`](../crates/adlc-conformance/tests/it/planning.rs).
 
 When the session that asks is the run's builder, the packet has `dispatch: null` and an instruction that starts
 `Continue as the builder in this session`. This applies to these steps:
@@ -14071,24 +14105,29 @@ Ticket bytes:
 
 The commit flow for a new plan, and for the planner's answer links at `questions`:
 
-1. The planner returns without committing. The planner brief says that the coordinator commits, then calls `done`.
-2. The agent commits the plan files with the command that the step instruction names.
-3. The agent calls `done`. A draft that keeps the run fields of the brief's ticket shape passes on this first call.
-4. If the core updated run fields, it commits `ticket.json` itself, and `done` passes on this first call too. If that
-   commit fails, `done` refuses `uncommitted-changes`. The agent commits the listed files and calls `done` again.
+1. The planner commits the run folder and calls `done` itself. The planner brief says so. A refusal goes to the
+   planner, which fixes the plan files in its own session, commits them and calls `done` again. So a refusal costs the
+   main agent no turn.
+2. When the planner returns, the main agent calls `next`. If the step has passed, the packet shows the owner's
+   question or the next step.
+3. If the step is still `plan` or `questions`, the planner stopped before a passing `done`. The main agent does not
+   dispatch again. It commits the plan files with the command that the step instruction names, and calls `done`.
+4. A draft that keeps the run fields of the brief's ticket shape passes on the first `done`.
+5. If the core updated run fields, it commits `ticket.json` itself, and `done` passes on this first call too. If that
+   commit fails, `done` refuses `uncommitted-changes`. The caller commits the listed files and calls `done` again.
 
-The agent commits before `done` because `done` accepts only committed plan files. The core verifies the committed
+The caller commits before `done` because `done` accepts only committed plan files. The core verifies the committed
 content. The one file that the core commits is `ticket.json`, and only for its own run-field write. An uncommitted or
 unchecked file never counts.
 
-- After a refusal of the step check, the agent fixes the plan files, commits them and calls `done` again.
+- After a refusal of the step check, the caller fixes the plan files, commits them and calls `done` again.
 - The workflow never amends a pushed or unrelated commit.
 - A later owner decision or plan revision may need its own commit.
 - An agent that calls `done` before it commits gets the `uncommitted-changes` refusal above, with no try spent.
 
 The pinning tests are `plan_step_that_follows_the_brief_passes_done_first` and
 `coordinator_commits_before_each_plan_done` in
-[`commit_plan_files.rs`](../crates/adlc-core/tests/it/commit_plan_files.rs), and `plan_brief_commit_order_contract` in
+[`commit_plan_files.rs`](../crates/adlc-core/tests/it/commit_plan_files.rs), and `planner_commits_and_calls_done_contract` in
 [`planning.rs`](../crates/adlc-conformance/tests/it/planning.rs).
 
 The pinning tests are `planning_dirty_repeats_handover_and_retry`, `planning_dirty_different_message_is_free`,
@@ -15439,6 +15478,17 @@ run is archived. A repeated event cannot stop a different run. For the same undo
 `stopped: false`, its `run`, `status: stopped` and `releaseTitle: true` when the same title safety check passes. This
 lets another adapter instance release the title. An unreadable or invalid event log refuses the operation rather than
 guessing.
+
+#### The chat size at `start`
+
+At `start`, the adapter may send `contextTokens`, the size of the main chat in tokens. The core uses it only for the
+long-chat question (§7.2, "A long chat at `start`"). Adapters only send the number. When the harness does not give it,
+they send nothing.
+
+| Harness | Source |
+|---|---|
+| OpenCode | The latest completed assistant message of the session before the current one: `tokens.input` plus `tokens.cache.read` and `tokens.cache.write`. A missing cache count is 0. Without a message or a valid input count, the adapter sends nothing. |
+| Claude Code | The core reads the session's transcript, as in "The session model under Claude Code". The size is `input_tokens` plus `cache_read_input_tokens` and `cache_creation_input_tokens` of `message.usage` of the last main-thread `assistant` entry with usage. A missing cache count is 0. The `adlc_next` tool and `start` in the shell both add it. The agent cannot pass the field. |
 
 #### Session titles
 

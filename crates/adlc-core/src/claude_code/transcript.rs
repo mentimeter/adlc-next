@@ -1,5 +1,5 @@
-//! The session model of a Claude Code session, read from the session's own transcript
-//! (contract §8, "The session model under Claude Code").
+//! The session model and the chat size of a Claude Code session, read from the session's own
+//! transcript (contract §8, "The session model under Claude Code" and "The chat size at `start`").
 //!
 //! Claude Code hooks carry no model. The transcript does: each assistant message names the
 //! model that wrote it. The session-start hook records the transcript path that Claude Code
@@ -81,6 +81,12 @@ pub fn check_path(path: &Path, session: &str) -> Result<(), String> {
 /// The model of the last main-thread assistant message in the transcript at `path`, which
 /// must be the transcript of `session`. `Err` says why the model is unknown.
 pub fn session_model(path: &Path, session: &str) -> Result<String, String> {
+    model_in(&read(path, session)?, session)
+}
+
+/// The bytes of the transcript at `path`, which must be the transcript of `session`. `Err`
+/// says why the core does not read it.
+pub fn read(path: &Path, session: &str) -> Result<Vec<u8>, String> {
     check_path(path, session)?;
     let real = path
         .canonicalize()
@@ -111,24 +117,26 @@ pub fn session_model(path: &Path, session: &str) -> Result<String, String> {
     if bytes.len() as u64 > MAX_TRANSCRIPT_BYTES {
         return Err(too_large());
     }
-    model_in(&bytes, session)
+    Ok(bytes)
 }
 
-/// The model of the last main-thread assistant message in a transcript's bytes.
+/// Calls `each` with every main-thread assistant entry of a transcript's bytes, in order.
 ///
 /// - Each complete line is one JSON object. A last line without a line end is still being
 ///   written, so it is skipped.
 /// - Each `user` and `assistant` entry has `sessionId` equal to `session`.
 /// - An entry with `isSidechain: true` belongs to a subagent and is skipped.
-/// - A main-thread assistant entry has `message.model`, a valid model name, or the
-///   synthetic model, which is skipped.
-pub fn model_in(bytes: &[u8], session: &str) -> Result<String, String> {
+/// - An entry of the synthetic model is skipped.
+fn main_thread(
+    bytes: &[u8],
+    session: &str,
+    mut each: impl FnMut(usize, &Value) -> Result<(), String>,
+) -> Result<(), String> {
     let text = std::str::from_utf8(bytes).map_err(|_| "the transcript is not UTF-8 text")?;
     let complete = match text.rfind('\n') {
         Some(end) => &text[..end],
         None => "",
     };
-    let mut model = None;
     for (index, line) in complete.split('\n').enumerate() {
         let number = index + 1;
         if line.trim().is_empty() {
@@ -159,11 +167,23 @@ pub fn model_in(bytes: &[u8], session: &str) -> Result<String, String> {
                 ));
             }
         };
-        if kind != Some("assistant") || sidechain {
+        if kind != Some("assistant")
+            || sidechain
+            || entry["message"]["model"].as_str() == Some(SYNTHETIC_MODEL)
+        {
             continue;
         }
+        each(number, &entry)?;
+    }
+    Ok(())
+}
+
+/// The model of the last main-thread assistant message in a transcript's bytes
+/// ([`main_thread`]). Each such entry has `message.model`, a valid model name.
+pub fn model_in(bytes: &[u8], session: &str) -> Result<String, String> {
+    let mut model = None;
+    main_thread(bytes, session, |number, entry| {
         match entry["message"]["model"].as_str() {
-            Some(SYNTHETIC_MODEL) => {}
             Some(name) if valid_model(name) => model = Some(name.to_string()),
             _ => {
                 return Err(format!(
@@ -171,6 +191,30 @@ pub fn model_in(bytes: &[u8], session: &str) -> Result<String, String> {
                 ));
             }
         }
-    }
+        Ok(())
+    })?;
     model.ok_or_else(|| "the transcript has no assistant message with a model yet".to_string())
+}
+
+/// The chat size of the last main-thread assistant message with `message.usage` in a
+/// transcript's bytes ([`main_thread`]): its input, cache-read and cache-creation tokens. A
+/// doubtful transcript or count gives none.
+pub fn context_tokens_in(bytes: &[u8], session: &str) -> Option<u64> {
+    let mut usage = None;
+    main_thread(bytes, session, |_, entry| {
+        if entry["message"]["usage"].is_object() {
+            usage = Some(entry["message"]["usage"].clone());
+        }
+        Ok(())
+    })
+    .ok()?;
+    let usage = usage?;
+    let count = |field: &str| match usage.get(field) {
+        None | Some(Value::Null) => Some(0),
+        Some(value) => value.as_u64(),
+    };
+    usage["input_tokens"].as_u64()?;
+    count("input_tokens")?
+        .checked_add(count("cache_read_input_tokens")?)?
+        .checked_add(count("cache_creation_input_tokens")?)
 }

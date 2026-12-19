@@ -55,23 +55,44 @@ pub fn harness_report(model: Option<&str>) -> Value {
 /// has no transcript of its own here, so its model is unknown. The value is a note only: it
 /// never changes a gate decision.
 pub fn recorded_session_model(common_dir: Option<&Path>, session: &str) -> Result<String, String> {
+    super::transcript::model_in(&recorded_transcript(common_dir, session)?, session)
+}
+
+/// The chat size of `session` at `start`, from the same transcript. `None` when it is unknown.
+pub fn recorded_context_tokens(common_dir: Option<&Path>, session: &str) -> Option<u64> {
+    super::transcript::context_tokens_in(&recorded_transcript(common_dir, session).ok()?, session)
+}
+
+/// The bytes of the transcript that the session-start record of `session` names.
+fn recorded_transcript(common_dir: Option<&Path>, session: &str) -> Result<Vec<u8>, String> {
     let common_dir = common_dir.ok_or_else(|| {
         "there is no Git repository here, so no session-start record names the transcript"
             .to_string()
     })?;
     let transcript = crate::launch_env::recorded_transcript(common_dir, session)?;
-    super::transcript::session_model(&transcript, session)
+    super::transcript::read(&transcript, session)
 }
 
-/// Adds the session model to the `harness` report of an `adlc_next` tool request for
-/// `start` or `next`, when the session's transcript names it. Other requests stay as they are.
-pub fn add_session_model(request: &mut Value, common_dir: Option<&Path>) {
-    if !request["harness"].is_object() || request["harness"].get("sessionModel").is_some() {
+/// Adds the facts of the session's transcript to an `adlc_next` tool request: the session
+/// model to the `harness` report of `start` and `next`, and the chat size to `start`
+/// (contract §8, "The chat size at `start`"). It reads the transcript once. Other requests
+/// stay as they are.
+pub fn add_transcript_facts(request: &mut Value, common_dir: Option<&Path>) {
+    let wants_model =
+        request["harness"].is_object() && request["harness"].get("sessionModel").is_none();
+    let wants_size = request["op"] == "start" && request.get(crate::long_chat::FIELD).is_none();
+    if !wants_model && !wants_size {
         return;
     }
-    let session = request["session"].as_str().unwrap_or_default();
-    if let Ok(model) = recorded_session_model(common_dir, session) {
+    let session = request["session"].as_str().unwrap_or_default().to_string();
+    let Ok(bytes) = recorded_transcript(common_dir, &session) else {
+        return;
+    };
+    if wants_model && let Ok(model) = super::transcript::model_in(&bytes, &session) {
         request["harness"] = harness_report(Some(&model));
+    }
+    if wants_size && let Some(tokens) = super::transcript::context_tokens_in(&bytes, &session) {
+        request[crate::long_chat::FIELD] = json!(tokens);
     }
 }
 

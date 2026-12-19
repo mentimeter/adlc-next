@@ -583,6 +583,11 @@ impl Engine {
                 next,
             ));
         }
+        // A new run in a long chat pays for the chat on every call (contract §7.2, "A long chat
+        // at `start`"). An answer that resumes start was already asked in this chat.
+        if self.eval.is_none() && approved_work.is_none() {
+            crate::long_chat::check(&repo.common_dir, session, obj.get(crate::long_chat::FIELD))?;
+        }
         // Eval runs skip issue reads, so they never compare the issue's repository.
         if self.eval.is_none()
             && approved_work.is_none()
@@ -1045,6 +1050,7 @@ impl Engine {
                 root_session: Some(session.to_string()),
                 builder: None,
                 builder_step: None,
+                planner: None,
                 sessions: Default::default(),
                 open: 0,
                 status: RunStatus::Open,

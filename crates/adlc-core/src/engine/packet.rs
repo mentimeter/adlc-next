@@ -607,6 +607,17 @@ impl Engine {
                 crate::build_steps::HAND_BACK.into()
             };
             None
+        } else if Self::is_planner_session(st) {
+            // The planner works only while the plan step waits for it (contract §7.2).
+            instruction = if st.questions.is_empty()
+                && st.waiting_for == WaitingFor::Agent
+                && matches!(step.as_str(), Some("plan" | "questions" | "plan-approval"))
+            {
+                crate::planning::PLANNER_CONTINUE.into()
+            } else {
+                crate::build_steps::HAND_BACK.into()
+            };
+            None
         } else {
             dispatch
         };

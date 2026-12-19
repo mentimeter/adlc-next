@@ -52,6 +52,7 @@ pub mod launch_env;
 pub mod learn;
 mod links;
 pub mod listeners;
+mod long_chat;
 pub mod lookup;
 pub mod manual_checks;
 mod models;

@@ -427,6 +427,10 @@ pub struct RunState {
         skip_serializing_if = "Option::is_none"
     )]
     pub builder_step: Option<String>,
+    /// The direct child that adopted the run during a plan step. It calls `done` itself and
+    /// returns to the main agent when the plan passes or the owner must answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planner: Option<String>,
     /// Every holder and its known ancestors. Older runs count `session` alone.
     #[serde(default)]
     pub sessions: BTreeSet<String>,
@@ -1872,6 +1876,7 @@ mod tests {
             root_session: None,
             builder: None,
             builder_step: None,
+            planner: None,
             sessions: BTreeSet::new(),
             open: 1,
             status: RunStatus::Open,

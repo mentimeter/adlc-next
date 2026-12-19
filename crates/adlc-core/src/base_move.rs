@@ -1439,6 +1439,7 @@ fn finish(
         st.minimal_head_advanced = false;
         st.builder = None;
         st.builder_step = None;
+        st.planner = None;
         st.flail.clear();
         st.setup_refusals.clear();
         st.waits.clear();
