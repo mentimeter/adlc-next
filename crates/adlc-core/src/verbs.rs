@@ -141,8 +141,8 @@ pub const VERBS: &[Verb] = &[
                           the pull request artifacts level and --diagram the
                           plan diagram level for this run only; --model sets
                           the model of planner, builder or fixer for this run
-                          only, and asks the owner when the role or the model
-                          is unclear; --set KEY=VALUE sets a setting for this
+                          only, the planner when no role is named, and picks
+                          the latest full model that matches; --set KEY=VALUE sets a setting for this
                           run only, and models.ROLE=MODEL is --model;
                           --context-file
                           names a file with the agent's context of the chat:

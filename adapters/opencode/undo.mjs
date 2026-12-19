@@ -699,7 +699,7 @@ function agentTool(ctx, { ask, checking, cancelled, look, calls, undo, titles, t
           type: "object",
           additionalProperties: text(),
           description: "Only for start, and only when the owner names a model: the owner's words for the model, "
-            + "under planner, builder or fixer, or under * when they name no role. Pass their words; do not pick or look up a model id yourself.",
+            + "under planner, builder or fixer, or under * when they name no role (the planner). Pass their words; do not pick or look up a model id yourself.",
         },
         // The agent's own summary of the chat. The request stays the owner's words. The last sentences are the
         // core's hint for a start with no request.

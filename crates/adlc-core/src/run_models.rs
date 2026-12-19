@@ -1,8 +1,8 @@
 //! Models that the owner names for one run (contract §7.2, "Models for one run").
 //!
 //! `start` takes the owner's words for the model of a work role. The core matches the words
-//! with the model ids that the harness reports. A name that matches one id sets the role's
-//! model for the run. Any other name waits for one owner question before the planner starts.
+//! with the model ids that the harness reports and picks the best match itself, without a
+//! question. Words without a role set the planner.
 use crate::answer_choice::Chosen;
 use crate::refusal::Refusal;
 use crate::state::{Question, RunOverride};
@@ -14,11 +14,8 @@ pub(crate) const FIELD: &str = "models";
 /// The key of a name for which the owner named no role.
 pub(crate) const ANY_ROLE: &str = "*";
 
-/// The prefix of the core question about named models.
+/// The prefix of the core question about named models. Only older runs asked it.
 pub(crate) const PREFIX: &str = "model-";
-
-/// The most model ids that the question offers for one name.
-const MAX_CANDIDATES: usize = 5;
 
 /// The longest name, in characters.
 const MAX_WORDS: usize = 200;
@@ -33,33 +30,13 @@ pub(crate) struct Named {
     pub words: String,
 }
 
-/// What `start` does with the names: the models that it sets now, and the question about the
-/// others.
-#[derive(Debug, Default)]
-pub(crate) struct Placed {
-    pub set: Vec<RunOverride>,
-    pub question: Option<Question>,
-}
-
 /// The names that `start` read, and what it dropped. Models for one run are best effort, like
 /// settings: a part that cannot apply is dropped and the run starts with the models config.
 #[derive(Debug, Default)]
 pub(crate) struct Parsed {
     pub named: Vec<Named>,
-    /// Parts that the core could not read, for the run log only.
+    /// Parts that the core could not use, for the run log only.
     pub unread: Vec<String>,
-    /// Chat lines for names that the owner gave and that cannot apply.
-    pub lines: Vec<String>,
-}
-
-/// The chat line for a name that keeps the models config.
-pub(crate) fn kept(role: &str, why: &str) -> String {
-    let key = if role == ANY_ROLE {
-        FIELD.to_string()
-    } else {
-        format!("{FIELD}.{role}")
-    };
-    format!("This run: {key} keeps the models config: {why}.")
 }
 
 /// Reads the `models` field of `start`: an object from a work role, or `*`, to the owner's
@@ -76,10 +53,6 @@ pub(crate) fn parse(obj: &Map<String, Value>) -> Parsed {
     for (role, words) in map {
         if role != ANY_ROLE && !adlc_models::WORK_ROLES.contains(&role.as_str()) {
             parsed.unread.push(format!("models names the role {role}"));
-            parsed.lines.push(kept(
-                role,
-                "only planner, builder and fixer take a model for one run",
-            ));
             continue;
         }
         let Some(words) = words.as_str().map(str::trim).filter(|w| {
@@ -95,6 +68,21 @@ pub(crate) fn parse(obj: &Map<String, Value>) -> Parsed {
             words: words.to_string(),
         });
     }
+    // Words without a role set the planner, unless the planner has its own words.
+    let planner = parsed.named.iter().any(|n| n.role == "planner");
+    parsed.named.retain_mut(|n| {
+        if n.role != ANY_ROLE {
+            return true;
+        }
+        if planner {
+            parsed
+                .unread
+                .push("models names no role, and the planner has its own words".into());
+            return false;
+        }
+        n.role = "planner".into();
+        true
+    });
     parsed
 }
 
@@ -131,12 +119,16 @@ pub(crate) fn matches(words: &str, available: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Places each name. A name of a role that matches exactly one reported id sets that role's
-/// model. Without a reported list, a family/name id sets the model as the owner wrote it.
-/// Every other name goes into one question.
-pub(crate) fn place(named: &[Named], available: &[String], step: &str) -> Placed {
-    let mut placed = Placed::default();
-    let mut open: Vec<(&Named, Vec<String>)> = Vec::new();
+/// Places each name: the models that it sets, and why the others keep the models config, for
+/// the run log. A name sets the best of the reported ids that it matches (see [`best`]).
+/// Without a reported list, a family/name id sets the model as the owner wrote it.
+pub(crate) fn place(
+    named: &[Named],
+    available: &[String],
+    step: &str,
+) -> (Vec<RunOverride>, Vec<String>) {
+    let mut set = Vec::new();
+    let mut unread = Vec::new();
     for name in named {
         let found = if available.is_empty() {
             adlc_models::ModelId::parse(&name.words)
@@ -145,83 +137,63 @@ pub(crate) fn place(named: &[Named], available: &[String], step: &str) -> Placed
         } else {
             matches(&name.words, available)
         };
-        match found.as_slice() {
-            [id] if name.role != ANY_ROLE => placed.set.push(RunOverride {
+        match best(&found) {
+            Some(id) => set.push(RunOverride {
                 key: format!("models.{}", name.role),
-                value: id.clone(),
+                value: id,
                 source: "start".into(),
                 quote: Some(name.words.clone()),
                 step: step.into(),
             }),
-            _ => open.push((name, found)),
+            None => unread.push(format!(
+                "models.{} matches no model of the harness",
+                name.role
+            )),
         }
     }
-    if !open.is_empty() {
-        placed.question = Some(question(&open, available.is_empty()));
-    }
-    placed
+    (set, unread)
 }
 
-/// The one question about every name that `start` could not place.
-fn question(open: &[(&Named, Vec<String>)], no_list: bool) -> Question {
-    let mut lines = String::new();
-    let mut options = Vec::new();
-    let mut more = false;
-    for (name, found) in open {
-        let role = if name.role == ANY_ROLE {
-            "no role named"
-        } else {
-            name.role.as_str()
-        };
-        let why = match found.len() {
-            0 if no_list => "the harness reports no model list, and it is not a family/name id",
-            0 => "no model of the harness matches it",
-            1 => "it matches one model, but names no role",
-            _ => "it matches several models",
-        };
-        lines.push_str(&format!("- \"{}\" ({role}): {why}\n", name.words));
-        more |= found.len() > MAX_CANDIDATES;
-        let roles: Vec<&str> = if name.role == ANY_ROLE {
-            adlc_models::WORK_ROLES.to_vec()
-        } else {
-            vec![name.role.as_str()]
-        };
-        for id in found.iter().take(MAX_CANDIDATES) {
-            for role in &roles {
-                let option = format!("{role} {id}");
-                if !options.contains(&option) {
-                    options.push(option);
-                }
-            }
-        }
-    }
-    let picks = options.len();
-    options.extend([DEFAULT.to_string(), "stop".to_string()]);
-    let id = format!("{PREFIX}{}", &crate::links::digest(&lines)[..8]);
-    let pick = match picks {
-        0 => String::new(),
-        1 => "Reply with the role and model to use it. ".into(),
-        _ => "Pick a role and model for each name; pick at most one model for a role. ".into(),
-    };
-    let other = if more || picks == 0 {
-        " To use a model that is not listed, reply stop and start a new run with its exact id."
+/// Words in a model name that mark a fast variant.
+const FAST: &[&str] = &["fast", "flash", "lite", "instant", "mini", "nano"];
+
+/// Whether the name part of `id` marks a fast variant.
+fn fast(id: &str) -> bool {
+    let name = id.rsplit('/').next().unwrap_or(id).to_ascii_lowercase();
+    name.split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| FAST.contains(&word))
+}
+
+/// The numbers in the name part of `id`, in order, such as `[4, 5]` for `opus-4-5`.
+fn version(id: &str) -> Vec<u64> {
+    id.rsplit('/')
+        .next()
+        .unwrap_or(id)
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|part| part.parse().ok())
+        .collect()
+}
+
+/// The best of the matching ids: never a fast variant while another one matches, then the
+/// latest version, then the shortest name.
+pub(crate) fn best(found: &[String]) -> Option<String> {
+    let full: Vec<&String> = found.iter().filter(|id| !fast(id)).collect();
+    let pool = if full.is_empty() {
+        found.iter().collect()
     } else {
-        ""
+        full
     };
-    Question {
-        id,
-        text: format!(
-            "You named a model for this run that the core cannot place. The planner waits for your answer:\n{lines}{pick}Reply default models to keep the configured models, or stop to end the run.{other}"
-        ),
-        multiple: picks > 1,
-        options,
-        recommended: None,
-        reason: None,
-        ..Default::default()
-    }
+    pool.into_iter()
+        .max_by(|a, b| {
+            version(a)
+                .cmp(&version(b))
+                .then(b.len().cmp(&a.len()))
+                .then(b.cmp(a))
+        })
+        .cloned()
 }
 
-/// True for the core question about named models.
+/// True for the core question about named models, which only older runs asked.
 pub(crate) fn is_question(id: &str) -> bool {
     id.strip_prefix(PREFIX)
         .is_some_and(|rest| rest.len() == 8 && rest.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -320,22 +292,16 @@ pub(crate) fn evidence(
     )?])
 }
 
-/// The chat line for each model that `start` set: the role's model before and after.
-pub(crate) fn notices(repo: &crate::git::Repo, set: &[RunOverride]) -> Vec<String> {
-    let Ok(config) = crate::models::load(&repo.top) else {
-        return vec![];
-    };
-    set.iter()
-        .filter_map(|o| {
-            let role = adlc_models::Role::parse(o.key.strip_prefix("models.")?).ok()?;
-            let before = adlc_models::resolve(&config, &role);
-            Some(format!(
-                "This run: {} (the {} model) changed from {} (the models config) to {} (your choice).",
-                o.key,
-                role.as_str(),
-                before.model.as_str(),
-                o.value
-            ))
+/// The one chat line for the models that `start` set, or `None` when it set none.
+pub(crate) fn notice(set: &[RunOverride]) -> Option<String> {
+    let parts: Vec<String> = adlc_models::WORK_ROLES
+        .iter()
+        .filter_map(|role| {
+            let o = set
+                .iter()
+                .find(|o| o.key.strip_prefix("models.") == Some(role))?;
+            Some(format!("the {role} uses {}", o.value))
         })
-        .collect()
+        .collect();
+    (!parts.is_empty()).then(|| format!("This run: {}.", parts.join("; ")))
 }

@@ -13208,16 +13208,18 @@ judge.
 - Over the adapter, the `models` field of `start` holds the owner's words for each model. Its keys are work roles,
   or `*` when the owner named no role. Each value is one line of at most 200 characters. The adapter tells the agent to
   pass the owner's words and not to pick a model id.
+- Words without a role set the `planner`. When the planner also has its own words, the words without a role are
+  dropped.
 - On the command line, `start --model <role>=<model>` names one role, and `start --model <model>` names no role.
   `start --set models.<role>=<model>` is the same as `--model <role>=<model>`. Each flag can repeat. A later model
   of a role replaces the earlier one, and a `--set models.` value without `=` prints a warning and is skipped.
 - Models for one run are best effort, like settings (§12, "Settings for one run"). The run always starts, and a name
   that cannot apply keeps the models config. The run log records each drop as a `run-override` event with `status`
   `dropped` and the reason.
-- A field that is not an object, or a value that is not one line of at most 200 characters, is dropped without a chat
-  line.
-- Any other key, and every name on a harness without `modelPerDispatch` (§8), gets one chat line in
-  `settingsChanged`: `This run: models.<role> keeps the models config: <why>.` A name without a role says `models`.
+- These names are dropped: a field that is not an object, a value that is not one line of at most 200 characters,
+  any other key, words that match no model, and every name on a harness without `modelPerDispatch` (§8).
+- The core never asks the owner about a model. When it sets at least one model, `settingsChanged` holds one line for
+  all of them, such as `This run: the planner uses globex/big-2; the builder uses globex/big.` A drop has no line.
 - Eval runs ignore `models` and keep the models config.
 
 The core matches the owner's words with the model ids of the `harness` report (§8, "The `harness` report"):
@@ -13227,26 +13229,17 @@ The core matches the owner's words with the model ids of the `harness` report (�
    each part, in lower case, is part of the id's lower-case letters and digits. So `Big 2` matches `globex/big-2`.
 3. Without a reported list, only words that are a `family/name` id match, as written.
 
-A role with exactly one match takes that model for the run. Every other name waits for one owner question before the
-planner starts:
+When the words match several ids, the core picks one:
 
-| Field | Value |
-|---|---|
-| `id` | `model-`, then 8 hex characters from the names that wait |
-| `text` | Lists each name with its role and why it waits: no match, several matches, or no role |
-| `options` | `<role> <model id>` for each role and each match, at most 5 matches for each name; `default models`; `stop`. A name without a role offers each work role. |
-| `multiple` | `true` when more than one `<role> <model id>` option exists |
-
-- The owner picks options as for a `multiple` planner question. `stop` and `default models` stand alone. A role takes
-  at most one model. Any other reply refuses `not-an-answer`, and the question stays open.
-- `default models` keeps the models config for every waiting name. `stop` ends the run.
-- The question has no recommendation, so away answers (§12, "`owner.away`") never answer it.
-- While it is open, no planner starts. The packet instruction tells the agent only to relay the question.
+1. A fast variant only when every match is one. A **fast variant** has `fast`, `flash`, `lite`, `instant`, `mini` or
+   `nano` as a word of its name, the part after the last `/`.
+2. Then the latest version: the numbers of the name, compared in order. So `opus-5` comes before `opus-4-5`.
+3. Then the shortest id, then the id that sorts last.
 
 Run state keeps each model in `overrides`, as `{key, value, source, quote, step}`:
 
 - `key` is `models.<role>`, and `value` is the model id.
-- `source` is `start` for a match at `start`, or `answer` for the owner's pick.
+- `source` is `start`. An older run that asked the owner keeps `answer` for the owner's pick.
 - `quote` holds the owner's words for a match at `start`.
 - `step` is the step that was open.
 
