@@ -775,10 +775,26 @@ impl Engine {
             st
         };
         let dir = state::run_dir(&repo.common_dir, &st.run);
+        // These verbs would wait behind a long `done`, so they refuse at once. `why` reads the
+        // run as it was when the `done` began. A stop ends the `done` (contract §8, "Cancel a
+        // running done").
+        if matches!(op, "answer" | "approve" | "rebase")
+            && let Some(refusal) = crate::done_running::busy_refusal(&dir)
+        {
+            return Err(refusal);
+        }
+        if op == "why" && crate::done_running::busy_refusal(&dir).is_some() {
+            return self.why(&st, &repo, obj);
+        }
         // A harness cancelled its `done` call. Its process ends, and the mutant that it left
         // goes back before the reply (contract §8, "Cancel a running done").
         if op == "cancel" {
             let cancelled = crate::done_cancel::end(&dir, &session)?;
+            if matches!(cancelled, crate::done_cancel::Cancelled::Ended { .. }) {
+                // The bound child that ran this `done` ended with it, so the next packet may
+                // offer its role again (contract §7.2, "Running planners and builders").
+                let _ = crate::dispatch_state::record_cancel(&dir, &session);
+            }
             let restored = match &cancelled {
                 crate::done_cancel::Cancelled::Ended { .. } => {
                     crate::mutant_leftover::recover_for_done(&repo, &st, &dir)
@@ -1239,6 +1255,11 @@ impl Engine {
                 .map_err(|error| logged(state_io(&dir, &error)))?,
             );
         }
+        // The main agent's `done` asks the judge itself, so a dispatch that a subagent handed
+        // back is used up (contract §6, "Related test selection").
+        if op == "done" && !Self::is_subagent_holder(&st) {
+            crate::related_handoff::clear_handback(&dir);
+        }
         let result = match op {
             "next" if interrupted_mutant.is_some() => {
                 let (leftover, warning) = interrupted_mutant.as_ref().expect("checked above");
@@ -1422,13 +1443,33 @@ impl Engine {
         let committed_test_answer = crate::test_command::pending(&original)
             && crate::test_command::answered(&st)
             && !crate::test_command::pending(&st);
-        if !settled
+        let rolls_back = !settled
             && !policy_settled
             && !committed_test_answer
             && result.as_ref().is_err_and(|refusal| {
                 matches!(refusal.code, "config" | "judge-timeout" | "judge-dispatch")
-            })
-        {
+            });
+        // A builder or planner subagent cannot start a judge. It returns, and the main agent's
+        // next packet holds the judge dispatch (contract §6, "Related test selection"). Only a
+        // refusal of the open step that rolls back is kept: a dispatch after the step passed,
+        // such as the approver's, stays in the reply.
+        let result = match result {
+            Err(mut refusal)
+                if op == "done"
+                    && rolls_back
+                    && st.open == original.open
+                    && refusal.code == "judge-dispatch"
+                    && refusal.dispatch.is_some()
+                    && Self::is_subagent_holder(&original) =>
+            {
+                if let Some(step) = self.open_step(&original, &repo) {
+                    crate::related_handoff::hand_back(&dir, step.id, original.open, &mut refusal);
+                }
+                Err(refusal)
+            }
+            result => result,
+        };
+        if rolls_back {
             // A missing dispatch packet must not consume the verb or session adoption.
             // Persist the original state, but still log the request and its refusal.
             let close = st.close.take();

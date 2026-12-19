@@ -2184,6 +2184,8 @@ fn turn_ended_counts_each_identity_once() {
         assert_eq!(duplicate["duplicate"], true);
     }
     assert_eq!(nudge_state(&repo, &run).1.nudges.get("plan"), Some(&1));
+    // A request between the turn ends: the next reminder is not a quick repeat.
+    ask(&e, "s-1", "next", json!({}));
     assert!(report("event-b")["nudge"].is_string());
     assert!(report("event-a")["nudge"].is_null());
     let state = nudge_state(&repo, &run).1;
@@ -3280,4 +3282,224 @@ fn handover_names_a_done_refused_before_a_try() {
             "{name}: {advanced}"
         );
     }
+}
+
+fn append_log(repo: &Path, run: &Value, line: Value) {
+    use std::io::Write;
+    let run = run["run"].as_str().unwrap();
+    let path = repo.join(format!(".git/adlc-next/runs/{run}/log.jsonl"));
+    let mut log = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+    writeln!(log, "{line}").unwrap();
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
+/// While the owner has a decision open, a turn end spends no reminder: a pending confirmation,
+/// a refusal that waits for the owner, or a `done` of this session that a cancel ended. The
+/// hold lasts `DECISION_HOLD_MS`: its wake is the turn end, and the normal reminder follows.
+/// The reminders also come back when the owner or the agent acts. A `next` only reads an
+/// owner refusal, so it does not close it.
+#[test]
+fn turn_end_spends_no_reminder_while_the_owner_decides() {
+    use adlc_core::engine::adapter::DECISION_HOLD_MS;
+    let hold = DECISION_HOLD_MS + 1_000;
+    for row in [
+        "confirmation",
+        "owner-refusal",
+        "cancelled-done",
+        "owner-refusal-then-next",
+        "cancelled-done-then-next",
+        "cancelled-done-of-another-session",
+    ] {
+        let (repo, e) = engine();
+        let run = started(&e);
+        let (dir, _) = nudge_state(&repo, &run);
+        let run_id = run["run"].as_str().unwrap();
+        // Writes the decision, `ago` ms old.
+        let decide = |ago: u64| match row {
+            "confirmation" => {
+                let folder = repo.join(".git/adlc-next/confirmations");
+                for entry in std::fs::read_dir(&folder).unwrap().flatten() {
+                    let path = entry.path();
+                    if path.extension().is_some_and(|ext| ext == "json") {
+                        let mut record: Value =
+                            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                        record["time"] = json!(now_ms() - ago);
+                        std::fs::write(&path, record.to_string()).unwrap();
+                    }
+                }
+            }
+            "owner-refusal" | "owner-refusal-then-next" => append_log(
+                &repo,
+                &run,
+                json!({"ts":now_ms() - ago,"request":{"op":"rebase","session":"s-1"},"reply":{"ok":false},"cause":"rebase-too-late"}),
+            ),
+            _ => {
+                // The run's log is older than the cancel, as in a real run.
+                let log = dir.join("log.jsonl");
+                let older: Vec<String> = std::fs::read_to_string(&log)
+                    .unwrap()
+                    .lines()
+                    .map(|line| {
+                        let mut line: Value = serde_json::from_str(line).unwrap();
+                        if let Some(ts) = line["ts"].as_u64() {
+                            line["ts"] = json!(ts.saturating_sub(ago + 1_000));
+                        }
+                        line.to_string()
+                    })
+                    .collect();
+                std::fs::write(&log, older.join("\n") + "\n").unwrap();
+                std::fs::write(
+                    dir.join("done-interrupted.json"),
+                    json!({"step":"plan","pid":1,"startedAt":1,"cancelledAt":now_ms() - ago,
+                        "session":if row.ends_with("another-session") { "builder" } else { "s-1" }})
+                    .to_string(),
+                )
+                .unwrap()
+            }
+        };
+        if row == "confirmation" {
+            let prompt = ask(
+                &e,
+                "s-1",
+                "confirm",
+                json!({"kind":"stop","params":{"run":run_id},"reason":"Restart the work"}),
+            );
+            assert_eq!(prompt["ok"], true, "{prompt}");
+        }
+        decide(0);
+        if row.ends_with("another-session") {
+            assert!(turn(&e, "s-1")["nudge"].is_string(), "{row}");
+            continue;
+        }
+        for n in 0..=adlc_core::engine::adapter::NUDGE_LIMIT {
+            let reply = ask(&e, "s-1", "turn-ended", json!({"turnId":format!("t-{n}")}));
+            assert!(reply["nudge"].is_null(), "{row}: {reply}");
+            let wait = reply["wakeAfterMs"].as_u64().unwrap_or_default();
+            assert!(wait > hold - 5_000 && wait <= hold, "{row}: {reply}");
+            assert!(reply.get("wakeKind").is_none(), "{row}: {reply}");
+        }
+        let (_, state) = nudge_state(&repo, &run);
+        assert!(!state.nudges.contains_key("plan"), "{row}");
+        assert!(state.questions.is_empty(), "{row}");
+        if row.ends_with("then-next") {
+            // `next` acts after a cancel, but only reads an owner refusal: that stays open.
+            assert_eq!(ask(&e, "s-1", "next", json!({}))["ok"], true, "{row}");
+            let after = turn(&e, "s-1");
+            assert_eq!(
+                after["nudge"].is_string(),
+                row.starts_with("cancelled"),
+                "{row}: {after}"
+            );
+            continue;
+        }
+        // The hold ends while the decision is still open: the wake is the turn end.
+        let silent = ask(&e, "s-1", "turn-ended", json!({"turnId":"t-hold"}));
+        assert!(silent["nudge"].is_null(), "{row}: {silent}");
+        decide(DECISION_HOLD_MS + 1);
+        let wake = ask(
+            &e,
+            "s-1",
+            "turn-ended",
+            json!({"turnId":"t-hold","wake":true,"wakeGeneration":silent["wakeGeneration"]}),
+        );
+        assert!(
+            wake["nudge"].as_str().is_some_and(|n| n.contains("`plan`")),
+            "{row}: {wake}"
+        );
+        let (_, state) = nudge_state(&repo, &run);
+        assert_eq!(state.nudges.get("plan"), Some(&1), "{row}");
+    }
+}
+
+/// A turn end that follows a reminder within the spacing gets a wake, not a second reminder.
+/// The wake is the next turn end, so an agent that never acts still reaches the handover.
+/// Every reminder after the first says that the agent's own question does not pause the run.
+#[test]
+fn quick_turn_ends_wait_for_the_spacing_wake() {
+    let (repo, e) = engine();
+    let run = started(&e);
+    let first = ask(
+        &e,
+        "s-1",
+        "turn-ended",
+        json!({"turnId":"t-1","harness":"opencode"}),
+    );
+    let text = first["nudge"].as_str().unwrap_or_else(|| panic!("{first}"));
+    assert!(
+        !text.contains(adlc_core::engine::adapter::OWN_QUESTION),
+        "{first}"
+    );
+    // Each quick repeat gets the tracked spacing wake. The wake is the turn end: it reminds, and
+    // after the last reminder it opens the handover.
+    let quick_then_wake = |turn: &str| {
+        let quick = ask(
+            &e,
+            "s-1",
+            "turn-ended",
+            json!({"turnId":turn,"harness":"opencode"}),
+        );
+        assert!(quick["nudge"].is_null(), "{quick}");
+        let wait = quick["wakeAfterMs"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{quick}"));
+        assert!(wait > 1_000 && wait <= 61_000, "{quick}");
+        assert_eq!(quick["wakeId"], turn, "{quick}");
+        ask(
+            &e,
+            "s-1",
+            "turn-ended",
+            json!({"turnId":turn,"wake":true,"wakeGeneration":quick["wakeGeneration"],"harness":"opencode"}),
+        )
+    };
+    for count in 2..=adlc_core::engine::adapter::NUDGE_LIMIT {
+        let wake = quick_then_wake(&format!("t-{count}"));
+        let text = wake["nudge"].as_str().unwrap_or_else(|| panic!("{wake}"));
+        assert!(
+            text.contains(adlc_core::engine::adapter::OWN_QUESTION),
+            "{wake}"
+        );
+        let (_, state) = nudge_state(&repo, &run);
+        assert_eq!(state.nudges.get("plan"), Some(&count));
+    }
+    let wake = quick_then_wake("t-last");
+    assert_eq!(
+        wake["nudge"], "Call adlc_next with action next to see the owner question `handover-plan`.",
+        "{wake}"
+    );
+    // A wake that the core did not set for the spacing is no turn end.
+    let (repo, e) = engine();
+    let run = started(&e);
+    assert!(
+        ask(
+            &e,
+            "s-1",
+            "turn-ended",
+            json!({"turnId":"t-1","harness":"opencode"})
+        )["nudge"]
+            .is_string()
+    );
+    let other = ask(&e, "s-1", "turn-ended", json!({"wake":true}));
+    assert!(other["nudge"].is_null(), "{other}");
+    let (_, state) = nudge_state(&repo, &run);
+    assert_eq!(state.nudges.get("plan"), Some(&1));
+    // Claude Code, an adapter without turn identities and one without a harness keep one
+    // reminder per turn end.
+    let (repo, e) = engine();
+    let run = started(&e);
+    for harness in [
+        json!({}),
+        json!({"turnId":"t-1","harness":"claude-code"}),
+        json!({"turnId":"t-2"}),
+    ] {
+        let reply = ask(&e, "s-1", "turn-ended", harness);
+        assert!(reply["nudge"].is_string(), "{reply}");
+    }
+    let (_, state) = nudge_state(&repo, &run);
+    assert_eq!(state.nudges.get("plan"), Some(&3));
 }

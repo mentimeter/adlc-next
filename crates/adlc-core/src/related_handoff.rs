@@ -190,3 +190,62 @@ fn request(
     }
     refusal
 }
+
+/// A judge dispatch that a builder or planner subagent got and cannot run, kept for the main
+/// agent's next packet (contract §6, "Related test selection").
+const HANDBACK_FILE: &str = "judge-handback.json";
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Handback {
+    step: String,
+    position: usize,
+    dispatch: Value,
+    next: String,
+}
+
+/// Turns a `judge-dispatch` refusal for a subagent holder into a hand-back: the refusal keeps
+/// no dispatch and tells the subagent to return. The dispatch waits in the run folder for the
+/// main agent. It adds no try, as every `judge-dispatch` refusal.
+pub(crate) fn hand_back(run_dir: &Path, step: &str, position: usize, refusal: &mut Refusal) {
+    let Some(dispatch) = refusal.dispatch.take() else {
+        return;
+    };
+    let saved = Handback {
+        step: step.to_owned(),
+        position,
+        dispatch: *dispatch,
+        next: refusal.next.clone(),
+    };
+    if crate::state::save_json_atomic(run_dir, HANDBACK_FILE, &saved).is_err() {
+        // Nothing keeps it for the main agent, so the refusal keeps it as it was.
+        refusal.dispatch = Some(Box::new(saved.dispatch));
+        return;
+    }
+    refusal.next = format!(
+        "{} The main agent dispatches the {} for this step.",
+        crate::build_steps::HAND_BACK,
+        saved.dispatch["role"].as_str().unwrap_or("judge")
+    );
+}
+
+/// The kept judge dispatch of the open step, and the instruction for the main agent.
+pub(crate) fn handed_back(run_dir: &Path, step: &str, position: usize) -> Option<(Value, String)> {
+    let bytes = std::fs::read(run_dir.join(HANDBACK_FILE)).ok()?;
+    let saved: Handback = serde_json::from_slice(&bytes).ok()?;
+    (saved.step == step && saved.position == position && saved.dispatch.is_object()).then(|| {
+        let role = saved.dispatch["role"].as_str().unwrap_or("judge").to_owned();
+        (
+            saved.dispatch,
+            format!(
+                "A {role} for this step waits for a subagent that the builder cannot start. Dispatch this packet's `dispatch` to a subagent. The next action of the builder's refusal follows; its `refusal.dispatch` is this packet's `dispatch`: {} Do not dispatch a builder or ask the owner.",
+                saved.next
+            ),
+        )
+    })
+}
+
+/// Removes the kept judge dispatch. The main agent's `done` asks the judge again itself.
+pub(crate) fn clear_handback(run_dir: &Path) {
+    let _ = std::fs::remove_file(run_dir.join(HANDBACK_FILE));
+}

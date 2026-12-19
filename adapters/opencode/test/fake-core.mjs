@@ -125,8 +125,14 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (mode === "late-confirm" && r.op === "confirm") await new Promise(resolve => setTimeout(resolve, 3000));
   if (mode === "budgeted-silent-done" && r.op === "done") continue;
   // A done that runs until a cancel on the second process ends this process.
-  if (mode === "slow-done-cancel" && r.op === "done") {
+  if ((mode === "slow-done-cancel" || mode === "slow-done-stop") && r.op === "done") {
     writeFileSync("done.pid", String(process.pid));
+    continue;
+  }
+  // A confirmed stop on the second process ends the done, as the core does.
+  if (mode === "slow-done-stop" && r.op === "confirm") {
+    process.kill(Number(readFileSync("done.pid", "utf8")), "SIGKILL");
+    console.log(JSON.stringify({ id: r.id, ok: true, status: "stopped", endedCheck: { step: "mutation", endedGroups: [] }, endChildren: ["child-a"] }));
     continue;
   }
   if (mode === "slow-done-cancel" && r.op === "cancel") {
@@ -161,6 +167,8 @@ for await (const line of createInterface({ input: process.stdin })) {
         ["next", "next-snapshot", "status-snapshot"].includes(r.op))) reply.request = r;
   if (mode === "capture" && r.op === "start") reply.capabilities = r.capabilities;
   if (mode === "capture" && ["confirm", "approve"].includes(r.op)) reply.request = r;
+  // A stop names the subagents that still work, so the adapter ends them.
+  if (mode === "slow-done-capture" && r.op === "confirm") reply.endChildren = ["child-a", "", 7];
   if (mode === "capture" && r.op === "command") reply.text = JSON.stringify(r);
   if (mode === "forward-test" && ["next", "confirm"].includes(r.op)) reply.forward = `forward-${r.id}`;
   if (mode === "refuse-usage" && r.op === "usage") reply = { id: r.id, ok: false, refusal: { code: "usage-run-not-found" } };
@@ -222,6 +230,9 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (mode === "truthy-ok") reply.ok = "yes";
   if (mode === "missing-ok") delete reply.ok;
   if (mode.startsWith("slow-done") && r.op === "turn-ended") reply.nudge = "Queued turn answered.";
+  if (mode === "slow-done-stop" && r.op === "turn-ended" && !r.wake) {
+    Object.assign(reply, { nudge: null, wakeAfterMs: 1500, wakeId: r.turnId, wakeGeneration: 0 });
+  }
   if (mode === "stale-warning" && r.op === "tool-before") reply.warning = "Synthetic run of a newer core. Update adlc-next.";
   if (mode === "deny-write" && r.op === "tool-before" && r.tool === "write") {
     reply.decision = "deny"; reply.reason = "This write is outside the step."; reply.next = "Call next to see the allowed paths.";

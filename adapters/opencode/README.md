@@ -60,9 +60,11 @@ or a signed remote decision. See [owner decisions](../../docs/contract.md#owner-
 ### When the core is not available
 
 The plugin starts a second `serve` process on demand while the first process holds a `done` request, a `turn-ended`
-request or a request with an extended time limit. The second process handles tool checks, status calls and undo checks
-during that wait, also before `done` announces its time limit. While this plugin has a pending `done` or undo event,
-`next` and `status` use separate processes for read-only snapshots. A slow tool check cannot hold either action up.
+request or a request with an extended time limit. The second process handles tool checks, the end of a subagent's tool
+call, status calls, cancels, confirmations, `rebase`, `answer`, `approve`, `why` and undo checks during that wait, also
+before `done` announces its time limit. So the owner can stop a run while a long check runs. A confirmed stop ends the
+check, and the plugin ends the subagent sessions that the stop reply names. While this plugin has a pending `done` or
+undo event, `next` and `status` use separate processes for read-only snapshots. A slow tool check cannot hold either action up.
 Their guards can pass a pending undo only for those snapshots; mutating calls still wait for undo reconciliation. An older
 core that does not support a snapshot refuses it instead of running the normal action. Usage reports, turn ends and
 undo events stay on the first process.

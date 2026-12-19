@@ -511,8 +511,12 @@ impl Engine {
                     let runs = StoreLookup::new(repo, &self.table, session, Some(parent));
                     for run in runs.governing_runs() {
                         let dir = state::run_dir(&repo.common_dir, &run.run);
-                        let _ =
-                            crate::dispatch_state::record_start(&dir, session, Some(parent), "");
+                        let _ = crate::dispatch_state::record_child_call(
+                            &dir,
+                            session,
+                            Some(parent),
+                            obj.get("callId").and_then(Value::as_str),
+                        );
                     }
                 }
             }

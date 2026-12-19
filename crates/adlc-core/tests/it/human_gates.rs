@@ -667,6 +667,35 @@ const ALL_GATES: &[&str] = &[
     "refreeze",
 ];
 
+/// An approver dispatch comes after the step passed. A planner subagent's `done` keeps it in
+/// the reply: only a refusal of the open step that rolls back goes to the main agent.
+#[test]
+fn an_approver_dispatch_after_a_planner_done_stays_in_the_reply() {
+    let Some((mut model, run, _keys)) =
+        granted("approver-planner-holder", ALL_GATES, approver_models())
+    else {
+        return;
+    };
+    ask(&mut model, &run, &["sensitive-code"]);
+    let common = model.repo.join(".git");
+    let mut st = adlc_core::state::load(&common, &run).unwrap();
+    let session = st.session.clone();
+    st.planner = Some(session.clone());
+    st.root_session = Some("main-agent".into());
+    st.capabilities.insert("subagents".into(), true);
+    adlc_core::state::save_atomic(&adlc_core::state::run_dir(&common, &run), &st).unwrap();
+    adlc_core::state::record_parent(&common, &session, "main-agent").unwrap();
+    let first = link(&mut model, &run);
+    assert_eq!(first["refusal"]["code"], "judge-dispatch", "{first}");
+    assert_eq!(first["refusal"]["dispatch"]["role"], "approver", "{first}");
+    assert!(
+        !model
+            .repo
+            .join(format!(".git/adlc-next/runs/{run}/judge-handback.json"))
+            .exists()
+    );
+}
+
 #[test]
 fn rules_then_model_approve_a_granted_sensitive_plan() {
     let Some((mut model, run, _keys)) = granted("approver-approves", ALL_GATES, approver_models())

@@ -97,6 +97,85 @@ pub(crate) fn latest_done_refusal(dir: &Path, step: &str) -> Option<(String, Str
     None
 }
 
+/// Refusal causes that wait for a decision that only the owner can make, such as a rebase that
+/// came too late or a base whose own tests fail. While the latest verb at the step refused with
+/// one, the agent's turn ends get no reminder (contract §8, "Turn ended and nudges").
+pub(crate) const OWNER_DECISIONS: [&str; 5] = [
+    "rebase-too-late",
+    "rebase-approved",
+    "base-proof-base-red",
+    "move-step",
+    "rebase-rules-changed",
+];
+
+/// The verbs whose refusal can open an owner decision, and whose later request closes it.
+/// `next` only reads the refusal, so it does not close the decision.
+const DECIDING_VERBS: [&str; 5] = ["done", "answer", "approve", "rebase", "start"];
+
+/// The verbs that show that the agent acted. Turn ends and adapter reports are not verbs.
+const VERBS: [&str; 8] = [
+    "done", "answer", "approve", "rebase", "start", "next", "confirm", "stop",
+];
+
+fn log_lines(log: &str) -> impl Iterator<Item = Value> + '_ {
+    log.lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+}
+
+/// The log time of the refusal, when the latest deciding verb in the run log refused with a
+/// cause of [`OWNER_DECISIONS`]. A later request of a deciding verb closes it.
+pub(crate) fn owner_refusal_open(log: &str) -> Option<u64> {
+    for line in log_lines(log) {
+        let Some(op) = line["request"]["op"].as_str() else {
+            continue;
+        };
+        if !DECIDING_VERBS.contains(&op) {
+            continue;
+        }
+        let open = line["reply"]["ok"] == false
+            && line["cause"]
+                .as_str()
+                .is_some_and(|cause| OWNER_DECISIONS.contains(&cause));
+        return open.then(|| line["ts"].as_u64().unwrap_or_default());
+    }
+    None
+}
+
+/// Whether `session` sent a verb that reached the run log after `since`.
+pub(crate) fn acted_since(log: &str, session: &str, since: u64) -> bool {
+    for line in log_lines(log) {
+        if line["ts"].as_u64().is_some_and(|ts| ts <= since) {
+            return false;
+        }
+        let request = &line["request"];
+        if request["session"].as_str() == Some(session)
+            && request["op"].as_str().is_some_and(|op| VERBS.contains(&op))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// The time since the last reminder to `session`, when the run log holds no verb of `session`
+/// after it. `None` when the session sent a verb after its last reminder, or got none.
+pub(crate) fn since_last_nudge(log: &str, session: &str, now: u64) -> Option<u64> {
+    for line in log_lines(log) {
+        let request = &line["request"];
+        if request["session"].as_str() != Some(session) {
+            continue;
+        }
+        if request["op"].as_str().is_some_and(|op| VERBS.contains(&op)) {
+            return None;
+        }
+        if request["op"] == "turn-ended" && line["reply"]["nudge"].is_string() {
+            return Some(now.saturating_sub(line["ts"].as_u64()?));
+        }
+    }
+    None
+}
+
 /// `text` in a fenced text block that no backtick run inside it can close.
 pub(crate) fn text_block(text: &str) -> String {
     let fence = "`".repeat(longest_backtick_run(text).max(2) + 1);

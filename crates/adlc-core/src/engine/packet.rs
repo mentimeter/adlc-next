@@ -638,7 +638,9 @@ impl Engine {
         } else {
             dispatch
         };
-        if selecting_tests {
+        if selecting_tests && Self::is_subagent_holder(st) {
+            instruction = crate::build_steps::HAND_BACK.into();
+        } else if selecting_tests {
             instruction = "Related-test selection is pending. If the selection subagent is still working, wait for its reply. Otherwise call done to see the selection task; do not dispatch a builder or ask the owner to classify tests.".into();
         }
         if step == "test-first" {
@@ -1031,6 +1033,19 @@ impl Engine {
         }
         if !test_modules.is_empty() {
             packet["mayWriteTestModules"] = json!(test_modules);
+        }
+        // A judge dispatch that the builder could not start goes to the main agent (contract §6,
+        // "Related test selection").
+        if st.status == RunStatus::Open
+            && st.waiting_for == WaitingFor::Agent
+            && st.questions.is_empty()
+            && !Self::is_subagent_holder(st)
+            && let Some(step) = step.as_str()
+            && let Some((dispatch, text)) =
+                crate::related_handoff::handed_back(&state_dir, step, st.open)
+        {
+            packet["dispatch"] = dispatch;
+            packet["instruction"] = json!(text);
         }
         if let Some(flight) = &in_flight {
             flight.waiting_packet(&mut packet);

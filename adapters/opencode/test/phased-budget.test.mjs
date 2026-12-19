@@ -29,7 +29,7 @@ async function exercise(t, mode, scenario, config) {
       : mode === "snapshot-unsupported" ? "old-snapshot" : mode === "status-unsupported" ? "old-status-only"
       : closed.length === 1 ? "replaced" : "slow-done-preflight";
     const child = spawn(process.execPath, [fixture, childMode, ...args], opts);
-    if (["slow-done", "slow-done-cancel", "slow-done-short", "slow-done-quick-block"].includes(mode) && closed.length === 0) {
+    if (["slow-done", "slow-done-cancel", "slow-done-stop", "slow-done-short", "slow-done-quick-block", "slow-done-capture"].includes(mode) && closed.length === 0) {
       const lines = createInterface({ input: child.stdout });
       lines.on("line", line => {
         if (JSON.parse(line).replyTimeoutMs === 600000) budget.resolve();
@@ -55,7 +55,7 @@ async function exercise(t, mode, scenario, config) {
         return result;
       };
     }
-    if (blockedMode || snapshotSwitch || mode === "capture-snapshot") {
+    if (blockedMode || snapshotSwitch || ["capture-snapshot", "slow-done-capture"].includes(mode)) {
       const index = closed.length, requests = quickTraffic[index] = [];
       const write = child.stdin.write.bind(child.stdin);
       child.stdin.write = (line, ...rest) => {
@@ -157,6 +157,44 @@ for (const mode of ["slow-done", "slow-done-unbudgeted"]) test(`${mode}: a long 
   });
 });
 
+test("a long done does not hold up why, owner verbs or a child's call end, and a stop ends the children", async t => {
+  await exercise(t, "slow-done-capture", async (fake, budget, serveSpawns, _blocked, _polls, _dones, traffic) => {
+    const aborted = [];
+    fake.ctx.session.abort = async input => { aborted.push(input.sessionID); };
+    assert.equal((await fake.drive({ args: { action: "status" } })).result.ok, true);
+    const done = fake.drive({ args: { action: "done" } });
+    const earlyDone = done.then(() => assert.fail("done replied before the quick calls"));
+    await Promise.race([budget, earlyDone]);
+    const started = performance.now();
+    const replies = await Promise.race([Promise.all([
+      fake.drive({ args: { action: "why" } }),
+      fake.drive({ args: { action: "answer", question: "D1", text: "CSV" } }),
+      fake.drive({ args: { action: "approve" } }),
+      fake.drive({ args: { action: "rebase" } }),
+      fake.drive({ args: { action: "confirm", kind: "stop", params: {}, reason: "Restart" } }),
+      fake.drive({ session: "child-a", parentSession: "s-1", tool: "bash", args: { command: "true" } }),
+    ]), earlyDone]);
+    assert.ok(performance.now() - started < 2000, "quick calls took more than 2 seconds");
+    for (const reply of replies.slice(0, 5)) assert.equal(reply.result.ok, true);
+    assert.deepEqual(aborted, ["child-a"]);
+    const sent = traffic().slice(1).flat();
+    for (const op of ["why", "answer", "approve", "rebase", "confirm"]) assert.ok(sent.some(r => r.op === op), op);
+    const before = sent.find(r => r.op === "tool-before" && r.session === "child-a" && r.tool === "bash");
+    assert.ok(before?.callId, JSON.stringify(before));
+    await new Promise(resolve => setTimeout(resolve, 100));
+    const after = traffic().slice(1).flat().find(r => r.op === "tool-after" && r.session === "child-a");
+    assert.equal(after?.callId, before.callId);
+    assert.ok(!traffic()[0].some(r => r.op === "tool-after"), "tool-after waited behind done");
+    assert.equal((await done).result.ok, true);
+    // An interrupted or failed session reports an aborted turn end, not a plain one.
+    for (const [type, session] of [["session.execution.interrupted", "child-a"], ["session.execution.failed", "child-b"]]) {
+      await fake.drive({ kind: "event", event: { id: `event-${session}`, type, data: { sessionID: session } } });
+    }
+    await new Promise(resolve => setTimeout(resolve, 200));
+    const ended = traffic().flat().filter(r => r.op === "turn-ended");
+    assert.deepEqual(ended.map(r => [r.session, r.aborted]), [["child-a", true], ["child-b", true]]);
+  });
+});
 
 for (const mode of ["slow-done-quick-block", "slow-done-unbudgeted-quick-block"]) {
   test(`${mode}: a blocked quick tool check does not hold up next or status during done`, async t => {
@@ -443,6 +481,31 @@ test("a cancelled done ends its core through cancel, and the next call starts a 
     assert.equal(status.result.ok, true);
     assert.equal(serveSpawns(), 3);
     assert.ok(performance.now() - started < 2000, "the next call waited for the core");
+  });
+});
+
+test("a stop that ends a running done restarts the core, keeps the armed wakes, and the next call starts a new core at once", async t => {
+  await exercise(t, "slow-done-stop", async (fake, budget, serveSpawns) => {
+    const aborted = [];
+    fake.ctx.session.abort = async input => { aborted.push(input.sessionID); };
+    // The core arms a wake for this turn end. It must reach the new core after the restart.
+    assert.deepEqual(await fake.drive({ kind: "turn", session: "main" }), []);
+    const done = fake.drive({ session: "main", args: { action: "done" } });
+    void done.catch(() => {});
+    await budget;
+    const stop = await fake.drive({ session: "main", args: { action: "confirm", kind: "stop", params: {}, reason: "Restart" } });
+    assert.equal(stop.result.endedCheck.step, "mutation");
+    assert.deepEqual(aborted, ["child-a"]);
+    await assert.rejects(done);
+    const spawned = serveSpawns();
+    const started = performance.now();
+    const status = await fake.drive({ session: "main", args: { action: "status" } });
+    assert.equal(status.result.ok, true);
+    assert.equal(serveSpawns(), spawned + 1);
+    assert.ok(performance.now() - started < 2000, "the next call waited for the core");
+    await new Promise(resolve => setTimeout(resolve, 2000));
+    const prompts = await fake.drive({ kind: "prompts" });
+    assert.ok(prompts.some(prompt => prompt.text === "Queued turn answered."), JSON.stringify(prompts));
   });
 });
 

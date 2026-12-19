@@ -295,6 +295,11 @@ pub(crate) struct TurnWake {
     pub generation: u64,
     pub deadline: u64,
     pub delay: u64,
+    /// Why the core set the wake, when the wake itself counts as a turn end: `spacing` after a
+    /// quick repeat of a reminder, `decision` at the end of the hold for an owner decision
+    /// (contract §8, "Turn ended and nudges").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

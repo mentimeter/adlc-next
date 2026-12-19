@@ -10290,8 +10290,13 @@ branch or worktree in the clone. The command takes no `--session`. Use `--run ID
 
 1. It shows the id, branch, request, open step and `waitingFor`.
 2. It asks the owner to type `stop`. Both stdin and stdout must be terminals.
-3. After confirmation, a busy run prints "Waiting for the running operation to finish…" on stderr. The core waits for
-   the run lock.
+3. After confirmation, when a `done` call holds the run, the core first runs the stop's checks on the saved run
+   state. When they pass, it ends that call's check as `cancel` does (§8, "Cancel a running done"), and does not wait
+   for the check to finish. It runs the checks again with the run lock. A stop that they refuse then leaves the run
+   open, and no cancel holds the agent's turn ends back. When the ended `done` was the bound child's of a planner or
+   builder record, the record ends. A stop through the native question prompt uses its code up in its check, so it
+   waits for the run lock instead. When another operation holds the run, stop prints "Waiting for the running
+   operation to finish…" on stderr and waits for the run lock.
 4. The core reloads the run. It recovers a leftover mutant in the run's worktree under the rules in "Mutation:
    restoring the source".
 5. Then it saves `status: stopped` and clears open questions. It keeps progress, answers and `waitingFor`.
@@ -10306,6 +10311,12 @@ With `--json`, the reply is:
   certifies nothing.
 - `notice` says that removing the run folder in a commit keeps it out of a later pull request.
 - `restoredMutant` names the file that stop restored from the mutant journal. It is absent when stop restored no file.
+- `endedCheck` is present when the stop ended a running `done`. It is `{"step":"…","endedGroups":n}`: the step of the
+  ended check and the count of check process groups that the stop ended.
+- `endChildren` lists the subagent sessions that worked for the run: the bound child of the dispatch record, the
+  builder and the planner. It never lists the run's root session or the session that stopped the run. The list can be
+  empty. An adapter that can end a session ends each listed session (§8, "Cancel a running done"). A stop from the
+  terminal, the dashboard or a remote action does not reach the adapter, so nothing ends the listed sessions there.
 - When the chain has no certificate and no minimal closing statement, `notice` says more. A check that requires a
   certificate fails until a run on the branch is certified.
 
@@ -10327,7 +10338,8 @@ A refusal exits one. The refusals are:
 Stopping writes no certificate. A late answer is `unknown-question`. `start` begins a new run from its first step.
 
 The owner can instead confirm a stop in the chat. The confirmation shows the run, branch, step, request and
-consequences. A confirmed stop has the same state, `sessions` and `notice` as the terminal path. From a chat that
+consequences. When a `done` call holds the run, the confirmation also says "This ends the running check `<step>`,
+running for N min." A confirmed stop has the same state, `sessions` and `notice` as the terminal path. From a chat that
 does not hold the run, the owner uses a remote run action (§7.2, "Remote run actions"). From another machine, the
 owner signs a remote stop ("Act on a run from another machine" below). Under Claude Code, where the run base allows
 a relayed chat approval, the agent relays the owner's word to stop with the `adlc_next` tool's `chat-stop` action (§8,
@@ -13717,10 +13729,19 @@ The core records each planner or builder offer apart from run state. An offer al
 - While the offer is started and live, a packet that would dispatch that role has `dispatch: null` and
   `waitingFor: subagent` instead. The packet tells the agent to wait, and it has `quiet: true` (see "Packet field:
   `quiet`" below).
-- A child's turn end, or a change of open step, clears the record.
-- If no child was recorded, the holder's turn end clears a started offer.
+- A child's turn end, or a change of open step, clears the record. So does an aborted turn end of the child, or a
+  cancel or stop that ends the child's `done`.
+- If no child was recorded, the holder's turn end clears a started offer, with one exception. A turn end that names a
+  `harness` other than `claude-code` comes from a harness that runs subagents in the background, so it can come
+  before the child's first tool call. There, the holder's turn end keeps the offer, unless a session whose recorded
+  parent is the holder already reported its turn end. A turn end that names no `harness` keeps the clearing rule. The
+  turn end of a session that is not the bound child never clears the record.
 - After ten minutes without a tool call, the next dispatch says to make sure the earlier agent has stopped. Then the
   agent may dispatch again.
+- A tool call of the bound child that carries `callId` stays open until the adapter sends `tool-after` with the same
+  `callId`. While a call is open, the record stays live for up to 60 minutes after the call started, so a long check
+  in a subagent does not look stopped. `tool-after` closes the call and renews the record. The record keeps at most
+  32 open calls; a new call drops the oldest. An adapter that sends no `callId` keeps the ten-minute rule.
 - A tool call or a core request, such as `done`, from the record's bound child renews the record, also after the ten
   minutes. A long `done` makes no tool call, so the child still counts as running when it returns. A late call from
   any other session does not renew the record. A new offer still replaces an expired record.
@@ -14426,6 +14447,8 @@ This happens only when all of these hold:
 - the run waits for the agent;
 - no questions are open;
 - no owner confirmation is pending;
+- no other owner decision holds the turn end back (§8, "Turn ended and nudges"): a refusal that waits for the owner,
+  or a cancel or stop of this session's last `done`, within its 10-minute hold;
 - no planner or builder that this session's own dispatch record names for the open step is running;
 - no subagent that this session dispatched for the open step is outstanding (see "a dispatched subagent of any role"
   below).
@@ -14454,8 +14477,10 @@ Other rules:
 
 - Opening the handover adds no try.
 - A saved counted refusal that sees the checkout change keeps the turn silent, as in the saved-refusal rule above.
-- Scheduled wakes, other sessions and eval runs never open it. The exception is a wake that finds the holder's own
-  dispatch record expired. It is handled as an unscheduled turn end.
+- Scheduled wakes, other sessions and eval runs never open it. There are three exceptions. A wake that finds the
+  holder's own dispatch record expired is handled as an unscheduled turn end. A wake at the end of the reminder
+  spacing, and a wake at the end of an owner decision's hold, are the turn ends that they held back (§8, "Turn ended
+  and nudges").
 - An open handover question stops a repeat until the owner answers it.
 - `retry` starts a new nudge count.
 - When the holder's own dispatch record for the open step is expired in the one read of the record that this turn
@@ -15807,6 +15832,7 @@ start" below. The adapter has these duties:
 |---|---|---|
 | Expose the agent actions as one tool | `start`, `next`, `done`, `answer`, `approve`, `confirm` | A step packet, confirmation prompt or refusal |
 | Ask before every tool call, subagents' calls included | `tool-before` with the tool name and its raw arguments | `allow` or `deny` with a reason and the next action |
+| Report the end of a subagent's tool call that `tool-before` carried with `callId` | `tool-after` with the same `callId` | `{"ok":true}` |
 | Report that a turn ended | `turn-ended` | A nudge text, or nothing |
 | Report a session undo | `session-reverted` | A stop, a manual-stop notice, or nothing |
 | Cancel a running `done` of the session | `cancel` | What the cancel ended and restored |
@@ -16189,9 +16215,34 @@ The reply is `{ok: true, cancelled: true, endedGroups, restored, text}`. `endedG
 ended. `restored` is the file that went back, or null. When the source changed after the mutant, the mutant stays,
 and `leftover` holds the `mutant-leftover` refusal.
 
+A cancel that ends a `done` writes `cancelledAt` into the saved interrupted marker. When the cancelled `done` was the
+bound child's of a planner or builder record, the record ends (§7.2, "Running planners and builders").
+
 The OpenCode adapter sends `cancel` when the `signal` of a `done` call aborts. The call then fails with "The call was
 cancelled. Call next to resume.", followed by the text of `leftover` or of a refusal. After `cancelled: true`, the
 next call starts a new core at once.
+
+While a `done` holds the run, other requests do not wait behind it:
+
+- `answer`, `approve` and `rebase` refuse `run-busy` at once. So does the owner's answer to a confirmation of a kind
+  other than `stop`, and the confirmation stays pending. A `confirm` request that only shows a confirmation does not
+  refuse. The refusal names the step of the running check and its run time. Its next action is to send the request
+  again after `done` returns, or to ask the owner to stop the run. A confirmed stop ends the running check (§7.1,
+  "Stop a run").
+- `why` answers from the saved run state without the run lock.
+- The OpenCode adapter sends `tool-before`, `tool-after`, `status`, `cancel`, `confirm`, `rebase`, `answer`, `approve`
+  and `why` on a second core process while the first one is busy. An undo event stays on the first process, so it
+  keeps its order with the `done` that it follows.
+- When a reply has `endChildren`, the OpenCode adapter ends each named session with the harness's session abort. It
+  does this for an `adlc_next` reply and for the reply to an answered confirmation prompt. When the reply also has
+  `endedCheck`, the stop ended the core process that ran the `done`, so the adapter starts a new core for the next
+  call at once, as after a cancel. The wakes that the adapter armed stay armed: the core keeps their records, so the
+  new core answers them.
+- The OpenCode adapter sends `tool-after` with the `callId` and the `parentSession` of the call. The core ends the call
+  in each run that governs the session, as for `tool-before`. A `callId` must not be blank and has at most 256 bytes;
+  `tool-before` keeps only such an id.
+- The OpenCode adapter sends `harness: "opencode"` with `turn-ended`. A turn end with a `harness` other than
+  `claude-code` comes from a harness that runs subagents in the background (§7.2, "Running planners and builders").
 
 These tests pin this behaviour:
 
@@ -16200,6 +16251,10 @@ These tests pin this behaviour:
 - `status_names_the_command_that_a_running_check_runs` in [adapter.rs](../crates/adlc-core/src/engine/adapter.rs),
   for a `cancel` that the process of the `done` itself receives.
 - "a cancelled done ends its core through cancel, and the next call starts a new core at once" in
+  [phased-budget.test.mjs](../adapters/opencode/test/phased-budget.test.mjs).
+- `a_confirmed_stop_ends_a_running_done_and_other_verbs_do_not_wait` in
+  [done_cancel.rs](../crates/adlc-core/src/done_cancel.rs).
+- "a long done does not hold up why, owner verbs or a child's call end, and a stop ends the children" in
   [phased-budget.test.mjs](../adapters/opencode/test/phased-budget.test.mjs).
 
 #### Turn ended and nudges
@@ -16243,6 +16298,35 @@ lists an idle event but never emits it.
 - While the run waits for the owner, `turn-ended` is silent, with one exception: an open question that the
   `nativeQuestion` answer prompt asks gets a nudge that asks again (§8, "Native owner questions"). A request with
   `attended: false` gets no such nudge: the harness says that no person answers its prompt.
+- While the owner has a decision open, a turn end is silent and spends no reminder. It opens no handover. The owner
+  has a decision open when one of these is true:
+  - A confirmation is pending for the session or one of its recorded parents (at most 32 parents). A record counts
+    only when it is readable, not expired and not superseded.
+  - The last `done`, `answer`, `approve`, `rebase` or `start` in the run log was refused with one of these causes:
+    `rebase-too-late`, `rebase-approved`, `base-proof-base-red`, `move-step` or `rebase-rules-changed`. A later
+    request of these verbs closes the decision. A `next` only reads the refusal, so it does not close it.
+  - A cancel or a stop ended the last `done` of this session, and the session sent no verb after it. The verbs are
+    `done`, `answer`, `approve`, `rebase`, `start`, `next`, `confirm` and `stop`. A cancel of another session's
+    `done` does not hold this session's turn ends back. A stop that is refused after it ended the check holds
+    nothing back.
+- The hold lasts 10 minutes from the decision: from the confirmation request, the refusal or the cancel. A held turn
+  end's reply has `wakeAfterMs` for the end of the hold and 1 s more. When the session has an earlier wake that the
+  core set for another reason, such as the expiry of a dispatch record, the reply keeps that earlier wake instead. The
+  wake at the end of the hold counts as the turn end that the hold kept back. It follows the normal turn-end rules,
+  whether the decision is still open or closed by then: it gets the normal reminder, and later turn ends follow the
+  normal rules. So the agent hears about the step again when nobody takes the decision. A pending confirmation still
+  holds the handover back (§7.2, "Rules for `done`: turn end with spent nudges").
+- A `turn-ended` with `aborted: true` is silent. The harness or the person stopped the session. When the session is
+  the bound child of a planner or builder record, the record ends. OpenCode sends it for the
+  `session.execution.interrupted` and `session.execution.failed` events, and clears a wake that it set for the session.
+- An identified turn end (with `turnId`) that names a harness other than Claude Code and comes less than 60 s after
+  the last reminder to the session, with no verb of the session in the run log between, gets no reminder. Turn ends
+  and adapter reports such as `tool-before` are not verbs. Its reply has `wakeAfterMs` for the rest of the 60 s and 1 s
+  more. The core marks that wake as a spacing wake. When it comes, it counts as the turn end: it gets the reminder and
+  spends one, so an agent that does not act still reaches the handover. Other scheduled wakes keep their own rules.
+  Claude Code, and an adapter that sends no `turnId` or no `harness`, get one reminder for each turn end.
+- Each reminder after the first for a try at a step adds: "A question that you ask the owner in your own words does
+  not pause the run. Only the core's questions and confirmations wait for the owner."
 - A refused `done` that counts as a flail (§7.2) starts a new count.
 - A refusal that does not count as a flail keeps the count. An example is a first planning `uncommitted-changes`
   refusal.
@@ -23268,6 +23352,15 @@ only`.
 - The agent calls `done` again with the reply under the packet id in `judgeReplies`. On the command line,
   `done --judge-reply <id>=<file>` reads the reply from a file.
 - While the request waits, the step packet dispatches no builder. Its instruction says that a selection is pending.
+- A builder or planner subagent that holds the run cannot start a subagent. When its `done` gets a `judge-dispatch`
+  refusal with a `dispatch` for the open step, and the refusal leaves the run as it was, the core keeps the dispatch
+  in `judge-handback.json` in the run folder. The refusal then has no `dispatch`, and its next action tells the
+  subagent to return to the main agent. The subagent's packet tells it to return too. The main agent's next packet,
+  while the run waits for the agent with no open question, holds the kept `dispatch`. Its instruction names the
+  dispatch's role, tells the agent to dispatch the packet's `dispatch`, repeats the refusal's next action, and tells
+  the agent not to dispatch a builder or ask the owner. A `done` of the main agent removes the kept dispatch. This
+  holds for each such refusal of a subagent holder, the diff judge's too. A dispatch that comes after the step passed,
+  such as the model approver's, stays in the reply. When the core cannot save the kept dispatch, the refusal keeps it.
 
 **Narrowed commands.** `narrowedCommands` in the request lists, for each selected scope command, the command that
 the pack makes for the files of test-first that the scope covers, with those files (`narrowed_commands` in

@@ -128,6 +128,8 @@ fn related_handoff_binds_replies_and_keeps_other_dispatches() {
     cli_reply_rows();
     #[cfg(unix)]
     engine_selection_rows();
+    #[cfg(unix)]
+    subagent_hand_back_rows();
 }
 
 /// A frozen path remains required even when its file is missing. This checks selection,
@@ -360,4 +362,91 @@ fn engine_selection_rows() {
     assert_eq!(reply["step"], "static-checks", "{reply}");
     assert!(scenario.top.join(".git/selected-ran").exists());
     assert!(scenario.top.join(".git/appendix-ran").exists());
+}
+
+/// A builder subagent cannot start the selection judge. Its `done` returns it to the main agent
+/// without the dispatch, and the main agent's next packet holds the dispatch. The judge's reply
+/// then passes in one `done`.
+#[cfg(unix)]
+fn subagent_hand_back_rows() {
+    use crate::support::{git, scenario::Scenario};
+    let mut scenario = Scenario::with_files(
+        "related-selection-hand-back",
+        false,
+        "No new test needed",
+        &[
+            (
+                ".adlc/config.json",
+                r#"{"test":{"command":"sh ./selected.sh","selection":"related"}}"#,
+            ),
+            ("selected.sh", "printf 'selected\\n' >> .git/selected-ran\n"),
+            ("appendix.sh", "printf 'appendix\\n' >> .git/appendix-ran\n"),
+        ],
+    );
+    scenario.spec("sh ./appendix.sh", "git --version");
+    assert_eq!(scenario.done()["step"], "build");
+    let source = scenario.top.join("src/lib.rs");
+    let original = fs::read_to_string(&source).unwrap();
+    fs::write(&source, format!("{original}\n// changed implementation\n")).unwrap();
+    git(&scenario.top, &["add", "src/lib.rs"]);
+    git(
+        &scenario.top,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "change source",
+        ],
+    );
+    let repo = adlc_core::git::discover(&scenario.top).unwrap();
+    let run = scenario.run.clone();
+    let dir = adlc_core::state::run_dir(&repo.common_dir, &run);
+    let set = |builder: bool| {
+        let mut st = adlc_core::state::load(&repo.common_dir, &run).unwrap();
+        st.capabilities.insert("subagents".into(), true);
+        st.root_session = Some("main-agent".into());
+        st.builder = builder.then(|| st.session.clone());
+        adlc_core::state::save_atomic(&dir, &st).unwrap();
+    };
+    adlc_core::state::record_parent(&repo.common_dir, "builder-scenario", "main-agent").unwrap();
+    set(true);
+    let returned = scenario.done();
+    assert_eq!(returned["refusal"]["code"], "judge-dispatch", "{returned}");
+    assert!(returned["refusal"]["dispatch"].is_null(), "{returned}");
+    assert!(
+        returned["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .starts_with("Return to the main agent now"),
+        "{returned}"
+    );
+    // The builder sees the same hand-back in its packet.
+    let packet = scenario.ask("next", json!({}));
+    assert!(packet["dispatch"].is_null(), "{packet}");
+    let state = || adlc_core::state::load(&repo.common_dir, &run).unwrap();
+    assert_eq!(state().flail.get("build"), None);
+    assert!(state().questions.is_empty());
+    // The main agent takes the run back.
+    set(false);
+    let packet = scenario.ask("next", json!({}));
+    assert!(packet["dispatch"].is_object(), "{packet}");
+    let instruction = packet["instruction"].as_str().unwrap();
+    assert!(instruction.contains("`dispatch`"), "{packet}");
+    assert!(
+        instruction.contains("Do not dispatch a builder"),
+        "{packet}"
+    );
+    let tree = git(&scenario.top, &["rev-parse", "HEAD^{tree}"]);
+    let plan = json!({"schema":"adlc.related-tests/1", "tree":tree,
+        "commands":[{"command":"sh ./selected.sh tests/passing.rs", "reason":"Check the changed behavior", "tests":[{"path":"tests/passing.rs"}]}],
+        "uncertainty":"Custom execution is unverified"}).to_string();
+    let current = packet_id(&scenario.state());
+    let reply = scenario.ask("done", json!({"judgeReplies":{current:plan}}));
+    assert_eq!(reply["step"], "static-checks", "{reply}");
+    assert!(!dir.join("judge-handback.json").exists());
 }
