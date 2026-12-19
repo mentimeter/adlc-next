@@ -20,8 +20,6 @@ mod parts;
 pub(crate) const BLOCK_TITLE: &str = "ADLC run stats";
 /// The most paths that one repeat approval lists.
 const MAX_PATHS: usize = 20;
-/// The last phase that the section covers. The `pull-request` step is phase 7.
-const LAST_PHASE: u8 = 5;
 
 const TOKEN_KINDS: [&str; 5] = ["input", "output", "reasoning", "cacheRead", "cacheWrite"];
 
@@ -281,12 +279,14 @@ fn step_json(
     Value::Object(step)
 }
 
-/// The steps of P1 to P5 in `entries`, each with its phase.
+/// The steps of P1 to P5 in `entries`, each with its phase. The `pull-request` step, which
+/// writes this section, is not in it.
 fn phase_steps(entries: &[Value], now: u64) -> Vec<(StepStats, u8)> {
     timing::step_stats(entries, now)
         .into_iter()
+        .filter(|stats| !adlc_signals::steps::TAIL.contains(&stats.step.as_str()))
         .filter_map(|stats| {
-            let phase = adlc_signals::steps::phase(&stats.step).filter(|p| *p <= LAST_PHASE)?;
+            let phase = adlc_signals::steps::phase(&stats.step)?;
             Some((stats, phase))
         })
         .collect()
@@ -759,7 +759,14 @@ pub fn block(stats: &Value) -> String {
     let status = read::usage_status(stats);
     let mut rows: BTreeMap<u64, Row> = BTreeMap::new();
     for step in stats["steps"].as_array().into_iter().flatten() {
-        let Some(phase) = step["phase"].as_u64() else {
+        // The phase comes from the step id through the current table, so records saved
+        // under an earlier table show current phases. The stored phase is for unknown ids.
+        let Some(phase) = step["step"]
+            .as_str()
+            .and_then(adlc_signals::steps::phase)
+            .map(u64::from)
+            .or_else(|| step["phase"].as_u64())
+        else {
             continue;
         };
         rows.entry(phase).or_default().add(step, status);

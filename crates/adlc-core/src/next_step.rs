@@ -1,6 +1,17 @@
 //! What a packet asks the agent to tell the owner when the turn ends (contract §7.2,
 //! "Packet field: `quiet`" and "Packet field: `nextStep`").
-use crate::state::Question;
+use crate::state::{Question, RunState, ShownQuestion};
+use serde_json::{Value, json};
+
+/// The owner-text rule. Every packet that waits on the owner carries it, and so do the
+/// descriptions of the `adlc_next` tool in both adapters (contract §7.2, "Packet field:
+/// `nextStep`", and §8, "The `adlc_next` MCP tool").
+pub const OWNER_TEXT_RULE: &str = "Every line you write in the chat reaches the owner. Write only what the packet asks you to tell them.";
+
+/// The progress rule of both tool descriptions: the owner sees the phase, never a step count
+/// whose total can grow (contract §7.2, "Step packet").
+pub const PROGRESS_RULE: &str =
+    "To tell the owner where the run is, name the packet's stepPhase.label, never a step count.";
 
 /// The instruction sentence of a `quiet` packet.
 pub(crate) const QUIET: &str = "Nothing changed for the owner, so write no message to the owner about it, unless they asked you something.";
@@ -59,14 +70,91 @@ fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The sentence that ends the instruction of a packet with `nextStep`.
+/// The sentences that end the instruction of a packet with `nextStep`: the owner-text rule,
+/// then the line.
 pub(crate) fn instruction(line: &str) -> String {
-    format!(" End your turn with this line, word for word: {line}")
+    format!(" {OWNER_TEXT_RULE} End your turn with this line, word for word: {line}")
+}
+
+/// Drops the `shown` records of questions that are not open, and of `closed`: questions
+/// that closed during this call, even if they opened again.
+pub(crate) fn prune_shown(st: &mut RunState, closed: &[&str]) {
+    let open: Vec<String> = st.questions.iter().map(|q| q.id.clone()).collect();
+    st.shown_questions
+        .retain(|shown| open.contains(&shown.id) && !closed.contains(&shown.id.as_str()));
+}
+
+/// Records the questions of `reply` that a packet gives `session` to show the owner, and marks
+/// those that an earlier packet already gave the same session with the same text and options
+/// (contract §7.2, "Packet field: `shown`"). Records of questions that are no longer open go.
+pub(crate) fn mark_shown(st: &mut RunState, session: &str, reply: &mut Value) {
+    prune_shown(st, &[]);
+    if reply["ok"] != true || reply["waitingFor"] != "owner" {
+        return;
+    }
+    let Some(questions) = reply["questions"].as_array() else {
+        return;
+    };
+    let mut again = Vec::new();
+    for question in questions {
+        let Some(id) = question["id"]
+            .as_str()
+            .filter(|id| crate::answer_choice::is_planner_question(id))
+        else {
+            continue;
+        };
+        let hash = adlc_evidence::sha256(
+            json!([question["text"], question["options"]])
+                .to_string()
+                .as_bytes(),
+        );
+        if st
+            .shown_questions
+            .iter()
+            .any(|shown| shown.session == session && shown.id == id && shown.hash == hash)
+        {
+            again.push(id.to_string());
+            continue;
+        }
+        st.shown_questions
+            .retain(|shown| !(shown.session == session && shown.id == id));
+        st.shown_questions.push(ShownQuestion {
+            session: session.to_string(),
+            id: id.to_string(),
+            hash,
+        });
+    }
+    if again.is_empty() {
+        return;
+    }
+    // The sentence goes before the owner-text rule, so the instruction still ends with the
+    // next-step line.
+    let sentence = format!(
+        "The owner already has {} from an earlier message: show {} again only if the owner asks.",
+        again.join(", "),
+        if again.len() == 1 { "it" } else { "them" }
+    );
+    let instruction = reply["instruction"].as_str().unwrap_or_default();
+    let instruction = match instruction.rfind(OWNER_TEXT_RULE) {
+        Some(at) => format!("{}{sentence} {}", &instruction[..at], &instruction[at..]),
+        None => format!("{} {sentence}", instruction.trim_end()),
+    };
+    reply["instruction"] = json!(instruction);
+    reply["shown"] = json!(again);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The OpenCode tool description is hand-written JavaScript, so this guards it against
+    /// drifting from the core's rules; the Claude Code description is built from them.
+    #[test]
+    fn opencode_description_carries_the_owner_rules() {
+        for rule in [OWNER_TEXT_RULE, PROGRESS_RULE] {
+            assert!(crate::doctor::OPENCODE_UNDO.contains(rule), "{rule}");
+        }
+    }
 
     fn question(id: &str, options: &[&str]) -> Question {
         Question {
@@ -75,6 +163,26 @@ mod tests {
             options: options.iter().map(|o| (*o).into()).collect(),
             ..Default::default()
         }
+    }
+
+    /// Only planner questions are marked shown, and a question that closed during the call
+    /// loses its mark even when it is open again.
+    #[test]
+    fn shown_marks_planner_questions_that_stayed_open() {
+        let mut st = crate::state::tests::sample();
+        st.questions = vec![question("D1", &[]), question("handover-build", &["retry"])];
+        let packet = json!({"ok":true,"waitingFor":"owner","instruction":OWNER_TEXT_RULE,
+            "questions":[{"id":"D1","text":"Which one?"},{"id":"handover-build","text":"Retry?"}]});
+        let mut reply = packet.clone();
+        mark_shown(&mut st, "s-1", &mut reply);
+        assert!(reply.get("shown").is_none(), "{reply}");
+        let mut reply = packet.clone();
+        mark_shown(&mut st, "s-1", &mut reply);
+        assert_eq!(reply["shown"], json!(["D1"]), "{reply}");
+        prune_shown(&mut st, &["D1"]);
+        let mut reply = packet;
+        mark_shown(&mut st, "s-1", &mut reply);
+        assert!(reply.get("shown").is_none(), "{reply}");
     }
 
     #[test]

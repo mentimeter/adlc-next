@@ -329,6 +329,15 @@ fn optional_json_value<'de, D: serde::Deserializer<'de>>(
     Value::deserialize(deserializer).map(Some)
 }
 
+/// One question that a packet gave a session to show the owner.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShownQuestion {
+    pub session: String,
+    pub id: String,
+    /// The hash of the question's text and options, as the owner read them.
+    pub hash: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunState {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -478,6 +487,14 @@ pub struct RunState {
     pub waiting_for: WaitingFor,
     /// Open questions only; an answered question moves to `answers`.
     pub questions: Vec<Question>,
+    /// The open questions that a packet already gave a session to show the owner, so a later
+    /// packet does not ask to show them again (contract §7.2, "Packet field: `shown`").
+    #[serde(
+        default,
+        rename = "shownQuestions",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub shown_questions: Vec<ShownQuestion>,
     pub answers: Vec<Answer>,
     /// Refused typed replies to open questions, in order. Older run files have none.
     #[serde(
@@ -1768,7 +1785,7 @@ fn open_runs_except(common_dir: &Path, except: Option<&str>) -> Vec<RunState> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::testutil::temp_dir;
     use serde_json::json;
@@ -1863,7 +1880,7 @@ mod tests {
         }
     }
 
-    fn sample() -> RunState {
+    pub(crate) fn sample() -> RunState {
         RunState {
             last_notified_moment: None,
             eval: false,
@@ -1911,6 +1928,7 @@ mod tests {
                 reason: None,
                 ..Default::default()
             }],
+            shown_questions: Vec::new(),
             answers: vec![Answer {
                 reply: None,
                 question: "q-0".into(),

@@ -3,26 +3,6 @@ use crate::settings::{first_title_line, scrub_title, short_title, title_chars};
 const WIDTH: usize = 80;
 const SEP: &str = " · ";
 
-/// The ADLC phase of each step, for titles only: the step id, the phase number and its name.
-/// P0 (triage) and P2 (routing) have no step, because the core does both itself.
-const PHASES: &[(&str, u8, &str)] = &[
-    ("plan", 1, "Plan"),
-    ("questions", 1, "Plan"),
-    ("plan-approval", 1, "Plan"),
-    ("premortem", 1, "Plan"),
-    ("test-first", 3, "Test"),
-    ("base-proof", 3, "Test"),
-    ("minimal", 4, "Build"),
-    ("build", 4, "Build"),
-    ("static-checks", 4, "Build"),
-    ("removal-check", 4, "Build"),
-    ("advisory-check", 4, "Build"),
-    ("mutation", 4, "Build"),
-    ("review", 5, "Review"),
-    ("second-opinion", 5, "Review"),
-    ("pull-request", 5, "Review"),
-];
-
 /// The plain action of a dispatch, by step and role. The step `*` matches every step, and the
 /// first match wins. Actions stay short: child titles show in a narrow sidebar.
 /// A reviewer dispatch names its reviewer instead.
@@ -66,12 +46,9 @@ const CHILD_WIDTH: usize = 36;
 /// The most words of a relayed question in its title.
 const QUESTION_WORDS: usize = 3;
 
-/// The phase label of a step, such as `P3 Test`.
+/// The phase label of a step, such as `P3 Test`, from the one shared table.
 fn phase(step: &str) -> Option<String> {
-    PHASES
-        .iter()
-        .find(|(id, ..)| *id == step)
-        .map(|(_, number, name)| format!("P{number} {name}"))
+    adlc_signals::steps::phase_label(step)
 }
 
 /// What the run waits for, when it waits for a person.

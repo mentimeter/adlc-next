@@ -7,8 +7,8 @@
 //! gets a `running` reply and goes on in the background, so the client never gives up on it.
 
 use crate::claude_code::{
-    MCP_FIELDS, MCP_JUDGE_REPLIES, MCP_REPLY_ACTION, MCP_SERVER, MCP_TOOL, mcp_actions,
-    mcp_field_list, owner_relay, takes_reply,
+    MCP_ANSWERS, MCP_FIELDS, MCP_JUDGE_REPLIES, MCP_REPLY_ACTION, MCP_SERVER, MCP_TOOL,
+    mcp_actions, mcp_field_list, owner_relay, takes_reply,
 };
 use crate::refusal::Refusal;
 use serde_json::{Map, Value, json};
@@ -27,10 +27,13 @@ pub const INPUT_SCHEMA: &str = concat!("input", "Schema");
 
 /// The tool that `tools/list` returns.
 pub fn tool() -> Value {
+    use crate::next_step::{OWNER_TEXT_RULE, PROGRESS_RULE};
     let text = |description: &str| json!({"type": "string", "description": description});
     let mut tool = json!({
         "name": MCP_TOOL,
-        "description": "Use only for owner /adlc-next requests or runs already open in this session. Follow the core's step packet. Relay owner questions and refusals word for word; fix agent ones privately. After plan approval, ask the owner no question of your own; the core asks when it needs them. End a turn that waits on the owner with one concrete next step they can answer in a word. When the owner says in their own chat message that they want to stop the run, use the action chat-stop. Set `session` to the session id that the adlc-next session context names. A subagent uses its own id, which a denial names.",
+        "description": format!(
+            "Use only for owner /adlc-next requests or runs already open in this session. {OWNER_TEXT_RULE} {PROGRESS_RULE} Follow the core's step packet. Relay owner questions and refusals word for word; fix agent ones privately. After plan approval, ask the owner no question of your own; the core asks when it needs them. End a turn that waits on the owner with one concrete next step they can answer in a word. When the owner says in their own chat message that they want to stop the run, use the action chat-stop. Set `session` to the session id that the adlc-next session context names. A subagent uses its own id, which a denial names.",
+        ),
     });
     let mut schema = json!({
         "type": "object",
@@ -58,6 +61,20 @@ pub fn tool() -> Value {
         "additionalProperties": {"type": "string"},
         "description": "Only for start and done, after a judge-dispatch refusal: each judge subagent's reply text under its packet id, as the refusal's next names. Keep the earlier replies of the same call.",
     });
+    schema["properties"][MCP_ANSWERS] = json!({
+        "type": "array",
+        "items": {
+            "type": "object",
+            "properties": {
+                "question": {"type": "string"},
+                "text": {"type": "string"},
+                "reply": {"type": "string"},
+            },
+            "required": ["question"],
+            "additionalProperties": false,
+        },
+        "description": "Only for answer: every answer from one owner form or one chat reply, one entry per planner question, in one call. The core records all of them or none. Use it instead of question, text and reply.",
+    });
     tool[INPUT_SCHEMA] = schema;
     tool
 }
@@ -74,7 +91,7 @@ pub fn core_request(arguments: &Value) -> Result<Value, Refusal> {
     };
     let mut request = Map::new();
     for (key, value) in object {
-        if key == MCP_JUDGE_REPLIES {
+        if key == MCP_JUDGE_REPLIES || key == MCP_ANSWERS {
             // Checked below, once the action is known.
             request.insert(key.clone(), value.clone());
             continue;
@@ -125,6 +142,9 @@ pub fn core_request(arguments: &Value) -> Result<Value, Refusal> {
         return Err(refuse(message, next));
     }
     if let Some((message, next)) = crate::claude_code::mcp_judge_replies_denial(verb, object) {
+        return Err(refuse(message, next));
+    }
+    if let Some((message, next)) = crate::claude_code::mcp_answers_denial(verb, object) {
         return Err(refuse(message, next));
     }
     if let Some((message, next)) = crate::claude_code::mcp_artifacts_denial(verb, object) {

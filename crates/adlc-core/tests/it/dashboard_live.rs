@@ -1417,7 +1417,7 @@ fn expanded_content_shows_sections_with_the_request_progress_and_linked_places()
     first.steps = vec!["build".into(); 10];
     first.step = Some(Step {
         index: 2,
-        label: "P4 (Build)".into(),
+        label: "P4 Build".into(),
         id: "build".into(),
     });
     first.progress = Progress { done: 2, total: 10 };
@@ -1431,7 +1431,7 @@ fn expanded_content_shows_sections_with_the_request_progress_and_linked_places()
     // Collapsed, the Session column shows the start of the request, cut.
     let screen = view.draw(80, 30, plain_style());
     assert!(!screen.contains("https://"), "{screen:?}");
-    assert!(screen.contains("Fix the t~"), "{screen:?}");
+    assert!(screen.contains("Fix the thi~"), "{screen:?}");
     view.handle(Key::Enter);
     let screen = view.draw(80, 30, plain_style());
     let lines: Vec<_> = screen.split("\r\n").collect();
@@ -1450,7 +1450,7 @@ fn expanded_content_shows_sections_with_the_request_progress_and_linked_places()
     assert!(!joined.contains('~'), "{screen:?}");
     for expected in [
         "\n    Questions\n      - Retry or stop?\n",
-        "\n    Progress\n      - Step    P4 (Build) | build | step 3 of 10\n      - Started ",
+        "\n    Progress\n      - Step    P4 Build | build | step 3\n      - Started ",
         &format!("\n    Where\n      - Folder  {folder}\n"),
         &format!("\n      - Branch  {branch}\n      - Session session-1"),
     ] {

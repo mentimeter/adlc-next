@@ -379,7 +379,7 @@ impl Engine {
             .then(|| question_page(&relay_state, repo))
             .flatten();
         if step == "questions" && !st.questions.is_empty() {
-            const REPLY: &str = "The owner may answer in their own words: an option's text or number, several questions at once such as `D1 2, D2 1`, an option with additions, or agreement such as `let's do it`, which means the recommended answer. This holds for typed form answers too. Work out what they mean; do not ask again about an answer you can read. For each question it answers, call answer with text set to the option they mean, byte for byte, or to their meaning in short words when they add to an option or no option fits, and reply set to the owner's own words. Ask again only when you cannot tell what they mean. Then follow the next packet.";
+            const REPLY: &str = "The owner may answer in their own words: an option's text or number, several questions at once such as `D1 2, D2 1`, an option with additions, or agreement such as `let's do it`, which means the recommended answer. This holds for typed form answers too. Work out what they mean; do not ask again about an answer you can read. Send every answer from one form or one reply in one answer call, with answers: one {question, text, reply} entry for each question it answers. Set text to the option they mean, byte for byte, or to their meaning in short words when they add to an option or no option fits, and reply to the owner's own words. Ask again only when you cannot tell what they mean. Then follow the next packet.";
             const SURFACE: &str = QUESTION_SURFACE;
             const CHAT: &str = "Show the questions, recommended answer and reason, with each question's options numbered from 1 in the packet's order and each option's effect. After asking in chat, end your turn. When away answers are on, prefer chat or a page that lets the turn end.";
             const PAGE: &str = "To use the packet's page, call the tool whose name ends in openchamber_render with questionPage exactly. Each page value belongs to the question id that names its field; submit it with answer, and pass the page note in reply as the owner's own words. The page answers no approval and no confirmation.";
@@ -585,10 +585,15 @@ impl Engine {
             Some("planner") => {
                 let line = team_rules_line(&repo.top, &state_dir)?;
                 // A long request with no stated scope limit (contract §4, "The first-version
-                // boundary"). The issue that the request names counts as request text.
+                // boundary"). The issue that the request names counts as request text; the
+                // start context counts only for the scope limit it states.
                 let issue = std::fs::read_to_string(state_dir.join("issue.md")).unwrap_or_default();
+                let context = crate::start_context::read(&state_dir).unwrap_or_default();
                 if step == "plan"
-                    && crate::planning::needs_scope_boundary(&format!("{}\n{issue}", st.request))
+                    && crate::planning::needs_scope_boundary(
+                        &format!("{}\n{issue}", st.request),
+                        &context,
+                    )
                 {
                     format!("{line}\n{}", crate::planning::SCOPE_BOUNDARY_RULE)
                 } else {
@@ -1012,6 +1017,7 @@ impl Engine {
             "folder": st.folder(),
             "handle": st.handle(),
             "step": step,
+            "stepPhase": super::phase_field(step.as_str()),
             "position": self.position(st,repo),
             "instruction": instruction,
             "mayWrite": may_write,

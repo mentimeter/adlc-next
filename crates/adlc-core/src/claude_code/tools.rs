@@ -128,14 +128,52 @@ pub fn mcp_artifacts_denial(
 /// an object of packet ids to reply text (contract §5, "The judge through the harness").
 pub const MCP_JUDGE_REPLIES: &str = "judgeReplies";
 
+/// The other field of the `adlc_next` MCP tool that is not text: the owner's answers to
+/// several planner questions, a list of `{question, text, reply}` entries (contract §7.2,
+/// "Several answers in one call"). Only `answer` takes it.
+pub const MCP_ANSWERS: &str = "answers";
+
 /// Every field name of the `adlc_next` MCP tool, for a denial that lists them.
 pub fn mcp_field_list() -> String {
     MCP_FIELDS
         .iter()
-        .chain([&MCP_JUDGE_REPLIES])
+        .chain([&MCP_JUDGE_REPLIES, &MCP_ANSWERS])
         .copied()
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// The denial of [`MCP_ANSWERS`] on an action other than `answer`, or with a value that is not
+/// a list of objects of text. The core checks each entry's fields. `None` when the call has no
+/// such field, or a valid one.
+pub fn mcp_answers_denial(
+    verb: &str,
+    object: &serde_json::Map<String, Value>,
+) -> Option<(String, String)> {
+    let value = object.get(MCP_ANSWERS)?;
+    if verb != MCP_REPLY_ACTION {
+        return Some((
+            format!(
+                "The adlc_next action `{verb}` has no field `{MCP_ANSWERS}`. Only `{MCP_REPLY_ACTION}` takes it."
+            ),
+            format!("Call adlc_next with action `{verb}` without `{MCP_ANSWERS}`."),
+        ));
+    }
+    let valid = value.as_array().is_some_and(|entries| {
+        entries.iter().all(|entry| {
+            entry
+                .as_object()
+                .is_some_and(|fields| fields.values().all(Value::is_string))
+        })
+    });
+    (!valid).then(|| {
+        (
+            format!("The adlc_next field `{MCP_ANSWERS}` is not a list of objects of text."),
+            format!(
+                "Pass `{MCP_ANSWERS}` as a list with one {{question, text, reply}} entry for each answered question."
+            ),
+        )
+    })
 }
 
 /// Whether the action takes [`MCP_JUDGE_REPLIES`]: only `start` and `done` ask the judge.
@@ -284,10 +322,9 @@ pub fn mcp_call(input: &Value, session: &str) -> Result<&'static str, (String, S
             format!("Call adlc_next with the fields {fields}."),
         ));
     };
-    if let Some(key) = object
-        .keys()
-        .find(|key| !MCP_FIELDS.contains(&key.as_str()) && *key != MCP_JUDGE_REPLIES)
-    {
+    if let Some(key) = object.keys().find(|key| {
+        !MCP_FIELDS.contains(&key.as_str()) && *key != MCP_JUDGE_REPLIES && *key != MCP_ANSWERS
+    }) {
         return Err((
             format!("The adlc_next tool has no field `{key}`."),
             format!("Call adlc_next with only the fields {fields}."),
@@ -318,6 +355,9 @@ pub fn mcp_call(input: &Value, session: &str) -> Result<&'static str, (String, S
         return Err(mcp_reply_denial(verb));
     }
     if let Some(denial) = mcp_judge_replies_denial(verb, object) {
+        return Err(denial);
+    }
+    if let Some(denial) = mcp_answers_denial(verb, object) {
         return Err(denial);
     }
     if let Some(denial) = mcp_artifacts_denial(verb, object) {

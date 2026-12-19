@@ -1,4 +1,4 @@
-use adlc_signals::steps::{ORDER, TAIL, phase, phase_label, phase_name};
+use adlc_signals::steps::{ORDER, PHASES, TAIL, phase, phase_label, phase_name};
 
 #[test]
 fn phases_follow_the_step_order() {
@@ -11,19 +11,19 @@ fn phase_numbers_are_stable() {
     for (step, expected) in [
         ("plan", 1),
         ("questions", 1),
-        ("premortem", 3),
-        ("plan-approval", 2),
+        ("plan-approval", 1),
+        ("premortem", 1),
         ("test-first", 3),
         ("base-proof", 3),
         ("minimal", 4),
         ("build", 4),
-        ("static-checks", 5),
-        ("removal-check", 5),
-        ("advisory-check", 5),
-        ("mutation", 5),
+        ("static-checks", 4),
+        ("removal-check", 4),
+        ("advisory-check", 4),
+        ("mutation", 4),
         ("review", 5),
         ("second-opinion", 5),
-        ("pull-request", 7),
+        ("pull-request", 5),
     ] {
         assert_eq!(phase(step), Some(expected), "{step}");
     }
@@ -31,24 +31,42 @@ fn phase_numbers_are_stable() {
     assert_eq!(phase("unknown-step"), None);
 }
 
+/// Every step has exactly one row in the one phase table that titles, the dashboard, pull
+/// request stats and packets read, and the table names no other step.
 #[test]
 fn every_step_phase_has_a_short_name() {
-    for step in ORDER.iter().chain(TAIL).chain(&["minimal"]) {
+    let steps: Vec<&str> = ORDER
+        .iter()
+        .chain(TAIL)
+        .chain(&["minimal"])
+        .copied()
+        .collect();
+    for step in &steps {
         assert!(phase(step).and_then(phase_name).is_some(), "{step}");
+        assert_eq!(
+            PHASES.iter().filter(|(id, ..)| id == step).count(),
+            1,
+            "{step}"
+        );
     }
-    assert_eq!(phase_label("premortem").as_deref(), Some("P3 (Guardrails)"));
-    assert_eq!(
-        phase_label("plan-approval").as_deref(),
-        Some("P2 (Approval)")
-    );
-    assert_eq!(phase_label("questions").as_deref(), Some("P1 (Plan)"));
-    assert_eq!(phase_label("build").as_deref(), Some("P4 (Build)"));
-    assert_eq!(
-        phase_label("second-opinion").as_deref(),
-        Some("P5 (Review)")
-    );
-    assert_eq!(phase_label("pull-request").as_deref(), Some("P7 (PR)"));
+    for (id, number, name) in PHASES {
+        assert!(steps.contains(id), "{id}");
+        assert_eq!(phase_name(*number), Some(*name), "{id}");
+    }
+    for (step, label) in [
+        ("premortem", "P1 Plan"),
+        ("plan-approval", "P1 Plan"),
+        ("questions", "P1 Plan"),
+        ("test-first", "P3 Test"),
+        ("build", "P4 Build"),
+        ("mutation", "P4 Build"),
+        ("second-opinion", "P5 Review"),
+        ("pull-request", "P5 Review"),
+    ] {
+        assert_eq!(phase_label(step).as_deref(), Some(label), "{step}");
+    }
     assert_eq!(phase_name(0), None);
+    assert_eq!(phase_name(2), None);
     assert_eq!(phase_name(6), None);
     assert_eq!(phase_label("unknown-step"), None);
 }

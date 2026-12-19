@@ -616,7 +616,9 @@ Rules for the approval:
 
 - An edit in the Appendix or the title does not void the approval. An edit to a covered section voids it.
 - After such an edit, the next approval request shows only what changed.
-- The request ends with `Not shown here: Appendix, Tests.`
+- The request ends with a note that names what it does not show: the `Tests` field and the Appendix. It says that
+  the approval does not cover the Appendix. The note is `NOT_SHOWN_NOTE` in
+  [`approval.rs`](../crates/adlc-ticket/src/approval.rs).
 - A decision's `specSection` names a section above the line. So the owner reads every answer in the part they approve.
 - The approval digest does not cover the checks. The approval records them instead
   ([Appendix checks at build](#appendix-checks-at-build)).
@@ -779,8 +781,8 @@ At `plan` and `questions`, the core searches for existing tests that use a name 
   - A name on a line without a test file finds every test file that holds it.
 - A name that more than 10 test files hold is too common to be a hint. It finds no file. A name that more than 100
   test files hold as text is too common too, and the core does not read them.
-  - When the step is refused, the next action names each such name.
-  - The plan approval request names each such name too, so the owner sees what the hint did not check.
+  - When the step is refused, for the hint or for any other plan rule, the next action names each such name.
+  - The owner's plan approval text does not name them. The note is for the planner.
 - It refuses the step when a found file is neither listed under `## Changed tests` nor kept under `### Test plan`.
   - A kept file has the form ``Unchanged: `<test file>`: <reason>``. A kept line needs a reason.
   - One line can keep several files: ``Unchanged: `<a>`, `<b>` and `<c>`: <reason>``. Commas, `and` or spaces
@@ -970,8 +972,13 @@ The first `plan` brief adds one rule when the request has at least
 - A list item is a line that starts with `- `, `* `, `+ `, or a number and `. ` or `) `, after spaces. Lines inside a
   code fence do not count.
 - A line states a limit when it holds `out of scope`, `out-of-scope`, `not in scope`, `non-goal` or `non goal`, in
-  any case.
+  any case. A line also states a limit when it starts with `scope:` or `in scope`, or when it is a heading named
+  `Scope`.
+- List items under a label or heading named `Decisions` or `Agreed decisions` do not count. The list ends at the next
+  line that is not indented and is not a list item.
 - The text of the request includes `issue.md`, when `start` read a named issue.
+- The start context (§7.2, "The start context") counts only for the lines that state a limit. Its list items are not
+  request items.
 - The rule asks the planner to ask one question about the first-version boundary: which items this run ships and
   which can wait. Until the owner answers, no single item is a hard requirement.
 
@@ -992,7 +999,9 @@ agent hands the question to the core instead:
 - The core does not verify the earlier answer.
 - It commits the file with the plan files and calls `done`.
 
-A decision that the start context lists with the owner's answer takes the same route (§7.2, "The start context").
+A decision that the start context lists with the owner's answer takes the same route (§7.2, "The start context"). A
+remark in the chat that the owner did not answer as a choice is not a decision. The planner puts it under
+`## Out of scope`, not in a question.
 
 A harness question tool can ask the agent to mark its advice in a label, such as `CSV (Recommended)`. On a question
 with `askedByAgent: true`, the core removes such markers from labels, `recommended` and `earlierAnswer` before it
@@ -6622,6 +6631,8 @@ The phase table covers the steps up to the first finish of the run. …
 - The table has one row for each phase of P1 to P5 that the section lists, in phase order, and no row for the total.
   There is no total of the cost.
 - A row sums the steps of its phase. The wall time includes the owner wait and the core time.
+- The core finds the phase of each step from its step id in the one phase table (§12, "Phases in titles"), so
+  records saved under an earlier phase table also show the phases of the current table.
 - `In` counts the input, cache-read and cache-write tokens. `Out` counts the output and reasoning tokens.
 - `Models` lists the aliases of the entries, sorted, and `other` when an entry has no alias.
 - A time is `<1s` under a second, `Ns`, `Nm SSs` or `Nh MMm`. A count is a plain number below 1000, then `12.5k` or
@@ -9863,7 +9874,7 @@ expanded content keep their normal styling.
   |---|---|---|
   | Request | The full request, without a bullet, wrapped to the screen width. URLs follow the rules for Request in table output. | Always |
   | Questions | One bullet per open question, on one line, cut at the end with the shortening mark. | The run is open and has questions |
-  | Progress | `Step`: the phase label, the step id and `step <N> of <total>`. `Started`: the local date, time and zone, as in `--version`. | The item is known |
+  | Progress | `Step`: the phase label, the step id and `step <N>`. It shows no step total, because the total can grow until the plan is approved. `Started`: the local date, time and zone, as in `--version`. | The item is known |
   | Where | `Folder`: the full path of the run's folder. `Branch`: the branch's GitHub page. `Session`: the session id. | The item is known |
 
 - The bullets are `◦`, or `-` in ASCII mode. Item labels are padded so the values line up. A long value wraps under
@@ -9983,7 +9994,7 @@ cut at the end with the shortening mark. The width rules for Request apply to Se
 - Piped output uses computed cell widths.
 
 **The Phase column.** Phase shows the run's percentage, then the step's phase label. An example is
-`5% · P4 (Build)`. A stopped run shows `stopped`.
+`5% · P4 Build`. A stopped run shows `stopped`.
 
 The percentage counts the completed steps and an estimated part of the open step, so it moves while the step runs.
 
@@ -9996,18 +10007,7 @@ The percentage counts the completed steps and an estimated part of the open step
 - A done run shows 100. The JSON `progress` keeps the completed-step count only.
 
 The phase label is fixed for each step. It does not depend on which steps the run skips, so `P4` is always the build.
-[`phase` and `phase_name`](../crates/adlc-signals/src/steps.rs) hold the map:
-
-| Label | Phase | Steps |
-|---|---|---|
-| `P1 (Plan)` | Plan | `plan`, `questions` |
-| `P2 (Approval)` | Approval | `plan-approval` |
-| `P3 (Guardrails)` | Guardrails | `premortem`, `test-first`, `base-proof` |
-| `P4 (Build)` | Build | `minimal`, `build` |
-| `P5 (Review)` | Checks and review | `static-checks`, `mutation`, `review`, `second-opinion` |
-| `P7 (PR)` | Pull request | `pull-request` |
-
-`P0` is the request and `P6` the certificate. Neither is a step, so neither appears in the column. A step with no
+It is the label of the session title, from the one step-to-phase table (§12, "Phases in titles"). A step with no
 phase shows `P?`.
 
 - The percentage is capped at 100 and rounded down. It is left-padded to match the widest displayed percentage.
@@ -10106,7 +10106,7 @@ does not guess a link from the branch name. JSON does not carry the page.
  "runs":[{"n":1,"group":"active","state":"working","repo":"sample","commonDir":"/sample/.git",
    "run":"T-00000000000000000000000001","branch":"topic","request":"Add a note",
    "status":"open","waitingFor":"agent","steps":["plan","build","review"],
-   "step":{"index":1,"label":"P4 (Build)","id":"build"},"progress":{"done":1,"total":3},
+   "step":{"index":1,"label":"P4 Build","id":"build"},"progress":{"done":1,"total":3},
    "times":{"started":1999999900000,"lastEvent":1999999990000,"stepSince":1999999950000,
             "waitingSince":null,"finished":null},
    "questions":[],"handover":null,"harness":"opencode",
@@ -10631,7 +10631,7 @@ it also says that `confirm` is a tool action, not a CLI verb. Extra arguments do
 | `next` | Return the open step again. Safe to call at any time. |
 | `rebase` | Move a run with no commits past its base onto the newest commit of origin's default branch. See "Move a run onto a newer base" below. |
 | `done` | Report the open step finished. The core runs the step's check and answers with the next step or a refusal. At `build`, a `text` report that a test outside the change fails asks the owner instead (§6, "A test outside the change fails"). At `pull-request`, `text` is the description: the core checks it and saves the body file (§6, "`pull-request`: the body file"). A tour answer is the exception (§6, "`pull-request`: architecture tour"). On the command line, `done --description <text>` sends it. `done --judge-reply <id>=<file>` reads one reply of `judgeReplies` from a file, such as a related-test plan (§11.1, "Related test selection"). The flag can repeat for at most 16 different ids. The id is hexadecimal, and the file is UTF-8 text of at most 256 KiB. |
-| `answer <question id> [--reply <words>] [<text>]` | Submit an owner's answer. An optional `reply` keeps the owner's own words: the `reply` field over the adapter, or one `--reply` argument right after the question id on the command line. `--reply` takes the owner's exact words only, never an agent's paraphrase. The core keeps that argument byte for byte. If `text` is absent, the core uses `reply` as `text`. |
+| `answer <question id> [--reply <words>] [<text>]` | Submit an owner's answer. Over the adapter, `answers` submits several in one call (see "Several answers in one call"). An optional `reply` keeps the owner's own words: the `reply` field over the adapter, or one `--reply` argument right after the question id on the command line. `--reply` takes the owner's exact words only, never an agent's paraphrase. The core keeps that argument byte for byte. If `text` is absent, the core uses `reply` as `text`. |
 | `approve` | Relay the owner's approval of the current plan. Pass its open question id as `question` and the owner's words verbatim as `reply`. |
 | `confirm` | Ask the owner to confirm a stop, setting change, team-review skip, archive, blocked resume, review decision or remote run action. Relay the owner's go-ahead for a pending stop, archive or team-review skip. |
 
@@ -10653,7 +10653,8 @@ for it refuses `unknown-op`. `reopen` is a person's verb, not an agent verb (§6
 request for it refuses `unknown-op`.
 
 The OpenCode `adlc_next` tool description limits its use to an owner's `/adlc-next` request or a run already open in
-that session. It keeps the relay rule for owner questions and refusals.
+that session. It keeps the relay rule for owner questions and refusals. It holds the owner-text rule and the progress
+rule of the MCP tool, word for word (§8, "The `adlc_next` MCP tool").
 
 `stop` is not an agent verb or a serve op. A serve request for it refuses `unknown-op`.
 
@@ -10709,7 +10710,7 @@ escapes C1 controls, zero-width characters, line and paragraph separators and bi
 {"ok":true,"version":1,"now":2000000000000,"commonDir":"/sample/.git","count":1,"note":"…",
  "runs":[{"run":"T-00000000000000000000000001","readable":true,"unknown":[],"state":"waiting",
    "status":"open","waitingFor":"owner","issue":{"ref":"#7","url":"https://example.invalid/issues/7"},
-   "branch":"topic","folder":"/sample","step":{"index":1,"label":"P4 (Build)","id":"build"},
+   "branch":"topic","folder":"/sample","step":{"index":1,"label":"P4 Build","id":"build"},
    "progress":{"done":1,"total":3},"request":"Add a note",
    "questions":[{"id":"D1","text":"Which format?"}],
    "times":{"started":1999999900000,"lastEvent":1999999990000,"stepSince":1999999950000,
@@ -12284,6 +12285,28 @@ Before the owner approves the plan, a late `answer <id> <text>` replaces an away
   answer. The planner revises, and the next approval request shows the difference.
 - After approval, the core refuses replacement.
 
+#### Several answers in one call
+
+The owner can answer several planner questions in one form or one chat reply. The agent sends all of them in one
+`answer` call, with `answers`: a list of `{question, text, reply}` entries.
+
+- Each entry follows the rules of a single `answer` (see "Reading an answer"). `text` and `reply` are strings, and at
+  least one of them is present.
+- The core records all the answers, or none. The reply is the packet after the last answer.
+- A call with `answers` takes no `question`, `text`, `reply`, `proxy` or `proxyNote`.
+- The core refuses the whole call and records nothing when:
+  - `answers` is not a non-empty list of such entries (`bad-request`);
+  - an entry names a question twice (`bad-request`);
+  - an entry names a question that is not a planner question (`bad-request`);
+  - an entry names a question that has an away answer (`bad-request`). The agent sends that answer in its own
+    `answer` call, because a replaced away answer changes the sealed ticket files;
+  - an entry names a question that is not open (`unknown-question`);
+  - an entry names a question asked by the agent (`bad-request`);
+  - one answer is refused by its own rules. The refusal keeps its code and names the question. The run record keeps
+    the refused reply, as for a single `answer`;
+  - an answer other than the last ends the run (`bad-request`). This is a guard only: no planner answer ends a run.
+- The `questions` instruction asks the agent to send all answers from one form or reply in one call.
+
 #### Reading an answer
 
 The owner may answer a planner question (`D<n>`) in their own words, in the harness form or in chat. The agent works
@@ -13084,6 +13107,7 @@ The planner brief also says what to do with a decision that the context lists wi
   list of labels on a question with `multiple: true`, or the owner's words on a free-text question.
 - The core cannot verify the chat. So the owner still confirms each answer, on the core's page with the answer
   selected. The planner does not ask the question again from the start.
+- A remark in the context that the owner did not answer as a choice goes to `## Out of scope`, not to a question.
 
 A **go-ahead request** only says to begin, such as `go` or `implement plan!`. It has at most six words, and each word
 is one of the words in [`start_context.rs`](../crates/adlc-core/src/start_context.rs). It names no change. The agent
@@ -13548,6 +13572,7 @@ A **step packet** is the answer to `start`, `next` and a successful `done`:
   "folder": "t-5wj1yh",
   "handle": "t-5wj1yh",
   "step": "test-first",
+  "stepPhase": {"number": 3, "name": "Test", "label": "P3 Test"},
   "position": [3, 8],
   "instruction": "Write a test that fails for the first done-when line. …",
   "mayWrite": ["**/*.test.ts"],
@@ -13567,6 +13592,14 @@ A **step packet** is the answer to `start`, `next` and a successful `done`:
 ```
 
 `folder` is the name of the [run folder](#run-folders) under `.adlc/changes/`. `handle` is the run's short name.
+
+`stepPhase` is the open step's phase: its `number`, its `name` and its `label`, such as `P3 Test`. The label is the
+label of the session title (§12, "Phases in titles"). `stepPhase` is `null` without an open step. `status` has the
+same field. When the agent tells the owner where the run is, it names `stepPhase.label`. The name is not `phase`,
+because a reply frame with `phase` announces a publication (§8, "Reply limits").
+
+`position` is `[step, total]`, for machines. Its total can grow until the plan is approved, because planning can add
+signals and steps. The agent does not show it to the owner.
 
 `waitingFor` is `agent`, `owner`, `ci` or `engineer`. A reply may also say `subagent`. The core does not save this
 value in run state.
@@ -13751,8 +13784,23 @@ The line starts with `Next step` and names how the owner answers the first open 
 With more than one open question, `Next step` becomes `Next step for <id>`, and the line ends with
 `Then <n> more question.` or `Then <n> more questions.`. Each run of whitespace in an option label becomes one space.
 
-The instruction ends with `End your turn with this line, word for word:` and the line. So a turn that waits on the
-owner ends with one next step that the owner can answer in a word.
+The instruction ends with the owner-text rule, then `End your turn with this line, word for word:` and the line. So
+a turn that waits on the owner ends with one next step that the owner can answer in a word. The owner-text rule says:
+every line that the agent writes in the chat reaches the owner, so it writes only what the packet asks it to tell them.
+It is `OWNER_TEXT_RULE` in [`next_step.rs`](../crates/adlc-core/src/next_step.rs), and both tool descriptions hold it
+(§8, "The `adlc_next` MCP tool").
+
+#### Packet field: `shown`
+
+The core shows each open planner question (`D<n>`) to the owner once per session. Other questions show each time.
+
+- When a `next`, `done` or `answer` reply waits for the owner, the core records each of its planner questions: the
+  session, the question id and a hash of the question's text and options.
+- A later reply in the same session with the same id and hash lists that id in `shown`. Before the owner-text rule, its
+  instruction says that the owner already has the question, and that the agent shows it again only if the owner asks.
+- A question with a changed text or changed options shows again. Another session shows it again.
+- The record of a question goes when the question closes, also when it opens again in the same call. So a question
+  that opens again shows again.
 
 #### Packet field: `questions`
 
@@ -14060,9 +14108,16 @@ prompt. It is Markdown, in this order:
 
 1. The ticket title, as a heading.
 2. The sections above the spec's `---` line, in spec order: `Intent`, `Done when`, `Behavior choices`,
-   `Out of scope`, and `Known gaps` for a retroactive run. Then `Decisions`, with the answers and without their ids. Each
-   section appears only when it holds anything. After a change, only the change shows.
-3. `Not shown here: Appendix, Tests.`
+   `Out of scope`, and `Known gaps` for a retroactive run. Then `Decisions`, without their ids. Each section appears
+   only when it holds anything. After a change, only the change shows.
+   - The outcomes that the planner added (§4, "Outcomes the planner adds") come after `Done when`, under
+     `Added by the planning agent, not in your request`, without the mark.
+   - Each decision is `- <question>: **<answer>**`. An answer of more than one line follows the question on indented
+     lines. The question comes from the ticket's decision. A decision without a question shows its answer alone. The
+     question is not in the approval digest, so it changes no approval.
+   - In the list of changes, a changed decision names its question after its id.
+3. The note that names what the text does not show: whether the change needs a failing test first, and the Appendix.
+   It says that the approval does not cover the Appendix.
 4. `Test command: \`…\`` when the core asked and the run has a committed answer. The line is outside the approval
    digest.
 5. `If no buttons show, reply \`approve\` here or say what to change.`
@@ -17069,7 +17124,7 @@ or the current branch. So a learning shows from the first session start after it
 The server refuses to start when `ADLC_NEXT_HARNESS` is not `claude-code`. It prints the reason and exits 2. The next
 action is to run `adlc-next setup claude-code` and restart Claude Code.
 
-The tool takes these fields, and no others. Each is text, except `judgeReplies`:
+The tool takes these fields, and no others. Each is text, except `judgeReplies` and `answers`:
 
 | Field | Use |
 |---|---|
@@ -17081,6 +17136,7 @@ The tool takes these fields, and no others. Each is text, except `judgeReplies`:
 | `proxy` | Only for `answer`: the name of the relayed proxy that gave the answer (§12, "Proxy answers"). |
 | `proxyNote` | Only for `answer` with `proxy`: the proxy's own note on its answer (§12, "Proxy answers"). |
 | `judgeReplies` | Only for `start` and `done`: an object that maps each judge packet id to the subagent's reply text (§5, "The judge through the harness"). |
+| `answers` | Only for `answer`: a list of `{question, text, reply}` entries, each of text (§7.2, "Several answers in one call"). |
 | `artifacts` | Only for `start`: the pull request artifacts level of this run (§6, "`pull-request`: artifacts"). |
 | `context` | Only for `start`: the agent's context of the chat (§7.2, "The start context"). |
 
@@ -17103,6 +17159,13 @@ The tool takes these fields, and no others. Each is text, except `judgeReplies`:
   action with `proxy-answer-not-allowed`.
 - Only `start` and `done` take `judgeReplies`. The hook and the server deny it on any other action, and deny a value
   that is not an object of text.
+- Only `answer` takes `answers`. The hook and the server deny it on any other action, and deny a value that is not a
+  list of objects of text. The core checks each entry.
+- The tool description, like the OpenCode tool description, holds the owner-text rule and the progress rule. They
+  come from `OWNER_TEXT_RULE` and `PROGRESS_RULE` in [`next_step.rs`](../crates/adlc-core/src/next_step.rs):
+  - Every line that the agent writes in the chat reaches the owner. It writes only what the packet asks it to tell
+    them.
+  - To tell the owner where the run is, the agent names the packet's `stepPhase.label`, never a step count.
 - The tool result holds the core's reply as JSON text.
 
 Claude Code gives up on a tool call after 60 s. So the server runs each call in its own thread, with a reply window
@@ -25687,6 +25750,9 @@ Titles fit 80 characters. The core shortens the label with `…`, never the stat
 
 Titles name the [ADLC](glossary.md) phase of a step, as `P<n> <Phase>`. A phase is a display label only: it changes
 no step, check or decision. P0 (triage) and P2 (routing) have no step, because the core does both itself.
+
+This is the one step-to-phase table, [`PHASES`](../crates/adlc-signals/src/steps.rs). Session titles, the dashboard
+(§7.1), the run stats block (§6) and the `stepPhase` field of step packets and `status` (§7.2) all read it.
 
 | Phase | Steps |
 |---|---|

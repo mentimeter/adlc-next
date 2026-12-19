@@ -393,7 +393,7 @@ fn done_hides_after_24h_unless_all() {
     save(&common, &st, NOW - dashboard::DONE_AFTER);
     assert_eq!(snapshot(&path, false).hidden.done, 1);
     let view = snapshot(&path, true);
-    assert_eq!(view.runs[0].step.as_ref().unwrap().label, "P5 (Review)");
+    assert_eq!(view.runs[0].step.as_ref().unwrap().label, "P5 Review");
     assert_eq!(view.runs[0].progress.done, 3);
     assert_eq!(
         view.runs[0].times.finished,
@@ -427,7 +427,7 @@ fn undo_stopped_runs_remain_visible() {
     let (path, common, mut st) = fixture("dashboard-undo-stopped");
     let style = dashboard::render::Style::detect(false, true, true, None, None);
     let open = dashboard::render::table(&snapshot(&path, false), 160, style);
-    assert!(open.contains("P4 (Build)"), "{open}");
+    assert!(open.contains("P4 Build"), "{open}");
     assert!(!open.contains("stopped"), "{open}");
     st.status = RunStatus::Stopped;
     st.request = "Undo synthetic request".into();
@@ -570,7 +570,7 @@ fn json_shape_has_every_field() {
     );
     assert_eq!(
         row["step"],
-        json!({"index":1,"label":"P4 (Build)","id":"build"})
+        json!({"index":1,"label":"P4 Build","id":"build"})
     );
     assert_eq!(
         row["times"],

@@ -328,14 +328,14 @@ fn expanded_lines(row: &Row, cols: usize, style: Style, max_lines: usize) -> Vec
     if known_step(row)
         && let Some(step) = &row.step
     {
+        // No step total: it can grow until the plan is approved.
         let value = format!(
-            "{} {} {} {} step {} of {}",
+            "{} {} {} {} step {}",
             width::clean(&step.label),
             style.separator(),
             width::clean(&step.id),
             style.separator(),
             (step.index + 1).min(row.progress.total),
-            row.progress.total
         );
         progress.extend(item("Step", &value, None, cols, style));
     }

@@ -505,25 +505,22 @@ fn hint(
     )))
 }
 
-/// The note for the approval request that names the names the hint did not check,
-/// because too many test files hold them. Empty when there are none.
-pub(crate) fn common_names_notice(top: &Path, run: &str) -> String {
-    let folder = crate::state::folder_at(top, run);
-    let text = std::fs::read_to_string(top.join(format!(".adlc/changes/{folder}/spec.md")))
-        .unwrap_or_default();
-    let Ok(is_test) = crate::signals::test_path_matcher() else {
-        return String::new();
-    };
+/// The sentence for a planner refusal that names the names the hint did not check, because
+/// too many test files hold them (contract §4, "Changed tests"). `None` when there are none.
+/// The owner's approval text never holds it.
+pub(crate) fn common_names_next(top: &Path, folder: &str) -> Option<String> {
+    let text = std::fs::read_to_string(top.join(format!(".adlc/changes/{folder}/spec.md"))).ok()?;
+    let is_test = crate::signals::test_path_matcher().ok()?;
     let (terms, _) = terms(&text, &is_test);
-    let Ok(hints) = search(top, &terms, &is_test) else {
-        return String::new();
-    };
-    if hints.common.is_empty() {
-        return String::new();
-    }
+    let hints = search(top, &terms, &is_test).ok()?;
+    (!hints.common.is_empty()).then(|| common_names_line(&hints.common))
+}
+
+/// The next-action sentence for names that too many tests hold.
+fn common_names_line(common: &[String]) -> String {
     format!(
-        "\n\nThe existing-tests hint did not check {}: more than {MAX_TERM_FILES} test files hold each one. Check that the plan names the tests that it changes.",
-        quoted(&hints.common)
+        " Too many tests hold {} for a hint. If the plan changes what one of these names does, list the affected tests too.",
+        quoted(common)
     )
 }
 
@@ -585,10 +582,7 @@ fn refusal(
         );
     }
     if !common.is_empty() {
-        let names = quoted(common);
-        next.push_str(&format!(
-            " Too many tests hold {names} for a hint. If the plan changes what one of these names does, list the affected tests too."
-        ));
+        next.push_str(&common_names_line(common));
     }
     Refusal::new("not-ready", message, next)
 }

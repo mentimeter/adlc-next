@@ -308,6 +308,7 @@ fn assert_packet_shape(reply: &Value, step: &str, position: [u64; 2], titled: bo
         "handle",
         "instruction",
         "mayWrite",
+        "stepPhase",
         "position",
         "questions",
         "run",
@@ -321,6 +322,17 @@ fn assert_packet_shape(reply: &Value, step: &str, position: [u64; 2], titled: bo
             reply["nextStep"]
                 .as_str()
                 .is_some_and(|line| line.starts_with("Next step") && !line.contains('\n')),
+            "{reply}"
+        );
+    }
+    // The packet's phase label is the label of the session title.
+    if let Some(label) = reply["stepPhase"]["label"].as_str()
+        && titled
+    {
+        assert!(
+            reply["sessionTitle"]
+                .as_str()
+                .is_some_and(|title| title.contains(label)),
             "{reply}"
         );
     }

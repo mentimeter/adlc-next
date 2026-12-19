@@ -1106,6 +1106,7 @@ impl Engine {
                 test_command_recovery: false,
                 waiting_for: WaitingFor::Agent,
                 questions: Vec::new(),
+                shown_questions: Vec::new(),
                 answers: Vec::new(),
                 refused_replies: Vec::new(),
                 proxy_sources: Default::default(),

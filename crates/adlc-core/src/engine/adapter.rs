@@ -1609,7 +1609,7 @@ impl Engine {
             };
             self.table.check_binding(dir)?;
             crate::signals::check_retroactive(&repo.top, dir, st)?;
-            taken = match self.take_away_answers(st, repo, None) {
+            taken = match self.take_away_answers(st, repo, &[]) {
                 Ok(answers) => answers,
                 Err(error) => {
                     taken = error.taken;
