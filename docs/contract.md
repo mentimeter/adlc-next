@@ -6543,6 +6543,13 @@ report from run data only, and no model writes any of it:
 | Caveats | The check caveats of the guide file (see "`pull-request`: the guide file"). When `relatedTests` in run state has an unverified command or a command that ran zero tests, one more line: `Related tests: <n> commands unverified, <m> ran zero tests.` (§11.1, "Related test selection") |
 | Review findings and explained mutants | The records that the description lists |
 | Large files that grew, with the limit and the note | The diff from the run base to the commit (§6, "Review: large files that grow") |
+| Links to the commit, the run base, the pull request and the named issue | The origin of the repository, the open pull request and run state. A reference without a known web address stays plain text |
+| Validation overview: statements by result | The statements of the certificate chain. It counts statements, not single tests or checks |
+| Visual evidence: each shot and its changed pixels | The `visual-check` statement's record. The images stay in `adlc-visual-diff` |
+| Added registry package versions | The changed lockfiles at the run base and the commit (§6, "`advisory-check`"). Other dependency kinds are not listed |
+
+A part whose source the core cannot read shows that it is unavailable. It never shows as a pass or as no change. Counts
+use thousands separators.
 
 The report links the spec and never copies a section of it. Unplanned files come first, and the totals show how many
 there are. So growth beyond the plan shows at a glance.
