@@ -1176,7 +1176,7 @@ pub const SPECS: &[Spec] = &[
             opt("context", Ty::NonEmptyStr),
             // A context of this many bytes, built by the test.
             opt("contextBytes", Ty::Count),
-            opt("route", Ty::OneOf(&["serve", "cli"])),
+            opt("route", Ty::OneOf(&["serve", "cli", "handoff"])),
             // A harness judge answers the start judgment.
             opt("judge", Ty::Bool),
             // The issue `example/widgets#17` that a stand-in gh returns: the author's
@@ -4968,6 +4968,11 @@ fn check_serve(v: &Value) -> Result<(), String> {
                 opt("textNonEmpty", Ty::Bool),
                 opt("textIncludes", Ty::StrList),
                 opt("absent", Ty::StrList),
+                // JSON pointers that must hold a value.
+                opt("present", Ty::StrList),
+                opt("code", Ty::NonEmptyStr),
+                // Names of reply values, by JSON pointer, that later lines use as `${name}`.
+                opt("capture", Ty::Obj),
                 opt("refusal", Ty::Bool),
                 opt("nextIncludes", Ty::StrList),
                 opt("idNull", Ty::Bool),

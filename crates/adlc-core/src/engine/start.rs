@@ -315,7 +315,20 @@ impl Engine {
         phased: bool,
         approved_work: Option<&Value>,
     ) -> Result<Value, Refusal> {
+        // A fresh session starts from a saved hand-off (contract §7.2, "A long chat at
+        // `start`"). The hand-off is used once, when its start succeeds.
+        let handoff = if approved_work.is_none() {
+            crate::handoff::load(repo, obj)?
+        } else {
+            None
+        };
+        let obj = handoff.as_ref().map_or(obj, |loaded| &loaded.obj);
         self.start_checked(repo, obj, session, announce, phased, approved_work)
+            .inspect(|_| {
+                if let Some(loaded) = &handoff {
+                    crate::handoff::mark_used(repo, &loaded.id);
+                }
+            })
             .map_err(|refusal| {
                 // Claude Code's adapter reports `nativeQuestion`; its tool has no `confirm` action.
                 let claude_code = obj
@@ -656,7 +669,21 @@ impl Engine {
         // A new run in a long chat pays for the chat on every call (contract §7.2, "A long chat
         // at `start`"). An answer that resumes start was already asked in this chat.
         if self.eval.is_none() && approved_work.is_none() {
-            crate::long_chat::check(&repo.common_dir, session, obj.get(crate::long_chat::FIELD))?;
+            if crate::handoff::fresh_session(obj)? {
+                return crate::handoff::save(
+                    repo,
+                    session,
+                    request.as_deref(),
+                    context.as_deref(),
+                    obj,
+                );
+            }
+            crate::long_chat::check(
+                &repo.common_dir,
+                session,
+                obj.get(crate::long_chat::FIELD),
+                request.as_deref(),
+            )?;
         }
         // Eval runs skip issue reads, so they never compare the issue's repository.
         if self.eval.is_none()
@@ -1362,6 +1389,12 @@ impl Engine {
                 reply["notice"] = json!(combined);
             }
             self.add_session_title_with_settings(&mut reply, &st, repo, session, &settings);
+            // Ask once whether to notify the owner (contract §12, "Notifications").
+            if !st.eval
+                && let Some(question) = crate::settings::notify_question()
+            {
+                reply["notifyQuestion"] = question;
+            }
             check_start_git_deadline(phased)?;
             // A timed-out phased start must leave a completed repair pending for retry.
             if phased && repair_notice.is_some() {

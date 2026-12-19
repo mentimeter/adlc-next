@@ -666,6 +666,8 @@ fn run_serve_vectors_matching(bin: &Path, scratch_base: &Path, id: Option<&str>)
             Serve::start(bin, &scratch.path)
         }
         .unwrap_or_else(|e| panic!("{e}"));
+        // Values that an earlier reply gave, by name. A later line names one as `${name}`.
+        let mut captured: Vec<(String, String)> = Vec::new();
         for (index, step) in case
             .get("exchange")
             .as_array()
@@ -673,6 +675,12 @@ fn run_serve_vectors_matching(bin: &Path, scratch_base: &Path, id: Option<&str>)
             .flatten()
             .enumerate()
         {
+            let mut text = step.to_string();
+            for (name, value) in &captured {
+                text = text.replace(&format!("${{{name}}}"), value);
+            }
+            let step: Value = serde_json::from_str(&text).expect("a captured value keeps the JSON");
+            let step = &step;
             let line = match (step.get("send"), step.get("raw")) {
                 (Some(send), _) => send.to_string(),
                 (None, Some(raw)) => raw.as_str().unwrap_or("").to_string(),
@@ -703,6 +711,18 @@ fn run_serve_vectors_matching(bin: &Path, scratch_base: &Path, id: Option<&str>)
                     "{} step {index}: {problem}. Reply: {reply}",
                     case.at()
                 ));
+            }
+            for (name, pointer) in step["expect"]["capture"].as_object().into_iter().flatten() {
+                match reply
+                    .pointer(pointer.as_str().unwrap_or(""))
+                    .and_then(Value::as_str)
+                {
+                    Some(value) => captured.push((name.clone(), value.to_string())),
+                    None => errors.push(format!(
+                        "{} step {index}: no text at {pointer} to capture. Reply: {reply}",
+                        case.at()
+                    )),
+                }
             }
         }
     }
@@ -765,6 +785,17 @@ fn check_serve_reply(step: &Value, reply: &Value) -> Option<String> {
         if !reply["text"].as_str().unwrap_or("").contains(needle) {
             return Some(format!("text should include {needle:?}"));
         }
+    }
+    for pointer in expect["present"].as_array().into_iter().flatten() {
+        let pointer = pointer.as_str().unwrap();
+        if reply.pointer(pointer).is_none_or(Value::is_null) {
+            return Some(format!("the reply should have a value at {pointer:?}"));
+        }
+    }
+    if let Some(code) = expect["code"].as_str()
+        && reply["refusal"]["code"].as_str() != Some(code)
+    {
+        return Some(format!("refusal.code should be {code:?}"));
     }
     for field in expect["absent"].as_array().into_iter().flatten() {
         let field = field.as_str().unwrap();

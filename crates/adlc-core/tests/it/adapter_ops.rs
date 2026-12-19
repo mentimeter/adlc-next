@@ -3524,3 +3524,96 @@ fn quick_turn_ends_wait_for_the_spacing_wake() {
     let (_, state) = nudge_state(&repo, &run);
     assert_eq!(state.nudges.get("plan"), Some(&3));
 }
+
+/// The first real start with `notify.waiting` unset asks once; with the setting on and the
+/// harness's notification tool, a handover carries the call (contract §12, "Notifications").
+#[cfg(unix)]
+#[test]
+fn notifications_ask_once_and_use_the_harness_tool() {
+    use support::model::{Call, Model};
+    use support::notifier::{SETTINGS, Stub};
+
+    // name, settings file text (None: no file), whether start asks
+    for (name, settings, asks) in [
+        ("no settings file", None, true),
+        (
+            "the key unset",
+            Some(r#"{"pullRequest":{"draft":true}}"#),
+            true,
+        ),
+        (
+            "the key set off",
+            Some(r#"{"notify":{"waiting":false}}"#),
+            false,
+        ),
+    ] {
+        let model = Model::builtin(&format!("notify-ask-{}", name.replace(' ', "-")));
+        if let Some(text) = settings {
+            let path = model.repo.join(SETTINGS);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let mut model = model.with_personal_settings();
+        let started = model.one(Call::send_with(
+            "start",
+            json!({"request":"Synthetic change"}),
+        ));
+        assert_eq!(started["ok"], true, "{name}: {started}");
+        assert_eq!(
+            started["notifyQuestion"].is_object(),
+            asks,
+            "{name}: {started}"
+        );
+        if asks {
+            let answers: Vec<_> = started["notifyQuestion"]["options"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|option| option["apply"]["args"].clone())
+                .collect();
+            assert_eq!(
+                answers,
+                [
+                    json!(["settings", "set", "notify.waiting", "true"]),
+                    json!(["settings", "set", "notify.waiting", "false"])
+                ],
+                "{name}"
+            );
+        }
+    }
+
+    // With the tool and no harness notifications, the handover carries the call instruction,
+    // and the core runs no notifier.
+    for (name, capabilities, instruction) in [
+        ("the tool", json!({"notifyTool":true}), true),
+        ("no tool", json!({}), false),
+    ] {
+        let mut model = Model::builtin(&format!("notify-tool-{}", name.replace(' ', "-")))
+            .with_personal_settings();
+        let stub = Stub::new(&model.repo, true, "");
+        model = model.with_env(vec![(stub.env().0, stub.env().1.into())]);
+        let started = model.one(Call::send_with(
+            "start",
+            json!({"request":"Synthetic change","capabilities":capabilities}),
+        ));
+        assert_eq!(started["ok"], true, "{name}: {started}");
+        assert!(started["notifyQuestion"].is_null(), "{name}: {started}");
+        let mut handover = Value::Null;
+        for _ in 0..4 {
+            handover = model.one(Call::send("turn-ended"));
+        }
+        assert_eq!(
+            handover["notification"]["instruction"].is_string(),
+            instruction,
+            "{name}: {handover}"
+        );
+        assert_eq!(
+            handover["notification"].is_object(),
+            instruction,
+            "{name}: {handover}"
+        );
+        let text = "Synthetic change waits for a handover";
+        let sent: &[&str] = if instruction { &[] } else { &[text] };
+        stub.expect(&model.repo, sent);
+    }
+}

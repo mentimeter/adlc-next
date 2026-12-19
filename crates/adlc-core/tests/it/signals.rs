@@ -156,7 +156,8 @@ impl Run {
         let settings = self.repo.join(".git/signals-settings.json");
         std::fs::write(
             &settings,
-            r#"{"pullRequest":{"hold":true},"worktree":{"mode":"off"}}"#,
+            // The person already chose notifications, so start asks no notification question.
+            r#"{"pullRequest":{"hold":true},"worktree":{"mode":"off"},"notify":{"waiting":false}}"#,
         )
         .unwrap();
         let settings = settings.to_str().unwrap();

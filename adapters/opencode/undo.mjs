@@ -9,6 +9,8 @@ import { createInterface } from "node:readline";
 
 // An OpenChamber tool that shows a page in the chat, with or without a client prefix.
 const RENDER = /^(?:[a-z0-9_-]+_)?openchamber_render$/i;
+// OpenChamber's notification tool: the core then asks the agent to call it (contract section 12, "Notifications").
+const NOTIFY = /^(?:[a-z0-9_-]+_)?openchamber_notify$/i;
 // OpenChamber's own action tool. Its `file.open` action opens a file for the person.
 const OPENCHAMBER = /^(?:[a-z0-9_-]+_)?openchamber$/i;
 const INSTALL = "adlc-next is unavailable: install adlc-next, put it on PATH, then run adlc-next doctor. It retries on a later call.";
@@ -616,7 +618,9 @@ function agentTool(ctx, { ask, checking, cancelled, look, calls, undo, titles, t
       const captured = action === "start" ? await undo.capture(context) : {};
       if (["start", "next"].includes(action)) args.harness = await harness(ctx, look, sessionID);
       if (action === "start") {
-        args.capabilities = { ...capabilities, approvalPage: (await ctx.tool.list().catch(() => [])).some(t => RENDER.test(t.id)) };
+        const tools = await ctx.tool.list().catch(() => []);
+        args.capabilities = { ...capabilities, approvalPage: tools.some(t => RENDER.test(t.id)) };
+        if (tools.some(t => NOTIFY.test(t.id))) args.capabilities.notifyTool = true;
       }
       // Runs before the core's next reply, so a later call sees the run that this one opened.
       const settle = r => {
@@ -681,6 +685,8 @@ function agentTool(ctx, { ask, checking, cancelled, look, calls, undo, titles, t
         },
         kind: text(), reason: text(), artifacts: { ...text(), enum: ["off", "complex", "most", "every"] },
         diagram: { ...text(), enum: ["off", "complex", "most", "every"] },
+        // A fresh session after a long chat. The core decides.
+        handoff: text(), longChat: { ...text(), enum: ["fresh-session"] },
         // The owner's words for a model, by work role. The core matches them; the agent does not pick an id.
         models: {
           type: "object",
@@ -756,7 +762,8 @@ export function pollCheckTitle(ctx, ask, checking, titles, sessionID, run, call,
       const r = await ask(sessionID, "status", run ? { run } : {});
       if (!stopped && r?.ok === true && typeof r.run === "string" && r.run
           && (!run || r.run === run) && r.runningCheck?.callId === call && typeof r.sessionTitle === "string") {
-        titles.apply(sessionID, r.sessionTitle, r.run, () => !stopped);
+        // A child's poll names the root session's title in titleSession.
+        titles.apply(typeof r.titleSession === "string" && r.titleSession ? r.titleSession : sessionID, r.sessionTitle, r.run, () => !stopped);
       }
     } catch {
       // A status that fails changes no title; done still answers.

@@ -24,6 +24,8 @@ pub fn capabilities() -> Value {
         // The packet asks owner questions through `AskUserQuestion`, and the
         // `post-tool-use` hook submits the person's answers (contract 8).
         "nativeQuestion": true,
+        // Claude Code has no notification tool for the agent to call.
+        "notifyTool": false,
     })
 }
 

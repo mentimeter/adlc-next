@@ -10,6 +10,8 @@ the tool, run its verbs in the shell instead.
   - If the reply says to call start with no request, use action `start` without a request. In the shell, run
     `adlc-next start` with no argument.
   - If the reply says to call start with a request, ask the owner what to change. Then use their words as the request.
+- If the request below is `--handoff <id>`, use action `start` with `handoff` set to that id and no request. In the
+  shell, run `adlc-next start --handoff <id>`.
 - Otherwise use action `start` with the request below, word for word. In the shell, pass it to `adlc-next start` as
   one single-quoted argument.
 - If the chat before this command agreed a plan or decisions, always pass `context`, even when the request is only

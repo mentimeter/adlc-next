@@ -97,6 +97,8 @@ pub const MCP_FIELDS: &[&str] = &[
     "artifacts",
     "diagram",
     "context",
+    "handoff",
+    "longChat",
 ];
 
 /// The denial of `artifacts`, `diagram` or `context` on an action other than `start`: only
@@ -106,12 +108,14 @@ pub fn mcp_artifacts_denial(
     verb: &str,
     object: &serde_json::Map<String, Value>,
 ) -> Option<(String, String)> {
-    ["artifacts", "diagram", "context"]
+    ["artifacts", "diagram", "context", "handoff", "longChat"]
         .into_iter()
         .find(|field| object.contains_key(*field) && verb != "start")
         .map(|field| {
             let what = if field == "context" {
                 "takes the context of the chat".to_string()
+            } else if matches!(field, "handoff" | "longChat") {
+                format!("takes `{field}`")
             } else {
                 format!("sets a run's {field} level")
             };

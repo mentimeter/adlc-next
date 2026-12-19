@@ -69,7 +69,16 @@ impl Engine {
         session: &str,
         check: &str,
     ) {
-        if st.root_session.as_deref() != Some(session) {
+        let Some(root) = st.root_session.as_deref() else {
+            return;
+        };
+        // A child of the run, such as a builder that runs done, names the root's title with
+        // `titleSession`. A run that waits for a person keeps its waiting title.
+        let child = root != session;
+        let member = st.builder.as_deref() == Some(session)
+            || st.sessions.contains(session)
+            || st.has_recorded_ancestor(&repo.common_dir, session);
+        if child && (!member || st.waiting_for != WaitingFor::Agent) {
             return;
         }
         let settings = if st.eval {
@@ -78,7 +87,11 @@ impl Engine {
             Settings::load()
         };
         if let Ok(settings) = settings {
-            self.title_with(reply, st, repo, session, &settings, Some(check));
+            self.title_with(reply, st, repo, root, &settings, Some(check));
+            if child && reply.get("sessionTitle").is_some() {
+                reply["titleSession"] = json!(root);
+                reply.as_object_mut().map(|reply| reply.remove("taskName"));
+            }
         }
     }
 
