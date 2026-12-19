@@ -22,6 +22,7 @@ mod folder;
 mod git;
 mod git_fetch;
 mod git_lone;
+mod github_http;
 mod home;
 mod inline;
 mod lexer;
@@ -38,6 +39,7 @@ use git::*;
 pub(crate) use git_fetch::{fetch_refusal, git_fetch};
 pub(crate) use git_lone::Lone;
 use git_lone::{literal_word, lone_args};
+pub(crate) use github_http::github_http_write;
 pub(crate) use home::{UNRESOLVED, expand_home, mark_expansions};
 pub(crate) use lexer::*;
 use planning::*;
@@ -5943,8 +5945,8 @@ fn program_targets(words: &[Word]) -> Result<Vec<String>, String> {
 }
 
 /// The first `gh` command on the line that is not a GitHub read, as `gh` and its first two
-/// words, such as `gh issue comment`, or `gh api` (contract section 8, "`gh` while
-/// planning"). `None` when every `gh` command on the line only reads GitHub, or the line
+/// words, such as `gh issue comment`, or `gh api` (contract section 8, "GitHub before plan
+/// approval"). `None` when every `gh` command on the line only reads GitHub, or the line
 /// runs no `gh`. A line that the reader cannot read gives `None`: the step's rule for
 /// unknown lines judges it.
 pub(crate) fn gh_github_write(command: &str) -> Option<String> {
@@ -5980,8 +5982,9 @@ fn gh_program(word: &Word) -> bool {
 }
 
 /// Whether `gh` with the words `args` only reads GitHub: `issue view|list|status`,
-/// `pr view|list|diff|checks|status`, `repo view`, `run view|list`, or `api` with the
-/// method `GET` ([`gh_api_reads`]). Every word is literal.
+/// `pr view|list|diff|checks|status`, `repo view`, `run view|list|watch`,
+/// `search issues|prs|repos|code|commits`, or `api` with the method `GET`
+/// ([`gh_api_reads`]). Every word is literal.
 fn gh_reads_github(args: &[Word]) -> bool {
     if args
         .iter()
@@ -5996,7 +5999,8 @@ fn gh_reads_github(args: &[Word]) -> bool {
             ("issue", "view" | "list" | "status")
                 | ("pr", "view" | "list" | "diff" | "checks" | "status")
                 | ("repo", "view")
-                | ("run", "view" | "list")
+                | ("run", "view" | "list" | "watch")
+                | ("search", "issues" | "prs" | "repos" | "code" | "commits")
         ),
         _ => false,
     }
