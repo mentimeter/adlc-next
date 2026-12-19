@@ -1503,9 +1503,6 @@ impl Engine {
         recorded
     }
 
-    /// Puts back the state from before a failed answer. A committed test command stays:
-    /// its Git commit cannot roll back. The request file gets its earlier text again, and the
-    /// link list leaves out again each link whose answer rolled back.
     /// Records the owner's answers to several planner questions in one call, all or nothing
     /// (contract §7.2, "Several answers in one call"). Each entry follows the rules of a single
     /// `answer`. The reply is the packet after the last answer.
@@ -1549,6 +1546,26 @@ impl Engine {
                     NEXT,
                 ));
             }
+            if !crate::answer_choice::is_planner_question(id) {
+                return Err(bad_request(
+                    &format!(
+                        "Question `{id}` cannot be answered in a batch. Nothing was recorded."
+                    ),
+                    NEXT,
+                ));
+            }
+            // Replacing an away answer rewrites the sealed ticket files, which a batch
+            // cannot roll back, so it goes through the single path.
+            if st
+                .answers
+                .iter()
+                .any(|a| a.question == id && a.by == AnswerBy::Away)
+            {
+                return Err(bad_request(
+                    &format!("Question `{id}` already has an away answer. Nothing was recorded."),
+                    "Send that answer in its own answer call.",
+                ));
+            }
             let Some(question) = st.questions.iter().find(|q| q.id == id) else {
                 return Err(Refusal::new(
                     "unknown-question",
@@ -1556,8 +1573,7 @@ impl Engine {
                     "Call next to see the open questions, then send the batch again without it.",
                 ));
             };
-            if !crate::answer_choice::is_planner_question(id)
-                || crate::agent_question::marked(st, question)
+            if crate::agent_question::marked(st, question)
                 || st
                     .planning_questions
                     .get(id)
@@ -1582,7 +1598,17 @@ impl Engine {
             match self.answer(st, repo, &one) {
                 Ok(reply) => packet = reply,
                 Err(mut refusal) => {
+                    // The refused reply stays in the run record, as on the single path.
+                    let refused: Vec<_> = st
+                        .refused_replies
+                        .iter()
+                        .filter(|r| r.question == id && !before.refused_replies.contains(r))
+                        .cloned()
+                        .collect();
                     Self::restore_after_failed_answer(st, repo, before);
+                    for r in refused {
+                        st.refuse_reply(&r.question, &r.reply, &r.code, r.at);
+                    }
                     refusal.message = format!("{id}: {} Nothing was recorded.", refusal.message);
                     refusal.next = format!("{} Then send the whole batch again.", refusal.next);
                     return Err(refusal);
@@ -1601,6 +1627,9 @@ impl Engine {
         Ok(packet)
     }
 
+    /// Puts back the state from before a failed answer. A committed test command stays:
+    /// its Git commit cannot roll back. The request file gets its earlier text again, and the
+    /// link list leaves out again each link whose answer rolled back.
     pub(crate) fn restore_after_failed_answer(st: &mut RunState, repo: &Repo, before: RunState) {
         if crate::test_command::pending(&before)
             && crate::test_command::answered(st)

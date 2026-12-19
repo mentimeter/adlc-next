@@ -977,6 +977,7 @@ fn questions_come_as_a_harness_form_when_the_adapter_has_one() {
 }
 
 /// `answer` with `answers` records every answer of one form or reply in one call, or none.
+/// A planner answer never ends the run, so a batch has no run-ending entry to refuse.
 #[test]
 fn a_batch_of_answers_records_all_or_nothing() {
     let marked = {
@@ -986,40 +987,111 @@ fn a_batch_of_answers_records_all_or_nothing() {
     };
     let d1 = json!({"question":"D1","text":"TSV","reply":"tsv please"});
     let d2 = json!({"question":"D2","text":"Add a header row"});
-    for (row, questions, answers, refusal) in [
-        ("records all", two_formats(), json!([d1, d2]), None),
+    let batch = |answers: Value| json!({"answers": answers});
+    let away_d2 = |st: &mut Value| {
+        st["questions"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|q| q["id"] != "D2");
+        st["answers"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"question":"D2","text":"No header row","by":"away","at":1}));
+    };
+    let no_edit = |_: &mut Value| {};
+    // Name, questions, answer arguments, refusal code, and a state edit before the call.
+    type Row<'a> = (
+        &'a str,
+        Value,
+        Value,
+        Option<&'a str>,
+        &'a dyn Fn(&mut Value),
+    );
+    let rows: Vec<Row> = vec![
+        (
+            "records all",
+            two_formats(),
+            batch(json!([d1, d2])),
+            None,
+            &no_edit,
+        ),
         (
             "unknown id",
             two_formats(),
-            json!([d1, {"question":"D9","text":"CSV"}]),
+            batch(json!([d1, {"question":"D9","text":"CSV"}])),
             Some("unknown-question"),
+            &no_edit,
         ),
         (
             "duplicate id",
             two_formats(),
-            json!([d1, d1]),
+            batch(json!([d1, d1])),
             Some("bad-request"),
+            &no_edit,
         ),
-        ("forbidden id", marked, json!([d1, d2]), Some("bad-request")),
+        (
+            "forbidden id",
+            marked,
+            batch(json!([d1, d2])),
+            Some("bad-request"),
+            &no_edit,
+        ),
+        (
+            "approval id",
+            two_formats(),
+            batch(json!([d1, {"question":"approval-1","text":"approve"}])),
+            Some("bad-request"),
+            &no_edit,
+        ),
+        (
+            "single question next to answers",
+            two_formats(),
+            json!({"answers":[d1],"question":"D2","text":"Add a header row"}),
+            Some("bad-request"),
+            &no_edit,
+        ),
+        (
+            "entry with neither text nor reply",
+            two_formats(),
+            batch(json!([d1, {"question":"D2"}])),
+            Some("bad-request"),
+            &no_edit,
+        ),
+        (
+            "id with an away answer",
+            two_formats(),
+            batch(json!([d1, d2])),
+            Some("bad-request"),
+            &away_d2,
+        ),
         (
             "one refused answer",
             two_formats(),
-            json!([d1, {"question":"D2","text":"7"}]),
+            batch(json!([d1, {"question":"D2","text":"7"}])),
             Some("not-an-answer"),
+            &no_edit,
         ),
-    ] {
+    ];
+    for (row, questions, args, refusal, edit) in rows {
         let (mut model, run) = start(&format!("planning-batch-{}", row.replace(' ', "-")));
         option_questions(&mut model, &run, questions);
-        let reply = model.one(Call::send_with("answer", json!({"answers":answers})));
+        let path = model
+            .repo
+            .join(format!(".git/adlc-next/runs/{run}/state.json"));
+        let mut st = run_state(&model, &run);
+        edit(&mut st);
+        std::fs::write(&path, st.to_string()).unwrap();
+        let before = run_state(&model, &run);
+        let reply = model.one(Call::send_with("answer", args));
         let state = run_state(&model, &run);
-        let recorded: Vec<&str> = state["answers"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|a| a["question"].as_str())
-            .collect();
         match refusal {
             None => {
+                let recorded: Vec<&str> = state["answers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|a| a["question"].as_str())
+                    .collect();
                 assert_eq!(reply["ok"], true, "{row}: {reply}");
                 assert_eq!(reply["waitingFor"], "agent", "{row}: {reply}");
                 assert_eq!(recorded, ["D1", "D2"], "{row}: {state}");
@@ -1027,8 +1099,15 @@ fn a_batch_of_answers_records_all_or_nothing() {
             }
             Some(code) => {
                 assert_eq!(reply["refusal"]["code"], code, "{row}: {reply}");
-                assert!(recorded.is_empty(), "{row}: {state}");
-                assert_eq!(state["questions"].as_array().unwrap().len(), 2, "{row}");
+                assert_eq!(state["answers"], before["answers"], "{row}: {state}");
+                assert_eq!(state["questions"], before["questions"], "{row}");
+                // A refused reply stays in the run record, as on the single path.
+                let refused = state["refusedReplies"].as_array().map_or(0, Vec::len);
+                assert_eq!(
+                    refused,
+                    usize::from(code == "not-an-answer"),
+                    "{row}: {state}"
+                );
             }
         }
     }

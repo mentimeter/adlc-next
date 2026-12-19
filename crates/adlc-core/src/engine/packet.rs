@@ -585,15 +585,15 @@ impl Engine {
             Some("planner") => {
                 let line = team_rules_line(&repo.top, &state_dir)?;
                 // A long request with no stated scope limit (contract §4, "The first-version
-                // boundary"). The issue that the request names and the start context count as
-                // request text.
+                // boundary"). The issue that the request names counts as request text; the
+                // start context counts only for the scope limit it states.
                 let issue = std::fs::read_to_string(state_dir.join("issue.md")).unwrap_or_default();
                 let context = crate::start_context::read(&state_dir).unwrap_or_default();
                 if step == "plan"
-                    && crate::planning::needs_scope_boundary(&format!(
-                        "{}\n{issue}\n{context}",
-                        st.request
-                    ))
+                    && crate::planning::needs_scope_boundary(
+                        &format!("{}\n{issue}", st.request),
+                        &context,
+                    )
                 {
                     format!("{line}\n{}", crate::planning::SCOPE_BOUNDARY_RULE)
                 } else {

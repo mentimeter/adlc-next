@@ -93,12 +93,21 @@ pub const SCOPE_BOUNDARY_ITEMS: usize = 6;
 /// Whether a request has at least [`SCOPE_BOUNDARY_ITEMS`] list items and no line that states
 /// a scope limit, such as an `Out of scope` or `Non-goals` heading, a `Scope:` line or a `Scope`
 /// heading. Fenced code does not count, and neither do the items under a `Decisions` or
-/// `Agreed decisions` label or heading.
-pub fn needs_scope_boundary(request: &str) -> bool {
+/// `Agreed decisions` label or heading. The start `context` counts only for its scope-limit
+/// lines: its own list items are not request items.
+pub fn needs_scope_boundary(request: &str, context: &str) -> bool {
+    match (scan_scope(request), scan_scope(context)) {
+        (Some(items), Some(_)) => items >= SCOPE_BOUNDARY_ITEMS,
+        _ => false,
+    }
+}
+
+/// The count of request list items in `text`, or `None` when a line states a scope limit.
+fn scan_scope(text: &str) -> Option<usize> {
     let mut fenced = false;
     let mut decisions = false;
     let mut items = 0;
-    for raw in request.lines() {
+    for raw in text.lines() {
         let line = raw.trim();
         if line.starts_with("```") || line.starts_with("~~~") {
             fenced = !fenced;
@@ -109,7 +118,7 @@ pub fn needs_scope_boundary(request: &str) -> bool {
         }
         let lower = line.to_lowercase();
         if states_scope_limit(&lower) {
-            return false;
+            return None;
         }
         let ordered = line.split_once(['.', ')']).is_some_and(|(digits, rest)| {
             !digits.is_empty()
@@ -130,7 +139,7 @@ pub fn needs_scope_boundary(request: &str) -> bool {
             decisions = decisions_label(&lower);
         }
     }
-    items >= SCOPE_BOUNDARY_ITEMS
+    Some(items)
 }
 
 /// Whether a lowercase, trimmed request line states a scope limit (contract §4, "The

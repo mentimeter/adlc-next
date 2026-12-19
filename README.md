@@ -79,24 +79,19 @@ You type `/adlc-next <request>` in OpenCode or Claude Code. The core then leads 
 
 ```mermaid
 flowchart LR
-    A["P0 · Request"] --> B["P1 · Plan"]
-    B --> C{Needs approval?}
-    C -- yes --> D["P2 · Approval"]
-    C -- no --> E
-    D --> E["P3 · Guardrails"]
-    E --> F["P4 · Build"]
-    F --> G["P5 · Checks and review"]
-    G --> H["P6 · Signed certificate"]
-    H --> I["P7 · Pull request"]
+    A["P1 Plan"] --> B["P3 Test"]
+    B --> C["P4 Build"]
+    C --> D["P5 Review"]
 ```
 
-1. **P1 · Plan.** The agent writes a short spec: why, what "done" means, and what is out of scope.
-2. **P2 · Approval.** For risky or unclear changes, you read the plan and sign it with your git key.
-3. **P3 · Guardrails.** The agent writes tests that fail. The core runs them and proves that they fail.
-4. **P4 · Build.** The agent changes the code until the tests and every check pass.
-5. **P5 · Checks and review.** The core runs static checks and mutation tests. AI reviewers look for problems.
-6. **P6 · Certificate.** The core signs a record of every step and pushes it with the branch.
-7. **P7 · Pull request.** The agent opens the pull request. A person reviews and merges it.
+Session titles, the dashboard and the packets name the same four phases:
+
+| Phase | Steps | What happens |
+|---|---|---|
+| P1 Plan | plan, questions, plan-approval, premortem | The agent writes a short spec: why, what "done" means, and what is out of scope. For risky or unclear changes, you read the plan and sign it with your git key. |
+| P3 Test | test-first, base-proof | The agent writes tests that fail. The core runs them and proves that they fail. |
+| P4 Build | minimal, build, static-checks, removal-check, advisory-check, mutation | The agent changes the code until the tests and every check pass. The core runs static checks and mutation tests. |
+| P5 Review | review, second-opinion, pull-request | AI reviewers look for problems. The core signs a record of every step, and the agent opens the pull request. A person reviews and merges it. |
 
 Not every change needs every step. Facts about the change, called **signals**, add steps.
 For example, a change to sensitive code adds a security review and your approval.

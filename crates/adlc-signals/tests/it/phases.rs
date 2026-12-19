@@ -6,26 +6,6 @@ fn phases_follow_the_step_order() {
     assert!(phases.windows(2).all(|w| w[0] <= w[1]), "{phases:?}");
 }
 
-/// Every step maps to exactly one phase in the one table that titles, the dashboard, pull
-/// request stats and packets read, and the table names no other step.
-#[test]
-fn every_step_has_one_phase() {
-    let steps: Vec<&str> = ORDER
-        .iter()
-        .chain(TAIL)
-        .chain(&["minimal"])
-        .copied()
-        .collect();
-    for step in &steps {
-        let rows = PHASES.iter().filter(|(id, ..)| id == step).count();
-        assert_eq!(rows, 1, "{step}");
-    }
-    for (id, number, name) in PHASES {
-        assert!(steps.contains(id), "{id}");
-        assert_eq!(phase_name(*number), Some(*name), "{id}");
-    }
-}
-
 #[test]
 fn phase_numbers_are_stable() {
     for (step, expected) in [
@@ -51,10 +31,27 @@ fn phase_numbers_are_stable() {
     assert_eq!(phase("unknown-step"), None);
 }
 
+/// Every step has exactly one row in the one phase table that titles, the dashboard, pull
+/// request stats and packets read, and the table names no other step.
 #[test]
 fn every_step_phase_has_a_short_name() {
-    for step in ORDER.iter().chain(TAIL).chain(&["minimal"]) {
+    let steps: Vec<&str> = ORDER
+        .iter()
+        .chain(TAIL)
+        .chain(&["minimal"])
+        .copied()
+        .collect();
+    for step in &steps {
         assert!(phase(step).and_then(phase_name).is_some(), "{step}");
+        assert_eq!(
+            PHASES.iter().filter(|(id, ..)| id == step).count(),
+            1,
+            "{step}"
+        );
+    }
+    for (id, number, name) in PHASES {
+        assert!(steps.contains(id), "{id}");
+        assert_eq!(phase_name(*number), Some(*name), "{id}");
     }
     for (step, label) in [
         ("premortem", "P1 Plan"),

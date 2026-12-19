@@ -45,7 +45,6 @@ pub fn format(verb: &str, reply: &Value, style: Style) -> Option<String> {
             "status",
             "step",
             "stepPhase",
-            "position",
             "waitingFor",
             "session",
             "stopped",
@@ -81,9 +80,13 @@ pub fn format(verb: &str, reply: &Value, style: Style) -> Option<String> {
             }
         }
     }
-    // New and optional fields stay visible rather than silently disappearing.
+    // New and optional fields stay visible rather than silently disappearing. A person reads
+    // the phase, not the step position: its total can grow until the plan is approved.
     for (key, value) in object {
-        if key != "ok" && !preferred.contains(&key.as_str()) {
+        if key != "ok"
+            && !(verb == "status" && key == "position")
+            && !preferred.contains(&key.as_str())
+        {
             field(&mut out, key, value, 0, style);
         }
     }
@@ -200,7 +203,6 @@ fn line(out: &mut String, indent: usize, label: &str, value: &str, style: Style)
         "status" => "Status",
         "step" => "Step",
         "stepPhase" => "Phase",
-        "position" => "Position (step, total)",
         "waitingFor" => "Waiting for",
         "session" => "Session",
         "sessions" => "Sessions no longer guarded by this run",
@@ -271,8 +273,6 @@ mod tests {
             "Phase: P1 Plan",
             "stopped",
             "plan",
-            "1",
-            "9",
             "owner",
             "session-1",
             "1860000",
@@ -283,6 +283,7 @@ mod tests {
         ] {
             assert!(output.contains(text), "missing {text}: {output}");
         }
+        assert!(!output.contains("Position"), "{output}");
     }
 
     #[test]

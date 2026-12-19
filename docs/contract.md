@@ -976,8 +976,9 @@ The first `plan` brief adds one rule when the request has at least
   `Scope`.
 - List items under a label or heading named `Decisions` or `Agreed decisions` do not count. The list ends at the next
   line that is not indented and is not a list item.
-- The text of the request includes `issue.md`, when `start` read a named issue, and the start context (§7.2, "The
-  start context").
+- The text of the request includes `issue.md`, when `start` read a named issue.
+- The start context (§7.2, "The start context") counts only for the lines that state a limit. Its list items are not
+  request items.
 - The rule asks the planner to ask one question about the first-version boundary: which items this run ships and
   which can wait. Until the owner answers, no single item is a hard requirement.
 
@@ -6465,6 +6466,8 @@ The phase table covers the steps up to the first finish of the run. …
 - The table has one row for each phase of P1 to P5 that the section lists, in phase order, and no row for the total.
   There is no total of the cost.
 - A row sums the steps of its phase. The wall time includes the owner wait and the core time.
+- The core finds the phase of each step from its step id in the one phase table (§12, "Phases in titles"), so
+  records saved under an earlier phase table also show the phases of the current table.
 - `In` counts the input, cache-read and cache-write tokens. `Out` counts the output and reasoning tokens.
 - `Models` lists the aliases of the entries, sorted, and `other` when an entry has no alias.
 - A time is `<1s` under a second, `Ns`, `Nm SSs` or `Nh MMm`. A count is a plain number below 1000, then `12.5k` or
@@ -12095,9 +12098,13 @@ The owner can answer several planner questions in one form or one chat reply. Th
 - The core refuses the whole call and records nothing when:
   - `answers` is not a non-empty list of such entries (`bad-request`);
   - an entry names a question twice (`bad-request`);
+  - an entry names a question that is not a planner question (`bad-request`);
+  - an entry names a question that has an away answer (`bad-request`). The agent sends that answer in its own
+    `answer` call, because a replaced away answer changes the sealed ticket files;
   - an entry names a question that is not open (`unknown-question`);
-  - an entry names a question that is not a planner question, or one asked by the agent (`bad-request`);
-  - one answer is refused by its own rules. The refusal keeps its code and names the question.
+  - an entry names a question asked by the agent (`bad-request`);
+  - one answer is refused by its own rules. The refusal keeps its code and names the question. The run record keeps
+    the refused reply, as for a single `answer`;
   - an answer other than the last ends the run (`bad-request`).
 - The `questions` instruction asks the agent to send all answers from one form or reply in one call.
 
@@ -13585,14 +13592,15 @@ It is `OWNER_TEXT_RULE` in [`next_step.rs`](../crates/adlc-core/src/next_step.rs
 
 #### Packet field: `shown`
 
-The core shows each open question to the owner once per session.
+The core shows each open planner question (`D<n>`) to the owner once per session. Other questions show each time.
 
-- When a `next`, `done` or `answer` reply waits for the owner, the core records each of its questions: the session,
-  the question id and a hash of the question's text and options.
+- When a `next`, `done` or `answer` reply waits for the owner, the core records each of its planner questions: the
+  session, the question id and a hash of the question's text and options.
 - A later reply in the same session with the same id and hash lists that id in `shown`. Before the owner-text rule, its
   instruction says that the owner already has the question, and that the agent shows it again only if the owner asks.
 - A question with a changed text or changed options shows again. Another session shows it again.
-- The record of a question goes when the question closes. So a question that opens again later shows again.
+- The record of a question goes when the question closes, also when it opens again in the same call. So a question
+  that opens again shows again.
 
 #### Packet field: `questions`
 

@@ -101,7 +101,7 @@ impl Engine {
         &self,
         st: &RunState,
         repo: &Repo,
-        except: Option<&str>,
+        except: &[&str],
     ) -> Vec<Question> {
         if st.eval
             || st.status != RunStatus::Open
@@ -109,7 +109,7 @@ impl Engine {
             || !st
                 .questions
                 .iter()
-                .any(|q| Some(q.id.as_str()) != except && q.recommended.is_some())
+                .any(|q| !except.contains(&q.id.as_str()) && q.recommended.is_some())
         {
             return vec![];
         }
@@ -128,7 +128,7 @@ impl Engine {
         st.questions
             .iter()
             .filter(|q| {
-                Some(q.id.as_str()) != except
+                !except.contains(&q.id.as_str())
                     && !crate::agent_question::marked(st, q)
                     && planned.iter().any(|p| {
                         p.id == q.id
@@ -143,7 +143,7 @@ impl Engine {
     }
 
     pub(crate) fn away_wake(&self, st: &RunState, repo: &Repo) -> Result<Option<u64>, Refusal> {
-        let questions = self.eligible_away_questions(st, repo, None);
+        let questions = self.eligible_away_questions(st, repo, &[]);
         if questions.is_empty() {
             return Ok(None);
         }
@@ -162,7 +162,7 @@ impl Engine {
         &self,
         st: &mut RunState,
         repo: &Repo,
-        except: Option<&str>,
+        except: &[&str],
     ) -> Result<Vec<Answer>, AwayTakeError> {
         let questions = self.eligible_away_questions(st, repo, except);
         if questions.is_empty() {
@@ -181,7 +181,7 @@ impl Engine {
         let due: Vec<_> = questions
             .iter()
             .filter(|q| {
-                Some(q.id.as_str()) != except
+                !except.contains(&q.id.as_str())
                     && q.recommended.is_some()
                     && st
                         .asked

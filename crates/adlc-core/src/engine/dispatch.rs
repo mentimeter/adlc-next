@@ -1085,10 +1085,23 @@ impl Engine {
             .is_some_and(|value| value.as_ref().is_ok_and(|settings| settings.notify_waiting));
         let notifications = notifier::Transition::before(&dir, &st, notify);
         if !st.eval && matches!(op, "next" | "done" | "answer" | "status") {
-            let except = (op == "answer")
-                .then(|| obj.get("question").and_then(Value::as_str))
-                .flatten();
-            if let Err(error) = self.take_away_answers(&mut st, &repo, except)
+            // An answer keeps its own questions from the away answer, one or a whole batch.
+            let except: Vec<&str> = if op == "answer" {
+                obj.get("question")
+                    .and_then(Value::as_str)
+                    .into_iter()
+                    .chain(
+                        obj.get("answers")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|entry| entry["question"].as_str()),
+                    )
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            if let Err(error) = self.take_away_answers(&mut st, &repo, &except)
                 && !(op == "answer" && error.refusal.code == "settings-invalid")
             {
                 return Err(logged(error.refusal));
@@ -1101,7 +1114,10 @@ impl Engine {
         let config_notice = matches!(op, "next" | "done")
             .then(|| crate::run_config::follow_default_branch(&repo, &dir, &st))
             .flatten();
+        crate::next_step::prune_shown(&mut st, &[]);
         let original = st.clone();
+        // The answers before this call, to find the questions it closed.
+        let answers_before = original.answers.clone();
         let was_open = original.status == RunStatus::Open;
         if let Some(harness) = harness {
             st.harness_base_gateway = adapter::harness_base_gateway(&harness);
@@ -1523,6 +1539,14 @@ impl Engine {
         // Each question reaches the owner once per session (contract §7.2, "Packet field:
         // `shown`").
         if matches!(op, "next" | "done" | "answer") {
+            let answered: Vec<String> = st
+                .answers
+                .iter()
+                .filter(|answer| !answers_before.contains(answer))
+                .map(|answer| answer.question.clone())
+                .collect();
+            let answered: Vec<&str> = answered.iter().map(String::as_str).collect();
+            crate::next_step::prune_shown(&mut st, &answered);
             crate::next_step::mark_shown(&mut st, &session, &mut reply);
         }
         notifications.persist(&repo, &dir, &mut st, req, &mut reply, adopted)?;

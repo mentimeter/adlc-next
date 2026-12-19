@@ -834,7 +834,7 @@ impl PolicySettler<'_> {
         match gate(&q.id) {
             Some(QUESTIONS) if self.policy.decides(QUESTIONS) => {
                 // Only validated planner questions with a valid recommendation, as for away answers.
-                let eligible = self.engine.eligible_away_questions(st, repo, None);
+                let eligible = self.engine.eligible_away_questions(st, repo, &[]);
                 match q.recommended.as_deref() {
                     Some(text)
                         if eligible.iter().any(|e| e.id == q.id)

@@ -1785,7 +1785,7 @@ fn open_runs_except(common_dir: &Path, except: Option<&str>) -> Vec<RunState> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::testutil::temp_dir;
     use serde_json::json;
@@ -1880,7 +1880,7 @@ mod tests {
         }
     }
 
-    fn sample() -> RunState {
+    pub(crate) fn sample() -> RunState {
         RunState {
             last_notified_moment: None,
             eval: false,

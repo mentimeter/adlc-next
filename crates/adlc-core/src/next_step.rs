@@ -79,9 +79,16 @@ pub(crate) fn instruction(line: &str) -> String {
 /// Records the questions of `reply` that a packet gives `session` to show the owner, and marks
 /// those that an earlier packet already gave the same session with the same text and options
 /// (contract §7.2, "Packet field: `shown`"). Records of questions that are no longer open go.
-pub(crate) fn mark_shown(st: &mut RunState, session: &str, reply: &mut Value) {
+/// Drops the `shown` records of questions that are not open, and of `closed`: questions
+/// that closed during this call, even if they opened again.
+pub(crate) fn prune_shown(st: &mut RunState, closed: &[&str]) {
     let open: Vec<String> = st.questions.iter().map(|q| q.id.clone()).collect();
-    st.shown_questions.retain(|shown| open.contains(&shown.id));
+    st.shown_questions
+        .retain(|shown| open.contains(&shown.id) && !closed.contains(&shown.id.as_str()));
+}
+
+pub(crate) fn mark_shown(st: &mut RunState, session: &str, reply: &mut Value) {
+    prune_shown(st, &[]);
     if reply["ok"] != true || reply["waitingFor"] != "owner" {
         return;
     }
@@ -90,7 +97,10 @@ pub(crate) fn mark_shown(st: &mut RunState, session: &str, reply: &mut Value) {
     };
     let mut again = Vec::new();
     for question in questions {
-        let Some(id) = question["id"].as_str() else {
+        let Some(id) = question["id"]
+            .as_str()
+            .filter(|id| crate::answer_choice::is_planner_question(id))
+        else {
             continue;
         };
         let hash = adlc_evidence::sha256(
@@ -137,20 +147,12 @@ pub(crate) fn mark_shown(st: &mut RunState, session: &str, reply: &mut Value) {
 mod tests {
     use super::*;
 
-    /// Both adapters' tool descriptions carry the owner-text and progress rules of the core.
+    /// The OpenCode tool description is hand-written JavaScript, so this guards it against
+    /// drifting from the core's rules; the Claude Code description is built from them.
     #[test]
-    fn tool_descriptions_carry_the_owner_rules() {
-        let claude = crate::claude_mcp::tool()["description"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string();
-        for (adapter, description) in [
-            ("claude-code", claude.as_str()),
-            ("opencode", crate::doctor::OPENCODE_UNDO),
-        ] {
-            for rule in [OWNER_TEXT_RULE, PROGRESS_RULE] {
-                assert!(description.contains(rule), "{adapter}: {rule}");
-            }
+    fn opencode_description_carries_the_owner_rules() {
+        for rule in [OWNER_TEXT_RULE, PROGRESS_RULE] {
+            assert!(crate::doctor::OPENCODE_UNDO.contains(rule), "{rule}");
         }
     }
 
@@ -161,6 +163,26 @@ mod tests {
             options: options.iter().map(|o| (*o).into()).collect(),
             ..Default::default()
         }
+    }
+
+    /// Only planner questions are marked shown, and a question that closed during the call
+    /// loses its mark even when it is open again.
+    #[test]
+    fn shown_marks_planner_questions_that_stayed_open() {
+        let mut st = crate::state::tests::sample();
+        st.questions = vec![question("D1", &[]), question("handover-build", &["retry"])];
+        let packet = json!({"ok":true,"waitingFor":"owner","instruction":OWNER_TEXT_RULE,
+            "questions":[{"id":"D1","text":"Which one?"},{"id":"handover-build","text":"Retry?"}]});
+        let mut reply = packet.clone();
+        mark_shown(&mut st, "s-1", &mut reply);
+        assert!(reply.get("shown").is_none(), "{reply}");
+        let mut reply = packet.clone();
+        mark_shown(&mut st, "s-1", &mut reply);
+        assert_eq!(reply["shown"], json!(["D1"]), "{reply}");
+        prune_shown(&mut st, &["D1"]);
+        let mut reply = packet;
+        mark_shown(&mut st, "s-1", &mut reply);
+        assert!(reply.get("shown").is_none(), "{reply}");
     }
 
     #[test]
