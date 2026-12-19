@@ -850,7 +850,7 @@ pub fn folder_in_tree(top: &Path, commit: &str, run: &str) -> String {
 }
 
 const STATE_FILE: &str = "state.json";
-const LOG_FILE: &str = "log.jsonl";
+pub(crate) const LOG_FILE: &str = "log.jsonl";
 
 /// Display-only schedule metadata. Never use this reader to authorize progress.
 /// An unreadable signals file does not fall back to a different schedule.

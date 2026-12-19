@@ -2623,11 +2623,16 @@ fn append_request_log(dir: &Path, request: &Value, reply: &Value) -> io::Result<
     {
         harness.remove("modelBaseURL");
     }
-    let mut line = json!({ "ts": now_millis(), "request": logged_request, "reply": reply });
+    let ts = now_millis();
+    let mut line = json!({ "ts": ts, "request": logged_request, "reply": reply });
     line.as_object_mut()
         .expect("log object")
         .extend(timing::log_fields(request, reply));
-    state::append_log(dir, &line)
+    state::append_log(dir, &line)?;
+    // After `ms` is measured. A sample never fails the request (contract §7.2, "Run
+    // conditions").
+    crate::host_load::record(dir, ts, request, reply);
+    Ok(())
 }
 
 /// Saves the state, then logs the request and its reply. The reply goes out

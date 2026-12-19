@@ -44,6 +44,7 @@ mod github_token;
 pub mod grant;
 pub mod grant_page;
 pub mod harness_setup;
+pub mod host_load;
 pub mod human_output;
 pub mod ids;
 mod ignore_baseline;

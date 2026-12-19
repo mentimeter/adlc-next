@@ -548,6 +548,9 @@ pub const SPECS: &[Spec] = &[
             opt("usage", Ty::List),
             // The lines of the run's `spend.jsonl`, one object for each line.
             opt("spend", Ty::List),
+            // The lines of the run's `host.jsonl`, one object for each line. Without it, the
+            // run has no such file, as an older run.
+            opt("host", Ty::List),
             // The time of the finish, in Unix milliseconds. An open step runs to it.
             req("now", Ty::Count),
             // The `retroactive` of run state, for a retroactive run.
@@ -564,7 +567,7 @@ pub const SPECS: &[Spec] = &[
             req("expect", Ty::Obj),
         ],
         check: |v| {
-            for field in ["log", "usage", "spend"] {
+            for field in ["log", "usage", "spend", "host"] {
                 if !v[field]
                     .as_array()
                     .into_iter()

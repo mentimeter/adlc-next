@@ -36,6 +36,10 @@ fn run_stats_vectors_pass() {
             let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
             fs::write(dir.join("spend.jsonl"), text).unwrap();
         }
+        if let Some(lines) = case.value["host"].as_array() {
+            let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+            fs::write(dir.join(adlc_core::host_load::FILE), text).unwrap();
+        }
         for (step, review) in case.value["reviewStates"].as_object().into_iter().flatten() {
             fs::write(dir.join(format!("{step}.json")), review.to_string()).unwrap();
         }

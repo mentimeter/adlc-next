@@ -6575,6 +6575,11 @@ use thousands separators.
 The report links the spec and never copies a section of it. Unplanned files come first, and the totals show how many
 there are. So growth beyond the plan shows at a glance.
 
+When the unrounded load for each CPU is 1.0 or more at the start of any step that `stats` covers (§7.2, "Run
+conditions"), the page shows "⚠️ Your machine was under heavy load during this run. Timings may be slower than usual."
+The core reads it with the helper that builds `conditions`. The note is not an exception, so it never makes the core
+publish the page at `complex` or `most`.
+
 The page is one self-contained HTML document. The core scrubs and escapes every value. The page loads nothing from
 outside: it has no `src` attribute, no stylesheet link and no `url(`.
 
@@ -7965,8 +7970,14 @@ another commit than the run's base. `start` then says so.
 
 - the run id, step, status and last refusal;
 - who the run waits for;
+- the run conditions of each step (§7.2, "Run conditions"), or `run conditions: unknown`;
 - up to five log events;
 - the OS, and the core and harness versions.
+
+The run conditions come from `host.jsonl` and the usage log, so an open run and a stopped run have them too. For each
+step of the run's step table, one line gives the load for each CPU and the counts of other runs when the step opened,
+and the sum of the step's `speed`. The line holds only numbers that pass the checks of "Run conditions". It holds no
+model name, role or other text from the files.
 
 The bundle goes into a public issue. So it has no field for the branch name, the run title or the request text,
 because these can name private work in the repository of the run. The run id is a generated ticket id (§9.1), so it
@@ -10422,6 +10433,11 @@ Each reason has a `by` field:
 - `harness` gives `run`, `byStep` and `byRole`. Each holds separate input, output, reasoning, cache-read and
   cache-write amounts. Each also holds cost, message count, failure count and completeness. Each role of `byRole`
   also lists `models`: the models that its messages name.
+- A role of `byRole` also has `speed` when one of its messages counts for it: `{messages, tokens, ms}`. A message
+  counts when it is complete, has a `completed` time, did not fail, and has at least 50 output plus reasoning tokens
+  with both counts known. `tokens` sums its output and reasoning tokens, and `ms` its time from `created` to
+  `completed`. A message that the harness reports again counts once. `speed_counts_each_finished_long_message_once`
+  in [usage.rs](../crates/adlc-models/tests/it/usage.rs) pins it.
 
 Totals follow these rules:
 
@@ -12113,6 +12129,8 @@ each step on one line.
 | `tokensComplete` of a usage entry | It is true |
 | A count in `tokens` | It is 0 or unknown |
 | `model` of a usage entry | The totals cannot name a model |
+| `speed` of a usage entry | The entry has no `model`, is a core call, or no message of the role counts for speed |
+| `conditions` of a step | The core knows no sample of the line that opened the step's first round |
 
 A reader of the section takes a left-out field as its default. It also reads a section that the core wrote with every
 field: `model` as `{alias, resolved}`, `costUsd` as `{value, complete}` and the fields `agentMs` and `rounds` with one
@@ -12147,6 +12165,10 @@ round. Both forms give the same totals. `stats_over_two_commits_groups_by_step_m
   name one: a role with more than one model in the step.
 - `tokens` holds the raw counts: `input`, `output`, `reasoning`, `cacheRead` and `cacheWrite`. A core call reports
   `input` and `output` only. `tokensComplete: false` marks an entry with an unknown count.
+- `speed` is the role's `speed` from "`status`: usage", for the messages of the step. Only a harness entry with one
+  `model` has it: a role that used more than one model in the step has none, and a core call has none.
+- `conditions` of a step holds `start`, the run conditions when the step's first round opened (see "Run
+  conditions").
 - `costUsd` is the cost that the harness or the provider reported, with the raw tokens beside it. It is not repriced.
   It is a number when every message has a known cost. Else it is `{value, complete: false}`, and `value` is the sum of
   the known costs. A missing price gives `complete: false`.
@@ -12219,6 +12241,39 @@ How the core takes the section:
 - The section is part of the record's bytes, so `runRecord.sha256` covers it, and so does the certificate's
   subject, which is the record commit.
 - Runs that finished before the section existed have none. The core does not fill it in later.
+
+Run conditions:
+
+The core records cheap run conditions, so that a person can later tell when a run likely ran on a busy machine or
+with a slow model. It only collects them. No decision reads them, and they change no behaviour, except one note on the
+run report page (§6, "`pull-request`: artifacts").
+
+- **The sample.** A sample has `load1`, the one-minute load average, `cpus`, the CPUs that the process can use,
+  `otherChecks` and `otherActive`. Each field is optional on its own, and a missing field means unknown.
+  - Linux reads `/proc/loadavg`, and macOS calls `getloadavg`. Windows has no `load1`. A container limit can make
+    `cpus` larger than the CPUs that the run can use, so the ratio of load to CPUs can be too high.
+  - `otherChecks` counts the other runs of this repository whose `done-running.json` changed within the step budget.
+    `otherActive` counts the other runs that are not finished or stopped and whose `log.jsonl` changed in the last 10
+    minutes. The current run never counts.
+  - The core scans only this repository's run folders. It first filters them by the last-changed time of the two
+    files, with a file stat only. It reads `state.json` only for a folder that passes. When more than 50 folders pass,
+    or the scan cannot finish, the core leaves the count out. It never writes a count that is partial or guessed.
+- **When.** The core samples after it logs an accepted reply to `start`, `next`, `done`, `answer` or `turn-ended`
+  that names a step. A `done` also has a sample from just before its check.
+- **`host.jsonl`.** The core appends the samples to `<run dir>/host.jsonl`, not to the log line. Each line has the
+  request line's `ts`, `op`, the `step` that the reply names, and the sample fields that are known. A `done` line has
+  `when`: `before` or `after` the check.
+- **Never fail.** A sample runs under a panic guard, and drops a value that is not finite or not valid. The core
+  ignores an error when it writes the file. So a sample never changes a reply, `log.jsonl` or the run state. A build
+  for tests samples nothing unless the test injects a sample.
+- **In `stats`.** `conditions.start` of a step is the sample of the line that opened the step's first round: in
+  `steps`, the first round of the run, and in a feedback round, its first round in that round. For a step that a
+  `done` opened, it is that `done`'s sample from after the check. It holds only `loadPerCpu`, `load1` divided by
+  `cpus` and rounded to 0.1, `otherChecks` and `otherActive`: no raw load, CPU count, label or peak. It comes only
+  from `host.jsonl`, never from a sample taken when the core builds the section, so `runRecord.sha256` stays stable. A
+  run without `host.jsonl` has no `conditions`.
+- **In `adlc-next report`.** The bundle shows the run conditions of each step (§7.1, "Report a problem").
+- The [run stats vectors](../conformance/vectors/run-state/run-stats.jsonl) pin `conditions` and `speed`.
 
 Run state keeps what the record folds in:
 
