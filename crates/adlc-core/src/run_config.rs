@@ -3,8 +3,8 @@
 //!
 //! The run's checks read `.adlc/config.json` at the run's config commit. The run starts with
 //! its base. When the clone's tracking ref of origin's default branch holds a newer commit with
-//! a different config, the core records that commit at the next `next`, `done` or `answer`, with
-//! no question. The config comes from the default branch, never from the run's own branch, so a
+//! a different config, the core records that commit at the next `next` or `done`, with no
+//! question. The config comes from the default branch, never from the run's own branch, so a
 //! run cannot loosen its own checks. The gate reads the config of the pull request's base, which
 //! is that same branch.
 
@@ -20,16 +20,44 @@ fn short(oid: &str) -> &str {
     &oid[..oid.len().min(12)]
 }
 
-/// Why the core keeps the current config commit instead of `text`, the config of a newer
-/// commit. `None` when the checks can read `text`.
-fn unusable(text: &str) -> Option<String> {
-    let checks = [
+/// Whether a config sets `test.command`.
+fn has_test_command(text: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(text)
+        .ok()
+        .and_then(|config| config["test"]["command"].as_str().map(str::to_owned))
+        .is_some_and(|command| !command.trim().is_empty())
+}
+
+/// Why the core keeps the current config commit instead of `after`, the config of a newer
+/// commit. `before` is the current config. `None` when the checks can read `after`.
+fn unusable(before: Option<&[u8]>, after: Option<&[u8]>) -> Option<String> {
+    let Some(after) = after else {
+        return Some("it has no .adlc/config.json.".into());
+    };
+    let Ok(text) = std::str::from_utf8(after) else {
+        return Some(".adlc/config.json is not UTF-8 text.".into());
+    };
+    // Without a test command at the config commit, the checks read the run's branch for one
+    // (§6, "`test-first` without a test command"). A newer config must not open that path.
+    if before
+        .and_then(|b| std::str::from_utf8(b).ok())
+        .is_some_and(has_test_command)
+        && !has_test_command(text)
+    {
+        return Some("it has no test.command.".into());
+    }
+    let mut problems = vec![
         adlc_packs::config::check_test_settings(text).err(),
         adlc_packs::config::step_budget_from(text).err(),
         adlc_packs::config::ci_checks_from(text).err(),
         adlc_packs::config::repository_checks_from(text).err(),
+        adlc_packs::config::mutation_runaway_minutes_from(text).err(),
     ];
-    checks.into_iter().flatten().next().map(|e| e.message)
+    match adlc_packs::manifest::builtin() {
+        Ok(packs) => problems.push(adlc_packs::config::static_checks_from(text, packs).err()),
+        Err(e) => problems.push(Some(e)),
+    }
+    problems.into_iter().flatten().next().map(|e| e.message)
 }
 
 /// Moves the run's config commit to the tip of origin's default branch when that tip contains
@@ -62,21 +90,24 @@ fn follow(repo: &Repo, dir: &Path, st: &RunState) -> Result<Option<String>, Refu
     if tip == current || !crate::signals::is_ancestor(&repo.top, &current, &tip)? {
         return Ok(None);
     }
-    let before = crate::signals::commit_config(&repo.top, &current, "run's config commit")?;
-    let after = crate::signals::commit_config(&repo.top, &tip, "default branch commit")?;
-    // A default branch without a config gives the checks nothing to read: keep the current one.
-    if before == after || after.is_none() {
-        return Ok(None);
-    }
     let branch = tracking.trim_start_matches("refs/remotes/");
-    if let Some(text) = &after
-        && let Some(why) = unusable(&String::from_utf8_lossy(text))
-    {
-        return Ok(Some(format!(
-            "The run keeps its check settings from .adlc/config.json at {}. The newer config at {} on {branch} has a problem: {why}",
+    let keep = |why: &str| {
+        format!(
+            "The run keeps its check settings from .adlc/config.json at {}. The newer commit {} on {branch} has a problem: {why}",
             short(&current),
             short(&tip)
-        )));
+        )
+    };
+    let before = crate::signals::commit_config(&repo.top, &current, "run's config commit")?;
+    let after = match crate::signals::commit_config(&repo.top, &tip, "default branch commit") {
+        Ok(after) => after,
+        Err(refusal) => return Ok(Some(keep(&refusal.message))),
+    };
+    if before == after {
+        return Ok(None);
+    }
+    if let Some(why) = unusable(before.as_deref(), after.as_deref()) {
+        return Ok(Some(keep(&why)));
     }
     adlc_packs::changes::record_config_base(&repo.top, dir, &tip)
         .map_err(|e| Refusal::new("state-io", e.message, e.next))?;

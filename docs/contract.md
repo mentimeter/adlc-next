@@ -2902,15 +2902,17 @@ The run's checks read the test commands and the checks from `.adlc/config.json` 
 also gives `test.budgetSeconds`, `test.selection` and `mutation.runawayMinutes`.
 
 - The config commit starts as the run base.
-- The run follows origin's default branch. At each `next`, `done` and `answer`, before any check, the core reads the
+- The run follows origin's default branch. At each `next` and `done`, before any check, the core reads the
   clone's tracking ref of the branch that the run base came from, for example `refs/remotes/origin/main`. When its tip
   contains the config commit and has a different `.adlc/config.json`, that tip becomes the config commit. The core asks
   no question. It does not fetch, so the tip is the one of the last fetch.
 - The core writes the config commit to `<run dir>/config-base`, logs a `config-followed` event with `from` and `to`, and
   adds a `notice` to the reply: "The run's checks now read .adlc/config.json at `<commit>`, the tip of
   `<branch>`...".
-- The core keeps the config commit when the newer config has no file, or a test, budget, CI or repository check
-  setting that the checks refuse. The `notice` then names the problem.
+- The core keeps the config commit when the newer commit has no config, a config that is not UTF-8 text, or a test,
+  budget, static, CI, repository or mutation setting that the checks refuse. It also keeps it when the current config
+  has `test.command` and the newer one does not, because the checks then read the run's branch for one. The `notice`
+  names the problem at each `next` and `done` until the default branch fixes it.
 - The run base, the branch, the signals, the steps and the evidence do not change. Signals, approvers, signers and
   gates keep the config at the run base. `test.dataFiles` also comes from the run base.
 - A new run base (`rebase`, `adlc-next move`) resets the config commit to that base.

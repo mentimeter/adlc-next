@@ -1175,32 +1175,39 @@ pub fn mutation_workers_from(text: &str) -> Result<usize, PackError> {
 
 /// The mutation pause limit in minutes from the run base. Absent means two step budgets.
 pub fn mutation_runaway_minutes(top: &Path, run_dir: &Path) -> Result<Option<u64>, PackError> {
-    const MAX_MINUTES: u64 = 1440;
-    let error = |message: String| {
-        PackError::new(
-            message,
-            format!(
-                "Set mutation.runawayMinutes in .adlc/config.json on the default branch to a whole number from 0 to {MAX_MINUTES}, or remove it for the default of two step budgets."
-            ),
-        )
-    };
     let base = crate::changes::config_base(run_dir)?;
     let Some(text) =
-        crate::team_rules::base_text(top, &base, ".adlc/config.json").map_err(error)?
+        crate::team_rules::base_text(top, &base, ".adlc/config.json").map_err(runaway_error)?
     else {
         return Ok(None);
     };
-    let config: Value = serde_json::from_str(&text)
-        .map_err(|e| error(format!(".adlc/config.json: Invalid JSON: {e}.")))?;
+    mutation_runaway_minutes_from(&text)
+}
+
+const RUNAWAY_MAX_MINUTES: u64 = 1440;
+
+fn runaway_error(message: String) -> PackError {
+    PackError::new(
+        message,
+        format!(
+            "Set mutation.runawayMinutes in .adlc/config.json on the default branch to a whole number from 0 to {RUNAWAY_MAX_MINUTES}, or remove it for the default of two step budgets."
+        ),
+    )
+}
+
+/// `mutation.runawayMinutes` in the text of a `.adlc/config.json`, or `None` when it is not set.
+pub fn mutation_runaway_minutes_from(text: &str) -> Result<Option<u64>, PackError> {
+    let config: Value = serde_json::from_str(text)
+        .map_err(|e| runaway_error(format!(".adlc/config.json: Invalid JSON: {e}.")))?;
     config
         .get("mutation")
         .and_then(|section| section.get("runawayMinutes"))
         .map(|value| {
             value
                 .as_u64()
-                .filter(|minutes| *minutes <= MAX_MINUTES)
+                .filter(|minutes| *minutes <= RUNAWAY_MAX_MINUTES)
                 .ok_or_else(|| {
-                    error(format!(
+                    runaway_error(format!(
                         ".adlc/config.json: mutation.runawayMinutes is {value}."
                     ))
                 })

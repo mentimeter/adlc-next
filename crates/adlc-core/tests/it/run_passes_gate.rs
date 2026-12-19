@@ -7038,8 +7038,19 @@ fn a_run_follows_the_newer_config_of_the_default_branch() {
     };
     // A command that fails, so the reply of build shows which config the check read.
     let newer = "git adlc-newer-config-check";
+    let unknown_static_check = {
+        let mut config: Value = serde_json::from_str(&with_command(newer)).unwrap();
+        config["staticChecks"] = json!({"synthetic/unknown": "git --version"});
+        serde_json::to_string_pretty(&config).unwrap()
+    };
+    let no_test_command = {
+        let mut config = config.clone();
+        config.as_object_mut().unwrap().remove("test");
+        serde_json::to_string_pretty(&config).unwrap()
+    };
+    let keeps = Some("The run keeps its check settings from .adlc/config.json at");
     // (case, config on main, fetch, whether the run follows it, words of the notice)
-    let cases: [(&str, String, bool, bool, Option<&str>); 3] = [
+    let cases: [(&str, String, bool, bool, Option<&str>); 5] = [
         (
             "a newer test command",
             with_command(newer),
@@ -7052,7 +7063,21 @@ fn a_run_follows_the_newer_config_of_the_default_branch() {
             with_command(" "),
             true,
             false,
-            Some("The run keeps its check settings from .adlc/config.json at"),
+            keeps,
+        ),
+        (
+            "a newer config with an unknown static check",
+            unknown_static_check,
+            true,
+            false,
+            keeps,
+        ),
+        (
+            "a newer config without a test command",
+            no_test_command,
+            true,
+            false,
+            keeps,
         ),
         (
             "a newer config that the clone has not fetched",
@@ -7090,6 +7115,14 @@ fn a_run_follows_the_newer_config_of_the_default_branch() {
             recorded.as_deref().map(str::trim),
             follows.then_some(tip.as_str()),
             "{name}"
+        );
+        let log = std::fs::read_to_string(run.dir().join("log.jsonl")).unwrap_or_default();
+        assert_eq!(
+            log.lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .any(|event| event["event"] == "config-followed" && event["to"] == tip.as_str()),
+            follows,
+            "{name}: {log}"
         );
         // The run does not move: its base and branch stay.
         assert_eq!(

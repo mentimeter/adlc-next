@@ -129,7 +129,8 @@ the pack checks:
 - `paths` is optional. Then the check runs only when a changed file matches one of the globs. Without `paths`, it
   runs for every change.
 - `{files}` in the command expands to the matching changed files.
-- A run reads the list from the base branch. A change to the list applies only to later runs.
+- A run reads the list from the base branch. An open run picks up a change to the list at its next check
+  ([the run's config](contract.md#the-runs-config)).
 
 When a static check fails, the core runs it on the base branch too. When it fails there in the same way, the run
 asks you instead of the agent. The agent cannot fix a failure that the change did not cause. See

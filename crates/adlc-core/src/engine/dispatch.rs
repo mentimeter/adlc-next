@@ -1098,7 +1098,7 @@ impl Engine {
             && crate::test_command::recover(&repo, &mut st).map_err(logged)?;
         // The run's checks follow the config of origin's default branch (contract §6, "The
         // run's config"), before any check reads it.
-        let config_notice = matches!(op, "next" | "done" | "answer")
+        let config_notice = matches!(op, "next" | "done")
             .then(|| crate::run_config::follow_default_branch(&repo, &dir, &st))
             .flatten();
         let original = st.clone();
