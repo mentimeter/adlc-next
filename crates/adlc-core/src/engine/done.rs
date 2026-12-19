@@ -980,7 +980,7 @@ impl Engine {
             before_publish();
             timing::phase("publish", || crate::publication::publish(repo, st))
         };
-        if let Some(refusal) = Self::unchanged_repeat(st, repo, open.id, last_refusal) {
+        if let Some(refusal) = self.unchanged_repeat(st, repo, open.id, last_refusal) {
             return Err(refusal);
         }
         let verified = if crate::planning::ticket_is_editable(&ctx, open.id) {

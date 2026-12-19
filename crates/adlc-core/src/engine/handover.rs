@@ -91,12 +91,19 @@ const TESTS_SHOWN: usize = 10;
 /// The most output lines that a handover shows.
 const EXCERPT_LINES: usize = 20;
 
-/// The cause of the current request's refusal: the first cause of [`CAUSES`] that the
-/// checks noted.
-pub(crate) fn noted_cause() -> Option<&'static str> {
+/// The cause of a refusal with `code` at `step`. A request notes the causes of every check
+/// that it ran, so only a `not-ready` refusal of the step's own checks takes one, and the
+/// plan rules count only at a plan step. Any other refusal, such as a failed push, has no
+/// known cause.
+pub(crate) fn refusal_cause(step: &str, code: &str) -> Option<&'static str> {
+    if code != "not-ready" {
+        return None;
+    }
+    let plan_step = matches!(step, "plan" | "questions" | "plan-approval");
     CAUSES
         .iter()
         .map(|(cause, _)| *cause)
+        .filter(|cause| plan_step || *cause != "plan-rules")
         .find(|cause| adlc_packs::trace::noted(cause))
 }
 
@@ -125,10 +132,11 @@ pub(crate) fn facts_now(
     top: &Path,
     run_dir: &Path,
     step: &str,
+    code: &str,
     owner_fix: Option<String>,
     now: u64,
 ) -> RefusalFacts {
-    let cause = noted_cause();
+    let cause = refusal_cause(step, code);
     let runs = adlc_packs::trace::failed_runs();
     let mut logs: Vec<String> = Vec::new();
     for run in &runs {

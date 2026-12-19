@@ -14508,8 +14508,8 @@ internal names of the code, such as an enum name:
    - the log of each failed test command, by its path from the repository root.
 3. For any other cause, the problems of the message as a list.
 4. The owner's fix, when the refusal has one. Only a refusal whose cause the agent cannot fix has one: `setup`, the
-   immediate handovers below, a missing test command at `test-first` and changes outside the commit scope. The
-   agent's next action never appears.
+   immediate handovers below, a missing test command at `test-first`, a failed evidence push (code `evidence`) and
+   changes outside the commit scope. The agent's next action never appears.
 5. The choices as a list: `retry` and `stop`. When a test command failed, the `retry` item names the longest one and
    how long it ran: "Retry runs `<command>` again. It took 23 min last time."
 
@@ -14548,6 +14548,8 @@ Some causes depend only on the checkout: `test-command-timed-out`, `budget-exhau
 - A `done` on a changed checkout runs the checks as usual.
 - An owner's answer clears the saved refusal, so `done` after `retry` runs the checks as usual.
 - `mutation` keeps its progress between calls, so this rule does not apply there.
+- A review fix keeps its tries, because its last try reverts the fix (§6, "Review: a fix that fails its checks").
+  So this rule does not apply at a review-like step, or at a proof step that checks a review fix.
 - Turn ends never change the saved checkout of the refusal.
 
 A missing pack tool or an unavailable program (§11.1) refuses with code `setup`.

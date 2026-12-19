@@ -1058,9 +1058,12 @@ impl Engine {
             next
         };
         // Only a cause that the agent cannot fix alone carries an owner fix: a missing test
-        // command and changes outside the commit scope (contract §7.2, "the handover text").
-        let owner_fix = (missing_command || next.ends_with(crate::statements::OUT_OF_SCOPE_NEXT))
-            .then(|| next.clone());
+        // command, a failed evidence push and changes outside the commit scope (contract §7.2,
+        // "the handover text").
+        let owner_fix = (missing_command
+            || code == "evidence"
+            || next.ends_with(crate::statements::OUT_OF_SCOPE_NEXT))
+        .then(|| next.clone());
         let run_dir = state::run_dir(&repo.common_dir, &st.run);
         if let Some(immediate) = Self::immediate_handover(step) {
             // The owner decides at once, and the refusal adds no try.
@@ -1077,6 +1080,7 @@ impl Engine {
                 &repo.top,
                 &run_dir,
                 step,
+                code,
                 Some(immediate.owner_fix.into()),
                 now_millis(),
             );
@@ -1110,6 +1114,7 @@ impl Engine {
                 &repo.top,
                 &run_dir,
                 step,
+                code,
                 owner_fix,
                 now_millis(),
             )),
@@ -1223,14 +1228,19 @@ impl Engine {
     /// refusal's cause depends only on the checkout. The core runs no check: the same
     /// commands would give the same result. It opens the handover at once and adds no try
     /// (contract §7.2, "Rules for `done`: an unchanged repeat"). Mutation keeps its progress
-    /// between calls, so a repeat there is not the same work.
+    /// between calls, so a repeat there is not the same work. A review fix keeps its tries,
+    /// because its last try reverts the fix.
     fn unchanged_repeat(
+        &self,
         st: &mut RunState,
         repo: &Repo,
         step: &str,
         last: Option<state::CountedRefusal>,
     ) -> Option<Refusal> {
-        if step == "mutation" {
+        // The last try of a review fix reverts the fix, so its tries all run.
+        if step == "mutation"
+            || crate::review_revert::checks_a_review_fix(repo, st, &self.table, step)
+        {
             return None;
         }
         let saved = last.filter(|saved| saved.step == step)?;

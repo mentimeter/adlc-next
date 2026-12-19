@@ -327,7 +327,9 @@ fn planning_dirty_handover_contract() {
     assert_eq!(question["id"], "handover-plan", "{packet}");
     assert_eq!(question["options"], json!(["retry", "stop"]));
     assert!(question["text"].as_str().unwrap().contains(message));
-    assert!(question["text"].as_str().unwrap().contains(next));
+    // The agent's next action stays out of the owner's question (contract §7.2, "the
+    // handover text").
+    assert!(!question["text"].as_str().unwrap().contains(next));
     let answer = ask(
         &mut serve,
         &mut id,

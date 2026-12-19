@@ -401,7 +401,12 @@ fn run_ab(
             }
             return Err(error);
         }
-        return Err(base_red(ctx, step, &a_id, commands, decision));
+        // Only the `base-proof` step names the failed base tests: the exported base check
+        // at `test-first` keeps its own refusal (contract §6, "`base-proof`: outcomes").
+        if step == "base-proof" {
+            return Err(base_red(ctx, step, &a_id, commands, decision));
+        }
+        decision.accepted()?;
     }
     tree.verify_tree(tests, false)?;
     tree.fresh()?;
