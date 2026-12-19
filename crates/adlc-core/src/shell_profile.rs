@@ -1,13 +1,14 @@
 //! The install folder on `PATH`: `setup` adds the folder of the running binary to the person's
-//! shell startup file when `PATH` does not find `adlc-next` there.
+//! shell startup file when `PATH` does not find `adlc-next` there. New terminals then find it.
 //!
-//! The file is one that both a terminal and an agent's tool shell read:
-//!
-//! - zsh: `.zshenv` in `ZDOTDIR` or the home folder. Every zsh reads it, also `zsh -c`.
-//! - bash: `.bash_profile` on macOS, `.bashrc` elsewhere.
+//! - zsh: `.zshenv` in `ZDOTDIR` or the home folder. Every zsh reads it, also the shell of an
+//!   agent tool that is not interactive.
+//! - bash: on macOS the first of `.bash_profile`, `.bash_login` and `.profile` that exists, else
+//!   `.bash_profile`; elsewhere `.bashrc`. A shell that is not interactive reads neither.
 //! - fish: `fish/conf.d/adlc-next.fish` in `XDG_CONFIG_HOME` or `~/.config`. Every fish reads it.
-//! - sh, dash, ksh and mksh: `.profile` in the home folder.
+//! - sh, dash, ksh and mksh: `.profile` in the home folder. Only a login shell reads it.
 //!
+//! The adapters do not need the line: they call the absolute path in `binary.json`.
 //! It never fails `setup`. When it cannot write, it prints the line to add.
 
 use std::ffi::OsString;
@@ -28,8 +29,10 @@ pub(crate) struct Machine<'a> {
 /// What [`add`] did.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Outcome {
-    /// `PATH` finds the running binary by name, or holds its folder.
+    /// `PATH` finds the running binary by name.
     OnPath,
+    /// `PATH` holds the folder of the running binary, but finds this other `adlc-next` first.
+    Shadowed { dir: PathBuf, other: PathBuf },
     /// The binary is a Cargo build in this target folder.
     CargoBuild(PathBuf),
     /// npm installed the binary and puts its own `adlc-next` on `PATH`.
@@ -50,6 +53,11 @@ impl Outcome {
     pub(crate) fn line(&self) -> String {
         match self {
             Outcome::OnPath => "path: ok (PATH finds adlc-next)".into(),
+            Outcome::Shadowed { dir, other } => format!(
+                "path: not changed, but PATH finds {} first. Remove it, or put {} first on PATH",
+                other.display(),
+                dir.display()
+            ),
             Outcome::CargoBuild(target) => format!(
                 "path: not changed, because this adlc-next is a Cargo build in {}. Install it, then run its setup",
                 target.display()
@@ -58,7 +66,7 @@ impl Outcome {
                 "path: not changed, because npm installed this adlc-next and puts it on PATH".into()
             }
             Outcome::Added { dir, file } => format!(
-                "path: added {} to PATH in {}. Open a new shell, and start your agent harness from it, so that their shells find adlc-next",
+                "path: added {} to PATH in {}. Open a new terminal, so that it finds adlc-next",
                 dir.display(),
                 file.display()
             ),
@@ -69,7 +77,7 @@ impl Outcome {
             ),
             Outcome::Manual { dir, why, line } => match line {
                 Some(line) => format!(
-                    "path: {} is not on PATH, and setup changed no file ({why}). Add this line to your shell startup file: {line}",
+                    "path: {} is not on PATH, and setup changed no file ({why}). For a POSIX shell, add this line to its startup file: {line}",
                     dir.display()
                 ),
                 None => format!(
@@ -116,13 +124,15 @@ pub(crate) fn add(machine: &Machine) -> Outcome {
         return Outcome::Npm;
     }
     let path = env("PATH");
-    if matches!(
-        crate::doctor::check_binary(path.clone(), exe),
-        crate::doctor::BinaryCheck::Found(_)
-    ) || path
-        .is_some_and(|path| std::env::split_paths(&path).any(|entry| same_dir(&entry, &dir)))
-    {
+    let found = crate::doctor::check_binary(path.clone(), exe);
+    if matches!(found, crate::doctor::BinaryCheck::Found(_)) {
         return Outcome::OnPath;
+    }
+    if path.is_some_and(|path| std::env::split_paths(&path).any(|entry| same_dir(&entry, &dir))) {
+        return match found {
+            crate::doctor::BinaryCheck::Different(other) => Outcome::Shadowed { dir, other },
+            _ => Outcome::OnPath,
+        };
     }
     let manual = |why: String, line: Option<String>| Outcome::Manual {
         dir: dir.clone(),
@@ -152,11 +162,16 @@ pub(crate) fn add(machine: &Machine) -> Outcome {
             posix_line(&dir, Some(&home)),
         ),
         Some("bash") => (
-            home.join(if machine.macos {
-                ".bash_profile"
+            if machine.macos {
+                // A login bash reads only the first of these that exists.
+                [".bash_profile", ".bash_login", ".profile"]
+                    .into_iter()
+                    .map(|name| home.join(name))
+                    .find(|file| file.symlink_metadata().is_ok())
+                    .unwrap_or_else(|| home.join(".bash_profile"))
             } else {
-                ".bashrc"
-            }),
+                home.join(".bashrc")
+            },
             posix_line(&dir, Some(&home)),
         ),
         Some("fish") => (
@@ -216,14 +231,16 @@ pub(crate) fn add(machine: &Machine) -> Outcome {
     }
 }
 
-/// The Cargo target folder that holds `exe`: the folder with the `CACHEDIR.TAG` file that Cargo
-/// writes into each target folder, one to three levels above the binary's folder. Cargo puts a
-/// binary in `<profile>/`, `<triple>/<profile>/` or a `deps/` folder below one of them.
+/// The Cargo target folder that holds `exe`: a folder one to three levels above the binary's
+/// folder that holds the `CACHEDIR.TAG` file of Cargo. Cargo puts a binary in `<profile>/`,
+/// `<triple>/<profile>/` or a `deps/` folder below one of them.
 fn cargo_target(exe: &Path) -> Option<PathBuf> {
     exe.ancestors()
         .skip(2)
         .take(3)
-        .find(|dir| dir.join("CACHEDIR.TAG").is_file())
+        .find(|dir| {
+            std::fs::read_to_string(dir.join("CACHEDIR.TAG")).is_ok_and(|tag| tag.contains("cargo"))
+        })
         .map(Path::to_path_buf)
 }
 
@@ -235,12 +252,13 @@ fn same_dir(entry: &Path, dir: &Path) -> bool {
 }
 
 /// The folder as shell text: `$HOME/…` below `home`, else the absolute path. `None` when the
-/// text holds a character that is special inside double quotes, or a control character.
+/// text holds a character that is special inside double quotes, the `PATH` separator `:`, or a
+/// control character.
 fn shell_text(dir: &Path, home: Option<&Path>) -> Option<String> {
     let text = dir.to_str()?;
     if text
         .chars()
-        .any(|c| matches!(c, '"' | '$' | '`' | '\\') || c.is_control())
+        .any(|c| matches!(c, '"' | '$' | '`' | '\\' | ':') || c.is_control())
     {
         return None;
     }
@@ -317,192 +335,199 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
 
+    /// What setup leaves when it writes no file.
+    #[derive(Debug, PartialEq, Eq, Clone, Copy)]
+    enum Kept {
+        OnPath,
+        Shadowed,
+        Already,
+        Cargo,
+        Manual,
+    }
+
     struct Row {
         name: &'static str,
         shell: Option<&'static str>,
         macos: bool,
-        /// Startup files before setup, below the home folder.
+        /// Startup files before setup, below the home folder. A name that ends in `/` is a folder.
         before: &'static [(&'static str, &'static str)],
         /// A startup file, below the home folder, that is a symbolic link to a file outside it.
         link: Option<&'static str>,
-        /// Extra environment, `{home}` and `{bin}` expanded.
+        /// A folder, below the home folder, that setup cannot write in.
+        locked: Option<&'static str>,
+        /// Extra environment, with `{home}`, `{bin}` and `{other}` expanded. `{other}` is a
+        /// folder with another `adlc-next`.
         env: &'static [(&'static str, &'static str)],
         /// The install folder below the home folder.
         bin: &'static str,
-        /// The startup file that setup writes once, below the home folder.
-        written: Option<&'static str>,
-        /// What the outcome is when setup does not write.
-        outcome: &'static str,
+        /// The startup file that setup writes once, below the home folder, or what it keeps.
+        result: Result<&'static str, Kept>,
     }
+
+    const ROW: Row = Row {
+        name: "",
+        shell: Some("/bin/zsh"),
+        macos: false,
+        before: &[],
+        link: None,
+        locked: None,
+        env: &[],
+        bin: ".local/bin",
+        result: Ok(".zshenv"),
+    };
 
     const ROWS: &[Row] = &[
         Row {
             name: "zsh writes .zshenv",
-            shell: Some("/bin/zsh"),
             macos: true,
             before: &[(".zshrc", "alias ll='ls -l'")],
-            link: None,
-            env: &[],
-            bin: ".local/bin",
-            written: Some(".zshenv"),
-            outcome: "added",
+            ..ROW
         },
         Row {
             name: "zsh honours ZDOTDIR",
             shell: Some("/usr/bin/zsh"),
-            macos: false,
-            before: &[],
-            link: None,
             env: &[("ZDOTDIR", "{home}/.config/zsh")],
-            bin: ".local/bin",
-            written: Some(".config/zsh/.zshenv"),
-            outcome: "added",
+            result: Ok(".config/zsh/.zshenv"),
+            ..ROW
         },
         Row {
-            name: "bash on macOS writes .bash_profile",
+            name: "bash on macOS without a login file writes .bash_profile",
             shell: Some("/bin/bash"),
             macos: true,
-            before: &[],
-            link: None,
-            env: &[],
-            bin: ".local/bin",
-            written: Some(".bash_profile"),
-            outcome: "added",
+            result: Ok(".bash_profile"),
+            ..ROW
+        },
+        Row {
+            name: "bash on macOS writes the login file that it reads",
+            shell: Some("/bin/bash"),
+            macos: true,
+            before: &[(".profile", "umask 022\n"), (".bashrc", "set -o vi\n")],
+            result: Ok(".profile"),
+            ..ROW
         },
         Row {
             name: "bash elsewhere writes .bashrc, after a last line without a newline",
             shell: Some("/bin/bash"),
-            macos: false,
             before: &[(".bashrc", "set -o vi")],
-            link: None,
-            env: &[],
-            bin: ".local/bin",
-            written: Some(".bashrc"),
-            outcome: "added",
+            result: Ok(".bashrc"),
+            ..ROW
         },
         Row {
             name: "fish writes a conf.d file in XDG_CONFIG_HOME",
             shell: Some("/usr/bin/fish"),
-            macos: false,
-            before: &[],
-            link: None,
             env: &[("XDG_CONFIG_HOME", "{home}/xdg")],
-            bin: ".local/bin",
-            written: Some("xdg/fish/conf.d/adlc-next.fish"),
-            outcome: "added",
+            result: Ok("xdg/fish/conf.d/adlc-next.fish"),
+            ..ROW
         },
         Row {
             name: "sh writes .profile",
             shell: Some("/bin/sh"),
-            macos: false,
-            before: &[],
-            link: None,
-            env: &[],
             bin: "tools/bin",
-            written: Some(".profile"),
-            outcome: "added",
+            result: Ok(".profile"),
+            ..ROW
+        },
+        Row {
+            name: "a cache folder that is not Cargo's is an install",
+            before: &[
+                (".cache/", ""),
+                (
+                    ".cache/CACHEDIR.TAG",
+                    "Signature: 8a477f597d28d172789f06886806bc55\n",
+                ),
+            ],
+            bin: ".cache/tool/bin",
+            ..ROW
         },
         Row {
             name: "a folder on PATH changes nothing",
-            shell: Some("/bin/zsh"),
-            macos: false,
-            before: &[],
-            link: None,
             env: &[("PATH", "/usr/bin:{bin}")],
-            bin: ".local/bin",
-            written: None,
-            outcome: "on-path",
+            result: Err(Kept::OnPath),
+            ..ROW
+        },
+        Row {
+            name: "another adlc-next first on PATH is named",
+            env: &[("PATH", "{other}:{bin}")],
+            result: Err(Kept::Shadowed),
+            ..ROW
         },
         Row {
             name: "a file that adds the folder already changes nothing",
-            shell: Some("/bin/zsh"),
-            macos: false,
             before: &[(".zshenv", "export PATH=\"$HOME/.local/bin:$PATH\"\n")],
-            link: None,
-            env: &[],
-            bin: ".local/bin",
-            written: None,
-            outcome: "already",
+            result: Err(Kept::Already),
+            ..ROW
         },
         Row {
             name: "a line for a binary inside the folder does not count",
-            shell: Some("/bin/zsh"),
-            macos: false,
             before: &[(
                 ".zshenv",
                 "export PATH=\"$PATH\"; alias t=$HOME/.local/bin/tool\n",
             )],
-            link: None,
-            env: &[],
-            bin: ".local/bin",
-            written: Some(".zshenv"),
-            outcome: "added",
+            ..ROW
         },
         Row {
             name: "a binary under a Cargo target folder changes nothing",
-            shell: Some("/bin/zsh"),
-            macos: false,
-            before: &[],
-            link: None,
-            env: &[],
+            before: &[
+                ("src/", ""),
+                ("src/project/", ""),
+                ("src/project/target/", ""),
+                (
+                    "src/project/target/CACHEDIR.TAG",
+                    "# This file is a cache directory tag created by cargo.\n",
+                ),
+            ],
             bin: "src/project/target/release",
-            written: None,
-            outcome: "cargo",
+            result: Err(Kept::Cargo),
+            ..ROW
         },
         Row {
             name: "an unknown shell prints the line",
             shell: Some("/usr/bin/tcsh"),
-            macos: false,
-            before: &[],
-            link: None,
-            env: &[],
-            bin: ".local/bin",
-            written: None,
-            outcome: "manual",
+            result: Err(Kept::Manual),
+            ..ROW
         },
         Row {
             name: "no SHELL prints the line",
             shell: None,
-            macos: false,
-            before: &[],
-            link: None,
-            env: &[],
-            bin: ".local/bin",
-            written: None,
-            outcome: "manual",
+            result: Err(Kept::Manual),
+            ..ROW
+        },
+        Row {
+            name: "a ZDOTDIR that is a file prints the line",
+            before: &[("not-a-folder", "")],
+            env: &[("ZDOTDIR", "{home}/not-a-folder")],
+            result: Err(Kept::Manual),
+            ..ROW
+        },
+        Row {
+            name: "a startup file that is a folder prints the line",
+            before: &[(".zshenv/", "")],
+            result: Err(Kept::Manual),
+            ..ROW
         },
         Row {
             name: "a failed write prints the line",
-            shell: Some("/bin/zsh"),
-            macos: false,
-            before: &[("not-a-folder", "")],
-            link: None,
-            env: &[("ZDOTDIR", "{home}/not-a-folder")],
-            bin: ".local/bin",
-            written: None,
-            outcome: "manual",
+            env: &[("ZDOTDIR", "{home}/locked")],
+            locked: Some("locked"),
+            result: Err(Kept::Manual),
+            ..ROW
         },
         Row {
             name: "a folder name a shell line cannot hold prints the folder",
-            shell: Some("/bin/zsh"),
-            macos: false,
-            before: &[],
-            link: None,
-            env: &[],
             bin: "odd$name/bin",
-            written: None,
-            outcome: "manual",
+            result: Err(Kept::Manual),
+            ..ROW
+        },
+        Row {
+            name: "a folder name with the PATH separator prints the folder",
+            bin: "odd:name/bin",
+            result: Err(Kept::Manual),
+            ..ROW
         },
         Row {
             name: "a symlinked startup file is not followed",
-            shell: Some("/bin/zsh"),
-            macos: false,
-            before: &[],
             link: Some(".zshenv"),
-            env: &[],
-            bin: ".local/bin",
-            written: None,
-            outcome: "manual",
+            result: Err(Kept::Manual),
+            ..ROW
         },
     ];
 
@@ -514,47 +539,63 @@ mod tests {
                 let path = entry.unwrap().path();
                 let meta = std::fs::symlink_metadata(&path).unwrap();
                 if meta.is_dir() {
-                    stack.push(path);
-                } else {
-                    let bytes = std::fs::read(&path).unwrap_or_default();
-                    found.push((path, bytes));
+                    stack.push(path.clone());
                 }
+                let bytes = std::fs::read(&path).unwrap_or_default();
+                found.push((path, bytes));
             }
         }
         found.sort();
         found
     }
 
-    // The rows run `sh`, and one makes a symbolic link.
+    fn executable(path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "#!/bin/sh\necho found\n").unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    // The rows run `sh`, make symbolic links and take write access away.
     #[cfg(unix)]
     #[test]
     fn setup_adds_the_install_folder_once_or_prints_the_line() {
+        use std::os::unix::fs::PermissionsExt;
+        let permissions_hold = !adlc_conformance::test_env::skip_when_permissions_are_ignored(
+            "the failed-write row of setup_adds_the_install_folder_once_or_prints_the_line",
+        );
         for row in ROWS {
+            if row.locked.is_some() && !permissions_hold {
+                continue;
+            }
             let scratch = crate::testutil::temp_dir("shell-profile");
             let home = scratch.path.join("home");
             let bin = home.join(row.bin);
-            std::fs::create_dir_all(&bin).unwrap();
+            let other = scratch.path.join("other");
             let exe = bin.join("adlc-next");
-            std::fs::write(&exe, "#!/bin/sh\necho found\n").unwrap();
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
-            if row.outcome == "cargo" {
-                std::fs::write(home.join("src/project/target/CACHEDIR.TAG"), "").unwrap();
-            }
+            executable(&exe);
+            executable(&other.join("adlc-next"));
             for (name, text) in row.before {
-                std::fs::write(home.join(name), text).unwrap();
+                match name.strip_suffix('/') {
+                    Some(dir) => std::fs::create_dir_all(home.join(dir)).unwrap(),
+                    None => std::fs::write(home.join(name), text).unwrap(),
+                }
             }
             let outside = scratch.path.join("dotfiles");
             if let Some(name) = row.link {
                 std::fs::write(&outside, "# kept\n").unwrap();
                 std::os::unix::fs::symlink(&outside, home.join(name)).unwrap();
             }
+            if let Some(name) = row.locked {
+                std::fs::create_dir_all(home.join(name)).unwrap();
+                std::fs::set_permissions(home.join(name), std::fs::Permissions::from_mode(0o555))
+                    .unwrap();
+            }
             let expand = |value: &str| {
                 value
                     .replace("{home}", home.to_str().unwrap())
                     .replace("{bin}", bin.to_str().unwrap())
+                    .replace("{other}", other.to_str().unwrap())
             };
             let mut env: HashMap<&str, String> = HashMap::from([
                 ("HOME", expand("{home}")),
@@ -575,8 +616,8 @@ mod tests {
             let before = files(&home);
             let outcome = add(&machine);
             let line = outcome.line();
-            match (row.written, &outcome) {
-                (Some(name), Outcome::Added { file, .. }) => {
+            match (row.result, &outcome) {
+                (Ok(name), Outcome::Added { file, .. }) => {
                     let file = file.clone();
                     assert_eq!(file, home.join(name), "{}", row.name);
                     assert!(
@@ -596,8 +637,16 @@ mod tests {
                         .filter(|line| !line.is_empty() && !line.starts_with('#'))
                         .collect();
                     assert_eq!(added.len(), 1, "{}: {text}", row.name);
-                    // A second setup changes nothing.
+                    // Every other file stays as it was.
                     let after = files(&home);
+                    let unchanged = |list: &[(PathBuf, Vec<u8>)]| -> Vec<(PathBuf, Vec<u8>)> {
+                        list.iter()
+                            .filter(|(path, _)| !file.starts_with(path))
+                            .cloned()
+                            .collect()
+                    };
+                    assert_eq!(unchanged(&after), unchanged(&before), "{}", row.name);
+                    // A second setup changes nothing.
                     assert!(
                         matches!(add(&machine), Outcome::AlreadyAdded { .. }),
                         "{}",
@@ -622,24 +671,26 @@ mod tests {
                         );
                     }
                 }
-                (None, outcome) => {
-                    let kind = match outcome {
-                        Outcome::OnPath => "on-path",
-                        Outcome::AlreadyAdded { .. } => "already",
-                        Outcome::CargoBuild(_) => "cargo",
-                        Outcome::Manual { .. } => "manual",
-                        _ => "other",
+                (Err(kept), outcome) => {
+                    let found = match outcome {
+                        Outcome::OnPath => Some(Kept::OnPath),
+                        Outcome::Shadowed { .. } => Some(Kept::Shadowed),
+                        Outcome::AlreadyAdded { .. } => Some(Kept::Already),
+                        Outcome::CargoBuild(_) => Some(Kept::Cargo),
+                        Outcome::Manual { .. } => Some(Kept::Manual),
+                        _ => None,
                     };
-                    assert_eq!(kind, row.outcome, "{}: {line}", row.name);
+                    assert_eq!(found, Some(kept), "{}: {line}", row.name);
                     assert_eq!(files(&home), before, "{}: {line}", row.name);
                     if row.link.is_some() {
                         assert_eq!(std::fs::read_to_string(&outside).unwrap(), "# kept\n");
                     }
-                    if kind == "manual" && !row.bin.contains('$') {
-                        assert!(line.contains("export PATH="), "{}: {line}", row.name);
-                    }
                 }
                 (_, outcome) => panic!("{}: {outcome:?}", row.name),
+            }
+            if let Some(name) = row.locked {
+                std::fs::set_permissions(home.join(name), std::fs::Permissions::from_mode(0o755))
+                    .unwrap();
             }
         }
     }

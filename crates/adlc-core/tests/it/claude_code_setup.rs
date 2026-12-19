@@ -156,6 +156,8 @@ fn bare_setup_without_a_terminal_sets_up_the_harnesses_it_finds() {
         let path = bed.bare_path();
         let detect = bed.run(&["setup", "--detect"], &[("PATH", path.as_str())]);
         assert!(detect.status.success(), "{detect:?}");
+        // --detect does not reach the PATH step, so it touches no shell startup file.
+        assert!(!Bed::text(&detect).contains("path:"), "{detect:?}");
         let found: Value = serde_json::from_slice(&detect.stdout).unwrap();
         let mut names = Vec::new();
         if claude {

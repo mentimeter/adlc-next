@@ -7771,26 +7771,32 @@ has a record entry:
 its harness can, and runs `setup` with those names. Inside a repository without `.adlc/config.json`, `setup` ends with
 a `next:` line that names `adlc-next init`.
 
-**The install folder on `PATH`.** After `setup` sets up the harnesses, it makes new shells find `adlc-next` by name.
-The shell of an agent tool then runs `adlc-next` too. `setup --detect` changes no file.
+**The install folder on `PATH`.** After `setup` sets up the harnesses, it makes new terminals find `adlc-next` by
+name. The folder is the folder of the running binary, with symbolic links resolved. `setup --detect` changes no file.
 
-- `setup` changes nothing when `PATH` finds the running binary or holds its folder. It also changes nothing when the
-  binary is a Cargo build or an npm install. A Cargo build has a folder with `CACHEDIR.TAG` one to three levels above
+- `setup` changes nothing when `PATH` finds the running binary. It also changes nothing when the binary is a Cargo
+  build or an npm install. A Cargo build has the `CACHEDIR.TAG` file of Cargo in a folder one to three levels above
   the folder of the binary.
-- Else it appends one line, below a comment, to the startup file of the shell that `SHELL` names. The line adds the
-  folder to `PATH` only when `PATH` does not hold it.
+- When `PATH` holds the folder but finds another `adlc-next` first, `setup` changes nothing and names that binary.
+- Else it appends one line, below a comment, to the startup file of the shell that `SHELL` names. It makes the file
+  and its folders when they are missing. The line adds the folder to `PATH` only when `PATH` does not hold it.
 - It does not add the line when a line of the file sets `PATH` with the folder already. The folder can be an absolute
   path, or a path below `$HOME` or `~`.
 
-| Shell | Startup file |
-|---|---|
-| zsh | `.zshenv` in `ZDOTDIR`, else in the home folder. Every zsh reads it, also a shell that is not interactive. |
-| bash | `.bash_profile` on macOS, `.bashrc` on other systems. |
-| fish | `fish/conf.d/adlc-next.fish` in `XDG_CONFIG_HOME`, else in `.config` in the home folder. |
-| sh, dash, ksh, mksh | `.profile` in the home folder. |
+| Shell | Startup file | Shell of an agent tool reads it |
+|---|---|---|
+| zsh | `.zshenv` in `ZDOTDIR`, else in the home folder. | Yes. Every zsh reads it. |
+| bash on macOS | The first of `.bash_profile`, `.bash_login` and `.profile` in the home folder that exists, else `.bash_profile`. A login bash reads only that file. | Not always. |
+| bash on other systems | `.bashrc` in the home folder. When `.bash_profile` exists and does not read `.bashrc`, a login bash does not read the line. | Not always. |
+| fish | `fish/conf.d/adlc-next.fish` in `XDG_CONFIG_HOME`, else in `.config` in the home folder. | Yes. Every fish reads it. |
+| sh, dash, ksh, mksh | `.profile` in the home folder. Only a login shell reads it. | Not always. |
 
-`setup` does not follow a symbolic link. For a symbolic link, another shell, no `SHELL` or `HOME`, or a failed write,
-it prints the line to add and changes no file. This never makes `setup` fail. On Windows, `setup` changes no startup
+A bash or sh that is not interactive reads no startup file. The adapters do not need the line: they call the absolute
+path in `binary.json`.
+
+`setup` does not follow a symbolic link. For a symbolic link, another shell, no `SHELL` or `HOME`, a folder name with
+`:` or a character special to the shell, or a failed write, it prints what to add and changes no file. This never
+makes `setup` fail. On Windows, `setup` changes no startup file. `disable` and `uninstall` keep the line and the fish
 file.
 
 **The harness record.** The record is the `harnesses` object of the personal settings file (§12), for example

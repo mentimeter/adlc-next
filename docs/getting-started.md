@@ -149,7 +149,7 @@ grep -F "  $ASSET" SHA256SUMS.archives | shasum -a 256 --check
 
 Only if the check prints `OK`, use the archive extraction and installation block above. On Linux, you can use
 `sha256sum --check` instead of `shasum -a 256 --check`. `adlc-next setup` adds the folder to your shell startup
-file, so that new shells find the binary.
+file when it connects a harness, so that new terminals find the binary.
 
 > **macOS may block the binary.** The binary is not signed by Apple. After you verify the download, remove the
 > quarantine flag: `xattr -d com.apple.quarantine ~/.local/bin/adlc-next`.
@@ -245,8 +245,8 @@ adlc-next setup --detect              # prints what setup finds, and changes not
   when a session starts, so run setup in a terminal before you start the session. For a cloud session, which you
   cannot restart, see [cloud sessions](../adapters/claude-code/README.md#cloud-sessions).
 - **`PATH`.** When no shell finds `adlc-next` by name, setup adds its folder to your shell startup file, for
-  example `~/.zshenv` for zsh. Setup names the file. Open a new shell, and start your harness from it, so that the
-  agent's shell finds `adlc-next` too.
+  example `~/.zshenv` for zsh. Setup names the file. Open a new terminal to use it. With zsh or fish, the agent's
+  shell finds `adlc-next` too. With bash or sh it may not, but the adapters still find the binary.
 
 Setup records each harness in your personal settings file. Doctor and `adlc-next update` then keep exactly those
 harnesses current. `setup` sets up the machine; `adlc-next init` sets up a repository.
