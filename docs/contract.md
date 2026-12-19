@@ -2293,7 +2293,8 @@ instructions. The core skips the request-text judgment for `unclear-request` onl
 
 The planner brief tells the planner where each `## Done when` item of the issue goes. It goes to a spec Done-when
 outcome, with a command check or an evidence check (§4, "Evidence checks"), or to `## Out of scope` with a reason. It
-never goes to `## Behavior choices`.
+never goes to `## Behavior choices`. When the brief is over its word limit after every other cut, the core leaves
+out this rule. The Done-when refusal at `plan` still names the evidence check form.
 
 The start judge reads the issue text too (§7.2, "The start context"):
 

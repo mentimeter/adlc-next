@@ -383,7 +383,7 @@ pub(crate) fn brief_with_issue_context(
         context,
         rules,
     } = text;
-    let render = |template| {
+    let render_with = |template, context| {
         dispatch.brief_with_context(
             run,
             folder,
@@ -397,6 +397,7 @@ pub(crate) fn brief_with_issue_context(
             },
         )
     };
+    let render = |template| render_with(template, context);
     let full = render(template);
     if word_count(&full) <= MAX_BRIEF_WORDS {
         return full;
@@ -422,18 +423,23 @@ pub(crate) fn brief_with_issue_context(
     if word_count(&shorter) <= MAX_BRIEF_WORDS {
         return shorter;
     }
-    // Last, shorten the test edit text and drop the settled-choice rule. It keeps the
+    // Then shorten the test edit text and drop the settled-choice rule. It keeps the
     // test-file globs and the build route.
-    render(
-        &template
-            .replacen(settled_choice!(), "", 1)
-            .replacen(
-                " Read tests beside changed files. Under ## Changed tests after Out of scope, list each expected existing test edit (including behavior-preserving renames):",
-                " List expected nearby test edits under ## Changed tests after Out of scope:",
-                1,
-            )
-            .replacen(build_route!(), SHORT_BUILD_ROUTE, 1),
-    )
+    let template = template
+        .replacen(settled_choice!(), "", 1)
+        .replacen(
+            " Read tests beside changed files. Under ## Changed tests after Out of scope, list each expected existing test edit (including behavior-preserving renames):",
+            " List expected nearby test edits under ## Changed tests after Out of scope:",
+            1,
+        )
+        .replacen(build_route!(), SHORT_BUILD_ROUTE, 1);
+    let last = render(&template);
+    if word_count(&last) <= MAX_BRIEF_WORDS || !context.contains(ISSUE_DONE_WHEN) {
+        return last;
+    }
+    // Last, drop the issue Done-when rule. The Done-when refusal at `plan` still names the
+    // evidence check form.
+    render_with(&template, &context.replacen(ISSUE_DONE_WHEN, "", 1))
 }
 
 /// The one command that stages and commits exactly `paths` as plan files. The plan packet
@@ -2113,6 +2119,30 @@ pub(crate) mod tests {
                 assert!(word_count(&brief) <= MAX_BRIEF_WORDS, "{brief}");
                 assert!(brief.starts_with(&context), "{brief}");
                 assert_spec_guidance(&brief, outside);
+
+                // An issue context that stays over the limit after every template cut loses
+                // the issue Done-when rule, and the brief then fits.
+                let dropped = (0..MAX_BRIEF_WORDS)
+                    .map(|n| {
+                        let context = format!("{links}{ISSUE_DONE_WHEN}{}", "context ".repeat(n));
+                        brief_with_issue_context(
+                            &dispatch,
+                            RUN,
+                            RUN,
+                            "",
+                            &path,
+                            shape,
+                            crate::steps::BriefText {
+                                template: &template,
+                                context: &context,
+                                rules: "",
+                            },
+                        )
+                    })
+                    .find(|brief| !brief.contains(ISSUE_DONE_WHEN))
+                    .expect("a long issue context drops the Done-when rule");
+                assert!(word_count(&dropped) <= MAX_BRIEF_WORDS, "{dropped}");
+                assert_spec_guidance(&dropped, outside);
             }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
