@@ -33,7 +33,9 @@ text. Remove a section that does not apply. Never invent data.
 - **Kicker.** The small line above the title names only the artifact kind, for example `Code tour`. Do not add
   "Pull request artifact" or other words to it.
 - **Links.** Link the pull request, the head commit and each issue or ticket (GitHub, Linear or other) to its remote
-  URL. When you do not know the URL, show the reference as plain text. Never invent a URL.
+  URL. When you do not know the URL, show the reference as plain text. Never invent a URL. Give every link to
+  another page `target="_blank" rel="noopener noreferrer"`. GitHub shows the artifact in a frame, and GitHub pages
+  refuse to load in a frame, so a plain link does nothing.
 - **Stats.** Keep file, addition and deletion counts small and subtle. Use thousands separators, as in `1,234`.
 - **Flow first.** Start with an inline SVG flow diagram, with a text alternative and a legend.
 - **Conditions.** Draw each condition as a diamond. Its yes branch exits early to an outcome, and its no branch
