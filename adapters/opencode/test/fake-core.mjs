@@ -94,6 +94,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     const bad = { "budget-zero": 0, "budget-fraction": 10000.5, "budget-overflow": 2147483648, "budget-string": "10000" };
     if (Object.hasOwn(bad, mode)) sendBudget(r.id, bad[mode]);
   }
+  // A done that runs until a cancel or a stop on the second process ends this process. As the core writes its
+  // done marker, the pid is on disk before the budget line, so a cancel sent after that line finds it.
+  const endable = (mode === "slow-done-cancel" || mode === "slow-done-stop") && r.op === "done";
+  if (endable) writeFileSync("done.pid", String(process.pid));
   if (r.op === "done" && r.replyBudget === true) {
     if (mode === "publication-budget") {
       sendBudget(r.id, 205000);
@@ -124,11 +128,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   // Longer than the shortened limit of the slow-confirmation test, by a wide margin.
   if (mode === "late-confirm" && r.op === "confirm") await new Promise(resolve => setTimeout(resolve, 3000));
   if (mode === "budgeted-silent-done" && r.op === "done") continue;
-  // A done that runs until a cancel on the second process ends this process.
-  if ((mode === "slow-done-cancel" || mode === "slow-done-stop") && r.op === "done") {
-    writeFileSync("done.pid", String(process.pid));
-    continue;
-  }
+  if (endable) continue;
   // A confirmed stop on the second process ends the done, as the core does.
   if (mode === "slow-done-stop" && r.op === "confirm") {
     process.kill(Number(readFileSync("done.pid", "utf8")), "SIGKILL");
