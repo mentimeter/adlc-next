@@ -1045,6 +1045,7 @@ impl Engine {
                 root_session: Some(session.to_string()),
                 builder: None,
                 builder_step: None,
+                planner: None,
                 sessions: Default::default(),
                 open: 0,
                 status: RunStatus::Open,

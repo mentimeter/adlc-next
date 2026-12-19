@@ -1139,6 +1139,19 @@ impl Engine {
                 st.builder = Some(new.clone());
                 st.builder_step = self.open_step(&st, &repo).map(|step| step.id.into());
             }
+            // A direct child that acts at a plan step is the planner: it calls `done` itself
+            // and returns to the main agent (contract §7.2, "Running planners and builders").
+            // The main agent taking the run back ends it.
+            if st.builder.as_deref() != Some(new.as_str())
+                && state::parent_of(&repo.common_dir, new).as_ref() == Some(old)
+                && self
+                    .open_step(&st, &repo)
+                    .is_some_and(|step| matches!(step.id, "plan" | "questions" | "plan-approval"))
+            {
+                st.planner = Some(new.clone());
+            } else if st.planner.as_deref() != Some(new.as_str()) {
+                st.planner = None;
+            }
             // Add the old holder too: older states lack it, and its ancestors may be newly known.
             st.include_session(&repo.common_dir, &st.session.clone());
             st.include_session(&repo.common_dir, &session);

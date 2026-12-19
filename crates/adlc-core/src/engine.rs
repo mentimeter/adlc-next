@@ -1031,7 +1031,7 @@ impl Engine {
             if let Some(open) = st.questions.iter_mut().find(|q| q.id == id) {
                 open.options = vec![crate::tool_ignore::ACCEPT.into(), "stop".into()];
             }
-            let next = if Self::is_builder_session(st) {
+            let next = if Self::is_subagent_holder(st) {
                 crate::build_steps::HAND_BACK.into()
             } else {
                 handover::agent_next_with(&id, &text, "accept or stop")
@@ -1299,11 +1299,22 @@ impl Engine {
             && st.root_session.as_deref() != Some(st.session.as_str())
     }
 
-    /// The `next` action after opening a handover question. A builder subagent cannot
-    /// talk to the owner, so it returns to the main agent immediately instead of seeing
-    /// the owner handover prompt.
+    /// Whether the run's holder is the planner subagent that adopted it at a plan step.
+    pub(crate) fn is_planner_session(st: &RunState) -> bool {
+        st.planner.as_deref() == Some(st.session.as_str())
+            && st.root_session.as_deref() != Some(st.session.as_str())
+    }
+
+    /// Whether the run's holder is a builder or planner subagent. Neither talks to the owner.
+    pub(crate) fn is_subagent_holder(st: &RunState) -> bool {
+        Self::is_builder_session(st) || Self::is_planner_session(st)
+    }
+
+    /// The `next` action after opening a handover question. A builder or planner subagent
+    /// cannot talk to the owner, so it returns to the main agent immediately instead of
+    /// seeing the owner handover prompt.
     fn handover_next(st: &RunState, id: &str, text: &str) -> String {
-        if Self::is_builder_session(st) {
+        if Self::is_subagent_holder(st) {
             crate::build_steps::HAND_BACK.into()
         } else {
             handover::agent_next(id, text)
@@ -2059,14 +2070,14 @@ const NO_OPEN_QUESTIONS: &str = "No planner question is open and no answer needs
 
 /// The `questions` instruction after the eval policy answered the planner
 /// questions.
-const EVAL_ANSWERED: &str = "The eval policy answered the planner questions. Do not ask a person. Dispatch the planner to link each answer to a changed specSection, to an unchanged specSection that already states it with confirms: true, or noChange: true. When the planner returns, commit the changed plan files from the repository root with `git add -- <paths> && git commit -m \"chore(plan): update plan files\" -- <paths>`, then call done. After any other refusal, fix the plan files, commit them the same way and call done again. On uncommitted-changes, follow its commit instructions, then call done again.";
+const EVAL_ANSWERED: &str = "The eval policy answered the planner questions. Do not ask a person. Dispatch the planner to link each answer to a changed specSection, to an unchanged specSection that already states it with confirms: true, or noChange: true. The planner commits and calls done itself; when it returns, call next. If the step is still questions after the planner returns, commit the changed plan files from the repository root with `git add -- <paths> && git commit -m \"chore(plan): update plan files\" -- <paths>`, then call done. After any other refusal, fix the plan files, commit them the same way and call done again. On uncommitted-changes, follow its commit instructions, then call done again.";
 
 /// The `plan-approval` instruction after the eval policy approved the plan.
 const EVAL_APPROVED: &str = "The eval policy approved the plan. Do not ask a person and do not dispatch the planner. Call done.";
 
 /// The `questions` instruction after the human gate policy answered the planner
 /// questions.
-const POLICY_ANSWERED: &str = "The human gate policy answered the planner questions with their recommendations. Do not ask a person about them. Dispatch the planner to link each answer to a changed specSection, to an unchanged specSection that already states it with confirms: true, or noChange: true. When the planner returns, commit the changed plan files from the repository root with `git add -- <paths> && git commit -m \"chore(plan): update plan files\" -- <paths>`, then call done. After any other refusal, fix the plan files, commit them the same way and call done again. On uncommitted-changes, follow its commit instructions, then call done again.";
+const POLICY_ANSWERED: &str = "The human gate policy answered the planner questions with their recommendations. Do not ask a person about them. Dispatch the planner to link each answer to a changed specSection, to an unchanged specSection that already states it with confirms: true, or noChange: true. The planner commits and calls done itself; when it returns, call next. If the step is still questions after the planner returns, commit the changed plan files from the repository root with `git add -- <paths> && git commit -m \"chore(plan): update plan files\" -- <paths>`, then call done. After any other refusal, fix the plan files, commit them the same way and call done again. On uncommitted-changes, follow its commit instructions, then call done again.";
 
 /// The `plan-approval` instruction after the human gate policy approved the plan.
 const POLICY_APPROVED: &str = "The human gate policy approved the plan by rules; no person approved it. Do not ask a person and do not dispatch the planner. Call done.";

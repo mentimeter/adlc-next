@@ -465,8 +465,8 @@ fn committed_duplicate_signal_key_is_refused_before_sealing() {
     );
 }
 
-/// Contract 7.2, "The commit flow for a new plan": the planner returns uncommitted, the
-/// coordinator commits with the packet's command and the first `done` passes.
+/// Contract 7.2, "The commit flow for a new plan": when the planner returns without a passing
+/// `done`, the coordinator commits with the packet's command and the first `done` passes.
 #[test]
 fn plan_step_that_follows_the_brief_passes_done_first() {
     let (repo, mut serve, started) = start_shape_plan("plan-follows-brief", true);
@@ -476,10 +476,7 @@ fn plan_step_that_follows_the_brief_passes_done_first() {
     let base = git(&repo, &["rev-parse", "HEAD"]);
     let instruction = started["instruction"].as_str().unwrap();
     let brief = started["dispatch"]["brief"].as_str().unwrap();
-    assert!(
-        brief.contains("Return uncommitted; coordinator commits, calls done."),
-        "{brief}"
-    );
+    assert!(brief.contains("call done, fix refusals."), "{brief}");
     let commit_at = instruction
         .find("commit the run folder")
         .unwrap_or_else(|| panic!("{instruction}"));
@@ -508,7 +505,7 @@ fn plan_step_that_follows_the_brief_passes_done_first() {
     );
 }
 
-/// Contract 7.2, "The commit flow for a new plan": the coordinator commits before each
+/// Contract 7.2, "The commit flow for a new plan": whoever calls `done` commits before each
 /// `done`. A step-check refusal after a commit means fix, commit again and call `done`
 /// again; an uncommitted fix never counts.
 #[test]
@@ -521,13 +518,11 @@ fn coordinator_commits_before_each_plan_done() {
     let instruction = started["instruction"].as_str().unwrap();
     let brief = started["dispatch"]["brief"].as_str().unwrap();
     assert!(
-        instruction.contains("When the planner returns, commit the run folder"),
+        instruction
+            .contains("If the step is still plan, do not dispatch again: commit the run folder"),
         "{instruction}"
     );
-    assert!(
-        brief.contains("Return uncommitted; coordinator commits, calls done."),
-        "{brief}"
-    );
+    assert!(brief.contains("call done, fix refusals."), "{brief}");
     assert!(instruction.contains("After any other refusal, fix the plan files, commit them"));
     // The planner fills the brief's ticket shape and keeps its run fields.
     let mut draft = brief_shape(&started);

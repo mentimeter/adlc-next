@@ -362,7 +362,7 @@ fn planning_dirty_handover_contract() {
 /// front. It is the command the `uncommitted-changes` refusal gives, with the run folder in
 /// place of the listed paths, and it commits the plan files so that `done` passes. An agent
 /// that calls `done` before it commits gets that refusal; the plan files never count
-/// uncommitted. `plan_brief_commit_order_contract` checks the commit-first order.
+/// uncommitted. `planner_commits_and_calls_done_contract` checks the commit-first order.
 #[test]
 fn plan_packet_commit_command_contract() {
     let Some(bin) = core::bin_or_skip("plan_packet_commit_command_contract") else {
@@ -447,12 +447,24 @@ fn plan_packet_commit_command_contract() {
     assert_ne!(passed["step"], "plan", "{passed}");
 }
 
-/// Contract 7.2, "The commit flow for a new plan": the planner brief and the `plan`
-/// instruction both say that the coordinator commits before `done`. A coordinator that
-/// commits the planner's files with the packet's command passes `done` on the first call.
+/// Like [`ask`], from another session of the run tree.
+fn ask_as(serve: &mut Serve, id: &mut u32, session: &str, op: &str, mut extra: Value) -> Value {
+    *id += 1;
+    extra["id"] = json!(*id);
+    extra["session"] = json!(session);
+    extra["op"] = json!(op);
+    serve
+        .ask(&extra.to_string(), Duration::from_secs(10))
+        .unwrap()
+}
+
+/// Contract 7.2, "The commit flow for a new plan" and "Running planners and builders": the
+/// planner commits and calls `done` itself. A refusal goes to the planner, which fixes the
+/// plan in its own session and gets no nudge at its turn end. After a passing `done` the
+/// planner is told to return, and the main agent takes the run back with `next`.
 #[test]
-fn plan_brief_commit_order_contract() {
-    let Some(bin) = core::bin_or_skip("plan_brief_commit_order_contract") else {
+fn planner_commits_and_calls_done_contract() {
+    let Some(bin) = core::bin_or_skip("planner_commits_and_calls_done_contract") else {
         return;
     };
     let repo = fixture::Repo::new();
@@ -475,24 +487,35 @@ fn plan_brief_commit_order_contract() {
     let run_folder = adlc_evidence::run_folder::name(run, None);
     let folder = format!(".adlc/changes/{run_folder}");
     let brief = started["dispatch"]["brief"].as_str().unwrap();
-    assert!(
-        brief.contains("Return uncommitted; coordinator commits, calls done."),
-        "{brief}"
-    );
+    assert!(brief.contains("call done"), "{brief}");
     let instruction = started["instruction"].as_str().unwrap();
-    let commit_at = instruction
-        .find("When the planner returns, commit the run folder")
-        .unwrap_or_else(|| panic!("{instruction}"));
-    let done_at = instruction
-        .find("then call done")
-        .unwrap_or_else(|| panic!("{instruction}"));
-    assert!(commit_at < done_at, "{instruction}");
     let packet_command = instruction
         .split("For the whole run folder, that command is `")
         .nth(1)
         .and_then(|rest| rest.split('`').next())
         .unwrap_or_else(|| panic!("no commit command in the plan packet: {instruction}"))
         .to_owned();
+    let commit = || {
+        let out = std::process::Command::new("sh")
+            .current_dir(&repo.0)
+            .args(["-c", &packet_command])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{packet_command}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    // The planner is a child of the main session.
+    let seen = ask_as(
+        &mut serve,
+        &mut id,
+        "planner",
+        "tool-before",
+        json!({"parentSession":"owner","tool":"read","args":{}}),
+    );
+    assert_eq!(seen["decision"], "allow", "{seen}");
     // The planner fills the brief's ticket shape and keeps its run fields.
     let start = brief.find("{\"schema\"").expect("inline ticket shape");
     let mut ticket: Value = serde_json::Deserializer::from_str(&brief[start..])
@@ -506,24 +529,68 @@ fn plan_brief_commit_order_contract() {
     let change = repo.0.join(&folder);
     std::fs::create_dir_all(&change).unwrap();
     std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
+    std::fs::write(change.join("spec.md"), "# Incomplete\n").unwrap();
+    commit();
+
+    // A refused `done` goes to the planner, which keeps working in its own session.
+    let refused = ask_as(&mut serve, &mut id, "planner", "done", json!({}));
+    assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+    let next = refused["refusal"]["next"].as_str().unwrap();
+    assert!(!next.contains("Return to the main agent"), "{refused}");
+    let packet = ask_as(&mut serve, &mut id, "planner", "next", json!({}));
+    assert_eq!(packet["dispatch"], Value::Null, "{packet}");
+    assert!(
+        packet["instruction"]
+            .as_str()
+            .unwrap()
+            .starts_with("Continue as the planner in this session"),
+        "{packet}"
+    );
+    // The planner's turn end is no reminder: the main agent takes over.
+    let ended = ask_as(&mut serve, &mut id, "planner", "turn-ended", json!({}));
+    assert_eq!(ended["nudge"], Value::Null, "{ended}");
+
     std::fs::write(
         change.join("spec.md"),
         include_str!("../../../adlc-ticket/tests/fixtures/specs/listed.md"),
     )
     .unwrap();
-    let out = std::process::Command::new("sh")
-        .current_dir(&repo.0)
-        .args(["-c", &packet_command])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{packet_command}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let passed = ask(&mut serve, &mut id, "done", json!({}));
+    commit();
+    let mut passed = ask_as(&mut serve, &mut id, "planner", "done", json!({}));
     assert_eq!(passed["ok"], true, "{passed}");
     assert_ne!(passed["step"], "plan", "{passed}");
+    // The planner keeps calling `done` while the plan steps wait for it, and returns once
+    // the owner must answer.
+    for _ in 0..3 {
+        let continues = passed["instruction"]
+            .as_str()
+            .unwrap()
+            .starts_with("Continue as the planner");
+        if !continues {
+            break;
+        }
+        passed = ask_as(&mut serve, &mut id, "planner", "done", json!({}));
+        assert_eq!(passed["ok"], true, "{passed}");
+    }
+    assert_eq!(passed["dispatch"], Value::Null, "{passed}");
+    assert!(
+        passed["instruction"]
+            .as_str()
+            .unwrap()
+            .starts_with("Return to the main agent"),
+        "{passed}"
+    );
+
+    // The main agent takes the run back and gets the normal packet.
+    let back = ask(&mut serve, &mut id, "next", json!({}));
+    assert_eq!(back["ok"], true, "{back}");
+    assert!(
+        !back["instruction"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Return to the main agent"),
+        "{back}"
+    );
 }
 
 /// Contract 7.2: a plan-rules refusal with only new problems adds no try, at
