@@ -302,6 +302,26 @@ pub fn read_logs(common_dir: &Path) -> Result<Vec<Vec<Value>>, Refusal> {
     Ok(logs)
 }
 
+/// The `log.jsonl` of each run folder, newest change first, read one at a time as the caller
+/// asks for it. Best effort: a root or a log that cannot be read, or a link, adds nothing. A
+/// caller that needs only the latest runs then reads only those.
+pub(crate) fn newest_logs(common_dir: &Path) -> impl Iterator<Item = Vec<Value>> {
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = run_folders(common_dir)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(_, dir)| {
+            let file = dir.join("log.jsonl");
+            let meta = std::fs::symlink_metadata(&file).ok()?;
+            (meta.is_file()).then_some((meta.modified().ok()?, file))
+        })
+        .collect();
+    files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    files.into_iter().filter_map(|(_, file)| {
+        let bytes = read_run_file(&file).ok()??;
+        Some(log_entries(&String::from_utf8_lossy(&bytes)))
+    })
+}
+
 /// The entries of a log's text. A line that is not a JSON object counts as no line.
 pub fn log_entries(text: &str) -> Vec<Value> {
     text.lines()
@@ -394,7 +414,7 @@ impl RunTime {
 }
 
 /// The value at percentile `p` of sorted values, by nearest rank. `None` without values.
-fn percentile(sorted: &[u64], p: u64) -> Option<u64> {
+pub(crate) fn percentile(sorted: &[u64], p: u64) -> Option<u64> {
     let rank = (sorted.len() as u64 * p).div_ceil(100).max(1);
     sorted.get(usize::try_from(rank).ok()? - 1).copied()
 }

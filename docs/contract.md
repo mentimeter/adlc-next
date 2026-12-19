@@ -10085,15 +10085,38 @@ cut at the end with the shortening mark. The width rules for Request apply to Se
 **The Phase column.** Phase shows the run's percentage, then the step's phase label. An example is
 `5% · P4 Build`. A stopped run shows `stopped`.
 
-The percentage counts the completed steps and an estimated part of the open step, so it moves while the step runs.
+The percentage is the part of the run's expected time that is done, so it moves while the step runs.
+[`run_part`](../crates/adlc-core/src/dashboard/mod.rs) computes it. The progress is a display only. No check, gate
+or reply of a run reads it.
 
-- The part is `elapsed / (elapsed + typical)`. It is a half at the typical time and stays below a whole until the
-  step closes. [`step_part`](../crates/adlc-core/src/dashboard/mod.rs) computes it.
-- `elapsed` is the time since the open step started. The clock runs while the run is working or waiting. In any other
-  state it stops at the last event.
-- `typical` is the median wall time of the step in the repository's run logs, as `stats` gives it. Without such a
-  time it is 10 minutes. The dashboard reads the logs again at most once a minute.
-- A done run shows 100. The JSON `progress` keeps the completed-step count only.
+- Each step of the schedule weighs its typical time, at least 1 second. A step without a typical time weighs 10
+  minutes. [`step_weights`](../crates/adlc-core/src/dashboard/mod.rs) gives the weights.
+- The completed steps count whole. The open step counts its part.
+- The percentage is the sum of the counted weights divided by the sum of all weights.
+
+**Typical time.** [`Typical`](../crates/adlc-core/src/typical_times.rs) gives the typical time of each step.
+
+- It counts the latest 20 finished runs of the repository, newest log change first. A stopped or open run counts in
+  no time, because its visits were cut short or still run.
+- A visit's active time is its wall time (§7.2, "`status`: timing") without the time the run waited for the owner in
+  it.
+- The first visit of a step in a run and the later visits are separate. A later visit is a step id that occurs earlier
+  in the schedule, such as a build in a feedback round. A later visit without a typical time of its own takes the time
+  of the first visit.
+- The typical time is the median, as `stats` takes it. The dashboard reads the logs again at most once a minute.
+
+**The part of the open step.** [`step_part`](../crates/adlc-core/src/dashboard/mod.rs) computes it in thousandths.
+
+- `elapsed` is the active time of the open step since it started. The clock runs while the run works. While the run
+  waits for the owner, it stops at the start of the wait. In any other state it stops at the last event. Ended owner
+  waits of the step do not count.
+- `expected` is the typical time of the step. While a `done` check of the open step runs, `expected` is `elapsed` plus
+  the time that the check has left: `mutants.leftMs` of `runningCheck` when it is present, else `estimate.leftMs`
+  (§7.2, "`status`: a running check").
+- Up to `expected`, the part rises in a straight line to 900. After it, the part is
+  `900 + 99 × (elapsed − expected) / elapsed`. It stays below 1000 until the step closes.
+
+A done run shows 100. The JSON `progress` keeps the completed-step count only.
 
 The phase label is fixed for each step. It does not depend on which steps the run skips, so `P4` is always the build.
 It is the label of the session title, from the one step-to-phase table (§12, "Phases in titles"). A step with no

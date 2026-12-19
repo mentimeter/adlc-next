@@ -76,35 +76,219 @@ fn line_height_skips_hyperlink_escapes() {
 }
 
 #[test]
-fn the_open_step_fills_with_its_time_and_never_closes_itself() {
+fn the_open_step_fills_with_its_active_time_and_never_closes_itself() {
     let min = 60 * 1000;
-    let times = |step_since, last_event| Times {
+    let times = |step_since, last_event, owner_wait, waiting_since| Times {
         started: 1,
         last_event,
         step_since,
-        waiting_since: None,
+        step_owner_wait: owner_wait,
+        waiting_since,
         finished: None,
     };
-    // (state, step_since, last_event, now, typical, part)
-    for (state, since, last, now, typical, part) in [
-        (State::Working, 1, 1, 1, None, 0),
-        (State::Working, 1, 1, 1 + 5 * min, None, 333),
-        (State::Working, 1, 1, 1 + 10 * min, None, 500),
-        (State::Waiting, 1, 1, 1 + 30 * min, None, 750),
-        (State::Working, 1, 1, 1 + 2 * min, Some(2 * min), 500),
-        (State::Working, 1, 1, 1 + 3 * min, Some(min), 750),
-        (State::Working, 1, 1, u64::MAX, Some(1), 999),
-        (State::Working, 1, 1, 1 + 5 * min, Some(0), 333),
-        (State::Working, 0, 1, 1 + 5 * min, None, 0),
-        (State::Stalled, 1, 1 + 10 * min, 1 + 99 * min, None, 500),
-        (State::Failed, 1, 1 + 10 * min, 1 + 99 * min, None, 500),
-        (State::Idle, 1, 1 + 10 * min, 1 + 14 * min, None, 500),
+    // (state, step_since, last_event, owner wait, waiting since, now, typical, part)
+    for (state, since, last, wait, waiting, now, typical, part) in [
+        (State::Working, 1, 1, 0, None, 1, None, 0),
+        (State::Working, 1, 1, 0, None, 1 + 5 * min, None, 450),
+        (State::Working, 1, 1, 0, None, 1 + 10 * min, None, 900),
+        (State::Waiting, 1, 1, 0, None, 1 + 30 * min, None, 966),
+        (
+            State::Working,
+            1,
+            1,
+            0,
+            None,
+            1 + 2 * min,
+            Some(2 * min),
+            900,
+        ),
+        (State::Working, 1, 1, 0, None, 1 + 3 * min, Some(min), 966),
+        (State::Working, 1, 1, 0, None, u64::MAX, Some(1), 998),
+        (State::Working, 1, 1, 0, None, 1 + 5 * min, Some(0), 450),
+        (State::Working, 0, 1, 0, None, 1 + 5 * min, None, 0),
+        (
+            State::Stalled,
+            1,
+            1 + 10 * min,
+            0,
+            None,
+            1 + 99 * min,
+            None,
+            900,
+        ),
+        (
+            State::Failed,
+            1,
+            1 + 10 * min,
+            0,
+            None,
+            1 + 99 * min,
+            None,
+            900,
+        ),
+        (
+            State::Idle,
+            1,
+            1 + 10 * min,
+            0,
+            None,
+            1 + 14 * min,
+            None,
+            900,
+        ),
+        // A wait for the owner stops the clock at its start.
+        (
+            State::Waiting,
+            1,
+            1,
+            0,
+            Some(1 + 4 * min),
+            1 + 30 * min,
+            None,
+            360,
+        ),
+        // An ended wait for the owner is not active time.
+        (State::Working, 1, 1, 3 * min, None, 1 + 5 * min, None, 180),
     ] {
-        let elapsed = step_elapsed(state, &times(since, last), now);
+        let elapsed = step_elapsed(state, &times(since, last, wait, waiting), now);
         assert_eq!(
             step_part(elapsed, typical),
             part,
-            "{state:?} since {since} last {last} now {now} typical {typical:?}"
+            "{state:?} since {since} last {last} wait {wait} waiting {waiting:?} now {now} typical {typical:?}"
+        );
+    }
+    // The log gives the ended owner waits of the open step only.
+    let mut st = sample();
+    st.questions.clear();
+    let line = |ts: u64, step: &str, waiting: &str| json!({"ts": ts, "request": {"op": "next"}, "reply": {"ok": true, "step": step, "waitingFor": waiting}});
+    // (name, log, owner wait of the open step)
+    for (name, entries, wait) in [
+        ("no wait", vec![line(10, "build", "agent")], 0),
+        (
+            "an ended wait",
+            vec![
+                line(10, "build", "agent"),
+                line(20, "build", "owner"),
+                line(50, "build", "agent"),
+            ],
+            30,
+        ),
+        (
+            "a wait of an earlier step",
+            vec![
+                line(10, "plan", "owner"),
+                line(50, "plan", "agent"),
+                line(60, "build", "agent"),
+            ],
+            0,
+        ),
+        (
+            "a wait that ends with the next step",
+            vec![
+                line(10, "plan", "agent"),
+                line(20, "plan", "owner"),
+                line(50, "build", "agent"),
+            ],
+            0,
+        ),
+    ] {
+        let facts = derive::LogFacts::from_entries(&st, &entries);
+        assert_eq!(facts.step_owner_wait, wait, "{name}");
+    }
+}
+
+#[test]
+fn the_run_fills_by_the_typical_time_of_its_steps() {
+    let min = 60 * 1000;
+    let now = 1_000 * min;
+    let typical = crate::typical_times::Typical {
+        first: BTreeMap::from([
+            ("plan".to_string(), min),
+            ("build".to_string(), 7 * min),
+            ("review".to_string(), 2 * min),
+            ("tiny".to_string(), 0),
+        ]),
+        later: BTreeMap::from([("build".to_string(), min)]),
+    };
+    let row = |steps: &[&str], open: usize, elapsed: u64, check: Option<Value>| {
+        let mut row = unreadable(
+            &Repository {
+                found: true,
+                name: "repo".into(),
+                common_dir: PathBuf::from("/nowhere"),
+            },
+            "T-1".into(),
+        );
+        row.state = State::Working;
+        row.steps = steps.iter().map(|s| s.to_string()).collect();
+        row.step = Some(Step {
+            index: open,
+            label: "P?".into(),
+            id: steps[open].into(),
+        });
+        row.progress = Progress {
+            done: open,
+            total: steps.len(),
+        };
+        row.times.step_since = now - elapsed;
+        row.times.last_event = now - elapsed;
+        row.running_check = check;
+        row
+    };
+    let weights: Vec<String> = ["plan", "build", "review", "build", "tiny", "new"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    assert_eq!(
+        step_weights(&weights, &typical),
+        vec![min, 7 * min, 2 * min, min, STEP_LEAST, STEP_TYPICAL],
+        "a later visit, a step without time and an unknown step"
+    );
+    let three = ["plan", "build", "review"];
+    // (name, open step, its active time, running check, part of the run)
+    for (name, open, elapsed, check, part) in [
+        ("the start", 0, 0, None, Some(0)),
+        // plan is whole (1 of 10 min) and build is at 9/10 of its 7 min.
+        ("build at its typical time", 1, 7 * min, None, Some(730)),
+        ("review at its start", 2, 0, None, Some(800)),
+        (
+            "a running check with time left",
+            1,
+            2 * min,
+            Some(
+                json!({"step": "build", "stepIndex": 1, "estimate": {"ms": 4 * min, "leftMs": 2 * min}}),
+            ),
+            // build is at half of 9/10 of 2 + 2 min: (1000 + 7 × 450) / 10.
+            Some(415),
+        ),
+        (
+            "the mutant pace wins over the estimate",
+            1,
+            2 * min,
+            Some(
+                json!({"step": "build", "mutants": {"leftMs": 0}, "estimate": {"leftMs": 9 * min}}),
+            ),
+            Some(730),
+        ),
+        (
+            "a check of another step counts in no time",
+            1,
+            7 * min,
+            Some(json!({"step": "review", "estimate": {"leftMs": 0}})),
+            Some(730),
+        ),
+        (
+            "a check of another visit counts in no time",
+            1,
+            7 * min,
+            Some(json!({"step": "build", "stepIndex": 3, "estimate": {"leftMs": 0}})),
+            Some(730),
+        ),
+    ] {
+        assert_eq!(
+            run_part(&row(&three, open, elapsed, check), &typical, now),
+            part,
+            "{name}"
         );
     }
 }

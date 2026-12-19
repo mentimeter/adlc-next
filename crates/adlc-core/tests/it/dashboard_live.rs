@@ -33,6 +33,7 @@ fn row(n: usize, state: State) -> Row {
             started: 1,
             last_event: n as u64,
             step_since: 1,
+            step_owner_wait: 0,
             waiting_since: None,
             finished: None,
         },
@@ -61,7 +62,7 @@ fn row(n: usize, state: State) -> Row {
             cwd: PathBuf::from("/example"),
         }),
         branch_url: None,
-        step_part: 0,
+        run_part: None,
     }
 }
 fn snapshot(rows: Vec<Row>) -> Dashboard {
@@ -1500,7 +1501,7 @@ fn expanded_content_shows_sections_with_the_request_progress_and_linked_places()
     let mut view = View::new(
         snapshot(vec![Row {
             branch_url: None,
-            step_part: 0,
+            run_part: None,
             ..first.clone()
         }]),
         false,

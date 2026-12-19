@@ -80,6 +80,7 @@ fn snapshot() -> Dashboard {
                     started: 0,
                     last_event: NOW - 60_000,
                     step_since: NOW - 60_000,
+                    step_owner_wait: 0,
                     waiting_since: None,
                     finished: None,
                 },
@@ -101,7 +102,7 @@ fn snapshot() -> Dashboard {
                 folder: None,
                 open: None,
                 branch_url: None,
-                step_part: 0,
+                run_part: None,
             }
         })
         .collect();
