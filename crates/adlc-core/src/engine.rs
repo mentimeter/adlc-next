@@ -1170,9 +1170,11 @@ impl Engine {
     }
 
     /// A plan-rules refusal adds no try when none of its problems was seen at
-    /// this step since the last `retry`. At most `FREE_PLAN_REFUSALS` per step.
+    /// this step since the last `retry`. At most `FREE_PLAN_REFUSALS` per step. The
+    /// existing-tests hint that rides on it is not one of its problems.
     fn free_plan_refusal(st: &mut RunState, step: &str, message: &str) -> bool {
-        let prints = handover::fingerprints(message);
+        let plan_lines = crate::affected_tests::without_hint(message);
+        let prints = handover::fingerprints(&plan_lines);
         let problems = st.plan_problems.entry(step.into()).or_default();
         let new = !prints.is_empty() && prints.is_disjoint(&problems.seen);
         problems.seen.extend(prints);
