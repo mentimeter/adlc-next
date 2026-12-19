@@ -38,8 +38,11 @@ The registry binds only to loopback and has no outside dependencies.
 - Only a pushed `v<version>` tag can publish. The tag must point to a commit on `main`.
 - The full CI suite must have passed on the tagged commit, in a push to `main`, a merge queue run or a manual CI run.
   Pull requests run only the tests that their changes can affect, so their runs do not count. The `full-ci` job
-  waits for a run that is still going, and stops the release before any build when no such run passed. Run the CI
-  workflow by hand on `main` when a newer push cancelled the run of the tagged commit.
+  waits for a run that is still going, and stops the release before any build when no such run passed.
+- When the tagged commit has no passed full run, for example because a newer push cancelled it or a push of several
+  commits ran CI only on the last one, run CI by hand on the tag: `gh workflow run ci.yml --ref <tag>`. A manual run
+  tests the head of the ref it gets, so a run on `main` would test another commit. When it has passed, rerun the
+  release.
 - A pull request runs the workflow only when release files change. It builds only the
   Linux targets and skips npm packing. Run it by hand on the branch to check all three targets.
 - The workflow uses npm trusted publishing, not a stored npm token.

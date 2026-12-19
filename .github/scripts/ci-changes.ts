@@ -145,8 +145,14 @@ export function withDependents(workspace: Workspace, start: Iterable<string>): s
   return [...seen].sort();
 }
 
+// Whether a CI run of this event tests everything. Only a pull request selects tests, so the release gate
+// (release-gate.ts) uses the same rule to decide which runs count as full.
+export function isFullRun(event: string): boolean {
+  return event !== "pull_request";
+}
+
 export function plan(event: string, files: string[], workspace: Workspace): Plan {
-  if (event !== "pull_request") return everything(`A ${event || "manual"} run tests every crate.`);
+  if (isFullRun(event)) return everything(`A ${event || "manual"} run tests every crate.`);
   // An empty diff gives no evidence, so run every job.
   if (files.length === 0) return everything("The diff is empty.");
   const self = files.find((file) => SELF.includes(file));
