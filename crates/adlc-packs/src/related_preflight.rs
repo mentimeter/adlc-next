@@ -77,7 +77,11 @@ fn sha256(bytes: &[u8]) -> String {
 /// selection"). A Cargo command keeps only the packages that own the files and adds their
 /// targets, so a plan can build less than the configured command. A file that cannot be
 /// narrowed alone, such as a test data file, is left out. A scope with no such file has no entry.
-fn narrowed_commands(top: &Path, run_dir: &Path, files: &[String]) -> Result<Vec<Value>, PackError> {
+fn narrowed_commands(
+    top: &Path,
+    run_dir: &Path,
+    files: &[String],
+) -> Result<Vec<Value>, PackError> {
     if files.is_empty() {
         return Ok(Vec::new());
     }
@@ -238,13 +242,37 @@ mod tests {
             ".adlc/config.json",
             r#"{"test":{"command":"cargo test --workspace --offline","scopes":[{"paths":["crates/**","testdata/**"],"command":"cargo test --offline -p base -p demo"},{"paths":["web/**"],"command":"npx vitest run"}],"dataFiles":["testdata/*.jsonl"]}}"#,
         );
-        put(&top, "Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\n");
-        put(&top, "crates/base/Cargo.toml", "[package]\nname = \"base\"\n");
+        put(
+            &top,
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"crates/*\"]\n",
+        );
+        put(
+            &top,
+            "crates/base/Cargo.toml",
+            "[package]\nname = \"base\"\n",
+        );
         put(&top, "crates/base/tests/it/main.rs", "mod wire;\n");
-        put(&top, "crates/base/tests/it/wire.rs", "#[test]\nfn wire() {}\n");
-        put(&top, "crates/demo/Cargo.toml", "[package]\nname = \"demo\"\n");
-        put(&top, "crates/demo/tests/it/main.rs", "mod flow;\nmod support;\n");
-        put(&top, "crates/demo/tests/it/flow.rs", "#[test]\nfn flow() { support::f(); }\n");
+        put(
+            &top,
+            "crates/base/tests/it/wire.rs",
+            "#[test]\nfn wire() {}\n",
+        );
+        put(
+            &top,
+            "crates/demo/Cargo.toml",
+            "[package]\nname = \"demo\"\n",
+        );
+        put(
+            &top,
+            "crates/demo/tests/it/main.rs",
+            "mod flow;\nmod support;\n",
+        );
+        put(
+            &top,
+            "crates/demo/tests/it/flow.rs",
+            "#[test]\nfn flow() { support::f(); }\n",
+        );
         put(&top, "crates/demo/tests/it/support.rs", "pub fn f() {}\n");
         put(&top, "crates/demo/tests/plan.rs", "#[test]\nfn plan() {}\n");
         put(&top, "testdata/cases.jsonl", "{}\n");
@@ -280,11 +308,7 @@ mod tests {
                 &[plan, flow],
                 json!([{"command": "cargo test --offline -p demo --test plan --test it", "paths": [plan, flow]}]),
             ),
-            (
-                "a test data file has no narrowed form",
-                &[data],
-                json!([]),
-            ),
+            ("a test data file has no narrowed form", &[data], json!([])),
             (
                 "a test data file is left out of the narrowed command",
                 &[flow, data],
