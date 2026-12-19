@@ -320,6 +320,30 @@ fn a_global_config_write_fails_and_leaves_the_fixture_identity_as_it_is() {
     assert_eq!(author, FIXTURE_GIT_NAME);
 }
 
+/// Fixture origins name synthetic repositories on github.com. Git in a test child sends such a
+/// call to a loopback proxy that refuses it at once, so a slow network cannot stall a core reply.
+#[test]
+fn git_in_a_test_child_never_reaches_github() {
+    let scratch = target_scratch!("test-env-offline-github");
+    for (label, mut command) in [
+        ("isolated", adlc_conformance::core::isolated_command("git")),
+        ("clean", adlc_conformance::core::clean_command("git")),
+    ] {
+        let output = command
+            .current_dir(&scratch.path)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args(["ls-remote", "https://github.com/example/project.git"])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{label}: {stderr}");
+        assert!(
+            stderr.contains("127.0.0.1"),
+            "{label}: git did not go through the loopback proxy: {stderr}"
+        );
+    }
+}
+
 /// The nextest setup script `scripts/test-git-env.sh` gives every test process a git environment that
 /// reads no global or system config, ignore or attributes file. Product code that a test calls in its
 /// own process runs git with that environment, so the test helpers cannot isolate it.

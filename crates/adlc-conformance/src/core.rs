@@ -180,10 +180,25 @@ pub fn clean_command(program: impl AsRef<OsStr>) -> Command {
     command
 }
 
-/// Turns off personal settings, repository registration and OpenCode discovery in a test child.
+/// The proxy that git in a test child uses for `https://github.com/`: a loopback port where
+/// nothing listens, so each connection fails at once.
+const OFFLINE_GITHUB_PROXY: &str = "http://127.0.0.1:9";
+
+/// Turns off personal settings, repository registration and OpenCode discovery in a test child,
+/// and keeps its git off the real GitHub.
 fn isolated_defaults(command: &mut Command) {
     command.env("ADLC_NEXT_SETTINGS", "");
     command.env("ADLC_NEXT_REPOS", "");
+    // Fixture repositories name synthetic origins on github.com. Without this, each push,
+    // probe and `ls-remote` of the core goes to the real host. On a slow network one such call
+    // can take the core's whole network limit of 30 s, and the test's reply budget with it.
+    // The proxy is git config for that host only, so a loopback server and the core's route
+    // pin, which reads the proxy variables, are not changed. A test that sets
+    // `GIT_CONFIG_COUNT` itself replaces this entry.
+    command
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "http.https://github.com/.proxy")
+        .env("GIT_CONFIG_VALUE_0", OFFLINE_GITHUB_PROXY);
     // A state folder that does not exist keeps a developer's running OpenCode
     // server, found through its registration file there, out of test runs.
     command.env(
