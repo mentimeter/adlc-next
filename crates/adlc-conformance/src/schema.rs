@@ -209,7 +209,12 @@ pub const SPECS: &[Spec] = &[
         fields: &[
             req(
                 "scenario",
-                Ty::OneOf(&["planner-questions", "eval-answered", "planner-running"]),
+                Ty::OneOf(&[
+                    "planner-questions",
+                    "questions-shown-again",
+                    "eval-answered",
+                    "planner-running",
+                ]),
             ),
             req("expect", Ty::Obj),
         ],
@@ -228,6 +233,8 @@ pub const SPECS: &[Spec] = &[
                     req("nextStep", Ty::NonEmptyStrOrNull),
                     // `planner-running` only: the wake before `next` has no nudge.
                     opt("silentWake", Ty::Bool),
+                    // The ids that the packet says the owner already has. Absent means none.
+                    opt("shown", Ty::StrList),
                 ],
                 "expect",
             )?;
@@ -1121,6 +1128,8 @@ pub const SPECS: &[Spec] = &[
         id_prefix: "scope-boundary.",
         fields: &[
             req("request", Ty::NonEmptyStr),
+            // The start context that the agent passes with the request.
+            opt("context", Ty::NonEmptyStr),
             // The first planner brief holds the first-version boundary rule.
             req("expect", Ty::Bool),
         ],

@@ -976,6 +976,64 @@ fn questions_come_as_a_harness_form_when_the_adapter_has_one() {
     );
 }
 
+/// `answer` with `answers` records every answer of one form or reply in one call, or none.
+#[test]
+fn a_batch_of_answers_records_all_or_nothing() {
+    let marked = {
+        let mut questions = two_formats();
+        questions[1]["askedByAgent"] = json!(true);
+        questions
+    };
+    let d1 = json!({"question":"D1","text":"TSV","reply":"tsv please"});
+    let d2 = json!({"question":"D2","text":"Add a header row"});
+    for (row, questions, answers, refusal) in [
+        ("records all", two_formats(), json!([d1, d2]), None),
+        (
+            "unknown id",
+            two_formats(),
+            json!([d1, {"question":"D9","text":"CSV"}]),
+            Some("unknown-question"),
+        ),
+        (
+            "duplicate id",
+            two_formats(),
+            json!([d1, d1]),
+            Some("bad-request"),
+        ),
+        ("forbidden id", marked, json!([d1, d2]), Some("bad-request")),
+        (
+            "one refused answer",
+            two_formats(),
+            json!([d1, {"question":"D2","text":"7"}]),
+            Some("not-an-answer"),
+        ),
+    ] {
+        let (mut model, run) = start(&format!("planning-batch-{}", row.replace(' ', "-")));
+        option_questions(&mut model, &run, questions);
+        let reply = model.one(Call::send_with("answer", json!({"answers":answers})));
+        let state = run_state(&model, &run);
+        let recorded: Vec<&str> = state["answers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|a| a["question"].as_str())
+            .collect();
+        match refusal {
+            None => {
+                assert_eq!(reply["ok"], true, "{row}: {reply}");
+                assert_eq!(reply["waitingFor"], "agent", "{row}: {reply}");
+                assert_eq!(recorded, ["D1", "D2"], "{row}: {state}");
+                assert_eq!(state["answers"][0]["reply"], "tsv please", "{row}: {state}");
+            }
+            Some(code) => {
+                assert_eq!(reply["refusal"]["code"], code, "{row}: {reply}");
+                assert!(recorded.is_empty(), "{row}: {state}");
+                assert_eq!(state["questions"].as_array().unwrap().len(), 2, "{row}");
+            }
+        }
+    }
+}
+
 /// The `post-tool-use` hook input for a completed `AskUserQuestion` call.
 fn completed_prompt(questions: &Value, answers: Value) -> Value {
     json!({"session_id":"s-1","hook_event_name":"PostToolUse","tool_name":"AskUserQuestion",
@@ -5530,10 +5588,11 @@ fn scope_boundary_vectors_shape_the_first_planner_brief() {
     for case in adlc_conformance::vectors::load(file).unwrap() {
         adlc_conformance::schema::check_vector(file, &case.value).unwrap();
         let mut model = Model::builtin("planning-scope-boundary");
-        model.one(Call::send_with(
-            "start",
-            json!({"request": case.str("request")}),
-        ));
+        let mut start = json!({"request": case.str("request")});
+        if let Some(context) = case.value.get("context").and_then(Value::as_str) {
+            start["context"] = json!(context);
+        }
+        model.one(Call::send_with("start", start));
         let reply = model.one(Call::send("next"));
         let brief = reply["dispatch"]["brief"].as_str().unwrap_or_default();
         let holds = brief.contains(adlc_core::planning::SCOPE_BOUNDARY_RULE);

@@ -61,17 +61,32 @@ pub(crate) fn covered(before: &Covered, after: &Covered) -> String {
         {
             continue;
         }
+        if name == crate::spec::Section::DoneWhen.name() {
+            // The owner reads the outcomes that the planner added apart, without the mark.
+            field(
+                format!("## {name}"),
+                &crate::approval::done_when_text(a),
+                &crate::approval::done_when_text(b),
+            );
+            continue;
+        }
         field(format!("## {name}"), a, b);
     }
     let a: BTreeMap<_, _> = before.decisions.iter().cloned().collect();
     let b: BTreeMap<_, _> = after.decisions.iter().cloned().collect();
     let ids: BTreeSet<_> = a.keys().chain(b.keys()).collect();
     for id in ids {
-        field(
-            format!("Decision {id}"),
+        let (a, b) = (
             a.get(id).map_or("", String::as_str),
             b.get(id).map_or("", String::as_str),
         );
+        // A changed answer names its question, when the plan knows it, so the owner sees what
+        // the answer is about.
+        let label = match after.question(id).or_else(|| before.question(id)) {
+            Some(question) if a != b => format!("Decision {id}: {question}"),
+            _ => format!("Decision {id}"),
+        };
+        field(label, a, b);
     }
     if before.tests.is_some() || after.tests.is_some() {
         let text = |c: &Covered| c.tests.as_ref().map_or(String::new(), |t| t.text());

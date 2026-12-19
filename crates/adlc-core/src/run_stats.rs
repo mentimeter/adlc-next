@@ -20,8 +20,6 @@ mod parts;
 pub(crate) const BLOCK_TITLE: &str = "ADLC run stats";
 /// The most paths that one repeat approval lists.
 const MAX_PATHS: usize = 20;
-/// The last phase that the section covers. The `pull-request` step is phase 7.
-const LAST_PHASE: u8 = 5;
 
 const TOKEN_KINDS: [&str; 5] = ["input", "output", "reasoning", "cacheRead", "cacheWrite"];
 
@@ -281,12 +279,14 @@ fn step_json(
     Value::Object(step)
 }
 
-/// The steps of P1 to P5 in `entries`, each with its phase.
+/// The steps of P1 to P5 in `entries`, each with its phase. The `pull-request` step, which
+/// writes this section, is not in it.
 fn phase_steps(entries: &[Value], now: u64) -> Vec<(StepStats, u8)> {
     timing::step_stats(entries, now)
         .into_iter()
+        .filter(|stats| !adlc_signals::steps::TAIL.contains(&stats.step.as_str()))
         .filter_map(|stats| {
-            let phase = adlc_signals::steps::phase(&stats.step).filter(|p| *p <= LAST_PHASE)?;
+            let phase = adlc_signals::steps::phase(&stats.step)?;
             Some((stats, phase))
         })
         .collect()

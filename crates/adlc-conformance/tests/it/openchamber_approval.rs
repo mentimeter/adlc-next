@@ -153,7 +153,10 @@ fn openchamber_run_shows_the_plan_once_and_the_one_line_prompt_approves() {
     // The reply text holds the plan once, the spec link and no machine ids.
     let text = packet["questions"][0]["text"].as_str().unwrap();
     assert!(text.contains("Keep exported rows readable."), "{text}");
-    assert!(text.contains("Not shown here: Appendix, Tests."), "{text}");
+    assert!(
+        text.contains("This approval does not cover the Appendix."),
+        "{text}"
+    );
     assert!(
         text.contains("If no buttons show, reply `approve` here or say what to change."),
         "{text}"

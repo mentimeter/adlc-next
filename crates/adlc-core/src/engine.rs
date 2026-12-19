@@ -1384,6 +1384,9 @@ impl Engine {
         repo: &Repo,
         obj: &Map<String, Value>,
     ) -> Result<Value, Refusal> {
+        if let Some(batch) = obj.get("answers") {
+            return self.answer_batch(st, repo, obj, batch);
+        }
         let (Some(id), Some(text)) = (
             obj.get("question").and_then(Value::as_str),
             obj.get("text")
@@ -1503,6 +1506,101 @@ impl Engine {
     /// Puts back the state from before a failed answer. A committed test command stays:
     /// its Git commit cannot roll back. The request file gets its earlier text again, and the
     /// link list leaves out again each link whose answer rolled back.
+    /// Records the owner's answers to several planner questions in one call, all or nothing
+    /// (contract §7.2, "Several answers in one call"). Each entry follows the rules of a single
+    /// `answer`. The reply is the packet after the last answer.
+    fn answer_batch(
+        &self,
+        st: &mut RunState,
+        repo: &Repo,
+        obj: &Map<String, Value>,
+        batch: &Value,
+    ) -> Result<Value, Refusal> {
+        const NEXT: &str = "Send answers as a list of {question, text, reply} entries, one for each open planner question that the owner answered, each id once. Send any other question in its own answer call.";
+        if let Some(key) = ["question", "text", "reply", "source", "proxy", "proxyNote"]
+            .into_iter()
+            .find(|key| obj.contains_key(*key))
+        {
+            return Err(bad_request(
+                &format!("answer takes `answers` or one `question`, not both: remove `{key}`."),
+                NEXT,
+            ));
+        }
+        let entries = batch
+            .as_array()
+            .filter(|entries| !entries.is_empty())
+            .ok_or_else(|| bad_request("answer's `answers` is not a non-empty list.", NEXT))?;
+        let mut ids: Vec<&str> = Vec::new();
+        for entry in entries {
+            let fields = entry.as_object().filter(|fields| {
+                fields.iter().all(|(key, value)| {
+                    matches!(key.as_str(), "question" | "text" | "reply") && value.is_string()
+                }) && (fields.contains_key("text") || fields.contains_key("reply"))
+            });
+            let Some(id) = fields.and_then(|fields| fields["question"].as_str()) else {
+                return Err(bad_request(
+                    "Each entry of `answers` needs a `question` and a `text` or `reply`, all strings, and no other field.",
+                    NEXT,
+                ));
+            };
+            if ids.contains(&id) {
+                return Err(bad_request(
+                    &format!("`answers` names question `{id}` twice. Nothing was recorded."),
+                    NEXT,
+                ));
+            }
+            let Some(question) = st.questions.iter().find(|q| q.id == id) else {
+                return Err(Refusal::new(
+                    "unknown-question",
+                    format!("There is no open question `{id}`. Nothing was recorded."),
+                    "Call next to see the open questions, then send the batch again without it.",
+                ));
+            };
+            if !crate::answer_choice::is_planner_question(id)
+                || crate::agent_question::marked(st, question)
+                || st
+                    .planning_questions
+                    .get(id)
+                    .is_some_and(|q| q.asked_by_agent)
+            {
+                return Err(bad_request(
+                    &format!(
+                        "Question `{id}` cannot be answered in a batch. Nothing was recorded."
+                    ),
+                    NEXT,
+                ));
+            }
+            ids.push(id);
+        }
+        let before = st.clone();
+        let mut packet = Value::Null;
+        for (index, entry) in entries.iter().enumerate() {
+            let mut one = obj.clone();
+            one.remove("answers");
+            one.extend(entry.as_object().cloned().unwrap_or_default());
+            let id = ids[index];
+            match self.answer(st, repo, &one) {
+                Ok(reply) => packet = reply,
+                Err(mut refusal) => {
+                    Self::restore_after_failed_answer(st, repo, before);
+                    refusal.message = format!("{id}: {} Nothing was recorded.", refusal.message);
+                    refusal.next = format!("{} Then send the whole batch again.", refusal.next);
+                    return Err(refusal);
+                }
+            }
+            if st.status != RunStatus::Open && index + 1 < entries.len() {
+                Self::restore_after_failed_answer(st, repo, before);
+                return Err(bad_request(
+                    &format!(
+                        "The answer to `{id}` ends the run, so the rest of the batch cannot be recorded. Nothing was recorded."
+                    ),
+                    "Send that answer in its own answer call.",
+                ));
+            }
+        }
+        Ok(packet)
+    }
+
     pub(crate) fn restore_after_failed_answer(st: &mut RunState, repo: &Repo, before: RunState) {
         if crate::test_command::pending(&before)
             && crate::test_command::answered(st)
@@ -1937,6 +2035,7 @@ impl Engine {
             "folder": st.folder(),
             "handle": st.handle(),
             "step": step.map(|s| s.id),
+            "stepPhase": phase_field(step.map(|s| s.id)),
             "position": self.position(st,repo),
             "waitingFor": st.waiting_for,
             "session": st.session,
@@ -2062,6 +2161,21 @@ impl Engine {
             _ => [(st.open + 1).min(total), total],
         }
     }
+}
+
+/// The `stepPhase` field of a step packet and of `status`: the open step's phase number, name and
+/// label from the one shared table, as the session title shows it (contract §7.2, "Step
+/// packet"). `null` without a step or for a step without a phase.
+pub(crate) fn phase_field(step: Option<&str>) -> Value {
+    step.and_then(|step| {
+        let number = adlc_signals::steps::phase(step)?;
+        Some(json!({
+            "number": number,
+            "name": adlc_signals::steps::phase_name(number)?,
+            "label": adlc_signals::steps::phase_label(step)?,
+        }))
+    })
+    .unwrap_or(Value::Null)
 }
 
 /// The `questions` instruction when no planner question is open and no answer

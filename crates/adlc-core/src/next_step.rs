@@ -1,6 +1,17 @@
 //! What a packet asks the agent to tell the owner when the turn ends (contract §7.2,
 //! "Packet field: `quiet`" and "Packet field: `nextStep`").
-use crate::state::Question;
+use crate::state::{Question, RunState, ShownQuestion};
+use serde_json::{Value, json};
+
+/// The owner-text rule. Every packet that waits on the owner carries it, and so do the
+/// descriptions of the `adlc_next` tool in both adapters (contract §7.2, "Packet field:
+/// `nextStep`", and §8, "The `adlc_next` MCP tool").
+pub const OWNER_TEXT_RULE: &str = "Every line you write in the chat reaches the owner. Write only what the packet asks you to tell them.";
+
+/// The progress rule of both tool descriptions: the owner sees the phase, never a step count
+/// whose total can grow (contract §7.2, "Step packet").
+pub const PROGRESS_RULE: &str =
+    "To tell the owner where the run is, name the packet's stepPhase.label, never a step count.";
 
 /// The instruction sentence of a `quiet` packet.
 pub(crate) const QUIET: &str = "Nothing changed for the owner, so write no message to the owner about it, unless they asked you something.";
@@ -59,14 +70,89 @@ fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The sentence that ends the instruction of a packet with `nextStep`.
+/// The sentences that end the instruction of a packet with `nextStep`: the owner-text rule,
+/// then the line.
 pub(crate) fn instruction(line: &str) -> String {
-    format!(" End your turn with this line, word for word: {line}")
+    format!(" {OWNER_TEXT_RULE} End your turn with this line, word for word: {line}")
+}
+
+/// Records the questions of `reply` that a packet gives `session` to show the owner, and marks
+/// those that an earlier packet already gave the same session with the same text and options
+/// (contract §7.2, "Packet field: `shown`"). Records of questions that are no longer open go.
+pub(crate) fn mark_shown(st: &mut RunState, session: &str, reply: &mut Value) {
+    let open: Vec<String> = st.questions.iter().map(|q| q.id.clone()).collect();
+    st.shown_questions.retain(|shown| open.contains(&shown.id));
+    if reply["ok"] != true || reply["waitingFor"] != "owner" {
+        return;
+    }
+    let Some(questions) = reply["questions"].as_array() else {
+        return;
+    };
+    let mut again = Vec::new();
+    for question in questions {
+        let Some(id) = question["id"].as_str() else {
+            continue;
+        };
+        let hash = adlc_evidence::sha256(
+            json!([question["text"], question["options"]])
+                .to_string()
+                .as_bytes(),
+        );
+        if st
+            .shown_questions
+            .iter()
+            .any(|shown| shown.session == session && shown.id == id && shown.hash == hash)
+        {
+            again.push(id.to_string());
+            continue;
+        }
+        st.shown_questions
+            .retain(|shown| !(shown.session == session && shown.id == id));
+        st.shown_questions.push(ShownQuestion {
+            session: session.to_string(),
+            id: id.to_string(),
+            hash,
+        });
+    }
+    if again.is_empty() {
+        return;
+    }
+    // The sentence goes before the owner-text rule, so the instruction still ends with the
+    // next-step line.
+    let sentence = format!(
+        "The owner already has {} from an earlier message: show {} again only if the owner asks.",
+        again.join(", "),
+        if again.len() == 1 { "it" } else { "them" }
+    );
+    let instruction = reply["instruction"].as_str().unwrap_or_default();
+    let instruction = match instruction.rfind(OWNER_TEXT_RULE) {
+        Some(at) => format!("{}{sentence} {}", &instruction[..at], &instruction[at..]),
+        None => format!("{} {sentence}", instruction.trim_end()),
+    };
+    reply["instruction"] = json!(instruction);
+    reply["shown"] = json!(again);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Both adapters' tool descriptions carry the owner-text and progress rules of the core.
+    #[test]
+    fn tool_descriptions_carry_the_owner_rules() {
+        let claude = crate::claude_mcp::tool()["description"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        for (adapter, description) in [
+            ("claude-code", claude.as_str()),
+            ("opencode", crate::doctor::OPENCODE_UNDO),
+        ] {
+            for rule in [OWNER_TEXT_RULE, PROGRESS_RULE] {
+                assert!(description.contains(rule), "{adapter}: {rule}");
+            }
+        }
+    }
 
     fn question(id: &str, options: &[&str]) -> Question {
         Question {

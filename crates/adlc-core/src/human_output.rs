@@ -44,6 +44,7 @@ pub fn format(verb: &str, reply: &Value, style: Style) -> Option<String> {
             "folder",
             "status",
             "step",
+            "stepPhase",
             "position",
             "waitingFor",
             "session",
@@ -70,6 +71,11 @@ pub fn format(verb: &str, reply: &Value, style: Style) -> Option<String> {
         if let Some(value) = object.get(*key) {
             if verb == "stop" && *key == "notice" {
                 notice(&mut out, value.as_str().unwrap_or_default(), style);
+            } else if *key == "stepPhase" {
+                // The person reads the phase as the session title shows it.
+                if let Some(label) = value["label"].as_str() {
+                    line(&mut out, 0, key, &width::clean(label), style);
+                }
             } else {
                 field(&mut out, key, value, 0, style);
             }
@@ -193,6 +199,7 @@ fn line(out: &mut String, indent: usize, label: &str, value: &str, style: Style)
         "handle" => "Handle",
         "status" => "Status",
         "step" => "Step",
+        "stepPhase" => "Phase",
         "position" => "Position (step, total)",
         "waitingFor" => "Waiting for",
         "session" => "Session",
@@ -252,6 +259,7 @@ mod tests {
     #[test]
     fn status_keeps_stopped_context_and_nested_details() {
         let reply = json!({"ok":true,"run":"T-example","status":"stopped","step":null,
+            "stepPhase":{"number":1,"name":"Plan","label":"P1 Plan"},
             "position":[1,9],"waitingFor":"owner","session":"session-1",
             "stopped":{"by":"owner","moment":"plan","reason":"Owner stopped"},
             "timing":{"plan":{"wallMs":1860000,"coreMs":8700,"done":2,"refused":2,
@@ -260,6 +268,7 @@ mod tests {
         let output = format("status", &reply, plain()).unwrap();
         for text in [
             "T-example",
+            "Phase: P1 Plan",
             "stopped",
             "plan",
             "1",

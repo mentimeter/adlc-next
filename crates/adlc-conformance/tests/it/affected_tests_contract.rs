@@ -513,12 +513,14 @@ fn run_hint_scope_and_tries(bin: &Path) {
     assert_ne!(planned["refusal"]["code"], "not-ready", "{planned}");
     assert_ne!(planned["step"], "plan", "{planned}");
 
-    // The approval request names the names that the hint did not check.
+    // The names that the hint did not check went to the planner, not to the owner.
     assert_eq!(planned["step"], "plan-approval", "{planned}");
     assert!(
-        planned
-            .to_string()
-            .contains("The existing-tests hint did not check `shared_store`"),
+        !planned.to_string().contains("Too many tests hold"),
+        "{planned}"
+    );
+    assert!(
+        !planned.to_string().contains("existing-tests hint"),
         "{planned}"
     );
 }

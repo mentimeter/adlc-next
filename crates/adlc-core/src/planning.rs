@@ -91,30 +91,24 @@ pub const SCOPE_BOUNDARY_RULE: &str = "The request lists many items and states n
 pub const SCOPE_BOUNDARY_ITEMS: usize = 6;
 
 /// Whether a request has at least [`SCOPE_BOUNDARY_ITEMS`] list items and no line that states
-/// a scope limit, such as an `Out of scope` or `Non-goals` heading. Fenced code does not count.
+/// a scope limit, such as an `Out of scope` or `Non-goals` heading, a `Scope:` line or a `Scope`
+/// heading. Fenced code does not count, and neither do the items under a `Decisions` or
+/// `Agreed decisions` label or heading.
 pub fn needs_scope_boundary(request: &str) -> bool {
     let mut fenced = false;
+    let mut decisions = false;
     let mut items = 0;
-    for line in request.lines() {
-        let line = line.trim();
+    for raw in request.lines() {
+        let line = raw.trim();
         if line.starts_with("```") || line.starts_with("~~~") {
             fenced = !fenced;
             continue;
         }
-        if fenced {
+        if fenced || line.is_empty() {
             continue;
         }
         let lower = line.to_lowercase();
-        if [
-            "out of scope",
-            "out-of-scope",
-            "non-goal",
-            "non goal",
-            "not in scope",
-        ]
-        .iter()
-        .any(|limit| lower.contains(limit))
-        {
+        if states_scope_limit(&lower) {
             return false;
         }
         let ordered = line.split_once(['.', ')']).is_some_and(|(digits, rest)| {
@@ -122,15 +116,53 @@ pub fn needs_scope_boundary(request: &str) -> bool {
                 && digits.bytes().all(|b| b.is_ascii_digit())
                 && rest.starts_with(' ')
         });
-        if ordered
+        let item = ordered
             || ["- ", "* ", "+ "]
                 .iter()
-                .any(|marker| line.starts_with(marker))
-        {
-            items += 1;
+                .any(|marker| line.starts_with(marker));
+        if item {
+            if !decisions {
+                items += 1;
+            }
+        } else if !raw.starts_with([' ', '\t']) {
+            // An unindented line that is no list item ends a decisions list, unless it starts
+            // another one.
+            decisions = decisions_label(&lower);
         }
     }
     items >= SCOPE_BOUNDARY_ITEMS
+}
+
+/// Whether a lowercase, trimmed request line states a scope limit (contract §4, "The
+/// first-version boundary").
+fn states_scope_limit(lower: &str) -> bool {
+    [
+        "out of scope",
+        "out-of-scope",
+        "non-goal",
+        "non goal",
+        "not in scope",
+    ]
+    .iter()
+    .any(|limit| lower.contains(limit))
+        || lower.starts_with("scope:")
+        || lower.starts_with("in scope")
+        || heading_text(lower).is_some_and(|name| name == "scope")
+}
+
+/// Whether a lowercase, trimmed line is a label or heading named `decisions` or `agreed
+/// decisions`, with an optional colon.
+fn decisions_label(lower: &str) -> bool {
+    let name = heading_text(lower).unwrap_or(lower);
+    let name = name.strip_suffix(':').unwrap_or(name).trim();
+    matches!(name, "decisions" | "agreed decisions")
+}
+
+/// The text of a Markdown heading, without its marks and a final colon.
+fn heading_text(line: &str) -> Option<&str> {
+    let text = line.trim_start_matches('#');
+    (text.len() < line.len() && text.starts_with(' '))
+        .then(|| text.trim().trim_end_matches(':').trim())
 }
 
 pub(crate) fn personal_brief(brief: &str, level: QuestionsLevel) -> std::borrow::Cow<'_, str> {
@@ -798,9 +830,7 @@ fn check_with_ticket_write(
     // A reopened approval names the signals raised after the last one, and an
     // ownership-only run says why a person decides (contract §5).
     let late = if is_approval {
-        approval_notices(ctx)
-            + &crate::affected_tests::common_names_notice(ctx.top, ctx.run)
-            + &crate::settle_question::notice(ctx.top, ctx.run, ctx.answers)
+        approval_notices(ctx) + &crate::settle_question::notice(ctx.top, ctx.run, ctx.answers)
     } else {
         String::new()
     };
@@ -870,15 +900,20 @@ fn check_with_ticket_write(
         Err(problems) => {
             adlc_packs::trace::cause("plan-rules");
             let (mut message, mut next) = refusal_text(&problems);
-            // The existing-tests hint rides on the same refusal, so one round fixes both.
-            if !is_approval
-                && let Some(hint) =
-                    crate::affected_tests::hint_with_other_problems(ctx.top, ctx.folder)
-            {
+            // The existing-tests hint rides on the same refusal, so one round fixes both. The
+            // names that it did not check go to the planner here, never to the owner.
+            let hint = (!is_approval)
+                .then(|| crate::affected_tests::hint_with_other_problems(ctx.top, ctx.folder))
+                .flatten();
+            if let Some(hint) = &hint {
                 message.push('\n');
                 message.push_str(&hint.message);
                 next.push('\n');
                 next.push_str(&hint.next);
+            } else if let Some(common) =
+                crate::affected_tests::common_names_next(ctx.top, ctx.folder)
+            {
+                next.push_str(&common);
             }
             if let Some(hint) = owner_word_hint(ctx.top, ctx.folder) {
                 next.push(' ');

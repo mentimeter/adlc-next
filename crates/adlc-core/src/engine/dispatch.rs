@@ -1236,6 +1236,7 @@ impl Engine {
                     "folder": st.folder(),
                     "handle": st.handle(),
                     "step": self.open_step(&st, &repo).map(|step| step.id),
+                    "stepPhase": super::phase_field(self.open_step(&st, &repo).map(|step| step.id)),
                     "position": self.position(&st, &repo),
                     "waitingFor": st.waiting_for,
                     "questions": st.questions,
@@ -1518,6 +1519,11 @@ impl Engine {
         }
         if matches!(op, "next" | "done" | "status") {
             crate::approve::tell_approval(&dir, &mut reply);
+        }
+        // Each question reaches the owner once per session (contract §7.2, "Packet field:
+        // `shown`").
+        if matches!(op, "next" | "done" | "answer") {
+            crate::next_step::mark_shown(&mut st, &session, &mut reply);
         }
         notifications.persist(&repo, &dir, &mut st, req, &mut reply, adopted)?;
         if !uncertain_io
