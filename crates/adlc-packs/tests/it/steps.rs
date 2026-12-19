@@ -2740,6 +2740,30 @@ fn a_fail_fast_build_refusal_names_the_failed_target_and_its_rerun_command() {
         next.contains("rerun only the failed test targets `new` with `./cargo test --test new`."),
         "{next}"
     );
+    // Cargo prints its line on the standard error. A line of the standard output that comes
+    // later ends the mixed output, but the record and the rerun command still name the target.
+    evidence_repo::write_executable(
+        &s.top.join("cargo"),
+        "#!/bin/sh\nprintf '%s\\n' 'running 1 test' 'test synthetic::broken ... FAILED' '' 'failures:' '    synthetic::broken' ''\necho 'error: test failed, to rerun pass `-p shipping --test new`' >&2\nsleep 0.3\necho 'test result: FAILED. 0 passed; 1 failed'\nexit 101\n",
+        0o755,
+    );
+    let Verdict::NotReady { message, next } = steps::build(&s.ctx()) else {
+        panic!("expected a refusal");
+    };
+    assert!(
+        message.contains("test result: FAILED. 0 passed; 1 failed\n"),
+        "{message}"
+    );
+    assert!(
+        next.contains("rerun only the failed test targets `new` with `./cargo test --test new`."),
+        "{next}"
+    );
+    let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+    let record = adlc_packs::test_failure::last(&s.state, &tree).unwrap();
+    assert_eq!(
+        [record.frozen, record.changed, record.untouched].concat(),
+        ["new"]
+    );
     // Output without passing lines stays as it was, with no note.
     noisy_cargo(
         &s,

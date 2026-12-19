@@ -2955,6 +2955,13 @@ The core records which test targets failed. The record is `build-test-failure.js
   command of a related-test plan (§11.1, "Related test selection"), gets names only when each failed test is in that
   selection and every failure list, summary and target line of the output agrees. These names only sort the
   failure. They never select a rerun.
+- Cargo prints the lines that name failed targets on the standard error. The core reads the standard output and the
+  standard error on two threads, so a line of the standard output can come after them in the mixed output. So the Cargo
+  pack reads the end of the standard error first, when the core holds all of it, and then the end of the mixed output.
+  The checks are `cargo_failed_test_targets_names_the_failed_target_of_a_fail_fast_run` in
+  [`test_targets.rs`](../crates/adlc-packs/src/test_targets.rs) and
+  `a_fail_fast_build_refusal_names_the_failed_target_and_its_rerun_command` in
+  [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs).
 - It holds the checked tree and three target lists: `frozen` (the tests of test-first), `changed` (other test files
   that the run's change adds or edits) and `untouched` (all others).
 - It also holds `tests`, the failed tests by name, in the same three lists, when the pack names them (§11.1, "Rerun of
