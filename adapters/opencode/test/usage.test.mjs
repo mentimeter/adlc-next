@@ -118,3 +118,42 @@ test("reports subagent dispatches and only new or changed assistant usage", { ti
     syncBuiltinESMExports();
   }
 });
+
+test("sends the chat size of the latest completed assistant message with start", { timeout: 5000 }, async t => {
+  const fixture = fileURLToPath(new URL("./fake-core.mjs", import.meta.url)), spawn = childProcess.spawn, requests = [];
+  let closed;
+  const mock = t.mock.method(childProcess, "spawn", (_bin, _args, opts) => {
+    const child = spawn(process.execPath, [fixture, "allow"], opts), write = child.stdin.write;
+    child.stdin.write = function(chunk, ...args) { requests.push(JSON.parse(chunk)); return write.call(this, chunk, ...args); };
+    closed = new Promise(resolve => child.once("close", resolve)); return child;
+  });
+  syncBuiltinESMExports();
+  const plugin = await loadPlugin();
+  const fake = fakeContext(process.cwd());
+  const done = (id, tokens) => ({ type: "assistant", id, time: { created: 1, completed: 2 }, tokens });
+  const full = { input: 1000, output: 50, reasoning: 9, cache: { read: 60000, write: 2000 } };
+  const current = { type: "assistant", id: "m-1", time: { created: 3 }, tokens: { input: 90000, cache: { read: 0, write: 0 } } };
+  // Each row: the session's messages, then the expected size, or undefined when the adapter sends none.
+  const rows = [
+    [[{ type: "user", id: "u" }, done("a", full), { type: "user", id: "start" }, current], 63000],
+    [[done("old", { input: 5 }), done("a", { input: 7, cache: null }), current], 7],
+    [[done("a", full), { type: "assistant", id: "b", time: { created: 2 }, tokens: { input: 1 } }, current], 63000],
+    [[done("a", { input: 10, cache: { read: -1, write: 0 } }), current], undefined],
+    [[done("a", { output: 10 }), current], undefined],
+    [[{ type: "user", id: "start" }, current], undefined],
+    [[], undefined],
+  ];
+  const cleanup = await plugin.setup(fake.ctx);
+  try {
+    for (const [messages, expected] of rows) {
+      fake.ctx.session.context = async () => structuredClone(messages);
+      await fake.drive({ args: { action: "start", request: "Add a note" } });
+      const start = requests.filter(r => r.op === "start").at(-1);
+      assert.equal(start.contextTokens, expected, JSON.stringify(messages));
+      assert.equal(Object.hasOwn(start, "contextTokens"), expected !== undefined);
+    }
+    fake.ctx.session.context = async () => { throw new Error("fixture context unavailable"); };
+    await fake.drive({ args: { action: "start", request: "Add a note" } });
+    assert.equal(Object.hasOwn(requests.filter(r => r.op === "start").at(-1), "contextTokens"), false);
+  } finally { await cleanup(); await closed; mock.mock.restore(); syncBuiltinESMExports(); }
+});

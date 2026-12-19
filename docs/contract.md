@@ -12533,6 +12533,27 @@ holds the chat that agreed the plan, so the core never asks the owner what to bu
 
 The vectors are in [`start-context.jsonl`](../conformance/vectors/planning/start-context.jsonl).
 
+#### A long chat at `start`
+
+Every call of the main agent rereads the whole chat. So a run that starts in a long chat pays for that chat on every
+later call. The adapter sends the chat size at `start` in `contextTokens` (§8, "The chat size at `start`").
+
+- When `contextTokens` is at least 60,000, `LONG_CHAT_TOKENS` in [`long_chat.rs`](../crates/adlc-core/src/long_chat.rs),
+  `start` refuses `long-chat`, and no run starts.
+- The refusal is for the agent. Its next action tells the agent to ask the owner one question: start the run in a fresh
+  session, or continue here.
+- For a fresh session, the agent writes a short summary of what the chat agreed. It gives the owner the steps: open a
+  new session in the same checkout, paste the summary as the first message, and send the same `/adlc-next` request.
+  The agent there passes the summary as `context` (see "The start context"). The agent does not call `start` again.
+- To continue here, the agent calls `start` again with the same request and context. The refusal marks the session
+  in `adlc-next/long-chat/` in the shared git folder, so a later `start` in that session does not ask again.
+- When the core cannot write the mark, `start` does not refuse, so the question never repeats.
+- `start` checks the size after the checks for an open run on the branch. A `start` that resumes from an owner answer,
+  an eval run, and a size that is absent or not a non-negative integer skip the check. `start` then works as without
+  the field.
+
+The vectors are in [`serve.jsonl`](../conformance/vectors/adapter/serve.jsonl).
+
 #### Retroactive mode: selecting it
 
 After a successful entry decision, `start` checks whether merging the branch into origin's latest default tip
@@ -15435,6 +15456,17 @@ run is archived. A repeated event cannot stop a different run. For the same undo
 `stopped: false`, its `run`, `status: stopped` and `releaseTitle: true` when the same title safety check passes. This
 lets another adapter instance release the title. An unreadable or invalid event log refuses the operation rather than
 guessing.
+
+#### The chat size at `start`
+
+At `start`, the adapter may send `contextTokens`, the size of the main chat in tokens. The core uses it only for the
+long-chat question (§7.2, "A long chat at `start`"). Adapters only send the number. When the harness does not give it,
+they send nothing.
+
+| Harness | Source |
+|---|---|
+| OpenCode | The latest completed assistant message of the session before the current one: `tokens.input` plus `tokens.cache.read` and `tokens.cache.write`. A missing cache count is 0. Without a message or a valid input count, the adapter sends nothing. |
+| Claude Code | The core reads the session's transcript, as in "The session model under Claude Code". The size is `input_tokens` plus `cache_read_input_tokens` and `cache_creation_input_tokens` of `message.usage` of the last main-thread `assistant` entry with usage. A missing cache count is 0. The `adlc_next` tool and `start` in the shell both add it. The agent cannot pass the field. |
 
 #### Session titles
 

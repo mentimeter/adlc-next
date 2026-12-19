@@ -161,7 +161,7 @@ pub fn core_request(arguments: &Value) -> Result<Value, Refusal> {
     }
     if matches!(verb, "start" | "next") {
         // The server does not see the hook's model. The server's call adds the model of the
-        // session's transcript (`claude_code::add_session_model`).
+        // session's transcript (`claude_code::add_transcript_facts`).
         request["harness"] = crate::claude_code::harness_report(None);
     }
     Ok(request)
