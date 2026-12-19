@@ -163,8 +163,9 @@ pub fn core_request(arguments: &Value) -> Result<Value, Refusal> {
     if let Some((message, next)) = crate::claude_code::mcp_answers_denial(verb, object) {
         return Err(refuse(message, next));
     }
-    if let Some((message, next)) = crate::claude_code::mcp_overrides_denial(verb, object) {
-        return Err(refuse(message, next));
+    // Settings are best effort: only start and next read them, and any other action drops them.
+    if !matches!(verb, "start" | "next") {
+        request.remove(MCP_OVERRIDES);
     }
     if let Some((message, next)) = crate::claude_code::mcp_artifacts_denial(verb, object) {
         return Err(refuse(message, next));

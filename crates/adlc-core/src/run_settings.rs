@@ -117,31 +117,28 @@ pub(crate) struct Asked {
     pub quote: Option<String>,
 }
 
-fn bad_request(message: impl Into<String>) -> Refusal {
-    Refusal::new(
-        "bad-request",
-        message,
-        "Pass overrides as a list of {key, value, quote}, with quote the owner's own words, or omit it.",
-    )
+/// The changes that the agent or a person asked for, and the parts of the fields that the core
+/// could not read. Each part is dropped and logged: a setting never stops a run.
+#[derive(Debug, Default)]
+pub(crate) struct Parsed {
+    pub asked: Vec<Asked>,
+    pub unread: Vec<String>,
 }
 
-/// Reads `overrides` and `set`. A malformed field refuses; a change that fails its checks is
-/// dropped later.
-pub(crate) fn parse(obj: &Map<String, Value>) -> Result<Vec<Asked>, Refusal> {
-    let mut asked = Vec::new();
+/// Reads `overrides` and `set`. A malformed field or entry is dropped, never refused (contract
+/// §12, "Settings for one run").
+pub(crate) fn parse(obj: &Map<String, Value>) -> Parsed {
+    let mut parsed = Parsed::default();
     match obj.get(FIELD) {
         None | Some(Value::Null) => {}
         Some(Value::Array(list)) => {
             for entry in list {
-                let entry = entry
-                    .as_object()
-                    .ok_or_else(|| bad_request("Each entry of `overrides` must be an object."))?;
-                if let Some(field) = entry
-                    .keys()
-                    .find(|k| !matches!(k.as_str(), "key" | "value" | "quote"))
-                {
-                    return Err(bad_request(format!("`overrides` has no field `{field}`.")));
-                }
+                let Some(entry) = entry.as_object() else {
+                    parsed
+                        .unread
+                        .push("an entry of overrides is not an object".into());
+                    continue;
+                };
                 let text = |field: &str| {
                     entry
                         .get(field)
@@ -149,49 +146,53 @@ pub(crate) fn parse(obj: &Map<String, Value>) -> Result<Vec<Asked>, Refusal> {
                         .map(str::trim)
                         .filter(|text| !text.is_empty())
                         .map(str::to_string)
-                        .ok_or_else(|| {
-                            bad_request(format!(
-                                "Each entry of `overrides` needs `{field}` as text."
-                            ))
-                        })
                 };
-                let quote = text("quote")?;
+                let (Some(key), Some(value), Some(quote)) =
+                    (text("key"), text("value"), text("quote"))
+                else {
+                    parsed
+                        .unread
+                        .push("an entry of overrides lacks key, value or quote as text".into());
+                    continue;
+                };
                 if quote.chars().count() > MAX_QUOTE {
-                    return Err(bad_request(format!(
-                        "A quote in `overrides` has more than {MAX_QUOTE} characters. Quote only the owner's words that ask for the setting."
-                    )));
+                    parsed.unread.push(format!(
+                        "the quote for {key} has more than {MAX_QUOTE} characters"
+                    ));
+                    continue;
                 }
-                asked.push(Asked {
-                    key: text("key")?,
-                    value: text("value")?,
+                parsed.asked.push(Asked {
+                    key,
+                    value,
                     quote: Some(quote),
                 });
             }
         }
-        Some(_) => return Err(bad_request("`overrides` must be a list.")),
+        Some(_) => parsed.unread.push("overrides is not a list".into()),
     }
     match obj.get(SET_FIELD) {
         None | Some(Value::Null) => {}
         Some(Value::Object(map)) => {
             for (key, value) in map {
-                let value = value
-                    .as_str()
-                    .ok_or_else(|| bad_request(format!("`set.{key}` must be text.")))?;
-                asked.push(Asked {
-                    key: key.clone(),
-                    value: value.trim().to_string(),
-                    quote: None,
-                });
+                match value.as_str() {
+                    Some(value) => parsed.asked.push(Asked {
+                        key: key.clone(),
+                        value: value.trim().to_string(),
+                        quote: None,
+                    }),
+                    None => parsed.unread.push(format!("set.{key} is not text")),
+                }
             }
         }
-        Some(_) => return Err(bad_request("`set` must be an object from key to value.")),
+        Some(_) => parsed.unread.push("set is not an object".into()),
     }
-    if asked.len() > MAX_CHANGES {
-        return Err(bad_request(format!(
-            "One call changes at most {MAX_CHANGES} settings."
-        )));
+    if parsed.asked.len() > MAX_CHANGES {
+        parsed.asked.truncate(MAX_CHANGES);
+        parsed.unread.push(format!(
+            "only the first {MAX_CHANGES} changes of one call are read"
+        ));
     }
-    Ok(asked)
+    parsed
 }
 
 /// Lower-case words separated by single spaces.
@@ -358,90 +359,108 @@ fn notice(key: &str, from: &str, to: &str, normal: bool) -> String {
     format!("This run: {key} ({title}) {how} from {from} ({from_label}) to {to} ({to_label}).")
 }
 
-/// Applies each change in order and returns one chat line for each setting that changed. A
-/// change that fails its checks, or that changes nothing, is dropped and logged, without a
-/// chat line. After `start`, a change of a setting that no longer changes the run refuses the
-/// whole call.
+/// Applies each change in order and returns the chat lines. A change that changes the run
+/// gets one line. A change of a setting that no longer changes the run gets one line that says
+/// so. Any other change that fails its checks, or that changes nothing, is dropped and logged,
+/// without a line. Nothing here refuses: a setting never stops a run.
 pub(crate) fn apply(
     repo: &Repo,
     st: &mut RunState,
-    asked: &[Asked],
+    parsed: &Parsed,
     table: Option<&StepTable>,
-) -> Result<Vec<String>, Refusal> {
+) -> Vec<String> {
     let at_start = table.is_none();
-    if asked.is_empty() {
-        return Ok(vec![]);
-    }
     let dir = state::run_dir(&repo.common_dir, &st.run);
-    if let Some(table) = table {
-        let steps = run_steps(repo, st);
-        if let Some((asked, key)) = asked
-            .iter()
-            .filter_map(|a| find(&a.key).map(|key| (a, key)))
-            .find(|(_, key)| !changes_run(key.until, table, &steps, st))
-        {
-            return Err(Refusal::new(
-                "setting-too-late",
-                format!(
-                    "{} no longer changes this run: it stops having an effect {}.",
-                    asked.key,
-                    until_text(key.until)
-                ),
-                "Tell the owner that this run keeps its value. They can change it for later runs with adlc-next settings.",
-            ));
-        }
+    let log = |status: &str, key: &str, value: &str, reason: Option<&str>| {
+        let _ = state::append_log(
+            &dir,
+            &json!({"ts":crate::engine::now_millis(),"event":"run-override","status":status,"key":key,"value":value,"reason":reason}),
+        );
+    };
+    for reason in &parsed.unread {
+        log("dropped", "", "", Some(reason));
     }
+    let steps = table.map(|_| run_steps(repo, st)).unwrap_or_default();
     let step = state::step_id(&dir, st.open).unwrap_or_else(|| "start".into());
     let mut lines = Vec::new();
-    for change in asked {
-        let log = |status: &str, reason: Option<&str>| {
-            let _ = state::append_log(
-                &dir,
-                &json!({"ts":crate::engine::now_millis(),"event":"run-override","status":status,"key":change.key,"value":change.value,"reason":reason}),
-            );
-        };
+    for change in &parsed.asked {
+        let drop = |reason: &str| log("dropped", &change.key, &change.value, Some(reason));
         if let Some(reason) = check(change, st, at_start) {
-            log("dropped", Some(reason));
+            drop(reason);
             continue;
         }
-        let from = effective(repo, st, &change.key)?;
-        if change.value == NORMAL {
-            if !st.overrides.iter().any(|o| o.key == change.key) {
-                log("dropped", Some("no run value to remove"));
-                continue;
+        if let (Some(table), Some(key)) = (table, find(&change.key))
+            && !changes_run(key.until, table, &steps, st)
+        {
+            drop("too late");
+            lines.push(format!(
+                "This run: {} keeps its value: it no longer changes the run {}.",
+                change.key,
+                until_text(key.until)
+            ));
+            continue;
+        }
+        match change_one(repo, st, change, &step) {
+            Ok(Some((status, line))) => {
+                log(status, &change.key, &change.value, None);
+                lines.extend(line);
             }
-            st.overrides.retain(|o| o.key != change.key);
-            store(repo, st, &change.key, None)?;
-            let to = effective(repo, st, &change.key)?;
-            log("reverted", None);
-            if to != from {
-                lines.push(notice(&change.key, &from, &to, true));
-            }
-            continue;
+            Ok(None) => drop(if change.value == NORMAL {
+                "no run value to remove"
+            } else {
+                "unchanged"
+            }),
+            Err(refusal) => drop(&refusal.message),
         }
-        if from == change.value {
-            log("dropped", Some("unchanged"));
-            continue;
-        }
-        crate::run_models::apply(
-            &mut st.overrides,
-            vec![RunOverride {
-                key: change.key.clone(),
-                value: change.value.clone(),
-                source: if change.quote.is_some() {
-                    "owner".into()
-                } else {
-                    "flag".into()
-                },
-                quote: change.quote.clone(),
-                step: step.clone(),
-            }],
-        );
-        store(repo, st, &change.key, Some(&change.value))?;
-        log("applied", None);
-        lines.push(notice(&change.key, &from, &change.value, false));
     }
-    Ok(lines)
+    lines
+}
+
+/// Applies one checked change: the log status and the chat line, or `None` when it changes
+/// nothing.
+fn change_one(
+    repo: &Repo,
+    st: &mut RunState,
+    change: &Asked,
+    step: &str,
+) -> Result<Option<(&'static str, Option<String>)>, Refusal> {
+    let from = effective(repo, st, &change.key)?;
+    if change.value == NORMAL {
+        if !st.overrides.iter().any(|o| o.key == change.key) {
+            return Ok(None);
+        }
+        let mut next = st.clone();
+        next.overrides.retain(|o| o.key != change.key);
+        store(repo, &mut next, &change.key, None)?;
+        let to = effective(repo, &next, &change.key)?;
+        *st = next;
+        let line = (to != from).then(|| notice(&change.key, &from, &to, true));
+        return Ok(Some(("reverted", line)));
+    }
+    if from == change.value {
+        return Ok(None);
+    }
+    let mut next = st.clone();
+    crate::run_models::apply(
+        &mut next.overrides,
+        vec![RunOverride {
+            key: change.key.clone(),
+            value: change.value.clone(),
+            source: if change.quote.is_some() {
+                "owner".into()
+            } else {
+                "flag".into()
+            },
+            quote: change.quote.clone(),
+            step: step.to_string(),
+        }],
+    );
+    store(repo, &mut next, &change.key, Some(&change.value))?;
+    *st = next;
+    Ok(Some((
+        "applied",
+        Some(notice(&change.key, &from, &change.value, false)),
+    )))
 }
 
 /// Puts the chat lines in the reply: the `settingsChanged` field, and a first instruction to

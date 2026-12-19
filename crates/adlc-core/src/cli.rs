@@ -1138,7 +1138,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                     [flag, value, more @ ..]
                         if flag == "--set" && !value.starts_with("models.") =>
                     {
-                        set_flag(&mut request, value)?;
+                        set_flag(&mut request, value);
                         more
                     }
                     [flag, value, more @ ..] if flag == "--model" || flag == "--set" => {
@@ -1210,7 +1210,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             while let [flag, value, more @ ..] = rest
                 && flag == "--set"
             {
-                set_flag(&mut request, value)?;
+                set_flag(&mut request, value);
                 rest = more;
             }
             no_more(rest, &verb)?;
@@ -1997,21 +1997,17 @@ fn verify_chain(args: &[String], eval_mode: Option<&crate::eval::EvalMode>) -> R
     }
 }
 
-/// Adds one `--set KEY=VALUE` to the request's `set` field. A key set twice is a usage error.
-fn set_flag(request: &mut Value, value: &str) -> Result<(), Usage> {
+/// Adds one `--set KEY=VALUE` to the request's `set` field. Settings are best effort (contract
+/// §12, "Settings for one run"): a value without `=` is skipped with a warning, and a later value
+/// of a key replaces the earlier one.
+fn set_flag(request: &mut Value, value: &str) {
     let Some((key, value)) = value.split_once('=').filter(|(key, _)| !key.is_empty()) else {
-        return Err(usage(
-            "--set takes KEY=VALUE, such as pullRequest.draft=true. adlc-next settings lists the keys.",
-        ));
+        eprintln!(
+            "adlc-next: ignoring --set {value}: it takes KEY=VALUE, such as pullRequest.draft=true. adlc-next settings lists the keys."
+        );
+        return;
     };
-    let set = &mut request[crate::run_settings::SET_FIELD];
-    if set.get(key).is_some() {
-        return Err(usage(&format!(
-            "--set names {key} twice. Set each key once."
-        )));
-    }
-    set[key] = json!(value);
-    Ok(())
+    request[crate::run_settings::SET_FIELD][key] = json!(value);
 }
 
 fn no_more(rest: &[String], verb: &str) -> Result<(), Usage> {

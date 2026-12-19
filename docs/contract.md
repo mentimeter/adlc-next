@@ -25872,9 +25872,11 @@ pull request". The change lasts for the run, through feedback rounds and reopens
 - Over the adapter, the `overrides` field of `start` or `next` holds a list of `{key, value, quote}`, at most 20.
   `quote` holds the owner's words that ask for the change, at most 500 characters. The `/adlc-next` text lists the
   keys and values, and tells the agent not to ask the owner to confirm.
-- On the command line, `start --set <key>=<value>` and `next --set <key>=<value>` change one key. A key twice is a
-  usage error.
-- A field that is not a list of such objects refuses `bad-request`.
+- On the command line, `start --set <key>=<value>` and `next --set <key>=<value>` change one key. A value without
+  `=` prints a warning and is skipped. A later value of a key replaces the earlier one.
+- Settings are best effort and never stop a run. A field or an entry that the core cannot read is dropped: a field
+  that is not a list, an entry without text `key`, `value` and `quote`, or a quote over 500 characters. Only the first
+  20 changes of a call are read. Any other action drops the field.
 - Eval runs ignore `overrides` and `set`.
 
 | Key | Values | Changes the run until |
@@ -25900,8 +25902,10 @@ The core drops a change, without a chat line, when:
 - the value is the value that the run uses now;
 - `normal` names a key without a run value.
 
-After `start`, a change to a key whose point in the table has passed refuses `setting-too-late` for the whole call.
-The next action tells the agent to tell the owner that the run keeps its value.
+After `start`, a change to a key whose point in the table has passed is dropped. The reply gives one line for it:
+`This run: <key> keeps its value: it no longer changes the run <point>.` The other changes of the call still apply.
+
+A change that the core cannot read or store, for example because the settings file has an error, is dropped too.
 
 The core applies each other change in order, without a question:
 

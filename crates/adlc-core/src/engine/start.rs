@@ -441,7 +441,7 @@ impl Engine {
         let named_models = crate::run_models::parse(obj)?;
         // Settings that the owner asks for in their own words, for this run only (contract
         // §12, "Settings for one run").
-        let asked_settings = crate::run_settings::parse(obj)?;
+        let asked_settings = crate::run_settings::parse(obj);
         let harness_models = harness
             .as_ref()
             .map(|h| h.models.clone())
@@ -1298,7 +1298,7 @@ impl Engine {
             // Eval runs keep the models config and the owner's settings.
             let mut setting_lines = Vec::new();
             if !st.eval {
-                setting_lines = crate::run_settings::apply(repo, &mut st, &asked_settings, None)?;
+                setting_lines = crate::run_settings::apply(repo, &mut st, &asked_settings, None);
             }
             if !st.eval && !named_models.is_empty() {
                 let step = crate::state::step_id(&dir, st.open).unwrap_or_else(|| "start".into());

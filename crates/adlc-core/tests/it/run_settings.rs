@@ -22,22 +22,23 @@ fn overrides(model: &Model, run: &str) -> Value {
     )
 }
 
-/// Each row: the request, the `overrides` of `start`, then the `overrides` of one `next`.
-/// The run's values and the chat lines after each call.
+/// Each row: the request and the `overrides` of `start`, then, optionally, the open step and
+/// the `overrides` of one `next`. After each call: the run's values, and the chat lines, each
+/// given by the parts it holds. Settings are best effort, so every call succeeds.
 #[test]
 fn owner_words_change_settings_for_one_run() {
+    type Lines = &'static [&'static [&'static str]];
     struct Row {
         name: &'static str,
         request: &'static str,
         start: Value,
         start_values: Value,
-        start_lines: &'static [&'static str],
-        next: Option<Value>,
-        next_values: Value,
-        next_lines: &'static [&'static str],
+        start_lines: Lines,
         /// The open step before `next`, as an index in the run's steps.
         open: Option<usize>,
-        refusal: Option<&'static str>,
+        next: Option<Value>,
+        next_values: Value,
+        next_lines: Lines,
     }
     let rows = [
         Row {
@@ -45,16 +46,15 @@ fn owner_words_change_settings_for_one_run() {
             request: "Grill me while you export rows",
             start: json!([{"key":"questions.level","value":"every-choice","quote":"grill me"}]),
             start_values: json!({"questions.level":"every-choice"}),
-            start_lines: &[
+            start_lines: &[&[
                 "This run: questions.level",
                 "from default",
                 "to every-choice",
-            ],
+            ]],
+            open: None,
             next: None,
             next_values: json!({"questions.level":"every-choice"}),
             next_lines: &[],
-            open: None,
-            refusal: None,
         },
         Row {
             name: "quote not in the request",
@@ -62,11 +62,10 @@ fn owner_words_change_settings_for_one_run() {
             start: json!([{"key":"pullRequest.hold","value":"true","quote":"hold the pull request"}]),
             start_values: json!({}),
             start_lines: &[],
+            open: None,
             next: None,
             next_values: json!({}),
             next_lines: &[],
-            open: None,
-            refusal: None,
         },
         Row {
             name: "unknown key, bad value, unchanged value and normal at start",
@@ -79,34 +78,58 @@ fn owner_words_change_settings_for_one_run() {
             ]),
             start_values: json!({}),
             start_lines: &[],
+            open: None,
             next: None,
             next_values: json!({}),
             next_lines: &[],
+        },
+        Row {
+            name: "a field that is not a list is dropped, and the run starts",
+            request: "Grill me",
+            start: json!("grill me"),
+            start_values: json!({}),
+            start_lines: &[],
             open: None,
-            refusal: None,
+            next: None,
+            next_values: json!({}),
+            next_lines: &[],
+        },
+        Row {
+            name: "an entry without a quote is dropped, and the others apply",
+            request: "Grill me and open it as a draft",
+            start: json!([
+                {"key":"questions.level","value":"every-choice"},
+                7,
+                {"key":"pullRequest.draft","value":"true","quote":"open it as a draft"}
+            ]),
+            start_values: json!({"pullRequest.draft":"true"}),
+            start_lines: &[&["This run: pullRequest.draft", "to true"]],
+            open: None,
+            next: None,
+            next_values: json!({"pullRequest.draft":"true"}),
+            next_lines: &[],
         },
         Row {
             name: "a later call goes back",
             request: "Export rows and hold the pull request",
             start: json!([{"key":"pullRequest.hold","value":"true","quote":"hold the pull request"}]),
             start_values: json!({"pullRequest.hold":"true"}),
-            start_lines: &[
+            start_lines: &[&[
                 "This run: pullRequest.hold",
                 "changed from false",
                 "to true",
-            ],
+            ]],
+            open: None,
             next: Some(json!([
                 {"key":"pullRequest.hold","value":"normal","quote":"open it after all"},
                 {"key":"pullRequest.draft","value":"normal","quote":"open it after all"}
             ])),
             next_values: json!({}),
-            next_lines: &[
+            next_lines: &[&[
                 "This run: pullRequest.hold",
                 "went back from true",
                 "to false",
-            ],
-            open: None,
-            refusal: None,
+            ]],
         },
         Row {
             name: "a later call changes another key",
@@ -114,41 +137,31 @@ fn owner_words_change_settings_for_one_run() {
             start: json!([]),
             start_values: json!({}),
             start_lines: &[],
+            open: None,
             next: Some(json!([{"key":"review.autofix","value":"low","quote":"fix every finding"}])),
             next_values: json!({"review.autofix":"low"}),
-            next_lines: &["This run: review.autofix", "to low"],
-            open: None,
-            refusal: None,
+            next_lines: &[&["This run: review.autofix", "to low"]],
         },
         Row {
             // The planning table's steps: plan, questions, plan-approval, test-first, ...
-            name: "past the plan approval, one late key refuses the whole call",
+            name: "past the plan approval, a late key keeps its value and the others apply",
             request: "Export rows",
             start: json!([]),
             start_values: json!({}),
             start_lines: &[],
+            open: Some(3),
             next: Some(json!([
                 {"key":"pullRequest.draft","value":"true","quote":"open it as a draft"},
                 {"key":"questions.level","value":"every-choice","quote":"grill me"}
             ])),
-            next_values: json!({}),
-            next_lines: &[],
-            open: Some(3),
-            refusal: Some("setting-too-late"),
-        },
-        Row {
-            name: "past the plan approval, a key until the end still changes",
-            request: "Export rows",
-            start: json!([]),
-            start_values: json!({}),
-            start_lines: &[],
-            next: Some(
-                json!([{"key":"pullRequest.draft","value":"true","quote":"open it as a draft"}]),
-            ),
             next_values: json!({"pullRequest.draft":"true"}),
-            next_lines: &["This run: pullRequest.draft", "to true"],
-            open: Some(3),
-            refusal: None,
+            next_lines: &[
+                &["This run: pullRequest.draft", "to true"],
+                &[
+                    "This run: questions.level keeps its value",
+                    "after the plan approval",
+                ],
+            ],
         },
     ];
     for row in rows {
@@ -159,29 +172,33 @@ fn owner_words_change_settings_for_one_run() {
         ));
         assert_eq!(reply["ok"], true, "{}: {reply}", row.name);
         let run = reply["run"].as_str().unwrap().to_string();
-        let check = |reply: &Value, values: &Value, lines: &[&str], model: &Model| {
+        let check = |reply: &Value, values: &Value, lines: Lines, model: &Model| {
+            assert_eq!(reply["ok"], true, "{}: {reply}", row.name);
             assert_eq!(&overrides(model, &run), values, "{}: {reply}", row.name);
             let posted = reply["settingsChanged"]
                 .as_array()
                 .cloned()
                 .unwrap_or_default();
-            if lines.is_empty() {
-                assert!(posted.is_empty(), "{}: {reply}", row.name);
-                return;
+            assert_eq!(posted.len(), lines.len(), "{}: {reply}", row.name);
+            for (line, parts) in posted.iter().zip(lines) {
+                for part in *parts {
+                    assert!(
+                        line.as_str().unwrap().contains(part),
+                        "{}: {part}: {reply}",
+                        row.name
+                    );
+                }
             }
-            assert_eq!(posted.len(), 1, "{}: {reply}", row.name);
-            let line = posted[0].as_str().unwrap();
-            for part in lines {
-                assert!(line.contains(part), "{}: {part}: {reply}", row.name);
+            if !lines.is_empty() {
+                assert!(
+                    reply["instruction"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with("Before anything else, post each line of settingsChanged"),
+                    "{}: {reply}",
+                    row.name
+                );
             }
-            assert!(
-                reply["instruction"]
-                    .as_str()
-                    .unwrap()
-                    .starts_with("Before anything else, post each line of settingsChanged"),
-                "{}: {reply}",
-                row.name
-            );
         };
         check(&reply, &row.start_values, row.start_lines, &model);
         if let Some(open) = row.open {
@@ -195,27 +212,7 @@ fn owner_words_change_settings_for_one_run() {
         }
         if let Some(next) = row.next {
             let reply = model.one(Call::send_with("next", json!({"overrides":next})));
-            if let Some(code) = row.refusal {
-                assert_eq!(reply["refusal"]["code"], code, "{}: {reply}", row.name);
-                assert_eq!(&overrides(&model, &run), &row.next_values, "{}", row.name);
-                continue;
-            }
-            assert_eq!(reply["ok"], true, "{}: {reply}", row.name);
             check(&reply, &row.next_values, row.next_lines, &model);
         }
-    }
-    // A malformed field refuses, and no run starts.
-    for overrides in [
-        json!("grill me"),
-        json!([{"key":"questions.level","value":"every-choice"}]),
-        json!([{"key":"questions.level","value":"every-choice","quote":"grill me","why":"x"}]),
-    ] {
-        let mut model = Model::builtin("run-settings-malformed");
-        let reply = model.one(Call::send_with(
-            "start",
-            json!({"request":"Grill me","overrides":overrides}),
-        ));
-        assert_eq!(reply["refusal"]["code"], "bad-request", "{reply}");
-        assert!(!model.repo.join(".adlc/changes").exists(), "{reply}");
     }
 }
