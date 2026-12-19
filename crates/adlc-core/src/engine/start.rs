@@ -1296,9 +1296,27 @@ impl Engine {
             if self.table.steps().iter().any(|s| s.dispatch.is_some()) {
                 Self::save_links(&mut st, repo, &dir)?;
             }
-            // Eval runs keep the models config and the owner's settings.
+            // Eval runs keep the models config and the owner's settings, and log each change
+            // as dropped.
             let mut setting_lines = Vec::new();
-            if !st.eval {
+            if st.eval {
+                let named: Vec<(String, String)> = named_models
+                    .iter()
+                    .map(|n| {
+                        (
+                            format!("{}.{}", crate::run_models::FIELD, n.role),
+                            n.words.clone(),
+                        )
+                    })
+                    .chain(
+                        models
+                            .unread
+                            .iter()
+                            .map(|_| (crate::run_models::FIELD.to_string(), String::new())),
+                    )
+                    .collect();
+                crate::run_settings::drop_in_eval(&dir, &asked_settings, &named);
+            } else {
                 setting_lines = crate::run_settings::apply(repo, &mut st, &asked_settings, None);
             }
             if !st.eval {

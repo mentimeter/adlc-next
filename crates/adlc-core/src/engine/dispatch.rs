@@ -1305,12 +1305,14 @@ impl Engine {
                     reply
                 }),
             // The owner's words can change a setting of this run at any `next` (contract §12,
-            // "Settings for one run"). Eval runs keep their settings.
+            // "Settings for one run"). Eval runs keep their settings and log each change as dropped.
             "next" => {
+                let parsed = crate::run_settings::parse(obj);
                 let lines = if st.eval {
+                    let dir = crate::state::run_dir(&repo.common_dir, &st.run);
+                    crate::run_settings::drop_in_eval(&dir, &parsed, &[]);
                     vec![]
                 } else {
-                    let parsed = crate::run_settings::parse(obj);
                     crate::run_settings::apply(&repo, &mut st, &parsed, Some(&self.table))
                 };
                 self.packet(&st, &repo).map(|mut reply| {
