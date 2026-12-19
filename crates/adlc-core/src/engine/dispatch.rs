@@ -1489,7 +1489,10 @@ impl Engine {
         // The core pushes the run branch so that commits survive a lost checkout (contract §9.1,
         // "The run branch at done"). The push never changes the reply's result.
         let did_done = op == "done" || closes_approval;
-        if did_done && self.eval.is_none() && st.status == RunStatus::Open {
+        // A commit whose subject breaks the repository's pattern never leaves the machine.
+        let subject_refused =
+            reply["refusal"]["code"].as_str() == Some(crate::commit_subjects::REFUSAL);
+        if did_done && !subject_refused && self.eval.is_none() && st.status == RunStatus::Open {
             crate::publication::push_branch_after_done(
                 &repo,
                 &mut st,

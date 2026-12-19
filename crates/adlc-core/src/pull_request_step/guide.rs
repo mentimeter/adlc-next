@@ -32,6 +32,8 @@ pub(crate) struct Facts {
     pub spec: Option<String>,
     pub spec_url: Option<String>,
     pub title_pattern: Option<String>,
+    /// The repository's `pullRequest.titleRule`. It wins over the owner's title rule.
+    pub title_rule: Option<String>,
     /// What the run does about a screenshot that the request or the spec asks for.
     pub screenshot: Option<super::screenshots::Screenshot>,
     /// The stable id of each review finding that the run does not fix.
@@ -57,8 +59,16 @@ impl Facts {
                 error.message
             )),
         }
-        match base_config(top, dir).and_then(|config| title_pattern(config.as_ref())) {
-            Ok(pattern) => facts.title_pattern = pattern,
+        match base_config(top, dir).and_then(|config| {
+            Ok((
+                title_pattern(config.as_ref())?,
+                title_rule(config.as_ref())?,
+            ))
+        }) {
+            Ok((pattern, rule)) => {
+                facts.title_pattern = pattern;
+                facts.title_rule = rule;
+            }
             Err(error) => facts.notices.push(error.message),
         }
         match screenshot(top, dir, run) {
@@ -101,7 +111,7 @@ fn saved_state(dir: &Path) -> Value {
 }
 
 /// The config of the run base, or `None` without a recorded base.
-fn base_config(top: &Path, dir: &Path) -> Result<Option<Value>, Refusal> {
+pub(crate) fn base_config(top: &Path, dir: &Path) -> Result<Option<Value>, Refusal> {
     super::run_base_config(top, dir, &saved_state(dir))
 }
 
@@ -112,6 +122,15 @@ fn screenshot(
     run: &str,
 ) -> Result<super::screenshots::Screenshot, Refusal> {
     super::screenshots::Screenshot::read(top, dir, run, base_config(top, dir)?.as_ref())
+}
+
+/// The repository's `pullRequest.titleRule`.
+pub(crate) fn title_rule(config: Option<&Value>) -> Result<Option<String>, Refusal> {
+    config
+        .map(adlc_paths::config::pull_request_title_rule)
+        .transpose()
+        .map(Option::flatten)
+        .map_err(super::config_refusal)
 }
 
 /// The repository's `pullRequest.titlePattern`, checked to compile.
@@ -287,6 +306,11 @@ pub(crate) fn write(
     if let Some(pattern) = &facts.title_pattern {
         out.push_str(&format!(
             "- Title pattern: the repository's `pullRequest.titlePattern` is `{pattern}`. Done refuses a title that does not match it.\n"
+        ));
+    }
+    if let Some(rule) = &facts.title_rule {
+        out.push_str(&format!(
+            "- Repository title rule: the repository's `pullRequest.titleRule` is \"{rule}\". It wins over the owner's title rule.\n"
         ));
     }
     if let Some(fact) = facts.screenshot.as_ref().and_then(|s| s.fact()) {

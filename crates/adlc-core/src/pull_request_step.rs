@@ -31,8 +31,9 @@ pub(crate) use team_host::{PlanPull, team_host_error};
 /// carry. The owner's title rule never reaches commit subjects.
 pub const COMMIT_SUBJECT_LINE: &str = "Write each commit subject as `type(scope): summary`.";
 
-/// The lines that end the `pull-request` instruction: the guide file, the body file and the
-/// owner's title rule. The core writes the guide first. These lines are never cut.
+/// The lines that end the `pull-request` instruction: the guide file, the body file, the
+/// repository's title rule and the owner's title rule. The core writes the guide first. These
+/// lines are never cut.
 pub(crate) fn tail(
     top: &Path,
     dir: &Path,
@@ -62,6 +63,9 @@ pub(crate) fn tail(
     );
     if let Some(tour) = tour::sentence(top, dir, run, false) {
         text.push_str(&tour);
+    }
+    if let Some(rule) = &facts.title_rule {
+        text.push_str(&format!("\nRepository title rule: {rule}"));
     }
     if !settings.pull_request_title_rule.is_empty() {
         text.push_str(&format!(
@@ -751,7 +755,7 @@ pub(crate) fn submit_issue_comment(
 pub fn step() -> Step {
     Step {
         id: "pull-request",
-        instruction: "Write the pull request title and description. First read the pull request guide that the lines at the end name: it holds the repository's template, the spec link, the caveats to state and the owner's rules. Title: follow the repository's title format, from its contributing docs or recent merged titles; without one, use `type(scope): summary`, lowercase and imperative, with no final period. Then apply the owner's title rule when a line names one; it wins over every rule except the repository's format. Try once; do not ask. Description: follow the guide. Call done with `text` set to the description. The core checks it and saves it as the body file that the lines at the end name. Fix each problem that it names and call done with `text` again. Then run `gh pr create --head <branch> --title \"…\" --body-file <body file>`, using the run's branch. For an empty description, run `gh pr edit N --body-file <body file>`. Never write a CI-skip marker; describe it in words instead. Never take a screenshot or build a page, server or browser script for one; the guide says who takes it. Keep the head at the certified commit. Do not merge. Call done without `text` so the core can check the open pull request. Keep any existing title or description unless it has a marker or breaks the guide's rules; ask the owner before changing either for any other reason. If the owner wrote text with a marker, ask before editing it.",
+        instruction: "Write the pull request title and description. First read the pull request guide that the lines at the end name: it holds the repository's template, the spec link, the caveats to state and the owner's rules. Title: follow the repository's title format, from its contributing docs or recent merged titles; without one, use `type(scope): summary`, lowercase and imperative, with no final period. Then apply the repository's title rule, then the owner's title rule, when lines name them; the repository's format and its title rule win over the owner's rule. Try once; do not ask. Description: follow the guide. Call done with `text` set to the description. The core checks it and saves it as the body file that the lines at the end name. Fix each problem that it names and call done with `text` again. Then run `gh pr create --head <branch> --title \"…\" --body-file <body file>`, using the run's branch. For an empty description, run `gh pr edit N --body-file <body file>`. Never write a CI-skip marker; describe it in words instead. Never take a screenshot or build a page, server or browser script for one; the guide says who takes it. Keep the head at the certified commit. Do not merge. Call done without `text` so the core can check the open pull request. Keep any existing title or description unless it has a marker or breaks the guide's rules; ask the owner before changing either for any other reason. If the owner wrote text with a marker, ask before editing it.",
         may_write: &[],
         why: "The reviewed change needs an open pull request with a description, waiting for its owner.",
         check,
@@ -913,7 +917,7 @@ fn has_skip_marker(text: &str, configured: &[String]) -> bool {
         })
 }
 
-fn valid_commit(sha: &str) -> bool {
+pub(crate) fn valid_commit(sha: &str) -> bool {
     adlc_evidence::object_id(sha)
 }
 
@@ -1705,6 +1709,44 @@ mod tests {
             instruction(&dir, "Open it.".into(), false),
             "Open it. In the description, add a section that lists each of these surviving mutants, which the run explained and did not kill with a test: 1. `src/a.rs:4` (`<` to `<=`): The bound is never equal."
         );
+    }
+
+    #[test]
+    fn the_instruction_ends_with_the_repository_title_rule_then_the_owner_rule() {
+        let owner = Settings {
+            pull_request_title_rule: "Start with a verb".into(),
+            ..Settings::default()
+        };
+        let rows: &[(&str, &str, &Settings, &str)] = &[
+            (
+                "both rules",
+                r#"{"pullRequest":{"titleRule":"Name the area"}}"#,
+                &owner,
+                "\nRepository title rule: Name the area\nTitle rule: Start with a verb",
+            ),
+            (
+                "repository rule only",
+                r#"{"pullRequest":{"titleRule":"Name the area"}}"#,
+                &Settings::default(),
+                "\nRepository title rule: Name the area",
+            ),
+            (
+                "owner rule only",
+                "{}",
+                &owner,
+                "\nTitle rule: Start with a verb",
+            ),
+        ];
+        for (name, config, settings, end) in rows {
+            let pull = PullRun::new(Some(config), "{}", "fix: x", "Body");
+            let text = tail(&pull.repo, &pull.dir, PullRun::RUN, settings, None).unwrap();
+            assert!(text.ends_with(end), "{name}: {text}");
+            assert_eq!(
+                text.matches("title rule:").count(),
+                end.matches("title rule:").count(),
+                "{name}: {text}"
+            );
+        }
     }
 
     #[test]

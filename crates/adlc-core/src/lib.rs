@@ -20,6 +20,7 @@ pub mod claude_code;
 mod claude_install;
 pub mod claude_mcp;
 pub mod cli;
+mod commit_subjects;
 pub mod completion;
 mod confirm;
 pub mod conformance;

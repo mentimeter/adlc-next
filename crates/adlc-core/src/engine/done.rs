@@ -587,6 +587,10 @@ impl Engine {
         // so harnesses without child turn-end hooks (such as Claude Code) and failed or
         // stopped launches can re-dispatch after a refusal (contract §7.2, "Running fixers").
         let _ = crate::dispatch_wait::mark_role_returned(&dir, st.open, "fixer");
+        // A commit leaves the machine only after a done: refuse one whose subject breaks the
+        // repository's commit.subjectPattern before the check and the push (contract §6,
+        // "`pull-request`: the title and commit subjects").
+        crate::commit_subjects::check(&repo.top, &dir, st)?;
         // At `complex` and `most`, the judge answers whether the change wants an architecture
         // tour when the rules cannot decide. It goes through the harness at the first done of
         // `pull-request`, once per tree. Without the harness, or without a usable answer, the

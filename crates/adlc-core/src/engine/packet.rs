@@ -596,8 +596,9 @@ impl Engine {
                 }
             }
             Some("builder") => format!(
-                "{}\n{}",
+                "{}{}\n{}",
                 crate::pull_request_step::COMMIT_SUBJECT_LINE,
+                crate::commit_subjects::lines(&repo.top, &state_dir, settings),
                 team_rules_line(&repo.top, &state_dir)?
             ),
             _ => String::new(),
@@ -983,6 +984,13 @@ impl Engine {
         {
             instruction.push(' ');
             instruction.push_str(&before);
+        }
+        // Every step that may commit names the commit subject rules last. The `pull-request`
+        // instruction ends with its own lines, and it commits nothing.
+        if step.is_string() && step != "pull-request" && st.status == RunStatus::Open {
+            instruction.push_str(&crate::commit_subjects::lines(
+                &repo.top, &state_dir, settings,
+            ));
         }
         let mut packet = json!({
             "ok": true,
