@@ -1492,7 +1492,7 @@ impl Engine {
     /// Puts back the state from before a failed answer. A committed test command stays:
     /// its Git commit cannot roll back. The request file gets its earlier text again, and the
     /// link list leaves out again each link whose answer rolled back.
-    fn restore_after_failed_answer(st: &mut RunState, repo: &Repo, before: RunState) {
+    pub(crate) fn restore_after_failed_answer(st: &mut RunState, repo: &Repo, before: RunState) {
         if crate::test_command::pending(&before)
             && crate::test_command::answered(st)
             && !crate::test_command::pending(st)

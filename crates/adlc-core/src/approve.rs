@@ -836,6 +836,7 @@ pub(crate) fn prompt_notices(repo: &Repo, st: &state::RunState) -> Result<String
     Ok(crate::test_command::notice(repo, st)?
         + &crate::away::notice(st)
         + &crate::proxy_answer::notice(st)
+        + &crate::agent_question::notice(st)
         + &crate::signals::late_signal_notice(repo, st)?
         + &crate::human_gates::lapsed_notice(repo, st)
         + &crate::signals::why_person_notice(repo, st)?)
@@ -1300,11 +1301,13 @@ pub(crate) fn page_answer(request: &Value) -> Result<(Option<&Value>, Option<&Va
             .get("data")
             .filter(|data| data.is_object())
             .ok_or(())?;
-        // Neither core page declares form fields. Do not ignore an unexpected
-        // value that might carry a condition or note.
-        if data
-            .get("values")
-            .is_some_and(|values| !values.as_object().is_some_and(|values| values.is_empty()))
+        // Only the page of a question that the agent asked declares form fields, and it
+        // reads them itself. Do not ignore an unexpected value that might carry a condition
+        // or note.
+        if !crate::agent_question::is_page(&request["input"])
+            && data
+                .get("values")
+                .is_some_and(|values| !values.as_object().is_some_and(|values| values.is_empty()))
         {
             return Err(());
         }
