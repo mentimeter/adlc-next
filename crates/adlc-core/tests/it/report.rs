@@ -186,32 +186,75 @@ fn rejects_session_and_extra_arguments() {
 }
 
 #[test]
-fn scrubs_known_values_and_common_secret_forms() {
+fn scrubs_secrets_and_private_names_from_report_fields() {
     let known = ["synthetic", "report", "secret"].join("-");
     let github = ["synthetic", "github", "value"].join("-");
     let gateway = ["synthetic", "gateway", "value"].join("-");
     let common = format!("{}{}", ["gh", "p", "_"].concat(), "x".repeat(36));
-    let (root, dir, _) = setup("report-scrubbing", &format!("Check {known}\nAnother line"));
+    let (root, dir, run) = setup("report-scrubbing", &format!("Check {known}\nAnother line"));
+    let home = adlc_conformance::fixture::outside_git_scratch("report-scrubbing-home");
+    let branch = "synthetic-private-branch";
+    let run_branch = "synthetic/run-branch-2";
+    git_output(
+        &root,
+        &["symbolic-ref", "HEAD", &format!("refs/heads/{branch}")],
+    );
+    let path = dir.join("state.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    saved["branch"] = json!(run_branch);
+    fs::write(path, saved.to_string()).unwrap();
+    let folder = state::folder_of(&git::discover(&root).unwrap().common_dir, &run);
+    let sep = std::path::MAIN_SEPARATOR;
+    // Each row: text in the refusal message, and what the report shows for it.
+    let private = [
+        (format!("on {branch}."), "on <private>.".to_owned()),
+        (format!("origin/{run_branch}"), "origin/<private>".into()),
+        (
+            format!(".adlc/changes/{folder}/spec.md"),
+            ".adlc/changes/<private>/spec.md".into(),
+        ),
+        (
+            dir.join("log.jsonl").display().to_string(),
+            format!("<private>{sep}log.jsonl"),
+        ),
+        (
+            root.join("src").display().to_string(),
+            format!("<private>{sep}src"),
+        ),
+        (
+            home.join(".config").display().to_string(),
+            format!("<private>{sep}.config"),
+        ),
+        (format!("{branch}-other"), format!("{branch}-other")),
+        ("master".into(), "master".into()),
+    ];
+    let (texts, shown): (Vec<_>, Vec<_>) = private.into_iter().unzip();
     state::append_log(
         &dir,
         &json!({"ts":123,"request":{"op":known},"reply":{"ok":false,"refusal":{
-            "code":"synthetic-refusal","message":format!("Value: {known} {github} {gateway}"),"next":common
+            "code":"synthetic-refusal",
+            "message":format!("Value: {known} {github} {gateway} | {}", texts.join(" | ")),
+            "next":common
         }}}),
     )
     .unwrap();
     let text = bundle(
         command(&root)
-            .arg("report")
+            .args(["report", "--run", &run])
             .env("GH_TOKEN", &known)
             .env("GITHUB_TOKEN", &github)
             .env("AI_GATEWAY_API_KEY", &gateway)
+            .env("HOME", &home.path)
             .output()
             .unwrap(),
     );
     assert_lines(
         &text,
         &[
-            "  message: Value: [redacted] [redacted] [redacted]",
+            &format!(
+                "  message: Value: [redacted] [redacted] [redacted] | {}",
+                shown.join(" | ")
+            ),
             "  next: [redacted]",
             "  123 [redacted] refused synthetic-refusal",
         ],
