@@ -1191,33 +1191,33 @@ impl Engine {
         };
         match step {
             "test-first" if noted(adlc_packs::steps::TIMED_OUT_CAUSE) => Some(immediate(
-                "The core stopped the test command of step `test-first` at its time limit, so it proved no failing test. The agent cannot change the command or its time limit.",
-                "Lower the load on the machine, or narrow the test command with `test.scopes` in `.adlc/config.json` on the base branch.",
+                "The core stopped the test command of step `test-first` at its time limit. A stopped command proves no failing test. The agent cannot change the command or its time limit.",
+                "Make the load on the machine lower. Or make the test command run fewer tests: set `test.scopes` in `.adlc/config.json` on the base branch.",
                 "the agent calls done again, and the core runs the test command again.",
             )),
             "build" if noted(adlc_packs::steps::TIMED_OUT_CAUSE) => Some(immediate(
                 "The test command of step `build` stopped at its time limit before any test failed, so the agent has nothing to fix.",
-                "Lower the load on the machine, or narrow the test command with `test.scopes` in `.adlc/config.json` on the base branch.",
+                "Make the load on the machine lower. Or make the test command run fewer tests: set `test.scopes` in `.adlc/config.json` on the base branch.",
                 "the agent calls done again, and the core runs the build checks again.",
             )),
             "build" if noted(adlc_packs::steps::BEFORE_CHANGE_CAUSE) => Some(immediate(
                 "The test command of step `build` failed only in tests that already failed at test-first, before the change. The agent did not write or change them, so it has nothing to fix.",
-                "Fix the tests on the base branch in a separate pull request, or fix this machine or its setup when that is the cause.",
+                "Fix the tests on the base branch in a separate pull request. If this machine or its setup is the cause, fix it.",
                 "the agent calls done again, and the core runs the build checks again. Choose it only when a fix reaches this run, such as a fixed machine.",
             )),
             "static-checks" if noted(adlc_packs::steps::STATIC_BASE_CAUSE) => Some(immediate(
                 "Step `static-checks` failed only in static checks that already fail the same way on the run base, before the change. The change did not cause them, so the agent has nothing to fix.",
-                "Fix the static checks on the base branch in a separate pull request, or fix this machine or its setup when that is the cause.",
+                "Fix the static checks on the base branch in a separate pull request. If this machine or its setup is the cause, fix it.",
                 "the agent calls done again, and the core runs the static checks again. Choose it only when a fix reaches this run, such as a fixed machine.",
             )),
             "base-proof" if noted("base-proof-base-red") => Some(immediate(
-                "The tests of the base commit fail at step `base-proof` without the change, so the core cannot tell their failures from the change's. The agent cannot fix the base.",
-                "When this branch fixes these tests, no green base exists: reply `stop` and check the branch without a retroactive run. Otherwise, fix the tests on the base branch, rebase this branch onto it, and start a new run.",
+                "At step `base-proof`, the tests of the base commit fail without the change. Thus the core cannot find which failures the change causes. The agent cannot fix the base.",
+                "If this branch fixes these tests, no green base exists. Then reply `stop`, and check the branch without a retroactive run. If not, fix the tests on the base branch. Then rebase this branch onto it and start a new run.",
                 "the agent calls done again, and the core runs the base tests again. Choose it only when a fix reaches this run, such as a fixed machine.",
             )),
             "mutation" if noted(adlc_packs::mutation::RUNAWAY_CAUSE) => Some(immediate(
                 "Mutation paused so you can decide whether the time that it still needs is acceptable. The run is saved, and no mutated file is left in the tree.",
-                "Decide whether the time left is acceptable.",
+                "Decide if the time that mutation still needs is acceptable.",
                 "the agent calls done again, and the core continues the saved mutation run if the inputs are unchanged. The next pause comes when the run takes one more limit beyond the estimate.",
             )),
             _ => None,
@@ -1257,7 +1257,7 @@ impl Engine {
         adlc_packs::trace::cause("unchanged-repeat");
         let clause = handover::cause_clause(Some(cause)).unwrap_or("the checks failed");
         let intro = format!(
-            "Nothing changed since the last try at step `{step}`, so the core did not run its checks again. The last try failed because {clause}, {}.",
+            "Nothing changed since the last try at step `{step}`. The core did not run its checks again. The last try failed {}: {clause}.",
             handover::ago_text(facts.at, now_millis())
         );
         let text = handover::question(
@@ -1267,7 +1267,7 @@ impl Engine {
             &format!("give the agent {FLAIL_LIMIT} more tries."),
         );
         let message = format!(
-            "Nothing changed since the last refused done at step `{step}`: HEAD and the working tree are the same. The core did not run the checks again.\n{}",
+            "Nothing changed since the last refused done at step `{step}`. HEAD and the working tree are the same. The core did not run the checks again.\n{}",
             saved.message
         );
         st.nudges.remove(step);

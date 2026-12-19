@@ -878,9 +878,9 @@ fn baseline_watched(
             // Only named failed tests can point at the new test files.
             let named = !crate::failed_tests::names(&ran.tail).is_empty();
             let mut next = if named {
-                "Read the failed tests below. Fix a new test file that fails, then call done. If only tests that this run did not write fail, restore the implementation from build, then retry."
+                "Read the failed tests below. If a new test file fails, fix it, then call done. If all failed tests are tests that this run did not write, restore the implementation from build. Then retry."
             } else {
-                "The output names no failed test, so the cause is not known. Read the end of the output in the run folder's failed-tests.json and the baseline log, fix what it shows, then call done."
+                "The output names no failed test. Thus the cause is not known. Read the end of the output in `failed-tests.json` in the run folder and in the baseline log. Fix what it shows, then call done."
             }
             .to_owned();
             // The failed tests and the end of the output stay in the run folder, and the
@@ -3363,7 +3363,7 @@ fn mutation_check(
             crate::trace::cause("mutants-pending");
             let mut error = PackError::new(
                 format!(
-                    "The step budget ran out during {stage}, a stage of the switched build of the mutants. The stage is saved; no mutant ran in this call."
+                    "The step budget ran out during {stage}, a stage of the switched build of the mutants. The core saved the stage. No mutant ran in this call."
                 ),
                 "Call done to continue. The next call goes on from the saved stage.",
             );
@@ -3396,7 +3396,7 @@ fn mutation_check(
                 run_classic(ctx, &command, packs, &watched, &before).map_err(|mut error| {
                     if fell_back && error.cause == Some("budget-exhausted") {
                         error.message = format!(
-                            "The switched build of the mutants did not finish its stages, so mutation uses the classic baseline. The step budget ran out before that baseline finished; no mutant ran in this call. {}",
+                            "The switched build of the mutants did not finish its stages. Thus mutation uses the classic baseline. The step budget ran out before that baseline finished. No mutant ran in this call. {}",
                             error.message
                         );
                         error.next = "Call done to continue. The next call runs the classic baseline with the whole step budget.".into();
