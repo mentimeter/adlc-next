@@ -116,11 +116,32 @@ impl Entry {
             if finished.len() == FINISHED_LIMIT {
                 finished.remove(0);
             }
-            finished.push(json!({"id": self.id, "kind": self.kind, "ms": ms, "exit": exit}));
+            finished.push(json!({
+                "id": self.id,
+                "kind": self.kind,
+                "ms": ms,
+                "exit": exit,
+                "key": key(&self.command),
+            }));
         });
         write(dir, Value::Null);
         remember(dir, &self.command, ms, &exit);
     }
+}
+
+/// The key of a command text: the first 12 hex digits of the 64-bit FNV-1a hash of the text
+/// after the secret scrub. It tells two command texts apart without holding either, so
+/// `check-times.json` can match earlier checks that ran the same commands.
+pub fn key(text: &str) -> String {
+    let known = adlc_evidence::known_from_env();
+    let known: Vec<&str> = known.iter().map(|value| value.trim()).collect();
+    let scrubbed = adlc_evidence::scrub(text, &known);
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in scrubbed.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{:012x}", hash >> 16)
 }
 
 /// Best effort: a file that cannot be written leaves `status` without the field.
@@ -204,5 +225,23 @@ mod tests {
             write(&dir, Value::Null);
             assert!(read().get("mutants").is_none());
         });
+    }
+
+    #[test]
+    fn a_key_tells_command_texts_apart_without_holding_them() {
+        let texts = [
+            "cargo test -p small",
+            "cargo test -p large",
+            "cargo test -p small ",
+        ];
+        let keys: Vec<String> = texts.iter().map(|text| key(text)).collect();
+        for (text, key) in texts.iter().zip(&keys) {
+            assert_eq!(key.len(), 12, "{text}");
+            assert!(key.chars().all(|c| c.is_ascii_hexdigit()), "{text}");
+            assert!(!key.contains("cargo"), "{text}");
+        }
+        assert_eq!(keys[0], super::key(texts[0]), "the key is stable");
+        assert_ne!(keys[0], keys[1]);
+        assert_ne!(keys[0], keys[2]);
     }
 }

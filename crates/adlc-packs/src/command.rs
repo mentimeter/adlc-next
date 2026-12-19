@@ -749,7 +749,7 @@ fn execute(
                 running.end(self.exit, self.took);
             }
             let took = self.took.unwrap_or_else(|| self.started.elapsed());
-            crate::trace::command(self.limits, took, Some(self.exit));
+            crate::trace::command_ran(self.limits, self.command, took, self.exit);
             crate::trace::failed_run(self.command, self.limits, took, self.exit);
         }
     }

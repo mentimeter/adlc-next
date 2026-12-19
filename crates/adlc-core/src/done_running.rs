@@ -547,8 +547,18 @@ pub(crate) fn running_check(dir: &Path, now: u64) -> Option<Value> {
     if let Some(position) = marker.get("stepIndex").and_then(Value::as_u64) {
         check["stepIndex"] = json!(position);
     }
+    // The commands that the check has run or runs now, by key.
+    let keys: Vec<String> = finished
+        .iter()
+        .filter_map(|command| command["key"].as_str().map(str::to_owned))
+        .chain(
+            record["running"]["command"]
+                .as_str()
+                .map(adlc_packs::command::running::key),
+        )
+        .collect();
     if let (Some(step), Some(elapsed)) = (marker["step"].as_str(), check["elapsedMs"].as_u64())
-        && let Some(estimate) = crate::check_times::estimate(dir, step, elapsed)
+        && let Some(estimate) = crate::check_times::estimate_for(dir, step, elapsed, &keys)
     {
         check["estimate"] = estimate;
     }
@@ -2466,6 +2476,46 @@ mod tests {
                 check["estimate"],
                 json!({"ms": 300 * 60_000, "leftMs": 48 * 60_000, "samples": 1})
             );
+        }
+        // The estimate takes the earlier checks that ran the commands of this one: the finished
+        // commands by their key, and the running command by its text.
+        let key = adlc_packs::command::running::key;
+        // (name, finished keys, running text, expected ms)
+        for (name, finished, running, ms) in [
+            ("nothing run yet", vec![], None, 50),
+            ("a finished command", vec![key("cargo test -p a")], None, 10),
+            ("the running command", vec![], Some("cargo test -p b"), 90),
+        ] {
+            let scratch = dir("keys");
+            let dir = scratch.join("adlc-next/runs/T-1");
+            std::fs::create_dir_all(&dir).unwrap();
+            for (ms, text) in [(10, "cargo test -p a"), (90, "cargo test -p b"), (50, "")] {
+                let commands = if text.is_empty() {
+                    vec![]
+                } else {
+                    vec![key(text)]
+                };
+                crate::check_times::record_time(
+                    &dir,
+                    "build",
+                    &crate::check_times::Time {
+                        ms,
+                        busy: false,
+                        commands,
+                    },
+                );
+            }
+            let _marker = Marker::begin(&dir, "s-1", Some("build"));
+            let finished: Vec<Value> = finished.iter().map(|k| json!({"key": k})).collect();
+            let running =
+                running.map(|text| json!({"command": text, "startedAt": 1, "deadlineAt": 2}));
+            std::fs::write(
+                dir.join(adlc_packs::command::running::FILE),
+                json!({"running": running, "finished": finished}).to_string(),
+            )
+            .unwrap();
+            let check = running_check(&dir, marker_started(&dir)).unwrap();
+            assert_eq!(check["estimate"]["ms"], ms, "{name}");
         }
     }
 
