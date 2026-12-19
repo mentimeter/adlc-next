@@ -29,7 +29,7 @@ async function exercise(t, mode, scenario, config) {
       : mode === "snapshot-unsupported" ? "old-snapshot" : mode === "status-unsupported" ? "old-status-only"
       : closed.length === 1 ? "replaced" : "slow-done-preflight";
     const child = spawn(process.execPath, [fixture, childMode, ...args], opts);
-    if (["slow-done", "slow-done-cancel", "slow-done-short", "slow-done-quick-block", "slow-done-capture"].includes(mode) && closed.length === 0) {
+    if (["slow-done", "slow-done-cancel", "slow-done-stop", "slow-done-short", "slow-done-quick-block", "slow-done-capture"].includes(mode) && closed.length === 0) {
       const lines = createInterface({ input: child.stdout });
       lines.on("line", line => {
         if (JSON.parse(line).replyTimeoutMs === 600000) budget.resolve();
@@ -480,6 +480,26 @@ test("a cancelled done ends its core through cancel, and the next call starts a 
     const status = await fake.drive({ session: "main", args: { action: "status" } });
     assert.equal(status.result.ok, true);
     assert.equal(serveSpawns(), 3);
+    assert.ok(performance.now() - started < 2000, "the next call waited for the core");
+  });
+});
+
+test("a stop that ends a running done restarts the core, and the next call starts a new core at once", async t => {
+  await exercise(t, "slow-done-stop", async (fake, budget, serveSpawns) => {
+    const aborted = [];
+    fake.ctx.session.abort = async input => { aborted.push(input.sessionID); };
+    const done = fake.drive({ session: "main", args: { action: "done" } });
+    void done.catch(() => {});
+    await budget;
+    const stop = await fake.drive({ session: "main", args: { action: "confirm", kind: "stop", params: {}, reason: "Restart" } });
+    assert.equal(stop.result.endedCheck.step, "mutation");
+    assert.deepEqual(aborted, ["child-a"]);
+    await assert.rejects(done);
+    const spawned = serveSpawns();
+    const started = performance.now();
+    const status = await fake.drive({ session: "main", args: { action: "status" } });
+    assert.equal(status.result.ok, true);
+    assert.equal(serveSpawns(), spawned + 1);
     assert.ok(performance.now() - started < 2000, "the next call waited for the core");
   });
 });

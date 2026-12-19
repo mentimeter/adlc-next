@@ -265,39 +265,32 @@ pub(crate) fn pending(repo: &Repo, session: &str) -> bool {
     }
 }
 
-/// Whether `session` or one of its recorded ancestors has a readable confirmation that has not
-/// expired and that no newer request replaced. The owner then has a decision open, so a turn
+/// The request time of a readable confirmation of `session` or one of its recorded parents
+/// that has not expired and that no newer request replaced. The owner then has a decision open, so a turn
 /// end of the agent gets no reminder (contract §8, "Turn ended and nudges"). A damaged record
 /// does not count: it can never be confirmed.
-pub(crate) fn open_in_tree(repo: &Repo, session: &str) -> bool {
-    let Ok(dir) = folder(repo) else {
-        return false;
-    };
+pub(crate) fn open_in_tree(repo: &Repo, session: &str) -> Option<u64> {
+    let dir = folder(repo).ok()?;
     let now = crate::engine::now_millis();
     let open = |session: &str| {
         let Ok(Some(bytes)) = read_regular(&dir.join(name(session))) else {
-            return false;
+            return None;
         };
-        let Ok(record) = serde_json::from_slice::<Value>(&bytes) else {
-            return false;
-        };
-        let Some((_, generation, time)) = pending_fields(&record) else {
-            return false;
-        };
-        !expired(time, now)
-            && !matches!(read_generation(&dir, session), Ok(Some(current)) if current > generation)
+        let record = serde_json::from_slice::<Value>(&bytes).ok()?;
+        let (_, generation, time) = pending_fields(&record)?;
+        (!expired(time, now)
+            && !matches!(read_generation(&dir, session), Ok(Some(current)) if current > generation))
+        .then_some(time)
     };
     let mut current = Some(session.to_owned());
     for _ in 0..=32 {
-        let Some(session) = current else {
-            return false;
-        };
-        if open(&session) {
-            return true;
+        let session = current?;
+        if let Some(time) = open(&session) {
+            return Some(time);
         }
         current = state::parent_of(&repo.common_dir, &session);
     }
-    false
+    None
 }
 
 fn read_regular(path: &Path) -> Result<Option<Vec<u8>>, Refusal> {

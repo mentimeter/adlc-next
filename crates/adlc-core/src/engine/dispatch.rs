@@ -1436,14 +1436,31 @@ impl Engine {
             (_, Some(refusal)) if refusal.code == "judge-dispatch" => Err(refusal),
             (result, _) => result,
         };
+        if st.open != original.open {
+            st.counted_refusal = None;
+        }
+        // The answer's Git commit cannot roll back with a failed packet.
+        let committed_test_answer = crate::test_command::pending(&original)
+            && crate::test_command::answered(&st)
+            && !crate::test_command::pending(&st);
+        let rolls_back = !settled
+            && !policy_settled
+            && !committed_test_answer
+            && result.as_ref().is_err_and(|refusal| {
+                matches!(refusal.code, "config" | "judge-timeout" | "judge-dispatch")
+            });
         // A builder or planner subagent cannot start a judge. It returns, and the main agent's
-        // next packet holds the judge dispatch (contract §6, "Related test selection").
+        // next packet holds the judge dispatch (contract §6, "Related test selection"). Only a
+        // refusal of the open step that rolls back is kept: a dispatch after the step passed,
+        // such as the approver's, stays in the reply.
         let result = match result {
             Err(mut refusal)
                 if op == "done"
+                    && rolls_back
+                    && st.open == original.open
                     && refusal.code == "judge-dispatch"
                     && refusal.dispatch.is_some()
-                    && Self::is_subagent_holder(&st) =>
+                    && Self::is_subagent_holder(&original) =>
             {
                 if let Some(step) = self.open_step(&original, &repo) {
                     crate::related_handoff::hand_back(&dir, step.id, original.open, &mut refusal);
@@ -1452,20 +1469,7 @@ impl Engine {
             }
             result => result,
         };
-        if st.open != original.open {
-            st.counted_refusal = None;
-        }
-        // The answer's Git commit cannot roll back with a failed packet.
-        let committed_test_answer = crate::test_command::pending(&original)
-            && crate::test_command::answered(&st)
-            && !crate::test_command::pending(&st);
-        if !settled
-            && !policy_settled
-            && !committed_test_answer
-            && result.as_ref().is_err_and(|refusal| {
-                matches!(refusal.code, "config" | "judge-timeout" | "judge-dispatch")
-            })
-        {
+        if rolls_back {
             // A missing dispatch packet must not consume the verb or session adoption.
             // Persist the original state, but still log the request and its refusal.
             let close = st.close.take();

@@ -160,23 +160,107 @@ pub(crate) enum StopSource<'a> {
     },
 }
 
+/// What a stop source says about the stop, once its checks passed.
+struct Admitted<'a> {
+    source: &'static str,
+    session: &'a str,
+    confirmation: Option<&'a Value>,
+    words: Option<&'a str>,
+}
+
+/// The checks of a stop: the eval process, an open run, and the source's own checks. Only a
+/// `Prompt` source's check changes anything: it uses its code up.
+fn admit<'a>(
+    repo: &Repo,
+    st: &RunState,
+    eval: Option<&crate::eval::EvalMode>,
+    source: &mut StopSource<'a>,
+) -> Result<Admitted<'a>, Refusal> {
+    crate::eval::check_process(eval, repo, st)?;
+    require_open(st)?;
+    let admitted = |source, session, confirmation, words| Admitted {
+        source,
+        session,
+        confirmation,
+        words,
+    };
+    Ok(match source {
+        StopSource::Terminal | StopSource::Dashboard => admitted("terminal", "cli", None, None),
+        StopSource::Signed { .. } => admitted("remote-signed", "remote", None, None),
+        StopSource::Prompt { session, check, .. } => {
+            check(st)?;
+            admitted("prompt", session, None, None)
+        }
+        StopSource::Remote { session, check } => {
+            check(st)?;
+            admitted("remote-page", session, None, None)
+        }
+        StopSource::ChatRelay {
+            session,
+            words,
+            check,
+            ..
+        } => {
+            check(st)?;
+            admitted("chat", session, None, Some(*words))
+        }
+        StopSource::Chat {
+            session,
+            snapshot,
+            pending,
+            words,
+        } => {
+            crate::confirm::away_off()?;
+            if crate::confirm::state_digest(st) != *snapshot
+                || !crate::confirm::allowed_session(repo, pending, session)
+            {
+                return Err(Refusal::new(
+                    "confirmation-stale",
+                    "The run or session changed after the confirmation was shown.",
+                    "Call confirm again with kind stop.",
+                ));
+            }
+            crate::confirm::check_generation(repo, pending)?;
+            admitted(
+                if words.is_some() {
+                    "agent-relayed"
+                } else {
+                    "chat"
+                },
+                session,
+                Some(*pending),
+                *words,
+            )
+        }
+    })
+}
+
 pub(crate) fn stop_confirmed(
     repo: &Repo,
     dir: &std::path::Path,
     run: &str,
     eval: Option<&crate::eval::EvalMode>,
-    source: StopSource<'_>,
+    mut source: StopSource<'_>,
 ) -> Result<Value, Refusal> {
     // Never hold the lock while the person reads. Reload under the engine's
     // lock so a concurrent operation cannot be overwritten by stale state.
     // A confirmed stop ends a running `done` first, with its check commands, whoever started
-    // it. The check can run for many minutes (contract §7.1, "Stop a run").
+    // it. The check can run for many minutes (contract §7.1, "Stop a run"). The stop's checks
+    // pass on the saved state first, so a stop that is refused ends nothing.
     let mut ended_check = None;
     let first = match state::try_lock(dir) {
-        Err(error) if error.code == "run-busy" && crate::done_running::has_active_marker(dir) => {
+        // A prompt's check uses its code up, so it cannot run before the lock: a prompt stop
+        // keeps waiting for the lock.
+        Err(error)
+            if error.code == "run-busy"
+                && crate::done_running::has_active_marker(dir)
+                && !matches!(source, StopSource::Prompt { .. }) =>
+        {
+            let saved = state::load(&repo.common_dir, run)?;
+            admit(repo, &saved, eval, &mut source)?;
             match end_running_done(dir)? {
-                Some((check, lock)) => {
-                    ended_check = Some(check);
+                Some((check, session, lock)) => {
+                    ended_check = Some((check, session));
                     Ok(lock)
                 }
                 None => Err(error),
@@ -202,9 +286,24 @@ pub(crate) fn stop_confirmed(
         }
         Err(error) => return Err(error),
     };
+    let ended = ended_check.is_some();
+    let result = stop_locked(repo, dir, run, eval, source, ended_check);
+    if result.is_err() && ended {
+        // The check ended, but the run stays open: no owner decision waits for the cancel.
+        let _ = crate::done_running::clear_cancelled(dir);
+    }
+    result
+}
+
+fn stop_locked(
+    repo: &Repo,
+    dir: &std::path::Path,
+    run: &str,
+    eval: Option<&crate::eval::EvalMode>,
+    mut source: StopSource<'_>,
+    ended_check: Option<(Value, Option<String>)>,
+) -> Result<Value, Refusal> {
     let mut st = state::load(&repo.common_dir, run)?;
-    crate::eval::check_process(eval, repo, &st)?;
-    require_open(&st)?;
     let decision = match &source {
         StopSource::Signed { decision } => Some(*decision),
         _ => None,
@@ -217,60 +316,22 @@ pub(crate) fn stop_confirmed(
         StopSource::ChatRelay { question, .. } => Some(*question),
         _ => None,
     };
-    let (source, session, confirmation, words) = match source {
-        StopSource::Terminal | StopSource::Dashboard => ("terminal", "cli", None, None),
-        StopSource::Signed { .. } => ("remote-signed", "remote", None, None),
-        StopSource::Prompt { session, check, .. } => {
-            check(&st)?;
-            ("prompt", session, None, None)
-        }
-        StopSource::Remote { session, check } => {
-            check(&st)?;
-            ("remote-page", session, None, None)
-        }
-        StopSource::ChatRelay {
-            session,
-            words,
-            check,
-            ..
-        } => {
-            check(&st)?;
-            ("chat", session, None, Some(words))
-        }
-        StopSource::Chat {
-            session,
-            snapshot,
-            pending,
-            words,
-        } => {
-            crate::confirm::away_off()?;
-            if crate::confirm::state_digest(&st) != snapshot
-                || !crate::confirm::allowed_session(repo, pending, session)
-            {
-                return Err(Refusal::new(
-                    "confirmation-stale",
-                    "The run or session changed after the confirmation was shown.",
-                    "Call confirm again with kind stop.",
-                ));
-            }
-            (
-                if words.is_some() {
-                    "agent-relayed"
-                } else {
-                    "chat"
-                },
-                session,
-                Some(pending),
-                words,
-            )
-        }
-    };
+    let Admitted {
+        source,
+        session,
+        confirmation,
+        words,
+    } = admit(repo, &st, eval, &mut source)?;
     crate::branch_rename::sync_for_stop(repo, dir, &mut st)?;
     // A stop during mutation can leave a mutant in a source file. Restore it, or refuse.
     let restored = crate::mutant_leftover::recover_for_stop(repo, &st, dir)?;
     let step = state::step_id(dir, st.open);
     let sessions = st.session_members(&mut |session| state::parent_of(&repo.common_dir, session));
     let children = end_children(dir, &st, session);
+    // The ended `done` was the bound child's: its dispatch record ends with it.
+    if let Some((_, Some(child))) = &ended_check {
+        let _ = crate::dispatch_state::record_cancel(dir, child);
+    }
     st.status = RunStatus::Stopped;
     st.mark_stopped(step.clone());
     st.stopped = Some(
@@ -282,7 +343,7 @@ pub(crate) fn stop_confirmed(
     if let Some(file) = restored {
         reply["restoredMutant"] = json!(file);
     }
-    if let Some(check) = ended_check {
+    if let Some((check, _)) = ended_check {
         reply["endedCheck"] = check;
     }
     // The adapter aborts these sessions where the harness allows it (contract §8,
@@ -329,16 +390,24 @@ pub(crate) fn stop_confirmed(
 
 /// Ends the `done` that holds the run lock, and returns what it ended with the run lock. `None`
 /// when no process of a `done` can be ended from here: the caller then waits or refuses.
-fn end_running_done(dir: &std::path::Path) -> Result<Option<(Value, state::RunLock)>, Refusal> {
-    let step =
-        crate::done_running::marker(dir).map_or(Value::Null, |marker| marker["step"].clone());
+#[allow(clippy::type_complexity)]
+fn end_running_done(
+    dir: &std::path::Path,
+) -> Result<Option<(Value, Option<String>, state::RunLock)>, Refusal> {
+    let marker = crate::done_running::marker(dir).unwrap_or(Value::Null);
+    let step = marker["step"].clone();
+    let session = marker["session"].as_str().map(str::to_owned);
     let cancelled = crate::done_cancel::end_for_stop(dir)?;
     let groups = match &cancelled {
         crate::done_cancel::Cancelled::Ended { groups, .. } => groups.clone(),
         crate::done_cancel::Cancelled::Nothing(_) => return Ok(None),
     };
     let lock = cancelled.into_lock().expect("an ended done holds the lock");
-    Ok(Some((json!({"step": step, "endedGroups": groups}), lock)))
+    Ok(Some((
+        json!({"step": step, "endedGroups": groups}),
+        session,
+        lock,
+    )))
 }
 
 /// The subagent sessions that work for the run and that the stop leaves running: the bound
@@ -376,4 +445,70 @@ pub(crate) fn require_open(st: &RunState) -> Result<(), Refusal> {
         message,
         "Call start <request> to begin a new run.",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The sessions that a stop names to end: the dispatch record's bound child, the builder
+    /// and the planner, each once, never the root session or the stopper.
+    #[test]
+    fn a_stop_names_the_children_that_work_for_the_run() {
+        for (row, child, builder, planner, stopper, expected) in [
+            (
+                "all three",
+                Some("child"),
+                Some("builder"),
+                Some("planner"),
+                "root",
+                vec!["child", "builder", "planner"],
+            ),
+            (
+                "no record",
+                None,
+                Some("builder"),
+                None,
+                "root",
+                vec!["builder"],
+            ),
+            (
+                "repeated",
+                Some("builder"),
+                Some("builder"),
+                Some("builder"),
+                "root",
+                vec!["builder"],
+            ),
+            (
+                "root session",
+                Some("root"),
+                Some("root"),
+                None,
+                "cli",
+                vec![],
+            ),
+            (
+                "stopper",
+                Some("child"),
+                Some("builder"),
+                None,
+                "builder",
+                vec!["child"],
+            ),
+            ("nothing", None, None, None, "root", vec![]),
+        ] {
+            let dir = crate::testutil::temp_dir("stop-children");
+            if let Some(child) = child {
+                crate::dispatch_state::record_offer(&dir, "build", 1, "builder", "root").unwrap();
+                crate::dispatch_state::record_start(&dir, "root", None, "task").unwrap();
+                crate::dispatch_state::record_start(&dir, child, Some("root"), "read").unwrap();
+            }
+            let mut st = crate::state::tests::sample();
+            st.root_session = Some("root".into());
+            st.builder = builder.map(str::to_owned);
+            st.planner = planner.map(str::to_owned);
+            assert_eq!(end_children(&dir, &st, stopper), expected, "{row}");
+        }
+    }
 }

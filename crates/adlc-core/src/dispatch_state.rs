@@ -281,6 +281,11 @@ pub(crate) fn record_child_call(
     )
 }
 
+/// A call id that the core keeps: not blank, and at most 256 bytes. The id is kept as sent.
+pub(crate) fn call_id(call: Option<&str>) -> Option<&str> {
+    call.filter(|call| !call.trim().is_empty() && call.len() <= 256)
+}
+
 /// The end of a tool call that [`record_child_call`] opened. The bound child's call ending also
 /// shows that the child still works.
 pub(crate) fn record_call_end(dir: &Path, session: &str, call: &str) -> io::Result<()> {
@@ -427,7 +432,7 @@ fn record_start_inner(
         record.last_seen = Some(now);
         changed = true;
     }
-    if let Some(call) = call.filter(|call| !call.is_empty() && call.len() <= 256)
+    if let Some(call) = call_id(call)
         && record.child.as_deref() == Some(session)
     {
         record.calls.insert(call.to_owned(), now);
@@ -501,9 +506,6 @@ pub(crate) struct TurnEnd<'a> {
     /// The harness runs subagents in the background: the holder's turn ends right after its
     /// dispatch call, before the child binds. Then the holder's turn end keeps the record.
     pub(crate) background: bool,
-    /// The session that started this one, as the harness or the core recorded it. A child of
-    /// the holder that ends before it binds is the dispatch's return.
-    pub(crate) parent: Option<&'a str>,
     /// The Git common directory, to read the recorded parents of sessions that ended earlier.
     pub(crate) common_dir: Option<&'a Path>,
 }
@@ -524,8 +526,9 @@ pub(crate) fn record_turn_end_as(
     };
     let unbound = record.child.is_none() && record.started_at.is_some();
     // A background holder's turn end keeps an unbound record: its child may not have bound
-    // yet. A known child of the holder that ended before it bound is the return, also when the
-    // core learned its parent only after its turn end.
+    // yet. When a child of the holder already ended before it bound, the holder's turn end is
+    // the return, also when the core learned that child's parent only after its turn end. The
+    // end of an unbound session alone never clears the record: only the bound child's does.
     let clears = record.child.as_deref() == Some(session)
         || (unbound
             && record.holder == session
@@ -535,8 +538,7 @@ pub(crate) fn record_turn_end_as(
                         crate::state::parent_of(common, ended).as_deref()
                             == Some(record.holder.as_str())
                     })
-                })))
-        || (unbound && end.parent == Some(record.holder.as_str()) && session != record.holder);
+                })));
     // Any other session ending while no child is bound may be a child whose
     // dispatch report has not arrived yet (#613).
     let possibly_child = unbound && !clears && record.holder != session;
@@ -601,16 +603,29 @@ mod tests {
     use super::*;
 
     /// An open child call keeps the record live past the timeout, up to the call limit. Its
-    /// `tool-after` ends it and counts as a sign of life. A call without an id keeps the plain
-    /// timeout, and a cancel of the child's `done` ends the record.
+    /// `tool-after` ends it and counts as a sign of life. A call without an id, or with a
+    /// blank one, keeps the plain timeout. A cancel of the child's `done` ends the record. The
+    /// record keeps at most `CALLS_LIMIT` calls and drops the oldest.
     #[test]
     fn open_child_calls_hold_the_record_up_to_the_call_limit() {
         let start = 1_000;
         let late = start + TIMEOUT_MS + 1;
-        for (row, call, end_at, cancel_by, live_at, expired_at) in [
+        let newest = start + CALLS_LIMIT as u64;
+        // (row, call id, more calls after it, call end time, cancel by, live at, expired at)
+        type Row<'a> = (
+            &'a str,
+            Option<&'a str>,
+            usize,
+            Option<u64>,
+            Option<&'a str>,
+            u64,
+            u64,
+        );
+        let rows: [Row<'_>; 7] = [
             (
                 "open call",
                 Some("c-1"),
+                0,
                 None,
                 None,
                 late,
@@ -619,15 +634,26 @@ mod tests {
             (
                 "ended call",
                 Some("c-1"),
+                0,
                 Some(late),
                 None,
                 late + TIMEOUT_MS - 1,
                 late + TIMEOUT_MS,
             ),
-            ("no call id", None, None, None, start, start + TIMEOUT_MS),
+            ("no call id", None, 0, None, None, start, start + TIMEOUT_MS),
+            (
+                "blank call id",
+                Some("  "),
+                0,
+                None,
+                None,
+                start,
+                start + TIMEOUT_MS,
+            ),
             (
                 "cancel by a stranger",
                 Some("c-1"),
+                0,
                 None,
                 Some("stranger"),
                 late,
@@ -636,12 +662,23 @@ mod tests {
             (
                 "cancel by the child",
                 Some("c-1"),
+                0,
                 None,
                 Some("child"),
                 0,
                 0,
             ),
-        ] {
+            (
+                "over the limit",
+                Some("c-1"),
+                CALLS_LIMIT,
+                None,
+                None,
+                late,
+                newest + CALL_LIMIT_MS,
+            ),
+        ];
+        for (row, call, more, end_at, cancel_by, live_at, expired_at) in rows {
             let dir = crate::testutil::temp_dir("dispatch-calls");
             record_offer_at(&dir, "build", 1, "builder", "holder", start).unwrap();
             record_start_at(&dir, "holder", None, "task", start).unwrap();
@@ -650,6 +687,36 @@ mod tests {
                 ..StartKind::default()
             };
             record_start_inner(&dir, "child", Some("holder"), "bash", start, kind).unwrap();
+            for n in 1..=more {
+                let id = format!("x-{n}");
+                let kind = StartKind {
+                    call: Some(&id),
+                    ..StartKind::default()
+                };
+                record_start_inner(
+                    &dir,
+                    "child",
+                    Some("holder"),
+                    "bash",
+                    start + n as u64,
+                    kind,
+                )
+                .unwrap();
+            }
+            // A call of another session is not the child's.
+            let kind = StartKind {
+                call: Some("stranger-call"),
+                ..StartKind::default()
+            };
+            record_start_inner(&dir, "stranger", None, "bash", start, kind).unwrap();
+            let calls = snapshot(&dir).unwrap().calls;
+            assert!(calls.len() <= CALLS_LIMIT, "{row}");
+            assert!(!calls.contains_key("stranger-call"), "{row}");
+            assert_eq!(
+                calls.contains_key("c-1"),
+                call == Some("c-1") && more < CALLS_LIMIT,
+                "{row}"
+            );
             if let Some(at) = end_at {
                 record_call_end_at(&dir, "stranger", "c-1", at).unwrap();
                 record_call_end_at(&dir, "child", "c-2", at).unwrap();
@@ -665,34 +732,77 @@ mod tests {
                 continue;
             }
             assert!(in_flight(&dir, 1, live_at).is_some(), "{row}");
+            assert!(in_flight(&dir, 1, expired_at - 1).is_some(), "{row}");
             assert!(in_flight(&dir, 1, expired_at).is_none(), "{row}");
             assert!(stale(&dir, 1, expired_at).is_some(), "{row}");
         }
     }
 
+    /// An unbound record and a turn end: the bound child's end clears it, another session's
+    /// end only notes it. A holder's turn end clears it unless the harness runs subagents in
+    /// the background; there, it clears only when a session that ended earlier has the holder
+    /// as its recorded parent, also when the core learned that parent after its turn end.
     #[test]
-    fn open_calls_stay_bounded() {
-        let dir = crate::testutil::temp_dir("dispatch-calls-bound");
-        record_offer_at(&dir, "build", 1, "builder", "holder", 1).unwrap();
-        record_start_at(&dir, "holder", None, "task", 1).unwrap();
-        for n in 0..=CALLS_LIMIT as u64 {
-            let id = format!("c-{n}");
-            let kind = StartKind {
-                call: Some(&id),
-                ..StartKind::default()
+    fn turn_ends_of_an_unbound_record() {
+        for (row, background, ended, parent_of_ended, clears) in [
+            ("foreground holder", false, None, None, true),
+            ("background holder", true, None, None, false),
+            (
+                "background, a child ended",
+                true,
+                Some("child"),
+                Some("holder"),
+                true,
+            ),
+            (
+                "background, an unrelated session ended",
+                true,
+                Some("other"),
+                Some("someone"),
+                false,
+            ),
+            (
+                "background, parent unknown",
+                true,
+                Some("child"),
+                None,
+                false,
+            ),
+        ] {
+            let top = crate::testutil::temp_repo("dispatch-unbound-turn-end");
+            let common = top.join(".git");
+            let dir = crate::testutil::temp_dir("dispatch-unbound-record");
+            record_offer(&dir, "build", 1, "builder", "holder").unwrap();
+            record_start(&dir, "holder", None, "task").unwrap();
+            let end = |session: &str| {
+                record_turn_end_as(
+                    &dir,
+                    session,
+                    None,
+                    TurnEnd {
+                        background,
+                        common_dir: Some(&common),
+                    },
+                )
+                .unwrap()
             };
-            record_start_inner(&dir, "child", Some("holder"), "bash", 10 + n, kind).unwrap();
+            if let Some(ended) = ended {
+                end(ended);
+                assert!(
+                    dir.join(FILE).exists(),
+                    "{row}: an unbound session's end clears nothing"
+                );
+                assert!(
+                    snapshot(&dir).unwrap().ended.iter().any(|s| s == ended),
+                    "{row}"
+                );
+            }
+            if let (Some(ended), Some(parent)) = (ended, parent_of_ended) {
+                crate::state::record_parent(&common, ended, parent).unwrap();
+            }
+            end("holder");
+            assert_eq!(!dir.join(FILE).exists(), clears, "{row}");
         }
-        let calls = snapshot(&dir).unwrap().calls;
-        assert_eq!(calls.len(), CALLS_LIMIT);
-        assert!(!calls.contains_key("c-0"));
-        // A call by another session is not the child's.
-        let kind = StartKind {
-            call: Some("x"),
-            ..StartKind::default()
-        };
-        record_start_inner(&dir, "stranger", None, "bash", 100, kind).unwrap();
-        assert!(!snapshot(&dir).unwrap().calls.contains_key("x"));
     }
 
     #[test]

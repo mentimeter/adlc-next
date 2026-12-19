@@ -108,69 +108,67 @@ pub(crate) const OWNER_DECISIONS: [&str; 5] = [
     "rebase-rules-changed",
 ];
 
-/// The verbs whose refusal can open an owner decision, and whose acceptance closes it.
-const DECIDING_VERBS: [&str; 5] = ["done", "answer", "approve", "rebase", "start"];
+/// The verbs whose refusal can open an owner decision, and whose later request closes it.
+const DECIDING_VERBS: [&str; 6] = ["done", "answer", "approve", "rebase", "start", "next"];
 
-/// Whether the latest deciding verb in the run log refused with a cause of
-/// [`OWNER_DECISIONS`]. The next accepted verb closes it.
-pub(crate) fn owner_refusal_open(dir: &Path) -> bool {
-    let Ok(log) = crate::state::read_log_tail(dir) else {
-        return false;
-    };
-    for line in log.lines().rev() {
-        let Ok(line) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
+/// The verbs that show that the agent acted. Turn ends and adapter reports are not verbs.
+const VERBS: [&str; 8] = [
+    "done", "answer", "approve", "rebase", "start", "next", "confirm", "stop",
+];
+
+fn log_lines(log: &str) -> impl Iterator<Item = Value> + '_ {
+    log.lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+}
+
+/// The log time of the refusal, when the latest deciding verb in the run log refused with a
+/// cause of [`OWNER_DECISIONS`]. A later request of a deciding verb, `next` included, closes it.
+pub(crate) fn owner_refusal_open(log: &str) -> Option<u64> {
+    for line in log_lines(log) {
         let Some(op) = line["request"]["op"].as_str() else {
             continue;
         };
         if !DECIDING_VERBS.contains(&op) {
             continue;
         }
-        return line["reply"]["ok"] == false
+        let open = line["reply"]["ok"] == false
             && line["cause"]
                 .as_str()
                 .is_some_and(|cause| OWNER_DECISIONS.contains(&cause));
+        return open.then(|| line["ts"].as_u64().unwrap_or_default());
     }
-    false
+    None
 }
 
-/// Whether an accepted `answer` reached the run log after `since`.
-pub(crate) fn answered_since(dir: &Path, since: u64) -> bool {
-    let Ok(log) = crate::state::read_log_tail(dir) else {
-        return false;
-    };
-    for line in log.lines().rev() {
-        let Ok(line) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
+/// Whether `session` sent a verb that reached the run log after `since`.
+pub(crate) fn acted_since(log: &str, session: &str, since: u64) -> bool {
+    for line in log_lines(log) {
         if line["ts"].as_u64().is_some_and(|ts| ts <= since) {
             return false;
         }
-        if line["request"]["op"] == "answer" && line["reply"]["ok"] == true {
+        let request = &line["request"];
+        if request["session"].as_str() == Some(session)
+            && request["op"].as_str().is_some_and(|op| VERBS.contains(&op))
+        {
             return true;
         }
     }
     false
 }
 
-/// The time since the last reminder to `session`, when the run log holds no request of
-/// `session` after it. `None` when the session made a request after its last reminder, or got
-/// none.
-pub(crate) fn since_last_nudge(dir: &Path, session: &str, now: u64) -> Option<u64> {
-    let log = crate::state::read_log_tail(dir).ok()?;
-    for line in log.lines().rev() {
-        let Ok(line) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
+/// The time since the last reminder to `session`, when the run log holds no verb of `session`
+/// after it. `None` when the session sent a verb after its last reminder, or got none.
+pub(crate) fn since_last_nudge(log: &str, session: &str, now: u64) -> Option<u64> {
+    for line in log_lines(log) {
         let request = &line["request"];
         if request["session"].as_str() != Some(session) {
             continue;
         }
-        if request["op"] != "turn-ended" {
+        if request["op"].as_str().is_some_and(|op| VERBS.contains(&op)) {
             return None;
         }
-        if line["reply"]["nudge"].is_string() {
+        if request["op"] == "turn-ended" && line["reply"]["nudge"].is_string() {
             return Some(now.saturating_sub(line["ts"].as_u64()?));
         }
     }

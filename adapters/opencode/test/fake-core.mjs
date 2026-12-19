@@ -125,8 +125,14 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (mode === "late-confirm" && r.op === "confirm") await new Promise(resolve => setTimeout(resolve, 3000));
   if (mode === "budgeted-silent-done" && r.op === "done") continue;
   // A done that runs until a cancel on the second process ends this process.
-  if (mode === "slow-done-cancel" && r.op === "done") {
+  if ((mode === "slow-done-cancel" || mode === "slow-done-stop") && r.op === "done") {
     writeFileSync("done.pid", String(process.pid));
+    continue;
+  }
+  // A confirmed stop on the second process ends the done, as the core does.
+  if (mode === "slow-done-stop" && r.op === "confirm") {
+    process.kill(Number(readFileSync("done.pid", "utf8")), "SIGKILL");
+    console.log(JSON.stringify({ id: r.id, ok: true, status: "stopped", endedCheck: { step: "mutation", endedGroups: [] }, endChildren: ["child-a"] }));
     continue;
   }
   if (mode === "slow-done-cancel" && r.op === "cancel") {

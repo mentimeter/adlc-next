@@ -107,7 +107,7 @@ export function plugin(ctx, url, shared = {}) {
     const dispatch = calls.get(e)?.dispatch;
     calls.finish(e);
     if (typeof parents.get(e.sessionID) === "string" && typeof e.id === "string" && e.id) {
-      void core.ask(e.sessionID, "tool-after", { callId: e.id }).catch(() => {});
+      void core.ask(e.sessionID, "tool-after", { callId: e.id, parentSession: parents.get(e.sessionID) }).catch(() => {});
     }
     if (e.tool === "adlc_next") snapshotCalls.delete(callKey(e));
     const { result, sessionID } = e;
@@ -117,7 +117,7 @@ export function plugin(ctx, url, shared = {}) {
     asked.delete(e.id);
     if (e.status !== "completed" || !result || (e.tool !== "question" && !RENDER.test(e.tool))) return;
     const r = await chat({ ...result.output, ...result, session: sessionID, tool: e.tool, input: e.input, nonces: shown });
-    endChildren(ctx, r);
+    endChildren(ctx, r, core.cancelled);
     if (r?.text) result.content = [...(e.tool === "question" ? [] : result.content ?? []), { type: "text", text: r.text }];
   };
   // The capabilities that start reports. approvalPage depends on the tools of the moment.
@@ -459,7 +459,7 @@ function guard(ctx, { core, look, calls, undo, notices, snapshotCalls, parents }
   const warned = new Set(), evalMode = !!process.env.ADLC_NEXT_EVAL;
   const childCall = e => typeof parents.get(e.sessionID) === "string" && typeof e.id === "string" && e.id ? { callId: e.id } : {};
   const toolAfter = e => {
-    if (childCall(e).callId) void core.ask(e.sessionID, "tool-after", { callId: e.id }).catch(() => {});
+    if (childCall(e).callId) void core.ask(e.sessionID, "tool-after", { callId: e.id, parentSession: parents.get(e.sessionID) }).catch(() => {});
   };
   const isRead = tool => ["read", "glob", "grep", "list"].includes(tool);
   return async e => {
@@ -587,8 +587,10 @@ function chatCommand(bin, opts) {
   });
 }
 
-// A stop names the subagent sessions that still work for the run. End each one where the harness can.
-function endChildren(ctx, r) {
+// A stop names the subagent sessions that still work for the run. End each one where the harness can. A stop
+// that ended a running done ended the core process that ran it: the next call starts a new core at once.
+function endChildren(ctx, r, cancelled) {
+  if (r?.endedCheck && typeof r.endedCheck === "object") cancelled?.();
   if (!Array.isArray(r?.endChildren) || typeof ctx.session.abort !== "function") return;
   for (const sessionID of r.endChildren) {
     if (typeof sessionID === "string" && sessionID) void Promise.resolve().then(() => ctx.session.abort({ sessionID })).catch(() => {});
@@ -641,7 +643,7 @@ function agentTool(ctx, { ask, checking, cancelled, look, calls, undo, titles, t
         stopPolling();
       }
       delete r.forward;
-      endChildren(ctx, r);
+      endChildren(ctx, r, cancelled);
       if (action !== "why") {
         titles.apply(sessionID, r.sessionTitle, r.run);
         tasks.apply(sessionID, r.taskName);
@@ -794,7 +796,7 @@ function turnEnded(ctx, ask, wakes, titles, tasks, undo) {
         wakes.delete(id);
       };
       clear();
-      const r = await ask(id, "turn-ended", { wake: woken, turnId, wakeGeneration: generation }), ms = r.wakeAfterMs;
+      const r = await ask(id, "turn-ended", { wake: woken, turnId, wakeGeneration: generation, harness: "opencode" }), ms = r.wakeAfterMs;
       clear();
       if (Number.isFinite(ms) && ms >= 0) wakes.set(id, setTimeout(() => void wake(id, true, r.wakeId, r.wakeGeneration), ms));
       if (r.duplicate) return;
@@ -815,7 +817,7 @@ function turnEnded(ctx, ask, wakes, titles, tasks, undo) {
   wake.aborted = async id => {
     clearTimeout(wakes.get(id));
     wakes.delete(id);
-    await ask(id, "turn-ended", { aborted: true }).catch(() => {});
+    await ask(id, "turn-ended", { aborted: true, harness: "opencode" }).catch(() => {});
   };
   return wake;
 }

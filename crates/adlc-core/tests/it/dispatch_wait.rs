@@ -328,12 +328,10 @@ fn an_offer_without_a_dispatch_call_counts_as_before() {
 fn a_planner_without_a_bound_child_waits_too() {
     let f = Fixture::with("draft");
     f.dispatch_call();
-    // No child tool call yet: the holder's turn end keeps the planner record, so the turn
-    // end stays silent until the child returns or the record expires.
-    let first = f.stop(false);
-    assert!(first["nudge"].is_null(), "{first}");
-    assert!(first["wakeAfterMs"].as_u64().is_some(), "{first}");
-    assert!(f.dir.join("dispatch.json").exists());
+    // No child tool call yet: the holder's turn end drops the planner record,
+    // and the wait still holds the reminders back.
+    assert_eq!(f.stop(false)["nudge"], WAIT);
+    assert!(!f.dir.join("dispatch.json").exists());
     for active in [true, false, false] {
         assert!(f.stop(active)["nudge"].is_null());
     }

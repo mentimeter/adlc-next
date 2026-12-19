@@ -292,6 +292,21 @@ mod tests {
         let dir = state::run_dir(&repo.common_dir, &run);
         let mut child = holder(&dir, "builder");
         let groups = recorded_groups(&dir);
+        // The check was testing a mutant of a source file when the stop came.
+        let hex = |bytes: &[u8]| {
+            use sha2::Digest;
+            adlc_evidence::lower_hex(&sha2::Sha256::digest(bytes))
+        };
+        let journal = dir.join("mutation");
+        std::fs::create_dir_all(&journal).unwrap();
+        std::fs::write(journal.join("restore.bin"), b"original\n").unwrap();
+        std::fs::write(
+            journal.join("restore.json"),
+            json!({"file":"notes.md","originalSha256":hex(b"original\n"),"mutantSha256":hex(b"mutant\n")})
+                .to_string(),
+        )
+        .unwrap();
+        std::fs::write(top.join("notes.md"), b"mutant\n").unwrap();
         let reaped = std::thread::spawn(move || child.wait());
         for op in ["answer", "approve", "rebase"] {
             let asked = Instant::now();
@@ -307,11 +322,41 @@ mod tests {
         }
         let why = ask(json!({"op":"why","session":"s-1"}));
         assert_eq!(why["ok"], true, "{why}");
+        // A stop that its own checks refuse ends nothing.
+        let mut stale = |_: &state::RunState| {
+            Err(Refusal::new(
+                "confirmation-stale",
+                "Synthetic stale page.",
+                "Ask again.",
+            ))
+        };
+        let refused = crate::stop::stop_confirmed(
+            &repo,
+            &dir,
+            &run,
+            None,
+            crate::stop::StopSource::Remote {
+                session: "s-1",
+                check: &mut stale,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(refused.code, "confirmation-stale");
+        assert!(groups.iter().all(|&pgid| group_lives(pgid)), "{groups:?}");
+        assert!(done_running::has_active_marker(&dir));
+        // The running done is the builder's: the bound child of the dispatch record.
+        crate::dispatch_state::record_offer(&dir, "build", 1, "builder", "s-1").unwrap();
+        crate::dispatch_state::record_start(&dir, "s-1", None, "task").unwrap();
+        crate::dispatch_state::record_start(&dir, "builder", Some("s-1"), "read").unwrap();
         let asked = Instant::now();
         let reply = crate::stop::stop_from_dashboard(&repo, &run, &mut Yes, None).unwrap();
         assert!(asked.elapsed() < Duration::from_secs(10), "{reply}");
         assert_eq!(reply["status"], "stopped", "{reply}");
         assert_eq!(reply["endedCheck"]["step"], "mutation", "{reply}");
+        assert_eq!(reply["restoredMutant"], "notes.md", "{reply}");
+        assert_eq!(reply["endChildren"], json!(["builder"]), "{reply}");
+        assert!(crate::dispatch_state::snapshot(&dir).is_none());
+        assert_eq!(std::fs::read(top.join("notes.md")).unwrap(), b"original\n");
         assert!(reaped.join().unwrap().is_ok());
         let waited = Instant::now();
         while groups.iter().any(|&pgid| group_lives(pgid)) {
@@ -321,6 +366,83 @@ mod tests {
         assert!(done_running::cancelled_at(&dir).is_some());
         let saved = state::load(&repo.common_dir, &run).unwrap();
         assert_eq!(saved.status, state::RunStatus::Stopped);
+    }
+
+    /// A stop that ended the check but is then refused, here because the page went stale
+    /// while the check ended, keeps the run open and leaves no cancel time that holds turn
+    /// ends back.
+    #[test]
+    fn a_stop_refused_after_it_ended_the_check_leaves_no_cancel_time() {
+        let top = crate::testutil::temp_repo("stop-refused-after-kill");
+        let engine = crate::engine::Engine::new(top.to_path_buf(), crate::steps::stubs());
+        let started = adlc_models::stub::without_provider_env(|| {
+            engine.handle(&json!({"op":"start","session":"s-1","request":"Add a note"}))
+        });
+        let run = started["run"].as_str().expect("a run").to_owned();
+        let repo = crate::git::discover(&top).unwrap();
+        let dir = state::run_dir(&repo.common_dir, &run);
+        let mut child = holder(&dir, "s-1");
+        let reaped = std::thread::spawn(move || child.wait());
+        let mut checks = 0;
+        let mut stale_later = |_: &state::RunState| {
+            checks += 1;
+            if checks == 1 {
+                Ok(())
+            } else {
+                Err(Refusal::new(
+                    "confirmation-stale",
+                    "Synthetic stale page.",
+                    "Ask again.",
+                ))
+            }
+        };
+        let refused = crate::stop::stop_confirmed(
+            &repo,
+            &dir,
+            &run,
+            None,
+            crate::stop::StopSource::Remote {
+                session: "s-1",
+                check: &mut stale_later,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(refused.code, "confirmation-stale", "{refused:?}");
+        assert!(reaped.join().unwrap().is_ok());
+        assert!(!done_running::has_active_marker(&dir));
+        assert_eq!(done_running::cancelled_at(&dir), None);
+        let saved = state::load(&repo.common_dir, &run).unwrap();
+        assert_eq!(saved.status, state::RunStatus::Open);
+    }
+
+    /// A builder's `cancel` that ends its own `done` ends its dispatch record too, so the next
+    /// packet can offer the builder again. The cancel time names the builder's session.
+    #[test]
+    fn a_cancel_of_the_bound_child_ends_its_dispatch_record() {
+        let top = crate::testutil::temp_repo("cancel-child-record");
+        let engine = crate::engine::Engine::new(top.to_path_buf(), crate::steps::stubs());
+        let ask =
+            |request: Value| adlc_models::stub::without_provider_env(|| engine.handle(&request));
+        let started = ask(json!({"op":"start","session":"s-1","request":"Add a note"}));
+        let run = started["run"].as_str().expect("a run").to_owned();
+        let repo = crate::git::discover(&top).unwrap();
+        let dir = state::run_dir(&repo.common_dir, &run);
+        crate::dispatch_state::record_offer(&dir, "build", 1, "builder", "s-1").unwrap();
+        crate::dispatch_state::record_start(&dir, "s-1", None, "task").unwrap();
+        crate::dispatch_state::record_start(&dir, "builder", Some("s-1"), "read").unwrap();
+        let mut child = holder(&dir, "builder");
+        let reaped = std::thread::spawn(move || child.wait());
+        let other = ask(json!({"op":"cancel","session":"s-1"}));
+        assert_eq!(other["cancelled"], false, "{other}");
+        assert!(crate::dispatch_state::snapshot(&dir).is_some());
+        let cancelled = ask(json!({"op":"cancel","session":"builder"}));
+        assert_eq!(cancelled["cancelled"], true, "{cancelled}");
+        assert!(reaped.join().unwrap().is_ok());
+        assert!(crate::dispatch_state::snapshot(&dir).is_none());
+        assert_eq!(
+            done_running::cancelled_at(&dir).map(|(session, _)| session),
+            Some("builder".to_owned())
+        );
     }
 
     struct Yes;

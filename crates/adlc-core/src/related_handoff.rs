@@ -217,14 +217,16 @@ pub(crate) fn hand_back(run_dir: &Path, step: &str, position: usize, refusal: &m
         dispatch: *dispatch,
         next: refusal.next.clone(),
     };
-    refusal.next = if crate::state::save_json_atomic(run_dir, HANDBACK_FILE, &saved).is_ok() {
-        format!(
-            "{} The main agent dispatches the judge for this step.",
-            crate::build_steps::HAND_BACK
-        )
-    } else {
-        crate::build_steps::HAND_BACK.into()
-    };
+    if crate::state::save_json_atomic(run_dir, HANDBACK_FILE, &saved).is_err() {
+        // Nothing keeps it for the main agent, so the refusal keeps it as it was.
+        refusal.dispatch = Some(Box::new(saved.dispatch));
+        return;
+    }
+    refusal.next = format!(
+        "{} The main agent dispatches the {} for this step.",
+        crate::build_steps::HAND_BACK,
+        saved.dispatch["role"].as_str().unwrap_or("judge")
+    );
 }
 
 /// The kept judge dispatch of the open step, and the instruction for the main agent.
@@ -232,14 +234,12 @@ pub(crate) fn handed_back(run_dir: &Path, step: &str, position: usize) -> Option
     let bytes = std::fs::read(run_dir.join(HANDBACK_FILE)).ok()?;
     let saved: Handback = serde_json::from_slice(&bytes).ok()?;
     (saved.step == step && saved.position == position && saved.dispatch.is_object()).then(|| {
-        let next = saved
-            .next
-            .replace("refusal.dispatch", "dispatch")
-            .replace("Dispatch dispatch", "Dispatch `dispatch`");
+        let role = saved.dispatch["role"].as_str().unwrap_or("judge").to_owned();
         (
             saved.dispatch,
             format!(
-                "A judgment for this step waits for a subagent that the builder cannot start. {next} Do not dispatch a builder or ask the owner."
+                "A {role} for this step waits for a subagent that the builder cannot start. Dispatch this packet's `dispatch` to a subagent. The next action of the builder's refusal follows; its `refusal.dispatch` is this packet's `dispatch`: {} Do not dispatch a builder or ask the owner.",
+                saved.next
             ),
         )
     })

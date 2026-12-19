@@ -267,11 +267,33 @@ pub(crate) fn mark_cancelled(dir: &Path) -> io::Result<()> {
     adlc_evidence::write_atomic(&saved, marker.to_string().as_bytes())
 }
 
-/// The time of the cancel that ended the last `done`, while its interrupted record is left.
-pub(crate) fn cancelled_at(dir: &Path) -> Option<u64> {
+/// The session and the time of the cancel that ended the last `done`, while its interrupted
+/// record is left.
+pub(crate) fn cancelled_at(dir: &Path) -> Option<(String, u64)> {
     let bytes = read_bounded(&dir.join(INTERRUPTED_FILE), MARKER_READ_LIMIT)?;
     let marker: Value = serde_json::from_slice(&bytes).ok()?;
-    marker["cancelledAt"].as_u64()
+    Some((
+        marker["session"].as_str()?.to_owned(),
+        marker["cancelledAt"].as_u64()?,
+    ))
+}
+
+/// Removes the cancel time of a stop that ended the `done` and was then refused: the run stays
+/// open, and no owner decision waits.
+pub(crate) fn clear_cancelled(dir: &Path) -> io::Result<()> {
+    let saved = dir.join(INTERRUPTED_FILE);
+    let Some(mut marker) = read_bounded(&saved, MARKER_READ_LIMIT)
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+    else {
+        return Ok(());
+    };
+    let Some(fields) = marker.as_object_mut() else {
+        return Ok(());
+    };
+    if fields.remove("cancelledAt").is_none() {
+        return Ok(());
+    }
+    adlc_evidence::write_atomic(&saved, marker.to_string().as_bytes())
 }
 
 /// The `run-busy` refusal of a request that would wait behind a running `done` (contract §8,

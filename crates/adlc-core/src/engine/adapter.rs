@@ -18,6 +18,10 @@ pub const REVIEW_TURN_LIMIT: u32 = 10;
 /// A turn end this soon after a reminder, with no request from the session between, gets no
 /// reminder. A wake at the end of this time handles it as a turn end instead.
 pub const NUDGE_SPACING_MS: u64 = 60_000;
+/// How long an open owner decision keeps the agent's turn ends silent (contract §8, "Turn ended
+/// and nudges"). After it, the turn ends get the normal reminders, so a decision that nobody
+/// takes still reaches the handover.
+pub const DECISION_HOLD_MS: u64 = 10 * 60_000;
 /// The sentence that every reminder after the first adds.
 pub const OWN_QUESTION: &str = "A question that you ask the owner in your own words does not pause the run. Only the core's questions and confirmations wait for the owner.";
 pub const CAPABILITIES: [&str; 13] = [
@@ -273,14 +277,25 @@ struct WakePlan {
 
 struct WakeCommit {
     plan: Option<WakePlan>,
+    /// The kind of the wake that this scheduled turn end answers.
+    wake_kind: Option<String>,
+    /// The session's wake before this turn end.
+    prior_wake: Option<state::TurnWake>,
     identity: Option<(String, Option<u64>)>,
     request: Value,
     staged: bool,
     persisted: bool,
 }
 
+/// The reply key that marks a wake that counts as a turn end. It never reaches the adapter.
+const WAKE_KIND: &str = "wakeKind";
+
 fn prepare_turn_wake(st: &mut RunState, session: &str, plan: Option<&WakePlan>, reply: &mut Value) {
     st.turn_wakes.remove(session);
+    let kind = reply
+        .as_object_mut()
+        .and_then(|fields| fields.remove(WAKE_KIND))
+        .and_then(|kind| kind.as_str().map(str::to_owned));
     if let Some(plan) = plan
         && let Some(ms) = reply.get("wakeAfterMs").and_then(Value::as_u64)
     {
@@ -291,6 +306,7 @@ fn prepare_turn_wake(st: &mut RunState, session: &str, plan: Option<&WakePlan>, 
                 generation: plan.generation,
                 deadline: now_millis().saturating_add(ms),
                 delay: ms,
+                kind,
             },
         );
         reply["wakeId"] = json!(plan.turn_id);
@@ -1297,26 +1313,28 @@ impl Engine {
     /// one call runs long stays running until the call ends (contract §7.2, "Running planners
     /// and builders"). It changes no run state and never waits for the run lock.
     fn tool_after(&self, session: &str, obj: &Map<String, Value>) -> Result<Value, Refusal> {
-        let Some(call) = obj
-            .get("callId")
-            .and_then(Value::as_str)
-            .filter(|call| !call.trim().is_empty())
+        let Some(call) = crate::dispatch_state::call_id(obj.get("callId").and_then(Value::as_str))
         else {
             return Err(bad_request(
-                "`tool-after` needs a non-empty `callId`.",
+                "`tool-after` needs a `callId` that is not blank and has at most 256 bytes.",
                 "Pass the id of the tool call that ended, as `tool-before` named it.",
             ));
         };
         let Ok(repo) = git::discover(&self.cwd) else {
             return Ok(json!({"ok": true}));
         };
-        if let Ok(entries) = std::fs::read_dir(state::runs_dir(&repo.common_dir)) {
-            for entry in entries.flatten() {
-                if entry.file_type().is_ok_and(|kind| kind.is_dir())
-                    && crate::ids::is_ticket_id(&entry.file_name().to_string_lossy())
-                {
-                    let _ = crate::dispatch_state::record_call_end(&entry.path(), session, call);
-                }
+        // Only a subagent's call is tracked: the runs that govern it, as for `tool-before`.
+        let parent = obj
+            .get("parentSession")
+            .and_then(Value::as_str)
+            .filter(|parent| !parent.trim().is_empty())
+            .map(str::to_owned)
+            .or_else(|| state::parent_of(&repo.common_dir, session));
+        if let Some(parent) = parent {
+            let runs = crate::lookup::StoreLookup::new(&repo, &self.table, session, Some(&parent));
+            for run in runs.governing_runs() {
+                let dir = state::run_dir(&repo.common_dir, &run.run);
+                let _ = crate::dispatch_state::record_call_end(&dir, session, call);
             }
         }
         Ok(json!({"ok": true}))
@@ -1335,16 +1353,14 @@ impl Engine {
             .and_then(Value::as_str)
             .filter(|parent| !parent.trim().is_empty() && *parent != session);
         // A harness that runs subagents in the background ends the holder's turn right after
-        // its dispatch call. Claude Code runs its subagents within the holder's turn.
-        let background =
-            obj.get("harness").and_then(Value::as_str) != Some(crate::claude_code::HARNESS);
+        // its dispatch call. Claude Code runs its subagents within the holder's turn. An older
+        // adapter that names no harness keeps the rule of a holder turn end that clears.
+        let background = obj
+            .get("harness")
+            .and_then(Value::as_str)
+            .is_some_and(|harness| harness != crate::claude_code::HARNESS);
         // The harness aborted the session, or it failed (contract §8, "Turn ended and nudges").
         let aborted = obj.get("aborted").and_then(Value::as_bool) == Some(true);
-        let recorded_parent = if parent.is_none() {
-            state::parent_of(&repo.common_dir, session)
-        } else {
-            None
-        };
         let record_dispatch_turn_end = || {
             if obj.get("wake").and_then(Value::as_bool) != Some(true) {
                 // A child can return without adopting the run.
@@ -1372,7 +1388,6 @@ impl Engine {
                             turn_id,
                             crate::dispatch_state::TurnEnd {
                                 background,
-                                parent: parent.or(recorded_parent.as_deref()),
                                 common_dir: Some(&repo.common_dir),
                             },
                         );
@@ -1587,6 +1602,7 @@ impl Engine {
                         generation: plan.generation,
                         deadline: now_millis().saturating_add(ms),
                         delay: ms,
+                        kind: None,
                     },
                 );
             }
@@ -1598,6 +1614,11 @@ impl Engine {
             None
         };
         let mut commit = WakeCommit {
+            wake_kind: prior_wake
+                .as_ref()
+                .filter(|_| scheduled)
+                .and_then(|wake| wake.kind.clone()),
+            prior_wake: prior_wake.clone(),
             plan,
             identity,
             request,
@@ -1614,6 +1635,9 @@ impl Engine {
         {
             prepare_turn_wake(&mut st, session, commit.plan.as_ref(), reply);
             state::save_atomic(&dir, &st).map_err(|error| state_io(&dir, &error))?;
+        }
+        if let Ok(Value::Object(fields)) = &mut result {
+            fields.remove(WAKE_KIND);
         }
         result
     }
@@ -1656,15 +1680,44 @@ impl Engine {
             personal.is_some_and(|settings| settings.notify_waiting),
         );
         let scheduled = obj.get("wake").and_then(Value::as_bool) == Some(true);
-        // The owner has a decision open: a pending confirmation in this session tree, a refusal
-        // that waits for the owner, or a `done` that a cancel or stop ended. The agent rightly
-        // waits, so its turn end spends no reminder and opens no handover.
-        if crate::confirm::open_in_tree(repo, session)
-            || handover::owner_refusal_open(dir)
-            || crate::done_running::cancelled_at(dir)
-                .is_some_and(|since| !handover::answered_since(dir, since))
-        {
-            return Ok(titled_open(st, silent));
+        let now = now_millis();
+        let log = crate::state::read_log_tail(dir).unwrap_or_default();
+        // The owner has a decision open: a pending confirmation of this session or its parents,
+        // a refusal that waits for the owner, or a `done` of this session that a cancel or stop
+        // ended. The agent rightly waits, so its turn end spends no reminder for up to
+        // `DECISION_HOLD_MS`. A wake at the end of the hold is the turn end: when the decision
+        // is still open, the normal reminder follows.
+        let decision = [
+            crate::confirm::open_in_tree(repo, session),
+            handover::owner_refusal_open(&log),
+            crate::done_running::cancelled_at(dir)
+                .filter(|(owner, since)| {
+                    owner == session && !handover::acted_since(&log, session, *since)
+                })
+                .map(|(_, since)| since),
+        ]
+        .into_iter()
+        .flatten()
+        .max();
+        let decision_due =
+            decision.is_some_and(|since| now.saturating_sub(since) >= DECISION_HOLD_MS);
+        if let Some(since) = decision.filter(|_| !decision_due) {
+            let mut reply = titled_open(st, silent);
+            let hold = DECISION_HOLD_MS - now.saturating_sub(since) + 1_000;
+            // An earlier wake that the core set, such as a dispatch expiry, stays armed.
+            let armed = commit
+                .prior_wake
+                .as_ref()
+                .filter(|wake| wake.kind.is_none() && wake.deadline > now && !scheduled)
+                .map(|wake| wake.deadline - now);
+            match armed {
+                Some(ms) if ms < hold => reply["wakeAfterMs"] = json!(ms),
+                _ => {
+                    reply["wakeAfterMs"] = json!(hold);
+                    reply[WAKE_KIND] = json!("decision");
+                }
+            }
+            return Ok(reply);
         }
         // A quick repeat waits for a wake that the adapter tracks by turn identity. Claude Code
         // sets no wakes, and an older adapter sends no `turnId`: both keep the plain rules.
@@ -1674,10 +1727,16 @@ impl Engine {
             .is_some_and(|id| !id.trim().is_empty())
             && obj.get("harness").and_then(Value::as_str) != Some(crate::claude_code::HARNESS);
         let since_nudge = spaced_wakes
-            .then(|| handover::since_last_nudge(dir, session, now_millis()))
+            .then(|| handover::since_last_nudge(&log, session, now))
             .flatten();
-        // The adapter sends the wake when the spacing ends. That wake is the turn end.
-        let spacing_due = scheduled && since_nudge.is_some();
+        // A wake that the core set for the end of the spacing or of a decision hold is the turn
+        // end that it held back. Other wakes keep their own rules.
+        let wake_turn_end = scheduled
+            && match commit.wake_kind.as_deref() {
+                Some("spacing") => true,
+                Some("decision") => decision_due,
+                _ => false,
+            };
         let mut taken = Vec::new();
         let away = (|| {
             let Some(_) = self.away_wake(st, repo)? else {
@@ -1779,7 +1838,6 @@ impl Engine {
         // one clock reading, so a record is never both running and expired. A
         // scheduled wake after the holder's record expired takes the normal
         // unscheduled path, so the holder hears about the step again.
-        let now = now_millis();
         let record = crate::dispatch_state::snapshot(dir);
         let phase = record
             .as_ref()
@@ -1797,7 +1855,7 @@ impl Engine {
         };
         // A wake past the wait limit is handled as an unscheduled turn end.
         let expired_wait = scheduled && wait == crate::dispatch_wait::State::Expired;
-        if scheduled && !expired_child && !expired_wait && !spacing_due {
+        if scheduled && !expired_child && !expired_wait && !wake_turn_end {
             let mut reply = silent;
             // #569: a child's tool call can refresh the expiry after the wake
             // was set. The early wake spends nothing and sends no nudge. It only
@@ -1959,6 +2017,7 @@ impl Engine {
         if !scheduled && let Some(ms) = since_nudge.filter(|ms| *ms < NUDGE_SPACING_MS) {
             let mut reply = titled_open(st, silent);
             reply["wakeAfterMs"] = json!(NUDGE_SPACING_MS - ms + 1_000);
+            reply[WAKE_KIND] = json!("spacing");
             if fingerprint_changed {
                 stage_turn_reply(st, session, commit, &mut reply);
                 persist(dir, st, &Value::Object(obj.clone()), &reply, None)?;

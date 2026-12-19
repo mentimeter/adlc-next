@@ -314,13 +314,26 @@ fn holder_turn_end_keeps_a_started_offer_unless_its_subagents_end_with_the_turn(
     // the dispatch call. The record stays, and the turn end spends no reminder.
     let (f, _) = Fixture::new("planner");
     f.tool("holder", None, "task");
-    let quiet = f.ask("holder", "turn-ended", json!({"turnId":"turn-a"}));
+    let quiet = f.ask(
+        "holder",
+        "turn-ended",
+        json!({"turnId":"turn-a","harness":"opencode"}),
+    );
     assert!(quiet["nudge"].is_null(), "{quiet}");
     assert!(quiet["wakeAfterMs"].as_u64().is_some(), "{quiet}");
     f.waiting(&f.ask("holder", "next", json!({})), "planner");
     f.tool("child", Some("holder"), "read");
-    f.ask("holder", "turn-ended", json!({}));
+    f.ask("holder", "turn-ended", json!({"harness":"opencode"}));
     f.waiting(&f.ask("holder", "next", json!({})), "planner");
+    // An adapter that names no harness keeps the older rule: the holder's turn end clears a
+    // record that no child has bound.
+    let (f, _) = Fixture::new("planner");
+    f.tool("holder", None, "task");
+    f.ask("holder", "turn-ended", json!({"turnId":"turn-a"}));
+    assert_eq!(
+        f.ask("holder", "next", json!({}))["dispatch"]["role"],
+        "planner"
+    );
     // A Claude Code subagent runs within the holder's turn, so that turn end is its return.
     let (f, _) = Fixture::new("planner");
     f.tool("holder", None, "task");
@@ -1470,4 +1483,31 @@ fn child_calls_and_an_aborted_child_end_the_record_through_the_engine() {
         let holder = f.ask("holder", "turn-ended", json!({"aborted":true}));
         assert!(holder["nudge"].is_null(), "{holder}");
     }
+}
+
+/// An owner decision holds the holder's turn ends back, but it keeps an earlier wake that the
+/// child's record set, so the expiry of a stopped child still reaches the holder.
+#[test]
+fn an_owner_decision_keeps_the_armed_expiry_wake() {
+    let (f, _) = Fixture::new("builder");
+    f.tool("holder", None, "subagent");
+    f.tool("child", Some("holder"), "read");
+    f.age(FIVE_MIN);
+    let armed = f.ask("holder", "turn-ended", json!({"turnId":"event-a"}));
+    let expiry = armed["wakeAfterMs"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{armed}"));
+    assert!(expiry <= FIVE_MIN + 1_000, "{armed}");
+    let prompt = f.ask(
+        "holder",
+        "confirm",
+        json!({"kind":"stop","params":{"run":f.run},"reason":"Restart the work"}),
+    );
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let held = f.ask("holder", "turn-ended", json!({"turnId":"event-b"}));
+    assert!(held["nudge"].is_null(), "{held}");
+    let wait = held["wakeAfterMs"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{held}"));
+    assert!(wait <= expiry, "{held}");
 }
