@@ -1613,6 +1613,18 @@ pub const SPECS: &[Spec] = &[
         check: countersign,
     },
     Spec {
+        file: "gate/base-move.jsonl",
+        id_prefix: "base-move.",
+        fields: &[
+            // The statements before the move, oldest first.
+            req("before", Ty::List),
+            // The record's testFirst. Absent: the record names none.
+            opt("testFirst", Ty::NonEmptyStr),
+            req("expect", Ty::Bool),
+        ],
+        check: base_move,
+    },
+    Spec {
         file: "gate/test-growth.jsonl",
         id_prefix: "growth.",
         fields: &[
@@ -4176,6 +4188,21 @@ fn countersign(v: &Value) -> Result<(), String> {
 }
 
 /// Changed tickets of a stacked pull request and the run the gate chooses (§10).
+fn base_move(v: &Value) -> Result<(), String> {
+    for statement in v["before"].as_array().unwrap() {
+        check_fields(
+            statement,
+            &[
+                req("step", Ty::NonEmptyStr),
+                req("pass", Ty::Bool),
+                req("commit", Ty::NonEmptyStr),
+            ],
+            "before[]",
+        )?;
+    }
+    Ok(())
+}
+
 fn stack(v: &Value) -> Result<(), String> {
     let tickets = v["tickets"].as_array().unwrap();
     if tickets.len() < 2 {

@@ -295,18 +295,23 @@ fn a_dirty_tree_outside_the_run_folder_refuses() {
 
 #[test]
 fn a_run_past_the_planning_steps_refuses() {
-    // From build to the certificate, the agent's rebase defers to the owner's move, whose
-    // checks run first; a run without a plan approval has nothing to carry. Before build, the
-    // agent finishes test-first first. Other steps are too late.
+    // After approval and before the certificate, the agent's rebase defers to the owner's
+    // move, whose checks run first; a run without a plan approval has nothing to carry. Other
+    // steps are too late.
     for (steps, code, named) in [
+        (
+            &["premortem", "finish"][..],
+            "move-not-approved",
+            "approval",
+        ),
+        (
+            &["test-first", "finish"][..],
+            "move-not-approved",
+            "approval",
+        ),
         (&["build", "finish"][..], "move-not-approved", "approval"),
         (&["mutation", "finish"][..], "move-not-approved", "approval"),
         (&["review", "finish"][..], "move-not-approved", "approval"),
-        (
-            &["test-first", "finish"][..],
-            "rebase-too-late",
-            "`test-first`",
-        ),
         (&["finish"][..], "rebase-too-late", "`finish`"),
     ] {
         let repo = Repo::new();

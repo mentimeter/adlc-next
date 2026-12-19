@@ -1,13 +1,14 @@
-//! Moves an approved run at `build` or a later step before the certificate onto a newer base of
-//! origin's default branch (contract 7.1, "Move an approved run onto a newer base: `adlc-next
-//! move`").
+//! Moves an approved run at a step after `plan-approval` and before the certificate onto a newer
+//! base of origin's default branch (contract 7.1, "Move an approved run onto a newer base:
+//! `adlc-next move`").
 //!
 //! The owner confirms the move in a terminal. The core replays the run's commits on the newer
 //! base in a new worktree and leaves the source checkout's files as they are. It checks every
 //! input before the first write to run state, and refuses a case that it cannot prove safe.
 //! A person-signed `base-move` statement then marks the boundary in the run's chain. The run
 //! goes back to `plan-approval`: the owner approves again, `test-first` proves the frozen
-//! tests on the newer base, and every later check runs again.
+//! tests on the newer base, and every later check runs again. A run with no passing
+//! `test-first` yet replays all its commits and holds no work back.
 //!
 //! A journal in the run's state folder makes an interrupted move recoverable: `adlc-next move`
 //! undoes a move that signed nothing, and finishes one that signed its statement.
@@ -42,9 +43,15 @@ pub const JOURNAL: &str = "move.json";
 /// The local ref that keeps the replayed build work until `test-first` passes again.
 pub const HELD_PREFIX: &str = "refs/adlc-next/moved/";
 
-/// The open steps at which an approved run can move: `build` and every later step before the
-/// certificate. Each has a passing `test-first` before it.
-pub const STEPS: [&str; 7] = [
+/// The approved steps before `build`. A run at one of them can move while no `test-first` has
+/// passed: the move replays all its commits and holds no work back.
+pub const BEFORE_BUILD: [&str; 2] = ["premortem", "test-first"];
+
+/// The open steps at which an approved run can move: the steps after `plan-approval` and before
+/// the certificate. From `build` on, each has a passing `test-first` before it.
+pub const STEPS: [&str; 9] = [
+    "premortem",
+    "test-first",
     "build",
     "static-checks",
     "removal-check",
@@ -75,7 +82,7 @@ pub struct Moved {
     /// The tip of the run branch before the move.
     pub head: String,
     /// The replayed commit of the last freeze, where the branch stays until `test-first`
-    /// passes again.
+    /// passes again. Without a freeze before the move, the replayed tip.
     pub boundary: String,
     /// The replayed tip, until the core puts the build work back after `test-first`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -114,7 +121,8 @@ pub(crate) struct Plan {
     pub from: String,
     pub to: String,
     pub head: String,
-    pub test_first: String,
+    /// The commit of the last passing `test-first`, or `None` before the first one.
+    pub test_first: Option<String>,
     pub commits: Vec<String>,
     pub frozen: Vec<FrozenFile>,
     pub signed: bool,
@@ -505,10 +513,10 @@ pub(crate) fn prepare(
         return Err(refuse(
             "move-step",
             format!(
-                "Run {} is at step `{step}`. After approval, only a run at build or a later step before the certificate can move onto a newer base.",
+                "Run {} is at step `{step}`. After approval, only a run at a step before the certificate can move onto a newer base.",
                 st.run
             ),
-            "Call rebase at plan, questions or plan-approval. After approval, finish test-first first; the owner can move the run from build on.",
+            "Call rebase at plan, questions or plan-approval. After approval, the owner can move the run with confirm kind move until the certificate.",
         ));
     }
     if st.base_move.as_ref().is_some_and(|m| m.held.is_some()) {
@@ -568,6 +576,8 @@ pub(crate) fn prepare(
     }
     let passes = passing("test-first");
     let test_first = match passes.as_slice() {
+        // Before build, no test-first has passed yet: the move holds no work back.
+        [] if BEFORE_BUILD.contains(&step.as_str()) => None,
         [] => {
             return Err(refuse(
                 "move-no-test-first",
@@ -575,11 +585,13 @@ pub(crate) fn prepare(
                 RESTART,
             ));
         }
-        [(_, statement)] => statement
-            .subject
-            .first()
-            .map(|subject| subject.digest.git_commit.clone())
-            .unwrap_or_default(),
+        [(_, statement)] => Some(
+            statement
+                .subject
+                .first()
+                .map(|subject| subject.digest.git_commit.clone())
+                .unwrap_or_default(),
+        ),
         _ => {
             return Err(refuse(
                 "move-test-first-twice",
@@ -605,9 +617,26 @@ pub(crate) fn prepare(
         ));
     };
     let head = crate::statements::head(repo)?;
-    if !is_ancestor(&repo.top, &test_first, &head)? || !is_ancestor(&repo.top, &from, &test_first)?
-    {
-        return Err(by_hand(repo, &branch, &test_first)?);
+    match &test_first {
+        Some(test_first) => {
+            if !is_ancestor(&repo.top, test_first, &head)?
+                || !is_ancestor(&repo.top, &from, test_first)?
+            {
+                return Err(by_hand(repo, &branch, test_first)?);
+            }
+        }
+        None => {
+            if !is_ancestor(&repo.top, &from, &head)? {
+                return Err(refuse(
+                    "rebase-by-hand",
+                    format!(
+                        "The run branch `{branch}` no longer holds the run base {}. A rebase or reset by hand moved it, and the run's recorded base and signed evidence do not follow such a move.",
+                        short(&from)
+                    ),
+                    RESTART,
+                ));
+            }
+        }
     }
     let merges = read(
         &repo.top,
@@ -643,8 +672,11 @@ pub(crate) fn prepare(
             RESTART,
         ));
     }
-    let frozen = frozen_at(&repo.top, &from, &test_first)?;
-    if frozen.is_empty() || frozen.len() > BASE_MOVE_FROZEN_LIMIT {
+    let frozen = match &test_first {
+        Some(test_first) => frozen_at(&repo.top, &from, test_first)?,
+        None => Vec::new(),
+    };
+    if test_first.is_some() && (frozen.is_empty() || frozen.len() > BASE_MOVE_FROZEN_LIMIT) {
         return Err(refuse(
             "move-no-test-first",
             "The run's test-first commit holds no test file that the move can keep, or too many.",
@@ -815,8 +847,8 @@ fn interrupted(run: &str) -> Refusal {
     )
 }
 
-/// The refusal of the agent's `rebase` at an approved step from build on: the checks passed,
-/// and only the owner can move an approved run.
+/// The refusal of the agent's `rebase` at an approved step before the certificate: the checks
+/// passed, and only the owner can move an approved run.
 pub(crate) fn agent_rebase(repo: &Repo, dir: &Path, st: &RunState) -> Refusal {
     match prepare(repo, dir, st, true) {
         Ok(plan) => refuse(
@@ -1120,7 +1152,10 @@ fn check_replay(top: &Path, plan: &Plan, record: &BaseMoveRecord) -> Result<(), 
         }),
     )
     .map_err(crate::signing::evidence_error)?;
-    if before.patch_id.is_none() || before.patch_id != after.patch_id {
+    // Before the first test-first, the run's commits can hold only its planning folder, which
+    // has no patch id; the folder check below compares it.
+    if (before.patch_id.is_none() && plan.test_first.is_some()) || before.patch_id != after.patch_id
+    {
         return Err(changed("changed the run's change: its patch id differs"));
     }
     let run_folder = crate::state::folder_at(top, &plan.run);
@@ -1324,11 +1359,15 @@ pub(crate) fn run_checked(
     }
     let commits = replay(&worktree, &plan.commits, plan.signed).map_err(undo)?;
     let moved = commits.last().map(|c| c.to.clone()).unwrap_or_default();
-    let boundary = commits
-        .iter()
-        .find(|c| c.from == plan.test_first)
-        .map(|c| c.to.clone())
-        .unwrap_or_default();
+    // Without a test-first before the move, the branch takes all the replayed commits.
+    let boundary = match &plan.test_first {
+        Some(test_first) => commits
+            .iter()
+            .find(|c| &c.from == test_first)
+            .map(|c| c.to.clone())
+            .unwrap_or_default(),
+        None => moved.clone(),
+    };
     let record = BaseMoveRecord {
         schema: BASE_MOVE_SCHEMA.into(),
         from: plan.from.clone(),
@@ -1434,10 +1473,14 @@ fn finish(
         )
         .for_owner()
     };
-    // Keep the replayed build work until test-first passes again.
-    let out = trusted(&repo.top, &["update-ref", &held_ref, &record.moved], true)?;
-    if !out.status.success() {
-        return Err(stuck("the core cannot keep the replayed work"));
+    // Keep the replayed build work until test-first passes again. A move before the first
+    // test-first holds nothing back.
+    let holds = record.test_first.is_some();
+    if holds {
+        let out = trusted(&repo.top, &["update-ref", &held_ref, &record.moved], true)?;
+        if !out.status.success() {
+            return Err(stuck("the core cannot keep the replayed work"));
+        }
     }
     // The source checkout keeps its files and index; only its HEAD leaves the branch.
     let symbolic = trusted(source, &["symbolic-ref", "-q", "HEAD"], false)?;
@@ -1537,7 +1580,7 @@ fn finish(
             to: record.to.clone(),
             head: record.head.clone(),
             boundary: record.boundary.clone(),
-            held: Some(record.moved.clone()),
+            held: holds.then(|| record.moved.clone()),
             signed: record.signed,
             frozen: record.frozen.clone(),
             statement: statement.clone(),
@@ -1580,8 +1623,14 @@ fn finish(
         "command": command,
         "push": push,
         "next": format!(
-            "Continue the run in {} with /adlc-next. The run asks for plan approval again, then test-first proves the run's tests on the newer base; the core puts the build work back when it passes. Do not continue the run in {}, and do not start an older adlc-next on it.",
-            journal.worktree, journal.source
+            "Continue the run in {} with /adlc-next. The run asks for plan approval again, then test-first proves the run's tests on the newer base{}. Do not continue the run in {}, and do not start an older adlc-next on it.",
+            journal.worktree,
+            if holds {
+                "; the core puts the build work back when it passes"
+            } else {
+                ""
+            },
+            journal.source
         ),
     }))
 }

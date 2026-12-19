@@ -10402,9 +10402,10 @@ a relayed chat approval, the agent relays the owner's word to stop with the `adl
 #### Move an approved run onto a newer base: `adlc-next move`
 
 The default branch can move on while a run builds. `rebase` (§7.2) moves only a run that has no approval and no
-commits. `adlc-next move` moves an approved run onto the newest commit of origin's default branch. The open step is
-`build` or a later step before the certificate: `static-checks`, `removal-check`, `advisory-check`, `mutation`,
-`review` or `second-opinion`. Only the owner runs it, in a terminal: both stdin and stdout must be terminals.
+commits. `adlc-next move` moves an approved run onto the newest commit of origin's default branch. The open step is a
+step after `plan-approval` and before the certificate: `premortem`, `test-first`, `build`, `static-checks`,
+`removal-check`, `advisory-check`, `mutation`, `review` or `second-opinion`. Only the owner runs it, in a terminal: both
+stdin and stdout must be terminals.
 
 - It selects the run of this branch. `--run ID` selects a run from any branch or worktree in the clone. It takes no
   `--session`.
@@ -10412,6 +10413,8 @@ commits. `adlc-next move` moves an approved run onto the newest commit of origin
   `test-first` proves the run's tests on the newer base, and every later step runs again.
 - It replays the run's commits in a new worktree. The **source checkout**, where the run was before the move, keeps
   its files.
+- At `premortem` or `test-first`, no `test-first` has passed yet. The run then has no frozen tests and no build work.
+  The move replays all its commits onto the branch, holds no work back, and its record names no `testFirst`.
 
 The core checks every input before it asks the owner and before its first write. It refuses, in this order:
 
@@ -10420,16 +10423,16 @@ The core checks every input before it asks the owner and before its first write.
 | `run-closed` | The run is not open. |
 | `move-eval` | The run is an eval run (§7.5). |
 | `rebase-retroactive` | The run is a retroactive run. |
-| `move-step` | The open step is not `build` or a later step before the certificate. |
+| `move-step` | The open step is not a step after `plan-approval` and before the certificate. |
 | `move-pending` | The last move of the run still holds its build work (see step 7 below). |
 | `move-branch` | The checkout is not on the run's branch. |
 | `move-interrupted` | A move of the run stopped before it finished (see "Interrupted moves" below). |
 | `move-closed` | The chain after the last `base-move` statement holds a closing or `feedback-round` statement. |
 | `move-not-approved` | The chain after the last `base-move` statement holds no passing `plan-approval`. |
-| `move-no-test-first` | That part of the chain holds no passing `test-first`. The core also refuses it after `move-too-many`, when the `test-first` commit holds no test file that the move can keep, or more than 2000. |
+| `move-no-test-first` | The open step is `build` or later, and that part of the chain holds no passing `test-first`. The core also refuses it after `move-too-many`, when the `test-first` commit holds no test file that the move can keep, or more than 2000. |
 | `move-test-first-twice` | That part of the chain holds more than one passing `test-first`. |
 | `uncommitted-changes` | A path outside `.adlc/changes/<run>/` has changes. |
-| `rebase-by-hand` | The branch no longer holds the commit of the last passing `test-first`, or that commit is not past the run base. See "A rebase by hand" below. |
+| `rebase-by-hand` | The branch no longer holds the commit of the last passing `test-first`, or that commit is not past the run base. Before the first `test-first`, the branch no longer holds the run base. See "A rebase by hand" below. |
 | `move-merge` | The branch holds a merge commit past the run base. |
 | `move-too-many` | The branch has no commit past the run base, or more than 200. |
 | `rebase-no-default` | The run has no recorded base, no origin, or a base that does not come from origin's default branch. |
@@ -10480,15 +10483,17 @@ Then the core moves the run under the run lock:
    replays each commit past the run base, oldest first, with `cherry-pick` and trusted git, with rerere turned off. A
    conflict refuses `move-conflict`.
 4. It checks the replay: the patch id of the whole change, the run's folder `.adlc/changes/<run>/` and the blob of each
-   test of test-first at the replayed `test-first` commit must be the same. A difference says that the replay "changed
+   test of test-first at the replayed `test-first` commit must be the same. Before the first `test-first`, the
+   commits can hold only the run's folder, which has no patch id; the folder check then covers them. A difference says that the replay "changed
    a test of test-first". A difference refuses `move-conflict`. Each refusal from step 3
    on removes the worktree and the journal.
 5. It saves the move record in the journal. It signs a `base-move` statement with the owner's signer (§9.2, "Kinds of
    statement"). The statement's evidence entry `base-move` holds the move record. The journal phase becomes `signed`.
 6. It keeps the replayed tip in the local ref `refs/adlc-next/moved/<run>`. It detaches the source checkout's HEAD at
-   the old tip, with no change to its files or index.
+   the old tip, with no change to its files or index. A move before the first `test-first` keeps no held ref.
 7. It moves the run branch to the replayed `test-first` commit, the **boundary**, with a compare-and-swap ref update,
-   and checks the branch out in the new worktree. The build work waits in the held ref.
+   and checks the branch out in the new worktree. The build work waits in the held ref. Before the first
+   `test-first`, the boundary is the replayed tip.
 8. It records the newer base as the run base, with the signals and steps derived on it, as `rebase` does. It unlocks the ticket
    ([`thaw`](../crates/adlc-packs/src/test_record.rs)), so that the next `test-first` proves the tests and locks the ticket
    again. It opens `plan-approval` and clears open questions, the team-review skip, the minimal head, the builder,
@@ -11217,8 +11222,8 @@ The core refuses before it fetches, in this order:
 |---|---|
 | `run-closed` | The run is not open. |
 | `rebase-not-holder` | The calling session does not hold the run. |
-| `rebase-needs-owner` | The open step is `build` or a later step before the certificate. Only the owner moves an approved run (§7.1, "Move an approved run onto a newer base: `adlc-next move`"). The core first runs the checks of `adlc-next move` and returns the first refusal among them. When they pass, the refusal names the bases. Its next action is the `confirm` kind `move` with the run id, and `adlc-next move` as the last route. It never asks to stop the run. |
-| `rebase-too-late` | The open step is none of those above. At `premortem` or `test-first`, the next action is to finish `test-first` and call `rebase` again at `build`. At a later step, it is to stop the run and start a new one. |
+| `rebase-needs-owner` | The open step is a step after `plan-approval` and before the certificate. Only the owner moves an approved run (§7.1, "Move an approved run onto a newer base: `adlc-next move`"). The core first runs the checks of `adlc-next move` and returns the first refusal among them. When they pass, the refusal names the bases. Its next action is the `confirm` kind `move` with the run id, and `adlc-next move` as the last route. It never asks to stop the run. |
+| `rebase-too-late` | The open step is none of those above. The next action is to stop the run and start a new one. |
 | `rebase-branch` | The checkout is not on the run's branch. |
 | `rebase-approved` | The run's chain holds a statement whose result is not `not-run`, for example a signed `plan-approval`. The chain only grows, so that statement cannot move to a different base. |
 | `rebase-has-commits` | HEAD, the run base, the starting commit and `<run dir>/base` are not all the same commit. So the branch has a commit past its base. |
@@ -11952,7 +11957,7 @@ core's page, as the terminal `adlc-next repin` does.
 
 #### Moves from chat
 
-A move from chat (kind `move`) lets the owner move an approved run at `build` or a later step before the
+A move from chat (kind `move`) lets the owner move an approved run at a step after `plan-approval` and before the
 certificate onto a newer base (§7.1, "Move an approved run onto
 a newer base") on the core's page.
 
@@ -22412,9 +22417,11 @@ the run and start a new one on the current default branch:
 
 - The record has the right shape (schema `adlc.base-move/1`).
 - `to` is the statement's subject commit, and it is in the pull request's history.
-- `testFirst` is the subject commit of the last passing `test-first` before the boundary.
+- `testFirst` is the subject commit of the last passing `test-first` before the boundary and after the move before
+  it. The record has no `testFirst` exactly when no `test-first` passed there. Then its `boundary` is its replayed tip,
+  and it lists no frozen tests.
 
-The pinning test is `a_moved_run_proves_again_on_the_newer_base_and_passes_gate` in
+The [base-move vectors](../conformance/vectors/gate/base-move.jsonl) pin the `testFirst` rule. The pinning test is `a_moved_run_proves_again_on_the_newer_base_and_passes_gate` in
 [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
 
 #### Tests added during mutation
@@ -26994,11 +27001,12 @@ gate decides.
 - `worktree`: the checkout where the run continues. `source`: the checkout that held the run before the move.
 - `from`, `to`: the run base before and after the move. `head`: the branch tip before the move.
 - `boundary`: the replayed commit of the last passing `test-first`, where the branch stays until `test-first` passes
-  again.
+  again. For a move before the first `test-first`, the replayed tip.
 - `held`: the replayed tip, kept in `refs/adlc-next/moved/<run>` until the core puts the build work back. It is absent
-  after that.
+  after that, and for a move before the first `test-first`.
 - `signed`: whether the owner's signer signed the replayed commits. `statement`: the `base-move` statement commit.
-- `frozen`: the tests of test-first that the move kept, with their blob ids. `at`: the move time in Unix milliseconds.
+- `frozen`: the tests of test-first that the move kept, with their blob ids. It is absent for a move before the first
+  `test-first`. `at`: the move time in Unix milliseconds.
 
 `<run dir>/move.json` is the journal of a move in progress. Its presence means an interrupted move.
 
