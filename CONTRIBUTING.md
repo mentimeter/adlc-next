@@ -169,10 +169,6 @@ instead.
 
 ### Before you merge
 
-[wait-checks.sh](scripts/wait-checks.sh) waits for the required checks. Then it looks for open `main-red` issues.
-
-- It exits with code 3 if a `main-red` issue is open, or if the issue query fails.
-- It exits with code 4 if it cannot read the required checks of `main`, or if `main` has none.
-- A `main-red` label added by hand also blocks merges. The watch never removes it. Remove it yourself to lift the
-  block.
-- Set `ADLC_MAIN_FIX=1` only when your pull request fixes `main`. It skips the issue query, not the required checks.
+[wait-checks.sh](scripts/wait-checks.sh) waits for the required checks on the head commit of the pull request. Its
+header lists the exit codes. It does not check whether `main` is red. Before you merge an unrelated change, look for an
+open `main-red` issue.

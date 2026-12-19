@@ -238,44 +238,57 @@ fn feedback_rounds_default_to_five_and_take_one_to_twenty() {
 }
 
 #[test]
-fn title_pattern_takes_one_line_of_at_most_200_characters() {
-    use adlc_paths::config::pull_request_title_pattern;
-    use serde_json::json;
+fn title_pattern_title_rule_and_commit_pattern_take_one_line_of_at_most_200_characters() {
+    use adlc_paths::config::{
+        commit_subject_pattern, pull_request_title_pattern, pull_request_title_rule,
+    };
+    use serde_json::{Value, json};
+    type Reader = fn(&Value) -> Result<Option<String>, adlc_paths::config::ConfigError>;
+    let readers: [(&str, &str, Reader); 3] = [
+        ("pullRequest", "titlePattern", pull_request_title_pattern),
+        ("pullRequest", "titleRule", pull_request_title_rule),
+        ("commit", "subjectPattern", commit_subject_pattern),
+    ];
     let longest = "a".repeat(200);
-    for (name, value, expected) in [
-        ("absent", None, Ok(None)),
-        (
-            "pattern",
-            Some(json!("^(feat|fix): ")),
-            Ok(Some("^(feat|fix): ")),
-        ),
-        ("longest", Some(json!(longest)), Ok(Some(longest.as_str()))),
-        ("too long", Some(json!("a".repeat(201))), Err(())),
-        ("blank", Some(json!("  ")), Err(())),
-        ("two lines", Some(json!("a\nb")), Err(())),
-        ("not text", Some(json!(["a"])), Err(())),
-    ] {
-        let config = match value {
-            Some(value) => json!({"pullRequest":{"titlePattern":value,"skipTokens":["[hold]"]}}),
-            None => json!({"pullRequest":{"skipTokens":["[hold]"]}}),
-        };
-        let found = pull_request_title_pattern(&config);
-        match expected {
-            Ok(pattern) => assert_eq!(found, Ok(pattern.map(str::to_owned)), "{name}"),
-            Err(()) => assert!(
-                found
-                    .unwrap_err()
-                    .message
-                    .contains("pullRequest.titlePattern"),
-                "{name}"
+    for (section, key, read) in readers {
+        for (name, value, expected) in [
+            ("absent", None, Ok(None)),
+            (
+                "pattern",
+                Some(json!("^(feat|fix): ")),
+                Ok(Some("^(feat|fix): ")),
             ),
+            ("longest", Some(json!(longest)), Ok(Some(longest.as_str()))),
+            ("too long", Some(json!("a".repeat(201))), Err(())),
+            ("blank", Some(json!("  ")), Err(())),
+            ("two lines", Some(json!("a\nb")), Err(())),
+            ("not text", Some(json!(["a"])), Err(())),
+        ] {
+            let mut config = json!({"pullRequest":{"skipTokens":["[hold]"]}});
+            if let Some(value) = value {
+                config[section][key] = value;
+            }
+            let found = read(&config);
+            match expected {
+                Ok(pattern) => assert_eq!(found, Ok(pattern.map(str::to_owned)), "{key} {name}"),
+                Err(()) => assert!(
+                    found
+                        .unwrap_err()
+                        .message
+                        .contains(&format!("{section}.{key}")),
+                    "{key} {name}"
+                ),
+            }
+            // The skip tokens reader accepts the pull request keys in every case.
+            assert!(
+                adlc_paths::config::pull_request_skip_tokens(&config).is_ok(),
+                "{key} {name}"
+            );
         }
-        // The skip tokens reader accepts the key in every case.
-        assert!(
-            adlc_paths::config::pull_request_skip_tokens(&config).is_ok(),
-            "{name}"
-        );
     }
+    let unknown = json!({"commit":{"subjectRule":"x"}});
+    assert!(commit_subject_pattern(&unknown).is_err());
+    assert!(commit_subject_pattern(&json!({"commit":"x"})).is_err());
 }
 
 #[test]

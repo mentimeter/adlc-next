@@ -260,6 +260,53 @@ pub fn about(request: &str) -> Option<Work> {
     }
 }
 
+/// The checkout that holds an open run, as far as a separate request goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Occupied<'a> {
+    /// The branch that holds the open run.
+    pub branch: &'a str,
+    /// Origin's default branch, from its local ref. `None` when there is no such ref.
+    pub default: Option<&'a str>,
+    /// True in the main checkout, false in a linked worktree.
+    pub main_checkout: bool,
+}
+
+impl<'a> Occupied<'a> {
+    /// Reads `repo` for [`open_run_target`]. `default` is origin's default branch.
+    pub(crate) fn of(repo: &'a crate::git::Repo, default: Option<&'a str>) -> Option<Self> {
+        repo.branch.as_deref().map(|branch| Self {
+            branch,
+            default,
+            main_checkout: repo.top.join(".git").is_dir(),
+        })
+    }
+}
+
+/// Whether `request` is separate work that moves to its own worktree from origin's default
+/// branch instead of meeting the open run of `occupied` (contract §7.1, "A branch with an
+/// open run"). This reads no file; the caller checks the session and the run.
+pub fn open_run_target(
+    occupied: &Occupied<'_>,
+    mode: WorktreeMode,
+    request: &str,
+    open_request: &str,
+) -> bool {
+    let text = request.trim();
+    let separate = occupied.default.is_some()
+        && matches!(mode, WorktreeMode::Reuse | WorktreeMode::New)
+        && !text.is_empty()
+        && text != open_request.trim()
+        && !crate::start_context::go_ahead(text)
+        && crate::named_issue::pr::parse(text).is_none();
+    separate
+        && match about(text) {
+            Some(Work::New) => true,
+            // A direction for this branch is about the open run's work, even on the default branch.
+            Some(Work::ThisBranch) => false,
+            None => occupied.main_checkout && occupied.default == Some(occupied.branch),
+        }
+}
+
 /// Decides where a new request runs and prepares the worktree for a hand-off.
 pub fn decide(cwd: &Path, mode: WorktreeMode, request: &str, now: u64) -> Decision {
     decide_on(Host::Other, cwd, mode, request, now)
@@ -1380,6 +1427,16 @@ pub fn pr_move_text(planned: &Move, request: &str) -> String {
 
 /// The `command` reply text for a move that OpenChamber makes.
 pub fn move_text(planned: &Move, request: &str) -> String {
+    move_text_with(planned, request, true)
+}
+
+/// [`move_text`] for separate work on a branch with an open run. A failed move cannot start
+/// here, so the agent tells the owner and stops.
+pub fn open_run_move_text(planned: &Move, request: &str) -> String {
+    move_text_with(planned, request, false)
+}
+
+fn move_text_with(planned: &Move, request: &str, start_here: bool) -> String {
     let short = &planned.base[..planned.base.len().min(12)];
     let mut text = match &planned.carry {
         None => format!(
@@ -1414,7 +1471,9 @@ pub fn move_text(planned: &Move, request: &str) -> String {
                 "`startRef` {} and no `carry`. Uncommitted changes in this checkout stay here.\n2. In the new worktree, do the next step.\n\n",
                 planned.start_ref().expect("new work has a start ref")
             ));
-            if request.is_empty() {
+            if !start_here {
+                text.push_str("If the move fails, tell the owner why in one line and stop. Do not call start here: this branch has an open run.\n\n");
+            } else if request.is_empty() {
                 text.push_str("If the move fails, tell the owner why in one line, then ask for the next request here.\n\n");
             } else {
                 text.push_str(&format!(

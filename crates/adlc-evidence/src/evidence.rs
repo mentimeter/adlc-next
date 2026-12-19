@@ -1142,7 +1142,7 @@ pub fn publish_plan_branch(repo: &Path, branch: &str, head: &str) -> Result<Stri
     let refused = |message| {
         Error::new(
             message,
-            "Check origin and the run branch before opening team review.",
+            "Check origin and the run branch, then open the pull request again.",
         )
     };
     if publisher
@@ -1159,8 +1159,11 @@ pub fn publish_plan_branch(repo: &Path, branch: &str, head: &str) -> Result<Stri
     let (destinations, _) = push_destinations(&publisher, "origin")?;
     let fetch = publisher.text(&["remote", "get-url", "origin"])?;
     let default_error = || refused("Cannot determine origin's default branch.");
-    let on_default =
-        || refused("The run is on origin's default branch; team review cannot push it.");
+    let on_default = || {
+        refused(
+            "The run is on origin's default branch; the core cannot push it for a pull request.",
+        )
+    };
     let default = remote_default(&publisher, &fetch)?.ok_or_else(default_error)?;
     if default == branch || tracking_default(repo)?.as_deref() == Some(branch) {
         return Err(on_default());

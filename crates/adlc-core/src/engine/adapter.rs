@@ -52,6 +52,29 @@ pub fn command_text(arguments: &str) -> String {
     }
 }
 
+/// Adds the `start` fields that a hand-off reply must carry to the next `start`, as one JSON
+/// line before the request at the end of the text. Each value stays word for word.
+pub(super) fn keep_start_fields(reply: &mut Value, request: &str, fields: &[(&str, Option<&str>)]) {
+    let kept: Map<String, Value> = fields
+        .iter()
+        .filter_map(|(name, value)| value.map(|value| ((*name).to_owned(), json!(value))))
+        .collect();
+    if kept.is_empty() {
+        return;
+    }
+    let text = reply
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if let Some(head) = text.strip_suffix(request) {
+        let text = format!(
+            "{head}Pass these fields to that start too, with the values exactly as this JSON gives them: {}\n\n{request}",
+            Value::Object(kept)
+        );
+        reply["text"] = json!(text);
+    }
+}
+
 const MESSAGE_LIST_LIMIT: usize = 512;
 const MESSAGE_ID_LIMIT: usize = 512;
 
@@ -650,6 +673,14 @@ impl Engine {
         // A new request replaces a question that the owner left unanswered.
         if let Some(repo) = &repo {
             worktree::choice::clear(repo, session);
+        }
+        // A separate request on a branch with an open run moves to its own worktree before the
+        // usual routing, which would leave it to `start`'s `run-open` refusal.
+        if mode.is_some()
+            && let Some(repo) = &repo
+            && let Some(reply) = self.open_run_command_reply(repo, session, args, announce)
+        {
+            return reply;
         }
         let host = worktree::Host::detect();
         let decision = mode.map(|mode| {

@@ -447,6 +447,8 @@ pub const SPECS: &[Spec] = &[
         fields: &[
             // The run's worktree.
             req("root", Ty::NonEmptyStr),
+            // The process id of the calling adlc-next process.
+            req("caller", Ty::Count),
             // The TCP listeners of the machine: `{port, pid, command, cwd}`.
             req("listeners", Ty::List),
             // The ports that the run end names, in order.

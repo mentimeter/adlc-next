@@ -143,12 +143,21 @@ The exact rules are in [the contract](contract.md#paths-that-change-no-behavior)
 | `second-opinion` | Nothing. | A model from a different family reviews the change. |
 | `pull-request` | Writes the description by the repository's pull request template, and opens the pull request. | An open pull request exists at the certified commit, and its description keeps the template's headings and links the spec at a commit. |
 
-Before `pull-request`, the core closes the run itself: it signs the final record and pushes the branch.
+Before the first review step, the core pushes the branch and opens the pull request as a draft, so CI and reviewers
+see the change while review runs. A failure there never stops the run. Before `pull-request`, the core closes the run
+itself: it signs the final record and pushes the branch. Then `pull-request` writes the description on that draft and
+marks it ready, unless the owner's `pullRequest.draft` keeps it a draft. See
+[the early draft](contract.md#pull-request-the-early-draft).
+
+Titles and commit subjects follow the repository's rules first, then the owner's: `pullRequest.titlePattern` and
+`pullRequest.titleRule` for the title, and `commit.subjectPattern` and the personal `commit.subjectRule` for commits.
+The core refuses a commit that breaks the repository's pattern before it leaves the machine.
 
 The `pullRequest.artifacts` level says how often the core publishes pages on the pull request's Artifacts tab: `off`,
 `complex`, `most` or `every`. Below `every`, a page appears only when it shows the reviewer something new. The run
 report appears only when something is unusual, such as a file that the plan did not name or a step that did not pass.
-The architecture tour appears only when the judge says that the reviewer needs it. The core links each published page
+The architecture tour appears only when the judge says that the reviewer needs it. A subagent writes it while the
+reviewers run. The core links each published page
 from one line near the top of the description. See [artifacts](contract.md#pull-request-artifacts).
 
 After `pull-request`, `adlc-next feedback` lists the CI failures, review comments and bot findings on the pull

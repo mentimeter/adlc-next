@@ -66,6 +66,21 @@ pub fn pull_request_feedback_rounds(config: &Value) -> Result<u8, ConfigError> {
 /// The most characters of `pullRequest.titlePattern`.
 pub const TITLE_PATTERN_MAX: usize = 200;
 
+/// Whether `value` is text of 1 to `max` characters on one line: not blank, and with no control
+/// character or line separator.
+fn one_line(value: &Value, max: usize) -> Option<String> {
+    value
+        .as_str()
+        .filter(|text| {
+            !text.trim().is_empty()
+                && text.chars().count() <= max
+                && !text
+                    .chars()
+                    .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        })
+        .map(str::to_owned)
+}
+
 /// `pullRequest.titlePattern`: the regular expression that a pull request title must match.
 /// This reader checks the shape only; the core compiles the pattern.
 pub fn pull_request_title_pattern(config: &Value) -> Result<Option<String>, ConfigError> {
@@ -73,21 +88,52 @@ pub fn pull_request_title_pattern(config: &Value) -> Result<Option<String>, Conf
     pull_request_skip_tokens(config)?;
     match config.get("pullRequest").and_then(|section| section.get("titlePattern")) {
         None => Ok(None),
-        Some(value) => value
-            .as_str()
-            .filter(|pattern| {
-                !pattern.trim().is_empty()
-                    && pattern.chars().count() <= TITLE_PATTERN_MAX
-                    && !pattern
-                        .chars()
-                        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
-            })
-            .map(|pattern| Some(pattern.to_owned()))
-            .ok_or_else(|| {
-                error(format!(
-                    "{FILE}: set pullRequest.titlePattern to a regular expression of 1 to {TITLE_PATTERN_MAX} characters on one line, or remove it."
-                ))
-            }),
+        Some(value) => one_line(value, TITLE_PATTERN_MAX).map(Some).ok_or_else(|| {
+            error(format!(
+                "{FILE}: set pullRequest.titlePattern to a regular expression of 1 to {TITLE_PATTERN_MAX} characters on one line, or remove it."
+            ))
+        }),
+    }
+}
+
+/// The most characters of the repository's `pullRequest.titleRule`.
+pub const TITLE_RULE_MAX: usize = 200;
+
+/// The repository's `pullRequest.titleRule`: a sentence that the agent applies to each pull
+/// request title. It wins over the owner's personal title rule.
+pub fn pull_request_title_rule(config: &Value) -> Result<Option<String>, ConfigError> {
+    pull_request_skip_tokens(config)?;
+    match config.get("pullRequest").and_then(|section| section.get("titleRule")) {
+        None => Ok(None),
+        Some(value) => one_line(value, TITLE_RULE_MAX).map(Some).ok_or_else(|| {
+            error(format!(
+                "{FILE}: set pullRequest.titleRule to one line of 1 to {TITLE_RULE_MAX} characters, or remove it."
+            ))
+        }),
+    }
+}
+
+/// `commit.subjectPattern`: the regular expression that the subject of each commit of a run must
+/// match. This reader checks the shape only; the core compiles the pattern.
+pub fn commit_subject_pattern(config: &Value) -> Result<Option<String>, ConfigError> {
+    let Some(section) = config.get("commit") else {
+        return Ok(None);
+    };
+    let fields = section
+        .as_object()
+        .ok_or_else(|| error(format!("{FILE}: set commit to an object, or remove it.")))?;
+    if let Some(key) = fields.keys().find(|key| *key != "subjectPattern") {
+        return Err(error(format!(
+            "{FILE}: unknown key commit.{key}. Remove it; use only subjectPattern."
+        )));
+    }
+    match fields.get("subjectPattern") {
+        None => Ok(None),
+        Some(value) => one_line(value, TITLE_PATTERN_MAX).map(Some).ok_or_else(|| {
+            error(format!(
+                "{FILE}: set commit.subjectPattern to a regular expression of 1 to {TITLE_PATTERN_MAX} characters on one line, or remove it."
+            ))
+        }),
     }
 }
 
@@ -261,7 +307,7 @@ pub fn pull_request_skip_tokens(config: &Value) -> Result<Vec<String>, ConfigErr
     })?;
     let mut tokens = Vec::new();
     for (key, value) in fields {
-        if key == "feedbackRounds" || key == "titlePattern" {
+        if key == "feedbackRounds" || key == "titlePattern" || key == "titleRule" {
             continue;
         }
         if key == "artifacts" {
@@ -272,7 +318,7 @@ pub fn pull_request_skip_tokens(config: &Value) -> Result<Vec<String>, ConfigErr
         }
         if key != "skipTokens" {
             return Err(error(format!(
-                "{FILE}: unknown key pullRequest.{key}. Remove it; use only skipTokens, feedbackRounds, titlePattern and artifacts."
+                "{FILE}: unknown key pullRequest.{key}. Remove it; use only skipTokens, feedbackRounds, titlePattern, titleRule and artifacts."
             )));
         }
         let invalid = || {

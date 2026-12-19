@@ -54,6 +54,7 @@ fn settings_lists_all_defaults_and_matching_questions() {
             "pullRequest.description",
             "pullRequest.titleRule",
             "pullRequest.descriptionRule",
+            "commit.subjectRule",
             "branch.nameRule",
             "session.titleRule",
             "task.nameRule",

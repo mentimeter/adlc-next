@@ -128,6 +128,21 @@ impl View {
     pub fn refresh(&mut self, mut dashboard: Dashboard) {
         let previous: Vec<_> = self.dashboard.runs.iter().map(Row::key).collect();
         dashboard.runs = order(&previous, dashboard.runs);
+        // A heavy-load warning stays until the load falls below the lower threshold.
+        let was_heavy = self
+            .dashboard
+            .warnings
+            .iter()
+            .any(|w| w.code == super::HEAVY_LOAD_CODE);
+        let heavy = super::heavy_load(dashboard.load, was_heavy);
+        dashboard
+            .warnings
+            .retain(|w| w.code != super::HEAVY_LOAD_CODE);
+        if heavy {
+            dashboard
+                .warnings
+                .push(super::heavy_load_warning(dashboard.load));
+        }
         self.dashboard = dashboard;
         let present: BTreeSet<_> = self.dashboard.runs.iter().map(identity).collect();
         self.expanded.retain(|id| present.contains(id));
@@ -571,10 +586,13 @@ impl View {
             Mode::Normal if !self.number.is_empty() => format!("Open row: {}", self.number),
             Mode::Normal if !self.message.is_empty() => self.message.clone(),
             Mode::Normal if !self.dashboard.warnings.is_empty() => {
-                format!(
-                    "Warning: {} {}",
-                    self.dashboard.warnings[0].message, self.dashboard.warnings[0].next
-                )
+                let warning = &self.dashboard.warnings[0];
+                if warning.code == super::HEAVY_LOAD_CODE {
+                    let mark = if style.emoji { "⚠️" } else { "Warning:" };
+                    format!("{mark} {}", warning.message)
+                } else {
+                    format!("Warning: {} {}", warning.message, warning.next)
+                }
             }
             Mode::Normal => {
                 let mut filters = vec![];
