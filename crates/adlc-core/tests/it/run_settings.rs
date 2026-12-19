@@ -132,7 +132,7 @@ fn owner_words_change_settings_for_one_run() {
             ]],
         },
         Row {
-            name: "a later call changes another key",
+            name: "a later call changes another key, with words that are not in the request",
             request: "Export rows",
             start: json!([]),
             start_values: json!({}),
