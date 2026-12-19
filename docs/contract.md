@@ -13233,7 +13233,7 @@ When the words match several ids, the core picks one:
 
 1. A full model before a small variant, and a small variant before a fast variant. A word of the name, the part after
    the last `/`, marks the variant:
-   - A **fast variant** has `fast`, `flash`, `lite`, `instant` or `nano`.
+   - A **fast variant** has `fast`, `lite`, `instant` or `nano`. A `flash` model is a full model.
    - A **small variant** has `mini`, and no word of a fast variant.
 2. Then the latest version: the numbers of the name, compared in order. So `opus-5` comes before `opus-4-5`.
 3. Then the shortest id, then the id that sorts last.

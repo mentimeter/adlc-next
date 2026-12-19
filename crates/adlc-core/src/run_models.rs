@@ -155,7 +155,7 @@ pub(crate) fn place(
 }
 
 /// Words in a model name that mark a fast variant.
-const FAST: &[&str] = &["fast", "flash", "lite", "instant", "nano"];
+const FAST: &[&str] = &["fast", "lite", "instant", "nano"];
 
 /// Words in a model name that mark a small variant: not fast, but below the full model.
 const SMALL: &[&str] = &["mini"];
