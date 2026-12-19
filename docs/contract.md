@@ -8896,7 +8896,8 @@ does not change, and the session does not join it. A request is separate work wh
 
 - The trimmed request is not empty and differs from the open run's trimmed request.
 - The request is not a go-ahead request (§7.2, "The start context") and not a pull request link.
-- No session in the caller's parent chain belongs to the run, and the core can read that chain.
+- The caller is not related to the run: no session in its parent chain is in the parent chain of a run member, and
+  the core can read both chains.
 - The core is not in eval mode, and the run is not an eval run.
 - There is a local ref of origin's default branch.
 - For `start`: the call has no `startMessage` and does not resume from an owner's answer.
@@ -8909,10 +8910,10 @@ does not change, and the session does not join it. A request is separate work wh
 | Another branch, or a linked worktree | A direction for new work | New work. |
 | Another branch, or a linked worktree | Anything else | The `run-open` rules. |
 
-The [`worktree.rs`](../crates/adlc-core/tests/it/worktree.rs) tests pin these rows. For separate work, the core:
+For separate work, the core:
 
-1. Takes the run's policy lock, loads the run again and checks its binding. A run that closed meanwhile gets the usual
-   routing.
+1. Takes the run's policy lock, loads the run again and checks its binding. When the run closed meanwhile, `command`
+   uses the usual routing and `start` refuses `run-closed`.
 2. Records the session's block on the run, as for a refused `start` (§8, "Guarded sessions").
 3. Checks the issue repository of the request (§7.2).
 4. Hands off as in "Hand-off of new work" below, or in OpenChamber as a move of new work.
@@ -8923,8 +8924,8 @@ Rules for a hand-off from a branch with an open run:
   the message names the failure.
 - An error in steps 1 to 3, for example a policy that cannot be saved, refuses with that error. In `command`, that
   refusal is the reply.
-- A failed OpenChamber move calls `start` with `params.worktreeMoveFailed: true`. That `start` creates a managed
-  worktree.
+- In OpenChamber, the move text tells the agent to tell the owner and stop when the move fails. It does not call
+  `start` here. A `start` with `params.worktreeMoveFailed: true` and no `startMessage` creates a managed worktree.
 - A `start` hand-off keeps the call's `artifacts`, `diagram` and `context`. The text gives them as one JSON object on
   the line before the request, word for word. Secrets are removed from `context`.
 - A `start` with a `startMessage` keeps the `run-open` refusal. An Undo of that message is not reliable across a

@@ -938,8 +938,16 @@ fn open_run_cases(f: &Fixture, settings: &Path) {
     );
 
     // These keep the usual routing: `start` then follows the `run-open` rules.
+    adlc_core::state::record_parent(&f.common(), "holder-child", "holder").unwrap();
     for (name, session, request, mode) in [
         ("the run's own session", "holder", "Add CSV export", None),
+        (
+            "a child of the run's session",
+            "holder-child",
+            "Add CSV export",
+            None,
+        ),
+        ("off mode", "other", "Add CSV export", Some("off")),
         ("the run's request", "other", " Fix the login form ", None),
         (
             "a this-branch direction",
@@ -983,6 +991,15 @@ fn open_run_cases(f: &Fixture, settings: &Path) {
         Some(json!({"artifacts":"most","diagram":"every","context":context})),
         "{text}"
     );
+    // A this-branch direction on the default branch is about the open run.
+    let continued = serve_as(
+        &f.main,
+        settings,
+        "start",
+        "direct",
+        json!({"request":"continue this branch"}),
+    );
+    assert_eq!(continued["refusal"]["code"], "run-open", "{continued}");
     // A start with a captured message keeps the refusal; Undo cannot follow a session move.
     let captured = serve_as(
         &f.main,
@@ -999,21 +1016,49 @@ fn open_run_cases(f: &Fixture, settings: &Path) {
         "{captured}"
     );
 
-    // In OpenChamber the session moves; after a failed move the core makes the worktree.
+    // A failed move stops: OpenCode's start carries a captured message, which keeps the refusal.
     let env = [("OPENCHAMBER_RUNTIME", "desktop")];
-    let request = |session: &str, params: Value| json!({"id":"c-1","session":session,"op":"start","request":"Add XML export","params":params});
-    let planned = serve_with(&f.main, settings, request("chamber", json!({})), &env);
+    let planned = serve_with(
+        &f.main,
+        settings,
+        json!({"id":"c-1","session":"chamber","op":"command","arguments":"Add XML export"}),
+        &env,
+    );
     assert_eq!(
         planned["worktree"]["move"]["startRef"], "origin/main",
         "{planned}"
     );
-    let fallback = serve_with(
+    assert!(
+        !planned["text"]
+            .as_str()
+            .unwrap()
+            .contains("worktreeMoveFailed"),
+        "{planned}"
+    );
+    let request = |params: Value, message: Option<&str>| json!({"id":"c-1","session":"chamber","op":"start","request":"Add XML export","params":params,"startMessage":message});
+    let failed = json!({"worktreeMoveFailed":true});
+    let refused = serve_with(
         &f.main,
         settings,
-        request("chamber", json!({"worktreeMoveFailed":true})),
+        request(failed.clone(), Some("msg-2")),
         &env,
     );
+    assert_eq!(refused["refusal"]["code"], "run-open", "{refused}");
+    let fallback = serve_with(&f.main, settings, request(failed, None), &env);
     assert!(is_hand_off(&fallback), "{fallback}");
+
+    // An unreadable policy refuses with its cause, in `command` too.
+    let policy = run.join("adoption-policy.json");
+    let saved = std::fs::read(&policy).unwrap();
+    std::fs::remove_file(&policy).unwrap();
+    std::fs::create_dir(&policy).unwrap();
+    let unreadable = command_from("unreadable", "Add INI export");
+    assert!(
+        unreadable["refusal"]["code"].is_string() && unreadable.get("worktree").is_none(),
+        "{unreadable}"
+    );
+    std::fs::remove_dir(&policy).unwrap();
+    std::fs::write(&policy, saved).unwrap();
 
     // Concurrent hand-offs take separate worktrees.
     std::fs::write(settings, r#"{"worktree":{"mode":"new"}}"#).unwrap();

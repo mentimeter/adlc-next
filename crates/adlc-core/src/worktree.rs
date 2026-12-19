@@ -1427,6 +1427,16 @@ pub fn pr_move_text(planned: &Move, request: &str) -> String {
 
 /// The `command` reply text for a move that OpenChamber makes.
 pub fn move_text(planned: &Move, request: &str) -> String {
+    move_text_with(planned, request, true)
+}
+
+/// [`move_text`] for separate work on a branch with an open run. A failed move cannot start
+/// here, so the agent tells the owner and stops.
+pub fn open_run_move_text(planned: &Move, request: &str) -> String {
+    move_text_with(planned, request, false)
+}
+
+fn move_text_with(planned: &Move, request: &str, start_here: bool) -> String {
     let short = &planned.base[..planned.base.len().min(12)];
     let mut text = match &planned.carry {
         None => format!(
@@ -1461,7 +1471,9 @@ pub fn move_text(planned: &Move, request: &str) -> String {
                 "`startRef` {} and no `carry`. Uncommitted changes in this checkout stay here.\n2. In the new worktree, do the next step.\n\n",
                 planned.start_ref().expect("new work has a start ref")
             ));
-            if request.is_empty() {
+            if !start_here {
+                text.push_str("If the move fails, tell the owner why in one line and stop. Do not call start here: this branch has an open run.\n\n");
+            } else if request.is_empty() {
                 text.push_str("If the move fails, tell the owner why in one line, then ask for the next request here.\n\n");
             } else {
                 text.push_str(&format!(

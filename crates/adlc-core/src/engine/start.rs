@@ -1498,7 +1498,13 @@ impl Engine {
             target.mode,
             worktree::now_secs(),
         ) {
-            decision @ (worktree::Decision::HandOff(_) | worktree::Decision::Move(_)) => {
+            worktree::Decision::Move(planned) => {
+                let text = worktree::open_run_move_text(&planned, request);
+                let mut reply = Self::decision_reply(worktree::Decision::Move(planned), request);
+                reply["text"] = json!(text);
+                return Ok(reply);
+            }
+            decision @ worktree::Decision::HandOff(_) => {
                 return Ok(Self::decision_reply(decision, request));
             }
             worktree::Decision::Here(_, Some(why)) => why,
