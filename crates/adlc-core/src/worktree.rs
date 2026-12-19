@@ -260,6 +260,53 @@ pub fn about(request: &str) -> Option<Work> {
     }
 }
 
+/// The checkout that holds an open run, as far as a separate request goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Occupied<'a> {
+    /// The branch that holds the open run.
+    pub branch: &'a str,
+    /// Origin's default branch, from its local ref. `None` when there is no such ref.
+    pub default: Option<&'a str>,
+    /// True in the main checkout, false in a linked worktree.
+    pub main_checkout: bool,
+}
+
+impl<'a> Occupied<'a> {
+    /// Reads `repo` for [`open_run_target`]. `default` is origin's default branch.
+    pub(crate) fn of(repo: &'a crate::git::Repo, default: Option<&'a str>) -> Option<Self> {
+        repo.branch.as_deref().map(|branch| Self {
+            branch,
+            default,
+            main_checkout: repo.top.join(".git").is_dir(),
+        })
+    }
+}
+
+/// Whether `request` is separate work that moves to its own worktree from origin's default
+/// branch instead of meeting the open run of `occupied` (contract §7.1, "A branch with an
+/// open run"). This reads no file; the caller checks the session and the run.
+pub fn open_run_target(
+    occupied: &Occupied<'_>,
+    mode: WorktreeMode,
+    request: &str,
+    open_request: &str,
+) -> bool {
+    let text = request.trim();
+    let separate = occupied.default.is_some()
+        && matches!(mode, WorktreeMode::Reuse | WorktreeMode::New)
+        && !text.is_empty()
+        && text != open_request.trim()
+        && !crate::start_context::go_ahead(text)
+        && crate::named_issue::pr::parse(text).is_none();
+    separate
+        && match about(text) {
+            Some(Work::New) => true,
+            // A direction for this branch is about the open run's work, even on the default branch.
+            Some(Work::ThisBranch) => false,
+            None => occupied.main_checkout && occupied.default == Some(occupied.branch),
+        }
+}
+
 /// Decides where a new request runs and prepares the worktree for a hand-off.
 pub fn decide(cwd: &Path, mode: WorktreeMode, request: &str, now: u64) -> Decision {
     decide_on(Host::Other, cwd, mode, request, now)

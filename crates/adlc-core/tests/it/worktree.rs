@@ -354,6 +354,109 @@ fn only_plain_directions_say_what_a_request_is_for() {
     ] {
         assert_eq!(worktree::about(request), None, "{request}");
     }
+    // Separate work on a branch with an open run (contract §7.1, "A branch with an open run").
+    let occupied = |branch, default, main_checkout| worktree::Occupied {
+        branch,
+        default,
+        main_checkout,
+    };
+    let main = occupied("main", Some("main"), true);
+    let linked = occupied("main", Some("main"), false);
+    let topic = occupied("topic", Some("main"), true);
+    let new_work = "Start new unrelated work: add csv export";
+    let open = "Fix the login form";
+    use WorktreeMode::{Ask, New, Off, Reuse};
+    for (name, checkout, mode, request, separate) in [
+        (
+            "default branch, other request",
+            main,
+            Reuse,
+            "Add CSV export",
+            true,
+        ),
+        ("new mode", main, New, "Add CSV export", true),
+        ("ask mode", main, Ask, "Add CSV export", false),
+        ("off mode", main, Off, "Add CSV export", false),
+        (
+            "the run's request",
+            main,
+            Reuse,
+            " Fix the login form\n",
+            false,
+        ),
+        ("blank request", main, Reuse, " \n", false),
+        ("go-ahead", main, Reuse, "go", false),
+        (
+            "pull request link",
+            main,
+            Reuse,
+            "https://github.com/example/project/pull/7",
+            false,
+        ),
+        (
+            "this-branch direction on default",
+            main,
+            Reuse,
+            "continue",
+            false,
+        ),
+        (
+            "these commits on default",
+            main,
+            Reuse,
+            "Check these commits",
+            false,
+        ),
+        ("new-work direction on default", main, Reuse, new_work, true),
+        (
+            "topic branch, unclear",
+            topic,
+            Reuse,
+            "Add CSV export",
+            false,
+        ),
+        (
+            "topic branch, new-work direction",
+            topic,
+            Reuse,
+            new_work,
+            true,
+        ),
+        (
+            "topic branch, this branch",
+            topic,
+            New,
+            "this branch",
+            false,
+        ),
+        (
+            "linked default branch, unclear",
+            linked,
+            Reuse,
+            "Add CSV export",
+            false,
+        ),
+        (
+            "linked worktree, new-work direction",
+            linked,
+            New,
+            "new work",
+            true,
+        ),
+        (
+            "no origin ref",
+            occupied("main", None, true),
+            Reuse,
+            new_work,
+            false,
+        ),
+    ] {
+        assert_eq!(
+            worktree::open_run_target(&checkout, mode, request, open),
+            separate,
+            "{name}"
+        );
+    }
 }
 
 /// Puts a topic branch with every kind of uncommitted change in the main checkout.
@@ -765,6 +868,207 @@ fn the_command_reply_hands_the_request_to_the_worktree() {
     let reply = command(&f.main, &settings, "");
     assert!(reply.get("worktree").is_none(), "{reply}");
     assert_eq!(worktree::list(&f.common()).len(), 1);
+    open_run_cases(&f, &settings);
+}
+
+fn serve_as(cwd: &Path, settings: &Path, op: &str, session: &str, fields: Value) -> Value {
+    let mut request = json!({"id":"c-1","session":session,"op":op});
+    request
+        .as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+    serve(cwd, settings, request)
+}
+
+/// The one run of the fixture, with its state file.
+fn the_run(f: &Fixture) -> (PathBuf, Vec<u8>) {
+    let runs: Vec<_> = std::fs::read_dir(f.common().join("adlc-next/runs"))
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.join("state.json").is_file())
+        .collect();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    let state = std::fs::read(runs[0].join("state.json")).unwrap();
+    (runs[0].clone(), state)
+}
+
+/// A different request from outside an open run on `main` moves to its own worktree. It never
+/// starts, adopts or changes the open run (contract §7.1, "A branch with an open run").
+fn open_run_cases(f: &Fixture, settings: &Path) {
+    std::fs::write(settings, r#"{"worktree":{"mode":"off"}}"#).unwrap();
+    let open = "Fix the login form";
+    let started = serve_as(
+        &f.main,
+        settings,
+        "start",
+        "holder",
+        json!({"request":open}),
+    );
+    assert!(started.get("refusal").is_none(), "{started}");
+    std::fs::remove_file(settings).unwrap();
+    let (run, before) = the_run(f);
+    let is_hand_off = |reply: &Value| {
+        reply["ok"] == true
+            && reply.get("request").is_none()
+            && reply["worktree"]["path"].as_str().is_some_and(|path| {
+                Path::new(path).starts_with(f.main.with_file_name("main.worktrees"))
+            })
+    };
+
+    let command_from = |session: &str, request: &str| {
+        serve_as(
+            &f.main,
+            settings,
+            "command",
+            session,
+            json!({"arguments":request}),
+        )
+    };
+    let moved = command_from("other", "Add CSV export");
+    assert!(is_hand_off(&moved), "{moved}");
+    assert!(
+        moved["text"].as_str().unwrap().ends_with("Add CSV export"),
+        "{moved}"
+    );
+    let policy = std::fs::read_to_string(run.join("adoption-policy.json")).unwrap_or_default();
+    assert!(
+        policy.contains("\"other\""),
+        "the block is recorded: {policy}"
+    );
+
+    // These keep the usual routing: `start` then follows the `run-open` rules.
+    for (name, session, request, mode) in [
+        ("the run's own session", "holder", "Add CSV export", None),
+        ("the run's request", "other", " Fix the login form ", None),
+        (
+            "a this-branch direction",
+            "other",
+            "continue this branch",
+            None,
+        ),
+        ("a go-ahead", "other", "go", None),
+        ("ask mode", "other", "Add CSV export", Some("ask")),
+    ] {
+        match mode {
+            Some(mode) => {
+                std::fs::write(settings, format!(r#"{{"worktree":{{"mode":"{mode}"}}}}"#)).unwrap()
+            }
+            None => drop(std::fs::remove_file(settings)),
+        }
+        let reply = command_from(session, request);
+        assert_eq!(reply["request"], request, "{name}: {reply}");
+        assert!(reply.get("worktree").is_none(), "{name}: {reply}");
+    }
+    let _ = std::fs::remove_file(settings);
+
+    // A direct start hands off too, and keeps its fields word for word.
+    let context = "Agreed: keep the owner's columns.\n\n- Open question: the date format?  ";
+    let handed = serve_as(
+        &f.main,
+        settings,
+        "start",
+        "direct",
+        json!({"request":"Add JSON export","artifacts":"most","diagram":"every","context":context}),
+    );
+    assert!(is_hand_off(&handed), "{handed}");
+    let text = handed["text"].as_str().unwrap();
+    let fields = text
+        .strip_suffix("\n\nAdd JSON export")
+        .and_then(|head| head.lines().last())
+        .and_then(|line| line.find('{').map(|at| &line[at..]))
+        .map(|fields| serde_json::from_str::<Value>(fields).unwrap());
+    assert_eq!(
+        fields,
+        Some(json!({"artifacts":"most","diagram":"every","context":context})),
+        "{text}"
+    );
+    // A start with a captured message keeps the refusal; Undo cannot follow a session move.
+    let captured = serve_as(
+        &f.main,
+        settings,
+        "start",
+        "captured",
+        json!({"request":"Add JSON export","startMessage":"msg-1"}),
+    );
+    assert_eq!(captured["refusal"]["code"], "run-open", "{captured}");
+    assert!(
+        captured["refusal"]["next"]
+            .as_str()
+            .is_some_and(|next| next.contains("resume-run") && next.contains("separate work")),
+        "{captured}"
+    );
+
+    // In OpenChamber the session moves; after a failed move the core makes the worktree.
+    let env = [("OPENCHAMBER_RUNTIME", "desktop")];
+    let request = |session: &str, params: Value| json!({"id":"c-1","session":session,"op":"start","request":"Add XML export","params":params});
+    let planned = serve_with(&f.main, settings, request("chamber", json!({})), &env);
+    assert_eq!(
+        planned["worktree"]["move"]["startRef"], "origin/main",
+        "{planned}"
+    );
+    let fallback = serve_with(
+        &f.main,
+        settings,
+        request("chamber", json!({"worktreeMoveFailed":true})),
+        &env,
+    );
+    assert!(is_hand_off(&fallback), "{fallback}");
+
+    // Concurrent hand-offs take separate worktrees.
+    std::fs::write(settings, r#"{"worktree":{"mode":"new"}}"#).unwrap();
+    let paths: std::collections::BTreeSet<String> = std::thread::scope(|scope| {
+        let threads: Vec<_> = ["one", "two"]
+            .map(|session| scope.spawn(move || command_from(session, "Add YAML export")))
+            .into_iter()
+            .collect();
+        threads
+            .into_iter()
+            .map(|thread| {
+                let reply = thread.join().unwrap();
+                assert!(is_hand_off(&reply), "{reply}");
+                reply["worktree"]["path"].as_str().unwrap().to_owned()
+            })
+            .collect()
+    });
+    assert_eq!(paths.len(), 2, "{paths:?}");
+
+    // A failed hand-off refuses and never starts here.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let hook = f.common().join("hooks/post-checkout");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for op in ["command", "start"] {
+            let field = if op == "command" {
+                "arguments"
+            } else {
+                "request"
+            };
+            let failed = serve_as(
+                &f.main,
+                settings,
+                op,
+                "failing",
+                json!({field:"Add TOML export"}),
+            );
+            assert_eq!(failed["refusal"]["code"], "run-open", "{op}: {failed}");
+            assert!(
+                failed["refusal"]["message"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("could not prepare a separate worktree")),
+                "{op}: {failed}"
+            );
+        }
+        std::fs::remove_file(&hook).unwrap();
+    }
+    std::fs::remove_file(settings).unwrap();
+
+    let (_, after) = the_run(f);
+    assert_eq!(after, before, "the open run did not change");
+    assert_eq!(git(&f.main, &["branch", "--show-current"]), "main");
 }
 
 #[test]
