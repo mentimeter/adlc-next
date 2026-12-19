@@ -6,7 +6,7 @@ fn check(text: &str, reply: fn(&Value) -> Value) {
         let v: Value = serde_json::from_str(line).unwrap();
         let actual = reply(&v);
         for (key, expected) in v["expect"].as_object().unwrap() {
-            if key == "reasonHas" {
+            if key == "reasonHas" || key == "reasonIs" {
                 for (id, needle) in expected.as_object().unwrap() {
                     let reason = actual["signals"]
                         .as_array()
@@ -15,11 +15,13 @@ fn check(text: &str, reply: fn(&Value) -> Value) {
                         .find(|s| s["id"] == *id)
                         .and_then(|s| s["reason"].as_str())
                         .unwrap_or("");
-                    assert!(
-                        reason.contains(needle.as_str().unwrap()),
-                        "{}: {actual}",
-                        v["id"]
-                    );
+                    let needle = needle.as_str().unwrap();
+                    let matched = if key == "reasonIs" {
+                        reason == needle
+                    } else {
+                        reason.contains(needle)
+                    };
+                    assert!(matched, "{} ({key}): {actual}", v["id"]);
                 }
             } else if key == "signals" {
                 let stripped: Vec<_> = actual["signals"]

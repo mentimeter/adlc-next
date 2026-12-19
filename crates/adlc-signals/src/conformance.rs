@@ -101,6 +101,10 @@ pub fn rules_reply(v: &Value) -> Value {
             ),
             undecided: vec![],
         },
+        Some("spec") => RuleOutcome {
+            raised: spec_path_signals(v["spec"].as_str().unwrap_or(""), &repo),
+            undecided: vec![],
+        },
         Some("scope") => RuleOutcome {
             raised: scope_path_signals(&strings(&v["scope"]), &strings(&v["tracked"]), &repo)
                 .into_iter()

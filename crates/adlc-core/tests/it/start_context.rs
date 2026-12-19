@@ -91,12 +91,20 @@ fn start_context_vectors() {
                 .and_then(Value::as_str)
                 .map(|text| text.replace("{secret}", &secret)),
         };
-        let mut serve = Serve::start_with_env(
-            Path::new(support::BIN),
-            &repo,
-            &[("ADLC_NEXT_STEP_TABLE", "builtin")],
-        )
-        .unwrap();
+        let issue = case.value.get("namedIssue");
+        if issue.is_some() && cfg!(windows) {
+            eprintln!(
+                "Skipping {at}: the stand-in gh is a shell script, so it runs only on Linux and macOS."
+            );
+            continue;
+        }
+        let tools = support::tool_dir("start-context-gh");
+        let mut env = vec![("ADLC_NEXT_STEP_TABLE", "builtin".to_string())];
+        if let Some(issue) = issue {
+            env.push(("ADLC_NEXT_GH", stand_in_gh(&tools.path, issue)));
+        }
+        let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let mut serve = Serve::start_with_env(Path::new(support::BIN), &repo, &env).unwrap();
         let mut judge = HarnessJudge::answering([json!({"verdicts":[
             {"signal":"behavior-change","verdict":"add","reason":"Synthetic change"},
             {"signal":"unclear-request","verdict":"none","reason":"The context holds the plan"}
@@ -177,5 +185,51 @@ fn start_context_vectors() {
                 judge.packets
             );
         }
+        for part in expect["judgeExcludes"].as_array().into_iter().flatten() {
+            let part = part.as_str().unwrap();
+            assert!(!judge.packets.is_empty(), "{at}: the judge was not asked");
+            assert!(
+                !judge.packets.iter().any(|packet| packet.contains(part)),
+                "{at}: {:?}",
+                judge.packets
+            );
+        }
     }
+}
+
+/// A stand-in `gh` that answers the issue read with the vector's `namedIssue` and no comments. A
+/// `bodyBytes` body ends with a line past the cut.
+/// Returns its path, for `ADLC_NEXT_GH`.
+fn stand_in_gh(dir: &Path, issue: &Value) -> String {
+    let body = match issue.get("bodyBytes").and_then(Value::as_u64) {
+        Some(bytes) => format!(
+            "{}\nThe synthetic issue ends here.",
+            "y".repeat(bytes as usize)
+        ),
+        None => issue["body"].as_str().unwrap().to_string(),
+    };
+    let reply = dir.join("issue.json");
+    std::fs::write(
+        &reply,
+        json!({
+            "number":17, "title":"A synthetic issue", "body":body,
+            "html_url":"https://github.com/example/widgets/issues/17",
+            "user":{"login":"fixture-author"}, "author_association":issue["association"],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let comments = dir.join("comments.json");
+    std::fs::write(&comments, "[]").unwrap();
+    let gh = dir.join("gh");
+    support::write_executable(
+        &gh,
+        &format!(
+            "#!/bin/sh\ncase \"$2\" in\n*/comments*) exec /bin/cat '{}' ;;\n*) exec /bin/cat '{}' ;;\nesac\n",
+            comments.display(),
+            reply.display()
+        ),
+        0o700,
+    );
+    gh.to_str().unwrap().to_string()
 }

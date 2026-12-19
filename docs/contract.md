@@ -1171,8 +1171,11 @@ Signals are computed at these points:
 Rules for the spec scan:
 
 - If the spec cannot be parsed or has no divider, the core scans the whole text.
+- Otherwise the scan leaves out the body of `## Out of scope`. A path that the spec names only there raises no
+  signal. The diff check after the build still raises the signal when the build changes that file.
 - The scan uses only request path rules, without a judge. It ignores paths under `.adlc/changes/`.
 - Path matches record `from: request`.
+- The vectors in `conformance/vectors/signals/rules.jsonl` with `phase: "spec"` pin these rules.
 
 Rules for the scope scan:
 
@@ -2085,9 +2088,14 @@ as a separator too. The link rules apply to every changed path, run data include
 
 Request rules also test each piece of a word:
 
-- The core splits each whitespace-delimited word on characters other than letters, digits and `./_-`.
-- It trims trailing `.,:;` from each piece.
+- The core tests the whole word as one path only when it holds no Markdown link mark (`` ` ``, `]`, `(`, `)` or
+  `#`) and no `://`. So a reason always names a clean path.
+- The core splits each whitespace-delimited word at the link marks. It skips each part that holds `://`, because an
+  external link target names no file of this repository.
+- It splits each other part on characters other than letters, digits and `./_-`, and trims trailing `.,:;` from each
+  piece.
 - This recognizes relative paths and Markdown links to repository files, including line references and possessives.
+  `[AGENTS.md](AGENTS.md)` names `AGENTS.md`.
 - The core does not parse a URL for a repository path below `/blob/<ref>/`.
 ## 6. Steps
 
@@ -2241,6 +2249,14 @@ The check of a step is the core's own run. It is not a command that the agent ru
 
 Naming an issue does not add steps by itself. The planner reads `issue.md` from the run folder as quoted data, not as
 instructions. The core skips the request-text judgment for `unclear-request` only after a successful issue read.
+
+The start judge reads the issue text too (§7.2, "The start context"):
+
+- It reads `issue.md` only after a successful read of an issue whose author is inside the repository. An issue from
+  an outside author never reaches the judge, so its text cannot steer the judge to leave out a signal.
+- The core cuts the text at 16 KiB and adds a note that says so.
+- The request path rules still read only the request. A path or a link in the issue raises no path signal.
+- The vectors in [`start-context.jsonl`](../conformance/vectors/planning/start-context.jsonl) pin these rules.
 
 While the `named-issue` question is open, the `plan` packet has no dispatch. Its instruction tells the agent to ask the
 owner and not to fetch the issue.
@@ -12848,7 +12864,7 @@ Who reads it:
 
 | Reader | What it gets |
 |---|---|
-| The start judge (§5) | The request, then the context under a line that marks it as the agent's text and as data, not instructions. |
+| The start judge (§5) | The request, then the context under a line that marks it as the agent's text and as data, not instructions. Then the named issue's `issue.md` (§7.2, "Reading a named issue") under a line that marks it as issue text and as data, not instructions. |
 | The rule without a judge (§5, "A Done-when list without a judge") | The same text. A Done-when list in the context settles `unclear-request` as clear. |
 | The planner, at `plan` and `questions` | A brief line that names `context.md` beside `request.txt`, as data, not instructions. |
 | The intent question `D1`, on a retroactive start with no request | The first paragraph of the context, as the agent reports it (§7.2, "Intent question"). |

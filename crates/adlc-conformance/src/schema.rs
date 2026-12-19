@@ -1159,6 +1159,9 @@ pub const SPECS: &[Spec] = &[
             opt("route", Ty::OneOf(&["serve", "cli"])),
             // A harness judge answers the start judgment.
             opt("judge", Ty::Bool),
+            // The issue `example/widgets#17` that a stand-in gh returns: the author's
+            // `association`, and a `body`, or `bodyBytes` bytes and then a last line.
+            opt("namedIssue", Ty::Obj),
             req("expect", Ty::Obj),
         ],
         check: |v| {
@@ -1174,10 +1177,28 @@ pub const SPECS: &[Spec] = &[
                 opt("contextExcludesSecret", Ty::Bool),
                 opt("signalsExclude", Ty::StrList),
                 opt("judgeIncludes", Ty::StrList),
+                opt("judgeExcludes", Ty::StrList),
             ]);
             check_fields(&v["expect"], &fields, "expect")?;
             if v["context"].is_string() && v["contextBytes"].is_u64() {
                 return Err("use context or contextBytes, not both".into());
+            }
+            if let Some(issue) = v.get("namedIssue") {
+                check_fields(
+                    issue,
+                    &[
+                        req(
+                            "association",
+                            Ty::OneOf(&["OWNER", "MEMBER", "COLLABORATOR", "NONE"]),
+                        ),
+                        opt("body", Ty::NonEmptyStr),
+                        opt("bodyBytes", Ty::Count),
+                    ],
+                    "namedIssue",
+                )?;
+                if issue["body"].is_string() == issue["bodyBytes"].is_u64() {
+                    return Err("namedIssue needs body or bodyBytes".into());
+                }
             }
             Ok(())
         },
@@ -3022,9 +3043,11 @@ pub const SPECS: &[Spec] = &[
         fields: &[
             req(
                 "phase",
-                Ty::OneOf(&["request", "plan", "diff", "wide", "scope"]),
+                Ty::OneOf(&["request", "plan", "diff", "wide", "scope", "spec"]),
             ),
             opt("request", Ty::Str),
+            // The whole text of a plan's `spec.md`, for the `spec` phase.
+            opt("spec", Ty::Str),
             opt("scope", Ty::StrList),
             opt("tracked", Ty::StrList),
             opt("config", Ty::Obj),
@@ -3884,6 +3907,8 @@ fn check_signal_rules(v: &Value) -> Result<(), String> {
             req("signals", Ty::List),
             req("judgeAsked", Ty::StrList),
             opt("reasonHas", Ty::Obj),
+            // The whole reason of the first signal with each id.
+            opt("reasonIs", Ty::Obj),
             opt("outsideFacts", Ty::NonEmptyStr),
             opt("judgeModel", Ty::NonEmptyStr),
             opt("judgeSource", Ty::OneOf(&["jev", "fallback", "pinned"])),
