@@ -1651,16 +1651,14 @@ fn mutation_refusal(verdict: Verdict) -> (String, String) {
 }
 
 #[test]
-fn baseline_failure_names_allowed_test_repairs_and_restoring_the_build() {
+fn a_baseline_failure_with_no_named_test_blames_no_new_test_file() {
     let s = mutation_ready("baseline-repair");
     std::fs::write(s.top.join(".git/baseline-mode"), "fail").unwrap();
     let (message, next) = mutation_refusal(steps::mutation(&s.ctx()));
     assert!(message.contains("without mutants"), "{message}");
-    assert!(next.contains("Fix or remove the new test files"), "{next}");
-    assert!(
-        next.contains("no new tests") && next.contains("restore the implementation from build"),
-        "{next}"
-    );
+    // The output names no failed test, so the refusal blames no new test file.
+    assert!(!next.contains("new test file"), "{next}");
+    assert!(next.contains("names no failed test"), "{next}");
 }
 
 #[test]
@@ -2377,12 +2375,14 @@ fn test_first_refuses_a_step_level_timeout() {
     .unwrap();
     support::commit_config(&s.top);
     std::fs::write(s.top.join("tests/new.rs"), "#[test]\nfn synthetic() {}\n").unwrap();
-    refusal(
+    let message = refusal(
         // Leave room for Git/setup and test-file checks under parallel scenario load.
         // The command must still start and time out, not be skipped for an expired budget.
         steps::test_first(&s.budget(Duration::from_secs(3))),
-        "TimedOut",
+        "the core stopped it at the step time limit",
     );
+    // The owner reads this text: no Rust enum name.
+    assert!(!message.contains("TimedOut"), "{message}");
     assert!(s.state.join("output/test-first/test.log").exists());
 }
 

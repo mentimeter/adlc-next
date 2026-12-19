@@ -33,6 +33,14 @@ use start::lock_start;
 
 /// How many refused `done` calls on one step before the run hands over to the owner.
 pub const FLAIL_LIMIT: u32 = 3;
+
+/// A refusal that goes to the owner at once, with no try: its cause sentence, what only the
+/// owner can do about it, and what `retry` does.
+struct Immediate {
+    cause: &'static str,
+    owner_fix: &'static str,
+    retry: &'static str,
+}
 /// How many consecutive `done` calls may wait for dispatched output without spending a try.
 const WAIT_LIMIT: u32 = 10;
 /// How many plan-rules refusals with only new problems may add no try at one step.
@@ -1042,13 +1050,19 @@ impl Engine {
             };
             return Refusal::new(code, message, next);
         }
-        let next = if step == "test-first" && crate::test_command::missing(&message) {
+        let missing_command = step == "test-first" && crate::test_command::missing(&message);
+        let next = if missing_command {
             st.test_command_recovery = true;
             crate::test_command::repair_text(repo, st)
         } else {
             next
         };
-        if let Some((intro, retry)) = Self::immediate_handover(step) {
+        // Only a cause that the agent cannot fix alone carries an owner fix: a missing test
+        // command and changes outside the commit scope (contract §7.2, "the handover text").
+        let owner_fix = (missing_command || next.ends_with(crate::statements::OUT_OF_SCOPE_NEXT))
+            .then(|| next.clone());
+        let run_dir = state::run_dir(&repo.common_dir, &st.run);
+        if let Some(immediate) = Self::immediate_handover(step) {
             // The owner decides at once, and the refusal adds no try.
             st.nudges.remove(step);
             let message = if adlc_packs::trace::noted(adlc_packs::steps::BEFORE_CHANGE_CAUSE) {
@@ -1059,7 +1073,14 @@ impl Engine {
             } else {
                 message
             };
-            let text = handover::owner_text(intro, &message, &next, retry);
+            let facts = handover::facts_now(
+                &repo.top,
+                &run_dir,
+                step,
+                Some(immediate.owner_fix.into()),
+                now_millis(),
+            );
+            let text = handover::question(immediate.cause, &message, &facts, immediate.retry);
             let (id, text) = Self::open_handover(st, step, text);
             return Refusal::new(code, message, Self::handover_next(st, &id, &text));
         }
@@ -1085,8 +1106,14 @@ impl Engine {
             message: message.clone(),
             next: next.clone(),
             fingerprint: None,
+            facts: Some(handover::facts_now(
+                &repo.top,
+                &run_dir,
+                step,
+                owner_fix,
+                now_millis(),
+            )),
         };
-        let run_dir = state::run_dir(&repo.common_dir, &st.run);
         let handover = Self::count_refusal_unless(st, failure, free, || {
             adlc_packs::changes::checkout_fingerprint_in(&repo.top, Some(&run_dir))
         });
@@ -1148,29 +1175,100 @@ impl Engine {
         }
     }
 
-    /// The owner question for a refusal that needs an immediate decision.
-    fn immediate_handover(step: &str) -> Option<(&'static str, &'static str)> {
+    /// The owner question for a refusal that needs an immediate decision: the agent cannot
+    /// fix its cause (contract §7.2, "Rules for `done`: tries and handover").
+    fn immediate_handover(step: &str) -> Option<Immediate> {
+        use adlc_packs::trace::noted;
+        let immediate = |cause, owner_fix, retry| Immediate {
+            cause,
+            owner_fix,
+            retry,
+        };
         match step {
-            "build" if adlc_packs::trace::noted(adlc_packs::steps::TIMED_OUT_CAUSE) => Some((
+            "test-first" if noted(adlc_packs::steps::TIMED_OUT_CAUSE) => Some(immediate(
+                "The core stopped the test command of step `test-first` at its time limit, so it proved no failing test. The agent cannot change the command or its time limit.",
+                "Lower the load on the machine, or narrow the test command with `test.scopes` in `.adlc/config.json` on the base branch.",
+                "the agent calls done again, and the core runs the test command again.",
+            )),
+            "build" if noted(adlc_packs::steps::TIMED_OUT_CAUSE) => Some(immediate(
                 "The test command of step `build` stopped at its time limit before any test failed, so the agent has nothing to fix.",
+                "Lower the load on the machine, or narrow the test command with `test.scopes` in `.adlc/config.json` on the base branch.",
                 "the agent calls done again, and the core runs the build checks again.",
             )),
-            "build" if adlc_packs::trace::noted(adlc_packs::steps::BEFORE_CHANGE_CAUSE) => Some((
+            "build" if noted(adlc_packs::steps::BEFORE_CHANGE_CAUSE) => Some(immediate(
                 "The test command of step `build` failed only in tests that already failed at test-first, before the change. The agent did not write or change them, so it has nothing to fix.",
+                "Fix the tests on the base branch in a separate pull request, or fix this machine or its setup when that is the cause.",
                 "the agent calls done again, and the core runs the build checks again. Choose it only when a fix reaches this run, such as a fixed machine.",
             )),
-            "static-checks" if adlc_packs::trace::noted(adlc_packs::steps::STATIC_BASE_CAUSE) => {
-                Some((
-                    "Step `static-checks` failed only in static checks that already fail the same way on the run base, before the change. The change did not cause them, so the agent has nothing to fix.",
-                    "the agent calls done again, and the core runs the static checks again. Choose it only when a fix reaches this run, such as a fixed machine.",
-                ))
-            }
-            "mutation" if adlc_packs::trace::noted(adlc_packs::mutation::RUNAWAY_CAUSE) => Some((
+            "static-checks" if noted(adlc_packs::steps::STATIC_BASE_CAUSE) => Some(immediate(
+                "Step `static-checks` failed only in static checks that already fail the same way on the run base, before the change. The change did not cause them, so the agent has nothing to fix.",
+                "Fix the static checks on the base branch in a separate pull request, or fix this machine or its setup when that is the cause.",
+                "the agent calls done again, and the core runs the static checks again. Choose it only when a fix reaches this run, such as a fixed machine.",
+            )),
+            "base-proof" if noted("base-proof-base-red") => Some(immediate(
+                "The tests of the base commit fail at step `base-proof` without the change, so the core cannot tell their failures from the change's. The agent cannot fix the base.",
+                "When this branch fixes these tests, no green base exists: reply `stop` and check the branch without a retroactive run. Otherwise, fix the tests on the base branch, rebase this branch onto it, and start a new run.",
+                "the agent calls done again, and the core runs the base tests again. Choose it only when a fix reaches this run, such as a fixed machine.",
+            )),
+            "mutation" if noted(adlc_packs::mutation::RUNAWAY_CAUSE) => Some(immediate(
                 "Mutation paused so you can decide whether the time that it still needs is acceptable. The run is saved, and no mutated file is left in the tree.",
+                "Decide whether the time left is acceptable.",
                 "the agent calls done again, and the core continues the saved mutation run if the inputs are unchanged. The next pause comes when the run takes one more limit beyond the estimate.",
             )),
             _ => None,
         }
+    }
+
+    /// A `done` on the same checkout as the saved counted refusal of `step`, when that
+    /// refusal's cause depends only on the checkout. The core runs no check: the same
+    /// commands would give the same result. It opens the handover at once and adds no try
+    /// (contract §7.2, "Rules for `done`: an unchanged repeat"). Mutation keeps its progress
+    /// between calls, so a repeat there is not the same work.
+    fn unchanged_repeat(
+        st: &mut RunState,
+        repo: &Repo,
+        step: &str,
+        last: Option<state::CountedRefusal>,
+    ) -> Option<Refusal> {
+        if step == "mutation" {
+            return None;
+        }
+        let saved = last.filter(|saved| saved.step == step)?;
+        let facts = saved.facts.clone()?;
+        let cause = facts
+            .cause
+            .as_deref()
+            .filter(|cause| handover::REPEAT_CAUSES.contains(cause))?;
+        let run_dir = state::run_dir(&repo.common_dir, &st.run);
+        let current = adlc_packs::changes::checkout_fingerprint_in(&repo.top, Some(&run_dir))?;
+        if facts.tree.as_deref() != Some(current.as_str()) {
+            return None;
+        }
+        adlc_packs::trace::cause("unchanged-repeat");
+        let clause = handover::cause_clause(Some(cause)).unwrap_or("the checks failed");
+        let intro = format!(
+            "Nothing changed since the last try at step `{step}`, so the core did not run its checks again. The last try failed because {clause}, {}.",
+            handover::ago_text(facts.at, now_millis())
+        );
+        let text = handover::question(
+            &intro,
+            &saved.message,
+            &facts,
+            &format!("give the agent {FLAIL_LIMIT} more tries."),
+        );
+        let message = format!(
+            "Nothing changed since the last refused done at step `{step}`: HEAD and the working tree are the same. The core did not run the checks again.\n{}",
+            saved.message
+        );
+        st.nudges.remove(step);
+        // The handover quotes the saved refusal, so it stays current until the owner answers.
+        st.counted_refusal = Some(saved);
+        let (id, text) = Self::open_handover(st, step, text);
+        Some(Refusal::new(
+            "not-ready",
+            message,
+            Self::handover_next(st, &id, &text),
+        ))
     }
 
     /// A plan-rules refusal adds no try when none of its problems was seen at
@@ -1252,10 +1350,11 @@ impl Engine {
                 "Files outside this step's commit scope are still changed after repeated tries: {paths}. If the agent made these changes, reply retry so it can remove them. If done or the test command creates them, commit them or add them to a committed .gitignore on the base branch, then reply stop and start a new run; retry will not help."
             )
         } else {
-            handover::owner_text(
-                &format!("The agent could not finish step `{step}` after {FLAIL_LIMIT} tries."),
+            let facts = failure.facts.clone().unwrap_or_default();
+            handover::question(
+                &handover::tries_sentence(step, facts.cause.as_deref(), FLAIL_LIMIT),
                 message,
-                next,
+                &facts,
                 &format!("give the agent {FLAIL_LIMIT} more tries."),
             )
         };
@@ -1295,7 +1394,7 @@ impl Engine {
             let (id, text) = Self::open_handover(st, step, text);
             Self::handover_next(st, &id, &text)
         };
-        Refusal::new("setup", message, next)
+        Refusal::new("setup", message, next.clone()).with_owner_fix(next)
     }
 
     pub(crate) fn is_builder_session(st: &RunState) -> bool {
@@ -3350,6 +3449,178 @@ mod tests {
         ))
     }
 
+    fn test_first_times_out(_: &CheckCtx) -> Outcome {
+        adlc_packs::trace::cause(adlc_packs::steps::TIMED_OUT_CAUSE);
+        Outcome::NotReady {
+            message: "The test command `./cargo test` ran for 600 s, and the core stopped it at the step time limit.".into(),
+            next: "Do not change the tests or the test command for this.".into(),
+        }
+    }
+
+    fn base_proof_base_red(_: &CheckCtx) -> Outcome {
+        adlc_packs::trace::cause("base-proof-base-red");
+        Outcome::NotReady {
+            message:
+                "The base commit's own tests fail. Failed tests on the base: `lock::tests::free`."
+                    .into(),
+            next: "Rebase onto a green base and start a new run, then call done.".into(),
+        }
+    }
+
+    /// A build whose test command fails at `done`, and that counts those runs in `checks-run`
+    /// of the run folder, outside the checkout.
+    fn build_fails_and_counts(ctx: &CheckCtx) -> Outcome {
+        let count = ctx.state_dir.join("checks-run");
+        if !ctx.on_done {
+            return Outcome::Continue;
+        }
+        let runs = std::fs::read_to_string(&count).map_or(0, |text| text.len());
+        std::fs::write(&count, "x".repeat(runs + 1)).unwrap();
+        adlc_packs::trace::cause("test-failed");
+        Outcome::NotReady {
+            message: "Test command (`./cargo test`) failed with exit code 101.".into(),
+            next: "Dispatch the builder to fix every failed check, then call done.".into(),
+        }
+    }
+
+    #[test]
+    fn an_unchanged_repeat_of_a_deterministic_failure_runs_no_check() {
+        let top = temp_repo("unchanged-repeat");
+        crate::testutil::git(
+            &top,
+            &[
+                "commit",
+                "--quiet",
+                "--allow-empty",
+                "--no-gpg-sign",
+                "-m",
+                "Base",
+            ],
+        )
+        .unwrap();
+        let engine = custom_step(&top, "build", build_fails_and_counts);
+        let started = ask(&engine, "start", json!({"request":"Synthetic request"}));
+        let run = started["run"].as_str().unwrap().to_string();
+        let repo = git::discover(&top).unwrap();
+        let counter = state::run_dir(&repo.common_dir, &run).join("checks-run");
+        let runs = || std::fs::read_to_string(&counter).map_or(0, |t| t.len());
+        // Each row: what happens before `done`, whether the check runs, and the tries after.
+        // The owner's retry clears the tries.
+        let rows: [(&str, bool, u32); 4] = [
+            ("first", true, 1),
+            ("same-tree", false, 1),
+            ("retry", true, 1),
+            ("changed-tree", true, 2),
+        ];
+        for (name, runs_check, tries) in rows {
+            match name {
+                "retry" => {
+                    let reply = ask(
+                        &engine,
+                        "answer",
+                        json!({"question":"handover-build","text":"retry"}),
+                    );
+                    assert_eq!(reply["ok"], true, "{name}: {reply}");
+                }
+                "changed-tree" => {
+                    crate::testutil::git(
+                        &top,
+                        &[
+                            "commit",
+                            "--quiet",
+                            "--allow-empty",
+                            "--no-gpg-sign",
+                            "-m",
+                            "Next",
+                        ],
+                    )
+                    .unwrap();
+                }
+                _ => {}
+            }
+            let before = runs();
+            let reply = ask(&engine, "done", json!({}));
+            assert_eq!(reply["refusal"]["code"], "not-ready", "{name}: {reply}");
+            assert_eq!(runs() > before, runs_check, "{name}: {reply}");
+            let st = state::load(&repo.common_dir, &run).unwrap();
+            assert_eq!(st.flail.get("build").copied(), Some(tries), "{name}");
+            let open = st.questions.iter().find(|q| q.id == "handover-build");
+            if runs_check {
+                assert!(open.is_none(), "{name}: {:?}", st.questions);
+            } else {
+                let text = &open.expect("the handover is open").text;
+                assert!(
+                    text.starts_with("Nothing changed since the last try"),
+                    "{text}"
+                );
+                assert!(!text.contains("Dispatch"), "{text}");
+            }
+        }
+    }
+
+    /// The handover-text vectors (contract §7.2, "Rules for `done`: the handover text").
+    #[test]
+    fn handover_text_vectors() {
+        let text = include_str!("../../../conformance/vectors/run-state/handover-text.jsonl");
+        for line in text.lines() {
+            let v: Value = serde_json::from_str(line).unwrap();
+            let id = v["id"].as_str().unwrap();
+            let step = v["step"].as_str().unwrap();
+            let cause = v["cause"]
+                .as_str()
+                .map(|cause| &*Box::leak(cause.to_owned().into_boxed_str()));
+            let (immediate, _) = adlc_packs::trace::recording(|| {
+                if let Some(cause) = cause {
+                    adlc_packs::trace::cause(cause);
+                }
+                Engine::immediate_handover(step)
+            });
+            let expect = &v["expect"];
+            assert_eq!(immediate.is_some(), expect["immediate"], "{id}");
+            let mut facts: state::RefusalFacts =
+                serde_json::from_value(v["facts"].clone()).unwrap();
+            facts.cause = cause.map(str::to_owned);
+            let message = v["message"].as_str().unwrap();
+            let text = match &immediate {
+                Some(immediate) => {
+                    facts.owner_fix = Some(immediate.owner_fix.into());
+                    handover::question(immediate.cause, message, &facts, immediate.retry)
+                }
+                None => {
+                    let mut intro = handover::tries_sentence(step, cause, FLAIL_LIMIT);
+                    if let Some(now) = v["now"].as_u64() {
+                        intro.push(' ');
+                        intro.push_str(&handover::since_text(&facts, v["current"].as_str(), now));
+                    }
+                    handover::question(&intro, message, &facts, "give the agent 3 more tries.")
+                }
+            };
+            if let Some(start) = expect["startsWith"].as_str() {
+                assert!(text.starts_with(start), "{id}: {text}");
+            }
+            for part in expect["includes"].as_array().into_iter().flatten() {
+                assert!(
+                    text.contains(part.as_str().unwrap()),
+                    "{id}: {part}\n{text}"
+                );
+            }
+            for part in expect["excludes"].as_array().into_iter().flatten() {
+                assert!(
+                    !text.contains(part.as_str().unwrap()),
+                    "{id}: {part}\n{text}"
+                );
+            }
+            if let Some(most) = expect["maxBlockLines"].as_u64() {
+                let block = text
+                    .split("```text\n")
+                    .nth(1)
+                    .and_then(|rest| rest.split("\n```").next())
+                    .expect("a text block");
+                assert!(block.lines().count() as u64 <= most, "{id}: {block}");
+            }
+        }
+    }
+
     fn build_fails_before_the_change(_: &CheckCtx) -> Outcome {
         adlc_packs::trace::cause("test-failed");
         adlc_packs::trace::cause(adlc_packs::steps::BEFORE_CHANGE_CAUSE);
@@ -3378,12 +3649,24 @@ mod tests {
             fn(&CheckCtx) -> Outcome,
             &'static str,
         );
-        let rows: [Row; 3] = [
+        let rows: [Row; 5] = [
             (
                 "build-test-timeout",
                 "build",
                 build_times_out,
                 "stopped at its time limit",
+            ),
+            (
+                "test-first-test-timeout",
+                "test-first",
+                test_first_times_out,
+                "time limit",
+            ),
+            (
+                "base-proof-base-red",
+                "base-proof",
+                base_proof_base_red,
+                "`lock::tests::free`",
             ),
             (
                 "build-failed-before-change",
@@ -3400,6 +3683,18 @@ mod tests {
         ];
         for (name, step, check, named) in rows {
             let top = temp_repo(name);
+            crate::testutil::git(
+                &top,
+                &[
+                    "commit",
+                    "--quiet",
+                    "--allow-empty",
+                    "--no-gpg-sign",
+                    "-m",
+                    "Base",
+                ],
+            )
+            .unwrap();
             let engine = custom_step(&top, step, check);
             let started = ask(&engine, "start", json!({"request":"Synthetic request"}));
             let run = started["run"].as_str().unwrap().to_string();
@@ -3412,6 +3707,7 @@ mod tests {
                 "{name}: {next}"
             );
             assert!(!next.contains("fix every failed check"), "{name}: {next}");
+            assert!(!next.contains("Call done"), "{name}: {next}");
             let st = state::load(&repo.common_dir, &run).unwrap();
             assert_eq!(st.flail.get(step).copied().unwrap_or(0), 0, "{name}");
             assert_eq!(st.waiting_for, WaitingFor::Owner, "{name}");
@@ -3446,6 +3742,7 @@ mod tests {
             message: "Synthetic later refusal.".into(),
             next: "Fix the later step.".into(),
             fingerprint: None,
+            facts: None,
         };
         // The request passed `custom`, which cleared its counts, then counted a
         // try at a later step and opened its handover before the refusal.
@@ -3846,7 +4143,8 @@ mod tests {
                         )),
                         "{text}"
                     );
-                    assert!(text.contains("\n  Fix: "), "{text}");
+                    // The handover shows no agent next action.
+                    assert!(!text.contains("Fix: "), "{text}");
                     assert!(
                         text.ends_with(&format!(
                             "\n\nReply with one choice:\n\n- `retry`: give the agent {FLAIL_LIMIT} more tries.\n- `stop`: end the run."

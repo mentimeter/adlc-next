@@ -247,27 +247,44 @@ fn review_turns_text(step: &str) -> String {
 }
 
 /// The spent-nudges question when the agent's last `done` at the step was refused. The
-/// agent did call done, so the owner sees that refusal and its fix.
-fn refused_spent_nudges_text(step: &str, message: &str, next: &str) -> String {
-    handover::owner_text(
-        &format!(
-            "The agent called done at step `{step}` and the core refused it. Then the agent ended its turn {NUDGE_LIMIT} times without another try."
-        ),
-        message,
-        next,
+/// agent did call done, so the owner sees that refusal: when it was, whether the checkout
+/// changed since, and its facts. The agent's next action stays out of it.
+fn refused_spent_nudges_text(
+    step: &str,
+    refusal: &state::CountedRefusal,
+    current: Option<&str>,
+    now: u64,
+) -> String {
+    let facts = refusal.facts.clone().unwrap_or_default();
+    let mut intro = format!(
+        "The agent called done at step `{step}` and the core refused it. Then the agent ended its turn {NUDGE_LIMIT} times without another try."
+    );
+    if refusal.facts.is_some() {
+        intro.push(' ');
+        intro.push_str(&handover::since_text(&facts, current, now));
+    }
+    if let Some(clause) = handover::cause_clause(facts.cause.as_deref()) {
+        intro.push_str(&format!(" The refusal says {clause}."));
+    }
+    handover::question(
+        &intro,
+        &refusal.message,
+        &facts,
         &format!("give the agent {NUDGE_LIMIT} more reminders."),
     )
 }
 
 /// The spent-nudges question when the agent's last `done` at the step was refused before the
-/// core counted a try, such as for uncommitted changes. The run log keeps that refusal.
-fn early_refused_spent_nudges_text(step: &str, message: &str, next: &str) -> String {
+/// core counted a try, such as for uncommitted changes. The run log keeps that refusal and
+/// its time.
+fn early_refused_spent_nudges_text(step: &str, message: &str, at: u64, now: u64) -> String {
     handover::owner_text(
         &format!(
-            "The agent called done at step `{step}`, and the core refused it before counting a try. After {NUDGE_LIMIT} reminders, the step is still blocked."
+            "The agent called done at step `{step}`, and the core refused it before counting a try. That refusal is from {}. After {NUDGE_LIMIT} reminders, the step is still blocked.",
+            handover::ago_text(at, now)
         ),
         message,
-        next,
+        "",
         &format!("give the agent {NUDGE_LIMIT} more reminders."),
     )
 }
@@ -2068,13 +2085,17 @@ impl Engine {
                 let text = match (expired_flight, refused) {
                     _ if review => review_turns_text(step.id),
                     (Some(flight), _) => expired_spent_nudges_text(step.id, &flight.role),
-                    (None, Some(refusal)) => {
-                        refused_spent_nudges_text(step.id, &refusal.message, &refusal.next)
-                    }
+                    (None, Some(refusal)) => refused_spent_nudges_text(
+                        step.id,
+                        refusal,
+                        adlc_packs::changes::checkout_fingerprint_in(&repo.top, Some(dir))
+                            .as_deref(),
+                        now,
+                    ),
                     // A refusal before the try count saves no state; the log keeps it.
                     (None, None) => match handover::latest_done_refusal(dir, step.id) {
-                        Some((message, next)) => {
-                            early_refused_spent_nudges_text(step.id, &message, &next)
+                        Some((message, _, at)) => {
+                            early_refused_spent_nudges_text(step.id, &message, at, now)
                         }
                         None => format!(
                             "The agent ended its turn at step `{}` after {NUDGE_LIMIT} reminders without calling done.\n\nReply retry to give the agent {NUDGE_LIMIT} more reminders, or stop to end the run.",

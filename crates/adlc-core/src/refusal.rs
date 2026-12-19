@@ -18,6 +18,10 @@ pub struct Refusal {
     pub audience: Audience,
     /// A handoff that the agent runs before it repeats the refused call.
     pub dispatch: Option<Box<Value>>,
+    /// What only the owner can do about the refusal. A handover shows it; the agent's
+    /// next action stays in `next` and never reaches the owner's question.
+    /// Boxed, so a refusal in an error stays small.
+    pub owner_fix: Option<Box<String>>,
 }
 
 impl Refusal {
@@ -28,7 +32,14 @@ impl Refusal {
             next: next.into(),
             audience: Audience::Agent,
             dispatch: None,
+            owner_fix: None,
         }
+    }
+
+    /// Attach what only the owner can do about the refusal.
+    pub fn with_owner_fix(mut self, fix: impl Into<String>) -> Self {
+        self.owner_fix = Some(Box::new(fix.into()));
+        self
     }
 
     /// Attach a handoff that the agent runs before it repeats the call.

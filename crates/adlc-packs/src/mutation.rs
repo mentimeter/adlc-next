@@ -875,7 +875,14 @@ fn baseline_watched(
         Exit::TimedOut => return Err(budget_cut()),
         _ => {
             let mut message = "The test command fails without mutants.".to_owned();
-            let mut next = "Fix or remove the new test files, then call done. If it fails with no new tests, restore the implementation from build, then retry.".to_owned();
+            // Only named failed tests can point at the new test files.
+            let named = !crate::failed_tests::names(&ran.tail).is_empty();
+            let mut next = if named {
+                "Read the failed tests below. Fix a new test file that fails, then call done. If only tests that this run did not write fail, restore the implementation from build, then retry."
+            } else {
+                "The output names no failed test, so the cause is not known. Read the end of the output in the run folder's failed-tests.json and the baseline log, fix what it shows, then call done."
+            }
+            .to_owned();
             // The failed tests and the end of the output stay in the run folder, and the
             // refusal names them (contract §6, "The failed tests of a step").
             if let Some(run_dir) = run_dir {
@@ -3278,6 +3285,7 @@ fn mutation_check(
                 .filter(Value::is_string)
         };
         let mut switched_record = switched::load_record(&state, &key);
+        let was_unavailable = switched_record["status"] == "unavailable";
         // A call whose classic baseline the budget cut keeps that need for the next call.
         let classic_needed = reuse
             && cached
@@ -3355,11 +3363,14 @@ fn mutation_check(
             crate::trace::cause("mutants-pending");
             let mut error = PackError::new(
                 format!(
-                    "The step budget ran out in {stage} of the switched build of the mutants; no mutant ran in this call."
+                    "The step budget ran out during {stage}, a stage of the switched build of the mutants. The stage is saved; no mutant ran in this call."
                 ),
                 "Call done to continue. The next call goes on from the saved stage.",
             );
-            if reuse && advanced {
+            // A call that saved a finished stage made progress, also on the first call of a
+            // key, so the stage limit falls back to the classic baseline before the tries run
+            // out (contract §6, "Mutation: progress and tries").
+            if advanced {
                 error.kind = crate::ErrorKind::Progressed;
             }
             return Err(error);
@@ -3378,7 +3389,21 @@ fn mutation_check(
             && classic.is_none()
             && (classic_needed || !switched_decides_all(build.as_ref(), &generated.mutants))
         {
-            let baseline = run_classic(ctx, &command, packs, &watched, &before)?;
+            // In the call where the switched build gave up at its stage limit, the classic
+            // baseline that replaces it is progress even when the budget cuts it.
+            let fell_back = !was_unavailable && switched_record["status"] == "unavailable";
+            let baseline =
+                run_classic(ctx, &command, packs, &watched, &before).map_err(|mut error| {
+                    if fell_back && error.cause == Some("budget-exhausted") {
+                        error.message = format!(
+                            "The switched build of the mutants did not finish its stages, so mutation uses the classic baseline. The step budget ran out before that baseline finished; no mutant ran in this call. {}",
+                            error.message
+                        );
+                        error.next = "Call done to continue. The next call runs the classic baseline with the whole step budget.".into();
+                        error.kind = crate::ErrorKind::Progressed;
+                    }
+                    error
+                })?;
             value["baselineMs"] = json!(baseline.took.as_millis());
             value["passedTests"] = json!(baseline.passed);
             value["classicNeeded"] = json!(false);

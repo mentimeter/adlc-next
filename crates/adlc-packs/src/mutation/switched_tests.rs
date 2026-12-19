@@ -651,7 +651,7 @@ fn a_call_cut_in_the_build_goes_on_from_the_saved_stage() {
     assert_eq!(
         stages,
         Stages::Cut {
-            stage: "the build".into(),
+            stage: "the compile of the switched copy".into(),
             advanced: true
         }
     );
@@ -734,7 +734,7 @@ fn a_build_that_is_cut_too_often_runs_the_classic_way() {
         record["note"]
             .as_str()
             .unwrap()
-            .contains("did not finish in 4 calls"),
+            .contains(&format!("did not finish in {} calls", MAX_CUTS + 1)),
         "{record}"
     );
     // No mutant has a plan, so each one runs the classic way and records that path.

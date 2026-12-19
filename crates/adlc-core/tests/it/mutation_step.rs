@@ -110,7 +110,7 @@ fn a_mutation_run_over_the_runaway_limit_asks_the_owner_without_a_try() {
 }
 
 #[test]
-fn handover_after_invalid_notes_names_the_fix_and_retry_grants_fresh_tries() {
+fn handover_after_invalid_notes_names_the_problem_and_retry_grants_fresh_tries() {
     let mut s = prepared("mutation-invalid-notes-handover");
     std::fs::write(
         s.top.join(format!(
@@ -153,10 +153,11 @@ fn handover_after_invalid_notes_names_the_fix_and_retry_grants_fresh_tries() {
                     )),
                     "{text}"
                 );
-                for text in [text, reply["refusal"]["next"].as_str().unwrap()] {
-                    for part in ["adlc.mutation-notes/1", "explanations", "{mutant, reason}"] {
-                        assert!(text.contains(part), "missing {part}: {text}");
-                    }
+                // The owner's question holds the problem, not the agent's fix.
+                let next = reply["refusal"]["next"].as_str().unwrap();
+                for text in [text, next] {
+                    assert!(text.contains("adlc.mutation-notes/1"), "{text}");
+                    assert!(!text.contains("{mutant, reason}"), "{text}");
                 }
             }
         }

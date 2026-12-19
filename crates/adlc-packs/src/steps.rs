@@ -660,14 +660,36 @@ fn run_test_first_at_head(
                 )?;
                 return Ok(());
             }
-            _ => {
+            // The agent cannot change the configured command or its time limit, so a stop
+            // at that limit goes to the owner at once (contract §6, "`test-first`: what
+            // passes through and what refuses").
+            Exit::TimedOut => {
+                let mut facts = vec![format!(
+                    "The test command `{command}` ran for {} s, and the core stopped it at the step time limit.",
+                    ran.took.as_secs()
+                )];
+                let program = command.split_whitespace().next().unwrap_or_default();
+                if Path::new(program)
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    == Some("cargo")
+                {
+                    let output = output_of(ctx, "test-first", &id, &ran);
+                    facts.push(crate::test_targets::CargoProgress::of(&output).text());
+                }
+                facts.push(TEST_FIRST_TIMED_OUT_TEXT.into());
+                return Err(PackError::new(facts.join("\n"), TEST_FIRST_TIMED_OUT_NEXT)
+                    .with_cause(TIMED_OUT_CAUSE));
+            }
+            Exit::Signal => {
                 return Err(PackError::new(
                     format!(
-                        "The test command `{command}` did not exit with a failing code: {:?}.\n{}",
-                        ran.exit, ran.tail
+                        "The test command `{command}` was stopped by a signal before it ended, so its failure proves nothing.\n{}",
+                        ran.tail
                     ),
-                    "Fix the test command so it exits with a nonzero code for the missing behaviour, then call done.",
-                ).with_cause("test-failed"));
+                    "Find what stopped the test command, such as a crash of a test program or a lack of memory, then call done.",
+                )
+                .with_cause("test-failed"));
             }
         }
     }
@@ -2714,9 +2736,14 @@ fn run_checks_with(
 }
 /// The trace cause of a `build` refusal whose only failure is a test command that the core
 /// stopped at its time limit (contract §6, "`build`: a test command stopped at its time
-/// limit"). The core then asks the owner at once and adds no try.
+/// limit"), and of a `test-first` refusal whose test command the core stopped at that limit.
+/// The core then asks the owner at once and adds no try.
 pub const TIMED_OUT_CAUSE: &str = "test-command-timed-out";
 const TIMED_OUT_CAUSE_TEXT: &str = "No test failed. The likely cause is load on the machine, or a test suite that needs more time than the step time limit. The change has nothing to fix for this.";
+/// The fact that ends a `test-first` refusal whose test command the core stopped at its
+/// time limit.
+const TEST_FIRST_TIMED_OUT_TEXT: &str = "A test command that the core stops at its time limit proves no failing test. The likely cause is load on the machine, or a test suite that needs more time than the step time limit.";
+const TEST_FIRST_TIMED_OUT_NEXT: &str = "Do not change the tests or the test command for this: the core stopped the command at its time limit. The owner decides whether to run it again.";
 const TIMED_OUT_NEXT: &str = "Do not change code for this: no test failed. Lower the load on the machine, or narrow the test command with test.scopes in .adlc/config.json on the base branch, then run the build checks again.";
 
 /// The next action of a `static-checks` refusal that the builder can fix.
