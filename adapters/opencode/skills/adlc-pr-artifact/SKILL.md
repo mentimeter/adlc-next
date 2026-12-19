@@ -1,16 +1,16 @@
 ---
 name: adlc-pr-artifact
-description: Builds, checks and publishes a visual-first HTML page on the Artifacts tab of a GitHub pull request. Use when someone asks for an artifact, an HTML diagram, a visual or an explainer of a pull request or a code change, or to create, update or publish a pull request artifact. For any other HTML diagram or explainer, use its starter page and its Build the page rules as a base. Do not use to open a pull request, for images in a pull request description or for a prose report.
+description: Builds, checks and publishes a visual-first HTML page on the Artifacts tab of a GitHub pull request. Use when someone asks for an artifact, a diagram, a render, a visualization, a visual, a map, a tour or an explainer of a pull request or a code change, in any words, or to create, update or publish a pull request artifact. For any other such page, use its starter page and its Build the page rules as a base. Do not use to open a pull request, for images in a pull request description or for a prose report.
 ---
 
 # Pull request artifact
 
 When someone asks for an artifact on a pull request, they mean a visual-first HTML page on GitHub's pull request
-**Artifacts** tab. It is not an image in the pull request description and not a prose report. A request for an HTML
-diagram, a visual or an explainer of a pull request is a request for an artifact too. A request to open a pull request
-is not one.
+**Artifacts** tab. It is not an image in the pull request description and not a prose report. A request to open a pull
+request is not a request for an artifact.
 
-For an HTML diagram or explainer that does not go on a pull request, start from
+The owner can use other words for the same request: a diagram, a render, a visualization, a visual, a map, a tour or an
+explainer of a pull request or a code change. For such a page that does not go on a pull request, start from
 [assets/starter.html](assets/starter.html) all the same, and follow [Build the page](#2-build-the-page) and
 [Check the page](#3-check-the-page). Leave out the pull request links and the publish step.
 
