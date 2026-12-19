@@ -272,18 +272,14 @@ pub struct Occupied<'a> {
     pub branch: &'a str,
     /// Origin's default branch, from its local ref. `None` when there is no such ref.
     pub default: Option<&'a str>,
-    /// True in the main checkout, false in a linked worktree.
-    pub main_checkout: bool,
 }
 
 impl<'a> Occupied<'a> {
     /// Reads `repo` for [`open_run_target`]. `default` is origin's default branch.
     pub(crate) fn of(repo: &'a crate::git::Repo, default: Option<&'a str>) -> Option<Self> {
-        repo.branch.as_deref().map(|branch| Self {
-            branch,
-            default,
-            main_checkout: repo.top.join(".git").is_dir(),
-        })
+        repo.branch
+            .as_deref()
+            .map(|branch| Self { branch, default })
     }
 }
 
@@ -303,13 +299,9 @@ pub fn open_run_target(
         && text != open_request.trim()
         && !crate::start_context::go_ahead(text)
         && crate::named_issue::pr::parse(text).is_none();
-    separate
-        && match about(text) {
-            Some(Work::New) => true,
-            // A direction for this branch is about the open run's work, even on the default branch.
-            Some(Work::ThisBranch) => false,
-            None => occupied.main_checkout && occupied.default == Some(occupied.branch),
-        }
+    // A direction for this branch is about the open run's work. Any other different request from
+    // outside the run is separate work, on any branch and in any checkout.
+    separate && about(text) != Some(Work::ThisBranch)
 }
 
 /// Decides where a new request runs and prepares the worktree for a hand-off.
@@ -1360,6 +1352,36 @@ fn fresh_start_setup(detached: bool, refresh: bool) -> String {
     text
 }
 
+/// The reply text for separate work after a failed OpenChamber move: a new session in the
+/// worktree that the core prepared gets the request and its fields.
+pub fn new_session_text(hand_off: &HandOff, request: &str) -> String {
+    let short = &hand_off.base[..hand_off.base.len().min(12)];
+    let how = if hand_off.reused { "reused" } else { "created" };
+    let path = hand_off.path.display();
+    let mut text = format!(
+        "This request is new work, so it runs in its own worktree. The session move failed, so adlc-next {how} {path} at origin's {} ({short}) and the work continues in a new session there.",
+        hand_off.branch
+    );
+    if let Some(notice) = &hand_off.notice {
+        text.push(' ');
+        text.push_str(notice);
+    }
+    text.push_str(&format!(
+        " Do not call start here.\n\n1. Call OpenChamber's session.create with `directory` {path} and, as `prompt`, all the text after the line `Prompt for the new session:`, word for word.\n2. Tell the owner in one line that the work continues in the new session, and stop.\n\n"
+    ));
+    match hand_off.open_command(request, Harness::OpenCode) {
+        Some((command, true)) => text.push_str(&format!(
+            "If you cannot create the session, give the owner this command word for word instead, and stop:\n\n{command}\n\n"
+        )),
+        _ => text.push_str(&format!(
+            "If you cannot create the session, tell the owner to open {path} and send /adlc-next with the same request there, and stop.\n\n"
+        )),
+    }
+    text.push_str("Prompt for the new session:\n\n");
+    text.push_str(&start_there(request));
+    text
+}
+
 /// The `command` reply text for a hand-off to a worktree that the core prepared.
 pub fn hand_off_text(hand_off: &HandOff, request: &str, harness: Harness) -> String {
     let short = &hand_off.base[..hand_off.base.len().min(12)];
@@ -1479,16 +1501,6 @@ pub fn pr_move_text(planned: &Move, request: &str) -> String {
 
 /// The `command` reply text for a move that OpenChamber makes.
 pub fn move_text(planned: &Move, request: &str) -> String {
-    move_text_with(planned, request, true)
-}
-
-/// [`move_text`] for separate work on a branch with an open run. A failed move cannot start
-/// here, so the agent tells the owner and stops.
-pub fn open_run_move_text(planned: &Move, request: &str) -> String {
-    move_text_with(planned, request, false)
-}
-
-fn move_text_with(planned: &Move, request: &str, start_here: bool) -> String {
     let short = &planned.base[..planned.base.len().min(12)];
     let mut text = match &planned.carry {
         None => format!(
@@ -1523,9 +1535,7 @@ fn move_text_with(planned: &Move, request: &str, start_here: bool) -> String {
                 "`startRef` {} and no `carry`. Uncommitted changes in this checkout stay here.\n2. In the new worktree, do the next step.\n\n",
                 planned.start_ref().expect("new work has a start ref")
             ));
-            if !start_here {
-                text.push_str("If the move fails, tell the owner why in one line and stop. Do not call start here: this branch has an open run.\n\n");
-            } else if request.is_empty() {
+            if request.is_empty() {
                 text.push_str("If the move fails, tell the owner why in one line, then ask for the next request here.\n\n");
             } else {
                 text.push_str(&format!(

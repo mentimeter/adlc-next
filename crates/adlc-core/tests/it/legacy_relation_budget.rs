@@ -415,12 +415,21 @@ fn concurrent_start_frames(phased: bool) {
             second.frame(),
             json!({"id":"second", "replyTimeoutMs":20_000, "stage":"git"})
         );
+        // The hand-off then announces its fetch of origin's default branch.
+        let fetch = adlc_core::worktree::FETCH_LIMIT + Duration::from_secs(10);
+        assert_eq!(
+            second.frame(),
+            json!({"id":"second", "replyTimeoutMs":fetch.as_millis(), "stage":"git"})
+        );
     }
     // A legacy client must still get only the work frame sent before the wait.
     let reply = second.frame();
     assert_eq!(reply["id"], "second", "{reply}");
-    assert_eq!(reply["ok"], false, "{reply}");
-    assert_eq!(reply["refusal"]["code"], "run-open", "{reply}");
+    // A different request from another session is separate work: it hands off to its own
+    // worktree and leaves the first run alone.
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply.get("run").is_none(), "{reply}");
+    assert!(reply["worktree"]["path"].is_string(), "{reply}");
     assert!(
         matches!(
             second.frames.recv_timeout(Duration::from_secs(30)),
@@ -432,7 +441,7 @@ fn concurrent_start_frames(phased: bool) {
 
 #[cfg(unix)]
 #[test]
-fn legacy_concurrent_start_waits_then_reports_run_open() {
+fn legacy_concurrent_start_waits_then_hands_off() {
     concurrent_start_frames(false);
 }
 

@@ -9309,15 +9309,9 @@ does not change, and the session does not join it. A request is separate work wh
   the core can read both chains.
 - The core is not in eval mode, and the run is not an eval run.
 - There is a local ref of origin's default branch.
-- For `start`: the call has no `startMessage` and does not resume from an owner's answer.
-- The checkout and the request match a new-work row of this table:
-
-| Checkout | Request | Result |
-|---|---|---|
-| The main checkout on origin's default branch | A direction for this branch | The `run-open` rules (§8, "Guarded sessions"). |
-| The main checkout on origin's default branch | Anything else | New work. |
-| Another branch, or a linked worktree | A direction for new work | New work. |
-| Another branch, or a linked worktree | Anything else | The `run-open` rules. |
+- For `start`: the call does not resume from an owner's answer.
+- The request is not a direction for this branch. On any branch and in any checkout, every other request is new
+  work. A direction for this branch follows the `run-open` rules (§8, "Guarded sessions").
 
 For separate work, the core:
 
@@ -9333,12 +9327,14 @@ Rules for a hand-off from a branch with an open run:
   the message names the failure.
 - An error in steps 1 to 3, for example a policy that cannot be saved, refuses with that error. In `command`, that
   refusal is the reply.
-- In OpenChamber, the move text tells the agent to tell the owner and stop when the move fails. It does not call
-  `start` here. A `start` with `params.worktreeMoveFailed: true` and no `startMessage` creates a managed worktree.
+- In OpenChamber, when the move fails, the agent calls `start` here with `params.worktreeMoveFailed: true`. That
+  `start` creates a managed worktree. Its text tells the agent to call OpenChamber's `session.create` in the worktree
+  and send the start text after the line `Prompt for the new session:` as the first message. When the agent cannot
+  create the session, it gives the owner the open command.
 - A `start` hand-off keeps the call's `artifacts`, `diagram` and `context`. The text gives them as one JSON object on
   the line before the request, word for word. Secrets are removed from `context`.
-- A `start` with a `startMessage` keeps the `run-open` refusal. An Undo of that message is not reliable across a
-  session move.
+- A `start` with a `startMessage` hands off too. The hand-off comes before Undo: an Undo of the starting message
+  during the move or before the new session starts may not stop the new run.
 
 Except for a pull request link selected above, `start` also hands off a merged branch, with or without a request.
 Its clean-tree check still applies. If the core cannot prepare a worktree, or is in eval mode, a request starts here
