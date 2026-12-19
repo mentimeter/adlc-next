@@ -28,7 +28,7 @@ and [publishing guide](https://docs.github.com/en/pull-requests/how-tos/review-p
 ## 2. Build the page
 
 Copy [assets/starter.html](assets/starter.html) to a scratch file and change it to fit the change. Replace all sample
-text. Remove a section that does not apply. Never invent data.
+text. Remove a section that does not apply. Never invent data. Do not credit this skill or adlc-next on the page.
 
 - **Kicker.** The small line above the title names only the artifact kind, for example `Code tour`. Do not add
   "Pull request artifact" or other words to it.
