@@ -63,6 +63,40 @@ impl Fixture {
         }
     }
 
+    /// A fixture with its own copy of the checkout and the origin of `template`. Its origin remote
+    /// names the copy, so nothing that a case does reaches `template` or another copy. The copy starts
+    /// two git processes, where [`Fixture::new`] and a push start many.
+    ///
+    /// A copy keeps every absolute path in `.git` except the origin URL, so `template` must have no
+    /// linked worktree, alternates or other setting that holds a path. [`copy_tree`] leaves out
+    /// every entry named `target`, so `template` must have no file, branch or tag with that name.
+    ///
+    /// [`copy_tree`]: adlc_conformance::fixture::copy_tree
+    fn copy_of(template: &Fixture, label: &str) -> Self {
+        assert!(
+            !template.common().join("worktrees").exists(),
+            "a template with a linked worktree cannot be copied"
+        );
+        let scratch = adlc_conformance::target_scratch!(label);
+        let main = scratch.join("main");
+        let origin = scratch.join("origin.git");
+        adlc_conformance::fixture::copy_tree(&template.main, &main).unwrap();
+        adlc_conformance::fixture::copy_tree(&template.origin, &origin).unwrap();
+        let main = adlc_conformance::test_paths::plain_canonical(&main);
+        git(
+            &main,
+            &["remote", "set-url", "origin", origin.to_str().unwrap()],
+        );
+        // The copied files have new stat data. Refresh the index, so it matches the files as in a
+        // checkout that git wrote, and a read that does not refresh sees a clean tree.
+        git(&main, &["update-index", "-q", "--refresh"]);
+        Self {
+            _scratch: scratch,
+            main,
+            origin,
+        }
+    }
+
     fn common(&self) -> PathBuf {
         self.main.join(".git")
     }
@@ -1653,6 +1687,25 @@ fn pr_link_routing_cases() {
     use std::os::unix::fs::PermissionsExt;
 
     const LINK: &str = "https://github.com/example/project/pull/7";
+    // Every case starts from the same checkout and origin: `main` holds the config, and `topic`
+    // holds one more commit and is pushed. Build them once and give each case its own copy.
+    let template = Fixture::new("worktree-pr-link-template");
+    std::fs::create_dir(template.main.join(".adlc")).unwrap();
+    std::fs::write(
+        template.main.join(".adlc/config.json"),
+        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
+    )
+    .unwrap();
+    git(&template.main, &["add", ".adlc/config.json"]);
+    git(&template.main, &["commit", "--quiet", "-m", "Configure"]);
+    git(&template.main, &["push", "--quiet", "origin", "main"]);
+    let base = git(&template.main, &["rev-parse", "HEAD"]);
+    git(&template.main, &["checkout", "--quiet", "-b", "topic"]);
+    std::fs::write(template.main.join("change.txt"), "Synthetic change\n").unwrap();
+    git(&template.main, &["add", "change.txt"]);
+    git(&template.main, &["commit", "--quiet", "-m", "Change"]);
+    let head = git(&template.main, &["rev-parse", "HEAD"]);
+    git(&template.main, &["push", "--quiet", "origin", "topic"]);
     let rows = [
         ("open command", "command", "open", false, false, false, LINK),
         ("open start", "start", "open", false, false, false, LINK),
@@ -1846,25 +1899,13 @@ fn pr_link_routing_cases() {
         bool,
         &str,
     )| {
-        let f = Fixture::new("worktree-pr-link");
+        let f = Fixture::copy_of(&template, "worktree-pr-link");
         let home = f.main.parent().unwrap();
         let settings = home.join("settings.json");
-        std::fs::create_dir(f.main.join(".adlc")).unwrap();
-        std::fs::write(
-            f.main.join(".adlc/config.json"),
-            r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
-        )
-        .unwrap();
-        git(&f.main, &["add", ".adlc/config.json"]);
-        git(&f.main, &["commit", "--quiet", "-m", "Configure"]);
-        git(&f.main, &["push", "--quiet", "origin", "main"]);
-        let base = git(&f.main, &["rev-parse", "HEAD"]);
-        git(&f.main, &["checkout", "--quiet", "-b", "topic"]);
-        std::fs::write(f.main.join("change.txt"), "Synthetic change\n").unwrap();
-        git(&f.main, &["add", "change.txt"]);
-        git(&f.main, &["commit", "--quiet", "-m", "Change"]);
-        let head = git(&f.main, &["rev-parse", "HEAD"]);
-        git(&f.main, &["push", "--quiet", "origin", "topic"]);
+        assert_eq!(
+            git(&f.main, &["rev-parse", "main", "HEAD"]),
+            format!("{base}\n{head}")
+        );
         if stale || name == "diverged branch" {
             std::fs::write(f.main.join("later.txt"), "Local only\n").unwrap();
             git(&f.main, &["add", "later.txt"]);
