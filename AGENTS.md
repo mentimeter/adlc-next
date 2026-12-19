@@ -45,7 +45,8 @@ Everyone can read every file, commit message, issue and pull request, and the wh
 
 - Stable Rust. Format with `cargo fmt`; lint with `cargo clippy -- -D warnings`.
 - Run only the tests that your change touches, for example `cargo nextest run -p <crate> <filter>`. Never run the full
-  test suite locally, even when you are not sure which tests are related. CI runs the full suite.
+  test suite locally, even when you are not sure which tests are related. CI runs the affected tests on a pull request
+  and the full suite on `main`.
 - No `unsafe` outside a boundary with another system; say why in a comment where it is used.
 - Prefer the standard library. Add a dependency only when it removes real work, and say why in the pull request.
 - Errors name the next action for the reader.

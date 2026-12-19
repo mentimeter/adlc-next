@@ -3,6 +3,8 @@
 // - `timings <dir> <shards>` reads the JUnit reports of a finished run and prints the time of
 //   each test as JSON. CI saves this file from main.
 // - `filter <list.json> <timings.json> <shard> <shards>` prints the nextest filterset of one shard.
+// - `count <list.json> <timings.json> <max>` prints the shards to run as a JSON list, such as [1,2,3]:
+//   enough for the listed tests to take about TARGET_SECONDS a shard, at most <max>.
 //
 // Every shard runs `filter` with the same list and timings, so each one computes the same plan.
 // The shard coverage check proves afterwards that each listed test ran exactly once.
@@ -90,6 +92,25 @@ export function shardFilter(list: string, timings: Timings, shard: number, shard
   return filter;
 }
 
+// The test time that one shard aims at: the full suite on main takes about this much per shard on 12 shards.
+export const TARGET_SECONDS = 480;
+
+// How many shards the listed tests need: their total time over TARGET_SECONDS, at least 1 and at most
+// `max`, and never so few that a shard's filterset outgrows MAX_FILTER_BYTES. Without timings, `max`.
+export function shardCount(list: string, timings: Timings, max: number): number {
+  if (!Number.isSafeInteger(max) || max < 1) throw new Error(`Invalid shard count ${max}.`);
+  const tests = [...listTests(list).keys()];
+  if (!timings.size) return max;
+  const known = tests.flatMap((test) => timings.has(test) ? [timings.get(test)!] : []);
+  const fallback = median(known);
+  const total = tests.reduce((sum, test) => sum + (timings.get(test) ?? fallback), 0);
+  let shards = Math.min(max, Math.max(1, Math.ceil(total / TARGET_SECONDS)));
+  while (shards < max && plan(tests, timings, shards).some((part) => Buffer.byteLength(filterset(part)) > MAX_FILTER_BYTES)) {
+    shards++;
+  }
+  return shards;
+}
+
 function count(raw: string | undefined, what: string): number {
   if (!raw || !/^[1-9]\d*$/.test(raw)) throw new Error(`Invalid ${what} ${JSON.stringify(raw)}.`);
   return Number(raw);
@@ -98,7 +119,18 @@ function count(raw: string | undefined, what: string): number {
 if (import.meta.main) {
   try {
     const [command, ...args] = process.argv.slice(2);
-    if (command === "timings" && args.length === 2) {
+    if (command === "count" && args.length === 3) {
+      const [listPath, timingsPath, rawMax] = args;
+      let timings: Timings = new Map();
+      try {
+        timings = readTimings(readFileSync(timingsPath, "utf8"));
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        console.error(`::warning::No usable test timings (${reason}). The run uses every shard.`);
+      }
+      const shards = shardCount(readFileSync(listPath, "utf8"), timings, count(rawMax, "shard count"));
+      console.log(JSON.stringify(Array.from({ length: shards }, (_, index) => index + 1)));
+    } else if (command === "timings" && args.length === 2) {
       const shards = count(args[1], "shard count");
       const timings = collectTimings(readShards(args[0], shards).map((shard) => shard!.junit!));
       const sorted = [...timings].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
@@ -116,7 +148,7 @@ if (import.meta.main) {
       }
       console.log(shardFilter(readFileSync(listPath, "utf8"), timings, count(rawShard, "shard"), count(rawShards, "shard count")));
     } else {
-      throw new Error("Usage: node .github/scripts/shard-plan.ts timings <dir> <shards> | filter <list.json> <timings.json> <shard> <shards>");
+      throw new Error("Usage: node .github/scripts/shard-plan.ts timings <dir> <shards> | filter <list.json> <timings.json> <shard> <shards> | count <list.json> <timings.json> <max>");
     }
   } catch (error) {
     console.error(error instanceof Error ? error.message : "Shard planning failed.");
