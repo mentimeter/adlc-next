@@ -478,7 +478,7 @@ fn signals_rules_and_steps() {
     ] {
         run_area(&bin, "signals", file, &["expect"], |case, reply| {
             for (key, want) in case.get("expect").as_object().unwrap() {
-                if key == "reasonHas" {
+                if key == "reasonHas" || key == "reasonIs" {
                     for (id, needle) in want.as_object().unwrap() {
                         let reason = reply["signals"]
                             .as_array()
@@ -487,7 +487,11 @@ fn signals_rules_and_steps() {
                             .find(|s| s["id"] == *id)
                             .and_then(|s| s["reason"].as_str())
                             .unwrap_or("");
-                        if !reason.contains(needle.as_str().unwrap()) {
+                        let needle = needle.as_str().unwrap();
+                        if key == "reasonIs" && reason != needle {
+                            return Some(format!("{id} reason must be {needle}"));
+                        }
+                        if !reason.contains(needle) {
                             return Some(format!("{id} reason must contain {needle}"));
                         }
                     }
