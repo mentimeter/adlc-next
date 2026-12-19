@@ -9,7 +9,7 @@ use std::path::Path;
 /// The refusal causes that the handover text names, most specific first, each with the
 /// clause that says what went wrong. A request can note several causes: the first one in
 /// this list wins.
-const CAUSES: [(&str, &str); 17] = [
+const CAUSES: [(&str, &str); 18] = [
     (
         adlc_packs::steps::TIMED_OUT_CAUSE,
         "the core stopped the test command at its time limit before any test failed",
@@ -57,6 +57,11 @@ const CAUSES: [(&str, &str); 17] = [
         "the change touched files that this step may not change",
     ),
     ("plan-rules", "the plan files break the plan rules"),
+    // The code of a refusal from the run's evidence, such as a failed push of its refs.
+    (
+        "evidence",
+        "the core could not publish the run's evidence to origin",
+    ),
 ];
 
 /// The causes whose refusal holds the output of a failed command. Their handover shows the
@@ -92,10 +97,13 @@ const TESTS_SHOWN: usize = 10;
 const EXCERPT_LINES: usize = 20;
 
 /// The cause of a refusal with `code` at `step`. A request notes the causes of every check
-/// that it ran, so only a `not-ready` refusal of the step's own checks takes one, and the
-/// plan rules count only at a plan step. Any other refusal, such as a failed push, has no
-/// known cause.
+/// that it ran, so only a `not-ready` refusal of the step's own checks takes a noted one,
+/// and the plan rules count only at a plan step. An `evidence` refusal, such as a failed
+/// push, has its own cause. Any other refusal has no known cause.
 pub(crate) fn refusal_cause(step: &str, code: &str) -> Option<&'static str> {
+    if code == "evidence" {
+        return Some("evidence");
+    }
     if code != "not-ready" {
         return None;
     }
@@ -103,7 +111,7 @@ pub(crate) fn refusal_cause(step: &str, code: &str) -> Option<&'static str> {
     CAUSES
         .iter()
         .map(|(cause, _)| *cause)
-        .filter(|cause| plan_step || *cause != "plan-rules")
+        .filter(|cause| *cause != "evidence" && (plan_step || *cause != "plan-rules"))
         .find(|cause| adlc_packs::trace::noted(cause))
 }
 
