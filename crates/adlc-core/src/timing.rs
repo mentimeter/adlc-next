@@ -118,6 +118,8 @@ struct Visit {
     since: Option<u64>,
     /// `None` while the visit is open. `Some(None)` when the closing line has no `ts`.
     until: Option<Option<u64>>,
+    /// The time that the run waited for the owner during the visit.
+    owner_wait: u64,
 }
 
 impl Visit {
@@ -256,9 +258,12 @@ fn run_timing(entries: &[Value]) -> RunTiming {
                 && let Some((step, since)) = waiting.take()
             {
                 let timing = steps.entry(step).or_default();
-                timing.owner_wait = timing
-                    .owner_wait
-                    .saturating_add(ts.unwrap_or(since).saturating_sub(since));
+                let wait = ts.unwrap_or(since).saturating_sub(since);
+                timing.owner_wait = timing.owner_wait.saturating_add(wait);
+                // The wait opened in the step's latest visit.
+                if let Some(visit) = timing.visits.last_mut() {
+                    visit.owner_wait = visit.owner_wait.saturating_add(wait);
+                }
             }
         }
         let counted = matches!(
@@ -358,6 +363,7 @@ fn run_timing(entries: &[Value]) -> RunTiming {
                 timing.visits.push(Visit {
                     since: ts,
                     until: None,
+                    owner_wait: 0,
                 });
                 current = Some(step.into());
             }
@@ -546,6 +552,39 @@ pub struct RunVisits {
 }
 
 /// Every visit of every step of one run's log, with the anchors of [`summary`].
+/// One closed visit of a step in a finished run, for the typical step times of the dashboard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VisitTime {
+    pub step: String,
+    /// True for the second and each later visit of the step in the run.
+    pub later: bool,
+    /// The visit's wall time without the time that the run waited for the owner in it.
+    pub active_ms: u64,
+}
+
+/// The closed visits of a finished run whose anchors have a `ts`, in no set order. `None` when
+/// the log does not leave the run finished: a stopped or open run has visits that were cut
+/// short or that still run.
+pub fn visit_times(entries: &[Value]) -> Option<Vec<VisitTime>> {
+    let run = run_timing(entries);
+    if run.state != RunState::Finished {
+        return None;
+    }
+    let mut times = Vec::new();
+    for (step, timing) in run.steps {
+        for (index, visit) in timing.visits.iter().enumerate() {
+            if let Some(wall) = visit.wall() {
+                times.push(VisitTime {
+                    step: step.clone(),
+                    later: index > 0,
+                    active_ms: wall.saturating_sub(visit.owner_wait),
+                });
+            }
+        }
+    }
+    Some(times)
+}
+
 pub fn visits(entries: &[Value]) -> RunVisits {
     let run = run_timing(entries);
     let steps = run

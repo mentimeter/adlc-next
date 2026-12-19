@@ -523,13 +523,15 @@ fn percentage(row: &Row) -> Option<u128> {
     }
     let done = row.progress.done.min(row.progress.total) as u128;
     let total = row.progress.total as u128;
-    // The open step adds its estimated part, so the percentage moves while the step runs.
-    let part = if done < total {
-        u128::from(row.step_part.min(999))
-    } else {
-        0
-    };
-    Some(((done * 1000 + part) * 100 / (total * 1000)).min(100))
+    if done >= total {
+        return Some(100);
+    }
+    // The estimate weighs each step by its typical time and adds the part of the open step, so
+    // the percentage moves while the step runs. Without one, the completed steps count alone.
+    Some(match row.run_part {
+        Some(part) => (u128::from(part.min(999)) * 100 / 1000).min(99),
+        None => done * 100 / total,
+    })
 }
 
 fn percentage_digits(view: &Dashboard) -> usize {

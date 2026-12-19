@@ -10085,15 +10085,38 @@ cut at the end with the shortening mark. The width rules for Request apply to Se
 **The Phase column.** Phase shows the run's percentage, then the step's phase label. An example is
 `5% · P4 Build`. A stopped run shows `stopped`.
 
-The percentage counts the completed steps and an estimated part of the open step, so it moves while the step runs.
+The percentage is the part of the run's expected time that is done, so it moves while the step runs.
+[`run_part`](../crates/adlc-core/src/dashboard/mod.rs) computes it. The progress is a display only. No check, gate
+or reply of a run reads it.
 
-- The part is `elapsed / (elapsed + typical)`. It is a half at the typical time and stays below a whole until the
-  step closes. [`step_part`](../crates/adlc-core/src/dashboard/mod.rs) computes it.
-- `elapsed` is the time since the open step started. The clock runs while the run is working or waiting. In any other
-  state it stops at the last event.
-- `typical` is the median wall time of the step in the repository's run logs, as `stats` gives it. Without such a
-  time it is 10 minutes. The dashboard reads the logs again at most once a minute.
-- A done run shows 100. The JSON `progress` keeps the completed-step count only.
+- Each step of the schedule weighs its typical time, at least 1 second. A step without a typical time weighs 10
+  minutes. [`step_weights`](../crates/adlc-core/src/dashboard/mod.rs) gives the weights.
+- The completed steps count whole. The open step counts its part.
+- The percentage is the sum of the counted weights divided by the sum of all weights.
+
+**Typical time.** [`Typical`](../crates/adlc-core/src/typical_times.rs) gives the typical time of each step.
+
+- It counts the latest 20 finished runs of the repository, newest log change first. A stopped or open run counts in
+  no time, because its visits were cut short or still run.
+- A visit's active time is its wall time (§7.2, "`status`: timing") without the time the run waited for the owner in
+  it.
+- The first visit of a step in a run and the later visits are separate. A later visit is a step id that occurs earlier
+  in the schedule, such as a build in a feedback round. A later visit without a typical time of its own takes the time
+  of the first visit.
+- The typical time is the median, as `stats` takes it. The dashboard reads the logs again at most once a minute.
+
+**The part of the open step.** [`step_part`](../crates/adlc-core/src/dashboard/mod.rs) computes it in thousandths.
+
+- `elapsed` is the active time of the open step since it started. The clock runs while the run works. While the run
+  waits for the owner, it stops at the start of the wait. In any other state it stops at the last event. Ended owner
+  waits of the step do not count.
+- `expected` is the typical time of the step. While a `done` check of the open step runs, `expected` is `elapsed` plus
+  the time that the check has left: `mutants.leftMs` of `runningCheck` when it is present, else `estimate.leftMs`
+  (§7.2, "`status`: a running check").
+- Up to `expected`, the part rises in a straight line to 900. After it, the part is
+  `900 + 99 × (elapsed − expected) / elapsed`. It stays below 1000 until the step closes.
+
+A done run shows 100. The JSON `progress` keeps the completed-step count only.
 
 The phase label is fixed for each step. It does not depend on which steps the run skips, so `P4` is always the build.
 It is the label of the session title, from the one step-to-phase table (§12, "Phases in titles"). A step with no
@@ -11006,7 +11029,7 @@ adapter"). Otherwise it reports an operation busy with an uncertain check state.
 | `elapsedMs` | The time from `since` to this `status`. |
 | `command` | The command that the check runs now, or null between commands. |
 | `finished` | `{id, kind, ms, exit}` for each command that the check finished, at most 50, oldest first. |
-| `mutants` | `{completed, total}` while the `mutation` check runs mutants: how many mutants have an outcome, of how many. Absent otherwise. |
+| `mutants` | `{completed, total}` while the `mutation` check runs mutants: how many mutants have an outcome, of how many. It adds `leftMs`, the time that the pending mutants have left at the pace of this check, when the pace is known. Absent otherwise. |
 | `estimate` | `{ms, leftMs, samples}` when earlier passing checks of the same step in this repository have a recorded time. Absent otherwise. |
 
 `command` holds these fields:
@@ -11028,11 +11051,23 @@ How the core keeps the record:
   step, at most 50 steps. Every run of the repository adds to it. The time runs from the start of the check to its
   result, as `elapsedMs` does. A check that does not pass adds nothing. See
   [check_times.rs](../crates/adlc-core/src/check_times.rs).
-- `estimate.ms` is the median of the kept times of the running step. With an even count, it is the mean of the two
-  middle times, rounded down. `leftMs` is `ms` minus `elapsedMs`, and 0 when the check runs longer. `samples` is the
-  count of kept times. A missing, unreadable or larger-than-64-KiB file gives no estimate. The core never guesses a
-  time without a recorded one.
+- A time of a check that started on a busy machine is marked `busy`: the sample before the check (§7.2, "Run
+  conditions") shows a load of 1.0 or more for each CPU, or another live check of the repository. A
+  busy time is `{"ms": <ms>, "busy": true}`; any other time is a number.
+- A new file starts with the check times of earlier runs. They are the passing `done` lines of the newest 20 run
+  logs: an accepted `done` whose reply opens another step or finishes the run. The time is the `check` phase of the
+  line. A line without that phase adds nothing. `status` never writes the file. See
+  [check_times.rs](../crates/adlc-core/src/check_times.rs).
+- `estimate.ms` is the median of the kept times of the running step. The busy times count only when the step has no
+  other kept time. With an even count, it is the mean of the two middle times, rounded down. `leftMs` is `ms` minus
+  `elapsedMs`, and 0 when the check runs longer. `samples` is the count of the times that count. A missing,
+  unreadable or larger-than-64-KiB file gives no estimate. The core never guesses a time without a recorded one.
 - Two runs that record at the same time can lose one of the two times. The file is a measurement, never evidence.
+- `mutants.leftMs` starts from the first mutant that the check decides. The record `check-command.json` keeps it as
+  `paceFrom: {at, completed}`: the time and the count of decided mutants then. `leftMs` is
+  `(now − at) / (completed − paceFrom.completed)` for each pending mutant, rounded down, times the pending mutants.
+  It is absent until the check decides another mutant after the first one. Mutants that run in worker copies report
+  only at the end, so they give no pace.
 - A marker beside a free lock is stale. `status` takes the lock and has no `runningCheck`. It shows
   `interruptedCheck` instead. The field has the marker's `step`, `since` and `pid`, optional `stepIndex`, and an
   `instruction` to check the current step and call `done` again when appropriate. The result is uncertain: the

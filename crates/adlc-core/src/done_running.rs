@@ -510,6 +510,19 @@ fn live_marker(dir: &Path) -> Option<(Vec<u8>, Value)> {
     Some((first, marker))
 }
 
+/// The time that the mutants of the running check have left at the pace of the mutants that
+/// it decided since `pace`, the first decided mutant: the time since then for each mutant
+/// decided after it, times the pending mutants. `None` without such a mutant.
+fn mutants_left(pace: &Value, completed: u64, total: u64, now: u64) -> Option<u64> {
+    let (at, from) = (pace["at"].as_u64()?, pace["completed"].as_u64()?);
+    let decided = completed.checked_sub(from).filter(|n| *n > 0)?;
+    if completed > total || at > now {
+        return None;
+    }
+    let each = (now - at) / decided;
+    Some(each.saturating_mul(total - completed))
+}
+
 /// What the running `done` checks, from its marker and command record. The caller found the
 /// run lock busy. Legacy, malformed, stale or unverifiable markers return `None`.
 pub(crate) fn running_check(dir: &Path, now: u64) -> Option<Value> {
@@ -545,6 +558,9 @@ pub(crate) fn running_check(dir: &Path, now: u64) -> Option<Value> {
         record["mutants"]["total"].as_u64(),
     ) {
         check["mutants"] = json!({"completed": completed, "total": total});
+        if let Some(left) = mutants_left(&record["mutants"]["paceFrom"], completed, total, now) {
+            check["mutants"]["leftMs"] = json!(left);
+        }
     }
     #[cfg(test)]
     AFTER_COMMAND_RECORD.with(|slot| {
@@ -2411,19 +2427,36 @@ mod tests {
                 json!({"running": null, "finished": [], "mutants": {"completed": "4"}}),
                 Value::Null,
             ),
+            // The pace: 6 mutants since the first one 60 minutes ago, 4 pending.
+            (
+                json!({"running": null, "finished": [], "mutants": {"completed": 10, "total": 14, "paceFrom": {"at": "SINCE_PLUS_192", "completed": 4}}}),
+                json!({"completed": 10, "total": 14, "leftMs": 40 * 60_000}),
+            ),
+            (
+                json!({"running": null, "finished": [], "mutants": {"completed": 4, "total": 14, "paceFrom": {"at": "SINCE_PLUS_192", "completed": 4}}}),
+                json!({"completed": 4, "total": 14}),
+            ),
+            (
+                json!({"running": null, "finished": [], "mutants": {"completed": 14, "total": 14, "paceFrom": {"at": "SINCE_PLUS_192", "completed": 4}}}),
+                json!({"completed": 14, "total": 14, "leftMs": 0}),
+            ),
         ] {
             let scratch = dir("mutants");
             let dir = scratch.join("adlc-next/runs/T-1");
             std::fs::create_dir_all(&dir).unwrap();
             // An earlier passing mutation check of this repository took 300 minutes.
-            crate::check_times::record(&dir, "mutation", 300 * 60_000);
+            crate::check_times::record(&dir, "mutation", 300 * 60_000, false);
             let _marker = Marker::begin(&dir, "s-1", Some("mutation"));
+            let since = marker_started(&dir);
+            let mut record = record;
+            if record["mutants"]["paceFrom"]["at"].is_string() {
+                record["mutants"]["paceFrom"]["at"] = json!(since + 192 * 60_000);
+            }
             std::fs::write(
                 dir.join(adlc_packs::command::running::FILE),
                 record.to_string(),
             )
             .unwrap();
-            let since = marker_started(&dir);
             let check = running_check(&dir, since + 252 * 60_000).unwrap();
             assert_eq!(check["mutants"], expected, "{record}");
             assert_eq!(check["since"], since);

@@ -8,6 +8,8 @@ pub struct LogFacts {
     pub started: u64,
     pub last_event: u64,
     pub step_since: u64,
+    /// The time that the open step waited for the owner in waits that have ended.
+    pub step_owner_wait: u64,
     pub waiting_since: Option<u64>,
     pub finished: Option<u64>,
 }
@@ -19,6 +21,8 @@ impl LogFacts {
         let mut saw_event = false;
         let mut saw_step = false;
         let mut waiting_fallback = 0;
+        // The start of an owner wait, as the step timing of `status` counts it.
+        let mut owner_wait: Option<u64> = None;
         for entry in entries {
             let Some(ts) = entry["ts"].as_u64() else {
                 continue;
@@ -64,6 +68,19 @@ impl LogFacts {
             {
                 facts.waiting_since = Some(ts);
             }
+            if reply["ok"] == true {
+                if reply["waitingFor"] == "owner" && reply["step"].is_string() {
+                    owner_wait.get_or_insert(ts);
+                } else if (reply["waitingFor"] == "agent"
+                    || (op == "stop" && reply["status"] == "stopped"))
+                    && let Some(since) = owner_wait.take()
+                {
+                    let since = since.max(facts.step_since);
+                    facts.step_owner_wait = facts
+                        .step_owner_wait
+                        .saturating_add(ts.saturating_sub(since));
+                }
+            }
             // Only accepted packets describe the step entered; a refused call
             // must not reset the clock merely by naming the requested step.
             if reply["ok"] == true
@@ -71,6 +88,7 @@ impl LogFacts {
             {
                 if !saw_step || last_step.as_deref() != Some(step) {
                     facts.step_since = ts;
+                    facts.step_owner_wait = 0;
                 }
                 saw_step = true;
                 last_step = Some(step.to_owned());

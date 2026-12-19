@@ -129,6 +129,7 @@ pub mod stopped_run_page;
 mod team_review;
 pub mod test_report;
 mod timing;
+pub mod typical_times;
 mod uninstall_binary;
 pub mod update;
 pub mod verbs;
