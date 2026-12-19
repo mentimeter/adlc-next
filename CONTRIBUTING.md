@@ -91,7 +91,15 @@ The scope is one of: `core`, `gate`, `evidence`, `lint`, `review`, `paths`, `sig
 
 - A pull request skips the Rust jobs when it changes only Markdown files under `docs/`, Markdown files at the root, or
   files under `apps/`. A path that a Rust file under `crates/` names still runs them.
-- A push to `main`, a merge queue run and a manual run always run every job.
+- A pull request runs only the Rust tests that its changes can affect:
+  - A change to a crate's library runs every test of that crate and of each crate that depends on it.
+  - A change to test code, or to a file that only test code names, runs those tests: one test module when the file is
+    a standalone module of an integration test target, else the whole target or crate.
+  - A path that no crate owns or names, such as `Cargo.lock`, the toolchain or the nextest config, runs every test.
+  - The build job builds only those crates and uses fewer shards for fewer tests. The run's summary names the
+    selection.
+- A push to `main`, a merge queue run and a manual run always run every job and every test. So `main` still catches a
+  failure in a test that a pull request did not run.
 - The `site` job builds the [website](apps/site/README.md) when a pull request changes a path that the site reads:
   `apps/`, `docs/`, the pnpm workspace files, lint rule data or a schema. It is not a required check.
 - The required checks are `rust (ubuntu-latest)` and `secret-scan`. They run on every event and always report. When

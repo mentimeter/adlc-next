@@ -36,6 +36,10 @@ jobs:
     outputs:
       rust: ${{ steps.plan.outputs.rust }}
       site: ${{ steps.plan.outputs.site }}
+      # The cargo package arguments and the nextest filterset of the Rust tests that this run needs.
+      # A pull request tests only what it can change; every other event tests everything.
+      packages: ${{ steps.plan.outputs.packages }}
+      filter: ${{ steps.plan.outputs.filter }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -97,6 +101,11 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      shards: ${{ steps.shards.outputs.shards }}
+    env:
+      PACKAGES: ${{ needs.changes.outputs.packages }}
+      SELECT_FILTER: ${{ needs.changes.outputs.filter }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -108,16 +117,21 @@ jobs:
         with:
           cache-key: rust-tests
 
-      # The same build options as a test run, with the binaries that the tests start.
+      # The same build options as a test run, with the binaries that the tests start. A pull request
+      # builds only the crates whose tests it runs. PACKAGES holds only cargo package options from ci-changes.ts.
       - name: Archive the tests
-        run: cargo nextest archive --locked --workspace --profile ci --archive-file "$RUNNER_TEMP/nextest-archive.tar.zst"
+        run: |
+          # shellcheck disable=SC2086 # PACKAGES is a list of separate arguments.
+          cargo nextest archive --locked $PACKAGES --profile ci --archive-file "$RUNNER_TEMP/nextest-archive.tar.zst"
 
       # Each shard plans its tests from this list and these timings, so every shard plans the
-      # same split. The binaries are built already, so the list compiles nothing.
+      # same split. The binaries are built already, so the list compiles nothing. The list holds
+      # only the tests that the plan selects.
       - name: List the tests
         run: |
           mkdir -p "$RUNNER_TEMP/shard-plan"
-          cargo nextest list --locked --workspace --profile ci --message-format json > "$RUNNER_TEMP/shard-plan/list.json"
+          # shellcheck disable=SC2086 # PACKAGES is a list of separate arguments.
+          cargo nextest list --locked $PACKAGES --profile ci -E "$SELECT_FILTER" --message-format json > "$RUNNER_TEMP/shard-plan/list.json"
 
       # The test times of the latest main run, which the rust job saves. A pull request reads the
       # cache of main. The key of this run never exists, so restore-keys picks the newest entry.
@@ -128,6 +142,18 @@ jobs:
           path: ${{ runner.temp }}/shard-plan/timings.json
           key: test-timings-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: test-timings-
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+
+      # Fewer selected tests need fewer shards. The full suite uses all 12.
+      - name: Count the shards
+        id: shards
+        run: |
+          shards=$(node .github/scripts/shard-plan.ts count "$RUNNER_TEMP/shard-plan/list.json" "$RUNNER_TEMP/shard-plan/timings.json" 12)
+          echo "shards=$shards" >> "$GITHUB_OUTPUT"
+          echo "This run tests on $shards shards." >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -149,10 +175,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # This list is the single source for the number of shards.
+        # The build job counts the shards: up to 12, fewer when the run selects fewer tests.
         # Shards split the tests by time, so a shard takes about the total test time divided by
         # this count, but never less than the longest test. More shards past that point gain nothing.
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        shard: ${{ fromJSON(needs.rust-build.outputs.shards) }}
     needs: [changes, rust-build]
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
@@ -234,8 +260,11 @@ jobs:
           echo "Lowest free disk during the run: $(sort -n "$RUNNER_TEMP/free-disk.log" | head -n 1) MiB"
 
       # A failed run already fails the result job; only successful runs need coverage artifacts.
-      - name: List the full suite
-        run: cargo nextest list --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json --workspace-remap . --profile ci --message-format json > target/nextest/ci/list.json
+      # The list holds the tests that the plan selects, so the coverage check proves each of them ran once.
+      - name: List the selected suite
+        env:
+          SELECT_FILTER: ${{ needs.changes.outputs.filter }}
+        run: cargo nextest list --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json --workspace-remap . --profile ci -E "$SELECT_FILTER" --message-format json > target/nextest/ci/list.json
 
       - name: Save the shard count
         id: count
