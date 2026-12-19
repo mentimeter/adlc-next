@@ -644,6 +644,11 @@ pub(crate) fn count(value: u64) -> String {
     }
 }
 
+/// A cost cell: dollars, with the lower-bound mark when a part is unknown.
+fn usd_cell(value: f64, complete: bool) -> String {
+    crate::lower_bound::usd(value, complete).unwrap_or_else(|| "–".to_owned())
+}
+
 /// A sum with the mark of a value that is not known.
 #[derive(Default)]
 struct Sum {
@@ -660,12 +665,7 @@ impl Sum {
     }
 
     fn show(&self, text: impl FnOnce(u64) -> String) -> String {
-        let shown = text(self.value);
-        if self.partial {
-            format!("≥ {shown}")
-        } else {
-            shown
-        }
+        crate::lower_bound::mark(text(self.value), !self.partial)
     }
 }
 
@@ -741,14 +741,13 @@ impl Row {
         if self.unnamed {
             models.push("other".into());
         }
-        let mark = if self.cost_partial { "≥ " } else { "" };
         [
             wall,
             owner,
             core,
             models.join(", "),
             format!("{} / {}", self.input.show(count), self.output.show(count)),
-            format!("{mark}${:.2}", self.cost),
+            usd_cell(self.cost, !self.cost_partial),
         ]
     }
 }
@@ -811,7 +810,7 @@ pub fn block(stats: &Value) -> String {
     }
     text.push_str(&parts_text(stats));
     text.push_str(
-        "\nThe phase table covers the steps up to the first finish of the run. The `pull-request` step is not in it, and each later feedback round has its own row. Wall time includes the owner wait and the core time. In counts input and cache tokens. Out counts output and reasoning tokens. `≥` marks a partial value and `–` an unknown one.\n\n</details>\n",
+        "\nThe phase table covers the steps up to the first finish of the run. The `pull-request` step is not in it, and each later feedback round has its own row. Wall time includes the owner wait and the core time. In counts input and cache tokens. Out counts output and reasoning tokens. `+` after a value marks a lower bound and `–` an unknown value.\n\n</details>\n",
     );
     text
 }
@@ -923,10 +922,10 @@ fn parts_text(stats: &Value) -> String {
         let source = plain(&one_line(round["source"].as_str().unwrap_or("–"), 40));
         let cost = match round.get("costUsd") {
             None => "–".to_owned(),
-            Some(_) => match read::cost(round) {
-                (value, true) => format!("${value:.2}"),
-                (value, false) => format!("≥ ${value:.2}"),
-            },
+            Some(_) => {
+                let (value, complete) = read::cost(round);
+                usd_cell(value, complete)
+            }
         };
         rows.push_str(&format!(
             "| {} | {source} | {} | {} | {} | {} | {} | {cost} |\n",

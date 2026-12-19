@@ -6717,8 +6717,8 @@ The phase table covers the steps up to the first finish of the run. …
 - `Models` lists the aliases of the entries, sorted, and `other` when an entry has no alias.
 - A time is `<1s` under a second, `Ns`, `Nm SSs` or `Nh MMm`. A count is a plain number below 1000, then `12.5k` or
   `2.7M`.
-- `≥` before a value marks a partial value: a part of it is unknown, so the real value is at least this much. `–` marks
-  a phase with no usage entry. With `usageStatus` other than `recorded`, every usage cell of a phase is partial, and a
+- `+` after a value marks a partial value: a part of it is unknown, so the real value is at least this much. This is
+  the lower-bound form of §7.2, "`status`: usage". `–` marks a phase with no usage entry. With `usageStatus` other than `recorded`, every usage cell of a phase is partial, and a
   phase with no entry shows `–`.
 - Under the table and the settings line, the block shows the other parts of the section, each only when the section
   holds it:
@@ -6729,7 +6729,7 @@ The phase table covers the steps up to the first finish of the run. …
   - `findings`: a table with one row for each reviewer of each step, with the columns `Raised`, `Confirmed`,
     `Dismissed`, `Not fixed` and `Follow-ups`;
   - `feedbackRounds`: a table with one row for each round, with its source, its item counts by kind, its adopted
-    commits, the sums of its steps' wall, owner wait and core times, and its cost. `≥` marks a partial cost and `–`
+    commits, the sums of its steps' wall, owner wait and core times, and its cost. `+` after the cost marks a partial cost and `–`
     a round without `costUsd`.
 - The note at the end says that the phase table covers the steps up to the first finish, without the pull-request
   step, and that each later feedback round has its own row.
@@ -10192,6 +10192,10 @@ does not guess a link from the branch name. JSON does not carry the page.
 
 - It shows `session.cost` in US dollars, rounded to cents, with a comma between thousands. An example is
   `$1,200.43`.
+- When `session.costPartial` is true, the cell ends with `+`, such as `$2.41+` (§7.2, "`status`: usage", the
+  lower-bound form). `costPartial` is true while the run is open and an OpenCode child session holds it. The child's
+  spend so far is not in the cost of the session that `--open` opens. A Claude Code session's cost already holds its
+  subagents' spend, so a Claude Code row never has it. The field is absent when it is false.
 - It shows `N/A` when the cost is unknown. This includes a run without a session and a dashboard without an OpenCode
   server. A cost of $1,000,000,000 or more also shows `N/A`.
 - The cells and the header are right-aligned. The widest cell sets the column width. The header takes at least four
@@ -10222,7 +10226,7 @@ does not guess a link from the branch name. JSON does not carry the page.
    "times":{"started":1999999900000,"lastEvent":1999999990000,"stepSince":1999999950000,
             "waitingSince":null,"finished":null},
    "questions":[],"handover":null,"harness":"opencode",
-   "session":{"holder":"child","open":"root","gone":null,"busy":null,"cost":null},
+   "session":{"holder":"child","open":"root","gone":null,"busy":null,"cost":null,"costPartial":true},
    "folder":"/sample","open":{"command":["opencode","--session","root"],"cwd":"/sample"}}]}
 ```
 
@@ -10962,6 +10966,7 @@ Totals follow these rules:
 
 - There is no combined token total. The core never adds core tokens to harness tokens.
 - `costUsd` adds only the known costs of the two parts. The sum is complete only when both parts are complete.
+- `costText` is `costUsd` as text, in the lower-bound form below, or null when the value is unknown.
 - Missing values stay unknown, not zero.
 - Partial totals have `complete: false`.
 
@@ -10979,6 +10984,16 @@ Model time follows these rules:
 - `otherMs` is unknown with reason `model-time-partial` if any interval or dispatch usage is missing.
 - A dispatch without usage has null usage and reason `no-usage-reported`.
 - `unattributedMessages` counts in-run messages outside the available step windows.
+
+**The lower-bound form.** A value with an unknown part shows as the known part, then `+`. An example is `$2.41+`: the
+real cost is at least $2.41. All surfaces use this one form: `costText`, the dashboard's Cost column, `stats`, and the
+run stats block of the pull request description. `costText` and the dashboard show US dollars with a comma between
+thousands and with cents. The core makes the text; an adapter shows it as it is.
+
+- While a dispatch of the run has `no-usage-reported`, the harness part is not complete. So `costUsd` is not complete,
+  and `costText` ends with `+`.
+- When every part is known, `costText` has no `+`.
+- The [status cost vectors](../conformance/vectors/run-state/status-cost.jsonl) pin `costUsd` and `costText`.
 
 | Case | Result |
 |---|---|

@@ -100,3 +100,28 @@ fn record_totals_vectors_pass() {
         );
     }
 }
+
+#[test]
+fn status_cost_vectors_pass() {
+    let file = "run-state/status-cost.jsonl";
+    let cases = vectors::load(file).unwrap();
+    assert!(!cases.is_empty(), "add vectors to {file}");
+    for case in &cases {
+        schema::check_vector(file, &case.value).unwrap_or_else(|e| panic!("{}: {e}", case.at()));
+        let dir = Scratch::temp("status-cost-vector");
+        for report in case.value["usage"].as_array().into_iter().flatten() {
+            run_usage::record(&dir, &with_digest(report.clone()))
+                .unwrap_or_else(|e| panic!("{}: {}", case.at(), e.message));
+        }
+        if let Some(lines) = case.value["spend"].as_array() {
+            let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+            fs::write(dir.join("spend.jsonl"), text).unwrap();
+        }
+        let log = case.value["log"].as_array().unwrap();
+        let now = case.value["now"].as_u64().unwrap();
+        let usage =
+            adlc_core::lower_bound::with_cost_text(run_usage::summary(&dir, log, &state(), now));
+        let got = json!({"costUsd": usage["costUsd"], "costText": usage["costText"]});
+        assert_eq!(got, case.value["expect"], "{}", case.at());
+    }
+}

@@ -548,10 +548,9 @@ pub fn render(reply: &Value) -> String {
                 row["check"].as_str().unwrap_or_default().to_string(),
                 row["runs"].to_string(),
                 row["calls"].to_string(),
-                format!(
-                    "{:.4}{}",
-                    row["costUsd"].as_f64().unwrap_or_default(),
-                    if complete { "" } else { "+" }
+                crate::lower_bound::mark(
+                    format!("{:.4}", row["costUsd"].as_f64().unwrap_or_default()),
+                    complete,
                 ),
                 row["items"].to_string(),
                 row["actedOn"]

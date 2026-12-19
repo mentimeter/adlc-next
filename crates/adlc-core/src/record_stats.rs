@@ -532,17 +532,17 @@ pub fn render(reply: &Value) -> String {
     for row in &rows {
         let timed = !row["wallMs"].is_null();
         let time_mark = if row["timeComplete"] == false {
-            "+"
+            crate::lower_bound::MARK
         } else {
             ""
         };
         let token_mark = if row["tokensComplete"] == true {
             ""
         } else {
-            "+"
+            crate::lower_bound::MARK
         };
-        let cost_mark = if row["costComplete"] == true { "" } else { "+" };
-        partial |= !time_mark.is_empty() || !token_mark.is_empty() || !cost_mark.is_empty();
+        let cost_complete = row["costComplete"] == true;
+        partial |= !time_mark.is_empty() || !token_mark.is_empty() || !cost_complete;
         let time = |field: &str| {
             if timed {
                 format!(
@@ -574,7 +574,10 @@ pub fn render(reply: &Value) -> String {
                 "{}{token_mark}",
                 crate::run_stats::count(row["outputTokens"].as_u64().unwrap_or(0))
             ),
-            format!("{:.2}{cost_mark}", row["costUsd"].as_f64().unwrap_or(0.0)),
+            crate::lower_bound::mark(
+                format!("{:.2}", row["costUsd"].as_f64().unwrap_or(0.0)),
+                cost_complete,
+            ),
         ]);
     }
     let widths: Vec<usize> = (0..10)

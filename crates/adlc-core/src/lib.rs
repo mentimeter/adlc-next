@@ -58,6 +58,7 @@ mod links;
 pub mod listeners;
 mod long_chat;
 pub mod lookup;
+pub mod lower_bound;
 pub mod manual_checks;
 mod models;
 pub mod move_page;
