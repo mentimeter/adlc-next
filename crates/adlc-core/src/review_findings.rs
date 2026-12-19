@@ -29,10 +29,9 @@ fn fixed(dir: &Path) -> Vec<String> {
 }
 
 /// The ids of the `finding` items of the run's last feedback round that its certificate fixes.
-/// A design change counts only when the round changed the path of its finding: a round that
-/// picks one without a change there leaves the owner's decision open (contract §6, "Review:
-/// design changes"). `top` is the repository whose HEAD holds the round's work.
-fn round_ids(top: &Path, dir: &Path) -> Vec<String> {
+/// A design change is never one of them: it stays for the owner, who marks the pull request
+/// ready, approves a revised plan or starts a new run (contract §6, "Review: design changes").
+fn round_ids(dir: &Path) -> Vec<String> {
     let Some(round) = std::fs::read(dir.join(crate::reopen::ROUND_FILE))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
@@ -40,36 +39,18 @@ fn round_ids(top: &Path, dir: &Path) -> Vec<String> {
     else {
         return Vec::new();
     };
-    let decisions: Vec<(String, String)> = adlc_review::state::unfixed(dir)
+    let design_changes: Vec<String> = adlc_review::state::unfixed(dir)
         .into_iter()
-        .filter(|(_, entry)| entry.decision.is_some())
-        .map(|(_, entry)| (entry.id, entry.finding.path))
+        .filter(|(_, entry)| entry.is_design_change())
+        .map(|(_, entry)| entry.id)
         .collect();
-    // The round's own change: from the replayed tree when the round has one, else from the
-    // certified commit. When git cannot tell, no design change counts as fixed.
-    let changed = std::cell::OnceCell::new();
-    let changed = || {
-        changed.get_or_init(|| {
-            round["replay"]
-                .as_str()
-                .or(round["base"].as_str())
-                .zip(crate::signals::head(top).ok().flatten())
-                .and_then(|(from, head)| adlc_review::snapshot::paths(top, from, &head).ok())
-                .unwrap_or_default()
-        })
-    };
     round["items"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|item| item["kind"] == crate::feedback::FINDING_KIND)
         .filter_map(|item| item["id"].as_str().map(str::to_owned))
-        .filter(
-            |id| match decisions.iter().find(|(decision, _)| decision == id) {
-                Some((_, path)) => changed().contains(path),
-                None => true,
-            },
-        )
+        .filter(|id| !design_changes.contains(id))
         .collect()
 }
 
@@ -77,10 +58,10 @@ fn round_ids(top: &Path, dir: &Path) -> Vec<String> {
 /// tells. The core calls it when it writes a certificate, so a fixed finding leaves the groups
 /// at the round's certificate. The review records keep the finding, so its id is never given
 /// again.
-pub(crate) fn mark_fixed(top: &Path, dir: &Path) -> std::io::Result<()> {
+pub(crate) fn mark_fixed(dir: &Path) -> std::io::Result<()> {
     let mut ids = fixed(dir);
     let before = ids.len();
-    for id in round_ids(top, dir) {
+    for id in round_ids(dir) {
         if !ids.contains(&id) {
             ids.push(id);
         }
@@ -139,6 +120,9 @@ fn view(step: &str, entry: &Unfixed) -> Value {
     if let Some(decision) = &entry.decision {
         value["decision"] = json!(decision);
     }
+    if entry.is_design_change() {
+        value["designChange"] = json!(true);
+    }
     value
 }
 
@@ -157,12 +141,8 @@ pub(crate) fn decision_ids(dir: &Path) -> Vec<String> {
 /// The findings that the run record keeps as `followUps`: one entry for each finding
 /// that the run does not fix, in group order, with its `group` key. With `leaving`, the
 /// findings of the run's pending feedback round are left out, as its certificate will do.
-pub(crate) fn record_entries(top: &Path, dir: &Path, leaving: bool) -> Vec<Value> {
-    let ids = if leaving {
-        round_ids(top, dir)
-    } else {
-        Vec::new()
-    };
+pub(crate) fn record_entries(dir: &Path, leaving: bool) -> Vec<Value> {
+    let ids = if leaving { round_ids(dir) } else { Vec::new() };
     grouped_without(dir, &ids)
         .into_iter()
         .flat_map(|(group, entries)| {
@@ -360,6 +340,9 @@ pub(crate) mod tests {
                 });
                 if let Some(reason) = reason {
                     entry["reason"] = json!(reason);
+                    if reason.starts_with("design-change") {
+                        entry["design_change"] = json!(true);
+                    }
                     if reason.starts_with("design-change:") {
                         entry["decision"] = json!({"approved": "The export keeps no stored state.",
                             "observed": "It times out.", "remedy": "Queue it.",
@@ -431,7 +414,7 @@ pub(crate) mod tests {
                 &[],
                 Some(json!({
                     "notFixed": [
-                        {"id":"R1","step":"review","severity":"high","reviewer":"review","path":"src/lib.rs","line":3,"text":"Times out.","reason":"design-change: In the request.","decision":{"approved":"The export keeps no stored state.","observed":"It times out.","remedy":"Queue it.","consequence":"A queue to own."}},
+                        {"id":"R1","step":"review","severity":"high","reviewer":"review","path":"src/lib.rs","line":3,"text":"Times out.","reason":"design-change: In the request.","decision":{"approved":"The export keeps no stored state.","observed":"It times out.","remedy":"Queue it.","consequence":"A queue to own."},"designChange":true},
                         {"id":"R2","step":"review","severity":"medium","reviewer":"review","path":"src/lib.rs","line":3,"text":"Leak."},
                     ],
                 })),
@@ -508,59 +491,33 @@ pub(crate) mod tests {
                 .collect()
         };
         assert_eq!(
-            ids(record_entries(&dir, &dir, false)),
+            ids(record_entries(&dir, false)),
             ["R2:notFixed", "R4:notFixed", "R1:followUps", "R3:followUps"]
         );
         // The first entry is the whole view, with the reason and no tree.
         assert_eq!(
-            record_entries(&dir, &dir, false)[0],
+            record_entries(&dir, false)[0],
             json!({"id":"R2","group":"notFixed","step":"review","severity":"high","reviewer":"review","path":"src/lib.rs","line":3,"text":"Leak.","reason":"The tests failed."})
         );
         // A pending round's finding is left out only for the finish that certifies it.
-        // A picked design change leaves only when the round changed the path of its finding.
-        let top = crate::testutil::temp_repo("review-findings-round");
-        std::fs::create_dir_all(top.join("src")).unwrap();
-        std::fs::write(top.join("README.md"), "base\n").unwrap();
-        crate::testutil::git(&top, &["add", "."]).unwrap();
-        crate::testutil::git(&top, &["commit", "--no-gpg-sign", "-qm", "base"]).unwrap();
-        let base = crate::testutil::git(&top, &["rev-parse", "HEAD"]).unwrap();
-        let base = base.trim();
-        let rows: &[(&str, bool, &[&str])] = &[
-            // (name, the round changes src/lib.rs, the record after the certificate)
-            (
-                "no change at the path",
-                false,
-                &["R2:notFixed", "R4:notFixed", "R3:followUps"],
-            ),
-            (
-                "a change at the path",
-                true,
-                &["R2:notFixed", "R3:followUps"],
-            ),
-        ];
-        for (name, change, want) in rows {
-            let _ = std::fs::remove_file(dir.join(FIXED_FILE));
-            crate::testutil::git(&top, &["reset", "-q", "--hard", base]).unwrap();
-            if *change {
-                std::fs::write(top.join("src/lib.rs"), "fixed\n").unwrap();
-                crate::testutil::git(&top, &["add", "."]).unwrap();
-                crate::testutil::git(&top, &["commit", "--no-gpg-sign", "-qm", "round"]).unwrap();
-            }
-            let round = json!({"schema": crate::reopen::ROUND_SCHEMA, "base": base, "items": [
-                {"kind": crate::feedback::FINDING_KIND, "id": "R1"},
-                {"kind": crate::feedback::FINDING_KIND, "id": "R4", "designChange": true},
-                {"kind": "comment", "id": "R3"},
-            ]});
-            std::fs::write(dir.join(crate::reopen::ROUND_FILE), round.to_string()).unwrap();
-            assert_eq!(ids(record_entries(&top, &dir, true)), *want, "{name}");
-            assert_eq!(ids(record_entries(&top, &dir, false)).len(), 4, "{name}");
-            // After the certificate marks it fixed, it stays out.
-            mark_fixed(&top, &dir).unwrap();
-            assert_eq!(ids(record_entries(&top, &dir, false)), *want, "{name}");
-        }
+        // A feedback round never fixes a picked design change, also when it changed the path of
+        // its finding: the owner decides it on the pull request.
+        let round = json!({"schema": crate::reopen::ROUND_SCHEMA, "items": [
+            {"kind": crate::feedback::FINDING_KIND, "id": "R1"},
+            {"kind": crate::feedback::FINDING_KIND, "id": "R4", "designChange": true, "path": "src/lib.rs"},
+            {"kind": "comment", "id": "R3"},
+        ]});
+        std::fs::write(dir.join(crate::reopen::ROUND_FILE), round.to_string()).unwrap();
+        let want = ["R2:notFixed", "R4:notFixed", "R3:followUps"];
+        assert_eq!(ids(record_entries(&dir, true)), want);
+        assert_eq!(ids(record_entries(&dir, false)).len(), 4);
+        // After the certificate marks it fixed, it stays out.
+        mark_fixed(&dir).unwrap();
+        assert_eq!(ids(record_entries(&dir, false)), want);
+        assert_eq!(decision_ids(&dir), ["R4"]);
         // The record's entries turn back into the groups.
         assert_eq!(
-            groups_from_record(&record_entries(&dir, &dir, false)),
+            groups_from_record(&record_entries(&dir, false)),
             groups(&dir)
         );
         assert_eq!(groups_from_record(&[]), None);

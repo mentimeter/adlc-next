@@ -5519,7 +5519,7 @@ Each finding of the run that the run does not fix gets a stable id. The id is `R
 - A later round, such as after a feedback round, gives its new findings the next ids.
 - A finding that the owner picks for a feedback round leaves its group at the round's certificate (§6,
   "`pull-request`: a feedback round"). The review records keep it, so its id is never given again. A design change
-  leaves only when the round changed the path of its finding (see "Review: design changes").
+  never leaves this way (see "Review: design changes").
 
 Each finding is in one group:
 
@@ -5533,8 +5533,8 @@ Each entry has `id`, `step`, `severity`, `reviewer`, `path`, `line` and `text`. 
 verifier's reason. A not-fixed entry whose fix the core reverted also has `reason`: the check that the fix failed (see
 "Review: a fix that fails its checks"). A not-fixed entry that the fixer left for the owner has `reason`
 `needs-owner: <detail>` (see "Review: fixes"). A not-fixed design change has `reason` `design-change: <verifier reason>`, or
-`design-change witness not accepted: <problem>`. Only a design change with an accepted witness also has `decision`, with
-`approved`, `observed`, `remedy` and `consequence`. In each group, `review` comes first, then `second-opinion`, each in
+`design-change witness not accepted: <problem>`. Each design change has `designChange: true`. Only a design change
+with an accepted witness also has `decision`, with `approved`, `observed`, `remedy` and `consequence`. In each group, `review` comes first, then `second-opinion`, each in
 id order.
 
 | Where | What it shows |
@@ -5637,15 +5637,17 @@ The verdict holds a `witness` with four fields of text:
 The core accepts the witness only when each of these holds:
 
 - Each field is text that is not blank, with at most 400 characters.
-- `approved` has at least 3 words.
+- `approved` has at least 3 words that hold a letter or a digit. Marks such as `| --- |` are not words.
 - The run has a plan that the owner approved as it stands, and the core can read it. When the core cannot read the
   plan or its approval, the reason says so, apart from a run that has no approved plan.
 - `approved` is in one section above the `---` line of that plan, or in one decision answer (§4, "What the approval
-  covers"). The quote starts and ends on whole words. White space counts as one space. The core compares Markdown
+  covers"). The quote starts and ends on whole words: any one place in the section where it does so counts. White
+  space counts as one space. The core compares Markdown
   marks as written. The Appendix is not covered, so a quote from it never counts.
 
-The verifier brief offers `design-change` only when the run has an approved plan that the core can read when the
-round goes to the verifier. Without one, the brief asks for `confirmed` or `dismissed` only.
+When the round goes to the verifier, the verifier brief offers `design-change` unless the run has no approved plan.
+When the core cannot read the plan, the brief still offers it, and the witness check then does not accept the
+witness. Without an approved plan, the brief asks for `confirmed` or `dismissed` only.
 
 A design change never goes to the fixer, and its witness never makes it `confirmed`:
 
@@ -5654,18 +5656,18 @@ A design change never goes to the fixer, and its witness never makes it `confirm
 | Accepted | Not fixed, with `decision`: the four fields, where the core scrubs `observed`, `remedy` and `consequence`. It counts in the reviewer's `needsPerson` (§9.2). |
 | Not accepted | Not fixed, with the reason `design-change witness not accepted: <problem>` and no `decision`. It counts in none of `confirmed`, `dismissed` and `needsPerson` (§9.2). |
 
-The `second-opinion` packet of round 1 holds the confirmed findings of `review` in `review_findings`, and its design
-changes with an accepted witness in `owner_decisions`. The `second-opinion` prompt says that these are left for the
-owner: the reviewer does not fix them or raise them again.
+Each design change of `review` also has `design_change: true` in the review record, with an accepted witness or not.
+The `second-opinion` packet of round 1 holds the confirmed findings of `review` in `review_findings`, and each of its
+design changes in `owner_decisions`, as `finding` and `status`. `status` is `left for the owner` for an accepted
+witness, and `not fixed` for any other. The `second-opinion` prompt says not to fix them or raise them again.
 
 The run does not wait for the owner. The fixer fixes the confirmed findings of the round, and the run goes on to the
 later steps, `second-opinion` and the certificate as for any not-fixed finding. A round whose findings are all design
 changes passes with no fix.
 
-A not-fixed finding with `decision` is **open** until a certified feedback round fixes it. A round fixes it only
-when the owner picked it and the round changed the path of its finding, from the round's replayed tree or its `base`
-to HEAD at the certificate. A pick without a change there, such as a builder that left the item for the person, keeps
-it open. When git cannot tell the changed paths, it stays open. While one is open:
+A not-fixed finding with `decision` is **open**. A feedback round never closes it, also when the round changes its
+code: it stays in its group until the owner marks the pull request ready, approves a revised plan or starts a new
+run. While one is open:
 
 - The `pull-request` instruction tells the agent to keep the pull request a draft, whatever the personal
   `pullRequest.draft`. It never tells the agent to mark the pull request ready. Without an open pull request, it names
@@ -5674,7 +5676,8 @@ it open. When git cannot tell the changed paths, it stays open. While one is ope
   It passes a pull request that is not a draft only when the round record of the latest feedback round has
   `draftAtReopen: false` and its `decisionsAtReopen` holds the id of each open design change. Then the owner marked
   the pull request ready before that round, with these design changes in view, to keep them as built. A round record
-  without these fields does not pass.
+  without these fields does not pass. In that case the instruction does not ask for a draft. It tells the agent not to
+  change the draft state of the pull request.
 - The footer block shows the design changes first, in the section `ADLC: needs your decision` (see "`pull-request`:
   the follow-up sections").
 
@@ -5683,7 +5686,7 @@ The owner decides on the pull request, after the run:
 | The owner wants | The owner does |
 | --- | --- |
 | The change as built | Marks the pull request ready. The pull request keeps the finding in its footer. |
-| A fix inside the approved plan | Picks the finding for a feedback round (§6, "`pull-request`: a feedback round"). Its item has `designChange: true`. The build instruction says that the pick does not approve the change of a commitment. |
+| A fix inside the approved plan | Picks the finding for a feedback round (§6, "`pull-request`: a feedback round"). Its item has `designChange: true`. The build instruction says that the pick does not approve the change of a commitment. The round may fix the code, but the design change stays listed, and the pull request stays a draft, until the owner marks it ready. |
 | A change of an approved commitment | Approves a revised plan, or starts a new run. A feedback round never changes the approved plan or its approval source. |
 
 `verify --mode enforce` can pass a certified draft pull request that holds a design change. The gate shows the
@@ -5694,7 +5697,7 @@ The cases are the vectors in [`design-changes.jsonl`](../conformance/vectors/rev
 `a_design_change_keeps_the_pull_request_a_draft` in
 [`pull_request_step.rs`](../crates/adlc-core/tests/it/pull_request_step.rs) pins the draft rule.
 `the_record_keeps_each_finding_and_leaves_out_the_pending_round_and_the_fixed` in
-[`review_findings.rs`](../crates/adlc-core/src/review_findings.rs) pins when a round fixes a design change.
+[`review_findings.rs`](../crates/adlc-core/src/review_findings.rs) pins that a round never fixes a design change.
 
 #### Review: choosing reviewers
 
@@ -6998,7 +7001,7 @@ A `finding` item has the finding's stable id as `id`, such as `R3` or `S1`. It a
 | `author` | The reviewer that raised the finding. |
 | `path`, `line` | Where the finding points. |
 | `text` | The reviewer's text. |
-| `designChange` | `true` for a not-fixed finding with `decision` (§6, "Review: design changes"). Absent otherwise. |
+| `designChange` | `true` for a not-fixed finding that the verifier gave `design-change`, with an accepted witness or not (§6, "Review: design changes"). Absent otherwise. |
 
 The core reads findings only from its own review records, never from the pull request or its description. So an
 edited description cannot add, change or hide a finding, and an id that the records do not hold is not an item.

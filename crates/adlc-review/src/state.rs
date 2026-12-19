@@ -200,6 +200,16 @@ pub struct Unfixed {
     /// the pull request (contract §6, "Review: design changes").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<crate::verify::Witness>,
+    /// The verifier gave the finding `design-change`, with an accepted witness or not.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub design_change: bool,
+}
+impl Unfixed {
+    /// The finding is a design change: a feedback round never fixes it (contract §6, "Review:
+    /// design changes"). A record from before `design_change` tells it by its decision.
+    pub fn is_design_change(&self) -> bool {
+        self.design_change || self.decision.is_some()
+    }
 }
 impl State {
     /// Give `finding` the next stable id of `kind` in `group`. A finding that already has an
@@ -222,6 +232,7 @@ impl State {
             reason,
             tree: Some(self.to.clone()),
             decision: None,
+            design_change: false,
         });
     }
     /// Name a design change as not fixed. A checked `witness` makes it a decision for the owner.
@@ -237,9 +248,11 @@ impl State {
             .unfixed
             .iter_mut()
             .find(|u| u.finding.id == finding.id && u.group == Group::NotFixed)
-            && entry.decision.is_none()
         {
-            entry.decision = witness;
+            entry.design_change = true;
+            if entry.decision.is_none() {
+                entry.decision = witness;
+            }
         }
     }
     /// Name each follow-up that has no stable id yet, in order. A run file from before

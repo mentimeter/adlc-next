@@ -279,15 +279,26 @@ pub struct Packet {
     pub controls: Vec<crate::controls::Controls>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub review_findings: Vec<crate::findings::Finding>,
-    /// The design changes of `review` with an accepted witness. They are left for the owner.
+    /// The design changes of `review`, with an accepted witness or not. The run does not fix
+    /// them, and a second opinion does not raise them again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub owner_decisions: Vec<crate::findings::Finding>,
+    pub owner_decisions: Vec<OwnerDecision>,
     #[serde(default, skip_serializing_if = "Lint::is_empty")]
     pub lint: Lint,
     /// The built-in rule packs that the run base's choice leaves out. Their reviewer prose is
     /// not in the instructions. The packet data does not hold it.
     #[serde(skip)]
     pub(crate) inactive_packs: BTreeSet<String>,
+}
+
+/// One design change of `review` in a `second-opinion` packet (contract §6, "Review: design
+/// changes").
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OwnerDecision {
+    pub finding: crate::findings::Finding,
+    /// `left for the owner` for an accepted witness, else `not fixed`. Neither is to fix or to
+    /// raise again.
+    pub status: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

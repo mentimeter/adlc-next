@@ -158,22 +158,43 @@ fn kept_as_built(dir: &std::path::Path, decisions: &[String]) -> bool {
             .all(|id| known.iter().any(|k| k.as_str() == Some(id)))
 }
 
-/// The sentence that keeps the pull request a draft while the run leaves design changes for the
-/// owner (contract §6, "Review: design changes"), or `None` when it leaves none.
-fn decision_sentence(dir: &Path) -> Option<String> {
+/// What the instruction says about the draft state while the run leaves design changes for the
+/// owner (contract §6, "Review: design changes"): `None` when it leaves none. The `bool` is true
+/// when the instruction holds the pull request a draft, and false when the owner already kept
+/// the design changes as built.
+fn decision_sentence(dir: &Path) -> Option<(String, bool)> {
     let ids = crate::review_findings::decision_ids(dir);
-    (!ids.is_empty()).then(|| {
-        format!(
-            " Keep the pull request a draft, whatever the owner's pullRequest.draft setting: the run leaves design changes ({}) for the owner to decide. Never run `gh pr ready`; the owner marks it ready.",
-            ids.join(", ")
+    if ids.is_empty() {
+        return None;
+    }
+    let ids_text = ids.join(", ");
+    Some(if kept_as_built(dir, &ids) {
+        (
+            format!(
+                " Do not change the draft state of the pull request: the owner marked it ready to keep the design changes ({ids_text}) as built."
+            ),
+            false,
+        )
+    } else {
+        (
+            format!(
+                " Keep the pull request a draft, whatever the owner's pullRequest.draft setting: the run leaves design changes ({ids_text}) for the owner to decide. Never run `gh pr ready`; the owner marks it ready."
+            ),
+            true,
         )
     })
 }
 
 pub(crate) fn instruction(dir: &Path, fallback: String, draft: bool) -> String {
-    // A design change for the owner keeps the pull request a draft.
+    // A design change for the owner keeps the pull request a draft. When the owner kept it as
+    // built, the instruction leaves the draft state as it is.
     let decisions = decision_sentence(dir);
-    let draft = draft || decisions.is_some();
+    let draft = match &decisions {
+        Some((_, true)) => Some(true),
+        Some((_, false)) => None,
+        None => Some(draft),
+    };
+    let decisions = decisions.map(|(sentence, _)| sentence);
     if let Some(state) = std::fs::read(dir.join("state.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
@@ -215,18 +236,19 @@ pub(crate) fn opened_draft(dir: &Path) -> Option<PlanPull> {
         .or_else(|| early_draft::pull(dir))
 }
 
-fn brief(dir: &Path, fallback: String, draft: bool) -> String {
+/// `draft` is `None` when the instruction says nothing about the draft state.
+fn brief(dir: &Path, fallback: String, draft: Option<bool>) -> String {
     let Some(pull) = opened_draft(dir) else {
-        return if draft {
+        return if draft == Some(true) {
             fallback.replacen("`gh pr create ", "`gh pr create --draft ", 1)
         } else {
             fallback
         };
     };
-    let ready = if draft {
-        ". Leave it as a draft".into()
-    } else {
-        format!(", then run `gh pr ready {}`", pull.number)
+    let ready = match draft {
+        Some(true) => ". Leave it as a draft".into(),
+        Some(false) => format!(", then run `gh pr ready {}`", pull.number),
+        None => String::new(),
     };
     format!(
         "The run already opened pull request #{} ({}). Read the pull request guide that the lines at the end name, and write the title and the description by its rules. Call done with `text` set to the description: the core checks it and saves it as the body file. Fix each problem that it names. Then run `gh pr edit {} --body-file <body file>`{ready}. Never write a CI-skip marker; describe it in words instead. If the owner wrote text with a marker, ask before editing it. Keep the head at the certified commit. Do not merge. Call done without `text` so the core can check the open pull request.",
@@ -1769,6 +1791,32 @@ mod tests {
             instruction(&dir, "Run `gh pr create --head x`.".into(), false),
             "Run `gh pr create --draft --head x`. The core adds the review findings that the run did not fix (R1) to the description, in the sections \"ADLC: needs your decision\", \"ADLC: not fixed\", \"ADLC: disputed\" and \"ADLC follow-ups\". Do not write those sections or list the findings yourself. The length rules skip them. Keep the pull request a draft, whatever the owner's pullRequest.draft setting: the run leaves design changes (R1) for the owner to decide. Never run `gh pr ready`; the owner marks it ready."
         );
+        // The owner kept the design change as built: the pull request was ready at the last
+        // feedback round, which knew R1. The instruction leaves the draft state alone, also for
+        // the early draft and whatever the setting.
+        std::fs::write(
+            dir.join(crate::reopen::ROUND_FILE),
+            json!({"schema": crate::reopen::ROUND_SCHEMA, "round": 1, "items": [],
+                "draftAtReopen": false, "decisionsAtReopen": ["R1"]})
+            .to_string(),
+        )
+        .unwrap();
+        let kept = " Do not change the draft state of the pull request: the owner marked it ready to keep the design changes (R1) as built.";
+        let text = instruction(&dir, "Run `gh pr create --head x`.".into(), true);
+        assert!(text.starts_with("Run `gh pr create --head x`."), "{text}");
+        assert!(text.ends_with(kept), "{text}");
+        std::fs::write(
+            dir.join("early-draft.json"),
+            json!({"schema": "adlc.early-draft/1",
+                "pull": {"number": 7, "url": "https://example.test/pull/7", "author": "writer"}})
+            .to_string(),
+        )
+        .unwrap();
+        for setting in [true, false] {
+            let text = instruction(&dir, "Open it.".into(), setting);
+            assert!(text.contains("--body-file <body file>`. Never"), "{text}");
+            assert!(text.ends_with(kept), "{text}");
+        }
     }
 
     #[test]

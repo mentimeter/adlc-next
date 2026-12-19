@@ -1828,6 +1828,8 @@ pub const SPECS: &[Spec] = &[
         file: "review/design-changes.jsonl",
         id_prefix: "design-changes.",
         fields: &[
+            req("spec", Ty::NonEmptyStr),
+            req("decisions", Ty::Obj),
             req("verdicts", Ty::List),
             opt("plan", Ty::Bool),
             opt("planError", Ty::Bool),
@@ -1854,17 +1856,24 @@ pub const SPECS: &[Spec] = &[
                     opt("decisions", Ty::Count),
                     opt("needsPerson", Ty::Count),
                     opt("notFixed", Ty::StrList),
+                    opt("ownerDecisions", Ty::Count),
                     opt("error", Ty::NonEmptyStr),
                 ],
                 "expect",
             )?;
             let error = v["expect"].get("error").is_some();
-            let pass = ["fixer", "decisions", "needsPerson", "notFixed"]
-                .iter()
-                .all(|key| v["expect"].get(*key).is_some());
+            let pass = [
+                "fixer",
+                "decisions",
+                "needsPerson",
+                "notFixed",
+                "ownerDecisions",
+            ]
+            .iter()
+            .all(|key| v["expect"].get(*key).is_some());
             if error == pass {
                 return Err(
-                    "expect: give error, or fixer, decisions, needsPerson and notFixed, never both"
+                    "expect: give error, or fixer, decisions, needsPerson, notFixed and ownerDecisions, never both"
                         .into(),
                 );
             }

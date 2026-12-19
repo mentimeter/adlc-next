@@ -882,12 +882,25 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
                 })
             };
             packet.review_findings = known(&|v| v.verdict == Verdict::Confirmed);
-            // A second opinion must not raise a design change again: the owner decides it.
-            packet.owner_decisions = known(&verify::Decision::owner_decision);
+            // A second opinion must not raise a design change again, with an accepted witness
+            // (the owner decides it) or not (the run leaves it not fixed).
+            let accepted = known(&verify::Decision::owner_decision);
+            packet.owner_decisions = known(&|v| v.verdict == Verdict::DesignChange)
+                .into_iter()
+                .map(|finding| crate::packet::OwnerDecision {
+                    status: if accepted.iter().any(|a| a.id == finding.id) {
+                        "left for the owner"
+                    } else {
+                        "not fixed"
+                    }
+                    .into(),
+                    finding,
+                })
+                .collect();
             for finding in packet
                 .review_findings
                 .iter_mut()
-                .chain(&mut packet.owner_decisions)
+                .chain(packet.owner_decisions.iter_mut().map(|d| &mut d.finding))
             {
                 finding.text = crate::scrub::evidence_text(&crate::scrub::scrub(&finding.text));
             }
@@ -1601,9 +1614,8 @@ fn conclude(ctx: &StepContext, state: &mut State) -> Result<Action> {
     }
     state::write(ctx.run_dir, &ctx.kind.file("-findings.json"), &findings)?;
     // The verifier is offered `design-change` only when a witness can quote an approved plan.
-    state.design_changes = ctx
-        .covered
-        .is_some_and(|read| matches!(read(), Ok(Some(_))));
+    // A plan that the core cannot read still offers it: the witness check then refuses.
+    state.design_changes = ctx.covered.is_some_and(|read| !matches!(read(), Ok(None)));
     // Leave any prior verdict reply untouched. The verifier must change it
     // from this snapshot and use this round's finding ids.
     state.to = crate::snapshot::tree_in(ctx.top, Some(ctx.run_dir))?;

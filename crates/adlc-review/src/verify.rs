@@ -232,18 +232,25 @@ fn spaced(text: &str) -> String {
 }
 
 /// Whether `quote` is in `text` at word bounds: a letter or digit at an end of the quote is not
-/// next to another letter or digit in `text`.
+/// next to another letter or digit in `text`. Each place where the quote starts counts, so an
+/// occurrence inside a word does not hide a later one at word bounds.
+///
+/// `adlc_ticket::plan` has a private match of whole words for decision answers. It needs a
+/// non-word neighbour at both ends, also where the quote ends in a mark, and it checks only
+/// occurrences that do not overlap, so this check does not reuse it.
 fn contains_words(text: &str, quote: &str) -> bool {
     let word = |ch: Option<char>| ch.is_some_and(char::is_alphanumeric);
     let starts_word = word(quote.chars().next());
     let ends_word = word(quote.chars().last());
-    text.match_indices(quote).any(|(at, _)| {
-        let before = text[..at].chars().next_back();
-        let after = text[at + quote.len()..].chars().next();
-        let cut_before = starts_word && word(before);
-        let cut_after = ends_word && word(after);
-        !cut_before && !cut_after
-    })
+    text.char_indices()
+        .filter(|(at, _)| text[*at..].starts_with(quote))
+        .any(|(at, _)| {
+            let before = text[..at].chars().next_back();
+            let after = text[at + quote.len()..].chars().next();
+            let cut_before = starts_word && word(before);
+            let cut_after = ends_word && word(after);
+            !cut_before && !cut_after
+        })
 }
 
 /// Whether `quote` is in one section of the covered plan, or in one decision answer, at word
@@ -288,7 +295,13 @@ pub fn check_witness(witness: Option<&Value>, plan: Plan) -> std::result::Result
             ));
         }
     }
-    if witness.approved.split_whitespace().count() < MIN_QUOTE_WORDS {
+    // A word holds a letter or a digit, so marks such as `| --- |` do not count.
+    let words = witness
+        .approved
+        .split_whitespace()
+        .filter(|word| word.chars().any(char::is_alphanumeric))
+        .count();
+    if words < MIN_QUOTE_WORDS {
         return Err(format!(
             "the approved quote has fewer than {MIN_QUOTE_WORDS} words"
         ));

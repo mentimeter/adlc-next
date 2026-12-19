@@ -80,7 +80,9 @@ with the verifier's reason, to one human review of the whole pull request.
   dismissal of a high finding can reach the pull request. The Disputed group names it there, with the verifier's
   reason, so the reviewer can find it.
 - A run no longer waits mid-review for the owner. The owner's time moves to the pull request review.
-- The `needsPerson` count of a review statement is always 0.
+- No verdict waits for a person during the run. The `needsPerson` count of a review statement counts only the
+  design changes with an accepted witness, which the owner decides on the pull request after the run (contract §6,
+  "Review: design changes").
 - A person can name a finding by its id, for example to ask for a fix in a later feedback round. The ids stay the
   same across later certificates of the run, so such a request keeps its meaning.
 - The Not fixed group has a place for findings that a later rule leaves unfixed, such as a fix that the run reverts.

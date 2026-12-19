@@ -653,14 +653,19 @@ fn fixer_reply_vectors_pass() {
 #[test]
 fn design_change_vectors_pass() {
     use serde_json::json;
-    let spec = "# Ready\n\n## Intent\nExport each report as a CSV file on request.\n\n## Done when\n- A request for a report gives its CSV file.\n\n## Behavior choices\n- The export keeps no stored state.\n- It runs inside the request.\n\n## Out of scope\n- Scheduled exports.\n\n---\n\n## Appendix\nStream the rows with a buffered writer.\n\n### Checks\nCheck 1: `git --version`\n";
-    let mut covered = adlc_ticket::approval::covered(&adlc_ticket::spec::parse(spec).unwrap(), &[]);
-    covered.decisions = vec![("D1".into(), "Keep the CSV columns in report order.".into())];
     let vectors = include_str!("../../../../conformance/vectors/review/design-changes.jsonl");
     for line in vectors.lines() {
         let v: serde_json::Value = serde_json::from_str(line).unwrap();
         let id = v["id"].as_str().unwrap();
         let verdicts = v["verdicts"].as_array().unwrap();
+        let spec = adlc_ticket::spec::parse(v["spec"].as_str().unwrap()).unwrap();
+        let mut covered = adlc_ticket::approval::covered(&spec, &[]);
+        covered.decisions = v["decisions"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(id, answer)| (id.clone(), answer.as_str().unwrap().to_string()))
+            .collect();
         let repo = Repo::default();
         let lines: String = (1..=verdicts.len())
             .map(|n| format!("change {n}\n"))
@@ -675,7 +680,6 @@ fn design_change_vectors_pass() {
             (serde_json::Value::Bool(false), _) => Ok(None),
             _ => Ok(Some(covered.clone())),
         };
-        let readable = v["plan"] != false && v["planError"] != true;
         let advance = || {
             step::advance_with_tests(
                 &Context {
@@ -707,9 +711,6 @@ fn design_change_vectors_pass() {
             .map(|f| f.id)
             .collect();
         assert_eq!(ids.len(), verdicts.len(), "{id}");
-        // The verifier is offered the verdict only when a witness can quote an approved plan.
-        let brief = step::dispatch(&repo.dir).unwrap().unwrap().brief;
-        assert_eq!(brief.contains("design-change"), readable, "{id}");
         let reply: Vec<serde_json::Value> = ids
             .iter()
             .zip(verdicts)
@@ -817,9 +818,16 @@ fn design_change_vectors_pass() {
         let known = |key: &str| packet[key].as_array().map_or(0, Vec::len) as u64;
         assert_eq!(
             known("owner_decisions"),
-            v["expect"]["decisions"].as_u64().unwrap(),
+            v["expect"]["ownerDecisions"].as_u64().unwrap(),
             "{id}"
         );
+        let left = packet["owner_decisions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|d| d["status"] == "left for the owner")
+            .count() as u64;
+        assert_eq!(left, v["expect"]["decisions"].as_u64().unwrap(), "{id}");
         assert_eq!(known("review_findings"), fixer as u64, "{id}");
     }
 }

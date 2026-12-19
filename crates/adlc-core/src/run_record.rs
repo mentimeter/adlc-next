@@ -268,8 +268,8 @@ pub fn build(st: &RunState) -> Value {
 
 /// Takes the run's current review findings that it does not fix into `st`, for the record.
 /// `finishing` leaves out the findings of the pending feedback round, as its certificate does.
-pub(crate) fn refresh_follow_ups(st: &mut RunState, top: &Path, dir: &Path, finishing: bool) {
-    st.follow_ups = crate::review_findings::record_entries(top, dir, finishing);
+pub(crate) fn refresh_follow_ups(st: &mut RunState, dir: &Path, finishing: bool) {
+    st.follow_ups = crate::review_findings::record_entries(dir, finishing);
 }
 
 /// Whether the record would have an entry without its `stats`. A record with no other entry is
@@ -1207,7 +1207,7 @@ pub(crate) fn after_stop(repo: &crate::git::Repo, st: &mut RunState) {
         let _ = crate::state::append_log(&dir, &event);
         return;
     }
-    refresh_follow_ups(st, &repo.top, &dir, false);
+    refresh_follow_ups(st, &dir, false);
     match write(&repo.top, st) {
         Ok(commit) => {
             event["outcome"] = json!(if commit.is_some() {
