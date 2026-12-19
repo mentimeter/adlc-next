@@ -7040,8 +7040,8 @@ fn advance_main(run: &Run, files: &[(&str, &str)]) -> String {
     git(&upstream.0, &["rev-parse", "HEAD"])
 }
 
-/// A behaviour change at build with its build work committed, whose base gate enforces.
-fn move_at_build() -> Run {
+/// An approved behaviour change at test-first, with no test committed, whose base gate enforces.
+fn move_at_test_first() -> Run {
     EXTRA_CONFIG.with(|extra| {
         extra
             .borrow_mut()
@@ -7049,6 +7049,12 @@ fn move_at_build() -> Run {
     });
     let run = Run::behavior_change_open();
     EXTRA_CONFIG.with(|extra| extra.borrow_mut().clear());
+    run
+}
+
+/// A behaviour change at build with its build work committed, whose base gate enforces.
+fn move_at_build() -> Run {
+    let run = move_at_test_first();
     run.repo.commit("tests/expected.rs", MINIMAL_TEST);
     assert_eq!(run.call(&["done"])["step"], "build");
     run.repo
@@ -7251,9 +7257,10 @@ fn a_move_from_the_core_page_moves_the_run_once() {
     assert_eq!(replay["ok"], false, "{replay}");
 }
 
-/// An approved run moves onto a newer base from build and from a later step before the
-/// certificate, also when the newer base changes `.adlc/config.json` (contract §7.1, "Move an
-/// approved run onto a newer base"). Each moved run proves again and passes the gate.
+/// An approved run moves onto a newer base from test-first before its first pass, from build and
+/// from a later step before the certificate, also when the newer base changes
+/// `.adlc/config.json` (contract §7.1, "Move an approved run onto a newer base"). Each moved run
+/// proves again and passes the gate.
 #[test]
 fn a_moved_run_proves_again_on_the_newer_base_and_passes_gate() {
     if fixture::isolated(
@@ -7268,17 +7275,25 @@ fn a_moved_run_proves_again_on_the_newer_base_and_passes_gate() {
         ("at build", "build", false),
         ("at build, with a newer config", "build", true),
         ("at mutation", "mutation", false),
+        ("at test-first, with no pass", "test-first", false),
     ] {
         moved_run_case(name, open, config, NEWER);
     }
 }
 
 fn moved_run_case(name: &str, open: &str, config: bool, newer: &str) {
-    let mut run = move_at_build();
+    // Before the first test-first pass, the run has no build work to hold back.
+    let holds = open != "test-first";
+    let mut run = if holds {
+        move_at_build()
+    } else {
+        move_at_test_first()
+    };
     if open == "mutation" {
         assert_eq!(run.call(&["done"])["step"], "static-checks", "{name}");
         assert_eq!(run.call(&["done"])["step"], "mutation", "{name}");
     }
+    assert_eq!(run.call(&["next"])["step"], open, "{name}");
     let head = run.repo.head();
     let mut upstream = vec![
         (
@@ -7318,13 +7333,16 @@ fn moved_run_case(name: &str, open: &str, config: bool, newer: &str) {
     let worktree = std::path::PathBuf::from(moved["worktree"].as_str().unwrap());
     let boundary = moved["boundary"].as_str().unwrap().to_owned();
     // The source checkout keeps its files; only its HEAD left the branch.
-    assert_eq!(
-        std::fs::read_to_string(run.repo.0.join("src/lib.rs")).unwrap(),
-        "pub fn answer() -> u32 { 42 }\n"
-    );
+    if holds {
+        assert_eq!(
+            std::fs::read_to_string(run.repo.0.join("src/lib.rs")).unwrap(),
+            "pub fn answer() -> u32 { 42 }\n"
+        );
+    }
     assert!(!on_branch(&run.repo.0));
     assert_eq!(git(&run.repo.0, &["rev-parse", "HEAD"]), head);
-    // The branch waits at the replayed freeze, on the newer base, in the new worktree.
+    // The branch waits at the replayed freeze, on the newer base, in the new worktree. Before
+    // the first freeze, the branch takes all the replayed commits.
     assert_eq!(
         git(&run.repo.0, &["rev-parse", "refs/heads/change"]),
         boundary
@@ -7356,7 +7374,25 @@ fn moved_run_case(name: &str, open: &str, config: bool, newer: &str) {
         published
     );
     let state = run.state();
-    let held = state["baseMove"]["held"].as_str().unwrap().to_owned();
+    let held = state["baseMove"]["held"].as_str().map(str::to_owned);
+    assert_eq!(held.is_some(), holds, "{name}: {state}");
+    if !holds {
+        // The branch holds every run commit, replayed.
+        assert_eq!(
+            git(
+                &run.repo.0,
+                &["rev-list", "--count", &format!("{to}..{boundary}")]
+            ),
+            git(
+                &run.repo.0,
+                &["rev-list", "--count", &format!("{}..{head}", run.base)]
+            )
+        );
+        assert!(
+            git(&run.repo.0, &["for-each-ref", "refs/adlc-next/moved/"]).is_empty(),
+            "{name}: a move before the first freeze holds no work"
+        );
+    }
     assert_eq!(
         state["rebases"].as_array().unwrap().last().unwrap()["by"],
         "owner"
@@ -7368,7 +7404,7 @@ fn moved_run_case(name: &str, open: &str, config: bool, newer: &str) {
     // The run refuses agent operations in the source checkout.
     let wrong = run.call(&["next"]);
     assert_eq!(wrong["refusal"]["code"], "move-wrong-checkout", "{wrong}");
-    // A second move refuses: the run is no longer at build.
+    // A second move refuses: the run is back at plan-approval.
     let again = move_run(&worktree);
     assert_eq!(again["refusal"]["code"], "move-step", "{again}");
 
@@ -7402,6 +7438,10 @@ fn moved_run_case(name: &str, open: &str, config: bool, newer: &str) {
         packet = run.call(&["done"]);
     }
     assert_eq!(packet["step"], "test-first", "{packet}");
+    if !holds {
+        std::fs::create_dir_all(run.repo.0.join("tests")).unwrap();
+        run.repo.commit("tests/expected.rs", MINIMAL_TEST);
+    }
     let proved = run.call(&["done"]);
     assert_eq!(proved["step"], "build", "{name}: {proved}");
     // After the move, the run reads the newer base's config.
@@ -7412,13 +7452,20 @@ fn moved_run_case(name: &str, open: &str, config: bool, newer: &str) {
         config,
         "{name}: {proved}"
     );
-    assert!(
+    assert_eq!(
         proved["notice"]
             .as_str()
             .is_some_and(|notice| notice.contains("put back the run's build work")),
-        "{proved}"
+        holds,
+        "{name}: {proved}"
     );
-    assert_eq!(run.repo.head(), held);
+    match held {
+        Some(held) => assert_eq!(run.repo.head(), held),
+        None => {
+            run.repo
+                .commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
+        }
+    }
     git(
         &run.repo.0,
         &[

@@ -2580,6 +2580,12 @@ fn mutation_without_mutants_passes_only_after_a_failing_test_proof() {
         ("test-report", proof("test-report"), true, true),
         ("no-test-report", proof("no-test-report"), true, true),
         (
+            "new-failure-on-red-base",
+            proof("new-failure-on-red-base"),
+            true,
+            true,
+        ),
+        (
             "config-only-no-test",
             proof("config-only-no-test"),
             true,

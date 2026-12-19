@@ -3902,7 +3902,7 @@ fn checks_of_spec(spec: &str, command: &str) -> Vec<String> {
 
 /// Whether the run's last passing `test-first` or `base-proof` showed that its tests fail
 /// without the change. `base-proof` always writes `base-proof.json`, and a failing-test
-/// proof has kind `test-report` or `no-test-report`. `test-first` clears that file and
+/// proof has kind `test-report`, `no-test-report` or `new-failure-on-red-base`. `test-first` clears that file and
 /// `no-test-proof.json` when it starts. On a pass it writes `no-test-proof.json` when no
 /// failing test was needed, and `base-proof.json` when it proved the tests on a base. With
 /// neither file, it proved that the tests fail at HEAD, unless the run needs no tests.
@@ -3915,7 +3915,7 @@ fn test_proven(ctx: &Ctx) -> bool {
             proof["schema"] == "adlc.base-proof/1"
                 && matches!(
                     proof["kind"].as_str(),
-                    Some("test-report" | "no-test-report")
+                    Some("test-report" | "no-test-report" | crate::base_proof::RED_BASE_KIND)
                 )
         }),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {

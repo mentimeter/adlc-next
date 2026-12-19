@@ -22,6 +22,35 @@ pub struct RunResult {
     pub no_test_ran: bool,
 }
 
+/// The proof kind when Run A fails on a red base and Run B fails a test that Run A did not
+/// (contract §6, "`base-proof`: a red base").
+pub const RED_BASE_KIND: &str = "new-failure-on-red-base";
+
+/// The failed tests that Run A and Run B name. `None` when a run does not name its failed
+/// tests in full, or when Run B stopped at another command than Run A.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Named<'a> {
+    pub run_a: Option<&'a [String]>,
+    pub run_b: Option<&'a [String]>,
+}
+impl Named<'_> {
+    /// Whether Run A names its failed tests, so Run B runs on the red base.
+    fn base_named(self) -> bool {
+        self.run_a.is_some_and(|a| !a.is_empty())
+    }
+    /// Whether Run B fails each test that failed in Run A, and also a test that did not. A
+    /// runner that stops at its first failed unit reaches no further in Run B than in Run A,
+    /// so the other test also ran on the base and passed there.
+    fn new_failure(self) -> bool {
+        let (Some(a), Some(b)) = (self.run_a, self.run_b) else {
+            return false;
+        };
+        !a.is_empty()
+            && a.iter().all(|name| b.contains(name))
+            && b.iter().any(|name| !a.contains(name))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Decision {
     Proof(&'static str),
@@ -91,8 +120,9 @@ pub fn decide_with_head(
     a: RunResult,
     b: RunResult,
     c: Option<(RunResult, RunResult)>,
+    named: Named,
 ) -> Decision {
-    let decision = decide(tests_required, test_count, a, b);
+    let decision = decide(tests_required, test_count, a, b, named);
     if !matches!(decision, Decision::Proof(_)) {
         return decision;
     }
@@ -114,8 +144,15 @@ pub fn decide_with_head(
     decision
 }
 
-/// Pure outcome table, shared with the in-process conformance vectors.
-pub fn decide(tests_required: bool, test_count: usize, a: RunResult, b: RunResult) -> Decision {
+/// Pure outcome table, shared with the in-process conformance vectors. On a red base, Run B
+/// runs only when Run A names its failed tests (`named`).
+pub fn decide(
+    tests_required: bool,
+    test_count: usize,
+    a: RunResult,
+    b: RunResult,
+    named: Named,
+) -> Decision {
     if !tests_required {
         return Decision::Proof("no-tests-required");
     }
@@ -128,8 +165,11 @@ pub fn decide(tests_required: bool, test_count: usize, a: RunResult, b: RunResul
             Exit::Signal => return Decision::Refuse("base-proof-signal"),
             Exit::Code(_) => {}
         }
-        // Run B must not run when the base command fails.
+        // Run B runs on a failed base only when Run A names the tests that failed.
         if index == 0 && a.exit != Exit::Code(0) {
+            if a.reported_test_failure && named.base_named() {
+                continue;
+            }
             return Decision::Refuse(if a.reported_test_failure {
                 "base-proof-base-red"
             } else if a.no_test_ran {
@@ -138,6 +178,13 @@ pub fn decide(tests_required: bool, test_count: usize, a: RunResult, b: RunResul
                 "base-proof-command-failed"
             });
         }
+    }
+    if a.exit != Exit::Code(0) {
+        return if b.exit != Exit::Code(0) && named.new_failure() {
+            Decision::Proof(RED_BASE_KIND)
+        } else {
+            Decision::Refuse("base-proof-base-red")
+        };
     }
     if b.exit == Exit::Code(0) {
         Decision::Refuse("base-proof-passes-on-base")
@@ -163,16 +210,22 @@ pub struct Proof {
     run_b: Option<i32>,
     run_c: Option<(i32, i32)>,
     kind: &'static str,
+    /// The failed tests of Run A, for a proof on a red base.
+    base_failures: Vec<String>,
 }
 impl Proof {
     pub fn evidence(&self) -> Value {
         let scrub = |s: &str| adlc_evidence::scrub(s, &[]);
-        json!({"schema":"adlc.base-proof/1", "base":self.base, "head":self.head,
+        let mut evidence = json!({"schema":"adlc.base-proof/1", "base":self.base, "head":self.head,
             "command":self.command.as_deref().map(scrub),
             "scope":self.scope,
             "testPaths":self.tests.iter().take(200).map(|p| scrub(p)).collect::<Vec<_>>(),
             "testPathCount":self.tests.len(), "runA":self.run_a, "runB":self.run_b,
-            "runC":self.run_c.map(|(base, with_tests)| json!({"base":base,"withTests":with_tests})), "kind":self.kind})
+            "runC":self.run_c.map(|(base, with_tests)| json!({"base":base,"withTests":with_tests})), "kind":self.kind});
+        if self.kind == RED_BASE_KIND {
+            evidence["baseFailures"] = self.base_failures.iter().map(|name| scrub(name)).collect();
+        }
+        evidence
     }
 }
 
@@ -204,7 +257,7 @@ pub(crate) fn test_first(
     let head = tree::resolve(ctx.top, "HEAD")?;
     let mut tree = tree::Tree::new(ctx.top, &base, &head, tests)?;
     tree.validate_tests(tests)?;
-    let (a, b, kind) = run_ab(ctx, "test-first", &mut tree, tests, &selected.commands())?;
+    let runs = run_ab(ctx, "test-first", &mut tree, tests, &selected.commands())?;
     tree.validate_tests(tests)?;
     Ok(Proof {
         base,
@@ -212,10 +265,11 @@ pub(crate) fn test_first(
         command: Some(selected.label()),
         scope: scrubbed_scope(selected),
         tests: tests.to_vec(),
-        run_a: exit_code(a.exit),
-        run_b: exit_code(b.exit),
+        run_a: exit_code(runs.a.exit),
+        run_b: exit_code(runs.b.exit),
         run_c: None,
-        kind,
+        kind: runs.kind,
+        base_failures: Vec::new(),
     })
 }
 
@@ -348,16 +402,50 @@ fn whole_output(limits: &command::Limits) -> Option<String> {
     (bytes.len() < command::LOG_BYTES).then(|| String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// The results of Run A and Run B, with the failed tests that each names in full.
+struct Runs {
+    a: RunResult,
+    b: RunResult,
+    kind: &'static str,
+    failed_a: Option<Vec<String>>,
+    failed_b: Option<Vec<String>>,
+}
+impl Runs {
+    fn named(&self) -> Named<'_> {
+        Named {
+            run_a: self.failed_a.as_deref(),
+            run_b: self.failed_b.as_deref(),
+        }
+    }
+}
+
+/// The failed tests that the log of command `id` at `step` names, when the log is whole and
+/// names fewer tests than the record keeps (contract §6, "`base-proof`: a red base").
+fn named_in_full(ctx: &Ctx, step: &str, id: &str) -> Option<Vec<String>> {
+    let path = ctx
+        .run_dir
+        .join("output")
+        .join(step)
+        .join(format!("{id}.log"));
+    let bytes = command::read_regular(&path).ok()?;
+    if bytes.len() >= command::LOG_BYTES {
+        return None;
+    }
+    let names = crate::failed_tests::names(&String::from_utf8_lossy(&bytes));
+    (!names.is_empty() && names.len() < crate::failed_tests::NAMES_LIMIT).then_some(names)
+}
+
 fn run_ab(
     ctx: &Ctx,
     step: &str,
     tree: &mut tree::Tree,
     tests: &[String],
     commands: &[&str],
-) -> Result<(RunResult, RunResult, &'static str), PackError> {
+) -> Result<Runs, PackError> {
     let (a, first_stderr_line, a_id) = run_in_tree(ctx, step, tree, "run-a", commands)?;
+    let mut failed_a = None;
     if a.exit != Exit::Code(0) {
-        let decision = decide(true, tests.len(), a, a);
+        let decision = decide(true, tests.len(), a, a, Named::default());
         let no_test_ran = decision == Decision::Refuse("base-proof-no-test-ran");
         if no_test_ran || decision == Decision::Refuse("base-proof-command-failed") {
             // When tests ran, the test-first base check keeps its existing fallback behavior.
@@ -401,26 +489,56 @@ fn run_ab(
             }
             return Err(error);
         }
-        // Only the `base-proof` step names the failed base tests: the exported base check
-        // at `test-first` keeps its own refusal (contract §6, "`base-proof`: outcomes").
-        if step == "base-proof" {
-            return Err(base_red(ctx, step, &a_id, commands, decision));
+        // Only the `base-proof` step names the failed base tests and runs Run B on a red
+        // base: the exported base check at `test-first` keeps its own refusal (contract §6,
+        // "`base-proof`: outcomes").
+        if step != "base-proof" {
+            decision.accepted()?;
         }
-        decision.accepted()?;
+        if decision == Decision::Refuse("base-proof-base-red") {
+            failed_a = named_in_full(ctx, step, &a_id);
+        }
+        if failed_a.is_none() {
+            return Err(base_red(ctx, step, &a_id, commands, decision, false));
+        }
     }
     tree.verify_tree(tests, false)?;
     tree.fresh()?;
     tree.overlay(tests)?;
-    let (b, _, _) = run_in_tree(ctx, step, tree, "run-b", commands)?;
+    let (b, _, b_id) = run_in_tree(ctx, step, tree, "run-b", commands)?;
     tree.verify_tree(tests, true)?;
-    let kind = decide(true, tests.len(), a, b).accepted()?;
-    Ok((a, b, kind))
+    // Run A's names cover only the command where it stopped.
+    let failed_b = (failed_a.is_some() && b_id.strip_prefix("run-b") == a_id.strip_prefix("run-a"))
+        .then(|| named_in_full(ctx, step, &b_id))
+        .flatten();
+    let runs = Runs {
+        a,
+        b,
+        kind: "",
+        failed_a,
+        failed_b,
+    };
+    let decision = decide(true, tests.len(), a, b, runs.named());
+    if decision == Decision::Refuse("base-proof-base-red") {
+        return Err(base_red(ctx, step, &a_id, commands, decision, true));
+    }
+    Ok(Runs {
+        kind: decision.accepted()?,
+        ..runs
+    })
 }
 
 /// The refusal when Run A failed with a reported test failure. It names the failed tests of
 /// the base run and its full log, and saves them as the failed tests of `step` (contract §6,
 /// "`base-proof`: outcomes").
-fn base_red(ctx: &Ctx, step: &str, a_id: &str, commands: &[&str], decision: Decision) -> PackError {
+fn base_red(
+    ctx: &Ctx,
+    step: &str,
+    a_id: &str,
+    commands: &[&str],
+    decision: Decision,
+    ran_b: bool,
+) -> PackError {
     let mut error = match decision.accepted() {
         Err(error) => error,
         Ok(_) => return error("The base run failed, but the core read it as proof."),
@@ -458,6 +576,12 @@ fn base_red(ctx: &Ctx, step: &str, a_id: &str, commands: &[&str], decision: Deci
                 .collect::<Vec<_>>()
                 .join(", ")
         ));
+    }
+    if ran_b {
+        error.message.push_str(
+            " With the branch's tests, the base did not fail each of these tests and one more named test, so it proves nothing.",
+        );
+        error.next = "Commit a test that fails without the change and is not one of these, then call done. Or rebase onto a green base and start a new run, or ask the owner to stop this run with the `confirm` action, kind `stop`.".into();
     }
     if path.is_file() {
         let shown = path.strip_prefix(ctx.top).unwrap_or(&path);
@@ -576,6 +700,7 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
         run_b: None,
         run_c: None,
         kind: "no-tests-required",
+        base_failures: Vec::new(),
     };
     let head_run = if let Some(work) = &ctx.retroactive {
         if work.intent_source == "request" && work.extra_work {
@@ -643,7 +768,7 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
         no_test_ran: false,
     };
     if proof.tests.is_empty() {
-        decide(true, 0, dummy, dummy).accepted()?;
+        decide(true, 0, dummy, dummy, Named::default()).accepted()?;
     }
     if !has_live_test {
         return Err(PackError::new(
@@ -660,21 +785,30 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     tree.validate_tests(&proof.tests)?;
     // A command that edits the tests it runs cannot prove them.
     let frozen = test_record::freeze_with_deletions(ctx.top, &proof.tests)?;
-    let (a, b, kind) = run_ab(ctx, "base-proof", &mut tree, &proof.tests, &commands)?;
-    proof.kind = kind;
+    let runs = run_ab(ctx, "base-proof", &mut tree, &proof.tests, &commands)?;
+    let (a, b) = (runs.a, runs.b);
+    proof.kind = runs.kind;
     if let Some((head, tests)) = head_run {
         let mut tree = tree::Tree::new(ctx.top, head, &proof.head, &tests)?;
         tree.validate_tests(&tests)?;
         let (c1, _, _) = run_in_tree(ctx, "base-proof", &tree, "run-c1", &commands)?;
         if c1.exit != Exit::Code(0) {
-            decide_with_head(true, proof.tests.len(), a, b, Some((c1, dummy))).accepted()?;
+            decide_with_head(
+                true,
+                proof.tests.len(),
+                a,
+                b,
+                Some((c1, dummy)),
+                runs.named(),
+            )
+            .accepted()?;
         }
         tree.verify_tree(&tests, false)?;
         tree.fresh()?;
         tree.overlay(&tests)?;
         let (c2, _, _) = run_in_tree(ctx, "base-proof", &tree, "run-c2", &commands)?;
         tree.verify_tree(&tests, true)?;
-        decide_with_head(true, proof.tests.len(), a, b, Some((c1, c2))).accepted()?;
+        decide_with_head(true, proof.tests.len(), a, b, Some((c1, c2)), runs.named()).accepted()?;
         tree.validate_tests(&tests)?;
         if let (Exit::Code(base), Exit::Code(with_tests)) = (c1.exit, c2.exit) {
             proof.run_c = Some((base, with_tests));
@@ -685,6 +819,9 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     test_record::lock_ticket(ctx.top, ctx.folder, ctx.run_dir)?;
     proof.run_a = exit_code(a.exit);
     proof.run_b = exit_code(b.exit);
+    if proof.kind == RED_BASE_KIND {
+        proof.base_failures = runs.failed_a.unwrap_or_default();
+    }
     Ok(proof)
 }
 fn error(message: impl Into<String>) -> PackError {

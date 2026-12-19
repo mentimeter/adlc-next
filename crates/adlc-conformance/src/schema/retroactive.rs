@@ -208,6 +208,7 @@ pub(super) fn proof(v: &Value) -> Result<(), String> {
                 req("timeout", Ty::Bool),
                 req("reportedTestFailure", Ty::Bool),
                 opt("noTestRan", Ty::Bool),
+                opt("failedTests", Ty::StrList),
             ],
             "run",
         )?;
@@ -237,6 +238,7 @@ pub(super) fn proof(v: &Value) -> Result<(), String> {
                     "no-test-report",
                     "no-tests-required",
                     "config-only-no-test",
+                    "new-failure-on-red-base",
                 ]),
             ),
         ],

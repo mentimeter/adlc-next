@@ -3626,6 +3626,8 @@ mod done_running_tests {
             assert_eq!(reply["ok"], true, "{reply}");
             let check = &reply["runningCheck"];
             assert_eq!(check["step"], "build", "{reply}");
+            // No earlier passing check of `build` is recorded, so the core gives no estimate.
+            assert!(check.get("estimate").is_none(), "{reply}");
             // A cancel never ends the process that asks: only another core process can.
             let cancel = ask(&engine, json!({"op":"cancel","session":"s-1"}));
             assert_eq!(cancel["ok"], true, "{cancel}");
@@ -3714,6 +3716,35 @@ mod done_running_tests {
         assert!(reply.get("runningCheck").is_none(), "{reply}");
         let view = crate::dashboard::collect(&top, None, false, now_millis()).unwrap();
         assert!(view.runs[0].running_check.is_none());
+        // A passing check records its time. A later check of the same step gets an estimate
+        // from it; a check of another step gets none.
+        let (top, engine, dir, run) = started("done-running-estimate");
+        let notes = top
+            .join(".adlc/changes")
+            .join(state::folder_in_dir(&dir, &run));
+        std::fs::create_dir_all(&notes).unwrap();
+        std::fs::write(notes.join("stub-one.md"), "done\n").unwrap();
+        let passed = ask(
+            &engine,
+            json!({"op":"done","session":"s-1","step":"stub-one"}),
+        );
+        assert_eq!(passed["step"], "stub-two", "{passed}");
+        for (step, samples) in [("stub-one", json!(1)), ("stub-two", Value::Null)] {
+            let lock = state::lock(&dir).unwrap();
+            let mut marker = crate::done_running::Marker::begin(&dir, "s-1", Some(step));
+            let reply = ask(&engine, json!({"op":"status","session":"s-1"}));
+            let estimate = &reply["runningCheck"]["estimate"];
+            assert_eq!(estimate["samples"], samples, "{step}: {reply}");
+            if samples.is_number() {
+                assert!(
+                    estimate["leftMs"].as_u64() <= estimate["ms"].as_u64(),
+                    "{reply}"
+                );
+            }
+            marker.complete();
+            drop(marker);
+            drop(lock);
+        }
     }
 
     /// A sibling worktree's non-Claude `turn-ended` for a session whose run is busy (with or
