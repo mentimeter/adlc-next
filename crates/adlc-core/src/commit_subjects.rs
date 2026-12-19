@@ -205,7 +205,8 @@ mod tests {
         let pattern = r#"{"commit":{"subjectPattern":"^(feat|fix)(\\(.+\\))?: "}}"#;
         // A row: the subjects after the base, whether the last commit was pushed, and the
         // subjects that the refusal names.
-        let rows: &[(&str, &str, &[&str], bool, &[&str])] = &[
+        type Row<'a> = (&'a str, &'a str, &'a [&'a str], bool, &'a [&'a str]);
+        let rows: &[Row] = &[
             (
                 "all match",
                 pattern,
