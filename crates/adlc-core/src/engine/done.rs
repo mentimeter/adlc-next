@@ -181,7 +181,7 @@ impl Engine {
         if st.eval {
             return Ok(None);
         }
-        crate::run_record::refresh_follow_ups(st, dir, true);
+        crate::run_record::refresh_follow_ups(st, &repo.top, dir, true);
         // The settings that can add time are kept with the stats (contract §7.2, "Run stats").
         if st.stats.is_none() || st.run_record.is_none() {
             crate::run_stats::log_slow_settings(repo, st, dir);
@@ -1583,7 +1583,8 @@ impl Engine {
                     if report.event == "certificate" {
                         learn_notice = unlearned;
                         // The findings that a feedback round picked leave the groups now.
-                        crate::review_findings::mark_fixed(&dir).map_err(|e| state_io(&dir, &e))?;
+                        crate::review_findings::mark_fixed(&repo.top, &dir)
+                            .map_err(|e| state_io(&dir, &e))?;
                     }
                     if !st.eval
                         && report.event == "certificate"

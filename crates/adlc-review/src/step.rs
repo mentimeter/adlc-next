@@ -165,10 +165,14 @@ pub struct Context<'a> {
     pub provider: Option<&'a dyn Provider>,
     /// The run's `review.autofix` level, fixed at run start.
     pub autofix: crate::config::Autofix,
-    /// The plan that the owner approved. The core checks the `approved` quote of each
-    /// `design-change` witness against it. Without it, no witness counts.
-    pub covered: Option<&'a adlc_ticket::approval::Covered>,
+    /// Reads the plan that the owner approved as it stands: `Ok(None)` when there is none, and
+    /// an error when the core cannot read it. The core checks the `approved` quote of each
+    /// `design-change` witness against it. Without a reader, no witness counts.
+    pub covered: Option<PlanReader<'a>>,
 }
+/// See [`Context::covered`]. The step calls it only when the verifier has work.
+pub type PlanReader<'a> =
+    &'a dyn Fn() -> std::result::Result<Option<adlc_ticket::approval::Covered>, String>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     Pass,
@@ -239,8 +243,8 @@ pub fn dispatch_kind(dir: &Path, kind: Kind) -> Result<Option<Handoff>> {
         }));
     }
     let (role, brief) = match state.phase {
-        Phase::Verifying => ("verifier", verify::BRIEF),
-        Phase::Fixing => ("fixer", crate::fix::BRIEF),
+        Phase::Verifying => ("verifier", verify::brief(state.design_changes)),
+        Phase::Fixing => ("fixer", crate::fix::BRIEF.to_string()),
         _ => return Ok(None),
     };
     let brief = brief
@@ -771,6 +775,7 @@ fn fresh(ctx: &StepContext) -> Result<State> {
         harness_model: None,
         pending_decisions: vec![],
         staged: vec![],
+        design_changes: false,
     })
 }
 fn passed(ctx: &StepContext, state: &mut State) -> Result<Action> {
@@ -863,22 +868,27 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
     let resolution = if ctx.kind == Kind::SecondOpinion {
         let review = state::load(ctx.run_dir)?;
         if state.round == 1 {
-            packet.review_findings = review.as_ref().map_or_else(Vec::new, |s| {
-                crate::findings::merge_duplicates(
-                    s.history
-                        .iter()
-                        .chain(&s.results)
-                        .flat_map(|r| &r.findings)
-                        .filter(|f| {
-                            s.verdicts
-                                .iter()
-                                .any(|v| v.id == f.id && v.verdict == Verdict::Confirmed)
-                        })
-                        .cloned()
-                        .collect(),
-                )
-            });
-            for finding in &mut packet.review_findings {
+            let known = |keep: &dyn Fn(&verify::Decision) -> bool| {
+                review.as_ref().map_or_else(Vec::new, |s| {
+                    crate::findings::merge_duplicates(
+                        s.history
+                            .iter()
+                            .chain(&s.results)
+                            .flat_map(|r| &r.findings)
+                            .filter(|f| s.verdicts.iter().any(|v| v.id == f.id && keep(v)))
+                            .cloned()
+                            .collect(),
+                    )
+                })
+            };
+            packet.review_findings = known(&|v| v.verdict == Verdict::Confirmed);
+            // A second opinion must not raise a design change again: the owner decides it.
+            packet.owner_decisions = known(&verify::Decision::owner_decision);
+            for finding in packet
+                .review_findings
+                .iter_mut()
+                .chain(&mut packet.owner_decisions)
+            {
                 finding.text = crate::scrub::evidence_text(&crate::scrub::scrub(&finding.text));
             }
         }
@@ -1590,6 +1600,10 @@ fn conclude(ctx: &StepContext, state: &mut State) -> Result<Action> {
         return Ok(Action::Pass);
     }
     state::write(ctx.run_dir, &ctx.kind.file("-findings.json"), &findings)?;
+    // The verifier is offered `design-change` only when a witness can quote an approved plan.
+    state.design_changes = ctx
+        .covered
+        .is_some_and(|read| matches!(read(), Ok(Some(_))));
     // Leave any prior verdict reply untouched. The verifier must change it
     // from this snapshot and use this round's finding ids.
     state.to = crate::snapshot::tree_in(ctx.top, Some(ctx.run_dir))?;
@@ -1636,7 +1650,21 @@ fn verify(ctx: &StepContext, state: &mut State) -> Result<Action> {
         format!("Invalid verifier JSON. Rewrite {filename} with strict verdicts and retry done.")
     })?;
     let findings: Vec<Finding> = state.verifier_findings();
-    let mut decisions = verify::parse_verdicts_against(&value, &findings, ctx.covered)
+    // The plan is read only for a reply that holds a design change.
+    let read = if value["verdicts"]
+        .as_array()
+        .is_some_and(|all| all.iter().any(|v| v["verdict"] == "design-change"))
+    {
+        ctx.covered.map_or(Ok(None), |read| read())
+    } else {
+        Ok(None)
+    };
+    let plan = match &read {
+        Ok(Some(covered)) => verify::Plan::Approved(covered),
+        Ok(None) => verify::Plan::None,
+        Err(_) => verify::Plan::Unreadable,
+    };
+    let mut decisions = verify::parse_verdicts(&value, &findings, plan)
         .map_err(|error| error.replace("review-verdicts.json", &filename))?;
     for decision in &mut decisions {
         decision.reason = crate::scrub::evidence_text(&decision.reason);

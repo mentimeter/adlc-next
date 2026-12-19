@@ -279,6 +279,9 @@ pub struct Packet {
     pub controls: Vec<crate::controls::Controls>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub review_findings: Vec<crate::findings::Finding>,
+    /// The design changes of `review` with an accepted witness. They are left for the owner.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub owner_decisions: Vec<crate::findings::Finding>,
     #[serde(default, skip_serializing_if = "Lint::is_empty")]
     pub lint: Lint,
     /// The built-in rule packs that the run base's choice leaves out. Their reviewer prose is
@@ -1040,6 +1043,7 @@ impl Packet {
             rules_from: (base != from).then(|| base.to_string()),
             controls,
             review_findings: vec![],
+            owner_decisions: vec![],
             lint,
             inactive_packs,
         })

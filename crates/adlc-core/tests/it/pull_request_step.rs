@@ -242,16 +242,49 @@ fn head_moved_after_certificate() {
 #[test]
 fn a_design_change_keeps_the_pull_request_a_draft() {
     use serde_json::json;
-    let rows: &[(&str, bool, bool, bool, bool)] = &[
-        // (name, a decision, the pull request is a draft, a feedback round, refused)
-        ("ready with a design change", true, false, false, true),
-        ("draft with a design change", true, true, false, false),
-        ("ready after a feedback round", true, false, true, false),
+    // The latest feedback round, as its record keeps the pull request and the open design
+    // changes at the reopen. `None` is no round.
+    let ready_r1 = json!({"draftAtReopen": false, "decisionsAtReopen": ["R1"]});
+    let draft_r1 = json!({"draftAtReopen": true, "decisionsAtReopen": ["R1"]});
+    let ready_none = json!({"draftAtReopen": false, "decisionsAtReopen": []});
+    let old_record = json!({});
+    let rows: &[(&str, bool, bool, Option<&serde_json::Value>, bool)] = &[
+        // (name, a decision, the pull request is a draft, the latest round, refused)
+        ("ready with a design change", true, false, None, true),
+        ("draft with a design change", true, true, None, false),
+        (
+            "ready at the reopen, same design changes",
+            true,
+            false,
+            Some(&ready_r1),
+            false,
+        ),
+        (
+            "draft at the reopen, then ready",
+            true,
+            false,
+            Some(&draft_r1),
+            true,
+        ),
+        (
+            "a design change after the round",
+            true,
+            false,
+            Some(&ready_none),
+            true,
+        ),
+        (
+            "a round record without the fields",
+            true,
+            false,
+            Some(&old_record),
+            true,
+        ),
         (
             "ready with only a not-fixed finding",
             false,
             false,
-            false,
+            None,
             false,
         ),
     ];
@@ -272,12 +305,13 @@ fn a_design_change_keeps_the_pull_request_a_draft() {
                 "evidence": [], "last_id": 1, "unfixed": [entry],
             });
             std::fs::write(dir.join("review.json"), review.to_string()).unwrap();
-            if *round {
-                std::fs::write(
-                    dir.join("feedback-round.json"),
-                    json!({"schema": "adlc.feedback-round/1", "round": 1, "items": []}).to_string(),
-                )
-                .unwrap();
+            if let Some(fields) = round {
+                let mut record =
+                    json!({"schema": "adlc.feedback-round/1", "round": 1, "items": []});
+                for (key, value) in fields.as_object().unwrap() {
+                    record[key] = value.clone();
+                }
+                std::fs::write(dir.join("feedback-round.json"), record.to_string()).unwrap();
             }
         });
         let undo = matches!(&outcome, Outcome::NotReady { next, .. } if next.contains("gh pr ready 7 --undo"));

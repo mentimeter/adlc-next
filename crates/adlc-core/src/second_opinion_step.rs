@@ -113,7 +113,7 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
         crate::signing::load(ctx.top).map_err(|r| r.message)?;
         // Reviewers and the fixer keep the run's own files as they are.
         let frozen = crate::review_step::frozen_paths(ctx.folder);
-        let covered = crate::review_step::covered_approved(ctx.top, ctx.run, ctx.eval);
+        let covered = || crate::review_step::covered_approved(ctx.top, ctx.run, ctx.eval);
         crate::review_step::advance(
             ctx,
             &Context {
@@ -130,7 +130,7 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
                 config: &config,
                 provider,
                 autofix: run_autofix(ctx),
-                covered: covered.as_ref(),
+                covered: Some(&covered),
             },
             Kind::SecondOpinion,
             signals.as_ref(),

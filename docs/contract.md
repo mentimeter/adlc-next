@@ -5518,7 +5518,8 @@ Each finding of the run that the run does not fix gets a stable id. The id is `R
 - A finding that has an id keeps it and its group.
 - A later round, such as after a feedback round, gives its new findings the next ids.
 - A finding that the owner picks for a feedback round leaves its group at the round's certificate (§6,
-  "`pull-request`: a feedback round"). The review records keep it, so its id is never given again.
+  "`pull-request`: a feedback round"). The review records keep it, so its id is never given again. A design change
+  leaves only when the round changed the path of its finding (see "Review: design changes").
 
 Each finding is in one group:
 
@@ -5635,29 +5636,45 @@ The verdict holds a `witness` with four fields of text:
 
 The core accepts the witness only when each of these holds:
 
-- Each field is text that is not blank, with at most 1000 characters.
+- Each field is text that is not blank, with at most 400 characters.
 - `approved` has at least 3 words.
-- The run has a plan that the owner approved as it stands.
+- The run has a plan that the owner approved as it stands, and the core can read it. When the core cannot read the
+  plan or its approval, the reason says so, apart from a run that has no approved plan.
 - `approved` is in one section above the `---` line of that plan, or in one decision answer (§4, "What the approval
-  covers"). White space counts as one space. The Appendix is not covered, so a quote from it never counts.
+  covers"). The quote starts and ends on whole words. White space counts as one space. The core compares Markdown
+  marks as written. The Appendix is not covered, so a quote from it never counts.
+
+The verifier brief offers `design-change` only when the run has an approved plan that the core can read when the
+round goes to the verifier. Without one, the brief asks for `confirmed` or `dismissed` only.
 
 A design change never goes to the fixer, and its witness never makes it `confirmed`:
 
 | Witness | The finding |
 | --- | --- |
 | Accepted | Not fixed, with `decision`: the four fields, where the core scrubs `observed`, `remedy` and `consequence`. It counts in the reviewer's `needsPerson` (§9.2). |
-| Not accepted | Not fixed, with the reason `design-change witness not accepted: <problem>` and no `decision`. It does not count in `needsPerson`. |
+| Not accepted | Not fixed, with the reason `design-change witness not accepted: <problem>` and no `decision`. It counts in none of `confirmed`, `dismissed` and `needsPerson` (§9.2). |
+
+The `second-opinion` packet of round 1 holds the confirmed findings of `review` in `review_findings`, and its design
+changes with an accepted witness in `owner_decisions`. The `second-opinion` prompt says that these are left for the
+owner: the reviewer does not fix them or raise them again.
 
 The run does not wait for the owner. The fixer fixes the confirmed findings of the round, and the run goes on to the
 later steps, `second-opinion` and the certificate as for any not-fixed finding. A round whose findings are all design
 changes passes with no fix.
 
-A not-fixed finding with `decision` is **open** until a certified feedback round fixes it. While one is open:
+A not-fixed finding with `decision` is **open** until a certified feedback round fixes it. A round fixes it only
+when the owner picked it and the round changed the path of its finding, from the round's replayed tree or its `base`
+to HEAD at the certificate. A pick without a change there, such as a builder that left the item for the person, keeps
+it open. When git cannot tell the changed paths, it stays open. While one is open:
 
 - The `pull-request` instruction tells the agent to keep the pull request a draft, whatever the personal
-  `pullRequest.draft`. It never names `gh pr ready`. Without an open pull request, it names `gh pr create --draft`.
+  `pullRequest.draft`. It never tells the agent to mark the pull request ready. Without an open pull request, it names
+  `gh pr create --draft`.
 - The `pull-request` check refuses an open pull request that is not a draft, and names `gh pr ready <number> --undo`.
-  It does not refuse after a feedback round, because the owner can mark the pull request ready to keep the change.
+  It passes a pull request that is not a draft only when the round record of the latest feedback round has
+  `draftAtReopen: false` and its `decisionsAtReopen` holds the id of each open design change. Then the owner marked
+  the pull request ready before that round, with these design changes in view, to keep them as built. A round record
+  without these fields does not pass.
 - The footer block shows the design changes first, in the section `ADLC: needs your decision` (see "`pull-request`:
   the follow-up sections").
 
@@ -5676,6 +5693,8 @@ The cases are the vectors in [`design-changes.jsonl`](../conformance/vectors/rev
 `design_change_vectors_pass` in [`round.rs`](../crates/adlc-review/tests/it/round.rs).
 `a_design_change_keeps_the_pull_request_a_draft` in
 [`pull_request_step.rs`](../crates/adlc-core/tests/it/pull_request_step.rs) pins the draft rule.
+`the_record_keeps_each_finding_and_leaves_out_the_pending_round_and_the_fixed` in
+[`review_findings.rs`](../crates/adlc-core/src/review_findings.rs) pins when a round fixes a design change.
 
 #### Review: choosing reviewers
 
@@ -6942,7 +6961,8 @@ line and no statement, and posts nothing.
 - It runs without eval setup, the engine or the run lock. It is a command-line verb, not a serve op.
 
 The reply holds `run`, `pullRequest`, `counts`, `items`, `omitted`, `incomplete` and `next`.
-`pullRequest.headMoved` is true when the current head differs from the recorded `headSha`. For a finished run whose
+`pullRequest.headMoved` is true when the current head differs from the recorded `headSha`. `pullRequest.draft` is the
+host's draft state of the pull request, or `null` when the host does not give it. For a finished run whose
 chain ends with a certificate, the reply also holds `reopen`: `question`, the run's reopen question (§7.2, "Feedback
 rounds from the owner's words"), `commit`, the certified commit, and `round`, the round that a reopen opens.
 
@@ -7056,7 +7076,9 @@ It refuses, and writes nothing, in these cases:
 After the person types `reopen`, the core:
 
 1. Writes the round record (`adlc.feedback-round/1`) to the evidence ref. It holds the run, the round number, the
-   pull request, the certified commit as `base`, `untrusted: true` and the picked items. Each item keeps `id`,
+   pull request, the certified commit as `base`, `untrusted: true` and the picked items. It also holds
+   `decisionsAtReopen`, the ids of the open design changes, and `draftAtReopen`, the draft state of the pull request
+   when the host gives it (§6, "Review: design changes"). Each item keeps `id`,
    `group`, `kind`, `author`, `name`, `conclusion`, `state`, `path`, `line`, `step`, `severity`, `url`, `text`,
    `truncated` and `designChange`, with `untrusted: true`. It drops `replyDraft` and `postWith`.
 2. Appends a `feedback-round` statement after the certificate, signed by the person (§9.2). Its subject is HEAD: the
@@ -19716,6 +19738,9 @@ The shape follows the in-toto statement format, so standard tools can read it:
   `followUps` for findings below the autofix level (§6, "Review: rounds"). `needsPerson` counts the design changes
   with an accepted witness: the owner decides them on the pull request, after the run (§6, "Review: design changes").
   No verdict waits for a person during the run.
+- `confirmed` does not count a design change. A design change whose witness the core did not accept counts in none of
+  `confirmed`, `dismissed` and `needsPerson`. The counts record the verdicts when the step ends, and a design change
+  is not fixed and not dismissed at that time. The finding is in the not-fixed group of the run.
 - `followUps` follows `needsPerson`. It is present only when it is more than zero, so a statement written before the
   field existed keeps its bytes. A stored `followUps` of 0 is not canonical.
 - Cost, timings and model turns of each step are in the statement's evidence, not in the commit.

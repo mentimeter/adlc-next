@@ -241,6 +241,8 @@ pub(crate) struct Checked {
     pub number: u64,
     /// The pull request, as the round record keeps it.
     pub pull_request: Value,
+    /// Whether the pull request was a draft at the reopen, when the host says.
+    pub draft: Option<bool>,
     /// The certified commit.
     pub commit: String,
     /// HEAD: the certified commit, or a commit that continues it.
@@ -735,6 +737,7 @@ pub(crate) fn reopen_from(
 ) -> Result<Value, Refusal> {
     let Checked {
         pull_request,
+        draft,
         commit: certified_commit,
         head: checked_head,
         adopted,
@@ -752,6 +755,12 @@ pub(crate) fn reopen_from(
         &items,
     );
     adopt(&mut round, &checked_head, &adopted);
+    // A pull request that was ready at the reopen keeps the owner's choice for these design
+    // changes (contract §6, "Review: design changes").
+    if let Some(draft) = draft {
+        round["draftAtReopen"] = json!(draft);
+    }
+    round["decisionsAtReopen"] = json!(crate::review_findings::decision_ids(&dir));
     if let Some((replay, tip)) = &replay {
         round["replay"] = json!(replay);
         round["defaultTip"] = json!(tip);
@@ -1273,9 +1282,11 @@ pub(crate) fn check(
     {
         return Err(page_stale());
     }
+    let draft = listing["pullRequest"]["draft"].as_bool();
     Ok(Checked {
         number,
         pull_request,
+        draft,
         commit: certified_commit,
         head,
         adopted,

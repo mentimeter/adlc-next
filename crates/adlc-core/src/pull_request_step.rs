@@ -142,6 +142,22 @@ pub(crate) fn description_question(
     })
 }
 
+/// The owner kept the open design changes as built: the latest feedback round found the pull
+/// request ready, and it knew each of `decisions`. A round record without these fields holds the
+/// pull request a draft.
+fn kept_as_built(dir: &std::path::Path, decisions: &[String]) -> bool {
+    let Some(round) = crate::reopen::latest_round(dir) else {
+        return false;
+    };
+    let Some(known) = round["decisionsAtReopen"].as_array() else {
+        return false;
+    };
+    round["draftAtReopen"] == false
+        && decisions
+            .iter()
+            .all(|id| known.iter().any(|k| k.as_str() == Some(id)))
+}
+
 /// The sentence that keeps the pull request a draft while the run leaves design changes for the
 /// owner (contract §6, "Review: design changes"), or `None` when it leaves none.
 fn decision_sentence(dir: &Path) -> Option<String> {
@@ -1072,14 +1088,12 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
                 ),
             ));
         }
-        // A design change for the owner keeps the pull request a draft until the owner decides
-        // (contract §6, "Review: design changes"). After a feedback round, the owner may already
-        // have marked it ready to keep the change as built, so only the first check holds it.
+        // An open design change keeps the pull request a draft until the owner decides
+        // (contract §6, "Review: design changes"). A ready pull request keeps the change as
+        // built only when it was ready at the last feedback round and that round knew every
+        // open design change.
         let decisions = crate::review_findings::decision_ids(ctx.state_dir);
-        if !pr.draft
-            && !decisions.is_empty()
-            && crate::reopen::latest_round(ctx.state_dir).is_none()
-        {
+        if !pr.draft && !decisions.is_empty() && !kept_as_built(ctx.state_dir, &decisions) {
             return Ok(not_ready(
                 format!(
                     "Pull request {} is ready for review, but the run leaves design changes ({}) for the owner to decide.",

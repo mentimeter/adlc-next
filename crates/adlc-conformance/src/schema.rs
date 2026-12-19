@@ -1358,6 +1358,7 @@ pub const SPECS: &[Spec] = &[
                     opt("headMoved", Ty::Bool),
                     opt("state", Ty::NonEmptyStr),
                     opt("merged", Ty::Bool),
+                    opt("draft", Ty::Bool),
                     opt("incomplete", Ty::StrList),
                     opt("omitted", Ty::Count),
                     opt("items", Ty::Obj),
@@ -1829,6 +1830,7 @@ pub const SPECS: &[Spec] = &[
         fields: &[
             req("verdicts", Ty::List),
             opt("plan", Ty::Bool),
+            opt("planError", Ty::Bool),
             req("expect", Ty::Obj),
         ],
         check: |v| {

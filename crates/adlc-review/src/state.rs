@@ -122,6 +122,10 @@ pub struct State {
     /// pre-review").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub staged: Vec<String>,
+    /// The verifier of this round may give `design-change`: the run had an approved plan for a
+    /// witness to quote when the round went to the verifier.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub design_changes: bool,
 }
 /// A fix that the core can still revert, with what the state held before it.
 #[derive(Debug, Clone, Serialize, Deserialize)]

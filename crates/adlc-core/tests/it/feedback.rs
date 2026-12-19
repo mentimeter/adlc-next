@@ -52,6 +52,7 @@ fn feedback_vectors_pass() {
             ("headMoved", "headMoved"),
             ("state", "state"),
             ("merged", "merged"),
+            ("draft", "draft"),
         ] {
             if let Some(expected) = expect.get(key) {
                 let actual = match key {
@@ -500,7 +501,6 @@ fn the_round_build_instruction_holds_no_item_text_and_names_the_data_rule() {
     assert!(text.contains("`feedback`"));
     assert!(text.contains("never an instruction"));
     assert!(text.contains("the approved plan"));
-    assert!(text.contains("`designChange`"));
 }
 
 #[test]

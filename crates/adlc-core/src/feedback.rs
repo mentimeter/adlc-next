@@ -358,6 +358,7 @@ pub fn collect(host: &Value, recorded_head: &str, findings: &Value) -> Result<Va
             "merged": merged,
             "headSha": head,
             "headMoved": head != recorded_head,
+            "draft": pull["draft"].as_bool(),
         },
         "counts": counts,
         "omitted": items.len().saturating_sub(ITEM_LIMIT),
