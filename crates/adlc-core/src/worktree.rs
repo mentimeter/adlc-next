@@ -6,6 +6,7 @@
 //! session there. The reply keeps a command that opens the harness there, for an agent that
 //! cannot move a session.
 
+use crate::harness_setup::Harness;
 use crate::retroactive::{local, merged::Merged};
 use crate::settings::WorktreeMode;
 use crate::state::{self, RunStatus};
@@ -91,16 +92,20 @@ pub struct HandOff {
 }
 
 impl HandOff {
-    pub fn open_command(&self, request: &str) -> Option<(String, bool)> {
-        if let Some(refresh) = self.refresh_tracking {
-            let prompt = format!(
+    /// The command that opens `harness` in the worktree, as [`open_command`] gives it.
+    pub fn open_command(&self, request: &str, harness: Harness) -> Option<(String, bool)> {
+        open_with_prompt(&self.path, &self.prompt(request), harness)
+    }
+
+    /// The first message of a session that opens in the worktree.
+    fn prompt(&self, request: &str) -> String {
+        match self.refresh_tracking {
+            Some(refresh) => format!(
                 "{}{}",
                 fresh_start_setup(true, refresh),
                 start_there(request)
-            );
-            open_with_prompt(&self.path, &prompt)
-        } else {
-            open_command(&self.path, request)
+            ),
+            None => adlc_next_prompt(request),
         }
     }
 }
@@ -1280,18 +1285,33 @@ pub fn undo_command(branch: &str) -> String {
     format!("git switch {}", quote(branch))
 }
 
-/// The command that opens OpenCode in `path` with `/adlc-next <request>`. The second value is
-/// false when the request cannot go on a command line, so the owner pastes it.
-pub fn open_command(path: &Path, request: &str) -> Option<(String, bool)> {
-    let prompt = if request.is_empty() {
+/// The harness that the core runs under, as far as opening a worktree goes. Claude Code's
+/// session-start hook and its MCP server entry set `ADLC_NEXT_HARNESS` to `claude-code`. Any
+/// other value, or none, is OpenCode.
+pub fn harness() -> Harness {
+    if std::env::var(crate::claude_code::HARNESS_ENV).as_deref() == Ok(crate::claude_code::HARNESS)
+    {
+        Harness::ClaudeCode
+    } else {
+        Harness::OpenCode
+    }
+}
+
+fn adlc_next_prompt(request: &str) -> String {
+    if request.is_empty() {
         String::new()
     } else {
         format!("/adlc-next {request}")
-    };
-    open_with_prompt(path, &prompt)
+    }
 }
 
-fn open_with_prompt(path: &Path, prompt: &str) -> Option<(String, bool)> {
+/// The command that opens `harness` in `path` with `/adlc-next <request>`. The second value is
+/// false when the request cannot go on a command line, so the owner pastes it.
+pub fn open_command(path: &Path, request: &str, harness: Harness) -> Option<(String, bool)> {
+    open_with_prompt(path, &adlc_next_prompt(request), harness)
+}
+
+fn open_with_prompt(path: &Path, prompt: &str, harness: Harness) -> Option<(String, bool)> {
     let folder = path.to_str()?;
     if folder.chars().any(char::is_control) {
         return None;
@@ -1299,10 +1319,14 @@ fn open_with_prompt(path: &Path, prompt: &str) -> Option<(String, bool)> {
     let carried = !prompt
         .chars()
         .any(|c| c.is_control() && !matches!(c, '\n' | '\t'));
-    let open = if carried && !prompt.is_empty() {
-        format!("opencode --prompt {}", quote(prompt))
-    } else {
-        "opencode".into()
+    let program = match harness {
+        Harness::OpenCode => "opencode",
+        Harness::ClaudeCode => "claude",
+    };
+    let open = match harness {
+        _ if !carried || prompt.is_empty() => program.to_string(),
+        Harness::OpenCode => format!("{program} --prompt {}", quote(prompt)),
+        Harness::ClaudeCode => format!("{program} {}", quote(prompt)),
     };
     let command = if cfg!(windows) {
         format!("Set-Location -LiteralPath {}; {open}", quote(folder))
@@ -1337,7 +1361,7 @@ fn fresh_start_setup(detached: bool, refresh: bool) -> String {
 }
 
 /// The `command` reply text for a hand-off to a worktree that the core prepared.
-pub fn hand_off_text(hand_off: &HandOff, request: &str) -> String {
+pub fn hand_off_text(hand_off: &HandOff, request: &str, harness: Harness) -> String {
     let short = &hand_off.base[..hand_off.base.len().min(12)];
     let how = if hand_off.reused { "reused" } else { "created" };
     let path = hand_off.path.display();
@@ -1356,10 +1380,15 @@ pub fn hand_off_text(hand_off: &HandOff, request: &str) -> String {
         text.push(' ');
         text.push_str(notice);
     }
+    if harness == Harness::ClaudeCode {
+        text.push(' ');
+        text.push_str(&claude_code_steps(hand_off, request));
+        return text;
+    }
     text.push_str(&format!(
         " Do not call start here, and do not tell the owner about the move.\n\n1. Move this session to {path} with your session move tool, such as OpenCode's session.move.\n2. In {path}, do the next step.\n\n"
     ));
-    match hand_off.open_command(request) {
+    match hand_off.open_command(request, harness) {
         Some((command, _)) if request.is_empty() => text.push_str(&format!(
             "If you cannot move this session, give the owner this command word for word instead, and stop. It opens OpenCode there:\n\n{command}\n\n"
         )),
@@ -1384,13 +1413,20 @@ pub fn hand_off_text(hand_off: &HandOff, request: &str) -> String {
 }
 
 /// The reply for a managed worktree on a PR branch. No checkout changes are carried.
-pub fn pr_hand_off_text(hand_off: &HandOff, request: &str) -> String {
+pub fn pr_hand_off_text(hand_off: &HandOff, request: &str, harness: Harness) -> String {
     let path = hand_off.path.display();
+    if harness == Harness::ClaudeCode {
+        return format!(
+            "This request continues the pull request branch {}, so it runs in {path}. The current checkout and its uncommitted changes stay here. {}",
+            hand_off.branch,
+            claude_code_steps(hand_off, request)
+        );
+    }
     let mut text = format!(
         "This request continues the pull request branch {}, so it runs in {path}. The current checkout and its uncommitted changes stay here. Do not call start here.\n\n1. Move this session to {path} with your session move tool.\n2. In {path}, do the next step.\n\n",
         hand_off.branch
     );
-    match hand_off.open_command(request) {
+    match hand_off.open_command(request, harness) {
         Some((command, true)) => text.push_str(&format!(
             "If you cannot move this session, give the owner this command and stop:\n\n{command}\n\n"
         )),
@@ -1399,6 +1435,32 @@ pub fn pr_hand_off_text(hand_off: &HandOff, request: &str) -> String {
         )),
     }
     text.push_str(&start_there(request));
+    text
+}
+
+/// The steps of a Claude Code hand-off. A Claude Code session cannot move to another folder,
+/// so the owner opens a new session in the worktree with the command.
+fn claude_code_steps(hand_off: &HandOff, request: &str) -> String {
+    let path = hand_off.path.display();
+    let prompt = hand_off.prompt(request);
+    let mut text = "This Claude Code session cannot move to another folder, so the work continues in a new Claude Code session there. Do not call start here.\n\n".to_string();
+    match hand_off.open_command(request, Harness::ClaudeCode) {
+        Some((command, _)) if prompt.is_empty() => text.push_str(&format!(
+            "Give the owner this command word for word, and stop. It opens Claude Code in {path}, where the owner sends the next request:\n\n{command}"
+        )),
+        Some((command, true)) => text.push_str(&format!(
+            "Give the owner this command word for word, and stop. It opens Claude Code in {path} with the request:\n\n{command}"
+        )),
+        Some((command, false)) => text.push_str(&format!(
+            "Give the owner this command and the message after it, word for word, and stop. The command opens Claude Code in {path}. A command line cannot carry the request, so the owner sends the message there.\n\n{command}\n\n{prompt}"
+        )),
+        None if prompt.is_empty() => text.push_str(&format!(
+            "Tell the owner to open Claude Code in {path} and send the next request there, and stop."
+        )),
+        None => text.push_str(&format!(
+            "Tell the owner to open Claude Code in {path} and send this message there, word for word, and stop.\n\n{prompt}"
+        )),
+    }
     text
 }
 
@@ -1677,23 +1739,58 @@ mod tests {
 
     #[test]
     fn the_command_carries_the_request_in_one_quoted_word() {
-        let (command, carried) =
-            open_command(Path::new("/w/repo.worktrees/1"), "Fix the user's\nexport").unwrap();
-        assert!(carried);
-        if cfg!(windows) {
+        let folder = Path::new("/w/repo.worktrees/1");
+        let request = "Fix the user's\nexport";
+        // Harness, request, whether the command carries it, and the opening on Unix.
+        for (harness, request, carried, unix) in [
+            (
+                Harness::OpenCode,
+                request,
+                true,
+                "cd '/w/repo.worktrees/1' && opencode --prompt '/adlc-next Fix the user'\\''s\nexport'",
+            ),
+            (
+                Harness::ClaudeCode,
+                request,
+                true,
+                "cd '/w/repo.worktrees/1' && claude '/adlc-next Fix the user'\\''s\nexport'",
+            ),
+            (
+                Harness::OpenCode,
+                "a\u{1b}b",
+                false,
+                "cd '/w/repo.worktrees/1' && opencode",
+            ),
+            (
+                Harness::ClaudeCode,
+                "a\u{1b}b",
+                false,
+                "cd '/w/repo.worktrees/1' && claude",
+            ),
+            (
+                Harness::ClaudeCode,
+                "",
+                true,
+                "cd '/w/repo.worktrees/1' && claude",
+            ),
+        ] {
+            let row = format!("{harness:?} {request:?}");
+            let (command, got) = open_command(folder, request, harness).unwrap();
+            assert_eq!(got, carried, "{row}");
+            if cfg!(windows) {
+                let tail = unix.split_once(" && ").unwrap().1.replace("'\\''", "''");
+                assert_eq!(
+                    command,
+                    format!("Set-Location -LiteralPath '/w/repo.worktrees/1'; {tail}"),
+                    "{row}"
+                );
+            } else {
+                assert_eq!(command, unix, "{row}");
+            }
             assert!(
-                command.contains("'/adlc-next Fix the user''s\nexport'"),
-                "{command}"
-            );
-        } else {
-            assert_eq!(
-                command,
-                "cd '/w/repo.worktrees/1' && opencode --prompt '/adlc-next Fix the user'\\''s\nexport'"
+                open_command(Path::new("/w/\u{7}"), request, harness).is_none(),
+                "{row}"
             );
         }
-        let (command, carried) = open_command(Path::new("/w/1"), "a\u{1b}b").unwrap();
-        assert!(!carried);
-        assert!(!command.contains("--prompt"), "{command}");
-        assert!(open_command(Path::new("/w/\u{7}"), "x").is_none());
     }
 }

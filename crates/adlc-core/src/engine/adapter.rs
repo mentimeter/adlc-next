@@ -790,10 +790,11 @@ impl Engine {
         use crate::worktree::{Decision, Here};
         match decision {
             Decision::HandOff(hand_off) => {
-                let command = hand_off.open_command(args);
+                let harness = crate::worktree::harness();
+                let command = hand_off.open_command(args, harness);
                 json!({
                     "ok":true,
-                    "text":crate::worktree::hand_off_text(&hand_off, args),
+                    "text":crate::worktree::hand_off_text(&hand_off, args, harness),
                     "worktree":{
                         "path":hand_off.path,
                         "reused":hand_off.reused,
@@ -824,10 +825,11 @@ impl Engine {
                 },
             }),
             Decision::PrHandOff(hand_off) => {
-                let command = hand_off.open_command(args);
+                let harness = crate::worktree::harness();
+                let command = hand_off.open_command(args, harness);
                 json!({
                     "ok":true,
-                    "text":crate::worktree::pr_hand_off_text(&hand_off, args),
+                    "text":crate::worktree::pr_hand_off_text(&hand_off, args, harness),
                     "worktree":{
                         "path":hand_off.path,
                         "reused":hand_off.reused,
