@@ -24,6 +24,72 @@ pub(crate) fn marked(st: &RunState, q: &Question) -> bool {
             .is_some_and(|first| first.asked_by_agent)
 }
 
+impl crate::engine::Engine {
+    /// Records the earlier answer of each open question that the run's agent asked, as the
+    /// agent's answer (contract §4, "Questions the agent asked"). Only the run's planner writes
+    /// `questions.json`, so the answer comes from the run's own agent. Real runs only, at the
+    /// `questions` step, while the owner's `questions.agentAnswers` is on. A question whose
+    /// answer fails stays open for the owner. Returns whether the state changed.
+    pub(crate) fn settle_agent_answers(&self, repo: &Repo, st: &mut RunState) -> bool {
+        if st.eval
+            || st.status != RunStatus::Open
+            || !st
+                .questions
+                .iter()
+                .any(|q| marked(st, q) && q.earlier_answer.is_some())
+            || self.open_step(st, repo).is_none_or(|s| s.id != "questions")
+            || !crate::settings::Settings::load().is_ok_and(|s| s.agent_answers)
+        {
+            return false;
+        }
+        let mut changed = false;
+        let mut left: Vec<String> = Vec::new();
+        while let Some(index) = st
+            .questions
+            .iter()
+            .position(|q| !left.contains(&q.id) && marked(st, q) && q.earlier_answer.is_some())
+        {
+            let q = st.questions[index].clone();
+            let before = st.clone();
+            let earlier = q.earlier_answer.as_deref().unwrap_or_default();
+            if self
+                .record_owner_answer(st, repo, index, earlier, state::AnswerBy::Agent)
+                .is_err()
+            {
+                Self::restore_after_failed_answer(st, repo, before);
+                left.push(q.id);
+                continue;
+            }
+            changed = true;
+        }
+        if changed && st.questions.is_empty() {
+            st.waiting_for = state::WaitingFor::Agent;
+        }
+        changed
+    }
+}
+
+/// The answers that the run's agent reported, as the plan approval and the packet list them.
+/// Empty when the agent answered nothing.
+pub(crate) fn notice(st: &RunState) -> String {
+    let lines: Vec<String> = st
+        .answers
+        .iter()
+        .filter(|a| a.by == state::AnswerBy::Agent)
+        .map(|a| {
+            format!(
+                "- {}: {} (reported by the agent, not confirmed by the owner)",
+                a.question,
+                crate::remote_run::one_line(&a.text)
+            )
+        })
+        .collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!("\n\n#### Answered by the agent\n{}", lines.join("\n"))
+}
+
 fn stale() -> Refusal {
     Refusal::new(
         "confirmation-stale",
@@ -274,6 +340,92 @@ fn submission(
     Ok(result)
 }
 
+/// The core's question form for a question that the agent asked. The form shows the earlier
+/// answer first, then the other options, then [`NO`]. The owner can also type another
+/// answer, which the harness adds to every form. `text` names the confirmation, so an old
+/// form never matches a newer one.
+pub(crate) fn form(text: &str, q: &Question) -> Value {
+    let earlier = q
+        .earlier_answer
+        .as_deref()
+        .or(q.recommended.as_deref())
+        .unwrap_or_default();
+    let earlier_labels: Vec<&str> = if q.multiple {
+        earlier.lines().collect()
+    } else {
+        vec![earlier]
+    };
+    let option = |label: &str, effect: &str| {
+        let description = if earlier_labels.contains(&label) {
+            format!("{REPORTED_EARLIER}. {effect}")
+        } else {
+            effect.to_string()
+        };
+        json!({"label": label, "description": description.trim()})
+    };
+    let mut options: Vec<Value> = Vec::new();
+    if q.options.is_empty() {
+        // A free-text answer is an option only when it fits on one line.
+        if !earlier.trim().is_empty() && !earlier.contains(['\n', '\r']) {
+            options.push(option(earlier, ""));
+        }
+    } else {
+        let mut ordered: Vec<usize> = (0..q.options.len()).collect();
+        ordered.sort_by_key(|&i| !earlier_labels.contains(&q.options[i].as_str()));
+        for i in ordered {
+            options.push(option(
+                &q.options[i],
+                q.effects.get(i).map_or("", String::as_str),
+            ));
+        }
+    }
+    options.push(json!({"label": NO, "description": "Records nothing. The run keeps waiting."}));
+    json!({"questions":[{"header":confirm::HEADER,"question":format!("{text}\n\nPick an answer, or type another one. Only the answer you give here is recorded."),"multiple":q.multiple,"options":options}]})
+}
+
+/// Reads the picks of the core's form against the bound question. All picks must be options,
+/// or the one pick is the owner's typed answer.
+fn form_answer(picks: &[&str], q: &Question) -> Result<String, Refusal> {
+    let picks: Vec<&str> = picks
+        .iter()
+        .copied()
+        .filter(|pick| !pick.trim().is_empty())
+        .collect();
+    let indexes: Option<Vec<usize>> = picks
+        .iter()
+        .map(|pick| q.options.iter().position(|option| option == pick))
+        .collect();
+    match (indexes, picks.as_slice()) {
+        (_, []) => Err(invalid_answer()),
+        (Some(indexes), [_, ..]) if !q.options.is_empty() => {
+            if indexes.len() > 1 && !q.multiple {
+                return Err(invalid_answer());
+            }
+            let index = indexes
+                .iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            submission(&json!({"choice":"option","index":index}), None, q)
+        }
+        (_, [typed]) => submission(&json!({"choice":"text","answer":typed}), None, q),
+        _ => Err(invalid_answer()),
+    }
+}
+
+/// Records the owner's answer from the core's question form. The adapter forwarded the
+/// completed form with the confirmation's nonce, so the agent did not write it.
+pub(crate) fn confirmed_form(
+    repo: &Repo,
+    pending: &Value,
+    answerer: &str,
+    picks: &[&str],
+) -> Result<Value, Refusal> {
+    record(repo, pending, answerer, "confirmation-prompt", &|q| {
+        form_answer(picks, q)
+    })
+}
+
 pub(crate) fn confirmed(
     repo: &Repo,
     pending: &Value,
@@ -281,24 +433,35 @@ pub(crate) fn confirmed(
     data: &Value,
     note: Option<&Value>,
 ) -> Result<Value, Refusal> {
+    record(repo, pending, answerer, "confirmation-page", &|q| {
+        submission(data, note, q)
+    })
+}
+
+fn record(
+    repo: &Repo,
+    pending: &Value,
+    answerer: &str,
+    source: &str,
+    read: &dyn Fn(&Question) -> Result<String, Refusal>,
+) -> Result<Value, Refusal> {
     let run = pending["run"].as_str().ok_or_else(stale)?;
     let id = pending["params"]["question"].as_str().ok_or_else(stale)?;
     let initial = state::load(&repo.common_dir, run)?;
-    let answer = submission(data, note, question(repo, &initial, id)?)?;
+    let answer = read(question(repo, &initial, id)?)?;
     let engine = crate::cli::engine_for(repo.top.clone())?;
     let mut check = |st: &RunState| {
         if !confirm::allowed_session(repo, pending, answerer)
             || pending["snapshot"].as_str() != Some(confirm::state_digest(st).as_str())
             || pending["binding"].as_str() != Some(questions_digest(repo, run)?.as_str())
-            || submission(data, note, question(repo, st, id)?)? != answer
+            || read(question(repo, st, id)?)? != answer
         {
             return Err(stale());
         }
         confirm::check_generation(repo, pending)
     };
-    let request = json!({"op":"answer","session":answerer,"run":run,"question":id,"source":"confirmation-page"});
+    let request = json!({"op":"answer","session":answerer,"run":run,"question":id,"source":source});
     let mut result = engine.agent_page_answer(repo, run, id, &answer, &mut check, &request)?;
-    result["text"] =
-        json!("The owner's answer was recorded from the confirmation page. Call next.");
+    result["text"] = json!("The owner's answer was recorded from the confirmation. Call next.");
     Ok(result)
 }

@@ -1165,13 +1165,19 @@ impl Engine {
         if st.eval || st.status != RunStatus::Open || st.questions.is_empty() {
             return Ok(false);
         }
+        // The earlier answers that the run's agent reported count first (contract §4,
+        // "Questions the agent asked").
+        let agent = self.settle_agent_answers(repo, st);
+        if st.questions.is_empty() {
+            return Ok(agent);
+        }
         // The reviewers' approval of a retroactive run on GitHub settles its plan approval,
         // with or without a `humanGates` section (contract §6).
         if crate::retroactive::github_approval::settle(self, repo, st)? {
             return Ok(true);
         }
         let Some(policy) = Policy::of_run(repo, st) else {
-            return Ok(false);
+            return Ok(agent);
         };
         let before = st.answers.len();
         let mut pending = Vec::new();
@@ -1197,7 +1203,7 @@ impl Engine {
             unrecorded = settler.unrecorded;
             dispatch = settler.dispatch;
         }
-        let changed = st.answers.len() != before;
+        let changed = agent || st.answers.len() != before;
         if changed && st.status == RunStatus::Open && st.questions.is_empty() {
             st.waiting_for = state::WaitingFor::Agent;
         }

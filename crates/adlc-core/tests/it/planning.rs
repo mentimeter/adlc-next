@@ -1373,19 +1373,26 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
         "legacy",
         "native",
         "multiple",
+        "form",
+        "form-typed",
+        "agent-answer",
     ] {
+        let form = matches!(case, "form" | "form-typed");
         let away = matches!(case, "away" | "custom-away");
         let native = matches!(case, "native" | "custom-native");
         let page_available = case != "no-page" && !native;
         let free = matches!(case, "free" | "multiline" | "script-value");
         let mut model =
             Model::builtin(&format!("questions-asked-by-agent-{case}")).with_personal_settings();
+        // These cases show the owner's confirmation, so agent answers are off.
+        let mut settings = json!({"questions":{"agentAnswers":case == "agent-answer"}});
         if away {
-            model.replay(vec![Call::write(
-                ".git/personal/settings.json",
-                json!({"owner":{"away":"5m"}}).to_string(),
-            )]);
+            settings["owner"] = json!({"away":"5m"});
         }
+        model.replay(vec![Call::write(
+            ".git/personal/settings.json",
+            settings.to_string(),
+        )]);
         let started = model.one(Call::send_with("start", json!({"request":"Export rows", "capabilities":{"questions":true,"approvalPage":page_available,"nativeQuestion":native}})));
         let run = started["run"].as_str().unwrap().to_owned();
         let run_folder = adlc_evidence::run_folder::name(&run, None);
@@ -1410,6 +1417,8 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
             }
         } else if case == "explicit-option" {
             questions[0]["earlierAnswer"] = json!("CSV");
+        } else if matches!(case, "form" | "form-typed" | "agent-answer") {
+            questions[0]["earlierAnswer"] = json!("TSV");
         } else if case == "multiple" {
             questions[0]["multiple"] = json!(true);
             questions[0]["earlierAnswer"] = json!(["TSV", "CSV (Recommended)"]);
@@ -1474,12 +1483,46 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
                 "TSV\n\nKeep the header.",
             ),
             "legacy" => (json!({"button":"Confirm answer","answer":"TSV"}), "TSV"),
+            // The owner types another answer on the core's form.
+            "form-typed" => (
+                json!({"button":"Confirm answer","choice":"option","index":"1","condition":""}),
+                "Use JSON",
+            ),
             _ => (
                 json!({"button":"Confirm answer","choice":"option","index":"1","condition":""}),
                 "TSV",
             ),
         };
         option_questions(&mut model, &run, questions);
+        if case == "agent-answer" {
+            // With agent answers on, the earlier answer counts as the agent's, without a page.
+            let packet = model.one(Call::send("next"));
+            let state = run_state(&model, &run);
+            let recorded = state["answers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|a| a["question"] == "D1")
+                .unwrap_or_else(|| panic!("{state}"));
+            assert_eq!(recorded["text"], "TSV", "{state}");
+            assert_eq!(recorded["by"], "agent", "{state}");
+            assert!(
+                packet["questions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|q| q["id"] != "D1"),
+                "{packet}"
+            );
+            assert!(
+                !packet["instruction"]
+                    .as_str()
+                    .unwrap()
+                    .contains("kind agent-question"),
+                "{packet}"
+            );
+            continue;
+        }
         if away {
             age_question(&model, &run);
         }
@@ -1677,13 +1720,7 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
             json!({"tool":"openchamber_render","args":current["confirmPage"]}),
         ));
         assert_eq!(guard["decision"], "allow", "{guard}");
-        let click = |model: &Model, page: &Value, nonces: Value, data: &Value| {
-            let mut request = json!({"session":"s-1","tool":"openchamber_render","input":page,"data":data,"nonces":nonces});
-            if matches!(case, "external-note" | "envelope-note")
-                && data["button"] == "Confirm answer"
-            {
-                request["metadata"] = json!({"openchamber":{"schemaVersion":1,"action":"render.page","ok":true,"answer":{"answered":true,"data":data,"note":"Keep the header."}}});
-            }
+        let send = |model: &Model, request: Value| {
             let mut child = support::command()
                 .current_dir(&model.repo)
                 .env("ADLC_NEXT_STEP_TABLE", "planning")
@@ -1704,6 +1741,15 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
                 .unwrap();
             let output = child.wait_with_output().unwrap();
             serde_json::from_slice::<Value>(&output.stdout).unwrap()
+        };
+        let click = |model: &Model, page: &Value, nonces: Value, data: &Value| {
+            let mut request = json!({"session":"s-1","tool":"openchamber_render","input":page,"data":data,"nonces":nonces});
+            if matches!(case, "external-note" | "envelope-note")
+                && data["button"] == "Confirm answer"
+            {
+                request["metadata"] = json!({"openchamber":{"schemaVersion":1,"action":"render.page","ok":true,"answer":{"answered":true,"data":data,"note":"Keep the header."}}});
+            }
+            send(model, request)
         };
         let wrong_nonce = click(&model, &current["confirmPage"], json!([]), &data);
         assert!(
@@ -1842,19 +1888,37 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
             current = ask(&mut model);
             assert_eq!(current["ok"], true, "{current}");
         }
-        let confirmed = click(
-            &model,
-            &current["confirmPage"],
-            json!(model.nonces()),
-            &data,
-        );
+        // The form cases answer on the core's question form instead of the page.
+        let submit = |model: &Model| {
+            if !form {
+                return click(model, &current["confirmPage"], json!(model.nonces()), &data);
+            }
+            let args = &current["confirmPrompt"]["args"];
+            let picked = if case == "form-typed" {
+                "Use JSON"
+            } else {
+                "TSV"
+            };
+            send(
+                model,
+                json!({"session":"s-1","tool":"question","input":args,"answers":[[picked]],"nonces":model.nonces()}),
+            )
+        };
+        if form {
+            let options = &current["confirmPrompt"]["args"]["questions"][0]["options"];
+            assert_eq!(options[0]["label"], "TSV", "{options}");
+            assert!(
+                options[0]["description"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("Earlier answer, as the agent reports it."),
+                "{options}"
+            );
+            assert_eq!(options[2]["label"], "Keep waiting", "{options}");
+        }
+        let confirmed = submit(&model);
         assert_eq!(confirmed["ok"], true, "{confirmed}");
-        let replay = click(
-            &model,
-            &current["confirmPage"],
-            json!(model.nonces()),
-            &data,
-        );
+        let replay = submit(&model);
         assert_eq!(replay["refusal"]["code"], "confirmation-stale", "{replay}");
         let state = run_state(&model, &run);
         let recorded = state["answers"]

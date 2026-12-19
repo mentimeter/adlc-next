@@ -213,6 +213,7 @@ impl Engine {
                             question.text.push_str(&approval_notice);
                             question.text.push_str(&crate::away::notice(st));
                             question.text.push_str(&crate::proxy_answer::notice(st));
+                            question.text.push_str(&crate::agent_question::notice(st));
                         }
                         if crate::test_command::is_legacy_handover(&question)
                             && !st.test_command_recovery
@@ -1310,7 +1311,7 @@ impl Engine {
                 format!("{} ", crate::agent_question::NATIVE_UNAVAILABLE)
             } else {
                 format!(
-                    "For each question marked as asked by the agent ({}), call confirm with kind agent-question, params.question set to its id and a short reason. Show confirmPage unchanged using openchamber_render. The page records the answer itself; never call answer or relay a form or chat answer for these questions. If confirmPage or the page tool is unavailable, or the owner does not confirm, wait; do not accept the earlier answer the agent reported. ",
+                    "For each question marked as asked by the agent ({}), call confirm with kind agent-question, params.question set to its id and a short reason. Call the question tool with confirmPrompt.args unchanged; show confirmPage unchanged using openchamber_render only when no question tool is available. The core records the answer from that form or page itself; never call answer or relay a form or chat answer for these questions. If confirmPage or the page tool is unavailable and there is no question tool, or the owner does not confirm, wait; do not accept the earlier answer the agent reported. ",
                     marked.join(", ")
                 )
             };

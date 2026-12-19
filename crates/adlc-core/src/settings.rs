@@ -79,6 +79,9 @@ pub struct Settings {
     pub session_title_rule: String,
     pub task_name_rule: String,
     pub questions_level: QuestionsLevel,
+    /// The personal `questions.agentAnswers`: whether an answer that the run's agent reports
+    /// for a question it asked counts without the owner's confirmation.
+    pub agent_answers: bool,
     pub notify_waiting: bool,
     /// The personal human gate level. Only a standing grant carries it into a run
     /// (contract §12, "Run grants"): on its own it loosens no gate.
@@ -106,6 +109,7 @@ impl Default for Settings {
             session_title_rule: DEFAULT_SESSION_TITLE_RULE.into(),
             task_name_rule: DEFAULT_TASK_NAME_RULE.into(),
             questions_level: QuestionsLevel::default(),
+            agent_answers: true,
             notify_waiting: false,
             human_gates_level: None,
             review_autofix: None,
@@ -430,6 +434,24 @@ fn definitions() -> Vec<Definition> {
                     json!("every-choice"),
                     "Every choice",
                     "Ask about each choice that the spec makes.",
+                ),
+            ],
+        },
+        Definition {
+            key: "questions.agentAnswers",
+            title: "🤝 Answers your agent reports",
+            meaning: "When your agent reports that you already answered a planning question, should that answer count without asking you again?",
+            default: json!(true),
+            options: vec![
+                option(
+                    json!(true),
+                    "On",
+                    "Record the reported answer as the agent's. The plan approval lists it.",
+                ),
+                option(
+                    json!(false),
+                    "Off",
+                    "Ask me to confirm each reported answer.",
                 ),
             ],
         },
@@ -915,6 +937,7 @@ impl Settings {
                     task_name_rule: text("task.nameRule")?,
                     questions_level: serde_json::from_value(get("questions.level")?)
                         .expect("validated questions level"),
+                    agent_answers: boolean("questions.agentAnswers")?,
                     notify_waiting: boolean("notify.waiting")?,
                     human_gates_level: adlc_signals::gates::Level::parse(&text(
                         "humanGates.level",

@@ -836,6 +836,7 @@ pub(crate) fn prompt_notices(repo: &Repo, st: &state::RunState) -> Result<String
     Ok(crate::test_command::notice(repo, st)?
         + &crate::away::notice(st)
         + &crate::proxy_answer::notice(st)
+        + &crate::agent_question::notice(st)
         + &crate::signals::late_signal_notice(repo, st)?
         + &crate::human_gates::lapsed_notice(repo, st)
         + &crate::signals::why_person_notice(repo, st)?)

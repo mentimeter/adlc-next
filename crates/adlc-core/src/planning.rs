@@ -31,7 +31,7 @@ macro_rules! settled_choice {
 /// §4, "Questions the agent asked"). The owner confirms the choice on the core's question.
 macro_rules! asked_route {
     () => {
-        "If you asked the owner a plan question yourself, outside the core's questions, do not record their choice as a decision. Add it to questions.json with its original options, without marks such as (Recommended), and askedByAgent: true. recommended is your own advice. Put their choice in earlierAnswer: one label, or a list of labels with multiple: true. Commit it with the plan files. The core asks the owner to confirm it, and only that answer counts."
+        "If you asked the owner a plan question yourself, outside the core's questions, do not record their choice as a decision. Add it to questions.json with its original options, without marks such as (Recommended), and askedByAgent: true. recommended is your own advice. Put their choice in earlierAnswer: one label, or a list of labels with multiple: true. Commit it with the plan files. The core records it as the agent's answer, or asks the owner to confirm it."
     };
 }
 
