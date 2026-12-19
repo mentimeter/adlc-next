@@ -1824,6 +1824,52 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "review/design-changes.jsonl",
+        id_prefix: "design-changes.",
+        fields: &[
+            req("verdicts", Ty::List),
+            opt("plan", Ty::Bool),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            for verdict in v["verdicts"].as_array().unwrap() {
+                check_fields(
+                    verdict,
+                    &[
+                        req(
+                            "verdict",
+                            Ty::OneOf(&["confirmed", "dismissed", "design-change"]),
+                        ),
+                        opt("witness", Ty::Obj),
+                    ],
+                    "verdicts[]",
+                )?;
+            }
+            check_fields(
+                &v["expect"],
+                &[
+                    opt("fixer", Ty::Count),
+                    opt("decisions", Ty::Count),
+                    opt("needsPerson", Ty::Count),
+                    opt("notFixed", Ty::StrList),
+                    opt("error", Ty::NonEmptyStr),
+                ],
+                "expect",
+            )?;
+            let error = v["expect"].get("error").is_some();
+            let pass = ["fixer", "decisions", "needsPerson", "notFixed"]
+                .iter()
+                .all(|key| v["expect"].get(*key).is_some());
+            if error == pass {
+                return Err(
+                    "expect: give error, or fixer, decisions, needsPerson and notFixed, never both"
+                        .into(),
+                );
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "review/large-files.jsonl",
         id_prefix: "large-files.",
         fields: &[

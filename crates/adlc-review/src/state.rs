@@ -192,6 +192,10 @@ pub struct Unfixed {
     /// the finding its id. A run from before this field has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tree: Option<String>,
+    /// The checked witness of a design change: a not-fixed finding that the owner decides on
+    /// the pull request (contract §6, "Review: design changes").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<crate::verify::Witness>,
 }
 impl State {
     /// Give `finding` the next stable id of `kind` in `group`. A finding that already has an
@@ -213,7 +217,26 @@ impl State {
             finding: finding.clone(),
             reason,
             tree: Some(self.to.clone()),
+            decision: None,
         });
+    }
+    /// Name a design change as not fixed. A checked `witness` makes it a decision for the owner.
+    pub fn name_decision(
+        &mut self,
+        kind: crate::step::Kind,
+        finding: &Finding,
+        reason: Option<String>,
+        witness: Option<crate::verify::Witness>,
+    ) {
+        self.name_unfixed(kind, Group::NotFixed, finding, reason);
+        if let Some(entry) = self
+            .unfixed
+            .iter_mut()
+            .find(|u| u.finding.id == finding.id && u.group == Group::NotFixed)
+            && entry.decision.is_none()
+        {
+            entry.decision = witness;
+        }
     }
     /// Name each follow-up that has no stable id yet, in order. A run file from before
     /// stable ids gets the same ids on every read, and the next `advance` saves them.

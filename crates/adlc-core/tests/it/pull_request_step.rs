@@ -63,6 +63,7 @@ fn scenario_files(
         head_sha: git(&repo.0, &["rev-parse", "HEAD"]),
         state: "open".into(),
         merged: false,
+        draft: false,
         title: "Synthetic title".into(),
         body: "Synthetic change".into(),
     }];
@@ -234,6 +235,54 @@ fn head_moved_after_certificate() {
         .1,
         "reset",
     );
+}
+/// Contract §6, "Review: design changes": while the run leaves a design change for the owner,
+/// the check keeps the pull request a draft. After a feedback round, the owner may already have
+/// marked it ready to keep the change as built.
+#[test]
+fn a_design_change_keeps_the_pull_request_a_draft() {
+    use serde_json::json;
+    let rows: &[(&str, bool, bool, bool, bool)] = &[
+        // (name, a decision, the pull request is a draft, a feedback round, refused)
+        ("ready with a design change", true, false, false, true),
+        ("draft with a design change", true, true, false, false),
+        ("ready after a feedback round", true, false, true, false),
+        (
+            "ready with only a not-fixed finding",
+            false,
+            false,
+            false,
+            false,
+        ),
+    ];
+    for (name, decision, draft, round, refused) in rows {
+        let (_, outcome) = scenario(|repo, pull| {
+            pull.draft = *draft;
+            let dir = repo.0.join(".git/run");
+            let mut entry = json!({"id": "R1", "group": "not-fixed", "reason": "design-change: In the request.",
+                "finding": {"id": "F-1", "reviewer": "review", "severity": "high", "path": "src/lib.rs", "line": 3, "text": "Times out."}});
+            if *decision {
+                entry["decision"] = json!({"approved": "The export keeps no stored state.",
+                    "observed": "It times out.", "remedy": "Queue it.", "consequence": "A queue to own."});
+            }
+            let review = json!({
+                "schema": "adlc.review/1", "round": 1, "phase": "passed", "from": "a", "to": "b",
+                "documents_from": "b", "reviewers": ["review"], "may_write": [], "frozen": [],
+                "results": [], "history": [], "verdicts": [], "follow_ups": [], "confirmed": [],
+                "evidence": [], "last_id": 1, "unfixed": [entry],
+            });
+            std::fs::write(dir.join("review.json"), review.to_string()).unwrap();
+            if *round {
+                std::fs::write(
+                    dir.join("feedback-round.json"),
+                    json!({"schema": "adlc.feedback-round/1", "round": 1, "items": []}).to_string(),
+                )
+                .unwrap();
+            }
+        });
+        let undo = matches!(&outcome, Outcome::NotReady { next, .. } if next.contains("gh pr ready 7 --undo"));
+        assert_eq!(undo, *refused, "{name}: {outcome:?}");
+    }
 }
 #[test]
 fn empty_body_not_ready() {

@@ -162,7 +162,8 @@ fn with_context<T>(
     let frozen = frozen_paths(ctx.folder);
     let may_write = vec!["**".into()];
     let signal_ids = signals.as_ref().map_or_else(Vec::new, |s| s.signals.ids());
-    let plan = approved_plan(ctx.top, ctx.run, ctx.eval);
+    let covered = covered_approved(ctx.top, ctx.run, ctx.eval);
+    let plan = covered.clone().filter(|plan| plan.changed_tests.is_some());
     f(
         &Context {
             top: ctx.top,
@@ -178,6 +179,7 @@ fn with_context<T>(
             config: &config,
             provider,
             autofix: crate::second_opinion_step::run_autofix(ctx),
+            covered: covered.as_ref(),
         },
         signals.as_ref(),
         plan.as_ref(),
@@ -219,15 +221,24 @@ pub(crate) fn failed_reviewers(results: &[adlc_review::run::ReviewResult]) -> St
         .collect::<Vec<_>>()
         .join(" ")
 }
-fn approved_plan(
+/// The covered plan, when the owner approved it as it stands. A `design-change` witness must
+/// quote it (contract §6, "Review: design changes").
+pub(crate) fn covered_approved(
     top: &std::path::Path,
     run: &str,
     mode: Option<&crate::eval::EvalMode>,
 ) -> Option<adlc_ticket::approval::Covered> {
     let plan = crate::planning::covered_plan(top, run).ok()?;
-    (plan.changed_tests.is_some()
-        && crate::planning::has_approval_for_digest(top, run, mode, &plan.hash()).ok()?)
-    .then_some(plan)
+    crate::planning::has_approval_for_digest(top, run, mode, &plan.hash())
+        .ok()?
+        .then_some(plan)
+}
+fn approved_plan(
+    top: &std::path::Path,
+    run: &str,
+    mode: Option<&crate::eval::EvalMode>,
+) -> Option<adlc_ticket::approval::Covered> {
+    covered_approved(top, run, mode).filter(|plan| plan.changed_tests.is_some())
 }
 
 pub(crate) fn advance(

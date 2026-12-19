@@ -279,6 +279,7 @@ fn advance(repo: &Repo, provider: &dyn Provider) -> adlc_review::step::Action {
         config: &ModelsConfig::builtin(),
         provider: Some(provider),
         autofix: Default::default(),
+        covered: None,
     })
     .unwrap()
 }
@@ -360,6 +361,7 @@ fn advance_with(repo: &Repo, provider: &dyn Provider) -> Result<Action, String> 
         config: &ModelsConfig::builtin(),
         provider: Some(provider),
         autofix: Default::default(),
+        covered: None,
     })
 }
 

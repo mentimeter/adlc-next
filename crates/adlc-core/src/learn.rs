@@ -336,7 +336,7 @@ pub fn collect(top: &Path, dir: &Path) -> Result<Record, Refusal> {
                 bucket,
                 check,
                 outcome: match decision.verdict {
-                    Verdict::Confirmed => Outcome::Confirmed,
+                    Verdict::Confirmed | Verdict::DesignChange => Outcome::Confirmed,
                     Verdict::Dismissed => Outcome::Refuted,
                 },
                 severity: Some(finding.severity),

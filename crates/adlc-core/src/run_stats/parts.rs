@@ -158,7 +158,8 @@ fn review_outcome(kind: Kind, mut state: State) -> Value {
             *counts.entry("raised").or_default() += 1;
             for decision in state.verdicts.iter().filter(|d| d.id == finding.id) {
                 let key = match decision.verdict {
-                    Verdict::Confirmed => "confirmed",
+                    // A design change is a true finding that the run leaves for the owner.
+                    Verdict::Confirmed | Verdict::DesignChange => "confirmed",
                     Verdict::Dismissed => "dismissed",
                 };
                 *counts.entry(key).or_default() += 1;

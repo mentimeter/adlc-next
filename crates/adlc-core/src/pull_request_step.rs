@@ -142,7 +142,22 @@ pub(crate) fn description_question(
     })
 }
 
+/// The sentence that keeps the pull request a draft while the run leaves design changes for the
+/// owner (contract §6, "Review: design changes"), or `None` when it leaves none.
+fn decision_sentence(dir: &Path) -> Option<String> {
+    let ids = crate::review_findings::decision_ids(dir);
+    (!ids.is_empty()).then(|| {
+        format!(
+            " Keep the pull request a draft, whatever the owner's pullRequest.draft setting: the run leaves design changes ({}) for the owner to decide. Never run `gh pr ready`; the owner marks it ready.",
+            ids.join(", ")
+        )
+    })
+}
+
 pub(crate) fn instruction(dir: &Path, fallback: String, draft: bool) -> String {
+    // A design change for the owner keeps the pull request a draft.
+    let decisions = decision_sentence(dir);
+    let draft = draft || decisions.is_some();
     if let Some(state) = std::fs::read(dir.join("state.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
@@ -154,11 +169,14 @@ pub(crate) fn instruction(dir: &Path, fallback: String, draft: bool) -> String {
             .ok()
             .and_then(|settings| settings.pull_request_description);
         if keeps_description(&state, &answers, setting, eval) {
-            return KEPT_DESCRIPTION.into();
+            return format!("{KEPT_DESCRIPTION}{}", decisions.unwrap_or_default());
         }
     }
     let mut text = brief(dir, fallback, draft);
     if let Some(sentence) = follow_ups::instruction(dir) {
+        text.push_str(&sentence);
+    }
+    if let Some(sentence) = decisions {
         text.push_str(&sentence);
     }
     if let Some(explained) = crate::mutation_explanations::sentence(
@@ -208,6 +226,8 @@ pub struct PullRequest {
     pub head_sha: String,
     pub state: String,
     pub merged: bool,
+    /// GitHub marks the pull request as a draft. A host reply without the field reads as false.
+    pub draft: bool,
     pub title: String,
     pub body: String,
 }
@@ -354,6 +374,10 @@ impl PullRequests for GitHubPullRequests {
                 head_sha: v["head"]["sha"].as_str()?.into(),
                 state: state.into(),
                 merged,
+                draft: match v.get("draft") {
+                    None | Some(Value::Null) => false,
+                    Some(draft) => draft.as_bool()?,
+                },
                 title: v["title"].as_str()?.into(),
                 body: match &v["body"] {
                     Value::Null => String::new(),
@@ -744,6 +768,7 @@ pub(crate) fn submit_issue_comment(
         head_sha: pull["headSha"].as_str().unwrap_or_default().into(),
         state: "open".into(),
         merged: false,
+        draft: false,
         title: String::new(),
         body: String::new(),
     };
@@ -1044,6 +1069,26 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
                 "The pull request head differs from the certified commit.",
                 format!(
                     "Ask the owner to restore origin's `{branch}` at `{certified}` with a push, then call done."
+                ),
+            ));
+        }
+        // A design change for the owner keeps the pull request a draft until the owner decides
+        // (contract §6, "Review: design changes"). After a feedback round, the owner may already
+        // have marked it ready to keep the change as built, so only the first check holds it.
+        let decisions = crate::review_findings::decision_ids(ctx.state_dir);
+        if !pr.draft
+            && !decisions.is_empty()
+            && crate::reopen::latest_round(ctx.state_dir).is_none()
+        {
+            return Ok(not_ready(
+                format!(
+                    "Pull request {} is ready for review, but the run leaves design changes ({}) for the owner to decide.",
+                    pr.number,
+                    decisions.join(", ")
+                ),
+                format!(
+                    "Run `gh pr ready {} --undo` to keep it a draft, then call done.",
+                    pr.number
                 ),
             ));
         }
@@ -1693,6 +1738,22 @@ mod tests {
         assert_eq!(
             instruction(&dir, "Open it.".into(), false),
             "Open it. The core adds the review findings that the run did not fix (R2, R1) to the description, in the sections \"ADLC: not fixed\", \"ADLC: disputed\" and \"ADLC follow-ups\". Do not write those sections or list the findings yourself. The length rules skip them."
+        );
+        // A design change for the owner keeps the pull request a draft, whatever the setting.
+        crate::review_findings::tests::write_state(
+            &dir,
+            "review",
+            &[(
+                "R1",
+                "not-fixed",
+                "high",
+                "Times out.",
+                Some("design-change: In the request."),
+            )],
+        );
+        assert_eq!(
+            instruction(&dir, "Run `gh pr create --head x`.".into(), false),
+            "Run `gh pr create --draft --head x`. The core adds the review findings that the run did not fix (R1) to the description, in the sections \"ADLC: needs your decision\", \"ADLC: not fixed\", \"ADLC: disputed\" and \"ADLC follow-ups\". Do not write those sections or list the findings yourself. The length rules skip them. Keep the pull request a draft, whatever the owner's pullRequest.draft setting: the run leaves design changes (R1) for the owner to decide. Never run `gh pr ready`; the owner marks it ready."
         );
     }
 

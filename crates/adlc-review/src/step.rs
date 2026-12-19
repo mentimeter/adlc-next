@@ -165,6 +165,9 @@ pub struct Context<'a> {
     pub provider: Option<&'a dyn Provider>,
     /// The run's `review.autofix` level, fixed at run start.
     pub autofix: crate::config::Autofix,
+    /// The plan that the owner approved. The core checks the `approved` quote of each
+    /// `design-change` witness against it. Without it, no witness counts.
+    pub covered: Option<&'a adlc_ticket::approval::Covered>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -1633,7 +1636,7 @@ fn verify(ctx: &StepContext, state: &mut State) -> Result<Action> {
         format!("Invalid verifier JSON. Rewrite {filename} with strict verdicts and retry done.")
     })?;
     let findings: Vec<Finding> = state.verifier_findings();
-    let mut decisions = verify::parse_verdicts(&value, &findings)
+    let mut decisions = verify::parse_verdicts_against(&value, &findings, ctx.covered)
         .map_err(|error| error.replace("review-verdicts.json", &filename))?;
     for decision in &mut decisions {
         decision.reason = crate::scrub::evidence_text(&decision.reason);
@@ -1806,6 +1809,23 @@ fn settle(
         })
         .cloned()
         .collect();
+    // A design change never goes to the fixer. With a valid witness, it is a decision for the
+    // owner on the pull request. With an invalid one, it is only not fixed: a bad witness never
+    // makes it confirmed, so no one builds an unapproved design.
+    for decision in decisions
+        .iter()
+        .filter(|d| d.verdict == Verdict::DesignChange)
+    {
+        let finding = findings
+            .iter()
+            .find(|f| f.id == decision.id)
+            .expect("checked id");
+        let reason = match &decision.witness_problem {
+            Some(problem) => format!("design-change witness not accepted: {problem}"),
+            None => format!("design-change: {}", decision.reason),
+        };
+        state.name_decision(ctx.kind, finding, Some(reason), decision.witness.clone());
+    }
     // A dismissal that stands never waits for a person. The finding is disputed, with the
     // verifier's reason, for the human review of the pull request.
     for decision in decisions.iter().filter(|d| d.verdict == Verdict::Dismissed) {
@@ -2228,9 +2248,17 @@ pub fn terminal_kind(run_dir: &Path, kind: Kind) -> Result<Option<Terminal>> {
                 model: all.iter().rev().find(|r| r.id == id).unwrap().model.clone(),
                 confirmed: count(Verdict::Confirmed),
                 dismissed: count(Verdict::Dismissed),
-                // No verdict waits for a person: a dismissal that stands is a disputed
-                // finding for the pull request's reviewer.
-                needs_person: 0,
+                // A design change with an accepted witness is a decision for the owner on the
+                // pull request. No verdict waits for a person during the run.
+                needs_person: findings
+                    .iter()
+                    .filter(|f| {
+                        state
+                            .verdicts
+                            .iter()
+                            .any(|d| d.id == f.id && d.owner_decision())
+                    })
+                    .count() as u32,
                 follow_ups: state
                     .follow_ups
                     .iter()
