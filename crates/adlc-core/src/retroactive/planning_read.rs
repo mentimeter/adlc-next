@@ -17,19 +17,107 @@ const PARAGRAPH_CHARS: usize = 600;
 /// The run field that holds the asked `D1` text. It stays out of the ticket and the evidence.
 pub(crate) const QUESTION_FIELD: &str = "intentQuestion";
 
+/// A stopped run that made some of the commits that `D1` asks about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoppedRun {
+    pub run: String,
+    pub request: String,
+    /// How many of the asked commits the stopped run made.
+    pub commits: usize,
+}
+
 /// The intent question `D1`. `subjects` are the first lines of the commits that the core read,
-/// oldest first. `context` is the start context, when the run has one.
-pub fn question(count: &Value, subjects: &[String], context: Option<&str>) -> String {
+/// oldest first. `context` is the start context, when the run has one. `stopped` names a
+/// stopped run that made some of the commits.
+pub fn question(
+    count: &Value,
+    subjects: &[String],
+    context: Option<&str>,
+    stopped: Option<&StoppedRun>,
+) -> String {
     let list = subject_list(subjects);
-    match context {
-        Some(context) => format!(
-            "This branch has {count} commits that no run has checked:{list}\n\nThe agent reports that the chat agreed this:\n> {}\n\nReply `yes` to check the commits against this, write what to add or change, or `stop` to leave these commits alone.",
+    let made = stopped.map_or_else(String::new, |stopped| {
+        format!(
+            "\n\nStopped run {} made {} of these commits. Its request was:\n> {}",
+            stopped.run,
+            stopped.commits,
+            code(&shown(&stopped.request, PARAGRAPH_CHARS))
+        )
+    });
+    match (context, stopped) {
+        (Some(context), _) => format!(
+            "This branch has {count} commits that no run has checked:{list}{made}\n\nThe agent reports that the chat agreed this:\n> {}\n\nReply `yes` to check the commits against this, write what to add or change, or `stop` to leave these commits alone.",
             code(&first_paragraph(context))
         ),
-        None => format!(
+        (None, Some(_)) => format!(
+            "This branch already has {count} commits that no run has checked.{list}{made}\n\nReply `yes` to check the commits against that request, write what the work was for, or `stop` to leave these commits alone."
+        ),
+        (None, None) => format!(
             "This branch already has {count} commits that no run has checked.{list}\nTheir messages and the pull request do not say what the work was for.\nWhat was it for? Reply `stop` to leave these commits alone."
         ),
     }
+}
+
+/// The latest stopped run of `branch` whose recorded commits, from its base to the commit of
+/// its run record, are all among the commits from `base` to `head`. A retroactive run made no
+/// commits of its own, so it never counts.
+fn stopped_run(repo: &Repo, branch: &str, base: &str, head: &str, own: &str) -> Option<StoppedRun> {
+    let runs = std::fs::read_dir(state::runs_dir(&repo.common_dir)).ok()?;
+    let mut found: Option<(u64, StoppedRun)> = None;
+    for name in runs.flatten() {
+        let name = name.file_name().to_string_lossy().into_owned();
+        if name == own || !crate::ids::is_ticket_id(&name) {
+            continue;
+        }
+        let Ok(st) = state::load(&repo.common_dir, &name) else {
+            continue;
+        };
+        if st.status != state::RunStatus::Stopped
+            || st.retroactive.is_some()
+            || st.eval
+            || st.branch.as_deref() != Some(branch)
+        {
+            continue;
+        }
+        let Some(last) = st.run_record.as_ref().map(|written| written.commit.clone()) else {
+            continue;
+        };
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        let Ok(Some(from)) =
+            crate::signals::recorded_run_base(&repo.top, &dir, st.signal_base.as_ref())
+        else {
+            continue;
+        };
+        let count = |args: &[&str]| -> Option<usize> {
+            local::read(&repo.top, args).ok()?.trim().parse().ok()
+        };
+        let made = count(&["rev-list", "--count", &last, &format!("^{from}"), "--"])?;
+        let asked = count(&[
+            "rev-list",
+            "--count",
+            &last,
+            &format!("^{from}"),
+            &format!("^{base}"),
+            "--",
+        ])?;
+        let reached = local::output(&repo.top, &["merge-base", "--is-ancestor", &last, head])
+            .is_ok_and(|out| out.status.success());
+        if made == 0 || made != asked || !reached {
+            continue;
+        }
+        let at = st.stopped_at.unwrap_or_default();
+        if found.as_ref().is_none_or(|(latest, _)| at >= *latest) {
+            found = Some((
+                at,
+                StoppedRun {
+                    run: st.run.clone(),
+                    request: st.request.clone(),
+                    commits: made,
+                },
+            ));
+        }
+    }
+    found.map(|(_, stopped)| stopped)
 }
 
 /// Author text made safe to show: secrets scrubbed, control and hidden characters removed,
@@ -306,10 +394,12 @@ pub(crate) fn first_done(
             ],
         )?;
         let subjects: Vec<String> = subjects.lines().map(str::to_owned).collect();
+        let stopped = stopped_run(repo, branch, base, head, &st.run);
         Some(question(
             &work["commitCount"],
             &subjects,
             context.as_deref(),
+            stopped.as_ref(),
         ))
     } else {
         None

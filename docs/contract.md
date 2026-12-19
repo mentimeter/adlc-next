@@ -10310,7 +10310,12 @@ With `--json`, the reply is:
   guard them.
 - `notice` says that stopping keeps the commits and the run folder. It says that stopping removes nothing and
   certifies nothing.
-- `notice` says that removing the run folder in a commit keeps it out of a later pull request.
+- When the run's branch holds the run folder `.adlc/changes/<run>/`, `notice` names the `confirm` kind
+  `remove-stopped-run` (§7.2, "Stopped-run folders from chat") with the run id. It says that the folder keeps a check
+  that accepts one run folder failing, and that a new run cannot check the earlier commits while the folder is in the
+  branch. When the branch holds no run folder, `notice` says nothing about the folder.
+- The step packet of a stopped run says the same about the folder, so every stop route names it: an answer `stop`
+  and a policy stop too.
 - `restoredMutant` names the file that stop restored from the mutant journal. It is absent when stop restored no file.
 - `endedCheck` is present when the stop ended a running `done`. It is `{"step":"…","endedGroups":n}`: the step of the
   ended check and the count of check process groups that the stop ended.
@@ -10349,8 +10354,9 @@ a relayed chat approval, the agent relays the owner's word to stop with the `adl
 #### Move an approved run onto a newer base: `adlc-next move`
 
 The default branch can move on while a run builds. `rebase` (§7.2) moves only a run that has no approval and no
-commits. `adlc-next move` moves an approved run at `build` onto the newest commit of origin's default branch. Only the
-owner runs it, in a terminal: both stdin and stdout must be terminals.
+commits. `adlc-next move` moves an approved run onto the newest commit of origin's default branch. The open step is
+`build` or a later step before the certificate: `static-checks`, `removal-check`, `advisory-check`, `mutation`,
+`review` or `second-opinion`. Only the owner runs it, in a terminal: both stdin and stdout must be terminals.
 
 - It selects the run of this branch. `--run ID` selects a run from any branch or worktree in the clone. It takes no
   `--session`.
@@ -10366,7 +10372,7 @@ The core checks every input before it asks the owner and before its first write.
 | `run-closed` | The run is not open. |
 | `move-eval` | The run is an eval run (§7.5). |
 | `rebase-retroactive` | The run is a retroactive run. |
-| `move-step` | The open step is not `build`. |
+| `move-step` | The open step is not `build` or a later step before the certificate. |
 | `move-pending` | The last move of the run still holds its build work (see step 7 below). |
 | `move-branch` | The checkout is not on the run's branch. |
 | `move-interrupted` | A move of the run stopped before it finished (see "Interrupted moves" below). |
@@ -10382,11 +10388,18 @@ The core checks every input before it asks the owner and before its first write.
 | `rebase-fetch` | The fetch of origin's default branch failed. |
 | `move-current` | The run base is already the tip of origin's default branch. |
 | `rebase-not-forward` | The tip of origin's default branch does not contain the run base. |
-| `rebase-rules-changed` | A path under a `.adlc` folder differs between the two bases, other than the folders of other runs under `.adlc/changes/` and the living specs under `.adlc/specs/` (§5). An approved run keeps its config, rules and proof inputs. |
+| `rebase-rules-changed` | A path under a `.adlc` folder differs between the two bases, other than `.adlc/config.json` at the root, the folders of other runs under `.adlc/changes/` and the living specs under `.adlc/specs/` (§5). An approved run keeps its rules and proof inputs. The core also refuses it when the newer base's rules ask the judge about other signals (§7.2, "Signals on the new base"). |
+| `rebase-steps-changed` | On the newer base, the steps up to the open step, or the steps that cannot run, would change (§7.2, "Signals on the new base"). |
 | `move-verifier` | The newer base cannot check a moved run (see "The verifier" below). |
 | `move-cancelled` | The owner did not type `move`. |
 | `move-stale` | The run, its branch or origin's default branch changed between the confirmation and the run lock. |
 | `person-move-required` | The call did not come from a terminal. |
+
+The newer base's config: the core derives the run's signals and steps again on the newer base, with the rules of
+`rebase` step 5 (§7.2, "Signals on the new base"). Signals from the run's diff stay; the next `build` checks the
+diff again with the newer config. The confirmation says when the newer base changes `.adlc/config.json`, and names
+the new signals and steps when they change. After the move, the run reads its config at the newer base, and the
+owner approves the plan again.
 
 The fetch uses the refspec, the options and the trusted git of `rebase` (§7.2). Every refusal before step 4 below
 leaves the branch, the source checkout and the run state as they were. A refusal can leave the tracking ref at the
@@ -10428,12 +10441,12 @@ Then the core moves the run under the run lock:
    the old tip, with no change to its files or index.
 7. It moves the run branch to the replayed `test-first` commit, the **boundary**, with a compare-and-swap ref update,
    and checks the branch out in the new worktree. The build work waits in the held ref.
-8. It records the newer base as the run base, as `rebase` does. It unlocks the ticket
+8. It records the newer base as the run base, with the signals and steps derived on it, as `rebase` does. It unlocks the ticket
    ([`thaw`](../crates/adlc-packs/src/test_record.rs)), so that the next `test-first` proves the tests and locks the ticket
-   again. It opens `plan-approval` and clears open questions, the team-review skip, the minimal head, the builder and
-   the waits.
+   again. It opens `plan-approval` and clears open questions, the team-review skip, the minimal head, the builder,
+   the waits, the review follow-ups and the related-test results of the later steps.
 9. It saves `baseMove` in the run state (§13), adds a `rebases` entry with `"by":"owner"`, logs a `base-move` event
-   and removes the journal.
+   with `stepsChanged`, `steps` and `signals`, and removes the journal.
 
 When `test-first` passes on the newer base, the core puts the held build work back on the branch: with
 `git reset --keep` when HEAD is still the boundary, else with a replay. It then deletes the held ref. When it cannot,
@@ -11144,8 +11157,8 @@ The core refuses before it fetches, in this order:
 |---|---|
 | `run-closed` | The run is not open. |
 | `rebase-not-holder` | The calling session does not hold the run. |
-| `rebase-needs-owner` | The open step is `build`. Only the owner moves an approved run (§7.1, "Move an approved run onto a newer base: `adlc-next move`"). The core first runs the checks of `adlc-next move` and returns the first refusal among them. When they pass, the refusal names the bases and asks the owner to run `adlc-next move`. |
-| `rebase-too-late` | The open step is not `plan`, `questions`, `plan-approval` or `build`. |
+| `rebase-needs-owner` | The open step is `build` or a later step before the certificate. Only the owner moves an approved run (§7.1, "Move an approved run onto a newer base: `adlc-next move`"). The core first runs the checks of `adlc-next move` and returns the first refusal among them. When they pass, the refusal names the bases. Its next action is the `confirm` kind `move` with the run id, and `adlc-next move` as the last route. It never asks to stop the run. |
+| `rebase-too-late` | The open step is none of those above. At `premortem` or `test-first`, the next action is to finish `test-first` and call `rebase` again at `build`. At a later step, it is to stop the run and start a new one. |
 | `rebase-branch` | The checkout is not on the run's branch. |
 | `rebase-approved` | The run's chain holds a statement whose result is not `not-run`, for example a signed `plan-approval`. The chain only grows, so that statement cannot move to a different base. |
 | `rebase-has-commits` | HEAD, the run base, the starting commit and `<run dir>/base` are not all the same commit. So the branch has a commit past its base. |
@@ -11879,7 +11892,8 @@ core's page, as the terminal `adlc-next repin` does.
 
 #### Moves from chat
 
-A move from chat (kind `move`) lets the owner move an approved run onto a newer base (§7.1, "Move an approved run onto
+A move from chat (kind `move`) lets the owner move an approved run at `build` or a later step before the
+certificate onto a newer base (§7.1, "Move an approved run onto
 a newer base") on the core's page.
 
 - `params` holds only `run`. Any other field refuses `bad-request`, so the agent cannot name the newer base.
@@ -13673,6 +13687,21 @@ With a start context, `D1` says:
 > > `<first paragraph of the start context>`
 >
 > Reply `yes` to check the commits against this, write what to add or change, or `stop` to leave these commits alone.
+
+When a stopped run of the same branch made some of the commits, `D1` names that run. The stopped run made the commits
+from its recorded base to the commit of its run record, and all of them must be among the commits in `B..H`. A
+retroactive run made no commits, so it never counts. When more than one run counts, `D1` names the one that stopped
+last. After the commit list, `D1` then says:
+
+> Stopped run `<run>` made `<K>` of these commits. Its request was:
+> > `<request>`
+
+Without a start context, `D1` then ends:
+
+> Reply `yes` to check the commits against that request, write what the work was for, or `stop` to leave these
+> commits alone.
+
+With a start context, `D1` ends as above. The request follows the rules of the start context below.
 
 The core shows author text in `D1` by these rules:
 

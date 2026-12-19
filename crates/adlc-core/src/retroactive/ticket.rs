@@ -71,7 +71,7 @@ pub fn prepare(ctx: &CheckCtx) -> Result<(), Refusal> {
         let asked = work[super::planning_read::QUESTION_FIELD]
             .as_str()
             .map_or_else(
-                || super::planning_read::question(&work["commitCount"], &[], None),
+                || super::planning_read::question(&work["commitCount"], &[], None, None),
                 str::to_owned,
             );
         let written = adlc_ticket::ticket::record_intent_answer_from(

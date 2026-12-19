@@ -295,10 +295,18 @@ fn a_dirty_tree_outside_the_run_folder_refuses() {
 
 #[test]
 fn a_run_past_the_planning_steps_refuses() {
-    // At build the agent's rebase defers to the owner's `adlc-next move`, whose checks run
-    // first; a run without a plan approval has nothing to carry. Later steps are too late.
+    // From build to the certificate, the agent's rebase defers to the owner's move, whose
+    // checks run first; a run without a plan approval has nothing to carry. Before build, the
+    // agent finishes test-first first. Other steps are too late.
     for (steps, code, named) in [
         (&["build", "finish"][..], "move-not-approved", "approval"),
+        (&["mutation", "finish"][..], "move-not-approved", "approval"),
+        (&["review", "finish"][..], "move-not-approved", "approval"),
+        (
+            &["test-first", "finish"][..],
+            "rebase-too-late",
+            "`test-first`",
+        ),
         (&["finish"][..], "rebase-too-late", "`finish`"),
     ] {
         let repo = Repo::new();
@@ -332,6 +340,9 @@ fn a_run_past_the_planning_steps_refuses() {
                 .contains(named),
             "{reply}"
         );
+        // An approved step never sends the agent to stop and start again.
+        let next = reply["refusal"]["next"].as_str().unwrap();
+        assert_eq!(next.contains("kind `stop`"), named == "`finish`", "{reply}");
         assert_eq!(git(&repo.0, &["rev-parse", "HEAD"]), base);
         assert_eq!(
             git(&repo.0, &["rev-parse", "refs/remotes/origin/main"]),

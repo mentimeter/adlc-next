@@ -7240,6 +7240,9 @@ fn a_move_from_the_core_page_moves_the_run_once() {
     assert_eq!(replay["ok"], false, "{replay}");
 }
 
+/// An approved run moves onto a newer base from build and from a later step before the
+/// certificate, also when the newer base changes `.adlc/config.json` (contract §7.1, "Move an
+/// approved run onto a newer base"). Each moved run proves again and passes the gate.
 #[test]
 fn a_moved_run_proves_again_on_the_newer_base_and_passes_gate() {
     if fixture::isolated(
@@ -7247,29 +7250,59 @@ fn a_moved_run_proves_again_on_the_newer_base_and_passes_gate() {
     ) {
         return;
     }
+    // A scoped test command that only the newer base's config names.
+    const NEWER: &str = "cargo test --offline --quiet";
+    // (case, open step at the move, whether main changes the config)
+    for (name, open, config) in [
+        ("at build", "build", false),
+        ("at build, with a newer config", "build", true),
+        ("at mutation", "mutation", false),
+    ] {
+        moved_run_case(name, open, config, NEWER);
+    }
+}
+
+fn moved_run_case(name: &str, open: &str, config: bool, newer: &str) {
     let mut run = move_at_build();
+    if open == "mutation" {
+        assert_eq!(run.call(&["done"])["step"], "static-checks", "{name}");
+        assert_eq!(run.call(&["done"])["step"], "mutation", "{name}");
+    }
     let head = run.repo.head();
-    let to = advance_main(
-        &run,
-        &[
-            (".github/workflows/verify.yml", MOVE_VERIFIER),
-            ("merged.md", "Merged upstream\n"),
-        ],
-    );
-    // The agent's own rebase at build defers to the owner.
+    let mut upstream = vec![
+        (
+            ".github/workflows/verify.yml".to_string(),
+            MOVE_VERIFIER.to_string(),
+        ),
+        ("merged.md".to_string(), "Merged upstream\n".to_string()),
+    ];
+    if config {
+        let mut text: Value = serde_json::from_str(
+            &std::fs::read_to_string(run.repo.0.join(".adlc/config.json")).unwrap(),
+        )
+        .unwrap();
+        text["test"]["scopes"] = json!([{"paths":["tests/**"],"command":newer}]);
+        upstream.push((".adlc/config.json".to_string(), text.to_string()));
+    }
+    let files: Vec<(&str, &str)> = upstream
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    let to = advance_main(&run, &files);
+    // The agent's own rebase at an approved step defers to the owner's move on the core's page.
     let rebase = run.call(&["rebase"]);
-    assert_eq!(rebase["refusal"]["code"], "rebase-needs-owner", "{rebase}");
+    assert_eq!(
+        rebase["refusal"]["code"], "rebase-needs-owner",
+        "{name}: {rebase}"
+    );
+    let next = rebase["refusal"]["next"].as_str().unwrap();
     assert!(
-        rebase["refusal"]["next"]
-            .as_str()
-            .unwrap()
-            .contains("adlc-next move"),
-        "{rebase}"
+        next.contains("kind move") && next.contains(&run.id) && next.contains("adlc-next move"),
+        "{name}: {rebase}"
     );
     assert_eq!(run.repo.head(), head);
-
     let moved = move_run(&run.repo.0);
-    assert_eq!(moved["moved"], true, "{moved}");
+    assert_eq!(moved["moved"], true, "{name}: {moved}");
     assert_eq!(moved["to"], to.as_str(), "{moved}");
     let worktree = std::path::PathBuf::from(moved["worktree"].as_str().unwrap());
     let boundary = moved["boundary"].as_str().unwrap().to_owned();
@@ -7359,7 +7392,15 @@ fn a_moved_run_proves_again_on_the_newer_base_and_passes_gate() {
     }
     assert_eq!(packet["step"], "test-first", "{packet}");
     let proved = run.call(&["done"]);
-    assert_eq!(proved["step"], "build", "{proved}");
+    assert_eq!(proved["step"], "build", "{name}: {proved}");
+    // After the move, the run reads the newer base's config.
+    assert_eq!(
+        proved["notice"]
+            .as_str()
+            .is_some_and(|notice| notice.contains(newer)),
+        config,
+        "{name}: {proved}"
+    );
     assert!(
         proved["notice"]
             .as_str()

@@ -2015,6 +2015,18 @@ pub(crate) fn engine_for(cwd: std::path::PathBuf) -> Result<Engine, crate::refus
     })
 }
 
+/// This process's step table, for a run operation outside the engine, such as a move.
+pub(crate) fn step_table() -> Result<steps::StepTable, crate::refusal::Refusal> {
+    let name = std::env::var_os("ADLC_NEXT_STEP_TABLE");
+    select_table(name.as_deref(), cfg!(feature = "fixture-tables")).map_err(|Usage(message)| {
+        crate::refusal::Refusal::new(
+            "config",
+            format!("Cannot load the step table: {message}"),
+            "Fix ADLC_NEXT_STEP_TABLE, then try again.",
+        )
+    })
+}
+
 fn select_table(name: Option<&std::ffi::OsStr>, fixtures: bool) -> Result<steps::StepTable, Usage> {
     let table = match name {
         None => steps::builtin(),
