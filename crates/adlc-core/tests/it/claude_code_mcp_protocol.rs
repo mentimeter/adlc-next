@@ -100,8 +100,8 @@ fn the_server_answers_initialize_list_and_call_as_the_spec_says() {
     for required in schema["required"].as_array().unwrap() {
         assert!(properties.contains_key(required.as_str().unwrap()));
     }
-    // Each field is text, except the judge's replies, an object of text, and the answers, a
-    // list of objects of text.
+    // Each field is text, except the judge's replies, an object of text, and the answers and
+    // the run's settings, lists of objects of text.
     for (field, property) in properties {
         if field == "judgeReplies" {
             assert_eq!(property["type"], "object", "{field}");
@@ -110,11 +110,16 @@ fn the_server_answers_initialize_list_and_call_as_the_spec_says() {
                 json!({"type": "string"}),
                 "{field}"
             );
-        } else if field == "answers" {
+        } else if let Some(keys) = match field.as_str() {
+            "answers" => Some(&["question", "text", "reply"][..]),
+            "overrides" => Some(&["key", "value", "quote"][..]),
+            _ => None,
+        } {
             assert_eq!(property["type"], "array", "{field}");
-            let entry = &property["items"]["properties"];
-            for key in ["question", "text", "reply"] {
-                assert_eq!(entry[key]["type"], "string", "{field}.{key}");
+            let entry = property["items"]["properties"].as_object().unwrap();
+            assert_eq!(entry.len(), keys.len(), "{field}");
+            for key in keys {
+                assert_eq!(entry[*key]["type"], "string", "{field}.{key}");
             }
         } else {
             assert_eq!(property["type"], "string", "{field}");
