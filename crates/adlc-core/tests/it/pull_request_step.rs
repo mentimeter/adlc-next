@@ -136,7 +136,11 @@ fn personal_draft_and_title_rule_change_publication_instructions() {
         assert_eq!(packet(&st), format!("{ordinary}{files}"));
     }
     let guide = std::fs::read_to_string(dir.join("pull-request-guide.md")).unwrap();
-    assert!(guide.contains("no pull request template"), "{guide}");
+    assert!(
+        guide.contains("no pull request template")
+            && guide.contains("Why, What it solves, What changes, Evidence, Unknowns"),
+        "{guide}"
+    );
     assert!(!guide.contains("The owner's description rule"), "{guide}");
     let preferences = r#"{"pullRequest":{"draft":true,"titleRule":"Start with a verb","descriptionRule":"Lead with the user"}}"#;
     std::fs::write(&path, preferences).unwrap();

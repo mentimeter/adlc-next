@@ -374,7 +374,7 @@ pub(crate) fn write(
             ));
         }
         (None, []) => out.push_str(&format!(
-            "The repository has no pull request template{base}. Use the four parts of \"Shape\" as headings: Why, What changes, Evidence, Unknowns.\n"
+            "The repository has no pull request template{base}. Use the five parts of \"Shape\" as headings: Why, What it solves, What changes, Evidence, Unknowns.\n"
         )),
         (None, choices) => {
             out.push_str(&format!(
