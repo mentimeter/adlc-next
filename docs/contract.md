@@ -8193,9 +8193,17 @@ Linux. It reads releases and commits through `gh`, so it needs the GitHub sign-i
 | `adlc-next update` without a terminal | The newest release, unless it is older than the running core | No |
 | `adlc-next update v<version>` without a terminal | That release, unless it is older than the running core | No |
 | `adlc-next update <branch>` without a terminal | A build of the branch's commit, unless it is older than the running core | No |
+| `adlc-next update [v<version> \| <branch>] --yes`, with or without a terminal | As without a terminal, with the exception for `main` below | No |
+| `adlc-next update main --yes` | The newest build of main, even when it is older than the running core | No |
 
 - Without a terminal, such as in the agent's shell, update asks nothing: the target that the command names is the
   decision. Stdin and stdout are both terminals only for a person at a terminal.
+- `--yes` makes update act as it does without a terminal: it asks nothing and shows no picker. With no target, it
+  installs the newest release. A release that is already installed is not installed again; update prints that
+  nothing changed. `--yes` can come before or after the target. The flag is `--yes` only.
+- `adlc-next update main --yes` installs the newest build of main even when that build is older than the running
+  core. A release or another branch that is older still refuses `update-older` with `--yes`, so a step back there
+  stays a person's yes on a terminal.
 - Without a terminal, a core older than the running one refuses `update-older`, and nothing changes. A release is
   older when its version is lower. A branch build is older by the order of the run's writer (§13, "The run's
   writer"), after the build and before the replacement. The next action asks the owner to type
@@ -8211,7 +8219,7 @@ Linux. It reads releases and commits through `gh`, so it needs the GitHub sign-i
   build. The installed release asks its own question instead (below).
 - An argument that starts with `v` and a digit is a release tag. Any other argument names a branch.
 - "Newest" counts pre-releases. Drafts do not count.
-- Two arguments, an empty argument, `--session` or `--run` are usage errors. They exit two. The owner's
+- Two arguments, an empty argument, a second `--yes`, `--session` or `--run` are usage errors. They exit two. The owner's
   `update --remote` form is the exception (§7.1, "Act on a run from another machine").
 
 **Releases.**
@@ -8385,8 +8393,8 @@ A `config` refusal whose message names an unknown key changes by the order:
 
 - `<core>` is `adlc-next <version> (build commit <short commit>)`, or `adlc-next <version> (no build commit)`.
 - The code stays `config`.
-- The update routes name `adlc-next update` in the agent's shell, with a release tag or a branch, with no terminal
-  and no time limit. Under Claude Code, they also name a new session in an environment that builds from main, and add
+- The update routes name `adlc-next update` in the agent's shell, with `--yes` and a release tag or a branch, with
+  no time limit. Under Claude Code, they also name a new session in an environment that builds from main, and add
   that a cloud environment can reuse a container, so a changed setup script forces a fresh build.
 - Doctor's `human-gates` line carries the changed message. When the order is older, doctor also prints
   `core: older than the repository: <core>, <why>. Fix: <routes>` after the `human-gates` lines.
@@ -8406,9 +8414,9 @@ another commit than the run's base. `start` then says so.
 - The notice says "This core's build commit <short commit> <order> the run's base <short base>, so the run checks its
   change with a core built from another commit. The run still starts." `<order>` is `is behind`, `is ahead of` or
   `has diverged from`.
-- The notice then names the supported way to a core for the base: "For a core built from the run's base, update the
-  core from main just before start, which bases the run on the newest main." The update routes follow, as in "A core
-  older than the repository".
+- The notice ends with one sentence that names the supported way to a core for the base: "To match the base, run
+  adlc-next update main --yes in the shell just before the next start." Under Claude Code, the new-session sentences
+  of the update routes follow. The general update routes do not.
 - A core without a build commit, a build commit that the checkout does not hold, and an eval run get no notice.
 - A run never rebuilds or replaces its own core. Updating the core stays reserved for the owner (§8, "Updating the
   core"). The guard's denial of an agent's core update names the same way to a core for the run's base.

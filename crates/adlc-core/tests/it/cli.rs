@@ -1600,10 +1600,10 @@ esac
     #[test]
     fn yes_installs_an_older_main_build() {
         for (name, args, on_terminal) in [
-            ("older-main-a", vec!["update", "main", "--yes"], true),
-            ("older-main-b", vec!["update", "--yes", "main"], true),
-            ("older-main-c", vec!["update", "main", "--yes"], false),
-            ("older-main-d", vec!["update", "--yes", "main"], false),
+            ("main-yes-a", vec!["update", "main", "--yes"], true),
+            ("main-yes-b", vec!["update", "--yes", "main"], true),
+            ("main-yes-c", vec!["update", "main", "--yes"], false),
+            ("main-yes-d", vec!["update", "--yes", "main"], false),
         ] {
             let bed = Bed::new(name);
             write_executable(
