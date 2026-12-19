@@ -320,12 +320,19 @@ fn text_path_signals<'a>(
             .trim_end_matches(['.', ',', ':', ';'])
             .trim_matches(|c: char| !c.is_alphanumeric() && !['.', '/', '_', '-'].contains(&c))
             .trim_end_matches(['.', ',', ':', ';']);
-        // A word that still holds Markdown link marks or a URL is not one path. Its pieces are.
-        if !path.contains(LINK_MARKS) && !path.contains("://") {
+        // Brackets and parentheses are link marks only in a Markdown link. Elsewhere they can be
+        // part of a path, such as `app/(auth)/page.tsx` or `pages/[id].tsx`.
+        let marks: &[char] = if path.contains("](") {
+            &['`', '#', ']', '(', ')']
+        } else {
+            &['`', '#']
+        };
+        // A word that still holds link marks or a URL is not one path. Its pieces are.
+        if !path.contains(marks) && !path.contains("://") {
             add(path);
         }
         // An external link target names no file of this repository.
-        for part in word.split(LINK_MARKS).filter(|part| !part.contains("://")) {
+        for part in word.split(marks).filter(|part| !part.contains("://")) {
             for piece in
                 part.split(|c: char| !c.is_alphanumeric() && !['.', '/', '_', '-'].contains(&c))
             {
@@ -338,10 +345,6 @@ fn text_path_signals<'a>(
     }
     raised
 }
-
-/// The characters that join a Markdown link and its target in one word: code marks, brackets
-/// and a line anchor.
-const LINK_MARKS: [char; 5] = ['`', ']', '(', ')', '#'];
 
 /// Whether `path` is the run folder or under it. The spec and scope scans leave it out.
 fn under_run_folder(path: &str) -> bool {

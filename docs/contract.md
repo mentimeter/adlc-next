@@ -1163,7 +1163,7 @@ Signals are computed at these points:
 
 - from the request, at the start;
 - from the covered part of the plan's `spec.md`, at `plan` and `questions`. The covered part is the text above the
-  divider that the spec parser recognizes.
+  divider that the spec parser recognizes, without the body of `## Out of scope`.
 - from the file entries of the plan's `scope`, at `plan` and `questions`.
 - from the diff, after the build;
 - by CI, on the trusted base.
@@ -2088,8 +2088,10 @@ as a separator too. The link rules apply to every changed path, run data include
 
 Request rules also test each piece of a word:
 
-- The core tests the whole word as one path only when it holds no Markdown link mark (`` ` ``, `]`, `(`, `)` or
-  `#`) and no `://`. So a reason always names a clean path.
+- The link marks are `` ` `` and `#`. In a word that holds `](`, a Markdown link, `]`, `(` and `)` are link marks
+  too. Elsewhere they can be part of a path, such as `app/(auth)/page.tsx`.
+- The core tests the word without its outer punctuation as one path only when it holds no link mark and no `://`.
+  So a reason always names a clean path.
 - The core splits each whitespace-delimited word at the link marks. It skips each part that holds `://`, because an
   external link target names no file of this repository.
 - It splits each other part on characters other than letters, digits and `./_-`, and trims trailing `.,:;` from each
