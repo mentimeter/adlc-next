@@ -111,6 +111,9 @@ fn dispatch_vectors_pass_over_serve() {
             expected.get("overrides").cloned().unwrap_or(json!({})),
             "{v}: {state}"
         );
+        if let Some(lines) = expected.get("settingsChanged") {
+            assert_eq!(&reply["settingsChanged"], lines, "{v}: {reply}");
+        }
         let dispatch = &reply["dispatch"];
         for field in ["gatewayModel", "role", "model", "agent", "effort", "title"] {
             assert!(

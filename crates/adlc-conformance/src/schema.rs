@@ -1714,6 +1714,7 @@ pub const SPECS: &[Spec] = &[
                     opt("modelReasonContains", Ty::NonEmptyStr),
                     // The run's `overrides`, as key to value.
                     opt("overrides", Ty::Obj),
+                    opt("settingsChanged", Ty::StrList),
                 ],
                 "expect",
             )?;

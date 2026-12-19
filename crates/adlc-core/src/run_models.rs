@@ -41,55 +41,61 @@ pub(crate) struct Placed {
     pub question: Option<Question>,
 }
 
-fn bad_request(message: impl Into<String>, next: &str) -> Refusal {
-    Refusal::new("bad-request", message, next)
+/// The names that `start` read, and what it dropped. Models for one run are best effort, like
+/// settings: a part that cannot apply is dropped and the run starts with the models config.
+#[derive(Debug, Default)]
+pub(crate) struct Parsed {
+    pub named: Vec<Named>,
+    /// Parts that the core could not read, for the run log only.
+    pub unread: Vec<String>,
+    /// Chat lines for names that the owner gave and that cannot apply.
+    pub lines: Vec<String>,
+}
+
+/// The chat line for a name that keeps the models config.
+pub(crate) fn kept(role: &str, why: &str) -> String {
+    let key = if role == ANY_ROLE {
+        FIELD.to_string()
+    } else {
+        format!("{FIELD}.{role}")
+    };
+    format!("This run: {key} keeps the models config: {why}.")
 }
 
 /// Reads the `models` field of `start`: an object from a work role, or `*`, to the owner's
-/// words for the model.
-pub(crate) fn parse(obj: &Map<String, Value>) -> Result<Vec<Named>, Refusal> {
-    let next = "Pass models as an object from planner, builder, fixer or * to the owner's words for the model, or omit it.";
-    let Some(value) = obj.get(FIELD) else {
-        return Ok(vec![]);
+/// words for the model. Nothing here refuses (contract §7.2, "Models for one run").
+pub(crate) fn parse(obj: &Map<String, Value>) -> Parsed {
+    let mut parsed = Parsed::default();
+    let Some(value) = obj.get(FIELD).filter(|value| !value.is_null()) else {
+        return parsed;
     };
-    if value.is_null() {
-        return Ok(vec![]);
-    }
-    let map = value
-        .as_object()
-        .ok_or_else(|| bad_request("`models` must be an object.", next))?;
-    let mut named = Vec::new();
+    let Some(map) = value.as_object() else {
+        parsed.unread.push("models is not an object".into());
+        return parsed;
+    };
     for (role, words) in map {
         if role != ANY_ROLE && !adlc_models::WORK_ROLES.contains(&role.as_str()) {
-            return Err(bad_request(
-                format!(
-                    "`models` names `{role}`. Only the work roles planner, builder and fixer take a model for one run; the run base's config chooses the others."
-                ),
-                next,
+            parsed.unread.push(format!("models names the role {role}"));
+            parsed.lines.push(kept(
+                role,
+                "only planner, builder and fixer take a model for one run",
             ));
+            continue;
         }
-        let words = words
-            .as_str()
-            .map(str::trim)
-            .filter(|w| {
-                !w.is_empty()
-                    && w.chars().count() <= MAX_WORDS
-                    && !w.chars().any(char::is_control)
-            })
-            .ok_or_else(|| {
-                bad_request(
-                    format!(
-                        "`models.{role}` must be one line of the owner's words, at most {MAX_WORDS} characters."
-                    ),
-                    next,
-                )
-            })?;
-        named.push(Named {
+        let Some(words) = words.as_str().map(str::trim).filter(|w| {
+            !w.is_empty() && w.chars().count() <= MAX_WORDS && !w.chars().any(char::is_control)
+        }) else {
+            parsed.unread.push(format!(
+                "models.{role} is not one line of at most {MAX_WORDS} characters"
+            ));
+            continue;
+        };
+        parsed.named.push(Named {
             role: role.clone(),
             words: words.to_string(),
         });
     }
-    Ok(named)
+    parsed
 }
 
 /// Lower-case ASCII letters and digits only.
