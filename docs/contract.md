@@ -9420,7 +9420,7 @@ The core never takes or removes a worktree that is not idle. It removes idle wor
 request, it asks the owner for the next request after the move. It does not tell the owner about the move. A hand-off
 reply has no `request`, so the adapter clears the session's saved text. It holds:
 
-- `text`: the agent's instruction. It ends with the request if there is one.
+- `text`: the agent's instruction. It ends with the request if there is one, or with `command` under Claude Code.
 - `worktree`: an object with `path`, `reused`, `base` (the commit), `branch`, `command` and `move`. `branch` is the
   carried branch, or null for new work.
 
@@ -9435,11 +9435,18 @@ lower case and joined by `-`, such as `abc-12-export-all-rows` or `242-export-al
 the Linear key give no words, and the name has at most 40
 characters. It is null when nothing is left. The text names it as the move's `worktree`.
 
-`command` opens OpenCode in the folder, with the request if there is one, for example
-`cd '<path>' && opencode --prompt '/adlc-next <request>'`. Each value is single-quoted. On Windows it is a PowerShell
-`Set-Location -LiteralPath` command. When the request holds a control character other than a newline or a tab,
-`command` opens OpenCode without the request, and the text tells the owner to send `/adlc-next` with the request there.
-When the folder path is not UTF-8 or holds a control character, `command` is null and the text names the folder.
+`command` opens the harness in the folder, with the request if there is one. The harness is Claude Code when
+`ADLC_NEXT_HARNESS` is `claude-code`, else OpenCode.
+
+| Harness | `command` | `text` |
+|---|---|---|
+| OpenCode | `cd '<path>' && opencode --prompt '/adlc-next <request>'` | Move the session with the harness's session move tool, such as OpenCode's `session.move`. When the agent cannot move it, give the owner `command`, word for word. |
+| Claude Code | `cd '<path>' && claude '/adlc-next <request>'` | A Claude Code session cannot move to another folder. Do not call `start` here. Give the owner `command`, word for word, and stop. |
+
+Each value is single-quoted. On Windows it is a PowerShell `Set-Location -LiteralPath` command. When the request holds
+a control character other than a newline or a tab, `command` opens the harness without the request, and the text tells
+the owner to send `/adlc-next` with the request there. When the folder path is not UTF-8 or holds a control character,
+`command` is null and the text names the folder.
 For a fresh start from a merged branch, the instructions create a branch in a detached managed worktree before
 `start`. If the local tracking ref is stale, the instructions refresh it after the move.
 
@@ -10456,7 +10463,7 @@ the `done` reply's `notice` names the held commit and the range to cherry-pick.
 The reply is
 `{"ok":true,"run":"T-…","moved":true,"from":"…","to":"…","worktree":"…","boundary":"…","commits":N,"signed":false,"statement":"…","command":"…","push":"…","next":"…"}`.
 
-- `command` opens a harness in the new worktree, as `adlc-next worktree` does (§7.1, "New work in a worktree"). It is
+- `command` opens the harness in the new worktree, as a hand-off does (§7.1, "New work in a worktree"). It is
   null without one.
 - `push` is set when origin has the run branch. The core never forces a remote branch. `push` names the owner's
   `git push --force-with-lease=refs/heads/<branch>:<old remote tip> origin refs/heads/<branch>`. Until origin's branch

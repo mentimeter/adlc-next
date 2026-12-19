@@ -1,5 +1,6 @@
 //! New work in its own worktree: the decision, create, reuse and the hand-off reply.
 use crate::support;
+use adlc_core::harness_setup::Harness;
 use adlc_core::settings::WorktreeMode;
 use adlc_core::worktree::{self, Choice, Decision, Here, MARKER, Work};
 use serde_json::{Value, json};
@@ -596,7 +597,7 @@ fn continuing_this_branch_carries_the_uncommitted_changes_to_a_worktree() {
     assert_eq!(git(&f.main, &["rev-parse", "HEAD"]), head);
     assert_eq!(git(&f.main, &["branch", "--show-current"]), "");
     assert!(f.main.join("build/out.bin").is_file());
-    let text = worktree::hand_off_text(&hand_off, "Continue this branch");
+    let text = worktree::hand_off_text(&hand_off, "Continue this branch", Harness::OpenCode);
     assert!(
         text.contains("Do not call start here")
             && text.contains("detached")
@@ -1555,15 +1556,49 @@ fn start_on_default_branch_hands_off_new_work_before_clean_check() {
     );
 
     // Non-OpenChamber: start prepares a managed worktree without touching the dirty main checkout.
-    let handed = serve(
-        &f.main,
-        &settings,
-        json!({"id":"s-2","session":"s-2","op":"start","request":request}),
-    );
-    assert_eq!(handed["ok"], true, "{handed}");
-    assert_eq!(handed["worktree"]["path"], json!(f.slot(1)), "{handed}");
-    assert_eq!(handed["worktree"]["base"], json!(latest), "{handed}");
-    assert!(!f.common().join("adlc-next/runs").exists(), "{handed}");
+    // The text and command fit the harness: a Claude Code session cannot move.
+    // Each row takes the next managed worktree. Harness variable, the worktree, the program
+    // that the command opens, and whether the text has the move step.
+    for (env, slot, program, moves) in [
+        (vec![], f.slot(1), "opencode --prompt ", true),
+        // Under Claude Code, a settings path counts only as the session-start hook recorded it.
+        // No settings file exists yet, so this row leaves the path unset.
+        (
+            vec![
+                ("ADLC_NEXT_HARNESS", "claude-code"),
+                ("ADLC_NEXT_SETTINGS", ""),
+            ],
+            f.slot(2),
+            "claude ",
+            false,
+        ),
+    ] {
+        let open = format!("{program}'/adlc-next {request}'");
+        let command = if cfg!(windows) {
+            format!("Set-Location -LiteralPath '{}'; {open}", slot.display())
+        } else {
+            format!("cd '{}' && {open}", slot.display())
+        };
+        let handed = serve_with(
+            &f.main,
+            &settings,
+            json!({"id":"s-2","session":"s-2","op":"start","request":request}),
+            &env,
+        );
+        assert_eq!(handed["ok"], true, "{handed}");
+        assert_eq!(handed["worktree"]["path"], json!(slot), "{handed}");
+        assert_eq!(handed["worktree"]["base"], json!(latest), "{handed}");
+        assert_eq!(handed["worktree"]["command"], json!(command), "{handed}");
+        assert!(!f.common().join("adlc-next/runs").exists(), "{handed}");
+        let text = handed["text"].as_str().unwrap();
+        assert!(text.contains(&command), "{text}");
+        assert_eq!(
+            text.contains("Move this session to") && text.contains("session.move"),
+            moves,
+            "{text}"
+        );
+        assert_eq!(text.contains("OpenCode"), moves, "{text}");
+    }
 
     // A failed move from a dirty checkout gets a managed worktree, not a clean-check refusal.
     // The reply asks for no second move, so it cannot loop.
