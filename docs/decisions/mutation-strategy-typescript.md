@@ -471,7 +471,8 @@ change needs its own measurement first: [#1938](https://github.com/mentimeter/ad
 
 - Production code, packs, the contract and the vectors do not change.
 - [#1938](https://github.com/mentimeter/adlc-next/issues/1938) decides between dropping `nullish-to-or`, skipping
-  sites where it is provably equivalent, or ranking it last.
+  sites where it is provably equivalent, or ranking it last. The [`nullish-to-or` note](mutation-nullish-to-or.md)
+  records the measurement.
 - A lean selection for TypeScript must not rank `nullish-to-or` first on a line. Per-line selection is not
   recommended for TypeScript on this evidence.
 - On TypeScript, mutant time, not setup, sets the step time. A whole-suite command with no early stop costs one full
