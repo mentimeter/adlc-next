@@ -22,6 +22,7 @@ mod object_answer;
 mod object_id;
 #[cfg(unix)]
 mod private_group;
+mod process_tree;
 mod program;
 mod refs;
 mod remote;

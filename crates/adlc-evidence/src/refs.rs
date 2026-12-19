@@ -61,28 +61,47 @@ const VALUED: &[&str] = &[
     "--config-env",
 ];
 
+/// The arguments of git from its subcommand on, after the global options. Empty without a
+/// subcommand. An argument that is not UTF-8 is `None`; one before the subcommand ends the
+/// search there.
+fn from_subcommand<'a>(args: impl IntoIterator<Item = &'a OsStr>) -> Vec<Option<&'a str>> {
+    let mut args = args.into_iter().map(OsStr::to_str).peekable();
+    while let Some(Some(arg)) = args.peek() {
+        if !arg.starts_with('-') {
+            break;
+        }
+        if VALUED.contains(arg) {
+            args.next();
+        }
+        args.next();
+    }
+    args.collect()
+}
+
+/// Whether `command` runs a git subcommand that talks to a remote: `ls-remote`, `fetch` or
+/// `push`. Such a git starts helpers, such as `git-remote-https`, that a stop must also end.
+pub(crate) fn network(command: &Command) -> bool {
+    matches!(
+        from_subcommand(command.get_args()).first(),
+        Some(Some("ls-remote" | "fetch" | "push"))
+    )
+}
+
 /// Whether git with `args` can change a ref. Only a known read form cannot.
 fn changes_refs<'a>(args: impl IntoIterator<Item = &'a OsStr>) -> bool {
-    let mut args = args.into_iter().map(|arg| arg.to_str());
-    let subcommand = loop {
-        match args.next() {
-            None => return false,
-            Some(None) => return true,
-            Some(Some(arg)) if VALUED.contains(&arg) => {
-                args.next();
-            }
-            Some(Some(arg)) if arg.starts_with('-') => {}
-            Some(Some(arg)) => break arg,
-        }
+    let args = from_subcommand(args);
+    let subcommand = match args.first() {
+        None => return false,
+        Some(None) => return true,
+        Some(Some(subcommand)) => *subcommand,
     };
     if READS.contains(&subcommand) {
         return false;
     }
     // `remote` alone, `remote -v` and `remote get-url` list. Other forms can write.
     if subcommand == "remote" {
-        let rest: Vec<_> = args.collect();
         return !matches!(
-            rest.as_slice(),
+            &args[1..],
             [] | [Some("-v" | "--verbose")] | [Some("get-url"), ..]
         );
     }

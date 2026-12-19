@@ -2,36 +2,156 @@
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+/// Set in the child test process that stands in for a core that ends while git runs. The value
+/// is the folder for the stand-in git's process id files.
+#[cfg(unix)]
+const ENDING_CORE: &str = "ADLC_TEST_GIT_ENDING_CORE";
+
+/// A stand-in for git. `$0` is the subcommand that the runner sees. It writes its own process id
+/// to `$1/git` and the id of a helper that it starts, as `git-remote-https` would be, to
+/// `$1/helper`. Both sleep 30 s.
+#[cfg(unix)]
+const STAND_IN: &str = "sleep 30 & echo $! > \"$1/helper.tmp\"; mv \"$1/helper.tmp\" \"$1/helper\"; echo $$ > \"$1/git.tmp\"; mv \"$1/git.tmp\" \"$1/git\"; exec sleep 30";
+
+#[cfg(unix)]
+fn stand_in(subcommand: &str, dir: &std::path::Path) -> Command {
+    let mut command = Command::new("sh");
+    command.args(["-c", STAND_IN, subcommand]).arg(dir);
+    command
+}
+
+/// The process ids that the stand-in wrote to `dir`, once both files are there.
+#[cfg(unix)]
+fn stand_in_ids(dir: &std::path::Path) -> Vec<(&'static str, String)> {
+    let started = Instant::now();
+    loop {
+        let read = |name| std::fs::read_to_string(dir.join(name)).ok();
+        if let (Some(git), Some(helper)) = (read("git"), read("helper")) {
+            return vec![("git", git.trim().into()), ("helper", helper.trim().into())];
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "the stand-in git did not start"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Whether process `pid` has ended within a few seconds. With `reaped`, it must also be reaped:
+/// the runner reaps the git that it started. An orphan may stay a zombie, because in a container
+/// nothing may reap it.
+#[cfg(unix)]
+fn ends(pid: &str, reaped: bool) -> bool {
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(5) {
+        let state = Command::new("ps")
+            .args(["-o", "stat=", "-p", pid])
+            .output()
+            .unwrap();
+        let state = String::from_utf8_lossy(&state.stdout);
+        if state.trim().is_empty() || !reaped && state.trim_start().starts_with('Z') {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
+/// When the core stops waiting for git, or ends, git ends. A network git (`ls-remote`, `fetch` or
+/// `push`) ends with every helper that it started. A local git keeps the plain kill of git.
 #[cfg(unix)]
 #[test]
-fn git_deadline_kills_and_reaps_the_child() {
-    let dir = adlc_conformance::fixture::Scratch::temp("adlc-git-deadline");
-    let marker = dir.join("pid");
-    let mut command = Command::new("sh");
-    command
-        .arg("-c")
-        .arg("echo $$ > \"$1\"; exec sleep 30")
-        .arg("sh")
-        .arg(&marker);
-    let started = Instant::now();
-    let error = crate::with_git_deadline(Some(started + Duration::from_millis(300)), || {
-        crate::git_output(&mut command, &[])
-    })
-    .unwrap_err();
-    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
-    // The child sleeps 30 s. The bound leaves room for a loaded host; the kill is checked below.
-    assert!(
-        started.elapsed() < Duration::from_secs(20),
-        "{:?}",
-        started.elapsed()
-    );
-    let pid = std::fs::read_to_string(&marker).unwrap();
-    let alive = Command::new("kill")
-        .args(["-0", pid.trim()])
-        .status()
-        .unwrap();
-    std::fs::remove_file(marker).unwrap();
-    assert!(!alive.success(), "timed-out child {pid} is still alive");
+fn a_git_that_the_core_stops_waiting_for_leaves_no_process() {
+    if let Some(dir) = std::env::var_os(ENDING_CORE) {
+        // The ending core: run the stand-in until the parent test kills this process.
+        let mut command = stand_in("ls-remote", std::path::Path::new(&dir));
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let _ = crate::with_git_deadline(Some(deadline), || crate::git_output(&mut command, &[]));
+        unreachable!("the parent test kills this core");
+    }
+    enum Stop {
+        Deadline,
+        CoreEnds,
+    }
+    // (name, subcommand that the runner sees, how the core stops waiting, processes that must end)
+    let rows = [
+        (
+            "a local git at the deadline",
+            "cat-file",
+            Stop::Deadline,
+            &["git"][..],
+        ),
+        (
+            "a fetch at the deadline",
+            "fetch",
+            Stop::Deadline,
+            &["git", "helper"],
+        ),
+        (
+            "a push at the deadline",
+            "push",
+            Stop::Deadline,
+            &["git", "helper"],
+        ),
+        (
+            "an ls-remote whose core ends",
+            "ls-remote",
+            Stop::CoreEnds,
+            &["git", "helper"],
+        ),
+    ];
+    for (name, subcommand, stop, ending) in rows {
+        let dir = adlc_conformance::fixture::Scratch::temp("adlc-git-stop");
+        match stop {
+            Stop::Deadline => {
+                let mut command = stand_in(subcommand, &dir);
+                let started = Instant::now();
+                // Time for the stand-in to write its files on a loaded host.
+                let deadline = started + Duration::from_secs(3);
+                let error = crate::with_git_deadline(Some(deadline), || {
+                    crate::git_output(&mut command, &[])
+                })
+                .unwrap_err();
+                assert_eq!(error.kind(), std::io::ErrorKind::TimedOut, "{name}");
+                // The stand-in sleeps 30 s. The bound leaves room for a loaded host.
+                assert!(
+                    started.elapsed() < Duration::from_secs(20),
+                    "{name}: {:?}",
+                    started.elapsed()
+                );
+            }
+            Stop::CoreEnds => {
+                let mut core = Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "git_deadline_tests::a_git_that_the_core_stops_waiting_for_leaves_no_process",
+                        "--nocapture",
+                    ])
+                    .env(ENDING_CORE, &dir.path)
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .unwrap();
+                stand_in_ids(&dir);
+                core.kill().unwrap();
+                core.wait().unwrap();
+            }
+        }
+        for (process, pid) in stand_in_ids(&dir) {
+            if !ending.contains(&process) {
+                // Not this row's check. Leave nothing behind for the next test.
+                let _ = Command::new("kill").args(["-9", &pid]).status();
+                continue;
+            }
+            // The runner reaps git when it stops waiting; after the core ends, nothing may.
+            let reaped = process == "git" && matches!(stop, Stop::Deadline);
+            let ended = ends(&pid, reaped);
+            if !ended {
+                let _ = Command::new("kill").args(["-9", &pid]).status();
+            }
+            assert!(ended, "{name}: the {process} process {pid} still runs");
+        }
+    }
 }
 
 #[cfg(unix)]

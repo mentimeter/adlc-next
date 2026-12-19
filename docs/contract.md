@@ -20516,7 +20516,8 @@ publication probe finds this before planning starts.
   object that the `ls-remote` read found at the ref, or no object when the ref is absent. When the push URLs of origin
   hold different objects there, the probe forces its own ref. Then the probe deletes the ref.
 - It does not use `git push --dry-run`. A dry run never reaches the server's ref rules.
-- Each git call has 30 s. The core kills git when the limit passes.
+- Each git call has 30 s. When the limit passes, the core ends git and its helpers (see
+  [network git process trees](#network-git-process-trees)).
 - The probe writes no local ref.
 - The probe tries to delete its ref after every push, also when the push was refused or did not finish. It tries
   once. When origin keeps the ref, the probe result names the ref once and says that it is harmless: it holds one commit
@@ -25726,6 +25727,29 @@ request can end it.
 - These tests pin the rules: [`process_groups.rs`](../crates/adlc-packs/tests/it/process_groups.rs) and
   `done_and_stop_end_a_check_group_that_a_killed_core_left` and `status_clears_a_check_group_record_of_a_dead_core` in
   [`engine.rs`](../crates/adlc-core/src/engine.rs).
+
+#### Network git process trees
+
+A network git is a git `ls-remote`, `fetch` or `push` that the core starts. It starts helpers, such as
+`git-remote-https`. A kill of git alone does not reach them. So the core runs each network git that it may stop in a
+process tree of its own, and ends the whole tree.
+
+- The core may stop a network git that has a time limit or an output limit. It ends the tree when it stops waiting
+  for git: at the limit, or when it cannot read the output.
+- A network git without a limit runs in the core's process group, and the core waits for it to end. A push finishes,
+  and git can ask for a passphrase in a terminal.
+- On Unix, git starts in its own process group. A watchdog joins the group, as for
+  [check command groups](#check-command-groups).
+  - When git ends under the core's control, the core writes one line and the watchdog exits. It ends no process.
+  - When the core ends first, the pipe reaches end of file, and the watchdog sends `SIGKILL` to the whole group.
+  - If the watchdog cannot start, the core ends the group and git fails to start.
+  - On Linux, git also gets `SIGKILL` when the core thread that started it ends.
+- On Windows, git starts in a job object. A stop ends every process of the job, and so does the end of the core. A
+  helper that git starts before it joins the job stays outside the job.
+- A process that calls `setsid` or `setpgid` leaves the group. No stop reaches it.
+- Other git that the core starts stays in the core's process group. At a limit, the core kills that git alone.
+- This test pins the rules: `a_git_that_the_core_stops_waiting_for_leaves_no_process` in
+  [`git_deadline_tests.rs`](../crates/adlc-evidence/src/git_deadline_tests.rs).
 
 #### Step table
 

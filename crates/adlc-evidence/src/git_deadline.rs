@@ -63,7 +63,9 @@ fn timed_out() -> io::Error {
 ///
 /// A thread feeds stdin while two threads drain stdout and stderr, so a large input batch
 /// cannot fill both pipes and stall. With a deadline, the child is killed and reaped when it
-/// expires. Without input or a deadline, it is a plain `Command::output`.
+/// expires. A network git (`ls-remote`, `fetch` or `push`) with a deadline or a limit starts in
+/// a process tree of its own ([`crate::process_tree`]): a kill ends its helpers too, and so does
+/// the end of the core. Without input, a deadline or a limit, it is a plain `Command::output`.
 pub fn git_output(command: &mut Command, input: &[u8]) -> io::Result<Output> {
     run(command, input, None, git_deadline())
 }
@@ -98,17 +100,26 @@ fn run(
     if deadline.is_none() && limit.is_none() && input.is_empty() {
         return command.output();
     }
+    // A network git that the core may stop runs in a tree of its own, so a stop, or the end of
+    // the core, also ends the helpers that it starts. A git that the core waits for to the end
+    // stays in the core's process group: a push finishes, and git can prompt in a terminal.
+    let network = (deadline.is_some() || limit.is_some()) && crate::refs::network(command);
     if let Some(deadline) = deadline {
         if Instant::now() >= deadline {
             return Err(timed_out());
         }
         command.env("GIT_OPTIONAL_LOCKS", "0");
     }
-    let mut child = command
+    command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+        .stderr(Stdio::piped());
+    let (mut child, tree) = if network {
+        let (child, tree) = crate::process_tree::spawn(command)?;
+        (child, Some(tree))
+    } else {
+        (command.spawn()?, None)
+    };
     let result = (|| {
         /// Reads at most `limit` bytes. With `strict`, more bytes are an error; else
         /// they are dropped. The thread drains the rest, so the child never blocks.
@@ -224,8 +235,11 @@ fn run(
     })();
     if let Err(error) = &result {
         // try_wait may already have reaped it; wait is still safe in that case.
-        if child.kill().is_ok() && deadline.is_some() && error.kind() != io::ErrorKind::FileTooLarge
-        {
+        let killed = match &tree {
+            Some(tree) => tree.kill(&mut child),
+            None => child.kill(),
+        };
+        if killed.is_ok() && deadline.is_some() && error.kind() != io::ErrorKind::FileTooLarge {
             mark_cut_off();
         }
         let timed_out = error.kind() == io::ErrorKind::TimedOut;
