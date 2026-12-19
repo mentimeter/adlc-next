@@ -78,6 +78,21 @@ fn repository_config_is_accepted_by_every_reader() {
         "expected exactly one scope for adlc-core and adlc-conformance"
     );
     assert_eq!(shared[0]["command"], CORE_AND_CONFORMANCE_COMMAND);
+    let changed = ["crates/adlc-core/tests/it/worktree.rs".to_string()];
+    let selected = select_test_command(&root, adlc_packs::config::At::Worktree, &changed)
+        .unwrap()
+        .unwrap();
+    let narrowed = adlc_packs::test_targets::for_changed_tests(&root, &selected, &changed);
+    // A literal module filter here would make the selector treat that module as shared.
+    let module = Path::new(&changed[0])
+        .file_stem()
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert_eq!(
+        narrowed.command,
+        format!("cargo test --offline -p adlc-core --test it -- {module}::")
+    );
     for entry in crates {
         let manifest = std::fs::read_to_string(entry.path().join("Cargo.toml")).unwrap();
         let mut in_package = false;
