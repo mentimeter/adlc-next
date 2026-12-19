@@ -32,7 +32,37 @@ fn settings_lists_all_defaults_and_matching_questions() {
     let (code, reply) = command(&repo, &["settings"]);
     assert_eq!(code, 0, "{reply}");
     let settings = reply["settings"].as_array().unwrap();
-    assert_eq!(settings.len(), 19);
+    // The one list of personal keys, in listing order. A new setting adds its key here, and
+    // the failure names the key that is missing or extra.
+    let keys: Vec<&str> = settings
+        .iter()
+        .map(|setting| setting["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "pullRequest.hold",
+            "worktree.mode",
+            "owner.away",
+            "planReview.team",
+            "approval.express",
+            "review.autofix",
+            "pullRequest.draft",
+            "pullRequest.issueComment",
+            "pullRequest.artifacts",
+            "planReview.diagram",
+            "pullRequest.description",
+            "pullRequest.titleRule",
+            "pullRequest.descriptionRule",
+            "branch.nameRule",
+            "session.titleRule",
+            "task.nameRule",
+            "questions.level",
+            "questions.agentAnswers",
+            "notify.waiting",
+            "humanGates.level",
+        ]
+    );
     assert_eq!(settings[0]["key"], "pullRequest.hold");
     assert_eq!(settings[0]["current"], false);
     assert_eq!(settings[1]["key"], "worktree.mode");
@@ -145,6 +175,13 @@ fn new_personal_settings_round_trip_and_refuse_invalid_values() {
             "every-choice",
             json!("every-choice"),
             "sometimes",
+        ),
+        (
+            "questions.agentAnswers",
+            json!(true),
+            "false",
+            json!(false),
+            "maybe",
         ),
         ("notify.waiting", json!(false), "true", json!(true), "yes"),
         (

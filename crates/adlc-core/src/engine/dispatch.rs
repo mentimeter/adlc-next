@@ -1029,7 +1029,7 @@ impl Engine {
                 if no_approve_action(&st) {
                     crate::agent_question::NATIVE_UNAVAILABLE
                 } else {
-                    "Request confirm with kind agent-question and this question id in params.question. Show confirmPage unchanged. If no page is available, wait for the owner."
+                    "Request confirm with kind agent-question and this question id in params.question. Call the question tool with confirmPrompt.args unchanged, or show confirmPage unchanged when no question tool is available. With neither, wait for the owner."
                 },
             )));
         }

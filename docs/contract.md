@@ -147,11 +147,12 @@ published JSON Schema.
   - `confirms` without `specSection`, or with `noChange`, is refused.
   - When the owner picks a planner option by its number, the answer is that option's text, byte for byte. The run
     state keeps the owner's words as the answer's `reply` (§7.2).
-  - `by` is `owner`, `away`, `eval`, `policy` or `proxy`.
+  - `by` is `owner`, `away`, `eval`, `policy`, `proxy` or `agent`.
   - `away` records a recommendation taken under the personal setting `owner.away` (§7.2).
   - `eval` records a process-owned simulated answer (§7.5).
   - `policy` records a recommendation that the human gate policy took (§12).
   - `proxy` records a relayed proxy's answer under `humanGates.proxyAnswers` (§12, "Proxy answers").
+  - `agent` records the earlier answer that the run's agent reported (§4, "Questions the agent asked").
   - A decision's `by` must match the answer source that run state records for that answer. The core refuses
     another `by`.
 - An answered planner decision stays bound to the question that the core showed.
@@ -978,9 +979,9 @@ The first `plan` brief adds one rule when the request has at least
 
 #### Questions the agent asked
 
-The agent can ask the owner a plan question itself, on its own page or in chat, outside the core's questions. The core
-does not trust that answer: a decision in `ticket.json` needs an answer that the core recorded, so the core refuses a
-decision for that question. The agent hands the question to the core instead:
+The agent can ask the owner a plan question itself, on its own page or in chat, outside the core's questions. A
+decision in `ticket.json` needs an answer that the core recorded, so the core refuses a decision for that question. The
+agent hands the question to the core instead:
 
 - It adds the question to `questions.json` as a planner question, with its options, and sets `askedByAgent: true`.
 - `recommended` holds the planner's own advice, with its `reason`, as on any planner question. It never holds the
@@ -988,7 +989,7 @@ decision for that question. The agent hands the question to the core instead:
 - `earlierAnswer` holds the owner's reported choice: one option label, or a list of labels on a question with
   `multiple: true`. On a free-text question it holds the words the agent reports. When the owner gave their own words
   on a question with options, the planner adds them as an option with its effect.
-- The core does not verify the earlier answer; it is a suggestion until the owner confirms it.
+- The core does not verify the earlier answer.
 - It commits the file with the plan files and calls `done`.
 
 A decision that the start context lists with the owner's answer takes the same route (§7.2, "The start context").
@@ -998,29 +999,50 @@ with `askedByAgent: true`, the core removes such markers from labels, `recommend
 checks them. When exactly one option had a marker and `recommended` is absent, that option is the recommendation. The
 other label rules of "Concerns about the request" apply.
 
-For a question marked `askedByAgent: true`, only the core's `agent-question` confirmation page records an answer.
-The earlier answer that the agent reported is selected on the page. The page and confirmation prompt label it
-`Earlier answer, as the agent reports it`. The owner may choose another option or write another answer. They can add
-conditions or notes before confirming. A bare `answer`, a relayed confirmation, away
-answers and policy answers cannot answer it. Eval does not answer it or confirm it.
+**Agent answers.** At the `questions` step of a real run, the core records each `earlierAnswer` as the answer, with
+`by: agent`, while the owner's `questions.agentAnswers` is on (§12, "More personal keys"). It is on by default.
 
-- Call `confirm` with kind `agent-question`, the question id in `params.question`, and a reason. Show `confirmPage`
-  unchanged. The core records the answer when the owner confirms it; the agent does not relay it with `answer`.
-- The page binds the open question, run state and `questions.json`. A stale page or a result without the page's
-  forwarded proof records nothing. If the page tool is unavailable, or the owner does not confirm, the run waits.
-- A clicked option records its exact label, not a number interpreted as another option. The page can also send an
-  `Other answer`. The core appends confirmed conditions and page notes to the answer. A note without a confirmation
-  click records nothing.
+- Only the run's planner writes `questions.json`, so the answer comes from the run's own agent, or from an agent that
+  orchestrates it.
+- The record never names the owner. The plan approval question lists each agent answer under `Answered by the agent`.
+- An answer that the core cannot record stays open for the owner. A question without `earlierAnswer` stays open.
+- Eval runs never take agent answers.
+
+**The owner's confirmation.** With `questions.agentAnswers` off, or without an earlier answer, only the core's
+`agent-question` confirmation records an answer. The earlier answer that the agent reported is the first option of
+the form and is selected on the page. The form and page label it `Earlier answer, as the agent reports it`. The owner
+may choose another option or type another answer. On the page, they can add conditions or notes before confirming. A
+bare `answer`, a relayed confirmation, away answers and policy answers cannot answer it. Eval does not answer it or
+confirm it.
+
+- Call `confirm` with kind `agent-question`, the question id in `params.question`, and a reason. Call the question tool
+  with `confirmPrompt.args` unchanged. Show `confirmPage` unchanged only when no question tool is available. The core
+  records the answer when the owner gives it; the agent does not relay it with `answer`.
+- The form lists the options with the earlier answer first, then `Keep waiting`. On a free-text question, the earlier
+  answer is an option when it fits on one line. The adapter forwards the completed form with the confirmation's nonce,
+  as for every confirmation prompt.
+- All picks on the form must be options, or the one pick is the owner's typed answer. Any other result records nothing.
+  `Keep waiting` records nothing.
+- The form and the page bind the open question, run state and `questions.json`. A stale form or page, or a result
+  without the forwarded proof, records nothing. If neither tool is available, or the owner does not confirm, the run
+  waits.
+- The page is built from the chat's own controls, like the `Planner questions` page: one card with the question, a
+  choice field, an `Other answer` field, a `Conditions or notes` field, and the buttons `Confirm answer` and
+  `Keep waiting`. Each option shows its effect, and the tags `Earlier answer, as the agent reports it` and
+  `Recommended` where they apply.
+- The page sends the picked labels, not numbers. The core records the exact label of each pick. A typed
+  `Other answer` wins over the picks. The core appends confirmed conditions, notes on the choice and the page note to
+  the answer. A note without a click on `Confirm answer` records nothing.
 - `askedByAgent` is `true` or `false`. Any other value refuses the question. `earlierAnswer` needs
   `askedByAgent: true`. With options, it is one label as a string, or, with `multiple: true`, a non-empty array of
   different labels. The core keeps a list as the labels in option order, one per line. On a free-text question it is a
   non-empty string. Anything else refuses the question.
-- `earlierAnswer` takes precedence over `recommended` for the page. On a free-text question, the page fills the text
-  field with its exact words. On a `multiple` question, the page shows check boxes, with each earlier label checked;
-  a click sends the checked options, and the core records them as a list. When it
-  differs from `recommended`, the page names the planner's recommendation separately with its reason. With
-  `scopeOnly: true`, it names that recommendation `Smallest scope`. A free-text answer may have multiple lines.
-  The page escapes line breaks and hidden characters in displayed question text.
+- `earlierAnswer` takes precedence over `recommended` for the form and the page. On a free-text question, the page fills
+  the answer field with its exact words. On a `multiple` question, the choice field takes more than one pick, with
+  each earlier label picked, and the core records the picks as a list. When it differs from `recommended`, the page
+  names the planner's recommendation separately with its reason. With `scopeOnly: true`, it names that recommendation
+  `Smallest scope`. A free-text answer may have multiple lines. The page escapes line breaks and hidden characters in
+  displayed question text.
 - A run that reported `nativeQuestion` has no page-proof route. The packet says to wait, or ask the owner to stop
   that run and start a new one in OpenCode with OpenChamber. Another chat cannot confirm that run.
 - The agent supplies the marker. The core cannot detect an earlier external question when the agent omits it. Ordinary
@@ -10763,8 +10785,8 @@ Prompts and records:
 - A page confirmation requires the exact current page, and its result must name the render tool.
 - The reply's instruction asks the agent to show `confirmPrompt` with the harness question tool, and `confirmPage`
   only when it has no question tool. The exact yes or no option of the current form acts as the page's button does,
-  with the forwarded nonce. Kind `agent-question` needs the page. For the supported kinds, the agent can also relay
-  the owner's go-ahead received in chat.
+  with the forwarded nonce. For kind `agent-question`, the form holds the question's options instead (§4, "Questions
+  the agent asked"). For the supported kinds, the agent can also relay the owner's go-ahead received in chat.
 - Both paths require a current, unexpired confirmation and can act only once. They check session ancestry and action
   freshness before acting. Away answers must be off except for kind `agent-question`. Eval runs and eval processes
   cannot confirm.
@@ -11855,7 +11877,7 @@ has these fields:
 |---|---|
 | `id` | The question id, or `stop` for the stop entry |
 | `kind` | `planning` for a planner question, `approval` for plan approval, `handover` for a handover, `stop` for the stop entry, `rebase` for a move onto a newer base, `repin` for an owner re-pin of the routes, else `core` |
-| `source` | `owner`, `away`, `express`, `policy` or `proxy`: who gave the answer (`by` in run state). `agent` for a `rebase` entry, or `owner` for one that an owner's `adlc-next move` made (§7.1). Always `owner` for a `repin` entry |
+| `source` | `owner`, `away`, `express`, `policy`, `proxy` or `agent`: who gave the answer (`by` in run state). `agent` for a `rebase` entry, or `owner` for one that an owner's `adlc-next move` made (§7.1). Always `owner` for a `repin` entry |
 | `proxy` | The proxy's name. Only for `source: proxy` |
 | `proxyNote` | The proxy's own note on its answer, in its words. Only for `source: proxy` with a note |
 | `question` | The planner's question text. Only for `planning` |
@@ -24678,6 +24700,7 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
 | `session.titleRule` | text with `{label}`, `{request}`, `{repo}`, `{run}` | `{label}` |
 | `task.nameRule` | text with `{label}`, `{request}`, `{repo}`, `{run}` | `{label}` |
 | `questions.level` | `default`, `close-calls`, `every-choice` | `default` |
+| `questions.agentAnswers` | boolean | `true` |
 | `notify.waiting` | boolean | `false` |
 | `humanGates.level` | `off`, `strict`, `standard`, `autonomous` | `off` |
 
@@ -24705,6 +24728,8 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
   - `close-calls`: the planner asks only questions without a clear recommended answer. It records the other choices
     in the spec.
   - `every-choice`: the planner asks about each choice that the spec makes.
+- `questions.agentAnswers`: `true` records the earlier answer of a question that the agent asked as the agent's answer,
+  without the owner's confirmation. `false` asks the owner to confirm it (§4, "Questions the agent asked").
 - `notify.waiting`: turns on notifications, below.
 - `humanGates.level`: the level that a standing grant carries (§12, "Run grants"). On its own, it loosens no gate.
 
@@ -25228,7 +25253,7 @@ place up to the open step differs.
 
 - `asked` in `state.json` maps each planning question id to the Unix milliseconds when the core first asked it.
 - Each answer holds `by` and `at`.
-  - `by` is `owner`, `away`, `eval`, `express`, `policy` or `proxy`. Older state without `by` defaults to `owner`.
+  - `by` is `owner`, `away`, `eval`, `express`, `policy`, `proxy` or `agent`. Older state without `by` defaults to `owner`.
   - `at` is in Unix milliseconds.
 - An answer may also have `reply`: the owner's own words, when they differ from the recorded answer. A number that
   picked an option keeps the submitted words when the agent sent no `reply`. Older state without `reply` stays

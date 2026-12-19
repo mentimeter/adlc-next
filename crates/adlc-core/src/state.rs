@@ -107,6 +107,9 @@ pub enum AnswerBy {
     /// A relayed proxy answered a planner question in a dogfood run (contract §12,
     /// "Proxy answers"). Never a person's answer.
     Proxy,
+    /// The run's own agent reported the owner's earlier answer to a question that it asked
+    /// itself (contract §4, "Questions the agent asked"). Never a person's answer.
+    Agent,
 }
 
 impl AnswerBy {
@@ -118,6 +121,7 @@ impl AnswerBy {
             Self::Express => "express",
             Self::Policy => "policy",
             Self::Proxy => "proxy",
+            Self::Agent => "agent",
         }
     }
 }

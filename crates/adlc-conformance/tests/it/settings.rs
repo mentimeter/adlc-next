@@ -22,7 +22,15 @@ fn personal_settings_questions_and_round_trip() {
         serde_json::from_slice::<Value>(&output.stdout).unwrap()
     };
     let reply = run(&["settings"]);
-    assert_eq!(reply["settings"].as_array().unwrap().len(), 19);
+    // The core's own settings test holds the full list of keys. Here each key is listed once.
+    let keys: Vec<&str> = reply["settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|setting| setting["key"].as_str().unwrap())
+        .collect();
+    let unique: std::collections::BTreeSet<_> = keys.iter().collect();
+    assert!(!keys.is_empty() && unique.len() == keys.len(), "{keys:?}");
     assert_eq!(reply["settings"][1]["key"], "worktree.mode");
     assert_eq!(reply["settings"][1]["current"], "reuse");
     assert_eq!(reply["settings"][1]["source"], "default");

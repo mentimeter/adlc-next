@@ -1373,19 +1373,26 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
         "legacy",
         "native",
         "multiple",
+        "form",
+        "form-typed",
+        "agent-answer",
     ] {
+        let form = matches!(case, "form" | "form-typed");
         let away = matches!(case, "away" | "custom-away");
         let native = matches!(case, "native" | "custom-native");
         let page_available = case != "no-page" && !native;
         let free = matches!(case, "free" | "multiline" | "script-value");
         let mut model =
             Model::builtin(&format!("questions-asked-by-agent-{case}")).with_personal_settings();
+        // These cases show the owner's confirmation, so agent answers are off.
+        let mut settings = json!({"questions":{"agentAnswers":case == "agent-answer"}});
         if away {
-            model.replay(vec![Call::write(
-                ".git/personal/settings.json",
-                json!({"owner":{"away":"5m"}}).to_string(),
-            )]);
+            settings["owner"] = json!({"away":"5m"});
         }
+        model.replay(vec![Call::write(
+            ".git/personal/settings.json",
+            settings.to_string(),
+        )]);
         let started = model.one(Call::send_with("start", json!({"request":"Export rows", "capabilities":{"questions":true,"approvalPage":page_available,"nativeQuestion":native}})));
         let run = started["run"].as_str().unwrap().to_owned();
         let run_folder = adlc_evidence::run_folder::name(&run, None);
@@ -1410,6 +1417,8 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
             }
         } else if case == "explicit-option" {
             questions[0]["earlierAnswer"] = json!("CSV");
+        } else if matches!(case, "form" | "form-typed" | "agent-answer") {
+            questions[0]["earlierAnswer"] = json!("TSV");
         } else if case == "multiple" {
             questions[0]["multiple"] = json!(true);
             questions[0]["earlierAnswer"] = json!(["TSV", "CSV (Recommended)"]);
@@ -1419,67 +1428,68 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
             .or_else(|| questions[0]["recommended"].as_str())
             .unwrap()
             .to_owned();
+        // What the page sends: the button and the values of its fields.
+        let pick = |answer: Value, other: &str, condition: &str| json!({"button":"Confirm answer","value":"confirm","values":{"answer":answer,"other":other,"condition":condition}});
         let (data, selected) = match case {
-            "away" => (
-                json!({"button":"Confirm answer","choice":"option","index":"0","condition":""}),
-                "CSV",
-            ),
-            "number" => (
-                json!({"button":"Confirm answer","choice":"option","index":"0","condition":""}),
-                "#2 ",
-            ),
+            "away" | "custom-change" | "explicit-option" => (pick(json!("CSV"), "", ""), "CSV"),
+            "number" => (pick(json!("#2 "), "", ""), "#2 "),
             "legacy-number" => (json!({"button":"Confirm answer","answer":"#2 "}), "#2 "),
-            "free" => (
-                json!({"button":"Confirm answer","choice":"text","answer":"archive.csv","condition":""}),
-                "archive.csv",
-            ),
-            "multiline" => (
-                json!({"button":"Confirm answer","choice":"text","answer":"rows\r\nlast.csv","condition":""}),
-                "rows\r\nlast.csv",
-            ),
+            "free" => (pick(json!("archive.csv"), "", ""), "archive.csv"),
+            "multiline" => (pick(json!("rows\r\nlast.csv"), "", ""), "rows\r\nlast.csv"),
             "script-value" => (
-                json!({"button":"Confirm answer","choice":"text","answer":"first</script><b>last</b>","condition":""}),
+                pick(json!("first</script><b>last</b>"), "", ""),
                 "first</script><b>last</b>",
             ),
             "other" => (
-                json!({"button":"Confirm answer","choice":"text","answer":"Use a different format","condition":"Only on Tuesdays."}),
+                pick(json!("TSV"), "Use a different format", "Only on Tuesdays."),
                 "Use a different format\n\nOnly on Tuesdays.",
             ),
-            "custom-earlier" | "custom-scope" | "custom-away" => (
-                json!({"button":"Confirm answer","choice":"option","index":"1","condition":""}),
-                "TSV",
-            ),
-            "custom-change" => (
-                json!({"button":"Confirm answer","choice":"option","index":"0","condition":""}),
-                "CSV",
-            ),
-            "multiple" => (
-                json!({"button":"Confirm answer","choice":"option","index":"0,1","condition":""}),
-                "CSV\nTSV",
-            ),
-            "explicit-option" => (
-                json!({"button":"Confirm answer","choice":"option","index":"0","condition":""}),
-                "CSV",
-            ),
+            "multiple" => (pick(json!(["CSV", "TSV"]), "", ""), "CSV\nTSV"),
             "condition" => (
-                json!({"button":"Confirm answer","choice":"option","index":"1","condition":"Only when it is safe."}),
+                pick(json!("TSV"), "", "Only when it is safe."),
                 "TSV\n\nOnly when it is safe.",
             ),
-            "external-note" => (
-                json!({"button":"Confirm answer","choice":"option","index":"1","condition":"","note":"Keep the header."}),
-                "TSV\n\nKeep the header.",
-            ),
-            "envelope-note" => (
-                json!({"button":"Confirm answer","choice":"option","index":"1","condition":""}),
-                "TSV\n\nKeep the header.",
-            ),
+            "external-note" => {
+                let mut data = pick(json!("TSV"), "", "");
+                data["note"] = json!("Keep the header.");
+                (data, "TSV\n\nKeep the header.")
+            }
+            "envelope-note" => (pick(json!("TSV"), "", ""), "TSV\n\nKeep the header."),
             "legacy" => (json!({"button":"Confirm answer","answer":"TSV"}), "TSV"),
-            _ => (
-                json!({"button":"Confirm answer","choice":"option","index":"1","condition":""}),
-                "TSV",
-            ),
+            // The owner types another answer on the core's form.
+            "form-typed" => (pick(json!("TSV"), "", ""), "Use JSON"),
+            _ => (pick(json!("TSV"), "", ""), "TSV"),
         };
         option_questions(&mut model, &run, questions);
+        if case == "agent-answer" {
+            // With agent answers on, the earlier answer counts as the agent's, without a page.
+            let packet = model.one(Call::send("next"));
+            let state = run_state(&model, &run);
+            let recorded = state["answers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|a| a["question"] == "D1")
+                .unwrap_or_else(|| panic!("{state}"));
+            assert_eq!(recorded["text"], "TSV", "{state}");
+            assert_eq!(recorded["by"], "agent", "{state}");
+            assert!(
+                packet["questions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|q| q["id"] != "D1"),
+                "{packet}"
+            );
+            assert!(
+                !packet["instruction"]
+                    .as_str()
+                    .unwrap()
+                    .contains("kind agent-question"),
+                "{packet}"
+            );
+            continue;
+        }
         if away {
             age_question(&model, &run);
         }
@@ -1594,17 +1604,19 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
         assert_eq!(old["ok"], true, "{old}");
         let current = ask(&mut model);
         assert_eq!(current["ok"], true, "{current}");
-        let html = current["confirmPage"]["parameters"]["html"]
-            .as_str()
-            .unwrap();
+        // The page is built from the chat's own controls.
+        let ui = current["confirmPage"]["parameters"]["ui"].as_str().unwrap();
         assert!(
-            html.contains("Earlier answer, as the agent reports it:"),
-            "{html}"
+            current["confirmPage"]["parameters"].get("html").is_none(),
+            "{ui}"
         );
-        assert!(!html.contains("\nYour earlier choice:"), "{html}");
         assert!(
-            html.contains("Only the answer and conditions you confirm here are recorded."),
-            "{html}"
+            ui.contains("Earlier answer, as the agent reports it: **"),
+            "{ui}"
+        );
+        assert!(
+            ui.contains("Only the answer and conditions you confirm here are recorded."),
+            "{ui}"
         );
         let prompt = current["confirmPrompt"]["args"]["questions"][0]["question"]
             .as_str()
@@ -1614,76 +1626,69 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
             "{prompt}"
         );
         assert!(!prompt.contains("Your earlier choice:"), "{prompt}");
+        // The earlier answer is the field's starting value.
         assert!(
-            html.contains(if case == "multiline" {
-                r#"const initial="rows\r\nlast.csv""#
+            ui.contains(if case == "multiline" {
+                r#"true, "rows\r\nlast.csv")"#
             } else if case == "script-value" {
-                r#"const initial="first\u003c/script\u003e\u003cb\u003elast\u003c/b\u003e""#
+                r#"true, "first</script><b>last</b>")"#
             } else if free {
-                r#"const initial="rows.csv""#
-            } else if matches!(case, "number" | "legacy-number" | "explicit-option") {
-                "value=\"0\" checked"
-            } else if matches!(
-                case,
-                "custom-earlier"
-                    | "custom-scope"
-                    | "custom-change"
-                    | "custom-away"
-                    | "custom-native"
-            ) {
-                "type=\"radio\" name=\"answer\" value=\"1\" checked"
+                r#"true, "rows.csv")"#
+            } else if matches!(case, "number" | "legacy-number") {
+                r##""Your answer", false, "#2 ")"##
+            } else if matches!(case, "explicit-option") {
+                r#""Your answer", false, "CSV")"#
             } else if case == "multiple" {
-                "type=\"checkbox\" name=\"answer\" value=\"0\" checked"
+                r#""Your answer", true, ["CSV", "TSV"])"#
             } else {
-                "value=\"1\" checked"
+                r#""Your answer", false, "TSV")"#
             }),
-            "{html}"
+            "{ui}"
         );
-        assert!(html.contains("Conditions or notes"), "{html}");
+        assert!(ui.contains("Conditions or notes"), "{ui}");
+        assert!(ui.contains(r#"Button("Confirm answer", "primary""#), "{ui}");
+        assert!(ui.contains(r#"Button("Keep waiting", "secondary""#), "{ui}");
         if !free {
-            assert!(html.contains("Other answer"), "{html}");
+            assert!(ui.contains("Other answer"), "{ui}");
         }
         if matches!(
             case,
             "custom-earlier" | "custom-scope" | "custom-change" | "custom-away" | "custom-native"
         ) {
-            assert!(html.contains(r#"const initial="""#), "{html}");
             assert!(
-                html.contains("Earlier answer, as the agent reports it: TSV"),
-                "{html}"
+                ui.contains("Earlier answer, as the agent reports it: **TSV**"),
+                "{ui}"
             );
-            if case == "custom-scope" {
-                assert!(html.contains("Smallest scope: CSV\nWhy:"), "{html}");
-                assert!(!html.contains("Planner recommendation:"), "{html}");
+            let tag = if case == "custom-scope" {
+                assert!(ui.contains("Smallest scope: CSV"), "{ui}");
+                assert!(!ui.contains("Planner recommendation:"), "{ui}");
+                "Smallest scope"
             } else {
-                assert!(html.contains("Planner recommendation: CSV\nWhy:"), "{html}");
-                assert!(!html.contains("Smallest scope:"), "{html}");
-            }
-            assert!(html.contains("value=\"0\" aria-label=\"CSV\""), "{html}");
+                assert!(ui.contains("Planner recommendation: CSV"), "{ui}");
+                assert!(!ui.contains("Smallest scope:"), "{ui}");
+                "Recommended"
+            };
             assert!(
-                html.contains("value=\"1\" checked aria-label=\"TSV\""),
-                "{html}"
+                ui.contains(&format!(r#"{{label: "CSV", description: "{tag}. "#)),
+                "{ui}"
             );
-        }
-        if case == "script-value" {
-            assert_eq!(html.matches("</script>").count(), 1, "{html}");
+            assert!(
+                ui.contains(
+                    r#"{label: "TSV", description: "Earlier answer, as the agent reports it. "#
+                ),
+                "{ui}"
+            );
         }
         if free {
-            assert!(html.contains("\\u{202E}&lt;b&gt;text&lt;/b&gt;"), "{html}");
-            assert!(!html.contains('\u{202e}'), "{html}");
+            assert!(ui.contains("\\\\u{202E}<b>text</b>"), "{ui}");
+            assert!(!ui.contains('\u{202e}'), "{ui}");
         }
         let guard = model.one(Call::send_with(
             "tool-before",
             json!({"tool":"openchamber_render","args":current["confirmPage"]}),
         ));
         assert_eq!(guard["decision"], "allow", "{guard}");
-        let click = |model: &Model, page: &Value, nonces: Value, data: &Value| {
-            let mut request = json!({"session":"s-1","tool":"openchamber_render","input":page,"data":data,"nonces":nonces});
-            if matches!(case, "external-note" | "envelope-note")
-                && data["button"] == "Confirm answer"
-            {
-                request["metadata"] = json!({"openchamber":{"schemaVersion":1,"action":"render.page","ok":true,"answer":{"answered":true,"data":data,"note":"Keep the header."}}});
-            }
+        let send = |model: &Model, request: Value| {
             let mut child = support::command()
                 .current_dir(&model.repo)
                 .env("ADLC_NEXT_STEP_TABLE", "planning")
@@ -1704,6 +1709,15 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
                 .unwrap();
             let output = child.wait_with_output().unwrap();
             serde_json::from_slice::<Value>(&output.stdout).unwrap()
+        };
+        let click = |model: &Model, page: &Value, nonces: Value, data: &Value| {
+            let mut request = json!({"session":"s-1","tool":"openchamber_render","input":page,"data":data,"nonces":nonces});
+            if matches!(case, "external-note" | "envelope-note")
+                && data["button"] == "Confirm answer"
+            {
+                request["metadata"] = json!({"openchamber":{"schemaVersion":1,"action":"render.page","ok":true,"answer":{"answered":true,"data":data,"note":"Keep the header."}}});
+            }
+            send(model, request)
         };
         let wrong_nonce = click(&model, &current["confirmPage"], json!([]), &data);
         assert!(
@@ -1726,7 +1740,7 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
         let stale = click(&model, &old["confirmPage"], json!(model.nonces()), &data);
         assert_eq!(stale["refusal"]["code"], "confirmation-stale", "{stale}");
         let mut wrong_page = current["confirmPage"].clone();
-        wrong_page["parameters"]["html"] = json!(format!("{html} "));
+        wrong_page["parameters"]["ui"] = json!(format!("{ui} "));
         let wrong = click(&model, &wrong_page, json!(model.nonces()), &data);
         assert_eq!(wrong["refusal"]["code"], "confirmation-stale", "{wrong}");
         assert!(
@@ -1798,7 +1812,7 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
         }
         if case == "number" {
             let mut invalid = data.clone();
-            invalid["index"] = json!("9");
+            invalid["values"]["answer"] = json!("Not an option");
             let refused = click(
                 &model,
                 &current["confirmPage"],
@@ -1842,19 +1856,37 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
             current = ask(&mut model);
             assert_eq!(current["ok"], true, "{current}");
         }
-        let confirmed = click(
-            &model,
-            &current["confirmPage"],
-            json!(model.nonces()),
-            &data,
-        );
+        // The form cases answer on the core's question form instead of the page.
+        let submit = |model: &Model| {
+            if !form {
+                return click(model, &current["confirmPage"], json!(model.nonces()), &data);
+            }
+            let args = &current["confirmPrompt"]["args"];
+            let picked = if case == "form-typed" {
+                "Use JSON"
+            } else {
+                "TSV"
+            };
+            send(
+                model,
+                json!({"session":"s-1","tool":"question","input":args,"answers":[[picked]],"nonces":model.nonces()}),
+            )
+        };
+        if form {
+            let options = &current["confirmPrompt"]["args"]["questions"][0]["options"];
+            assert_eq!(options[0]["label"], "TSV", "{options}");
+            assert!(
+                options[0]["description"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("Earlier answer, as the agent reports it."),
+                "{options}"
+            );
+            assert_eq!(options[2]["label"], "Keep waiting", "{options}");
+        }
+        let confirmed = submit(&model);
         assert_eq!(confirmed["ok"], true, "{confirmed}");
-        let replay = click(
-            &model,
-            &current["confirmPage"],
-            json!(model.nonces()),
-            &data,
-        );
+        let replay = submit(&model);
         assert_eq!(replay["refusal"]["code"], "confirmation-stale", "{replay}");
         let state = run_state(&model, &run);
         let recorded = state["answers"]
