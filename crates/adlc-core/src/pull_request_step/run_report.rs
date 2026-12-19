@@ -380,7 +380,7 @@ impl Report {
         );
         let _ = write!(
             out,
-            "<header><p class=\"kicker\">adlc-next / run report</p><h1>{}</h1><p class=\"meta\">Run <code>{}</code> · commit ",
+            "<header><p class=\"kicker\">Run report</p><h1>{}</h1><p class=\"meta\">Run <code>{}</code> · commit ",
             e(&title),
             e(&self.run)
         );

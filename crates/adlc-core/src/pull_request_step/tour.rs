@@ -1109,7 +1109,7 @@ pub(crate) fn render(
     });
     let _ = write!(
         out,
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title}</title><style>{STYLE}{LAYOUT}</style></head><body><main><header><p class=\"kicker\">adlc-next / pull request artifact</p><h1>{title}</h1><p class=\"meta\">Commit {commit_link}{pull_link}</p><p class=\"lead\">{}</p><p class=\"ai\"><strong>Model-written explanation.</strong> The core checked paths and lines and drew the picture. It did not verify the claims. The run report, when published, holds recorded facts.</p></header>",
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title}</title><style>{STYLE}{LAYOUT}</style></head><body><main><header><p class=\"kicker\">Architecture tour</p><h1>{title}</h1><p class=\"meta\">Commit {commit_link}{pull_link}</p><p class=\"lead\">{}</p><p class=\"ai\"><strong>Model-written explanation.</strong> The core checked paths and lines and drew the picture. It did not verify the claims. The run report, when published, holds recorded facts.</p></header>",
         e(&s(&graph["summary"]))
     );
     let _ = write!(

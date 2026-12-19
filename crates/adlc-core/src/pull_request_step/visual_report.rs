@@ -171,7 +171,7 @@ impl VisualPage {
         });
         let _ = write!(
             out,
-            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title}</title><style>{STYLE}</style></head><body><main><header><p class=\"kicker\">adlc-next / visual check</p><h1>{title}</h1><p class=\"intro\">{} shot{} to review · {} same</p><div class=\"summary\" aria-label=\"Shot outcomes\">",
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title}</title><style>{STYLE}</style></head><body><main><header><p class=\"kicker\">Visual check</p><h1>{title}</h1><p class=\"intro\">{} shot{} to review · {} same</p><div class=\"summary\" aria-label=\"Shot outcomes\">",
             number(self.shots.len()),
             if self.shots.len() == 1 { "" } else { "s" },
             number(self.same)
