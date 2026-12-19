@@ -44,6 +44,12 @@ text. Remove a section that does not apply. Never invent data. Do not credit thi
   as one.
 - **Code tour.** Use cards that link each stop to exact lines at the head SHA. For deleted code, link the base SHA
   and say so.
+- **Risks.** Add a table of the risks of the change, with three columns: the risk, its level and the mitigation.
+  - Name what can go wrong for a user, a reviewer or the system after the merge. Do not list risks that the change
+    does not touch.
+  - The level is `High`, `Medium` or `Low`. Put the highest first.
+  - The mitigation names what limits the risk: a check, a test, a fallback, a log or a step for the reader. When
+    nothing limits it, say so.
 - **Validation.** Show only results that you saw, such as commands that you ran and CI checks. Mark each item that you
   did not verify.
 - **Packages.** Put the changed packages in a collapsible section. Flag new packages and dependencies. Add a small
