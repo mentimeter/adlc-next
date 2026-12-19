@@ -10971,6 +10971,7 @@ adapter"). Otherwise it reports an operation busy with an uncertain check state.
 | `command` | The command that the check runs now, or null between commands. |
 | `finished` | `{id, kind, ms, exit}` for each command that the check finished, at most 50, oldest first. |
 | `mutants` | `{completed, total}` while the `mutation` check runs mutants: how many mutants have an outcome, of how many. Absent otherwise. |
+| `estimate` | `{ms, leftMs, samples}` when earlier passing checks of the same step in this repository have a recorded time. Absent otherwise. |
 
 `command` holds these fields:
 
@@ -10987,6 +10988,15 @@ How the core keeps the record:
 - Each command that a check starts writes `check-command.json` in the run folder, and clears its entry when it ends.
   The file goes when the check ends. See [running.rs](../crates/adlc-packs/src/command/running.rs).
 - `check-command-times.json` keeps the time of the last run of each command text, at most 100 texts.
+- `adlc-next/check-times.json` in the shared git folder keeps the check time of the last 5 passing `done` calls of each
+  step, at most 50 steps. Every run of the repository adds to it. The time runs from the start of the check to its
+  result, as `elapsedMs` does. A check that does not pass adds nothing. See
+  [check_times.rs](../crates/adlc-core/src/check_times.rs).
+- `estimate.ms` is the median of the kept times of the running step. With an even count, it is the mean of the two
+  middle times, rounded down. `leftMs` is `ms` minus `elapsedMs`, and 0 when the check runs longer. `samples` is the
+  count of kept times. A missing, unreadable or larger-than-64-KiB file gives no estimate. The core never guesses a
+  time without a recorded one.
+- Two runs that record at the same time can lose one of the two times. The file is a measurement, never evidence.
 - A marker beside a free lock is stale. `status` takes the lock and has no `runningCheck`. It shows
   `interruptedCheck` instead. The field has the marker's `step`, `since` and `pid`, optional `stepIndex`, and an
   `instruction` to check the current step and call `done` again when appropriate. The result is uncertain: the

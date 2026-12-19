@@ -534,6 +534,11 @@ pub(crate) fn running_check(dir: &Path, now: u64) -> Option<Value> {
     if let Some(position) = marker.get("stepIndex").and_then(Value::as_u64) {
         check["stepIndex"] = json!(position);
     }
+    if let (Some(step), Some(elapsed)) = (marker["step"].as_str(), check["elapsedMs"].as_u64())
+        && let Some(estimate) = crate::check_times::estimate(dir, step, elapsed)
+    {
+        check["estimate"] = estimate;
+    }
     // How many mutants the mutation check has run, of how many.
     if let (Some(completed), Some(total)) = (
         record["mutants"]["completed"].as_u64(),
@@ -2395,7 +2400,7 @@ mod tests {
     }
 
     #[test]
-    fn the_running_check_carries_the_mutant_progress_and_the_time_since_it_began() {
+    fn the_running_check_carries_the_mutant_progress_the_time_since_it_began_and_the_estimate() {
         for (record, expected) in [
             (
                 json!({"running": null, "finished": [], "mutants": {"completed": 4, "total": 14}}),
@@ -2407,7 +2412,11 @@ mod tests {
                 Value::Null,
             ),
         ] {
-            let dir = dir("mutants");
+            let scratch = dir("mutants");
+            let dir = scratch.join("adlc-next/runs/T-1");
+            std::fs::create_dir_all(&dir).unwrap();
+            // An earlier passing mutation check of this repository took 300 minutes.
+            crate::check_times::record(&dir, "mutation", 300 * 60_000);
             let _marker = Marker::begin(&dir, "s-1", Some("mutation"));
             std::fs::write(
                 dir.join(adlc_packs::command::running::FILE),
@@ -2420,6 +2429,10 @@ mod tests {
             assert_eq!(check["since"], since);
             assert_eq!(check["elapsedMs"], 252 * 60_000);
             assert_eq!(check["step"], "mutation");
+            assert_eq!(
+                check["estimate"],
+                json!({"ms": 300 * 60_000, "leftMs": 48 * 60_000, "samples": 1})
+            );
         }
     }
 

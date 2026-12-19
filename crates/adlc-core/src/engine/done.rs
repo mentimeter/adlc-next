@@ -1008,9 +1008,10 @@ impl Engine {
                         adlc_evidence::check_boundary(|| (open.check)(&ctx))
                     })
                 };
+                let checked_at = std::time::Instant::now();
                 // A footer that may fit with a summary: settle it once, then check once more,
                 // so the check gives its usual body-file guidance.
-                match check() {
+                let outcome = match check() {
                     Outcome::Refused(refusal)
                         if matches!(open.id, "build" | "static-checks")
                             && matches!(
@@ -1035,7 +1036,17 @@ impl Engine {
                         }
                     }
                     other => other,
+                };
+                // A passing check's time is the reference for the estimate in `status`.
+                if matches!(outcome, Outcome::Pass | Outcome::MutationPassed { .. }) {
+                    let ms = checked_at.elapsed().as_millis();
+                    crate::check_times::record(
+                        &dir,
+                        open.id,
+                        u64::try_from(ms).unwrap_or(u64::MAX),
+                    );
                 }
+                outcome
             }
             Err(error) => {
                 if let Some(cause) = error.cause {
