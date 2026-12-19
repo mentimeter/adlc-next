@@ -24,7 +24,7 @@ pub const NUDGE_SPACING_MS: u64 = 60_000;
 pub const DECISION_HOLD_MS: u64 = 10 * 60_000;
 /// The sentence that every reminder after the first adds.
 pub const OWN_QUESTION: &str = "A question that you ask the owner in your own words does not pause the run. Only the core's questions and confirmations wait for the owner.";
-pub const CAPABILITIES: [&str; 13] = [
+pub const CAPABILITIES: [&str; 14] = [
     "toolHook",
     "subagents",
     "modelPerDispatch",
@@ -38,6 +38,7 @@ pub const CAPABILITIES: [&str; 13] = [
     "usage",
     "judgeDispatch",
     "nativeQuestion",
+    "notifyTool",
 ];
 
 /// The hint on every start with no request. The OpenCode adapter's `context` field holds it too.
@@ -52,6 +53,12 @@ pub const START_RETROACTIVE: &str = concat!(
 );
 
 pub fn command_text(arguments: &str) -> String {
+    // A fresh session that a long chat handed off (contract §7.2, "A long chat at `start`").
+    if let Some(id) = crate::handoff::command_id(arguments) {
+        return format!(
+            "Call adlc_next with action start, `handoff` set to `{id}` and no request. adlc-next restores the owner's request and the summary from the earlier session. Then follow each packet and relay questions word for word."
+        );
+    }
     match arguments.trim() {
         "" => "Call adlc_next with action next to resume the run of this branch. Follow each packet and relay questions word for word.".into(),
         "bug-report" => "Load the adlc-next-report-issue skill and follow it. Do not start a run.".into(),
@@ -648,7 +655,10 @@ impl Engine {
                         json!({"ok":true,"text":"Personal settings live in the adlc-next-user-config skill."}),
                     )
                 }
-                Some(Value::String(args)) if args.trim() == "bug-report" => {
+                Some(Value::String(args))
+                    if args.trim() == "bug-report"
+                        || crate::handoff::command_id(args).is_some() =>
+                {
                     Ok(json!({"ok":true,"text":command_text(args)}))
                 }
                 Some(Value::String(args)) => Ok(self.new_request_reply(args, session, announce)),
@@ -3617,6 +3627,13 @@ mod done_running_tests {
                 assert!(child.get("sessionTitle").is_none(), "{child}");
                 assert!(child.get("taskName").is_none(), "{child}");
             }
+            // A child of the run, such as the builder that runs done, names the root's
+            // checking title with `titleSession`.
+            state::record_parent(&top.join(".git"), "builder-child", "s-1").unwrap();
+            let child = ask(&engine, json!({"op":"status","session":"builder-child"}));
+            assert_eq!(child["sessionTitle"], reply["sessionTitle"], "{child}");
+            assert_eq!(child["titleSession"], "s-1", "{child}");
+            assert!(child.get("taskName").is_none(), "{child}");
             let running = &check["command"];
             assert_eq!(running["text"], "./cargo test", "{reply}");
             assert_eq!(running["kind"], "test", "{reply}");

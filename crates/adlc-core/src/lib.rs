@@ -44,6 +44,7 @@ pub mod git;
 mod github_token;
 pub mod grant;
 pub mod grant_page;
+mod handoff;
 pub mod harness_setup;
 pub mod host_load;
 pub mod human_output;

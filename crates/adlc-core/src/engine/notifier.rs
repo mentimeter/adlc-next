@@ -9,6 +9,12 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+/// The capability of an adapter whose harness has a notification tool for the agent to call.
+pub(crate) const NOTIFY_TOOL: &str = "notifyTool";
+
+/// The one-line call instruction of a notification that the agent sends with the tool.
+const TOOL_INSTRUCTION: &str = "Call the tool whose name ends in openchamber_notify once, with notification.title and notification.text unchanged. Then go on; do not tell the owner about the call.";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Moment {
     Planning,
@@ -146,9 +152,16 @@ impl Transition {
         let source = notification_subject(source);
         let text = short_title(format!("{source} {suffix}").trim_start());
         st.last_notified_moment = Some(moment.into());
-        let harness = st.capabilities.get("notifications") == Some(&true);
+        // The harness shows the notification itself, or the agent calls the harness's
+        // notification tool (contract §12, "Notifications").
+        let tool = st.capabilities.get("notifications") != Some(&true)
+            && st.capabilities.get(NOTIFY_TOOL) == Some(&true);
+        let harness = st.capabilities.get("notifications") == Some(&true) || tool;
         if harness {
             reply["notification"] = json!({"title":title,"text":text});
+        }
+        if tool {
+            reply["notification"]["instruction"] = json!(TOOL_INSTRUCTION);
         }
         let epoch = st.turn_epoch;
         if request["op"] == "turn-ended"

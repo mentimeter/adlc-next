@@ -1159,6 +1159,17 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                             "start {flag} needs a value, such as builder=acme/large."
                         )));
                     }
+                    // A fresh session that a long chat handed off (contract §7.2, "A long chat
+                    // at `start`").
+                    [flag, id, more @ ..]
+                        if flag == "--handoff" && request.get("handoff").is_none() =>
+                    {
+                        request["handoff"] = json!(id);
+                        more
+                    }
+                    [flag] if flag == "--handoff" => {
+                        return Err(usage("start --handoff needs the id of a hand-off."));
+                    }
                     // The agent's context of the chat, from a file (contract §7.2, "The start
                     // context").
                     [flag, path, more @ ..]

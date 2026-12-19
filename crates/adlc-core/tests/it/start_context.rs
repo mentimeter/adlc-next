@@ -125,6 +125,19 @@ fn start_context_vectors() {
             std::fs::remove_file(&file).unwrap();
             serde_json::from_slice(&out.stdout)
                 .unwrap_or_else(|_| panic!("{at}: {}", String::from_utf8_lossy(&out.stderr)))
+        } else if case.value.get("route").and_then(Value::as_str) == Some("handoff") {
+            // A long chat saves the request and the context for a fresh session, which starts
+            // from them with only the hand-off id.
+            let mut ask = |request: Value| serve.ask(&request.to_string(), REPLY).unwrap();
+            let refused = ask(json!({"id":"long","op":"start","session":"long-chat",
+                "request":case.str("request"),"contextTokens":60000}));
+            assert_eq!(refused["refusal"]["code"], "long-chat", "{at}: {refused}");
+            let saved = ask(json!({"id":"fresh","op":"start","session":"long-chat",
+                "request":case.str("request"),"context":context,"longChat":"fresh-session"}));
+            let id = saved["freshSession"]["id"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{at}: {saved}"));
+            ask(json!({"id":"start","op":"start","session":SESSION,"handoff":id}))
         } else {
             let mut request =
                 json!({"id":"start","op":"start","session":SESSION,"request":case.str("request")});

@@ -133,9 +133,10 @@ pub const VERBS: &[Verb] = &[
             valued("--model", Values::Free),
             valued("--set", Values::Free),
             valued("--context-file", Values::Free),
+            valued("--handoff", Values::Free),
         ],
         args: &[Values::Free],
-        help: "  start [--grant ID] [--artifacts LEVEL] [--diagram LEVEL] [--model [ROLE=]MODEL]… [--set models.ROLE=MODEL]… [--context-file PATH] [<request…>]
+        help: "  start [--grant ID] [--artifacts LEVEL] [--diagram LEVEL] [--model [ROLE=]MODEL]… [--set models.ROLE=MODEL]… [--context-file PATH] [--handoff ID] [<request…>]
                           begin a run, with an optional grant; --artifacts sets
                           the pull request artifacts level and --diagram the
                           plan diagram level for this run only; --model sets
@@ -145,7 +146,9 @@ pub const VERBS: &[Verb] = &[
                           --context-file
                           names a file with the agent's context of the chat:
                           the agreed plan, decisions with the owner's answers,
-                          constraints, links and open questions;
+                          constraints, links and open questions; --handoff
+                          starts from the request and context that a long chat
+                          saved for a fresh session;
                           with no request, check existing commits. From the
                           default or a merged branch, hand off to a worktree at
                           origin's default tip when possible",

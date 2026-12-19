@@ -25,7 +25,8 @@ fn tokens(value: Option<&Value>) -> Option<u64> {
     value.and_then(Value::as_u64)
 }
 
-/// The file that shows that the core asked in `session`.
+/// The file that shows that the core asked in `session`. It holds the request of the refused
+/// `start`, so a fresh session starts from the owner's words (see [`asked_request`]).
 fn marker(common_dir: &Path, session: &str) -> PathBuf {
     common_dir
         .join("adlc-next")
@@ -41,6 +42,7 @@ pub(crate) fn check(
     common_dir: &Path,
     session: &str,
     value: Option<&Value>,
+    request: Option<&str>,
 ) -> Result<(), Refusal> {
     let Some(tokens) = tokens(value).filter(|tokens| *tokens >= LONG_CHAT_TOKENS) else {
         return Ok(());
@@ -52,7 +54,13 @@ pub(crate) fn check(
     let saved = path
         .parent()
         .is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
-        && adlc_evidence::write_atomic(&path, b"asked\n").is_ok();
+        && adlc_evidence::write_atomic(
+            &path,
+            serde_json::json!({"request": request})
+                .to_string()
+                .as_bytes(),
+        )
+        .is_ok();
     if !saved {
         return Ok(());
     }
@@ -62,9 +70,20 @@ pub(crate) fn check(
             "This chat already holds about {tokens} tokens. Every later call of the run rereads them, so the run costs more here than in a fresh session."
         ),
         "Ask the owner one question, and do not choose for the owner: start the run in a fresh session, or continue here? \
-         If the owner chooses a fresh session, write a short summary of what this chat agreed. Then give the owner these steps: \
-         1. Open a new session in this checkout. 2. Paste the summary as the first message. 3. Send the same /adlc-next request. \
-         The agent there passes the summary as the `context` of start. Do not call start here. \
+         If the owner chooses a fresh session, write a short summary of what this chat agreed. Then call start again with the same request, the summary as `context`, and `longChat` set to `fresh-session`. \
+         adlc-next saves them for the fresh session and opens no run here. Follow its reply. \
          If the owner chooses to continue here, call start again with the same request and context. adlc-next does not ask again in this session.",
     ))
+}
+
+/// What the marker of `session` says about the refused `start`: `None` when the core did not
+/// ask in this session, `Some(None)` when the refused start had no request or an older core
+/// asked, and `Some(Some(request))` for the request of the refused start.
+pub(crate) fn asked_request(common_dir: &Path, session: &str) -> Option<Option<String>> {
+    let bytes = std::fs::read(marker(common_dir, session)).ok()?;
+    Some(
+        serde_json::from_slice::<Value>(&bytes)
+            .ok()
+            .and_then(|value| value["request"].as_str().map(str::to_owned)),
+    )
 }

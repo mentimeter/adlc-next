@@ -9148,6 +9148,7 @@ One command, `/adlc-next`, drives the core from the chat. Not built yet: after t
 |---|---|
 | `/adlc-next <request>` | Starts a run. The request can move to its own worktree first, or the core asks one question. See "New work in a worktree" below and the retroactive rule below. |
 | `/adlc-next` | Resumes the run of this branch. See the retroactive rule below. |
+| `/adlc-next --handoff <id>` | Starts the run that a long chat saved for a fresh session (§7.2, "A long chat at `start`"). The text tells the agent to call `start` with `handoff` and no request. |
 | `/adlc-next settings` | Replies with one line that names the `adlc-next-user-config` skill. Starts no flow. |
 | `/adlc-next bug-report` | Tells the agent to load and follow the `adlc-next-report-issue` skill. Starts no run. |
 | `/adlc-next-update [<target>]` | Opens the core's update page for the target (§7.2, "Core installs"). Starts no run. |
@@ -10680,6 +10681,7 @@ it also says that `confirm` is a tool action, not a CLI verb. Extra arguments do
 | `start --artifacts <level> <request>` | Begin a run with its own pull request artifacts level: `off`, `complex`, `most` or `every` (§6, "`pull-request`: artifacts"). Over the adapter, the `artifacts` field names it. |
 | `start --model [<role>=]<model> <request>` | Begin a run in which a work role uses the model that the owner named. The flag can repeat. `--set models.<role>=<model>` is the same. Over the adapter, the `models` field names them (see "Models for one run"). |
 | `start --context-file <path> <request>` | Begin a run with the agent's context of the chat, read from the file at `<path>` (see "The start context"). Over the adapter, the `context` field holds the text. |
+| `start --handoff <id>` | Begin the run that a long chat saved for a fresh session (see "A long chat at `start`"). Over the adapter, the `handoff` field names it. |
 | `start` with no request | Begin a run for existing committed work. The reply holds `plan` and says to call `done`. On the command line, `adlc-next start` with no request text, or with only `--grant <id>`, sends it. |
 | `next` | Return the open step again. Safe to call at any time. |
 | `rebase` | Move a run with no commits past its base onto the newest commit of origin's default branch. See "Move a run onto a newer base" below. |
@@ -11001,7 +11003,11 @@ and returns it as `runningCheck.callId`. Other callers can omit it. An invalid v
 After a `done` that announced its work limit runs longer than 5 s, the adapter asks for `status` every 10 s. It passes
 `run` when `done` named one. It sets the title only when the reply names a run, matches any named run, and has the same
 call UUID. A changed branch, another `done` or an older core without a call UUID cannot supply the title. The adapter
-drops a late poll when `done` returns. The `done` reply sets the usual title again. A child does not update the root title.
+drops a late poll when `done` returns. The `done` reply sets the usual title again.
+
+When a child of the run polls, such as a builder that runs `done`, the reply carries the root session's checking
+title in `sessionTitle`, and the root session's id in `titleSession`. The adapter sets that title on `titleSession`.
+While the run waits for a person, a child's poll carries no title, so a waiting title stays.
 
 #### Time limits for `start` and `done`
 
@@ -13238,15 +13244,39 @@ later call. The adapter sends the chat size at `start` in `contextTokens` (§8, 
   `start` refuses `long-chat`, and no run starts.
 - The refusal is for the agent. Its next action tells the agent to ask the owner one question: start the run in a fresh
   session, or continue here.
-- For a fresh session, the agent writes a short summary of what the chat agreed. It gives the owner the steps: open a
-  new session in the same checkout, paste the summary as the first message, and send the same `/adlc-next` request.
-  The agent there passes the summary as `context` (see "The start context"). The agent does not call `start` again.
+- For a fresh session, the agent writes a short summary of what the chat agreed. It calls `start` again with the same
+  request, the summary as `context`, and `longChat` set to `fresh-session`. See "The hand-off to a fresh session"
+  below.
 - To continue here, the agent calls `start` again with the same request and context. The refusal marks the session
   in `adlc-next/long-chat/` in the shared git folder, so a later `start` in that session does not ask again.
 - When the core cannot write the mark, `start` does not refuse, so the question never repeats.
 - `start` checks the size after the checks for an open run on the branch. A `start` that resumes from an owner answer,
   an eval run, and a size that is absent or not a non-negative integer skip the check. `start` then works as without
   the field.
+
+**The hand-off to a fresh session.** A `start` with `longChat: "fresh-session"` opens no run. The code is in
+[`handoff.rs`](../crates/adlc-core/src/handoff.rs).
+
+- It is valid only in a session where `start` refused `long-chat`. Otherwise it refuses `bad-request`.
+- The core saves a one-time record in `adlc-next/handoffs/` in the shared git folder. The record holds the request of
+  the refused `start` word for word, the summary as context, the fields `artifacts`, `diagram` and `models`, the
+  branch and the checkout. A request that differs from the refused one refuses `bad-request`.
+- The reply carries `freshSession: {id, command, directory}` and a `text` for the agent. `command` is
+  `/adlc-next --handoff <id>`.
+- With `OPENCHAMBER_RUNTIME` set, `freshSession.action` names OpenChamber's `session.create` with the directory. The
+  agent opens the session itself and sends `command` there. Otherwise the agent tells the owner to open a new session in
+  the directory and send `command`. The owner pastes no summary.
+
+In the fresh session, `start` with `handoff: "<id>"` and no request loads the record. On the command line, this is
+`start --handoff <id>`.
+
+- The saved request becomes the request, and the summary becomes the context, as the agent's text (see "The start
+  context"). The saved fields apply when the call does not pass them.
+- The record is used once, when its `start` succeeds. A failed `start` keeps it.
+- An id that is malformed, unknown, used or expired refuses `handoff-invalid`, and no run starts. So do a record that
+  was changed after it was saved, a record of another repository and a record of another branch. A record expires
+  after 24 hours.
+- A `start` with both `handoff` and a request refuses `bad-request`.
 
 The vectors are in [`serve.jsonl`](../conformance/vectors/adapter/serve.jsonl).
 
@@ -15947,7 +15977,7 @@ The OpenCode adapter reads the harness session to find its parent and its model.
 
 At `start`, the adapter reports the harness's **capabilities**: `toolHook`, `subagents`, `modelPerDispatch`,
 `turnEnded`, `questions`, `notifications`, `commandExpansion`, `approvalPrompt`, `approvalPage`, `confirmPrompt`,
-`usage`, `judgeDispatch`. An adapter may also report `nativeQuestion`.
+`usage`, `judgeDispatch`. An adapter may also report `nativeQuestion` and `notifyTool`.
 
 - A run on a harness that lacks a capability still runs. The certificate lists what was missing.
 - A policy can require capabilities where the gate enforces.
@@ -15959,6 +15989,9 @@ Some capabilities need more detail:
   `questionPrompt` (§7.2).
 - `notifications`: the adapter shows a reply's `notification` with the harness's own notifications. The OpenCode
   plugin API has no notifications. So the OpenCode adapter reports `false`, and the core notifies.
+- `notifyTool`: the agent can call a notification tool of the harness. The OpenCode adapter reports it only when a
+  registered tool name ends in `openchamber_notify`. The core then adds the call instruction to a reply's
+  `notification` (§12, "Notifications").
 - `approvalPrompt`: see "Chat approval" below.
 - `approvalPage`: the OpenCode adapter reports it only when a registered tool name ends in `openchamber_render`. The
   core then offers `questionPage` (§7.2). The core offers no approval page: plan approval always uses
@@ -17321,6 +17354,7 @@ The tool takes these fields, and no others. Each is text, except `judgeReplies` 
 | `answers` | Only for `answer`: a list of `{question, text, reply}` entries, each of text (§7.2, "Several answers in one call"). |
 | `artifacts` | Only for `start`: the pull request artifacts level of this run (§6, "`pull-request`: artifacts"). |
 | `context` | Only for `start`: the agent's context of the chat (§7.2, "The start context"). |
+| `handoff`, `longChat` | Only for `start`: the hand-off to a fresh session (§7.2, "A long chat at `start`"). |
 
 - The action is the core op of the same name, as in the OpenCode tool. The other fields go to the core unchanged.
 - `start` reports the Claude Code capabilities. `start` and `next` report the `harness` object. The server does not
@@ -26011,9 +26045,19 @@ The core delivers a notification in the first way that applies:
 
 1. When the adapter reports `notifications` (§8), the reply carries `notification: {title, text}` for the harness
    to show.
-2. When `ADLC_NEXT_NOTIFIER` is set, the core runs it with the title and text as two arguments, and no shell.
-3. On macOS, the core runs `osascript` with the same two arguments.
-4. Elsewhere, the core sends nothing.
+2. When the adapter reports `notifyTool` (§8), the reply carries `notification: {title, text, instruction}`. The
+   instruction tells the agent to call the tool whose name ends in `openchamber_notify` with the title and text.
+3. When `ADLC_NEXT_NOTIFIER` is set, the core runs it with the title and text as two arguments, and no shell.
+4. On macOS, the core runs `osascript` with the same two arguments.
+5. Elsewhere, the core sends nothing.
+
+The core asks once whether to turn notifications on:
+
+- A real `start` that opens a run carries `notifyQuestion` when the personal settings file does not set
+  `notify.waiting`. An eval run never asks. A core that cannot name the personal file or its own path does not ask.
+- `notifyQuestion` holds the yes/no question, an option for each answer with its `apply` command (§7.1, "Settings"),
+  and an instruction. The agent asks the owner and runs the command of the answer. The run does not wait for it.
+- Either answer sets `notify.waiting`, so the question does not come again. The default stays off.
 
 A notifier gets five seconds. Its failure never fails the operation. The log records a `notified` event with the
 moment and whether the core sent it. State keeps the last notified moment.

@@ -1416,6 +1416,34 @@ impl Context {
         json!({"ok":true,"file":self.file,"settings":settings,"questions":questions,"humanGates":self.human_gates})
     }
 }
+/// The one question about notifications at the first real `start` (contract §12,
+/// "Notifications"): `None` when the personal file sets `notify.waiting`, or the core cannot
+/// name the file or its own path, so no answer could be saved.
+pub(crate) fn notify_question() -> Option<Value> {
+    let path = configured_path()?;
+    let value = match std::fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str::<Value>(&text).ok()?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => json!({}),
+        Err(_) => return None,
+    };
+    if !value
+        .get("notify")
+        .and_then(|notify| notify.get("waiting"))
+        .is_none_or(Value::is_null)
+    {
+        return None;
+    }
+    let exe = current_core().ok()?;
+    Some(json!({
+        "question": "Notify you when a run waits for you or finishes?",
+        "options": [
+            {"label": "Yes", "apply": apply(&exe, "notify.waiting", "true")},
+            {"label": "No", "apply": apply(&exe, "notify.waiting", "false")},
+        ],
+        "instruction": "Ask the owner this yes/no question once, with the question tool when there is one, beside the packet's work; do not wait for the answer to go on. Run the apply.command of the owner's answer word for word. The answer is saved, so adlc-next does not ask again.",
+    }))
+}
+
 fn apply(exe: &str, key: &str, answer: &str) -> Value {
     let args = ["settings", "set", key, answer];
     let command = format!(

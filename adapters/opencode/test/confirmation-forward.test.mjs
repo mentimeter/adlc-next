@@ -181,9 +181,12 @@ test("forwards confirmation and completed rendered page results without deciding
     assert.equal(start.result.capabilities.confirmPrompt, true);
     assert.equal(start.result.capabilities.approvalPage, false);
     assert.equal(start.result.capabilities.innerToolHooks, undefined);
-    fake.setAvailableTools(["client_openchamber_render"]);
+    assert.equal(start.result.capabilities.notifyTool, undefined);
+    fake.setAvailableTools(["client_openchamber_render", "client_openchamber_notify"]);
     const withRender = await fake.drive({ args: { action: "start", request: "Add a note" } });
     assert.equal(withRender.result.capabilities.approvalPage, true);
+    assert.equal(withRender.result.capabilities.notifyTool, true);
+    for (const field of ["handoff", "longChat", "models"]) assert.ok(schema.properties[field], field);
     const confirm = await fake.drive({ args: { action: "confirm", kind: "stop", params: {}, reason: "Restart" } });
     assert.equal(confirm.result.request.kind, "stop");
     assert.deepEqual(confirm.result.request.params, {});
