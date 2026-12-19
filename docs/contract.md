@@ -2897,7 +2897,8 @@ is proof only when one of the run's tests failed, or when the output names no fa
   test.
 - A failed test is a run test when the last part of its name, or the part before it, is a function name from the run's
   changed test files. A test-case macro makes a module named after the run function and puts its cases in it, so
-  such a case counts. Text after ` - `, such as ` - should panic`, does not count.
+  such a case counts. A matrix macro nests more modules, so a name with more than two parts whose first part is a run
+  function counts too. Text after ` - `, such as ` - should panic`, does not count.
 - A failed test is also a run test when its name starts with `<module>::` for a standalone test module of the run
   ("A test outside the change fails"). When the output names the target of the test (§11.1, "Rerun of failed tests by
   name"), read with the configured command, the target must be the module's target too. So a unit test of a source
@@ -3060,7 +3061,10 @@ hold (`standalone_test_module` in [`steps.rs`](../crates/adlc-packs/src/steps.rs
     exception is `include!(concat!(env!("OUT_DIR"), "…"))` with no `..` part in the literal: that file is in the build
     output folder. A build script can still write code there that includes the file. The core does not read
     generated code, so it does not see such an include;
-  - a `path = "…"` entry in a `Cargo.toml` that names the file, resolved against the folder of the `Cargo.toml`.
+  - a `path = "…"` entry in a `Cargo.toml` that names the file, resolved against the folder of the `Cargo.toml`. A
+    `path` whose value is not a plain string, such as a table, names no file.
+- These rules read only code. Comments and the text of string and character literals do not count, so fixture code
+  in a test string includes nothing.
 - The search skips `.git`, `.adlc` and `target`. A symbolic link or more than 4096 Rust files means no.
 - Each `build` check removes the old record before its commands run and again after them, so a file that a command
   wrote never counts. A record with a target name that is not letters, digits, `_` and `-` counts as no record.
@@ -22946,7 +22950,7 @@ A **test module of a target** is a file `<crate>/tests/<name>/<module>.rs` for w
   `super::<module>` or `self::<module>`. A group after `crate::`, `super::` or `self::` that holds the word
   `<module>`, such as `use crate::{<module>, other};` over one line or more, names it too. Such a module is a shared
   support module. A path segment after another name, such as `demo::<module>::item`, names a module of another crate
-  and does not count.
+  and does not count. Neither does text in a comment or in a string or character literal.
 
 A file in a deeper folder, such as `<crate>/tests/<name>/<folder>/<module>.rs`, is not a test module of a target.
 

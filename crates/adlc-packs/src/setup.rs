@@ -417,12 +417,18 @@ impl RunTests {
 impl RunTests {
     /// Whether the last part of the libtest name `name` is a function name of the run, or
     /// the part before it. A macro such as a test-case macro makes a module named after
-    /// the run function and puts its cases in it, as in `parses_flag::case_1`.
+    /// the run function and puts its cases in it, as in `parses_flag::case_1`. A matrix
+    /// macro nests more modules, as in `parses_flag::case_1::a_2`, so when the first part
+    /// of a name with more than two parts is a run function, the test counts too.
     fn named_in(&self, name: &str) -> bool {
         let name = name.split(" - ").next().unwrap_or(name);
-        name.rsplit("::")
+        let parts: Vec<&str> = name.split("::").map(str::trim).collect();
+        parts
+            .iter()
+            .rev()
             .take(2)
-            .any(|part| self.0.contains(part.trim()))
+            .any(|part| self.0.contains(*part))
+            || (parts.len() > 2 && self.0.contains(parts[0]))
     }
 }
 
@@ -436,8 +442,9 @@ pub(crate) fn failed_test_names(text: &str) -> Vec<String> {
 
 /// The `test-first` refusal for failing libtest output in which no run test failed
 /// (contract §6, "`test-first`: only a run test is proof"), or `None` when the output is
-/// proof. A failed test is a run test when [`RunTests`] names its last part or the part
-/// before it, or when `own` says so. Output that names no failed test, such as a compile error, is proof.
+/// proof. A failed test is a run test when [`RunTests`] names it (`RunTests::named_in`),
+/// or when `own` says so. Output that names no failed test, such as a compile error, is
+/// proof.
 pub(crate) fn outside_run_refusal(
     text: &str,
     label: &str,

@@ -19,16 +19,20 @@ use std::path::{Component, Path, PathBuf};
 ///   points. The one exception is `concat!(env!("OUT_DIR"), "…")` with no `..` in the
 ///   literal: that file is in the build output folder. A build script can still write
 ///   code there that includes `own`; the core does not read generated code.
+///
+/// Only code counts: the rules skip comments and the text of string and character
+/// literals, so fixture code inside a test string includes nothing.
 pub(crate) fn rust_includes(file: &Path, text: &str, own: &Path, module: &str) -> bool {
     let Some(folder) = file.parent() else {
         return true;
     };
+    let code = crate::test_imports::code_only(text);
     let declared = own
         .parent()
         .is_some_and(|own_folder| own_folder.starts_with(folder))
-        && declares_module(text, module);
+        && declares_module(&code, module);
     declared
-        || path_values(text, true).iter().any(|value| {
+        || path_values(&code, text, true).iter().any(|value| {
             let Some(value) = value else {
                 return true;
             };
@@ -37,21 +41,23 @@ pub(crate) fn rust_includes(file: &Path, text: &str, own: &Path, module: &str) -
                 || own.starts_with(&resolved)
                 || Path::new(value).file_name() == own.file_name()
         })
-        || includes(text).iter().any(|include| match include {
+        || includes(&code, text).iter().any(|include| match include {
             Include::Literal(value) => normalize(&folder.join(value)) == own,
             Include::BuildOutput => false,
             Include::Unknown => true,
         })
 }
 
-/// Whether a `Cargo.toml` at `manifest` names `own` in a `path = "…"` entry.
+/// Whether a `Cargo.toml` at `manifest` names `own` in a `path = "…"` entry. A `path`
+/// whose value is not a plain string, such as a table or an array, names no file.
 pub(crate) fn manifest_includes(manifest: &Path, text: &str, own: &Path) -> bool {
     let Some(folder) = manifest.parent() else {
         return true;
     };
-    path_values(text, false)
+    path_values(text, text, false)
         .iter()
-        .any(|value| value.is_none_or(|value| normalize(&folder.join(value)) == own))
+        .flatten()
+        .any(|value| normalize(&folder.join(value)) == own)
 }
 
 /// `path` without `.` parts, and with each `..` part taking away the part before it.
@@ -111,26 +117,34 @@ fn literal<'a>(text: &'a str, quotes: &[char]) -> Option<(&'a str, &'a str)> {
 }
 
 /// The values of each `path = "…"` in `text`, or `None` for a value that is not a plain
-/// literal, such as `r"…"` or a value with a backslash. TOML also allows `'…'`. With
-/// `attribute`, only a `path` right after `[`, `(` or `,` counts, as in `#[path = "…"]` or
+/// literal, such as `r"…"` or a value with a backslash. TOML also allows `'…'`. `code`
+/// is `text` with its comments and literal text blanked at the same byte offsets: the
+/// core finds each `path` in `code` and reads its value from `text`. With `attribute`,
+/// only a `path` right after `[`, `(` or `,` counts, as in `#[path = "…"]` or
 /// `#[cfg_attr(…, path = "…")]`, and not a variable such as `let path = "…"`.
-fn path_values(text: &str, attribute: bool) -> Vec<Option<&str>> {
-    words(text, "path")
+fn path_values<'a>(code: &str, text: &'a str, attribute: bool) -> Vec<Option<&'a str>> {
+    words(code, "path")
         .filter(|end| {
             !attribute
-                || text[..end - "path".len()]
+                || code[..end - "path".len()]
                     .trim_end()
                     .ends_with(['[', '(', ','])
         })
         .filter_map(|end| {
-            let rest = text[end..].trim_start().strip_prefix('=')?;
+            let at = after_spaces(code, end);
+            code[at..].strip_prefix('=')?;
             // `path == x` compares; it sets no path.
-            if rest.starts_with('=') {
+            if code[at + 1..].starts_with('=') {
                 return None;
             }
-            Some(literal(rest, &['"', '\'']).map(|(value, _)| value))
+            Some(literal(&text[at + 1..], &['"', '\'']).map(|(value, _)| value))
         })
         .collect()
+}
+
+/// The offset of the first character after `at` in `code` that is not a space.
+fn after_spaces(code: &str, at: usize) -> usize {
+    code.len() - code[at..].trim_start().len()
 }
 
 enum Include<'a> {
@@ -139,19 +153,21 @@ enum Include<'a> {
     Unknown,
 }
 
-/// Each `include!` call in `text`. Text such as `include!` in prose, with no delimiter
-/// after the `!`, is no call.
-fn includes(text: &str) -> Vec<Include<'_>> {
-    words(text, "include")
+/// Each `include!` call in the code `code` of `text` (see [`path_values`]). Text such as
+/// `include!` in prose, with no delimiter after the `!`, is no call.
+fn includes<'a>(code: &str, text: &'a str) -> Vec<Include<'a>> {
+    words(code, "include")
         .filter_map(|end| {
-            let rest = text[end..].trim_start().strip_prefix('!')?.trim_start();
-            let close = match rest.chars().next()? {
+            let bang = after_spaces(code, end);
+            code[bang..].strip_prefix('!')?;
+            let open = after_spaces(code, bang + 1);
+            let close = match code[open..].chars().next()? {
                 '(' => ')',
                 '[' => ']',
                 '{' => '}',
                 _ => return None,
             };
-            let inner = rest[1..].trim_start();
+            let inner = text[open + 1..].trim_start();
             if let Some((value, after)) = literal(inner, &['"'])
                 && after.trim_start().starts_with(close)
             {
@@ -282,6 +298,30 @@ mod tests {
                 false,
             ),
             (
+                "include in a string",
+                "/repo/crate/src/a.rs",
+                "const FIXTURE: &str = \"include!(\\\"tests.rs\\\");\";\n",
+                false,
+            ),
+            (
+                "path attribute in a raw string",
+                "/repo/crate/src/a.rs",
+                "const FIXTURE: &str = r#\"#[path = \"../tests/it/doctor.rs\"] mod x;\"#;\n",
+                false,
+            ),
+            (
+                "include and path in comments",
+                "/repo/crate/src/a.rs",
+                "// include!(env!(\"X\"));\n/* #[path = r\"doctor.rs\"] mod doctor; */\nfn a() {}\n",
+                false,
+            ),
+            (
+                "char literals and lifetimes",
+                "/repo/crate/src/a.rs",
+                "fn a<'a>(x: &'a str) -> char { '\"' }\ninclude!(\"../tests/it/doctor.rs\");\n",
+                true,
+            ),
+            (
                 "include of an unknown path",
                 "/repo/crate/src/a.rs",
                 "include!(concat!(env!(\"HOME\"), \"/gen.rs\"));\n",
@@ -314,6 +354,12 @@ mod tests {
                 "/repo/other/Cargo.toml",
                 "[[bin]]\nname = \"x\"\npath = \"../crate/tests/it/doctor.rs\"\n",
                 true,
+            ),
+            (
+                "path table in metadata",
+                "/repo/Cargo.toml",
+                "[package.metadata.x]\npath = { dir = \"crate\" }\nitems = [\"a\"]\n",
+                false,
             ),
             (
                 "crate dependency",

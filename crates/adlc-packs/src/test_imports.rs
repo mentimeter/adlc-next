@@ -293,7 +293,7 @@ fn attribute_line(line: &str) -> Option<Vec<String>> {
 /// The Rust text `text` with each comment and the text of each string or character literal
 /// replaced by spaces. Line breaks stay, so line and byte positions stay. A comment or a
 /// literal that does not end runs to the end of the text.
-fn code_only(text: &str) -> String {
+pub(crate) fn code_only(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = bytes.to_vec();
     let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';

@@ -3449,6 +3449,15 @@ fn standalone_module_failure_cases() {
             expected: "untouched",
         },
         Row {
+            label: "fixture text in strings and comments",
+            target: "-p shipping --test it",
+            names: &["sibling::broken"],
+            failed_count: 1,
+            frozen: false,
+            shared: false,
+            expected: "untouched",
+        },
+        Row {
             label: "include of the build output",
             target: "-p shipping --test it",
             names: &["sibling::broken"],
@@ -3543,6 +3552,10 @@ fn standalone_module_failure_cases() {
                 ("src/lib.rs", "pub mod foo;\n"),
                 ("src/foo.rs", "pub fn foo() {}\n"),
             ],
+            "fixture text in strings and comments" => &[(
+                "src/fixtures.rs",
+                "// include!(env!(\"X\"));\npub const A: &str = \"include!(\\\"tests.rs\\\");\";\npub const B: &str = r#\"#[path = \"../tests/it/foo.rs\"]\nmod foo;\"#;\n",
+            )],
             "include of the build output" => &[(
                 "src/generated.rs",
                 "include!(concat!(env!(\"OUT_DIR\"), \"/foo.rs\"));\n",

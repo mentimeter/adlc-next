@@ -441,8 +441,8 @@ fn with_packages(command: &str, owners: &[String]) -> Option<String> {
 ///   `mod <module>;` line at its start, with no attribute such as `#[path]` or `#[cfg]`
 ///   on it or on the line above;
 /// - no other file of the target names the module as `<module>::`, `crate::<module>` or
-///   `super::<module>`, or in a group such as `crate::{<module>}`. Such a module is a
-///   shared support module.
+///   `super::<module>`, or in a group such as `crate::{<module>}`, in its code. Comments
+///   and the text of literals do not count. Such a module is a shared support module.
 pub(crate) fn module_of<'a>(top: &Path, file: &'a str) -> Option<(&'a str, String, String)> {
     let (dir, rest) = match file.split_once("/tests/") {
         Some((dir, rest)) if !dir.contains("/tests/") => (dir, rest),
@@ -462,7 +462,9 @@ pub(crate) fn module_of<'a>(top: &Path, file: &'a str) -> Option<(&'a str, Strin
         return None;
     }
     let folder = top.join(dir).join("tests").join(target);
-    let main = std::fs::read_to_string(folder.join("main.rs")).ok()?;
+    // Comments and the text of literals name no module.
+    let main =
+        crate::test_imports::code_only(&std::fs::read_to_string(folder.join("main.rs")).ok()?);
     let declaration = format!("mod {module};");
     let mut declared = false;
     let mut above = "";
@@ -496,7 +498,7 @@ pub(crate) fn module_of<'a>(top: &Path, file: &'a str) -> Option<(&'a str, Strin
                 && path.extension().is_some_and(|ext| ext == "rs")
             {
                 read += 1;
-                let text = std::fs::read_to_string(&path).ok()?;
+                let text = crate::test_imports::code_only(&std::fs::read_to_string(&path).ok()?);
                 if read > FILES
                     || text.lines().any(|line| names_module(line, module))
                     || names_module_in_group(&text, module)
