@@ -1,13 +1,18 @@
 ---
 name: adlc-pr-artifact
-description: Builds, checks and publishes a visual-first HTML page on the Artifacts tab of a GitHub pull request. Use only when someone asks for an artifact on a pull request, or to create, update or publish a pull request artifact. Do not use to open a pull request, for images in a pull request description, for a diagram from another tool or for a prose report.
+description: Builds, checks and publishes a visual-first HTML page on the Artifacts tab of a GitHub pull request. Use when someone asks for an artifact, a diagram, a render, a visualization, a visual, a map, a tour or an explainer of a pull request or a code change, in any words, or to create, update or publish a pull request artifact. For any other such page, use its starter page and its Build the page rules as a base. Do not use to open a pull request, for images in a pull request description or for a prose report.
 ---
 
 # Pull request artifact
 
 When someone asks for an artifact on a pull request, they mean a visual-first HTML page on GitHub's pull request
-**Artifacts** tab. It is not an image in the pull request description, not a diagram from another tool and not a prose
-report. Run this skill only when someone asks for an artifact. A request to open a pull request is not one.
+**Artifacts** tab. It is not an image in the pull request description and not a prose report. A request to open a pull
+request is not a request for an artifact.
+
+The owner can use other words for the same request: a diagram, a render, a visualization, a visual, a map, a tour or an
+explainer of a pull request or a code change. For such a page that does not go on a pull request, start from
+[assets/starter.html](assets/starter.html) all the same, and follow [Build the page](#2-build-the-page) and
+[Check the page](#3-check-the-page). Leave out the pull request links and the publish step.
 
 This skill ships with adlc-next: <https://github.com/mentimeter/adlc-next>.
 
@@ -44,6 +49,12 @@ text. Remove a section that does not apply. Never invent data. Do not credit thi
   as one.
 - **Code tour.** Use cards that link each stop to exact lines at the head SHA. For deleted code, link the base SHA
   and say so.
+- **Risks.** Add a table of the risks of the change, with three columns: the risk, its level and the mitigation.
+  - Name what can go wrong for a user, a reviewer or the system after the merge. Do not list risks that the change
+    does not touch.
+  - The level is `High`, `Medium` or `Low`. Put the highest first.
+  - The mitigation names what limits the risk: a check, a test, a fallback, a log or a step for the reader. When
+    nothing limits it, say so.
 - **Validation.** Show only results that you saw, such as commands that you ran and CI checks. Mark each item that you
   did not verify.
 - **Packages.** Put the changed packages in a collapsible section. Flag new packages and dependencies. Add a small
