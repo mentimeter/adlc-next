@@ -1,6 +1,9 @@
-{"id":"listeners.worktree-root","section":"6","issue":1991,"root":"/w/rows","listeners":[{"port":3000,"pid":100,"command":"node","cwd":"/w/rows"}],"expect":[3000]}
-{"id":"listeners.worktree-folder","section":"6","issue":1991,"root":"/w/rows","listeners":[{"port":5173,"pid":100,"command":"node","cwd":"/w/rows/web"}],"expect":[5173]}
-{"id":"listeners.outside","section":"6","issue":1991,"root":"/w/rows","listeners":[{"port":8080,"pid":100,"command":"node","cwd":"/home/owner"}],"expect":[]}
-{"id":"listeners.sibling-prefix","section":"6","issue":1991,"root":"/w/rows","listeners":[{"port":3001,"pid":100,"command":"node","cwd":"/w/rows-2"},{"port":3002,"pid":100,"command":"node","cwd":"/w/row"}],"expect":[]}
-{"id":"listeners.mixed","section":"6","issue":1991,"root":"/w/rows","listeners":[{"port":9000,"pid":7,"command":"node","cwd":"/w/rows/api"},{"port":3000,"pid":8,"command":"node","cwd":"/w/rows"},{"port":8080,"pid":100,"command":"node","cwd":"/srv"}],"expect":[3000,9000]}
-{"id":"listeners.same-process-twice","section":"6","issue":1991,"root":"/w/rows","listeners":[{"port":3000,"pid":9,"command":"node","cwd":"/w/rows"},{"port":3000,"pid":9,"command":"node","cwd":"/w/rows"}],"expect":[3000]}
+{"id":"listeners.worktree-root","section":"6","issue":1991,"root":"/w/rows","caller":1,"listeners":[{"port":3000,"pid":100,"command":"node","cwd":"/w/rows"}],"expect":[3000]}
+{"id":"listeners.worktree-folder","section":"6","issue":1991,"root":"/w/rows","caller":1,"listeners":[{"port":5173,"pid":100,"command":"node","cwd":"/w/rows/web"}],"expect":[5173]}
+{"id":"listeners.outside","section":"6","issue":1991,"root":"/w/rows","caller":1,"listeners":[{"port":8080,"pid":100,"command":"node","cwd":"/home/owner"}],"expect":[]}
+{"id":"listeners.sibling-prefix","section":"6","issue":1991,"root":"/w/rows","caller":1,"listeners":[{"port":3001,"pid":100,"command":"node","cwd":"/w/rows-2"},{"port":3002,"pid":100,"command":"node","cwd":"/w/row"}],"expect":[]}
+{"id":"listeners.mixed","section":"6","issue":1991,"root":"/w/rows","caller":1,"listeners":[{"port":9000,"pid":7,"command":"node","cwd":"/w/rows/api"},{"port":3000,"pid":8,"command":"node","cwd":"/w/rows"},{"port":8080,"pid":100,"command":"node","cwd":"/srv"}],"expect":[3000,9000]}
+{"id":"listeners.same-process-twice","section":"6","issue":1991,"root":"/w/rows","caller":1,"listeners":[{"port":3000,"pid":9,"command":"node","cwd":"/w/rows"},{"port":3000,"pid":9,"command":"node","cwd":"/w/rows"}],"expect":[3000]}
+{"id":"listeners.caller-alone","section":"6","issue":2099,"root":"/w/rows","caller":42,"listeners":[{"port":62651,"pid":42,"command":"adlc-next","cwd":"/w/rows"}],"expect":[]}
+{"id":"listeners.caller-beside-a-server","section":"6","issue":2099,"root":"/w/rows","caller":42,"listeners":[{"port":62651,"pid":42,"command":"adlc-next","cwd":"/w/rows"},{"port":3000,"pid":43,"command":"node","cwd":"/w/rows/web"}],"expect":[3000]}
+{"id":"listeners.caller-shares-a-port","section":"6","issue":2099,"root":"/w/rows","caller":42,"listeners":[{"port":62651,"pid":42,"command":"adlc-next","cwd":"/w/rows"},{"port":62651,"pid":43,"command":"node","cwd":"/w/rows"}],"expect":[62651]}

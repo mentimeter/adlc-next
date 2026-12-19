@@ -3,7 +3,7 @@ use crate::support;
 use adlc_conformance::test_paths::fixture_path;
 use adlc_core::{
     dashboard::{
-        Dashboard, Group, Hidden, Open, Progress, Question, Row, Session, State, Step, Times,
+        self, Dashboard, Group, Hidden, Open, Progress, Question, Row, Session, State, Step, Times,
         keys::{Decoder, Key},
         live,
         render::Style,
@@ -81,6 +81,7 @@ fn snapshot(rows: Vec<Row>) -> Dashboard {
         groups,
         hidden: Hidden::default(),
         runs: rows,
+        load: None,
     }
 }
 fn sample() -> View {
@@ -1584,4 +1585,63 @@ fn session_column_shows_the_session_name_and_search_matches_it() {
     }
     let shown: Vec<_> = view.visible().iter().map(|r| r.n).collect();
     assert_eq!(shown, [3]);
+}
+
+#[test]
+fn heavy_load_warning_shows_from_100_percent_and_clears_below_80() {
+    let mut view = sample();
+    // Each refresh's load for each CPU, and whether the warning shows after it.
+    let rows = [
+        (Some(0.9), false),
+        (Some(1.0), true),
+        (Some(0.85), true),
+        (None, false),
+        (Some(1.6), true),
+        (Some(0.79), false),
+        (Some(0.95), false),
+    ];
+    for (n, (load, shown)) in rows.into_iter().enumerate() {
+        let mut next = snapshot(view.dashboard.runs.clone());
+        next.load = load;
+        if load.is_some_and(|load| load >= 1.0) {
+            next.warnings.push(dashboard::heavy_load_warning(load));
+        }
+        view.refresh(next);
+        let heavy = view
+            .dashboard
+            .warnings
+            .iter()
+            .filter(|w| w.code == "heavy-load")
+            .count();
+        assert_eq!(heavy, usize::from(shown), "refresh {n} at {load:?}");
+    }
+}
+
+#[test]
+fn heavy_load_footer_reads_as_a_cpu_percentage() {
+    let mut view = sample();
+    let mut next = snapshot(view.dashboard.runs.clone());
+    next.load = Some(1.6);
+    next.warnings.push(dashboard::heavy_load_warning(next.load));
+    view.refresh(next);
+    let emoji = Style {
+        emoji: true,
+        ..plain_style()
+    };
+    for (style, line) in [
+        (
+            emoji,
+            "⚠️ Your machine is under heavy load (CPU at 160%). ADLC may be slower than usual.",
+        ),
+        (
+            plain_style(),
+            "Warning: Your machine is under heavy load (CPU at 160%). ADLC may be slower than usual.",
+        ),
+    ] {
+        let screen = view.draw(120, 30, style);
+        assert!(
+            screen.lines().any(|l| visible(l).0.trim_end() == line),
+            "{screen}"
+        );
+    }
 }

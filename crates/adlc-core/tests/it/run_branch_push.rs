@@ -36,10 +36,18 @@ fn call(engine: &Engine, op: &str) -> Value {
 
 /// A repository on the run branch with origin holding `main`, and the given `publication`.
 fn setup(publication: Option<Value>) -> (Repo, std::path::PathBuf) {
+    setup_with(publication, None)
+}
+
+/// [`setup`], with the base's `commit` section.
+fn setup_with(publication: Option<Value>, commit: Option<Value>) -> (Repo, std::path::PathBuf) {
     let repo = Repo::new();
     let mut config = json!({"signing": {"mode": "unsigned"}});
     if let Some(publication) = publication {
         config["publication"] = publication;
+    }
+    if let Some(commit) = commit {
+        config["commit"] = commit;
     }
     std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
     repo.commit(".adlc/config.json", &config.to_string());
@@ -240,4 +248,35 @@ fn an_update_merge_on_origin_defers_the_push_without_a_failure() {
     assert_eq!(reply["branchPush"]["deferred"], "update-merge", "{reply}");
     assert_eq!(reply["branchPush"]["head"], head(&repo), "{reply}");
     assert_eq!(remote_branch(&remote), Some(update));
+}
+
+#[test]
+fn a_commit_subject_that_breaks_the_pattern_refuses_done_and_is_never_pushed() {
+    let (repo, remote) = setup_with(
+        Some(json!({"pushRunBranch": true})),
+        Some(json!({"subjectPattern": "^(feat|fix|docs): "})),
+    );
+    let engine = engine(&repo, false);
+    let started = call(&engine, "start");
+    assert_eq!(started["step"], "static-checks", "{started}");
+    repo.commit("work.txt", "one\n");
+    let reply = call(&engine, "done");
+    assert_eq!(reply["refusal"]["code"], "commit-subject", "{reply}");
+    assert!(reply.get("branchPush").is_none(), "{reply}");
+    assert_eq!(remote_branch(&remote), None);
+    // A subject that matches lets the step pass, and the core pushes it.
+    git(
+        &repo.0,
+        &[
+            "commit",
+            "--quiet",
+            "--amend",
+            "--no-gpg-sign",
+            "-m",
+            "docs: clarify work",
+        ],
+    );
+    let reply = call(&engine, "done");
+    assert_eq!(reply["step"], "build", "{reply}");
+    assert_eq!(remote_branch(&remote), Some(head(&repo)));
 }

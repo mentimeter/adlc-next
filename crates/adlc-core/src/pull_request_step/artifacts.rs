@@ -307,10 +307,14 @@ pub(crate) fn publish_run_report(
 }
 
 /// The pull request that is already open on the run's branch before `pull-request`: the
-/// one that team review opened or commented on, or the one of a retroactive run.
+/// one that team review opened or commented on, the early draft before review, or the one of a
+/// retroactive run.
 pub(crate) fn open_pull(dir: &Path) -> Option<(u64, String)> {
     if let Some(pull) = crate::team_review::stored(dir).and_then(|review| review.pull()) {
         return Some(pull);
+    }
+    if let Some(pull) = super::early_draft::pull(dir) {
+        return Some((pull.number, pull.url));
     }
     let state: Value = serde_json::from_slice(&std::fs::read(dir.join("state.json")).ok()?).ok()?;
     let pull = &state["retroactive"]["owner"]["pullRequest"];

@@ -7,8 +7,8 @@ use std::{
     process::{Command, Stdio},
 };
 
-pub const TIME_YELLOW_AFTER: u64 = 20 * 60 * 1000;
-pub const TIME_RED_AFTER: u64 = 60 * 60 * 1000;
+pub const TIME_YELLOW_AFTER: u64 = 45 * 60 * 1000;
+pub const TIME_RED_AFTER: u64 = 75 * 60 * 1000;
 pub const MAX_COLUMNS: usize = 1000;
 
 #[derive(Debug, Clone, Copy)]

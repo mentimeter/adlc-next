@@ -761,14 +761,31 @@ fn scenario_with_usage(
         );
     }
     let requests = server.requests.lock().unwrap();
+    // Before review, the core looks for the branch's open pull request and opens a draft
+    // (contract §6, "`pull-request`: the early draft"). Every other request reads.
+    let (early, checks): (Vec<_>, Vec<_>) = requests
+        .iter()
+        .partition(|r| r.contains("/pulls?state=open&head=") || r.starts_with("POST "));
     assert!(
-        requests
+        checks
             .iter()
             .all(|r| r.starts_with("GET ") && r.contains("/pulls") && !r.contains("merge")),
         "{requests:?}"
     );
+    assert!(
+        requests.iter().all(|r| !r.contains("merge")),
+        "{requests:?}"
+    );
+    if held || eval {
+        assert!(early.is_empty(), "{requests:?}");
+    } else {
+        assert_eq!(early.len(), 2, "{requests:?}");
+        let bodies = server.bodies.lock().unwrap();
+        let draft = bodies.iter().find(|b| b["head"].is_string()).unwrap();
+        assert_eq!(draft["draft"], true, "{draft}");
+    }
     // One lookup with no pull request, one that writes the footer block, one that passes.
-    assert_eq!(requests.len(), if held { 0 } else { 3 });
+    assert_eq!(checks.len(), if held { 0 } else { 3 });
     if !eval {
         assert!(
             chain

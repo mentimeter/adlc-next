@@ -27,6 +27,16 @@ impl GitHubPullRequests {
         )
     }
 
+    /// The host of the early draft before review (contract §6, "`pull-request`: the early
+    /// draft").
+    pub(crate) fn for_early_draft(top: &Path) -> Result<Self, Refusal> {
+        Self::connect(
+            top,
+            team_host_error,
+            "The draft before review needs a token that can push and open pull requests.",
+        )
+    }
+
     pub(crate) fn team_login(&self) -> Result<String, Refusal> {
         self.0
             .api_call("GET", "/user", None)

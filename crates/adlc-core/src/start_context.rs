@@ -97,6 +97,15 @@ pub(crate) fn parse(value: Option<&Value>) -> Result<Option<String>, Refusal> {
     Ok(Some(clean))
 }
 
+/// The context as the agent passed it, for a later `start` elsewhere: secrets removed, nothing
+/// trimmed. `None` when absent, blank or not text.
+pub(crate) fn carried(value: Option<&Value>) -> Option<String> {
+    let text = value?.as_str().filter(|text| !text.trim().is_empty())?;
+    let known = adlc_evidence::known_from_env();
+    let known: Vec<&str> = known.iter().map(String::as_str).collect();
+    Some(adlc_evidence::scrub(text, &known))
+}
+
 /// Write the context to the run folder, after the header that marks it as the agent's.
 pub(crate) fn save(dir: &Path, text: &str) -> std::io::Result<()> {
     std::fs::write(dir.join(FILE), format!("{HEADER}{text}\n"))
