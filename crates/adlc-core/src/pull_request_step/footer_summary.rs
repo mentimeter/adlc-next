@@ -368,6 +368,8 @@ mod tests {
             },
             reason: reason.map(str::to_string),
             tree: None,
+            decision: None,
+            design_change: false,
         }
     }
 

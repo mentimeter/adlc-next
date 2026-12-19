@@ -52,6 +52,7 @@ fn feedback_vectors_pass() {
             ("headMoved", "headMoved"),
             ("state", "state"),
             ("merged", "merged"),
+            ("draft", "draft"),
         ] {
             if let Some(expected) = expect.get(key) {
                 let actual = match key {

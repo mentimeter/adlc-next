@@ -142,7 +142,59 @@ pub(crate) fn description_question(
     })
 }
 
+/// The owner kept the open design changes as built: the latest feedback round found the pull
+/// request ready, and it knew each of `decisions`. A round record without these fields holds the
+/// pull request a draft.
+fn kept_as_built(dir: &std::path::Path, decisions: &[String]) -> bool {
+    let Some(round) = crate::reopen::latest_round(dir) else {
+        return false;
+    };
+    let Some(known) = round["decisionsAtReopen"].as_array() else {
+        return false;
+    };
+    round["draftAtReopen"] == false
+        && decisions
+            .iter()
+            .all(|id| known.iter().any(|k| k.as_str() == Some(id)))
+}
+
+/// What the instruction says about the draft state while the run leaves design changes for the
+/// owner (contract §6, "Review: design changes"): `None` when it leaves none. The `bool` is true
+/// when the instruction holds the pull request a draft, and false when the owner already kept
+/// the design changes as built.
+fn decision_sentence(dir: &Path) -> Option<(String, bool)> {
+    let ids = crate::review_findings::decision_ids(dir);
+    if ids.is_empty() {
+        return None;
+    }
+    let ids_text = ids.join(", ");
+    Some(if kept_as_built(dir, &ids) {
+        (
+            format!(
+                " Do not change the draft state of the pull request: the owner marked it ready to keep the design changes ({ids_text}) as built."
+            ),
+            false,
+        )
+    } else {
+        (
+            format!(
+                " Keep the pull request a draft, whatever the owner's pullRequest.draft setting: the run leaves design changes ({ids_text}) for the owner to decide. Never run `gh pr ready`; the owner marks it ready."
+            ),
+            true,
+        )
+    })
+}
+
 pub(crate) fn instruction(dir: &Path, fallback: String, draft: bool) -> String {
+    // A design change for the owner keeps the pull request a draft. When the owner kept it as
+    // built, the instruction leaves the draft state as it is.
+    let decisions = decision_sentence(dir);
+    let draft = match &decisions {
+        Some((_, true)) => Some(true),
+        Some((_, false)) => None,
+        None => Some(draft),
+    };
+    let decisions = decisions.map(|(sentence, _)| sentence);
     if let Some(state) = std::fs::read(dir.join("state.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
@@ -154,11 +206,14 @@ pub(crate) fn instruction(dir: &Path, fallback: String, draft: bool) -> String {
             .ok()
             .and_then(|settings| settings.pull_request_description);
         if keeps_description(&state, &answers, setting, eval) {
-            return KEPT_DESCRIPTION.into();
+            return format!("{KEPT_DESCRIPTION}{}", decisions.unwrap_or_default());
         }
     }
     let mut text = brief(dir, fallback, draft);
     if let Some(sentence) = follow_ups::instruction(dir) {
+        text.push_str(&sentence);
+    }
+    if let Some(sentence) = decisions {
         text.push_str(&sentence);
     }
     if let Some(explained) = crate::mutation_explanations::sentence(
@@ -181,18 +236,19 @@ pub(crate) fn opened_draft(dir: &Path) -> Option<PlanPull> {
         .or_else(|| early_draft::pull(dir))
 }
 
-fn brief(dir: &Path, fallback: String, draft: bool) -> String {
+/// `draft` is `None` when the instruction says nothing about the draft state.
+fn brief(dir: &Path, fallback: String, draft: Option<bool>) -> String {
     let Some(pull) = opened_draft(dir) else {
-        return if draft {
+        return if draft == Some(true) {
             fallback.replacen("`gh pr create ", "`gh pr create --draft ", 1)
         } else {
             fallback
         };
     };
-    let ready = if draft {
-        ". Leave it as a draft".into()
-    } else {
-        format!(", then run `gh pr ready {}`", pull.number)
+    let ready = match draft {
+        Some(true) => ". Leave it as a draft".into(),
+        Some(false) => format!(", then run `gh pr ready {}`", pull.number),
+        None => String::new(),
     };
     format!(
         "The run already opened pull request #{} ({}). Read the pull request guide that the lines at the end name, and write the title and the description by its rules. Call done with `text` set to the description: the core checks it and saves it as the body file. Fix each problem that it names. Then run `gh pr edit {} --body-file <body file>`{ready}. Never write a CI-skip marker; describe it in words instead. If the owner wrote text with a marker, ask before editing it. Keep the head at the certified commit. Do not merge. Call done without `text` so the core can check the open pull request.",
@@ -208,6 +264,8 @@ pub struct PullRequest {
     pub head_sha: String,
     pub state: String,
     pub merged: bool,
+    /// GitHub marks the pull request as a draft. A host reply without the field reads as false.
+    pub draft: bool,
     pub title: String,
     pub body: String,
 }
@@ -354,6 +412,10 @@ impl PullRequests for GitHubPullRequests {
                 head_sha: v["head"]["sha"].as_str()?.into(),
                 state: state.into(),
                 merged,
+                draft: match v.get("draft") {
+                    None | Some(Value::Null) => false,
+                    Some(draft) => draft.as_bool()?,
+                },
                 title: v["title"].as_str()?.into(),
                 body: match &v["body"] {
                     Value::Null => String::new(),
@@ -744,6 +806,7 @@ pub(crate) fn submit_issue_comment(
         head_sha: pull["headSha"].as_str().unwrap_or_default().into(),
         state: "open".into(),
         merged: false,
+        draft: false,
         title: String::new(),
         body: String::new(),
     };
@@ -1044,6 +1107,24 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
                 "The pull request head differs from the certified commit.",
                 format!(
                     "Ask the owner to restore origin's `{branch}` at `{certified}` with a push, then call done."
+                ),
+            ));
+        }
+        // An open design change keeps the pull request a draft until the owner decides
+        // (contract §6, "Review: design changes"). A ready pull request keeps the change as
+        // built only when it was ready at the last feedback round and that round knew every
+        // open design change.
+        let decisions = crate::review_findings::decision_ids(ctx.state_dir);
+        if !pr.draft && !decisions.is_empty() && !kept_as_built(ctx.state_dir, &decisions) {
+            return Ok(not_ready(
+                format!(
+                    "Pull request {} is ready for review, but the run leaves design changes ({}) for the owner to decide.",
+                    pr.number,
+                    decisions.join(", ")
+                ),
+                format!(
+                    "Run `gh pr ready {} --undo` to keep it a draft, then call done.",
+                    pr.number
                 ),
             ));
         }
@@ -1694,6 +1775,48 @@ mod tests {
             instruction(&dir, "Open it.".into(), false),
             "Open it. The core adds the review findings that the run did not fix (R2, R1) to the description, in the sections \"ADLC: not fixed\", \"ADLC: disputed\" and \"ADLC follow-ups\". Do not write those sections or list the findings yourself. The length rules skip them."
         );
+        // A design change for the owner keeps the pull request a draft, whatever the setting.
+        crate::review_findings::tests::write_state(
+            &dir,
+            "review",
+            &[(
+                "R1",
+                "not-fixed",
+                "high",
+                "Times out.",
+                Some("design-change: In the request."),
+            )],
+        );
+        assert_eq!(
+            instruction(&dir, "Run `gh pr create --head x`.".into(), false),
+            "Run `gh pr create --draft --head x`. The core adds the review findings that the run did not fix (R1) to the description, in the sections \"ADLC: needs your decision\", \"ADLC: not fixed\", \"ADLC: disputed\" and \"ADLC follow-ups\". Do not write those sections or list the findings yourself. The length rules skip them. Keep the pull request a draft, whatever the owner's pullRequest.draft setting: the run leaves design changes (R1) for the owner to decide. Never run `gh pr ready`; the owner marks it ready."
+        );
+        // The owner kept the design change as built: the pull request was ready at the last
+        // feedback round, which knew R1. The instruction leaves the draft state alone, also for
+        // the early draft and whatever the setting.
+        std::fs::write(
+            dir.join(crate::reopen::ROUND_FILE),
+            json!({"schema": crate::reopen::ROUND_SCHEMA, "round": 1, "items": [],
+                "draftAtReopen": false, "decisionsAtReopen": ["R1"]})
+            .to_string(),
+        )
+        .unwrap();
+        let kept = " Do not change the draft state of the pull request: the owner marked it ready to keep the design changes (R1) as built.";
+        let text = instruction(&dir, "Run `gh pr create --head x`.".into(), true);
+        assert!(text.starts_with("Run `gh pr create --head x`."), "{text}");
+        assert!(text.ends_with(kept), "{text}");
+        std::fs::write(
+            dir.join("early-draft.json"),
+            json!({"schema": "adlc.early-draft/1",
+                "pull": {"number": 7, "url": "https://example.test/pull/7", "author": "writer"}})
+            .to_string(),
+        )
+        .unwrap();
+        for setting in [true, false] {
+            let text = instruction(&dir, "Open it.".into(), setting);
+            assert!(text.contains("--body-file <body file>`. Never"), "{text}");
+            assert!(text.ends_with(kept), "{text}");
+        }
     }
 
     #[test]

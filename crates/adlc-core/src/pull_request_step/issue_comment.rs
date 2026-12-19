@@ -423,6 +423,7 @@ Don’t show the [archive view](https://example.test/a) \\- please.
             head_sha: "a".repeat(40),
             state: "open".into(),
             merged: false,
+            draft: false,
             title: "feat: x".into(),
             body: "x".into(),
         }

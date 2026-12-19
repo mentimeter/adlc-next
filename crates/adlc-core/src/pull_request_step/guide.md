@@ -74,10 +74,10 @@ Say what is proven and what is open:
 - Under Unknowns, write only what a reviewer must do, decide or watch, and each caveat in "Caveats this run recorded".
   Write each caveat in plain words, outside a folded block. When there is nothing, write "None known."
 - When the caveats name review findings that the run did not fix, do not list them. The core adds them to the
-  description, in the sections "ADLC: not fixed", "ADLC: disputed" and "ADLC follow-ups". The length rules skip these
-  sections. Never write a section with one of these titles. The core also adds a folded block, "ADLC run stats", with
-  the run's time and cost. Do not write it either. Both go in the core's footer block at the end, between the hidden
-  `adlc-next:footer` markers. Never edit that block; the core replaces it.
+  description, in the sections "ADLC: needs your decision", "ADLC: not fixed", "ADLC: disputed" and "ADLC
+  follow-ups". The length rules skip these sections. Never write a section with one of these titles. The core also
+  adds a folded block, "ADLC run stats", with the run's time and cost. Do not write it either. Both go in the core's
+  footer block at the end, between the hidden `adlc-next:footer` markers. Never edit that block; the core replaces it.
 
 ## Artifacts
 

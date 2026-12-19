@@ -63,6 +63,7 @@ fn scenario_files(
         head_sha: git(&repo.0, &["rev-parse", "HEAD"]),
         state: "open".into(),
         merged: false,
+        draft: false,
         title: "Synthetic title".into(),
         body: "Synthetic change".into(),
     }];
@@ -234,6 +235,88 @@ fn head_moved_after_certificate() {
         .1,
         "reset",
     );
+}
+/// Contract §6, "Review: design changes": while the run leaves a design change for the owner,
+/// the check keeps the pull request a draft. After a feedback round, the owner may already have
+/// marked it ready to keep the change as built.
+#[test]
+fn a_design_change_keeps_the_pull_request_a_draft() {
+    use serde_json::json;
+    // The latest feedback round, as its record keeps the pull request and the open design
+    // changes at the reopen. `None` is no round.
+    let ready_r1 = json!({"draftAtReopen": false, "decisionsAtReopen": ["R1"]});
+    let draft_r1 = json!({"draftAtReopen": true, "decisionsAtReopen": ["R1"]});
+    let ready_none = json!({"draftAtReopen": false, "decisionsAtReopen": []});
+    let old_record = json!({});
+    let rows: &[(&str, bool, bool, Option<&serde_json::Value>, bool)] = &[
+        // (name, a decision, the pull request is a draft, the latest round, refused)
+        ("ready with a design change", true, false, None, true),
+        ("draft with a design change", true, true, None, false),
+        (
+            "ready at the reopen, same design changes",
+            true,
+            false,
+            Some(&ready_r1),
+            false,
+        ),
+        (
+            "draft at the reopen, then ready",
+            true,
+            false,
+            Some(&draft_r1),
+            true,
+        ),
+        (
+            "a design change after the round",
+            true,
+            false,
+            Some(&ready_none),
+            true,
+        ),
+        (
+            "a round record without the fields",
+            true,
+            false,
+            Some(&old_record),
+            true,
+        ),
+        (
+            "ready with only a not-fixed finding",
+            false,
+            false,
+            None,
+            false,
+        ),
+    ];
+    for (name, decision, draft, round, refused) in rows {
+        let (_, outcome) = scenario(|repo, pull| {
+            pull.draft = *draft;
+            let dir = repo.0.join(".git/run");
+            let mut entry = json!({"id": "R1", "group": "not-fixed", "reason": "design-change: In the request.",
+                "finding": {"id": "F-1", "reviewer": "review", "severity": "high", "path": "src/lib.rs", "line": 3, "text": "Times out."}});
+            if *decision {
+                entry["decision"] = json!({"approved": "The export keeps no stored state.",
+                    "observed": "It times out.", "remedy": "Queue it.", "consequence": "A queue to own."});
+            }
+            let review = json!({
+                "schema": "adlc.review/1", "round": 1, "phase": "passed", "from": "a", "to": "b",
+                "documents_from": "b", "reviewers": ["review"], "may_write": [], "frozen": [],
+                "results": [], "history": [], "verdicts": [], "follow_ups": [], "confirmed": [],
+                "evidence": [], "last_id": 1, "unfixed": [entry],
+            });
+            std::fs::write(dir.join("review.json"), review.to_string()).unwrap();
+            if let Some(fields) = round {
+                let mut record =
+                    json!({"schema": "adlc.feedback-round/1", "round": 1, "items": []});
+                for (key, value) in fields.as_object().unwrap() {
+                    record[key] = value.clone();
+                }
+                std::fs::write(dir.join("feedback-round.json"), record.to_string()).unwrap();
+            }
+        });
+        let undo = matches!(&outcome, Outcome::NotReady { next, .. } if next.contains("gh pr ready 7 --undo"));
+        assert_eq!(undo, *refused, "{name}: {outcome:?}");
+    }
 }
 #[test]
 fn empty_body_not_ready() {

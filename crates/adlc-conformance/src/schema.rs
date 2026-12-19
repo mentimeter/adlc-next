@@ -1358,6 +1358,7 @@ pub const SPECS: &[Spec] = &[
                     opt("headMoved", Ty::Bool),
                     opt("state", Ty::NonEmptyStr),
                     opt("merged", Ty::Bool),
+                    opt("draft", Ty::Bool),
                     opt("incomplete", Ty::StrList),
                     opt("omitted", Ty::Count),
                     opt("items", Ty::Obj),
@@ -1818,6 +1819,62 @@ pub const SPECS: &[Spec] = &[
             if error == pass || (pass && v["expect"]["pass"] != true) {
                 return Err(
                     "expect: give error, or pass true with notFixed and marked, never both".into(),
+                );
+            }
+            Ok(())
+        },
+    },
+    Spec {
+        file: "review/design-changes.jsonl",
+        id_prefix: "design-changes.",
+        fields: &[
+            req("spec", Ty::NonEmptyStr),
+            req("decisions", Ty::Obj),
+            req("verdicts", Ty::List),
+            opt("plan", Ty::Bool),
+            opt("planError", Ty::Bool),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            for verdict in v["verdicts"].as_array().unwrap() {
+                check_fields(
+                    verdict,
+                    &[
+                        req(
+                            "verdict",
+                            Ty::OneOf(&["confirmed", "dismissed", "design-change"]),
+                        ),
+                        opt("witness", Ty::Obj),
+                    ],
+                    "verdicts[]",
+                )?;
+            }
+            check_fields(
+                &v["expect"],
+                &[
+                    opt("fixer", Ty::Count),
+                    opt("decisions", Ty::Count),
+                    opt("needsPerson", Ty::Count),
+                    opt("notFixed", Ty::StrList),
+                    opt("ownerDecisions", Ty::Count),
+                    opt("error", Ty::NonEmptyStr),
+                ],
+                "expect",
+            )?;
+            let error = v["expect"].get("error").is_some();
+            let pass = [
+                "fixer",
+                "decisions",
+                "needsPerson",
+                "notFixed",
+                "ownerDecisions",
+            ]
+            .iter()
+            .all(|key| v["expect"].get(*key).is_some());
+            if error == pass {
+                return Err(
+                    "expect: give error, or fixer, decisions, needsPerson, notFixed and ownerDecisions, never both"
+                        .into(),
                 );
             }
             Ok(())

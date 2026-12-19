@@ -30,6 +30,7 @@ fn context<'a>(
         config,
         provider,
         autofix: Default::default(),
+        covered: None,
     }
 }
 

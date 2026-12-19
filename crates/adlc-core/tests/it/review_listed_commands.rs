@@ -127,6 +127,7 @@ impl Fixture {
                     harness_model: None,
                     pending_decisions: vec![],
                     staged: vec![],
+                    design_changes: false,
                 },
                 Kind::for_step(step),
             )

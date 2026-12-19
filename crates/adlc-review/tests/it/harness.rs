@@ -20,6 +20,7 @@ fn context<'a>(repo: &'a Repo, config: &'a ModelsConfig) -> Context<'a> {
         config,
         provider: None,
         autofix: Default::default(),
+        covered: None,
     }
 }
 fn answer(repo: &Repo, round: u32, id: &str, value: serde_json::Value) {

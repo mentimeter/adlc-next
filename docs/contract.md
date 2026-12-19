@@ -5516,6 +5516,8 @@ fixes").
   `subagents`, the dismissal stands only when the dismissal check upholds it (see "Review: proof of reviewer answers
   and verdicts").
 - A dismissal that stands makes the finding disputed. The human reviewer of the pull request judges it.
+- A finding that the verifier marks `design-change` never goes to the fixer. The owner decides it on the pull request
+  (see "Review: design changes").
 
 The **autofix level** is the `review.autofix` setting (§12, "Personal settings"). It names the lowest severity that
 the verifier checks and the fixer fixes:
@@ -5578,26 +5580,30 @@ Each finding of the run that the run does not fix gets a stable id. The id is `R
 - A finding that has an id keeps it and its group.
 - A later round, such as after a feedback round, gives its new findings the next ids.
 - A finding that the owner picks for a feedback round leaves its group at the round's certificate (§6,
-  "`pull-request`: a feedback round"). The review records keep it, so its id is never given again.
+  "`pull-request`: a feedback round"). The review records keep it, so its id is never given again. A design change
+  never leaves this way (see "Review: design changes").
 
 Each finding is in one group:
 
 | Group | Name | Holds |
 | --- | --- | --- |
-| `notFixed` | Not fixed | Confirmed findings that the run did not fix, also those that the fixer left for the owner. |
+| `notFixed` | Not fixed | Confirmed findings that the run did not fix, also those that the fixer left for the owner, and design changes (see "Review: design changes"). |
 | `disputed` | Disputed | Findings that the verifier dismissed and whose dismissal stands, with the verifier's reason. |
 | `followUps` | Follow-ups | Findings below the run's autofix level. |
 
 Each entry has `id`, `step`, `severity`, `reviewer`, `path`, `line` and `text`. A disputed entry also has `reason`: the
 verifier's reason. A not-fixed entry whose fix the core reverted also has `reason`: the check that the fix failed (see
 "Review: a fix that fails its checks"). A not-fixed entry that the fixer left for the owner has `reason`
-`needs-owner: <detail>` (see "Review: fixes"). In each group, `review` comes first, then `second-opinion`, each in id order.
+`needs-owner: <detail>` (see "Review: fixes"). A not-fixed design change has `reason` `design-change: <verifier reason>`, or
+`design-change witness not accepted: <problem>`. Each design change has `designChange: true`. Only a design change
+with an accepted witness also has `decision`, with `approved`, `observed`, `remedy` and `consequence`. In each group, `review` comes first, then `second-opinion`, each in
+id order.
 
 | Where | What it shows |
 | --- | --- |
 | `status` | `reviewFindings`, an object with one list for each group that is not empty. Absent when the run has none. |
 | The `pull-request` instruction and guide file | The ids of the findings, and the fact that the core writes them into the description (§6, "`pull-request`: the follow-up sections"). The agent does not list them. |
-| The pull request description | One section for each group that is not empty, in the core's footer block. |
+| The pull request description | One section for the design changes with a decision, then one section for each other group that is not empty, in the core's footer block. |
 | The run record | `followUps` (§7.2, "The run record"). |
 | The finished packet | `reviewFindings`, and an instruction to list each entry for the owner by id and group. |
 | The review statement | A `followUps` count for each reviewer (§9.2). |
@@ -5652,18 +5658,108 @@ The verifier writes one verdict for each finding in `review-verdicts.json` (`sec
 | Field | Value |
 | --- | --- |
 | `id` | The finding's id. |
-| `verdict` | `confirmed` or `dismissed`. |
+| `verdict` | `confirmed`, `dismissed` or `design-change`. |
 | `reason` | What the verifier read and ran, and the result. Not empty. |
 | `checked.paths` | Each repository path the verifier read. It includes the finding's path, exactly as the finding gives it. |
 | `checked.commands` | Each command the verifier ran, as `{"command": ..., "exit": <exit code>}`. Empty when it ran none. |
+| `witness` | Only with `design-change`: `{"approved", "observed", "remedy", "consequence"}` (see "Review: design changes"). |
 
 The core adds `providerCheck` to the recorded verdict of each dismissal that the dismissal check checked. It holds
 `model`, `upheld` and `reason`. The verifier does not write this field.
 
 The core refuses a reply with a missing, repeated or unknown verdict, a verdict without `checked`, or an empty path or
-command. It also refuses a verdict whose `checked.paths` does not cite the finding's path. The refusal names each bad
-verdict or finding by its id, or by its place in the list when it has no id, with the reason for each. The pinning test is
+command. It also refuses a verdict whose `checked.paths` does not cite the finding's path, and a `witness` on a verdict
+other than `design-change`. The refusal names each bad verdict or finding by its id, or by its place in the list when it
+has no id, with the reason for each. A `design-change` verdict with a bad witness does not refuse (see "Review: design
+changes"). The pinning test is
 `verifier_cannot_change_code_or_omit_repeat_or_invent_a_verdict` in [`round.rs`](../crates/adlc-review/tests/it/round.rs).
+
+#### Review: design changes
+
+A **design change** is a true finding that the run cannot fix inside the approved plan. The verifier gives it the
+verdict `design-change` when all of these hold:
+
+- The approved outcome, a Done-when line or a guarantee of the spec needs the fix.
+- No narrower fix inside the approved plan exists.
+- The fix adds or reverses a material commitment: stored state, a queue, a migration or recovery; a public API, a CLI
+  or a contract with another team; security, privacy or permissions; or a non-goal or behavior choice of the spec.
+
+The verifier uses `confirmed` for every other true finding. A narrow fix inside the plan, or a minor choice that the
+fixer can reverse, is confirmed. A better design that the plan does not need is a follow-up for a later change.
+
+The verdict holds a `witness` with four fields of text:
+
+| Field | Value |
+| --- | --- |
+| `approved` | The exact words of the spec above its `---` line that the finding breaks. |
+| `observed` | What the code does. |
+| `remedy` | The fix that the finding needs. |
+| `consequence` | What that fix commits the project to. |
+
+The core accepts the witness only when each of these holds:
+
+- Each field is text that is not blank, with at most 400 characters.
+- `approved` has at least 3 words that hold a letter or a digit. Marks such as `| --- |` are not words.
+- The run has a plan that the owner approved as it stands, and the core can read it. When the core cannot read the
+  plan or its approval, the reason says so, apart from a run that has no approved plan.
+- `approved` is in one section above the `---` line of that plan, or in one decision answer (§4, "What the approval
+  covers"). The quote starts and ends on whole words: any one place in the section where it does so counts. White
+  space counts as one space. The core compares Markdown
+  marks as written. The Appendix is not covered, so a quote from it never counts.
+
+When the round goes to the verifier, the verifier brief offers `design-change` unless the run has no approved plan.
+When the core cannot read the plan, the brief still offers it, and the witness check then does not accept the
+witness. Without an approved plan, the brief asks for `confirmed` or `dismissed` only.
+
+A design change never goes to the fixer, and its witness never makes it `confirmed`:
+
+| Witness | The finding |
+| --- | --- |
+| Accepted | Not fixed, with `decision`: the four fields, where the core scrubs `observed`, `remedy` and `consequence`. It counts in the reviewer's `needsPerson` (§9.2). |
+| Not accepted | Not fixed, with the reason `design-change witness not accepted: <problem>` and no `decision`. It counts in none of `confirmed`, `dismissed` and `needsPerson` (§9.2). |
+
+Each design change of `review` also has `design_change: true` in the review record, with an accepted witness or not.
+The `second-opinion` packet of round 1 holds the confirmed findings of `review` in `review_findings`, and each of its
+design changes in `owner_decisions`, as `finding` and `status`. `status` is `left for the owner` for an accepted
+witness, and `not fixed` for any other. The `second-opinion` prompt says not to fix them or raise them again.
+
+The run does not wait for the owner. The fixer fixes the confirmed findings of the round, and the run goes on to the
+later steps, `second-opinion` and the certificate as for any not-fixed finding. A round whose findings are all design
+changes passes with no fix.
+
+A not-fixed finding with `decision` is **open**. A feedback round never closes it, also when the round changes its
+code: it stays in its group until the owner marks the pull request ready, approves a revised plan or starts a new
+run. While one is open:
+
+- The `pull-request` instruction tells the agent to keep the pull request a draft, whatever the personal
+  `pullRequest.draft`. It never tells the agent to mark the pull request ready. Without an open pull request, it names
+  `gh pr create --draft`.
+- The `pull-request` check refuses an open pull request that is not a draft, and names `gh pr ready <number> --undo`.
+  It passes a pull request that is not a draft only when the round record of the latest feedback round has
+  `draftAtReopen: false` and its `decisionsAtReopen` holds the id of each open design change. Then the owner marked
+  the pull request ready before that round, with these design changes in view, to keep them as built. A round record
+  without these fields does not pass. In that case the instruction does not ask for a draft. It tells the agent not to
+  change the draft state of the pull request.
+- The footer block shows the design changes first, in the section `ADLC: needs your decision` (see "`pull-request`:
+  the follow-up sections").
+
+The owner decides on the pull request, after the run:
+
+| The owner wants | The owner does |
+| --- | --- |
+| The change as built | Marks the pull request ready. The pull request keeps the finding in its footer. |
+| A fix inside the approved plan | Picks the finding for a feedback round (§6, "`pull-request`: a feedback round"). Its item has `designChange: true`. The build instruction says that the pick does not approve the change of a commitment. The round may fix the code, but the design change stays listed, and the pull request stays a draft, until the owner marks it ready. |
+| A change of an approved commitment | Approves a revised plan, or starts a new run. A feedback round never changes the approved plan or its approval source. |
+
+`verify --mode enforce` can pass a certified draft pull request that holds a design change. The gate shows the
+reviewer's `needsPerson` count in its comment (§10, "Reviews and missing capabilities").
+
+The cases are the vectors in [`design-changes.jsonl`](../conformance/vectors/review/design-changes.jsonl), run by
+`design_change_vectors_pass` in [`round.rs`](../crates/adlc-review/tests/it/round.rs).
+`a_design_change_keeps_the_pull_request_a_draft` in
+[`pull_request_step.rs`](../crates/adlc-core/tests/it/pull_request_step.rs) pins the draft rule.
+`the_record_keeps_each_finding_and_leaves_out_the_pending_round_and_the_fixed` in
+[`review_findings.rs`](../crates/adlc-core/src/review_findings.rs) pins that a round never fixes a design change.
 
 #### Review: choosing reviewers
 
@@ -6271,7 +6367,8 @@ step's result. The `pull-request` step then opens the pull request with `gh pr c
 
 At `pull-request`, the instruction names the draft. The agent writes the title and the description by the guide, and
 runs `gh pr edit <number> --body-file <body file>`. Then personal `pullRequest.draft` decides: `false` names
-`gh pr ready <number>`, and `true` leaves the draft. The check of the step does not change.
+`gh pr ready <number>`, and `true` leaves the draft. An open design change always leaves the draft (§6, "Review:
+design changes"). The check of the step does not change.
 `the_core_opens_one_draft_before_review_and_pull_request_reuses_it` in
 [`early_draft.rs`](../crates/adlc-core/src/pull_request_step/early_draft.rs) pins the rule.
 
@@ -6406,10 +6503,12 @@ their own check.
 The core, not the agent, writes the review findings that the run does not fix into the description (§6, "Review:
 findings the run does not fix"). They go in the core's footer block (see "`pull-request`: the footer block").
 
-Each group that is not empty gets one `##` section, in this order:
+Each group that is not empty gets one `##` section, in this order. The design changes with a decision come first, in
+their own section, and leave the Not fixed section.
 
 | Group | Section title |
 |---|---|
+| Design changes (Not fixed, with `decision`) | `ADLC: needs your decision` |
 | Not fixed | `ADLC: not fixed` |
 | Disputed | `ADLC: disputed` |
 | Follow-ups | `ADLC follow-ups` |
@@ -6442,6 +6541,10 @@ finding list, shows the severity counts in the summary, and keeps the hint outsi
   one line. It replaces whitespace and control characters with spaces and escapes Markdown and HTML in them.
 - The hint is exactly `<small>To act on a follow-up, ask your agent to "fix <id>".</small>`, with the first id of its section.
   The entries, not the hint, name every id.
+- A design change has four lines below its entry: `Approved:`, `Observed:`, `Remedy:` and `Consequence:`, each with the
+  field of its `decision`. A compact footer never omits a design change.
+- The hint of the design changes is exactly `<small>To keep the change as built, mark the pull request ready. To fix it
+  inside the approved plan, ask your agent to "fix <id>". To change the approved plan, start a new run.</small>`.
 - Without a certified commit or a host, an entry has no link.
 
 A finding's line is the line in the tree that the reviewers read. Fix rounds can move it. The core finds the finding's
@@ -6923,7 +7026,8 @@ line and no statement, and posts nothing.
 - It runs without eval setup, the engine or the run lock. It is a command-line verb, not a serve op.
 
 The reply holds `run`, `pullRequest`, `counts`, `items`, `omitted`, `incomplete` and `next`.
-`pullRequest.headMoved` is true when the current head differs from the recorded `headSha`. For a finished run whose
+`pullRequest.headMoved` is true when the current head differs from the recorded `headSha`. `pullRequest.draft` is the
+host's draft state of the pull request, or `null` when the host does not give it. For a finished run whose
 chain ends with a certificate, the reply also holds `reopen`: `question`, the run's reopen question (§7.2, "Feedback
 rounds from the owner's words"), `commit`, the certified commit, and `round`, the round that a reopen opens.
 
@@ -6959,6 +7063,7 @@ A `finding` item has the finding's stable id as `id`, such as `R3` or `S1`. It a
 | `author` | The reviewer that raised the finding. |
 | `path`, `line` | Where the finding points. |
 | `text` | The reviewer's text. |
+| `designChange` | `true` for a not-fixed finding that the verifier gave `design-change`, with an accepted witness or not (§6, "Review: design changes"). Absent otherwise. |
 
 The core reads findings only from its own review records, never from the pull request or its description. So an
 edited description cannot add, change or hide a finding, and an id that the records do not hold is not an item.
@@ -7036,9 +7141,11 @@ It refuses, and writes nothing, in these cases:
 After the person types `reopen`, the core:
 
 1. Writes the round record (`adlc.feedback-round/1`) to the evidence ref. It holds the run, the round number, the
-   pull request, the certified commit as `base`, `untrusted: true` and the picked items. Each item keeps `id`,
-   `group`, `kind`, `author`, `name`, `conclusion`, `state`, `path`, `line`, `step`, `severity`, `url`, `text` and
-   `truncated`, with `untrusted: true`. It drops `replyDraft` and `postWith`.
+   pull request, the certified commit as `base`, `untrusted: true` and the picked items. It also holds
+   `decisionsAtReopen`, the ids of the open design changes, and `draftAtReopen`, the draft state of the pull request
+   when the host gives it (§6, "Review: design changes"). Each item keeps `id`,
+   `group`, `kind`, `author`, `name`, `conclusion`, `state`, `path`, `line`, `step`, `severity`, `url`, `text`,
+   `truncated` and `designChange`, with `untrusted: true`. It drops `replyDraft` and `postWith`.
 2. Appends a `feedback-round` statement after the certificate, signed by the person (§9.2). Its subject is HEAD: the
    certified commit, or the last adopted commit (see "Commits made after the certificate" below). A round from a remote decision carries `Adlc-Approval-Source: remote` (§9.3), and its round
    record also holds the decision as `remote` (§7.2, "Remote decisions"). A round from a chat page or from the
@@ -12254,7 +12361,8 @@ Follow-ups in the record:
   Disputed, Follow-ups), and `review` comes before `second-opinion` in each group. The key is absent when the list is
   empty.
 - Each entry has `id`, `group` (`notFixed`, `disputed` or `followUps`), `step`, `severity`, `reviewer`, `path`, `line`
-  and `text`, as the groups of `status` have them, and `reason` for a disputed finding or a reverted fix. `line` is the
+  and `text`, as the groups of `status` have them, and `reason` for a disputed finding or a reverted fix. A design
+  change also has `reason` and, when its witness was accepted, `decision` (§6, "Review: design changes"). `line` is the
   line that the reviewers saw, not a line at the certified commit.
 - The core refreshes the list from its review records each time it writes the record. At a finish, it leaves out the
   findings that the run's pending feedback round picked, as that round's certificate does. So the committed record
@@ -12439,7 +12547,7 @@ round. Both forms give the same totals. `stats_over_two_commits_groups_by_step_m
   (§6, "Review: a fix that fails its checks"), and `reviewers`, in id order. Each reviewer has `id` and these counts:
   - `raised`: the findings that the reviewer reported, in every round;
   - `confirmed` and `dismissed`: the verifier's verdicts on them, with the copies for merged findings
-    (§6, "Review: duplicate findings");
+    (§6, "Review: duplicate findings"). A `design-change` verdict counts as `confirmed`;
   - `notFixed`, `disputed` and `followUps`: the findings in each group of "Review: findings the run does not fix". A
     merged finding counts for each of its reviewers.
 - `feedbackRounds` has one entry for each `feedback-round` line of the log, in order (§6, "`pull-request`: a feedback
@@ -19692,8 +19800,12 @@ The shape follows the in-toto statement format, so standard tools can read it:
 - The review statement lists one entry for every reviewer that ran in any round, sorted by id. When all six reviewers
   ran, it has six entries.
 - Each reviewer entry holds the counts of that reviewer's findings: `confirmed` and `dismissed` by the verifier, and
-  `followUps` for findings below the autofix level (§6, "Review: rounds"). The core writes `needsPerson` as 0,
-  because no verdict waits for a person.
+  `followUps` for findings below the autofix level (§6, "Review: rounds"). `needsPerson` counts the design changes
+  with an accepted witness: the owner decides them on the pull request, after the run (§6, "Review: design changes").
+  No verdict waits for a person during the run.
+- `confirmed` does not count a design change. A design change whose witness the core did not accept counts in none of
+  `confirmed`, `dismissed` and `needsPerson`. The counts record the verdicts when the step ends, and a design change
+  is not fixed and not dismissed at that time. The finding is in the not-fixed group of the run.
 - `followUps` follows `needsPerson`. It is present only when it is more than zero, so a statement written before the
   field existed keeps its bytes. A stored `followUps` of 0 is not canonical.
 - Cost, timings and model turns of each step are in the statement's evidence, not in the commit.
@@ -20135,7 +20247,7 @@ The entry's JSON is `{"schema": "adlc.findings/1", "fingerprints": [...]}`. Each
 | `category` | For `review`, the reviewer id. For `mutation-survivor`, the mutation rule id |
 | `bucket` | The nearest folder above the path, below the repository root, that holds `Cargo.toml` or `package.json` in the certified tree. Without one, the path's parent folder. `/` separators, `.` for a file at the root |
 | `check` | For `review`, the learnable advice rule next to the finding, as `<pack>/<rule>`. Otherwise null. See the rules below the table |
-| `outcome` | `confirmed` or `refuted` for `review`, from the verifier verdict. `survived` for `mutation-survivor` |
+| `outcome` | `confirmed` or `refuted` for `review`, from the verifier verdict. A `design-change` verdict is `confirmed`. `survived` for `mutation-survivor` |
 | `severity` | The highest severity of the counted findings. Only `review` has it |
 | `count` | The number of findings or mutants with this `id` and `outcome`. At least 1 |
 

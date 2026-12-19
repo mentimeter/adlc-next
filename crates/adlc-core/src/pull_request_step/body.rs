@@ -519,9 +519,9 @@ fn folded_core_ids(states: &[LineState]) -> Vec<&str> {
         }
         let visible = visible_line(state);
         if let Some((_, title)) = heading(visible) {
-            pending = adlc_review::state::Group::ALL
+            pending = super::follow_ups::titles()
                 .into_iter()
-                .find(|group| heading_key(title) == heading_key(super::follow_ups::title(*group)));
+                .find(|core| heading_key(title) == heading_key(core));
             inside = false;
             continue;
         }
@@ -530,7 +530,7 @@ fn folded_core_ids(states: &[LineState]) -> Vec<&str> {
             if text.is_empty() {
                 continue;
             }
-            let prefix = format!("<details><summary>{} (", super::follow_ups::title(group));
+            let prefix = format!("<details><summary>{group} (");
             inside = state.hidden && text.starts_with(&prefix) && text.ends_with(")</summary>");
             pending = None;
             continue;
