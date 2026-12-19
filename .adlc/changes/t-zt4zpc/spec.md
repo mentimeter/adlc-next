@@ -24,16 +24,19 @@ Plan questions and their answer options are often too long to read at a glance. 
 
 ## Changed tests
 
-- [`crates/adlc-ticket/tests/it/recommended.rs`](https://github.com/mentimeter/adlc-next/blob/9cbd32b6d2c80d090d6d424f42a535de4404b2f6/crates/adlc-ticket/tests/it/recommended.rs#L285-L454): new table rows for long text, effects and reasons; the helper takes recorded answers.
-- [`crates/adlc-core/tests/it/planning.rs`](https://github.com/mentimeter/adlc-next/blob/9cbd32b6d2c80d090d6d424f42a535de4404b2f6/crates/adlc-core/tests/it/planning.rs#L837-L864): the expected question shape in the instructions gains the targets.
-- [`crates/adlc-core/tests/support/normal_start_packet.json`](https://github.com/mentimeter/adlc-next/blob/9cbd32b6d2c80d090d6d424f42a535de4404b2f6/crates/adlc-core/tests/support/normal_start_packet.json#L1-L1): the saved first instructions gain the targets.
-- [`crates/adlc-core/tests/fixtures/human_gates_no_section.json`](https://github.com/mentimeter/adlc-next/blob/9cbd32b6d2c80d090d6d424f42a535de4404b2f6/crates/adlc-core/tests/fixtures/human_gates_no_section.json#L244-L244): the saved first instructions gain the targets.
+- `crates/adlc-ticket/tests/it/recommended.rs`: new table rows for long text, effects and reasons; the helper takes recorded answers.
+- `crates/adlc-core/tests/it/planning.rs`: the expected question shape in the instructions gains the targets.
+- `crates/adlc-core/tests/support/normal_start_packet.json`: the saved first instructions gain the targets.
+- `crates/adlc-core/tests/fixtures/human_gates_no_section.json`: the saved first instructions gain the targets.
 
 ---
 
 ## Appendix
 
 ### Links
+
+- [`crates/adlc-ticket/tests/it/recommended.rs`](https://github.com/mentimeter/adlc-next/blob/9cbd32b6d2c80d090d6d424f42a535de4404b2f6/crates/adlc-ticket/tests/it/recommended.rs#L285-L454): the table of question rules.
+- [`crates/adlc-core/tests/it/planning.rs`](https://github.com/mentimeter/adlc-next/blob/9cbd32b6d2c80d090d6d424f42a535de4404b2f6/crates/adlc-core/tests/it/planning.rs#L837-L864): the expected instruction lines.
 
 - [`crates/adlc-ticket/src/plan.rs`](https://github.com/mentimeter/adlc-next/blob/9cbd32b6d2c80d090d6d424f42a535de4404b2f6/crates/adlc-ticket/src/plan.rs#L522-L780): `questions` reads and checks each question; it has no length check today.
 - [`crates/adlc-ticket/src/plan.rs`](https://github.com/mentimeter/adlc-next/blob/9cbd32b6d2c80d090d6d424f42a535de4404b2f6/crates/adlc-ticket/src/plan.rs#L945-L972): `check_step_with_coverage` loads questions at the questions and approval stages and knows the recorded answers.
