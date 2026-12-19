@@ -1438,6 +1438,15 @@ impl Engine {
         } else {
             (false, None)
         };
+        // In a run with a later `plan-approval`, the core takes the recommendations of the
+        // planner questions that are still open, so the owner sees them once, with the plan
+        // (contract §7.2, "Recommended answers").
+        let policy_settled = policy_settled
+            || (self.eval.is_none()
+                && interrupted_mutant.is_none()
+                && unrecorded.is_none()
+                && result.is_ok()
+                && self.take_recommended_answers(&repo, &mut st));
         let result = match unrecorded {
             Some(refusal) => Err(refusal),
             None if waiting_done && policy_settled => Ok(json!({})),

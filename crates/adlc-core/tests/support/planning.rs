@@ -38,12 +38,20 @@ pub fn write_plan(repo: &Path, run: &str) {
     .unwrap();
 }
 
+/// `settings` with `questions.atApproval` off, as text. Planner questions then wait for the
+/// owner at `questions`, before the plan approval.
+#[allow(dead_code)]
+pub fn asking_first(mut settings: Value) -> String {
+    settings["questions"]["atApproval"] = json!(false);
+    settings.to_string()
+}
+
 pub fn waiting_away(label: &str, setting: &str) -> (super::model::Model, String, Value) {
     use super::model::{Call, Model};
-    let mut model = Model::builtin(label).with_personal_settings();
+    let mut model = Model::asking_first(label);
     model.replay(vec![Call::write(
         ".git/personal/settings.json",
-        json!({"owner":{"away":setting}}).to_string(),
+        asking_first(json!({"owner":{"away":setting}})),
     )]);
     let started = model.one(Call::send_with("start", json!({"request":"Export rows"})));
     let run = started["run"].as_str().unwrap().to_string();

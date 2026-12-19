@@ -344,6 +344,23 @@ fn scenario_with_usage(
             ask(&mut serve, &mut judge, "done")["refusal"]["code"],
             "not-ready"
         );
+        // After planning, the core retries the first handover at a step itself (contract §7.2,
+        // "Rules for `done`: the automatic retry"). The eval policy answers the second one.
+        let auto = ask(&mut serve, &mut judge, "done");
+        assert_eq!(auto["refusal"]["code"], "not-ready", "{auto}");
+        assert!(
+            auto["refusal"]["next"]
+                .as_str()
+                .unwrap()
+                .contains("The core gave you 3 more tries at step `test-first`."),
+            "{auto}"
+        );
+        for _ in 0..2 {
+            assert_eq!(
+                ask(&mut serve, &mut judge, "done")["refusal"]["code"],
+                "not-ready"
+            );
+        }
         let retried = ask(&mut serve, &mut judge, "done");
         assert_eq!(retried["ok"], false, "{retried}");
         assert_eq!(retried["refusal"]["code"], "not-ready", "{retried}");

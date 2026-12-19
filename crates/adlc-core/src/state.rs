@@ -110,6 +110,9 @@ pub enum AnswerBy {
     /// The run's own agent reported the owner's earlier answer to a question that it asked
     /// itself (contract §4, "Questions the agent asked"). Never a person's answer.
     Agent,
+    /// The core took the planner's recommendation, and the plan approval shows it for the
+    /// owner to accept or change (contract §7.2, "Recommended answers").
+    Recommended,
 }
 
 impl AnswerBy {
@@ -122,7 +125,13 @@ impl AnswerBy {
             Self::Policy => "policy",
             Self::Proxy => "proxy",
             Self::Agent => "agent",
+            Self::Recommended => "recommended",
         }
+    }
+
+    /// Whether a later answer of the owner replaces this answer before plan approval.
+    pub(crate) fn replaceable(self) -> bool {
+        matches!(self, Self::Away | Self::Recommended)
     }
 }
 
@@ -506,6 +515,10 @@ pub struct RunState {
     /// Setup refusals, by step id. These are not tries.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub setup_refusals: BTreeMap<String, u32>,
+    /// The steps after planning whose first try handover the core retried itself, with no
+    /// owner question (contract §7.2, "Rules for `done`: the automatic retry").
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub auto_retried: BTreeSet<String>,
     /// Consecutive waits for dispatched output, by step id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub waits: BTreeMap<String, u32>,
@@ -1442,6 +1455,7 @@ fn parse_state(path: &Path, run: &str, text: &str) -> Result<RunState, Refusal> 
 /// than the saved `writer` logs the change (§7.2, "Run stats"). Builds that cannot be
 /// ordered, such as two builds without a commit, log nothing.
 pub fn save_atomic(dir: &Path, state: &RunState) -> io::Result<()> {
+    crate::owner_waits::check_save(dir, state);
     crate::forward::invalidate_closed(dir, state);
     if state.status == RunStatus::Stopped {
         adlc_packs::command::end_recorded_groups(dir);
@@ -1999,6 +2013,7 @@ pub(crate) mod tests {
             pull_request_held: false,
             flail: BTreeMap::from([("stub-one".to_string(), 2)]),
             setup_refusals: BTreeMap::new(),
+            auto_retried: BTreeSet::new(),
             waits: BTreeMap::new(),
             counted_refusal: None,
             planning_dirty: None,

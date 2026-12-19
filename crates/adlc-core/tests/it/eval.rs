@@ -1495,7 +1495,12 @@ fn planning_relays_a_request_concern_and_eval_takes_its_recommendation() {
             Some((mode, _, eval)) => (Some(mode), Some(eval)),
             None => (None, None),
         };
-        let engine = Engine::new(repo.path.clone(), adlc_core::planning::table()).with_eval(mode);
+        // The owner answers planner questions before the plan approval.
+        let asking = repo.join(".git/asking-first.json");
+        std::fs::write(&asking, support::planning::asking_first(json!({}))).unwrap();
+        let engine = Engine::new(repo.path.clone(), adlc_core::planning::table())
+            .with_eval(mode)
+            .with_settings(Some(asking));
         let started = ask(
             &engine,
             "start",

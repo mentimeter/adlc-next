@@ -531,6 +531,49 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "run-state/post-plan-owner-waits.jsonl",
+        id_prefix: "post-plan-owner-waits.",
+        fields: &[
+            // `question` checks one question id; `state` checks one saved run state.
+            req("kind", Ty::OneOf(&["question", "state"])),
+            // `question` only: the list entry that the sample matches. Only allowed rows have
+            // one, and together they name every entry of the list.
+            opt("pattern", Ty::NonEmptyStr),
+            // `question` only: the question id.
+            opt("sample", Ty::Str),
+            // `state` only: the run's step list, the open step's index, the run status, the
+            // wait state and the ids of the open questions.
+            opt("steps", Ty::StrList),
+            opt("open", Ty::Count),
+            opt("status", Ty::OneOf(&["open", "finished", "stopped"])),
+            opt(
+                "waitingFor",
+                Ty::OneOf(&["agent", "owner", "ci", "engineer"]),
+            ),
+            opt("questions", Ty::StrList),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            let question = v["kind"] == "question";
+            for (field, wanted) in [
+                ("sample", question),
+                ("steps", !question),
+                ("open", !question),
+                ("status", !question),
+                ("waitingFor", !question),
+                ("questions", !question),
+            ] {
+                if v.get(field).is_some() != wanted {
+                    return Err(format!("{field} does not fit kind {}", v["kind"]));
+                }
+            }
+            if v.get("pattern").is_some() && !(question && v["expect"]["allowed"] == true) {
+                return Err("pattern is only for an allowed question".into());
+            }
+            check_fields(&v["expect"], &[req("allowed", Ty::Bool)], "expect")
+        },
+    },
+    Spec {
         file: "run-state/spend-line.jsonl",
         id_prefix: "spend-line.",
         fields: &[

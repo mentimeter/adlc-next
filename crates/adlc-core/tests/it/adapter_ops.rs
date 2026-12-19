@@ -1379,7 +1379,7 @@ fn turn_ended_keeps_old_behaviour_when_away_is_off_or_irrelevant() {
             if setting == "broken" {
                 "{".to_string()
             } else {
-                json!({"owner":{"away":setting}}).to_string()
+                support::planning::asking_first(json!({"owner":{"away":setting}}))
             },
         )]);
         // A mismatched table used to be irrelevant to a silent owner wait.

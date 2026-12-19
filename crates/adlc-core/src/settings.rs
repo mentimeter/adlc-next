@@ -84,6 +84,9 @@ pub struct Settings {
     /// The personal `questions.agentAnswers`: whether an answer that the run's agent reports
     /// for a question it asked counts without the owner's confirmation.
     pub agent_answers: bool,
+    /// The personal `questions.atApproval`: whether a run with a plan approval shows the planner
+    /// questions with the plan, with their recommended answers selected.
+    pub at_approval: bool,
     pub notify_waiting: bool,
     /// The personal human gate level. Only a standing grant carries it into a run
     /// (contract §12, "Run grants"): on its own it loosens no gate.
@@ -113,6 +116,7 @@ impl Default for Settings {
             task_name_rule: DEFAULT_TASK_NAME_RULE.into(),
             questions_level: QuestionsLevel::default(),
             agent_answers: true,
+            at_approval: true,
             notify_waiting: false,
             human_gates_level: None,
             review_autofix: None,
@@ -481,6 +485,24 @@ fn definitions() -> Vec<Definition> {
                     json!(false),
                     "Off",
                     "Ask me to confirm each reported answer.",
+                ),
+            ],
+        },
+        Definition {
+            key: "questions.atApproval",
+            title: "🧭 Planning questions with the plan",
+            meaning: "Should the planning questions come with the plan approval, with the recommended answers selected?",
+            default: json!(true),
+            options: vec![
+                option(
+                    json!(true),
+                    "On",
+                    "Show each question with the plan, once. Approval accepts the recommended answers.",
+                ),
+                option(
+                    json!(false),
+                    "Off",
+                    "Ask the questions first. Show the plan for approval after the answers.",
                 ),
             ],
         },
@@ -968,6 +990,7 @@ impl Settings {
                     questions_level: serde_json::from_value(get("questions.level")?)
                         .expect("validated questions level"),
                     agent_answers: boolean("questions.agentAnswers")?,
+                    at_approval: boolean("questions.atApproval")?,
                     notify_waiting: boolean("notify.waiting")?,
                     human_gates_level: adlc_signals::gates::Level::parse(&text(
                         "humanGates.level",

@@ -14,8 +14,7 @@ const INVALID: &str = r#"{"pullRequest":{"hold":"not-a-boolean"}}"#;
 const NON_DEFAULT: &str = r#"{"pullRequest":{"hold":true}}"#;
 
 /// A test that reads settings through an in-process engine, but does not test settings.
-const ENGINE_TEST: &str =
-    "owner_wait_vectors::planner_questions_wait_for_the_owner_without_a_dispatch";
+const ENGINE_TEST: &str = "owner_wait_vectors::a_wake_while_the_planner_runs_gets_a_quiet_packet";
 /// A test that reads settings directly outside an engine.
 const DIRECT_TEST: &str = "settings_isolation::direct_settings_load_uses_defaults";
 

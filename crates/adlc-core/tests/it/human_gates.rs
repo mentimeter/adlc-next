@@ -35,7 +35,8 @@ fn commit_policy(repo: &Path, gates: Option<Value>) {
 }
 
 fn start(label: &str, gates: Option<Value>) -> (Model, String) {
-    let mut model = Model::builtin(label);
+    // The owner answers planner questions before the plan approval, so a gate shows at `questions`.
+    let mut model = Model::asking_first(label);
     commit_policy(&model.repo, gates);
     let reply = model.one(Call::send_with(
         "start",

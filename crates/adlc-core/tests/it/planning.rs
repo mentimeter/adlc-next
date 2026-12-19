@@ -2,6 +2,7 @@ use crate::fixture as signing_fixture;
 use crate::support;
 use serde_json::{Value, json};
 use support::model::{Call, Model, assert_packet, assert_refusal};
+use support::planning::asking_first;
 
 const SPEC: &str = include_str!("../../../adlc-ticket/tests/fixtures/specs/listed.md");
 const TICKET: &str = include_str!("../../../adlc-ticket/tests/fixtures/tickets/good/basic.json");
@@ -21,8 +22,13 @@ fn notification_harness_gets_payload_without_running_notifier() {
 #[cfg(unix)]
 fn notification_planning_wait(harness: bool) {
     use support::notifier::{Stub, events};
-    let mut model = Model::builtin("notify-planning").with_personal_settings();
+    let mut model = Model::asking_first("notify-planning");
     let stub = Stub::new(&model.repo, true, "");
+    // The stub turns notifications on. The owner still answers before the plan approval.
+    model.replay(vec![Call::write(
+        ".git/personal/settings.json",
+        asking_first(json!({"notify":{"waiting":true}})),
+    )]);
     model = model.with_env(vec![(stub.env().0, stub.env().1.into())]);
     let started = model.one(Call::send_with(
         "start",
@@ -884,11 +890,11 @@ fn two_formats() -> Value {
 }
 
 fn form_model(label: &str, capabilities: Value, away: Option<&str>) -> (Model, String) {
-    let mut model = Model::builtin(label).with_personal_settings();
+    let mut model = Model::asking_first(label);
     if let Some(away) = away {
         model.replay(vec![Call::write(
             ".git/personal/settings.json",
-            json!({"owner":{"away":away}}).to_string(),
+            asking_first(json!({"owner":{"away":away}})),
         )]);
     }
     let started = model.one(Call::send_with(
@@ -1284,7 +1290,7 @@ fn the_question_packet_offers_the_prompt_only_while_the_session_is_attended() {
 #[test]
 fn a_session_whose_permission_mode_is_unknown_gets_no_prompt() {
     // No hook has reported a permission mode for the session: fail closed.
-    let mut model = Model::builtin("ask-mode-unknown").with_personal_settings();
+    let mut model = Model::asking_first("ask-mode-unknown");
     let started = model.one(Call::send_with(
         "start",
         json!({"request":"Export rows", "capabilities":{"nativeQuestion":true}}),
@@ -1348,7 +1354,7 @@ fn questions_stay_in_chat_without_a_form_or_with_away_on() {
 }
 
 fn page_model(label: &str, capabilities: Value, questions: Value) -> (Model, String) {
-    let mut model = Model::builtin(label).with_personal_settings();
+    let mut model = Model::asking_first(label);
     let started = model.one(Call::send_with(
         "start",
         json!({"request":"Export rows", "capabilities":capabilities}),
@@ -1519,8 +1525,7 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
         let native = matches!(case, "native" | "custom-native");
         let page_available = case != "no-page" && !native;
         let free = matches!(case, "free" | "multiline" | "script-value");
-        let mut model =
-            Model::builtin(&format!("questions-asked-by-agent-{case}")).with_personal_settings();
+        let mut model = Model::asking_first(&format!("questions-asked-by-agent-{case}"));
         // These cases show the owner's confirmation, so agent answers are off.
         let mut settings = json!({"questions":{"agentAnswers":case == "agent-answer"}});
         if away {
@@ -1528,7 +1533,7 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
         }
         model.replay(vec![Call::write(
             ".git/personal/settings.json",
-            settings.to_string(),
+            asking_first(settings),
         )]);
         let started = model.one(Call::send_with("start", json!({"request":"Export rows", "capabilities":{"questions":true,"approvalPage":page_available,"nativeQuestion":native}})));
         let run = started["run"].as_str().unwrap().to_owned();
@@ -2296,10 +2301,10 @@ fn done_refuses_a_question_without_a_recommendation_with_the_reason() {
 
 #[test]
 fn a_late_numbered_answer_counts_in_the_original_options() {
-    let mut model = Model::builtin("away-original-options").with_personal_settings();
+    let mut model = Model::asking_first("away-original-options");
     model.replay(vec![Call::write(
         ".git/personal/settings.json",
-        r#"{"owner":{"away":"5m"}}"#,
+        asking_first(json!({"owner":{"away":"5m"}})),
     )]);
     let started = model.one(Call::send_with("start", json!({"request":"Export rows"})));
     let run = started["run"].as_str().unwrap();
@@ -2386,10 +2391,10 @@ fn failed_replacement_keeps_state_ticket_seal_and_approval_files() {
 }
 
 fn away_model(label: &str, setting: &str) -> (Model, String) {
-    let mut model = Model::builtin(label).with_personal_settings();
+    let mut model = Model::asking_first(label);
     model.replay(vec![Call::write(
         ".git/personal/settings.json",
-        json!({"owner":{"away":setting}}).to_string(),
+        asking_first(json!({"owner":{"away":setting}})),
     )]);
     let started = model.one(Call::send_with(
         "start",
@@ -2690,6 +2695,138 @@ fn approval_request_lists_away_answers() {
 }
 
 #[test]
+fn the_plan_approval_carries_the_recommended_answers_and_the_owner_wakes_once_per_plan() {
+    // (label, the owner's other option, owner wakes in planning)
+    for (label, other, wakes) in [
+        ("recommended-accepted", None, 1),
+        ("recommended-replaced", Some("TSV"), 2),
+    ] {
+        // Default settings: `questions.atApproval` is on and away answers are off.
+        let mut model = Model::builtin(label);
+        let started = model.one(Call::send_with(
+            "start",
+            json!({"request":"Export rows", "capabilities":{"approvalPrompt":true}}),
+        ));
+        let run = started["run"].as_str().unwrap().to_string();
+        let mut replies = vec![started];
+        valid_files(&mut model, &run);
+        write(
+            &mut model,
+            &run,
+            "questions.json",
+            &json!([{"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV","reason":"Keeps rows portable."}]).to_string(),
+        );
+        // The core takes the recommendation. The planner links it, with no owner wait.
+        let linked = model.one(Call::send("done"));
+        assert_eq!(linked["waitingFor"], "agent", "{label}: {linked}");
+        assert_eq!(linked["dispatch"]["role"], "planner", "{label}: {linked}");
+        assert!(linked["questions"].is_null(), "{label}: {linked}");
+        replies.push(linked);
+        let answers = run_state(&model, &run)["answers"].clone();
+        assert_eq!(answers[0]["question"], "D1", "{label}: {answers}");
+        assert_eq!(answers[0]["text"], "CSV", "{label}: {answers}");
+        assert_eq!(answers[0]["by"], "recommended", "{label}: {answers}");
+        assert!(
+            model
+                .log(&run)
+                .iter()
+                .any(|e| e["event"] == "recommended-answer" && e["question"] == "D1"),
+            "{label}"
+        );
+        let mut value = ticket(&model, &run);
+        value["decisions"][0]["noChange"] = json!(true);
+        save_ticket(&mut model, &run, &value);
+        let asked = model.one(Call::send("done"));
+        assert_eq!(asked["step"], "plan-approval", "{label}: {asked}");
+        assert_eq!(asked["waitingFor"], "owner", "{label}: {asked}");
+        let text = asked["questions"][0]["text"].as_str().unwrap().to_owned();
+        for part in [
+            "#### Recommended answers",
+            "- D1: `CSV` is selected. Other options: `TSV`.",
+            "Approve the plan to accept them.",
+        ] {
+            assert!(text.contains(part), "{label}: {part}: {text}");
+        }
+        replies.push(asked.clone());
+        let repo = adlc_core::git::discover(&model.repo).unwrap();
+        let approve = |model: &mut Model, asked: &Value| {
+            let forwarded = model.one(Call::send("next"));
+            adlc_core::approve::chat(
+                &repo,
+                &json!({"session":"s-1","input":asked["approvalPrompt"]["args"],"answers":[["Approve"]],"nonces":[forwarded["forward"]]}),
+            )
+        };
+        if let Some(other) = other {
+            // Another option replaces the recommended answer. The planner changes the plan.
+            let reply = answer(&mut model, "D1", other);
+            assert_eq!(reply["dispatch"]["role"], "planner", "{label}: {reply}");
+            let brief = reply["dispatch"]["brief"].as_str().unwrap();
+            let change = std::fs::read_to_string(named_file(brief)).unwrap();
+            assert!(
+                change.contains(&format!("The owner answered `D1`: `{other}`")),
+                "{label}: {change}"
+            );
+            replies.push(reply);
+            let mut value = ticket(&model, &run);
+            value["decisions"][0]["noChange"] = json!(true);
+            save_ticket(&mut model, &run, &value);
+            let again = model.one(Call::send("done"));
+            assert_eq!(again["step"], "plan-approval", "{label}: {again}");
+            assert_eq!(again["waitingFor"], "owner", "{label}: {again}");
+            let text = again["questions"][0]["text"].as_str().unwrap();
+            assert!(
+                !text.contains("#### Recommended answers"),
+                "{label}: {text}"
+            );
+            replies.push(again.clone());
+            assert!(
+                model
+                    .log(&run)
+                    .iter()
+                    .any(|e| e["event"] == "recommended-answer-replaced"),
+                "{label}"
+            );
+            let result = approve(&mut model, &again);
+            assert!(
+                result["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("approved the plan"),
+                "{label}: {result}"
+            );
+        } else {
+            let result = approve(&mut model, &asked);
+            assert!(
+                result["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("approved the plan"),
+                "{label}: {result}"
+            );
+            // The approval accepted the recommendation, so it can no longer change.
+            assert_refusal(&answer(&mut model, "D1", "TSV"), "answer-after-approval");
+        }
+        let decision = &ticket(&model, &run)["decisions"][0];
+        assert_eq!(
+            decision["answer"],
+            other.unwrap_or("CSV"),
+            "{label}: {decision}"
+        );
+        let by = if other.is_some() {
+            "owner"
+        } else {
+            "recommended"
+        };
+        assert_eq!(decision["by"], by, "{label}: {decision}");
+        let woken = replies
+            .iter()
+            .filter(|r| r["waitingFor"] == "owner")
+            .count();
+        assert_eq!(woken, wakes, "{label}");
+    }
+}
+
+#[test]
 fn away_never_answers_approval_handover_or_stop() {
     let (mut model, run) = away_model("away-reserved", "5m");
     away_approval(&mut model, &run);
@@ -2837,7 +2974,7 @@ fn removal_plan_needs_a_check_that_runs_retained_behavior() {
 
 #[test]
 fn recording_an_owner_answer_records_the_core_ticket_digest() {
-    let mut model = Model::builtin("planning-ticket-seal");
+    let mut model = Model::asking_first("planning-ticket-seal");
     let started = model.one(Call::send_with("start", json!({"request":"Export rows"})));
     let run = started["run"].as_str().unwrap();
     let run_folder = adlc_evidence::run_folder::name(run, None);
@@ -2927,7 +3064,7 @@ fn a_recommended_answer_that_the_spec_states_needs_no_planner() {
 
 #[test]
 fn dispatch_names_the_configured_planner_model() {
-    let mut model = Model::builtin("planning-configured-model");
+    let mut model = Model::asking_first("planning-configured-model");
     model.replay(vec![Call::write(
         ".adlc/config.json",
         r#"{"models":{"roles":{"planner":{"model":"acme/planner","effort":"high"}}},"test":{"command":"git status --short"}}"#,
@@ -2967,7 +3104,7 @@ fn dispatch_names_the_configured_planner_model() {
 
 #[test]
 fn broken_models_config_rolls_back_done_and_logs_the_refusal() {
-    let mut model = Model::builtin("planning-config-retry-done");
+    let mut model = Model::asking_first("planning-config-retry-done");
     let reply = model.one(Call::send_with(
         "start",
         json!({"request":"Export rows", "capabilities":{"modelPerDispatch":true}}),
@@ -3040,7 +3177,7 @@ fn broken_models_config_rolls_back_done_and_logs_the_refusal() {
 
 #[test]
 fn broken_models_config_does_not_block_handover_stop_or_specific_refusals() {
-    let mut model = Model::builtin("planning-config-stop");
+    let mut model = Model::asking_first("planning-config-stop");
     let reply = model.one(Call::send_with(
         "start",
         json!({"request":"Export rows", "capabilities":{"modelPerDispatch":true}}),
@@ -3092,7 +3229,7 @@ fn broken_models_config_is_not_needed_for_approval_or_finished_packets() {
     ) {
         return;
     }
-    let mut model = Model::builtin("planning-config-no-dispatch");
+    let mut model = Model::asking_first("planning-config-no-dispatch");
     if !support::signing::ssh(&model.repo) {
         return;
     }
@@ -3186,7 +3323,7 @@ fn broken_models_config_is_not_needed_for_approval_or_finished_packets() {
 
 #[test]
 fn configured_model_is_not_sent_without_model_per_dispatch() {
-    let mut model = Model::builtin("planning-no-model-capability");
+    let mut model = Model::asking_first("planning-no-model-capability");
     model.replay(vec![Call::write(
         ".adlc/config.json",
         r#"{"models":{"roles":{"planner":{"model":"acme/planner","effort":"high"}}}}"#,
@@ -3272,7 +3409,7 @@ fn start_failure_leaves_no_run_directory() {
 
 #[test]
 fn invalid_models_config_refuses_start_with_the_fix() {
-    let mut model = Model::builtin("planning-invalid-model");
+    let mut model = Model::asking_first("planning-invalid-model");
     model.replay(vec![Call::write(
         ".adlc/config.json",
         r#"{"models":{"roles":{"planner":"invalid"}}}"#,
@@ -3333,7 +3470,7 @@ fn named_file(brief: &str) -> std::path::PathBuf {
 }
 
 fn start(label: &str) -> (Model, String) {
-    let mut model = Model::builtin(label);
+    let mut model = Model::asking_first(label);
     let reply = model.one(Call::send_with(
         "start",
         json!({"request":"Export rows as text"}),
@@ -3590,14 +3727,14 @@ fn start_dispatches_the_planner() {
 
 #[test]
 fn personal_question_levels_change_only_the_planner_brief_and_the_title_rule_never_does() {
-    let mut model = Model::builtin("personal-planning").with_personal_settings();
+    let mut model = Model::asking_first("personal-planning");
     let request = "Export rows. ".repeat(220);
     let started = model.one(Call::send_with("start", json!({"request":request})));
     let run = started["run"].as_str().unwrap();
     let settings = ".git/personal/settings.json";
     let next = |model: &mut Model| model.one(Call::send_with("next", json!({"id":"preferences"})));
     for step in ["plan", "questions"] {
-        model.replay(vec![Call::write(settings, "{}")]);
+        model.replay(vec![Call::write(settings, asking_first(json!({})))]);
         if step == "questions" {
             questions(&mut model, run);
             // An open question makes the run wait for the owner, with no
@@ -3607,14 +3744,14 @@ fn personal_question_levels_change_only_the_planner_brief_and_the_title_rule_nev
         let baseline = next(&mut model);
         assert_eq!(baseline["step"], step, "{baseline}");
         for defaults in [
-            r#"{"questions":{"level":"default"}}"#,
-            r#"{"pullRequest":{"titleRule":""}}"#,
-            r#"{"pullRequest":{"titleRule":"Use imperative verbs"}}"#,
-            r#"{"branch":{"nameRule":""}}"#,
-            r#"{"branch":{"nameRule":"topic/{request}"}}"#,
-            r#"{"notify":{"waiting":false}}"#,
+            json!({"questions":{"level":"default"}}),
+            json!({"pullRequest":{"titleRule":""}}),
+            json!({"pullRequest":{"titleRule":"Use imperative verbs"}}),
+            json!({"branch":{"nameRule":""}}),
+            json!({"branch":{"nameRule":"topic/{request}"}}),
+            json!({"notify":{"waiting":false}}),
         ] {
-            model.replay(vec![Call::write(settings, defaults)]);
+            model.replay(vec![Call::write(settings, asking_first(defaults.clone()))]);
             assert_eq!(next(&mut model), baseline, "{defaults}");
         }
         for (level, expected) in [
@@ -3623,7 +3760,7 @@ fn personal_question_levels_change_only_the_planner_brief_and_the_title_rule_nev
         ] {
             model.replay(vec![Call::write(
                 settings,
-                json!({"questions":{"level":level},"pullRequest":{"titleRule":"Use imperative verbs"}}).to_string(),
+                asking_first(json!({"questions":{"level":level},"pullRequest":{"titleRule":"Use imperative verbs"}})),
             )]);
             let mut packet = next(&mut model);
             let brief = packet["dispatch"]["brief"].as_str().unwrap();
@@ -3638,7 +3775,7 @@ fn personal_question_levels_change_only_the_planner_brief_and_the_title_rule_nev
         }
         model.replay(vec![Call::write(
             settings,
-            json!({"questions":{"level":"close-calls"},"pullRequest":{"titleRule":"a ".repeat(100)}}).to_string(),
+            asking_first(json!({"questions":{"level":"close-calls"},"pullRequest":{"titleRule":"a ".repeat(100)}})),
         )]);
         let packet = next(&mut model);
         let brief = packet["dispatch"]["brief"].as_str().unwrap();
@@ -3651,7 +3788,7 @@ fn personal_question_levels_change_only_the_planner_brief_and_the_title_rule_nev
 
 #[test]
 fn long_request_is_available_verbatim_beyond_the_brief_budget() {
-    let mut model = Model::builtin("planning-long-request");
+    let mut model = Model::asking_first("planning-long-request");
     let request = format!(
         "  Preserve these lines.\r\n\n{}FinalRequirementMarker  \n",
         "synthetic word ".repeat(180)
@@ -4035,7 +4172,7 @@ mod linked_material {
     const DESIGN: &str = "https://example.test/design/42";
 
     fn start(label: &str) -> (Model, String) {
-        let mut model = Model::builtin(label);
+        let mut model = Model::asking_first(label);
         let reply = model.one(Call::send_with(
             "start",
             json!({"request": format!("Export rows as text, as the design shows: {DESIGN}.")}),
@@ -4143,7 +4280,7 @@ mod linked_material {
     const LINEAR: &str = "https://linear.app/acme/issue/ABC-123/blue-button";
 
     fn start_linear(label: &str) -> (Model, String) {
-        let mut model = Model::builtin(label);
+        let mut model = Model::asking_first(label);
         let reply = model.one(Call::send_with(
             "start",
             json!({"request": format!("Build {LINEAR}")}),
@@ -4315,7 +4452,7 @@ fn questions_allow_every_tool_and_a_push() {
 /// A model whose base commit sets `humanGates`, started with `nativeQuestion`, at plan
 /// approval. Returns the model, the run and the approval packet.
 fn prompt_approval_model(label: &str, gates: Value) -> (Model, String, Value) {
-    let mut model = Model::builtin(label).with_personal_settings();
+    let mut model = Model::asking_first(label);
     let config = json!({"signing":{"mode":"unsigned"},"test":{"command":"git status --short"},"humanGates":gates});
     std::fs::write(model.repo.join(".adlc/config.json"), config.to_string()).unwrap();
     for args in [
@@ -4930,7 +5067,7 @@ fn a_prompt_approval_that_origin_refuses_says_it_is_signed_and_asks_for_done() {
 fn the_plan_step_planner_resumes_at_questions_in_the_dogfood_order() {
     let session = "0b5e7c2d-1f3a-4e6b-9c8d-7a6f5e4d3c2b";
     let planner = "a3c9e1f07b2d4a685";
-    let mut model = Model::builtin("resume-dogfood-order").with_personal_settings();
+    let mut model = Model::asking_first("resume-dogfood-order");
     model.replay(vec![Call::Restart {
         session: session.into(),
     }]);
@@ -5020,7 +5157,7 @@ fn the_plan_step_planner_resumes_at_questions_in_the_dogfood_order() {
 /// A model whose base commit sets `humanGates` to `gates`, when given, at the questions
 /// step with `questions` open.
 fn proxy_model(label: &str, gates: Option<Value>, questions: Value) -> (Model, String) {
-    let mut model = Model::builtin(label).with_personal_settings();
+    let mut model = Model::asking_first(label);
     if let Some(gates) = gates {
         let config = json!({"signing":{"mode":"unsigned"},"test":{"command":"git status --short"},"humanGates":gates});
         std::fs::write(model.repo.join(".adlc/config.json"), config.to_string()).unwrap();
@@ -5622,7 +5759,7 @@ fn a_restarted_session_gets_the_approval_request_until_the_plan_is_signed() {
             "approvalPrompt",
         ),
     ] {
-        let mut model = Model::builtin(&format!(
+        let mut model = Model::asking_first(&format!(
             "restart-{}",
             capability.as_object().unwrap().len()
         ));
@@ -5665,7 +5802,7 @@ fn scope_boundary_vectors_shape_the_first_planner_brief() {
     let mut failures = Vec::new();
     for case in adlc_conformance::vectors::load(file).unwrap() {
         adlc_conformance::schema::check_vector(file, &case.value).unwrap();
-        let mut model = Model::builtin("planning-scope-boundary");
+        let mut model = Model::asking_first("planning-scope-boundary");
         let mut start = json!({"request": case.str("request")});
         if let Some(context) = case.value.get("context").and_then(Value::as_str) {
             start["context"] = json!(context);

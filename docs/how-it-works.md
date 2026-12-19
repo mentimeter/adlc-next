@@ -130,8 +130,8 @@ The exact rules are in [the contract](contract.md#paths-that-change-no-behavior)
 | Step | What the agent does | What the core checks |
 |---|---|---|
 | `plan` | Writes the ticket and the spec. | Required fields exist. Each "Done when" line has a check. |
-| `questions` | Relays the core's questions to the owner. | Each option says what it does for users. Each question has one recommended answer. Each answer changes the spec, confirms a section that already states it, or is marked as no change. |
-| `plan-approval` | Shows the plan once in the chat and asks an approval question that explains itself. | The owner's signature covers the exact plan text. No build step runs before it. |
+| `questions` | Relays the core's questions to the owner. When `plan-approval` comes later, the core takes each recommended answer, and the owner sees the choices with the plan. | Each option says what it does for users. Each question has one recommended answer. Each answer changes the spec, confirms a section that already states it, or is marked as no change. |
+| `plan-approval` | Shows the plan and its recommended answers once in the chat and asks an approval question that explains itself. The approval accepts the recommended answers. | The owner's signature covers the exact plan text. No build step runs before it. |
 | `test-first` | Writes tests that fail. | The test command fails and the new tests pass lint. No failing test is needed after a `build` that changed no production code, or when the owner approved "No new test" for a change that keeps behavior, such as a refactor. |
 | `base-proof` | Calls the check and repairs tests if needed. | The base passes and the changed tests fail on it. For supported config-only work, the owner may approve a reason for no new test. |
 | `build` | Changes the code, and may fix a test that `test-first` wrote. | The tests and every current Appendix check pass. |
@@ -231,6 +231,9 @@ The adapter sends every file write and shell command to the core first. The core
   test command from `.adlc/config.json` at the run base.
 - **Every step can run ordinary programs.** The agent can run scripts and tools, and use GitHub through `gh`. The
   core checks the scope again when the step is done.
+- **A failed step gets one more chance before the owner is asked.** After planning, when the tries at a step run
+  out for the first time, the core gives the agent new tries itself. A second failure at the step, or a cause that
+  the agent cannot fix, waits for the owner.
 - **Signing stays with the owner.** The agent cannot approve a plan, sign a decision or write a certificate ref.
   It cannot force a push or merge a pull request.
 - **Trust roots need approval.** CI files, agent instructions and the repository settings are trust roots.

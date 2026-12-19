@@ -60,6 +60,7 @@ fn settings_lists_all_defaults_and_matching_questions() {
             "task.nameRule",
             "questions.level",
             "questions.agentAnswers",
+            "questions.atApproval",
             "notify.waiting",
             "humanGates.level",
         ]
@@ -398,6 +399,13 @@ fn new_personal_settings_round_trip_and_refuse_invalid_values() {
         ),
         (
             "questions.agentAnswers",
+            json!(true),
+            "false",
+            json!(false),
+            "maybe",
+        ),
+        (
+            "questions.atApproval",
             json!(true),
             "false",
             json!(false),

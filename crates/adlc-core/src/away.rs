@@ -312,7 +312,7 @@ impl Engine {
         {
             return Err(Refusal::new(
                 "answer-after-approval",
-                "This away answer can no longer be changed.",
+                "The plan is approved, so this answer can no longer change.",
                 "Start a new run for the changed requirement.",
             ));
         }
@@ -353,8 +353,13 @@ impl Engine {
         let answer = st
             .answers
             .iter_mut()
-            .find(|a| a.question == id && a.by == AnswerBy::Away)
+            .find(|a| a.question == id && a.by.replaceable())
             .unwrap();
+        let event = if answer.by == AnswerBy::Recommended {
+            "recommended-answer-replaced"
+        } else {
+            "away-answer-replaced"
+        };
         answer.text = text.into();
         answer.reply = crate::answer_choice::owner_reply(&chosen, owner_words);
         answer.by = AnswerBy::Owner;
@@ -367,7 +372,7 @@ impl Engine {
         write_answer(repo, st, &question, text, AnswerBy::Owner, true)?;
         state::append_log(
             &dir,
-            &json!({"ts":now_millis(),"event":"away-answer-replaced","question":id,"answer":text}),
+            &json!({"ts":now_millis(),"event":event,"question":id,"answer":text}),
         )
         .map_err(io)?;
         Ok(packet)

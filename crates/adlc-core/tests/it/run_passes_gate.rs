@@ -472,7 +472,18 @@ impl Run {
             )
             .unwrap();
         }
-        let mut packet = run.call(&["done"]);
+        // The owner of this run answers the planner question before the plan approval.
+        let mut packet = if start == Start::Answered {
+            let asking = run.repo.0.join(".git/asking-first.json");
+            std::fs::write(
+                &asking,
+                support::planning::asking_first(json!({"pullRequest":{"hold":true}})),
+            )
+            .unwrap();
+            run.call_with_env(&["done"], Some(("ADLC_NEXT_SETTINGS", asking.as_os_str())))
+        } else {
+            run.call(&["done"])
+        };
         if !minimal {
             assert_eq!(packet["step"], "questions");
             if start == Start::Answered {

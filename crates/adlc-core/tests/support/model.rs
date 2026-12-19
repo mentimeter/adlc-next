@@ -68,6 +68,17 @@ impl Model {
         Self::with_table(label, "planning")
     }
 
+    /// A planning model whose owner turned `questions.atApproval` off. Planner questions wait
+    /// for the owner at `questions`, before the plan approval.
+    #[allow(dead_code)]
+    pub fn asking_first(label: &str) -> Model {
+        let model = Self::builtin(label);
+        let settings = model.repo.join(".git/personal/settings.json");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        std::fs::write(&settings, super::planning::asking_first(json!({}))).unwrap();
+        model.with_personal_settings()
+    }
+
     pub fn signal_driven(label: &str) -> Model {
         Self::with_table(label, "builtin")
     }

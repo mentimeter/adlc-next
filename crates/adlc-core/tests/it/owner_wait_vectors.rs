@@ -20,7 +20,11 @@ fn ask(engine: &Engine, op: &str) -> Value {
 fn plan_with_a_question(label: &str, eval: bool) -> (Value, Value) {
     let repo = support::scratch_repo(label);
     let mut _folder: Option<Scratch> = None;
-    let mut engine = Engine::new(repo.path.clone(), adlc_core::planning::table());
+    // The owner answers planner questions before the plan approval.
+    let asking = repo.join(".git/asking-first.json");
+    std::fs::write(&asking, support::planning::asking_first(json!({}))).unwrap();
+    let mut engine =
+        Engine::new(repo.path.clone(), adlc_core::planning::table()).with_settings(Some(asking));
     if eval {
         // The eval config lives in a sibling folder, never inside the clone.
         let folder = Scratch::under(repo.parent().unwrap(), "eval");
