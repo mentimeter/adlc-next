@@ -2719,7 +2719,8 @@ fn mutation_check(
     }
     // The same holds for the explained survivors that status shows.
     save_explained(&state, &[])?;
-    let frozen = Record::at(ctx)?;
+    // Only the paths count here: the freeze below takes the one digest of each test.
+    let frozen = Record::paths_at(ctx)?;
     // Test data of the base config may change here as tests may (contract §6).
     let data = crate::steps::test_data_at_run_base(ctx)?;
     let test_or_data = |file: &str| is_test(packs, file) || data.covers(file);
@@ -2795,7 +2796,10 @@ fn mutation_check(
         .cloned()
         .collect::<Vec<_>>();
     // A command that edits the tests it runs cannot prove them.
-    let mut watched = frozen.existing_paths(ctx.top);
+    let mut watched = frozen
+        .into_iter()
+        .filter(|path| ctx.top.join(path).is_file())
+        .collect::<Vec<_>>();
     watched.extend(new_tests.iter().cloned());
     watched.sort();
     watched.dedup();
