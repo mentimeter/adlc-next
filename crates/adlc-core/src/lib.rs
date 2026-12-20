@@ -95,6 +95,7 @@ pub mod reopen_page;
 pub mod repin;
 pub mod repin_page;
 mod report;
+mod resolution_round;
 mod restart;
 pub mod retroactive;
 pub mod review_eval;

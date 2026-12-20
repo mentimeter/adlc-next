@@ -313,7 +313,7 @@ fn check_adoption(source: &Source<'_>, adopted: usize, merges: bool) -> Result<(
         return Err(for_owner(
             "head-moved",
             "A merge commit follows the certified commit, and it is not a clean merge of origin's default branch. A round adopts plain commits and update merges only; another merge moves the run onto another base.",
-            "Remove the merge from the run's branch, for example by rebasing the commits after the certificate onto it, then ask for the reopen again.",
+            "When the merge resolves a conflict with the default branch, run adlc-next next on the run's branch: a resolution round checks only the resolution. Otherwise remove the merge from the run's branch, for example by rebasing the commits after the certificate onto it, then ask for the reopen again.",
         ));
     }
     // A page binds the adopted commits it showed; a remote decision binds the head it names.
@@ -501,12 +501,15 @@ pub(crate) fn latest_round(dir: &Path) -> Option<Value> {
     (round["schema"] == ROUND_SCHEMA).then_some(round)
 }
 
-/// The round that a build at `open` belongs to, if a feedback round queued it.
+/// The round that a build at `open` belongs to, if a feedback round queued it. A resolution
+/// round has no items for a builder, so its build only reruns the checks.
 pub(crate) fn round_at(dir: &Path, open: usize) -> Option<Value> {
     let bytes = std::fs::read(dir.join(ROUND_FILE)).ok()?;
     let round: Value = serde_json::from_slice(&bytes).ok()?;
-    (round["schema"] == ROUND_SCHEMA && round["build"].as_u64() == Some(open as u64))
-        .then_some(round)
+    (round["schema"] == ROUND_SCHEMA
+        && round["build"].as_u64() == Some(open as u64)
+        && round.get("resolution").is_none())
+    .then_some(round)
 }
 
 /// The number of the feedback round that the step at `open` belongs to, if any: the last
@@ -870,11 +873,13 @@ pub(crate) fn reopen_from(
     Ok(reply)
 }
 
-/// The local half of a reopen, after its `feedback-round` statement is signed: the
-/// queued steps, the round file, the reopened run state and the log event. `event`
+/// The local half of a reopen, after its `feedback-round` or `resolution` statement is
+/// signed: the queued steps, the round file, the reopened run state and the log event. `event`
 /// holds the source fields of the log event. Returns the picked item ids and the
-/// queued steps. [`recover`] runs it again when a reopen stopped between the two halves.
-fn finish(
+/// queued steps. [`recover`] runs it again when a reopen stopped between the two halves. A
+/// round record with `resolution` opens a resolution round (contract §6, "Conflict resolutions
+/// after the certificate").
+pub(crate) fn finish(
     repo: &git::Repo,
     st: &mut RunState,
     table: &StepTable,
@@ -885,13 +890,17 @@ fn finish(
 ) -> Result<(Vec<Value>, Vec<String>), Refusal> {
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let build = st.open;
+    let resolution = round.get("resolution").is_some();
     let queued = if resume {
         crate::signals::resume_feedback_round(repo, st, table)?
+    } else if resolution {
+        crate::signals::schedule_resolution_round(repo, st, table)?
     } else {
         crate::signals::schedule_feedback_round(repo, st, table)?
     };
     round["build"] = json!(build);
     move_reviews(repo, st, &dir, round)?;
+    resolution_checks(&dir, round, resolution)?;
     track_default(repo, round)?;
     state::save_json_atomic(&dir, ROUND_FILE, &round).map_err(|error| {
         Refusal::new(
@@ -925,10 +934,15 @@ fn finish(
         .flatten()
         .map(|item| item["id"].clone())
         .collect();
+    let (name, by) = if resolution {
+        ("resolution-round", "run")
+    } else {
+        ("feedback-round", "person")
+    };
     for (key, value) in [
         ("ts", json!(crate::engine::now_millis())),
-        ("event", json!("feedback-round")),
-        ("by", json!("person")),
+        ("event", json!(name)),
+        ("by", json!(by)),
         ("round", round["round"].clone()),
         ("items", json!(picked)),
         ("steps", json!(queued)),
@@ -948,6 +962,32 @@ fn finish(
         )
     })?;
     Ok((picked, queued))
+}
+
+/// A resolution round reviews with one reviewer, which reads only the resolution, and mutates
+/// only the lines that the resolution added. Any other round reviews and mutates as before.
+fn resolution_checks(dir: &Path, round: &Value, resolution: bool) -> Result<(), Refusal> {
+    let failed = |message: String| {
+        Refusal::new(
+            "state-io",
+            format!("Cannot prepare the round's checks: {message}"),
+            "Make the run folder writable, then call next.",
+        )
+    };
+    adlc_review::step::set_resolution(dir, adlc_review::step::Kind::Review, resolution)
+        .map_err(failed)?;
+    let lines = dir.join(adlc_packs::mutation::LINE_BASE_FILE);
+    match round["replay"].as_str().filter(|_| resolution) {
+        Some(merged) => std::fs::write(&lines, format!("{merged}\n"))
+            .map_err(|error| failed(error.to_string()))?,
+        None => match std::fs::remove_file(&lines) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(failed(error.to_string()));
+            }
+            _ => {}
+        },
+    }
+    Ok(())
 }
 
 /// After update merges, the local ref of origin's default branch moves forward to the tip that
@@ -1051,7 +1091,8 @@ pub(crate) fn recover(repo: &git::Repo, run: &str, table: &StepTable) -> Result<
         let entries = adlc_evidence::checked_chain(&repo.top, run).ok()?;
         let (commit, bytes) = entries.last()?;
         let statement = serde_json::from_slice::<Statement>(bytes).ok()?;
-        (statement.predicate.step == FEEDBACK_ROUND_STEP && person_signed(&repo.top, commit))
+        ((statement.predicate.step == FEEDBACK_ROUND_STEP && person_signed(&repo.top, commit))
+            || statement.predicate.step == adlc_evidence::RESOLUTION_STEP)
             .then(|| (commit.clone(), statement))
     };
     // Most finished runs end with a certificate: they take no lock here.
@@ -1077,23 +1118,37 @@ pub(crate) fn recover(repo: &git::Repo, run: &str, table: &StepTable) -> Result<
             "Publish or restore the run's evidence ref, then call next.",
         )
     };
+    let resolution = statement.predicate.step == adlc_evidence::RESOLUTION_STEP;
+    let name = if resolution {
+        adlc_evidence::RESOLUTION_EVIDENCE
+    } else {
+        FEEDBACK_ROUND_EVIDENCE
+    };
     let entry = statement
         .predicate
         .evidence
         .iter()
-        .find(|entry| entry.name == FEEDBACK_ROUND_EVIDENCE)
+        .find(|entry| entry.name == name)
         .ok_or_else(unreadable)?;
     let record = adlc_evidence::read_evidence(&repo.top, run, entry)
         .map_err(signing::evidence_error)?
         .ok_or_else(unreadable)?;
     let mut round: Value = serde_json::from_slice(&record).map_err(|_| unreadable())?;
+    // A resolution record holds its round record.
+    if resolution {
+        round = round["round"].take();
+    }
     if round["run"] != run {
         return Err(unreadable());
     }
-    let source = adlc_evidence::approval_source(&repo.top, commit)
-        .ok()
-        .flatten()
-        .map_or("terminal", |source| source.as_str());
+    let source = if resolution {
+        "run"
+    } else {
+        adlc_evidence::approval_source(&repo.top, commit)
+            .ok()
+            .flatten()
+            .map_or("terminal", |source| source.as_str())
+    };
     let mut event = json!({"source": source, "recovered": true});
     if let Some(id) = round["remote"]["id"].as_str() {
         event["decision"] = json!(id);

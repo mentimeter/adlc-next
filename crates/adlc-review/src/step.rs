@@ -497,6 +497,22 @@ pub fn move_passed_tree(
     state::save_kind(run_dir, &state, kind)?;
     Ok(true)
 }
+/// The one reviewer of a resolution round.
+pub const RESOLUTION_REVIEWER: &str = "correctness";
+/// Marks the next reopened round of a passed step as a resolution round, or not: one reviewer
+/// reads only the resolution, and a confirmed finding goes to the owner, not to a fixer
+/// (contract §6, "Conflict resolutions after the certificate"). Returns whether the step has a
+/// saved state.
+pub fn set_resolution(run_dir: &Path, kind: Kind, resolution: bool) -> Result<bool> {
+    let Some(mut state) = state::load_kind(run_dir, kind)? else {
+        return Ok(false);
+    };
+    if state.resolution != resolution {
+        state.resolution = resolution;
+        state::save_kind(run_dir, &state, kind)?;
+    }
+    Ok(true)
+}
 pub fn record_dispatch_issued(dir: &Path, kind: Kind, role: &str) -> Result<()> {
     let Some(state) = state::load_kind(dir, kind)? else {
         return Ok(());
@@ -776,6 +792,7 @@ fn fresh(ctx: &StepContext) -> Result<State> {
         pending_decisions: vec![],
         staged: vec![],
         design_changes: false,
+        resolution: false,
     })
 }
 fn passed(ctx: &StepContext, state: &mut State) -> Result<Action> {
@@ -839,7 +856,7 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
     };
     // A fix gets its own reviewer choice: the reviewers of confirmed findings may not fit
     // the files that the fix changes.
-    if ctx.kind == Kind::Review && state.round > 1 {
+    if ctx.kind == Kind::Review && state.round > 1 && !state.resolution {
         let fixed = state.to.clone();
         let commit = pin_snapshot(ctx, state, &fixed)?;
         for id in crate::choose::for_fix(ctx.top, ctx.base, &state.from, &fixed, &commit)? {
@@ -1939,6 +1956,19 @@ fn settle(
         pin_snapshot(ctx, state, &after)?;
         return Ok(Action::Pass);
     }
+    // A resolution round asks the owner: a true finding in a conflict resolution is the
+    // author's to fix. An accept leaves the findings not fixed.
+    if state.resolution {
+        state.fix_after_accept = true;
+        let count = state.confirmed.len();
+        return owner(
+            ctx,
+            state,
+            &format!(
+                "The resolution review confirmed {count} finding(s) in the conflict resolution. Answer accept to keep the resolution and list the findings as not fixed on the pull request, or restart to review again after the author fixes the resolution."
+            ),
+        );
+    }
     state::write(
         ctx.run_dir,
         &ctx.kind.file("-findings.json"),
@@ -2173,7 +2203,10 @@ pub(crate) fn clear_rerun_failure(dir: &Path, kind: Kind) -> Result<()> {
     }
 }
 fn reopen_round(state: &mut State, kind: Kind, tree: String) {
-    let reviewers = if kind == Kind::Review && !state.chosen.is_empty() {
+    // A resolution round has one reviewer, which reads only the resolution.
+    let reviewers = if state.resolution {
+        vec![RESOLUTION_REVIEWER.to_owned()]
+    } else if kind == Kind::Review && !state.chosen.is_empty() {
         state.chosen.iter().map(|c| c.reviewer.clone()).collect()
     } else {
         state.reviewers.clone()

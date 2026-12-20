@@ -3102,7 +3102,7 @@ fn clean_rebase_with_pruned_subjects_passes() {
 
 /// A certified pull request whose author resolves a conflict with the default branch, by a
 /// merge or a rebase. A mechanical resolution carries the certificate, and the comment names
-/// the resolution commit. One with a new line needs a resolution round (contract §10,
+/// the resolution commit. One with a new line needs a resolution round (contract §9.1,
 /// "Conflict resolutions").
 #[test]
 fn a_conflict_resolution_carries_the_certificate_only_when_it_is_mechanical() {
@@ -3143,7 +3143,7 @@ fn a_conflict_resolution_carries_the_certificate_only_when_it_is_mechanical() {
             true,
             "fn answer() -> u8 { 43 }\n",
             Verdict::Fail,
-            "writes new lines",
+            "merge the default branch instead, then run adlc-next next",
         ),
     ] {
         let mut f = standard.copy();

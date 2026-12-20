@@ -774,6 +774,22 @@ impl Engine {
         } else {
             false
         };
+        // `next` on a certified run whose branch holds an edited conflict resolution opens a
+        // resolution round (contract §6, "Conflict resolutions after the certificate").
+        let recovered = recovered
+            || if op == "next" && self.eval.is_none() && st.status == state::RunStatus::Finished {
+                match state::with_nonblocking_run_locks(|| {
+                    crate::resolution_round::start(&repo, &st.run, &self.table)
+                }) {
+                    Ok(opened) => opened,
+                    Err(error) if error.code == "run-busy" => {
+                        return self.view_wait(op, &repo, &st, &session);
+                    }
+                    Err(error) => return Err(error),
+                }
+            } else {
+                false
+            };
         let st = if recovered {
             state::load(&repo.common_dir, &st.run)?
         } else {

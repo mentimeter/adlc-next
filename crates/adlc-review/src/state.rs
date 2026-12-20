@@ -126,6 +126,10 @@ pub struct State {
     /// witness to quote when the round went to the verifier.
     #[serde(default, skip_serializing_if = "is_false")]
     pub design_changes: bool,
+    /// The next reopened round checks a conflict resolution: one reviewer reads only the
+    /// resolution, and a confirmed finding goes to the owner.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub resolution: bool,
 }
 /// A fix that the core can still revert, with what the state held before it.
 #[derive(Debug, Clone, Serialize, Deserialize)]

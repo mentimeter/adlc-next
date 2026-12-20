@@ -157,7 +157,7 @@ pub(crate) struct Checked {
     /// decision and the closing statement commit (contract §10, "Owner countersignature").
     pub countersigned: Option<(String, String)>,
     /// The commit of a conflict resolution that carries the certificate, and how: by the
-    /// mechanical check or by a resolution round (contract §10, "Conflict resolutions").
+    /// mechanical check or by a resolution round (contract §9.1, "Conflict resolutions").
     pub carried: Option<(String, &'static str)>,
 }
 
@@ -745,7 +745,7 @@ pub(crate) fn check(
         _ => None,
     };
     let mut expected = adlc_evidence::subject(top, head, Some(change_context))?;
-    // A conflict resolution after the certificate (§10, "Conflict resolutions").
+    // A conflict resolution after the certificate (§9.1, "Conflict resolutions").
     let mut carried = resolution_rounds(reader, top, id, &statements, head, &mut findings);
     let mut carried_rebase = None;
     if let Some(certificate) = latest.get("certificate")
@@ -766,6 +766,16 @@ pub(crate) fn check(
                 }
                 expected.patch_id = change.digest.patch_id.clone();
                 carried = Some((found.commit, "mechanical"));
+            }
+            Some(adlc_evidence::resolution::Tier::Edited)
+                if found.as_ref().is_some_and(|found| {
+                    found.kind == adlc_evidence::resolution::Kind::Rebase
+                }) =>
+            {
+                findings.push(format!(
+                    "The rebase at {} writes new lines in its conflict resolution, so the certificate does not carry, and a rebase cannot take a resolution round; put the branch back at the certified commit, merge the default branch instead, then run adlc-next next on the run's branch.",
+                    report_name(head)
+                ))
             }
             Some(adlc_evidence::resolution::Tier::Edited) => findings.push(format!(
                 "The conflict resolution at {} writes new lines, so the certificate does not carry; run adlc-next next on the run's branch, and a resolution round checks only the resolution.",

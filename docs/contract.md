@@ -7507,7 +7507,7 @@ It refuses, and writes nothing, in these cases:
 | `not-certified` | The statement chain does not end with a certificate. When it ends with a `feedback-round` statement, the next action is `adlc-next next`, which completes that round. |
 | `feedback-round-limit` | The run already took the rounds that `pullRequest.feedbackRounds` allows (§12). |
 | `config` | `.adlc/config.json` is not valid, or `pullRequest.feedbackRounds` is not valid. |
-| `head-moved` | The recorded head is neither the certified commit nor an update merge over it (§9.1, "Update merges"). Or HEAD does not continue the certified commit. Or the pull request's head is neither the certified commit nor HEAD. Or a merge commit that is not an update merge follows the certificate. Or the certified change does not replay cleanly onto the merged default-branch commit. Or commits follow it, and a remote decision names no `head`. |
+| `head-moved` | The recorded head is neither the certified commit nor an update merge over it (§9.1, "Update merges"). Or HEAD does not continue the certified commit. Or the pull request's head is neither the certified commit nor HEAD. Or a merge commit that is not an update merge follows the certificate. Or the certified change does not replay cleanly onto the merged default-branch commit. Or commits follow it, and a remote decision names no `head`. A conflict resolution after the certificate takes a resolution round instead (see "Conflict resolutions after the certificate" below). |
 | `pull-request-closed` | The pull request is closed or merged. |
 | `unknown-feedback-item` | An id is not in the current listing. The refusal names only an id of the listed shape. |
 | `bad-request` | No item, a repeated item or more than 20 items. |
@@ -7558,7 +7558,9 @@ refusing them:
 
 - HEAD must continue the certified commit, and the pull request's head must be the certified commit or HEAD.
 - An adopted merge must be an update merge (§9.1, "Update merges"), checked against the tip of origin's default
-  branch. Any other merge moves the run onto another base, so the reopen refuses `head-moved`.
+  branch. Any other merge moves the run onto another base, so the reopen refuses `head-moved`. A merge that resolves a
+  conflict with the default branch is not adopted here: `next` checks it in a resolution round (see "Conflict
+  resolutions after the certificate" below). The refusal names that action.
 - The round record keeps `base`, the certified commit. It adds `head`, HEAD at the reopen, and `adopted`: up to 50
   `{sha, subject}` entries, oldest first, with scrubbed subjects. Commits that origin's default branch holds are not
   adopted.
@@ -7611,6 +7613,52 @@ A picked `finding` item reopens the run for one of its own review findings. The 
 - The `pullRequest.feedbackRounds` limit and the `head-moved` and `pull-request-closed` refusals apply unchanged.
 
 The [decision on single-pass review](decisions/single-pass-review.md) gives the reasons.
+
+##### Conflict resolutions after the certificate
+
+The pull request of a certified run can get a merge conflict with the default branch. The author resolves it by a
+merge of the default branch or by a rebase, and pushes. A **conflict resolution** is the difference between what git
+merged on its own and what the author committed (§9.1, "Conflict resolutions"). The run keeps its review: the core
+checks only the resolution.
+
+| Tier | The resolution | What happens |
+|---|---|---|
+| `mechanical` | Each conflicted hunk takes one side verbatim, or both sides in either order. Every other file equals git's merge | The gate carries the certificate with plain git. No local step runs |
+| `edited` | It writes new lines in a conflicted file, or edits a file of the certified change that has no conflict | A merge takes a resolution round, which checks only the resolution. A rebase does not: it rewrote the run's own commits, which the run's evidence names. The author puts the branch back at the certified commit and merges the default branch instead |
+| `outside` | It also changes a file that is neither conflicted nor part of the certified change | It is not a resolution. The owner asks for a feedback round, which refuses `head-moved` for the merge, or starts a new run |
+
+A **resolution round** starts when the agent calls `next` for the finished run on its branch, and HEAD is a merge
+that holds an `edited` resolution of the certified commit. The gate's finding names that command. The round needs the run's
+`pull-request.json` and a clean working tree; otherwise `next` leaves the run finished. The core:
+
+1. Appends a `resolution` statement after the certificate, written by the run (§9.2). Its subject is HEAD. Its
+   evidence entry `resolution` holds the resolution record `adlc.resolution/1`: `run`, `certified` (the certified
+   commit), `commit` (the resolution commit, which is HEAD), `kind` (`merge`), `diff` (the hash of the
+   resolution diff), `defaultTip`, `head` and `round`, the round record below.
+2. Writes the round record as a feedback round does, with no items, `base` the certified commit, `head` HEAD,
+   `replay` git's merged tree with its conflict markers, `defaultTip` and `resolution`. It moves the local
+   `refs/remotes/origin/<default branch>` forward to `defaultTip`, as an update-merge round does.
+3. Queues `build`, then `static-checks`, `mutation` and `review` when the run's schedule held them, then the
+   `pull-request` tail when the schedule held it. It queues no `test-first`, no `second-opinion` and no
+   `plan-approval`: the plan approval stands.
+4. Logs a `resolution-round` event with `by: run`, the resolution commit and its `kind`.
+
+The round's checks look only at the resolution:
+
+- `build` only reruns the scoped test commands and the Appendix checks. It dispatches no builder. When a check fails,
+  the agent dispatches the builder to fix it, as after review.
+- `review` starts its reopened round at `replay`, so its diff is the resolution diff. It has one reviewer,
+  `correctness`. A finding that the verifier confirms goes to the owner as the `handover-review` question,
+  never to a fixer. An accept keeps the resolution and lists the findings as not fixed.
+- `mutation` keeps only the changed lines that also differ from `replay`: the lines that the resolution added.
+  The run folder file `mutation-line-base` names that tree for the round.
+- After the last checked step, the core writes a new certificate and pushes the branch to the same pull request.
+  The round does not count against `pullRequest.feedbackRounds`.
+
+A resolution round that stops after its statement is signed completes at the next `next`, `done` or `status`, as a
+feedback round does. The end-to-end check is
+`an_edited_conflict_resolution_takes_a_resolution_round_and_passes_gate` in
+[`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
 
 The [reopen vectors](../conformance/vectors/feedback/reopen.jsonl) pin the item choice. The end-to-end check is
 `feedback_round_reopens_a_certified_run_and_passes_gate` in
@@ -20809,9 +20857,41 @@ Where an update merge changes what the core does:
 | `done` in an open run | The branch push skips with `deferred: "update-merge"` ("The run branch at done" above). |
 | Close | The core writes a merge of the certified commit and `M`, and pushes it fast-forward (§9.3, "The run branch"). |
 | A feedback round | The reopen adopts update merges after the certificate (§6, "Commits made after the certificate"). |
+| A conflict | A merge or a rebase that resolves a conflict is no update merge. See "Conflict resolutions" below. |
 
 The certificate stays valid through an update merge. Its patch id comes from the current merge base, and a clean merge
 of the base branch keeps it (§9.2, "Subject and patch id").
+
+#### Conflict resolutions
+
+A **conflict resolution** brings a certified change onto a newer default-branch commit where git could not finish
+on its own. [`resolution.rs`](../crates/adlc-evidence/src/resolution.rs) holds the one check that the gate and the
+core use. With `C` the certified commit, `H` the head and `T` the tip of origin's default branch, `H` holds a
+resolution in one of two forms:
+
+- **A merge.** `H` has two parents. The first holds `C`, with only update merges after it. The second is in `T`'s
+  history. `git merge-tree --write-tree` of the two parents conflicts.
+- **A rebase.** `H` does not hold `C` and has no merge after its merge base with `T`. That merge base is newer than
+  the merge base of `C` and `T`. The replay of the certified change onto it, `git merge-tree --write-tree
+  --merge-base <old merge base> <new merge base> C`, conflicts.
+
+A clean merge or replay is no resolution: "Update merges" and the patch id cover it. A clone that configures a merge
+driver has none. Git's tree of the merge or the replay, with its conflict markers, is the **merged tree**. The
+**resolution diff** is `git diff` from the merged tree to `H`'s tree, with full object ids and binary data; it is
+what `git show --remerge-diff` shows for a merge. Its hash is `sha256:` and the hex SHA-256 of those bytes.
+
+The tier of the resolution:
+
+- `mechanical`: each conflicted file takes, in each conflicted hunk, the first side, the second side, or both sides
+  in either order, and keeps git's text around the hunks. A conflict without markers, such as a modify and delete,
+  takes one side's version. Every file without a conflict equals the merged tree.
+- `edited`: a conflicted file is not mechanical, or a file of the certified change without a conflict differs from
+  the merged tree. The certified change's files are the paths that differ between `C` and its merge base with `T`.
+- `outside`: any other file differs from the merged tree.
+
+The gate carries the certificate through a `mechanical` resolution at the head (§10, "Conflict resolutions"). An
+`edited` merge takes a resolution round (§6, "Conflict resolutions after the certificate"). The
+[resolution vectors](../conformance/vectors/evidence/resolution.jsonl) pin each tier for a merge and for a rebase.
 
 ### 9.2 A statement
 
@@ -20899,9 +20979,11 @@ A statement with `fix-reverted` has one evidence entry named `fix-reverted`: `{"
 - `previous` is `null` for the root statement. Each later statement names the SHA-256 of the preceding statement's
   exact stored bytes, including its newline.
 - A closing statement (`certificate` or `minimal`) must be last. The one exception is a `certificate` that a
-  `feedback-round` statement directly follows. Otherwise the check refuses `closing-not-last`.
+  `feedback-round` or a `resolution` statement directly follows. Otherwise the check refuses `closing-not-last`.
 - A `feedback-round` statement directly follows a `certificate`, passes and has exactly one evidence entry, named
   `feedback-round`. Otherwise the check refuses `bad-feedback-round`.
+- A `resolution` statement directly follows a `certificate`, passes and has exactly one evidence entry, named
+  `resolution`. Otherwise the check refuses `bad-resolution`. The `statements.resolution-*` vectors pin it.
 
 #### Kinds of statement
 
@@ -20922,6 +21004,10 @@ A person's `adlc-next move` (§7.1) adds a `base-move` statement. It marks a bou
 - The chain check refuses any other shape as `bad-base-move`. The `statements.base-move*` vectors pin it.
 - Only a person writes a `base-move` statement. Another actor's is evidence only, with the reason
   `base-move-not-by-person` (§9.3). The `signing.identity.*-base-move` vectors pin it.
+
+A resolution round (§6, "Conflict resolutions after the certificate") adds a `resolution` statement after the
+certificate. The run writes it: it decides nothing for a person. Its evidence entry `resolution` names the
+resolution record. The round's checked steps follow it, and a new `certificate` closes the chain again.
 
 A person's feedback round (§6) adds a `feedback-round` statement after the certificate. Its evidence entry
 `feedback-round` names the round record. The round's checked steps follow it, and a new `certificate` closes the
@@ -20964,7 +21050,9 @@ certificate.
   present.
 
 `patchId` is git's whitespace-exact patch id of the diff between the merge base and the head: `git patch-id
---verbatim`. It needs git 2.39 or later. Only a hand-resolved conflict needs a review of the difference.
+--verbatim`. It needs git 2.39 or later. A hand-resolved conflict changes the patch id. A mechanical resolution
+carries the certificate with no review, and an edited one takes a resolution round that reviews only the resolution
+diff (§9.1, "Conflict resolutions").
 
 - The patch id ignores line numbers and file order. So a clean rebase, or a merge of the base branch, keeps the
   certificate valid.
@@ -22258,7 +22346,29 @@ A pull request that changes only exempt paths also skips steps 2 to 4 (see "Exem
   round's statements replace the earlier ones of the same step.
 - So the gate judges only the last certificate. An earlier certificate never covers the head of a later round: until
   the round's own certificate exists, the check fails. The
-  [feedback round vectors](../conformance/vectors/gate/feedback-round.jsonl) pin this rule.
+  [feedback round vectors](../conformance/vectors/gate/feedback-round.jsonl) pin this rule. The same holds for a
+  resolution round.
+
+#### Conflict resolutions
+
+When the last certificate's patch id differs from the head's, the gate looks for a conflict resolution at the head
+(§9.1, "Conflict resolutions"), against the base of the pull request:
+
+- `mechanical`: the certificate carries. The statements whose patch id is the certificate's count for the head, and
+  after a rebase, the head stands for the rewritten certified commit. The comment says `Certificate carried through
+  conflict resolution at <sha> (mechanical).`
+- `edited`: a finding says that the resolution writes new lines and names `adlc-next next` on the run's branch. For a
+  rebase, the finding names a merge of the default branch instead.
+- `outside`: a finding says that the resolution changes other files and names a feedback round or a new run.
+
+The gate checks each `resolution` statement: its record names the certified commit of the certificate before it,
+its resolution commit is in the head's history, and the resolution that the commit holds against the record's
+`defaultTip` is not `outside` and has the recorded diff hash. Otherwise a finding says that the resolution round does
+not hold. When the round's certificate closes the chain, the comment says `Certificate carried through conflict
+resolution at <sha> (resolution round).` A rebase whose certified commit the clone no longer holds cannot be checked,
+so its certificate does not carry. The check is
+`a_conflict_resolution_carries_the_certificate_only_when_it_is_mechanical` in
+[`gate.rs`](../crates/adlc-gate/tests/it/gate.rs).
 - Not built yet: the gate accepts statements written by any tool version that the release channel has published.
 
 #### Output
