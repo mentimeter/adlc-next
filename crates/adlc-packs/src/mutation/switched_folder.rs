@@ -82,6 +82,7 @@ fn is_switched_folder(dir: &Path) -> bool {
 
 /// The real place of the system temporary folder.
 fn temp_folder() -> PathBuf {
+    // scratch: allow: reads the place of the temp folder to find the core's own folders there.
     let temp = std::env::temp_dir();
     temp.canonicalize().unwrap_or(temp)
 }
