@@ -52,9 +52,11 @@ The first plan approval prompt lists every planned file, one bullet each, so a l
 
 - Test: [`crates/adlc-core/src/approval_request.rs`](https://github.com/mentimeter/adlc-next/blob/da0c58ec48e512c8142ec279ad9ca4cf87f9c1a7/crates/adlc-core/src/approval_request.rs#L714-L761): `scope_line_reads_each_case` replaces `what_changes_lists_and_links_the_change_itself`. One row per case in the issue's table, plus rows for a snapshot under a test folder (counts as a test), files under `fixtures` (count as fixtures), a top-level entry, a one-folder entry, a tie in area counts sorted by name, an empty scope (`None`), and 200 entries that give one line with no newline.
 - Test: [`crates/adlc-core/tests/it/plan_review.rs`](https://github.com/mentimeter/adlc-next/blob/da0c58ec48e512c8142ec279ad9ca4cf87f9c1a7/crates/adlc-core/tests/it/plan_review.rs#L1039-L1085): `off_keeps_the_approval_packet` expects ``Can change any file under `src`.`` in place of the list, with the spec link after it.
-- Unchanged: these tests already cover behavior that must stay the same.
-  - [`crates/adlc-core/src/approval_request.rs`](https://github.com/mentimeter/adlc-next/blob/da0c58ec48e512c8142ec279ad9ca4cf87f9c1a7/crates/adlc-core/src/approval_request.rs#L763-L800): `the_planned_signals_line_groups_paths_by_signal`.
-  - [`crates/adlc-core/src/approval_request.rs`](https://github.com/mentimeter/adlc-next/blob/da0c58ec48e512c8142ec279ad9ca4cf87f9c1a7/crates/adlc-core/src/approval_request.rs#L660-L712): `the_plan_summary_never_cuts_the_spec`.
+- Unchanged: `crates/adlc-core/src/approval_request.rs`: `the_planned_signals_line_groups_paths_by_signal` and `the_plan_summary_never_cuts_the_spec` keep covering the signals line and the added list.
+- Unchanged: the names only match words in unrelated test names in the mutation packs; the plan does not touch them.
+  - `crates/adlc-packs/tests/it/mutation_coverage.rs`
+  - `crates/adlc-packs/tests/it/mutation_switched.rs`
+  - `crates/adlc-packs/tests/support/mutation_step_packs.rs`
 
 ### Checks
 
