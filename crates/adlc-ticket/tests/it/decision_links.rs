@@ -1,4 +1,5 @@
 //! Runs `conformance/vectors/planning/decision-links.jsonl`: how the core checks the link of
+// Measurement only: a throwaway line for a CI timing run.
 //! an answer to the spec (contract section 3).
 use adlc_conformance::{fixture::Scratch, vectors};
 use adlc_ticket::{
