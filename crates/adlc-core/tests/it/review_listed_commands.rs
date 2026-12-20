@@ -128,6 +128,7 @@ impl Fixture {
                     pending_decisions: vec![],
                     staged: vec![],
                     design_changes: false,
+                    resolution: false,
                 },
                 Kind::for_step(step),
             )

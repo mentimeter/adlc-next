@@ -177,6 +177,13 @@ fn frozen_path_rows() {
         let validate = |reply: &str| adlc_packs::related_plan::parse(reply, &tree, Some(&paths));
         let first = select(dir, &request, &empty, None, validate).unwrap_err();
         assert_eq!(first.code, "judge-dispatch", "{label}");
+        // The task names the tree to copy and each path that the plan must list.
+        assert!(first.next.contains(&tree), "{label}: {first:?}");
+        assert_eq!(
+            first.next.contains("[\"tests/frozen.rs\"]"),
+            required,
+            "{label}: {first:?}"
+        );
         let id = packet_id(dir);
         // The reply deliberately names another test, not the frozen path.
         let reply = json!({"schema":"adlc.related-tests/1", "tree":tree,
@@ -527,10 +534,11 @@ fn subagent_hand_back_rows() {
         assert!(state().questions.is_empty());
         assert_eq!(state().nudges.get("build"), None);
     }
-    // The main agent can call done while the builder still holds the run. The refusal
-    // rolls adoption back, but its judge offer belongs to the main agent.
+    // The main agent can call done while the builder still holds the run. It takes
+    // the run back so the judge's bounded wait works without an intervening next.
     let direct = scenario.ask_as("main-agent", "done", json!({}));
     assert_eq!(direct["refusal"]["dispatch"]["role"], "judge", "{direct}");
+    assert_eq!(state().session, "main-agent");
     let offer: Value =
         serde_json::from_slice(&fs::read(dir.join("dispatch-wait.json")).unwrap()).unwrap();
     assert_eq!(offer["holder"], "main-agent", "{offer}");
@@ -540,8 +548,9 @@ fn subagent_hand_back_rows() {
         json!({"parentSession":null,"tool":"task","args":{"prompt":"Pick tests"}}),
     );
     assert_eq!(call["decision"], "allow", "{call}");
-    scenario.ask_as("main-agent", "next", json!({}));
-    for _ in 0..5 {
+    let waiting = scenario.ask_as("main-agent", "turn-ended", json!({"harness":"opencode"}));
+    assert!(waiting["wakeAfterMs"].as_u64().is_some(), "{waiting}");
+    for _ in 0..4 {
         scenario.ask_as("main-agent", "turn-ended", json!({"harness":"opencode"}));
         assert!(state().questions.is_empty());
         assert_eq!(state().nudges.get("build"), None);

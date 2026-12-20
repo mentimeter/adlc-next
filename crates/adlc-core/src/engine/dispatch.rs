@@ -774,6 +774,22 @@ impl Engine {
         } else {
             false
         };
+        // `next` on a certified run whose branch holds an edited conflict resolution opens a
+        // resolution round (contract §6, "Conflict resolutions after the certificate").
+        let recovered = recovered
+            || if op == "next" && self.eval.is_none() && st.status == state::RunStatus::Finished {
+                match state::with_nonblocking_run_locks(|| {
+                    crate::resolution_round::start(&repo, &st.run, &self.table)
+                }) {
+                    Ok(opened) => opened,
+                    Err(error) if error.code == "run-busy" => {
+                        return self.view_wait(op, &repo, &st, &session);
+                    }
+                    Err(error) => return Err(error),
+                }
+            } else {
+                false
+            };
         let st = if recovered {
             state::load(&repo.common_dir, &st.run)?
         } else {
@@ -1316,16 +1332,26 @@ impl Engine {
             // "Settings for one run"). Eval runs keep their settings and log each change as dropped.
             "next" => {
                 let parsed = crate::run_settings::parse(obj);
-                let lines = if st.eval {
-                    let dir = crate::state::run_dir(&repo.common_dir, &st.run);
-                    crate::run_settings::drop_in_eval(&dir, &parsed, &[]);
-                    vec![]
+                // The owner's words can release the hold of a finished run's pull request: the
+                // run reopens at `pull-request` only (contract §6, "`pull-request`: a held pull
+                // request").
+                let released = if crate::pull_request_step::release::asked(&st, &parsed) {
+                    crate::pull_request_step::release::reopen(&repo, &mut st, &self.table)
                 } else {
-                    crate::run_settings::apply(&repo, &mut st, &parsed, Some(&self.table))
+                    Ok(())
                 };
-                self.packet(&st, &repo).map(|mut reply| {
-                    crate::run_settings::add_notices(&mut reply, &lines);
-                    reply
+                released.and_then(|()| {
+                    let lines = if st.eval {
+                        let dir = crate::state::run_dir(&repo.common_dir, &st.run);
+                        crate::run_settings::drop_in_eval(&dir, &parsed, &[]);
+                        vec![]
+                    } else {
+                        crate::run_settings::apply(&repo, &mut st, &parsed, Some(&self.table))
+                    };
+                    self.packet(&st, &repo).map(|mut reply| {
+                        crate::run_settings::add_notices(&mut reply, &lines);
+                        reply
+                    })
                 })
             }
             "done"
@@ -1509,9 +1535,20 @@ impl Engine {
             }
             result => result,
         };
+        let selection_handoff = rolls_back
+            && op == "done"
+            && st.open == original.open
+            && original.root_session.as_deref() == Some(session.as_str())
+            && result.as_ref().is_err_and(|refusal| {
+                refusal.code == "judge-dispatch" && refusal.dispatch.is_some()
+            })
+            && self.open_step(&original, &repo).is_some_and(|step| {
+                crate::related_handoff::pending(&dir, step.id, original.open).unwrap_or(false)
+            });
         if rolls_back {
             // A missing dispatch packet must not consume the verb or session adoption.
-            // Persist the original state, but still log the request and its refusal.
+            // A selection judge offered to the main agent is the exception: that agent must
+            // hold the run while it waits, so an abandoned judge can reach the owner.
             let close = st.close.take();
             let counted = std::mem::replace(&mut st, original);
             // A refused close must not revive the previous pass on rollback.
@@ -1535,7 +1572,12 @@ impl Engine {
                 st.questions = saved.questions;
                 st.waiting_for = saved.waiting_for;
             }
-            adopted = None;
+            if selection_handoff {
+                st.include_session(&repo.common_dir, &session);
+                st.session.clone_from(&session);
+            } else {
+                adopted = None;
+            }
         }
         let uncertain_io = result
             .as_ref()

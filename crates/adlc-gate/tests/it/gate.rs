@@ -3100,6 +3100,122 @@ fn clean_rebase_with_pruned_subjects_passes() {
     assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
 }
 
+/// A certified pull request whose author resolves a conflict with the default branch, by a
+/// merge or a rebase. A mechanical resolution carries the certificate, and the comment names
+/// the resolution commit. One with a new line needs a resolution round (contract §9.1,
+/// "Conflict resolutions").
+#[test]
+fn a_conflict_resolution_carries_the_certificate_only_when_it_is_mechanical() {
+    const CHANGE: &str = "fn answer() -> u8 { 42 }\n";
+    const MAIN: &str = "fn answer() -> u8 { 41 }\n";
+    let standard = Fixture::standard();
+    for (name, rebase, resolved, verdict, says, extra) in [
+        (
+            "merge takes the change",
+            false,
+            CHANGE,
+            Verdict::Pass,
+            "Certificate carried through conflict resolution at",
+            None,
+        ),
+        (
+            "merge takes both sides",
+            false,
+            "fn answer() -> u8 { 41 }\nfn answer() -> u8 { 42 }\n",
+            Verdict::Pass,
+            "(mechanical)",
+            None,
+        ),
+        (
+            "merge writes a new line",
+            false,
+            "fn answer() -> u8 { 43 }\n",
+            Verdict::Fail,
+            "writes new lines, so the certificate does not carry; run adlc-next next",
+            None,
+        ),
+        (
+            "rebase takes the change",
+            true,
+            CHANGE,
+            Verdict::Pass,
+            "Certificate carried through conflict resolution at",
+            None,
+        ),
+        (
+            "rebase writes a new line",
+            true,
+            "fn answer() -> u8 { 43 }\n",
+            Verdict::Fail,
+            "merge the default branch instead, then run adlc-next next",
+            None,
+        ),
+        (
+            "merge also edits a certified file without a conflict",
+            false,
+            CHANGE,
+            Verdict::Fail,
+            "redo the merge with only the conflict resolution",
+            Some((
+                "tests/behavior.rs",
+                "#[test] fn behavior() { assert!(true); }\n",
+            )),
+        ),
+    ] {
+        let mut f = standard.copy();
+        f.chain(None, None, true);
+        let old_base = f.base.clone();
+        git(
+            &f.repo.0,
+            &["checkout", "--quiet", "-b", "synthetic-base", &old_base],
+        );
+        f.base = f.repo.commit("src.rs", MAIN);
+        git(&f.repo.0, &["checkout", "--quiet", "main"]);
+        let started = if rebase {
+            repo::output(
+                &f.repo.0,
+                &["rebase", "--quiet", "--onto", &f.base, &old_base],
+                &[],
+            )
+        } else {
+            repo::output(
+                &f.repo.0,
+                &["merge", "--quiet", "--no-ff", "--no-edit", "synthetic-base"],
+                &[],
+            )
+        };
+        assert!(!started.status.success(), "{name}: the two conflict");
+        std::fs::write(f.repo.0.join("src.rs"), resolved).unwrap();
+        git(&f.repo.0, &["add", "--", "src.rs"]);
+        if let Some((path, text)) = extra {
+            std::fs::write(f.repo.0.join(path), text).unwrap();
+            git(&f.repo.0, &["add", "--", path]);
+        }
+        if rebase {
+            git(
+                &f.repo.0,
+                &["-c", "core.editor=true", "rebase", "--continue"],
+            );
+        } else {
+            git(&f.repo.0, &["commit", "--quiet", "--no-edit"]);
+        }
+        f.head = git(&f.repo.0, &["rev-parse", "HEAD"]);
+        let r = f.report(Mode::Enforce);
+        assert_eq!(r.verdict, verdict, "{name}: {}", r.text);
+        assert!(r.text.contains(says), "{name}: {}", r.text);
+        if verdict == Verdict::Pass {
+            assert!(
+                r.text.contains(&format!(
+                    "carried through conflict resolution at `{}` (mechanical)",
+                    f.head
+                )),
+                "{name}: {}",
+                r.text
+            );
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn failed_verbatim_patch_id_names_git_upgrade() {

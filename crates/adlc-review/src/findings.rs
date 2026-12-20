@@ -72,6 +72,11 @@ fn normalized(text: &str) -> String {
         .join(" ")
         .to_lowercase()
 }
+/// Whether two findings make the same claim about the same file: the same path and normalized
+/// text. The line can differ, because a later change can move the text.
+pub(crate) fn same_claim(one: &Finding, other: &Finding) -> bool {
+    one.path == other.path && normalized(&one.text) == normalized(&other.text)
+}
 /// Merge findings with the same path, line and normalized text into the first of them.
 /// The merged finding keeps the highest severity and lists every other source in `merged`.
 /// Order and all other findings stay as given.

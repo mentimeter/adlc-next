@@ -147,8 +147,9 @@ pub(super) fn feedback_rounds(
 
 /// The outcome of one step's review findings, from its saved state: its reviewer rounds, its
 /// reverted fixes and, for each reviewer, the findings that it raised and what became of them.
-/// A count of zero is left out.
-fn review_outcome(kind: Kind, mut state: State) -> Value {
+/// A count of zero is left out. A finding that left its group, because a later fix changed it or a
+/// feedback round fixed it (`fixed`), counts in no group, as in the run record's lists.
+fn review_outcome(kind: Kind, mut state: State, fixed: &[String]) -> Value {
     state.adopt_follow_ups(kind);
     let all: Vec<_> = state.history.iter().chain(&state.results).collect();
     let mut reviewers = BTreeMap::<&str, BTreeMap<&str, u64>>::new();
@@ -166,7 +167,11 @@ fn review_outcome(kind: Kind, mut state: State) -> Value {
             }
         }
     }
-    for entry in &state.unfixed {
+    for entry in state
+        .unfixed
+        .iter()
+        .filter(|entry| entry.fixed_in.is_none() && !fixed.contains(&entry.id))
+    {
         let key = match entry.group {
             Group::NotFixed => "notFixed",
             Group::Disputed => "disputed",
@@ -206,11 +211,12 @@ fn review_outcome(kind: Kind, mut state: State) -> Value {
 /// The outcome of the findings of `review` and then `second-opinion`. A step without a saved
 /// state, or with one that cannot be read, has no entry.
 pub(super) fn findings(dir: &Path) -> Vec<Value> {
+    let fixed = crate::review_findings::fixed(dir);
     [Kind::Review, Kind::SecondOpinion]
         .into_iter()
         .filter_map(|kind| {
             let state = adlc_review::state::load_kind(dir, kind).ok().flatten()?;
-            Some(review_outcome(kind, state))
+            Some(review_outcome(kind, state, &fixed))
         })
         .collect()
 }

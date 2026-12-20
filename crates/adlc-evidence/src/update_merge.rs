@@ -154,7 +154,7 @@ fn merge_tree(
 }
 
 /// Whether clone config names a merge driver, a program that `merge-tree` would run.
-fn merge_drivers(repo: &Path) -> Result<bool, Error> {
+pub(crate) fn merge_drivers(repo: &Path) -> Result<bool, Error> {
     let out = git::output(
         repo,
         &[

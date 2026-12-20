@@ -423,6 +423,16 @@ pub fn check_statements(
                 "a feedback-round must pass, directly follow a certificate and carry one feedback-round evidence entry",
             ));
         }
+        if st.predicate.step == crate::RESOLUTION_STEP
+            && (previous_step.as_deref() != Some("certificate")
+                || st.predicate.result != crate::StepResult::Pass
+                || !crate::resolution_evidence(&st.predicate.evidence))
+        {
+            return Err(invalid(
+                "bad-resolution",
+                "a resolution must pass, directly follow a certificate and carry one resolution evidence entry",
+            ));
+        }
         // A move onto a newer base follows a plan approval and opens no closed chain.
         if st.predicate.step == crate::BASE_MOVE_STEP
             && (st.predicate.result != crate::StepResult::Pass
@@ -438,15 +448,16 @@ pub fn check_statements(
         if st.predicate.step == "plan-approval" && st.predicate.result == crate::StepResult::Pass {
             approved = true;
         }
-        // Only a feedback round reopens a certificate; it must follow it directly.
+        // Only a feedback round or a resolution round reopens a certificate; it must follow it
+        // directly.
         if closing(&st.predicate.step)
             && i + 1 != statements.len()
             && (st.predicate.step != "certificate"
-                || next_step(&statements[i + 1]).as_deref() != Some(crate::FEEDBACK_ROUND_STEP))
+                || !next_step(&statements[i + 1]).is_some_and(|step| crate::reopens(&step)))
         {
             return Err(invalid(
                 "closing-not-last",
-                "a closing statement must be last, unless a feedback-round follows a certificate",
+                "a closing statement must be last, unless a feedback-round or a resolution follows a certificate",
             ));
         }
         previous_step = Some(st.predicate.step.clone());
@@ -793,8 +804,7 @@ fn append_statement(
     let parent = entries.last().map(|e| e.0.as_str());
     if let Some((commit, bytes)) = entries.last() {
         let last = statement::decode(commit, bytes)?;
-        let reopens =
-            last.predicate.step == "certificate" && st.predicate.step == crate::FEEDBACK_ROUND_STEP;
+        let reopens = last.predicate.step == "certificate" && crate::reopens(&st.predicate.step);
         if closing(&last.predicate.step) && !reopens {
             return Err(invalid(
                 commit,

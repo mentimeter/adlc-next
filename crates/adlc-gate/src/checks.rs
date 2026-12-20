@@ -95,6 +95,7 @@ fn statement_kind(step: &str) -> bool {
                 | "certificate"
                 | adlc_evidence::WAIVER_STEP
                 | adlc_evidence::FEEDBACK_ROUND_STEP
+                | adlc_evidence::RESOLUTION_STEP
                 | adlc_evidence::BASE_MOVE_STEP
         )
 }
@@ -155,6 +156,9 @@ pub(crate) struct Checked {
     /// The owner's countersignature that holds for the closing statement: the id of its
     /// decision and the closing statement commit (contract §10, "Owner countersignature").
     pub countersigned: Option<(String, String)>,
+    /// The commit of a conflict resolution that carries the certificate, and how: by the
+    /// mechanical check or by a resolution round (contract §9.1, "Conflict resolutions").
+    pub carried: Option<(String, &'static str)>,
 }
 
 /// Plan approvals from this time on must carry `approved-checks`. The tool
@@ -623,18 +627,20 @@ pub(crate) fn check(
         .iter()
         .map(|statement| (statement.predicate.step.as_str(), statement))
         .collect();
-    // A feedback round reopens the run. An earlier certificate does not cover it:
-    // until the round's own certificate exists, the check fails (§10).
+    // A feedback round or a resolution round reopens the run. An earlier certificate does not
+    // cover it: until the round's own certificate exists, the check fails (§10).
     if let Some(round) = statements
         .iter()
-        .rposition(|statement| statement.predicate.step == adlc_evidence::FEEDBACK_ROUND_STEP)
+        .rposition(|statement| adlc_evidence::reopens(&statement.predicate.step))
         && !statements[round + 1..]
             .iter()
             .any(|statement| statement.predicate.step == "certificate")
     {
-        findings.push(
-            "The last feedback round has no certificate; finish the round's steps so the run publishes its certificate.".into(),
-        );
+        findings.push(if statements[round].predicate.step == adlc_evidence::RESOLUTION_STEP {
+            "The last resolution round has no certificate; run adlc-next next on the run's branch to finish the round's steps.".into()
+        } else {
+            "The last feedback round has no certificate; finish the round's steps so the run publishes its certificate.".into()
+        });
     }
     let change_context = adlc_evidence::Change { base, run: id };
     // The tree in which the latest passing mutation re-froze the tests it grew.
@@ -738,7 +744,55 @@ pub(crate) fn check(
         }
         _ => None,
     };
-    let expected = adlc_evidence::subject(top, head, Some(change_context))?;
+    let mut expected = adlc_evidence::subject(top, head, Some(change_context))?;
+    // A conflict resolution after the certificate (§9.1, "Conflict resolutions").
+    let mut carried = resolution_rounds(reader, top, id, &statements, head, &mut findings);
+    let mut carried_rebase = None;
+    if let Some(certificate) = latest.get("certificate")
+        && let [change] = certificate.subject.as_slice()
+        && change.digest.patch_id.is_some()
+        && change.digest.patch_id != expected.patch_id
+    {
+        let found =
+            match adlc_evidence::resolution::find(top, &change.digest.git_commit, head, base) {
+                Ok(found) => found.filter(|found| found.commit == head),
+                Err(error) => {
+                    findings.push(format!(
+                        "Cannot check a conflict resolution at the head: {error}"
+                    ));
+                    None
+                }
+            };
+        match found.as_ref().map(|found| found.tier) {
+            Some(adlc_evidence::resolution::Tier::Mechanical) => {
+                let found = found.expect("a found resolution");
+                if found.kind == adlc_evidence::resolution::Kind::Rebase {
+                    carried_rebase = change.digest.patch_id.clone();
+                }
+                expected.patch_id = change.digest.patch_id.clone();
+                carried = Some((found.commit, "mechanical"));
+            }
+            Some(adlc_evidence::resolution::Tier::Edited)
+                if found.as_ref().is_some_and(|found| {
+                    found.kind == adlc_evidence::resolution::Kind::Rebase
+                }) =>
+            {
+                findings.push(format!(
+                    "The rebase at {} writes new lines in its conflict resolution, so the certificate does not carry, and a rebase cannot take a resolution round; put the branch back at the certified commit, merge the default branch instead, then run adlc-next next on the run's branch.",
+                    report_name(head)
+                ))
+            }
+            Some(adlc_evidence::resolution::Tier::Edited) => findings.push(format!(
+                "The conflict resolution at {} writes new lines, so the certificate does not carry; run adlc-next next on the run's branch, and a resolution round checks only the resolution.",
+                report_name(head)
+            )),
+            Some(adlc_evidence::resolution::Tier::Outside) => findings.push(format!(
+                "The conflict resolution at {} also changes files without a conflict, so it is not only a resolution; redo the merge with only the conflict resolution, and make other changes in a new run.",
+                report_name(head)
+            )),
+            None => {}
+        }
+    }
     let mut express_approved = false;
     let mut approved_config_reason = false;
     // A person approved `- No new test:` in a run that is not retroactive (contract §6, "No
@@ -794,7 +848,12 @@ pub(crate) fn check(
                 report_name(&statement.predicate.step),
             ));
         }
-        let Some(subject) = matching_subject(
+        // A mechanical rebase rewrote the certified commit: its patch id names the head.
+        let carried_subject = carried_rebase
+            .as_ref()
+            .filter(|patch| digest.patch_id.as_ref() == Some(*patch))
+            .map(|_| head.to_owned());
+        let Some(subject) = (match matching_subject(
             top,
             change_context,
             head,
@@ -803,8 +862,10 @@ pub(crate) fn check(
             (statement.predicate.step == "base-proof")
                 .then(|| format!(".adlc/changes/{folder}/ticket.json"))
                 .as_deref(),
-        )?
-        else {
+        )? {
+            Some(subject) => Some(subject),
+            None => carried_subject,
+        }) else {
             findings.push(format!(
                 "Wrong subject for {}; certify a commit in this pull request's history.",
                 report_name(&statement.predicate.step)
@@ -1056,7 +1117,79 @@ pub(crate) fn check(
         visual_not_run,
         delegated,
         countersigned,
+        carried,
     })
+}
+
+/// Checks each resolution round of the chain: its record names the certificate before it, and
+/// the resolution that its commit holds is the one that the round checked. Returns the commit
+/// of the last round when its certificate closes the chain, so the comment names it.
+fn resolution_rounds(
+    reader: &dyn git::GitRead,
+    top: &Path,
+    run: &str,
+    statements: &[Statement],
+    head: &str,
+    findings: &mut Vec<String>,
+) -> Option<(String, &'static str)> {
+    let mut carried = None;
+    for (at, statement) in statements.iter().enumerate() {
+        if statement.predicate.step != adlc_evidence::RESOLUTION_STEP {
+            continue;
+        }
+        let record: Option<Value> = evidence_blob(
+            reader,
+            top,
+            run,
+            statement,
+            adlc_evidence::RESOLUTION_EVIDENCE,
+        )
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .filter(|record: &Value| record["schema"] == adlc_evidence::RESOLUTION_SCHEMA);
+        let certified = at
+            .checked_sub(1)
+            .and_then(|before| statements[before].subject.first())
+            .map(|subject| subject.digest.git_commit.clone());
+        let holds = record.as_ref().is_some_and(|record| {
+            let text = |key: &str| record[key].as_str().unwrap_or_default();
+            Some(text("certified")) == certified.as_deref()
+                && git::is_ancestor(top, text("commit"), head).unwrap_or(false)
+                && adlc_evidence::resolution::find(
+                    top,
+                    text("certified"),
+                    text("commit"),
+                    text("defaultTip"),
+                )
+                .ok()
+                .flatten()
+                .is_some_and(|found| {
+                    found.tier != adlc_evidence::resolution::Tier::Outside
+                        && found.diff == text("diff")
+                })
+        });
+        if !holds {
+            findings.push(
+                "A resolution round does not hold: its record does not name the certificate before it, or the resolution in its commit is not the one it checked; fetch the run's branch and evidence ref, or start a new run.".into(),
+            );
+            continue;
+        }
+        // Only the round that the last certificate closes carries the head.
+        let closes = statements[at + 1..]
+            .iter()
+            .position(|statement| statement.predicate.step == "certificate")
+            .map(|offset| at + 1 + offset);
+        let last = statements
+            .iter()
+            .rposition(|statement| statement.predicate.step == "certificate");
+        carried = (closes.is_some() && closes == last).then(|| {
+            let commit = record.as_ref().expect("a checked record")["commit"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            (commit, "resolution round")
+        });
+    }
+    carried
 }
 
 /// Checks the `run-grant` of the closing statement: its signature by a base grant key,

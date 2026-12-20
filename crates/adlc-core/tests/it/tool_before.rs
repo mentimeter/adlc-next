@@ -683,12 +683,20 @@ fn the_core_names_a_scratch_folder_for_a_governed_session() {
     assert_eq!(reply["decision"], "allow", "{reply}");
     assert!(std::path::Path::new(&folder).is_dir());
     // A link out of the folder, a `..` part and another place outside the repository pass too.
+    // So does content that the owner pasted into the chat, which the agent saves in a hand-off
+    // folder of the system temp folder for a new worktree (contract §7.1, "A branch with an
+    // open run").
     let other = adlc_conformance::target_scratch!("tool-before-core-scratch-out");
     std::os::unix::fs::symlink(&*other, format!("{folder}/out")).unwrap();
+    // scratch: allow: names the core's hand-off folder; it makes no test folder
+    let hand_off = std::fs::canonicalize(std::env::temp_dir())
+        .unwrap()
+        .join("adlc/handoff-1-2/pasted.png");
     for path in [
         format!("{folder}/out/notes.md"),
         format!("{folder}/../notes.md"),
         other.join("notes.md").to_string_lossy().into_owned(),
+        hand_off.to_string_lossy().into_owned(),
     ] {
         let reply = tool_before(&mut model, session, None, &path);
         assert_eq!(reply["decision"], "allow", "{path}: {reply}");

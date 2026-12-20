@@ -26,6 +26,7 @@ mod process_tree;
 mod program;
 mod refs;
 mod remote;
+pub mod resolution;
 mod retroactive;
 pub mod run_data;
 pub mod run_folder;
@@ -46,7 +47,10 @@ pub use base_move::{
     BASE_MOVE_STEP, BaseMoveRecord, FrozenFile, ReplayedCommit, after_base_move,
     base_move_evidence, regular_blobs,
 };
-pub use feedback_round::{FEEDBACK_ROUND_EVIDENCE, FEEDBACK_ROUND_STEP, feedback_round_evidence};
+pub use feedback_round::{
+    FEEDBACK_ROUND_EVIDENCE, FEEDBACK_ROUND_STEP, RESOLUTION_EVIDENCE, RESOLUTION_SCHEMA,
+    RESOLUTION_STEP, feedback_round_evidence, reopens, resolution_evidence,
+};
 pub use not_run::{NotRun, not_run};
 pub use object_id::object_id;
 pub use waiver::{WAIVABLE_STEPS, WAIVED_PREFIX, WAIVER_STEP, WaiverTarget, waived, waiver_target};

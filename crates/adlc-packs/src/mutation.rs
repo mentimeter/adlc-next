@@ -22,6 +22,36 @@ use std::{
 
 /// A fresh mutation run needs the owner's decision before it can start mutants.
 pub const RUNAWAY_CAUSE: &str = "mutation-runaway";
+/// The run-folder file that names a tree. When it exists, mutation keeps only the changed lines
+/// that also differ from that tree: a resolution round mutates only the lines that the
+/// conflict resolution added (contract §6, "Conflict resolutions after the certificate").
+pub const LINE_BASE_FILE: &str = "mutation-line-base";
+
+/// `lines` without the lines that equal the tree in [`LINE_BASE_FILE`], when the file exists.
+fn only_since_line_base<'a>(
+    ctx: &Ctx,
+    mut lines: BTreeMap<&'a String, Option<BTreeSet<usize>>>,
+) -> Result<BTreeMap<&'a String, Option<BTreeSet<usize>>>, PackError> {
+    let tree = match std::fs::read_to_string(ctx.run_dir.join(LINE_BASE_FILE)) {
+        Ok(text) => text.trim().to_owned(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(lines),
+        Err(e) => return Err(error(format!("Cannot read {LINE_BASE_FILE}: {e}."))),
+    };
+    if !adlc_evidence::object_id(&tree) {
+        return Err(error(format!(
+            "{LINE_BASE_FILE} does not name a git object."
+        )));
+    }
+    for (file, kept) in lines.iter_mut() {
+        let since = changes::changed_lines(ctx.top, &tree, file)?;
+        *kept = match (kept.take(), since) {
+            (Some(all), Some(since)) => Some(all.intersection(&since).copied().collect()),
+            (None, since) => since,
+            (all, None) => all,
+        };
+    }
+    Ok(lines)
+}
 
 fn error(message: impl Into<String>) -> PackError {
     PackError::new(
@@ -3146,6 +3176,7 @@ fn mutation_check(
             })
             .map(|file| Ok((file, changed.changed_lines(file)?)))
             .collect::<Result<BTreeMap<_, _>, PackError>>()?;
+        let lines = only_since_line_base(ctx, lines)?;
         let mut generated = Generated::default();
         // A test file that code uses can hold code that no mutant checks.
         let tests: Vec<String> = paths

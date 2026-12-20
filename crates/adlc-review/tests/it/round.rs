@@ -1024,6 +1024,12 @@ fn autofix_level_decides_what_is_verified_fixed_or_kept_as_a_follow_up() {
         let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
         assert_eq!(severities(&state.follow_ups), follow_ups, "{name}");
         let unfixed = adlc_review::state::unfixed(&repo.dir);
+        // The fix rewrote line 1, which each follow-up cites. Line 1 also stands for a whole
+        // file, so the follow-ups stay open.
+        assert!(
+            unfixed.iter().all(|(_, entry)| entry.fixed_in.is_none()),
+            "{name}: {unfixed:?}"
+        );
         assert_eq!(
             unfixed
                 .iter()
@@ -1062,6 +1068,13 @@ fn autofix_level_decides_what_is_verified_fixed_or_kept_as_a_follow_up() {
             matches!(reverted, Some(adlc_review::revert::Revert::Restored { .. })),
             "{name}: {reverted:?}"
         );
+        // The fix changed the follow-ups' line, but the revert undid it: they are open again.
+        assert!(
+            adlc_review::state::unfixed(&repo.dir)
+                .iter()
+                .all(|(_, entry)| entry.fixed_in.is_none()),
+            "{name}"
+        );
         let group = |group| {
             adlc_review::state::unfixed(&repo.dir)
                 .into_iter()
@@ -1079,6 +1092,118 @@ fn autofix_level_decides_what_is_verified_fixed_or_kept_as_a_follow_up() {
             follow_ups,
             "{name}: the level never moves them to follow-ups"
         );
+    }
+    // A follow-up that a fix changed is fixed unless a later round raises it again. Round 1
+    // raises a medium bug on line 1 and follow-ups on lines 2 and 3. The fix changes lines 1
+    // and 2, or only adds a line before line 2. Then a later change reopens review, and round 2
+    // raises the line-2 claim again or not; or a later check fails and the core reverts the fix.
+    let bug = json!({"severity":"medium","path":"src/a.rs","line":1,"text":"Synthetic bug"});
+    let touched = json!({"severity":"low","path":"src/a.rs","line":2,"text":"Name the value"});
+    let kept = json!({"severity":"low","path":"src/a.rs","line":3,"text":"Explain the rule"});
+    let changed = "ONE\nTWO\nthree\n";
+    for (name, fix, round_two, touched_fixed) in [
+        ("not raised again", changed, Some(json!([])), true),
+        (
+            "raised again",
+            changed,
+            Some(json!([touched.clone()])),
+            false,
+        ),
+        (
+            "only added lines",
+            "ONE\nadded\ntwo\nthree\n",
+            Some(json!([])),
+            false,
+        ),
+        ("the fix is reverted", changed, None, false),
+    ] {
+        let repo = Repo::default();
+        repo.write("src/a.rs", "one\ntwo\nthree\n");
+        let first = support::FixedReply(json!({"findings": [bug, touched, kept]}));
+        let second =
+            support::FixedReply(json!({ "findings": round_two.clone().unwrap_or_default() }));
+        let advance = |provider: &dyn adlc_models::Provider| {
+            step::advance_with_tests(
+                &Context {
+                    top: &repo.top,
+                    run_dir: &repo.dir,
+                    run: RUN,
+                    folder: RUN,
+                    base: &repo.base,
+                    reviewers: vec!["correctness".into()],
+                    may_write: vec!["src/**".into()],
+                    frozen: vec![],
+                    changed_checks: vec![],
+                    signals: vec!["behavior-change".into()],
+                    config: &ModelsConfig::builtin(),
+                    provider: Some(provider),
+                    autofix: Autofix::default(),
+                    covered: None,
+                },
+                step::Kind::Review,
+                true,
+                &|_, _| Ok(()),
+            )
+            .unwrap()
+        };
+        assert_eq!(advance(&first), Action::Continue, "{name}");
+        let checked: Vec<adlc_review::findings::Finding> =
+            serde_json::from_slice(&std::fs::read(repo.dir.join("review-findings.json")).unwrap())
+                .unwrap();
+        let verdicts: Vec<Value> = checked
+            .iter()
+            .map(|f| json!({"id":f.id,"verdict":"confirmed","reason":"Checked the synthetic behavior.","checked":{"paths":[f.path],"commands":[]}}))
+            .collect();
+        repo.write(
+            &format!(".adlc/changes/{RUN}/review-verdicts.json"),
+            &json!({ "verdicts": verdicts }).to_string(),
+        );
+        assert_eq!(advance(&first), Action::Continue, "{name}");
+        repo.write("src/a.rs", fix);
+        assert_eq!(advance(&first), Action::Pass, "{name}");
+        if round_two.is_some() {
+            // Round 2 reviews a change of line 2, so a reviewer can cite it again.
+            let mut lines: Vec<String> = fix.lines().map(str::to_owned).collect();
+            lines[1].push('!');
+            repo.write("src/a.rs", &(lines.join("\n") + "\n"));
+            assert_eq!(advance(&second), Action::Pass, "{name}");
+            let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+            assert_eq!(state.round, 2, "{name}");
+        } else {
+            let reverted = adlc_review::revert::revert(
+                &repo.top,
+                &repo.dir,
+                RUN,
+                RUN,
+                step::Kind::Review,
+                adlc_review::revert::Check::TestCommand,
+                adlc_review::revert::At::Proof,
+            )
+            .unwrap();
+            assert!(
+                matches!(reverted, Some(adlc_review::revert::Revert::Restored { .. })),
+                "{name}: {reverted:?}"
+            );
+        }
+        let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+        let fixed_in = |text: &str| {
+            state
+                .unfixed
+                .iter()
+                .find(|entry| entry.finding.text == text)
+                .map(|entry| entry.fixed_in.is_some())
+        };
+        assert_eq!(fixed_in("Name the value"), Some(touched_fixed), "{name}");
+        assert_eq!(fixed_in("Explain the rule"), Some(false), "{name}");
+        // A claim that round 2 raises again keeps one entry, under its first id, so the record,
+        // the finished packet and the run report list it once.
+        let named: Vec<_> = state
+            .unfixed
+            .iter()
+            .filter(|entry| entry.finding.text == "Name the value")
+            .map(|entry| entry.id.as_str())
+            .collect();
+        assert_eq!(named, ["R1"], "{name}");
     }
     // The repository default: each level, or a refusal that names the key and its fix.
     for (name, config, expected) in [

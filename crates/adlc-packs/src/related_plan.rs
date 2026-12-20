@@ -73,17 +73,40 @@ pub fn parse(
     if !tree.eq_ignore_ascii_case(expected_tree) {
         return Err("Plan tree does not match the implementation tree. Select tests again for the current tree.".into());
     }
-    let uncertainty = if object.contains_key("uncertainty") {
-        let value = text(object, "uncertainty", "Plan")?;
-        if value.len() > MAX_UNCERTAINTY_BYTES || value.chars().any(char::is_control) {
-            return Err(format!(
-                "Plan `uncertainty` must be at most {MAX_UNCERTAINTY_BYTES} bytes and contain no control characters. Fix that field."
-            ));
+    // A judge often sends close shapes: a list of strings is joined with spaces, and null or an
+    // empty list counts as no uncertainty.
+    let uncertainty = match object.get("uncertainty") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) => Some(value.clone()),
+        Some(Value::Array(items)) => Some(
+            items
+                .iter()
+                .map(|item| {
+                    item.as_str().ok_or_else(|| {
+                        "Plan `uncertainty` must be a string or a list of strings. Fix that field."
+                            .to_owned()
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?
+                .join(" "),
+        ),
+        Some(_) => {
+            return Err(
+                "Plan `uncertainty` must be a string or a list of strings. Fix that field.".into(),
+            );
         }
-        Some(value.to_owned())
-    } else {
-        None
     };
+    // A list with no text, such as `[]`, counts as no uncertainty.
+    let uncertainty = uncertainty.filter(|value| {
+        !value.trim().is_empty() || object.get("uncertainty").is_some_and(Value::is_string)
+    });
+    if let Some(value) = &uncertainty
+        && (value.len() > MAX_UNCERTAINTY_BYTES || value.chars().any(char::is_control))
+    {
+        return Err(format!(
+            "Plan `uncertainty` must be at most {MAX_UNCERTAINTY_BYTES} bytes and contain no control characters. Fix that field."
+        ));
+    }
     let commands = array(object, "commands", "Plan")?;
     if commands.len() > MAX_COMMANDS {
         return Err(format!(
@@ -377,6 +400,21 @@ mod tests {
         assert_eq!(parsed.commands[0].tests[0].path, "tests/example.rs");
         assert_eq!(parsed.commands[0].tests[0].name.as_deref(), Some("example"));
         assert_eq!(parsed.uncertainty, None);
+        // Close shapes of `uncertainty`: a list of strings is joined, and null is absent.
+        for (replacement, uncertainty) in [
+            (
+                json!(["One gap.", "Another gap."]),
+                Some("One gap. Another gap."),
+            ),
+            (json!([]), None),
+            (json!([" "]), None),
+            (Value::Null, None),
+        ] {
+            let mut value = base.clone();
+            value["uncertainty"] = replacement;
+            let parsed = parse(&value.to_string(), &expected, None).unwrap();
+            assert_eq!(parsed.uncertainty.as_deref(), uncertainty, "{value}");
+        }
         rows.push((
             "valid",
             base.to_string(),
@@ -407,6 +445,25 @@ mod tests {
                 json!("x".repeat(MAX_UNCERTAINTY_BYTES + 1)),
                 "uncertainty",
             ),
+            (
+                "uncertainty list long",
+                "uncertainty",
+                json!(["x".repeat(MAX_UNCERTAINTY_BYTES), "y"]),
+                "uncertainty",
+            ),
+            (
+                "uncertainty list control",
+                "uncertainty",
+                json!(["one\ntwo"]),
+                "uncertainty",
+            ),
+            (
+                "uncertainty list of other values",
+                "uncertainty",
+                json!(["one", 2]),
+                "uncertainty",
+            ),
+            ("uncertainty number", "uncertainty", json!(3), "uncertainty"),
         ] {
             let mut value = base.clone();
             value[field] = replacement;

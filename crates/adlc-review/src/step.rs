@@ -497,6 +497,33 @@ pub fn move_passed_tree(
     state::save_kind(run_dir, &state, kind)?;
     Ok(true)
 }
+/// The ids of the findings that a certified feedback round fixed: the `ids` of the core's
+/// `fixed-findings.json` in the run folder (contract §6, "Review: findings the run does not
+/// fix"). Empty when the file is absent or unreadable.
+fn round_fixed(run_dir: &Path) -> Vec<String> {
+    std::fs::read(run_dir.join("fixed-findings.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .filter(|record| record["schema"] == "adlc.fixed-findings/1")
+        .and_then(|record| serde_json::from_value(record["ids"].clone()).ok())
+        .unwrap_or_default()
+}
+/// The one reviewer of a resolution round.
+pub const RESOLUTION_REVIEWER: &str = "correctness";
+/// Marks the next reopened round of a passed step as a resolution round, or not: one reviewer
+/// reads only the resolution, and a confirmed finding goes to the owner, not to a fixer
+/// (contract §6, "Conflict resolutions after the certificate"). Returns whether the step has a
+/// saved state.
+pub fn set_resolution(run_dir: &Path, kind: Kind, resolution: bool) -> Result<bool> {
+    let Some(mut state) = state::load_kind(run_dir, kind)? else {
+        return Ok(false);
+    };
+    if state.resolution != resolution {
+        state.resolution = resolution;
+        state::save_kind(run_dir, &state, kind)?;
+    }
+    Ok(true)
+}
 pub fn record_dispatch_issued(dir: &Path, kind: Kind, role: &str) -> Result<()> {
     let Some(state) = state::load_kind(dir, kind)? else {
         return Ok(());
@@ -776,6 +803,7 @@ fn fresh(ctx: &StepContext) -> Result<State> {
         pending_decisions: vec![],
         staged: vec![],
         design_changes: false,
+        resolution: false,
     })
 }
 fn passed(ctx: &StepContext, state: &mut State) -> Result<Action> {
@@ -839,7 +867,7 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
     };
     // A fix gets its own reviewer choice: the reviewers of confirmed findings may not fit
     // the files that the fix changes.
-    if ctx.kind == Kind::Review && state.round > 1 {
+    if ctx.kind == Kind::Review && state.round > 1 && !state.resolution {
         let fixed = state.to.clone();
         let commit = pin_snapshot(ctx, state, &fixed)?;
         for id in crate::choose::for_fix(ctx.top, ctx.base, &state.from, &fixed, &commit)? {
@@ -1597,12 +1625,39 @@ fn conclude(ctx: &StepContext, state: &mut State) -> Result<Action> {
             state.rule_actions.push(action);
         }
     }
+    // A follow-up that a fix changed, and that this round raises again, is still open.
+    for entry in &mut state.unfixed {
+        if entry.fixed_in.is_some()
+            && findings
+                .iter()
+                .any(|finding| crate::findings::same_claim(finding, &entry.finding))
+        {
+            entry.fixed_in = None;
+        }
+    }
     // Findings below the run's autofix level become follow-ups. The verifier and the fixer
     // see only the others.
     let (findings, below): (Vec<_>, Vec<_>) = findings
         .into_iter()
         .partition(|f| state.autofix.covers(f.severity));
     for finding in below {
+        // A claim that an earlier round left as a follow-up keeps that entry and its id. The
+        // entry takes this round's finding, so its line and tree point at the current text.
+        let tree = state.to.clone();
+        // A finding that a certified feedback round fixed keeps its record: its id stays fixed.
+        let fixed = round_fixed(ctx.run_dir);
+        if let Some(entry) = state.unfixed.iter_mut().find(|entry| {
+            entry.group == state::Group::FollowUp
+                && !fixed.contains(&entry.id)
+                && entry.finding.id != finding.id
+                && crate::findings::same_claim(&finding, &entry.finding)
+        }) {
+            let earlier = std::mem::replace(&mut entry.finding, finding.clone());
+            entry.tree = Some(tree);
+            entry.fixed_in = None;
+            // The list of follow-ups names the entry by its finding, so it takes the new one too.
+            state.follow_ups.retain(|f| f.id != earlier.id);
+        }
         state.name_unfixed(ctx.kind, state::Group::FollowUp, &finding, None);
         if !state.follow_ups.iter().any(|f| f.id == finding.id) {
             state.follow_ups.push(finding);
@@ -1915,6 +1970,19 @@ fn settle(
         pin_snapshot(ctx, state, &after)?;
         return Ok(Action::Pass);
     }
+    // A resolution round asks the owner: a true finding in a conflict resolution is the
+    // author's to fix. An accept leaves the findings not fixed.
+    if state.resolution {
+        state.fix_after_accept = true;
+        let count = state.confirmed.len();
+        return owner(
+            ctx,
+            state,
+            &format!(
+                "The resolution review confirmed {count} finding(s) in the conflict resolution. The author can fix the resolution in a new merge. Answer accept to keep this resolution and list the findings as not fixed on the pull request."
+            ),
+        );
+    }
     state::write(
         ctx.run_dir,
         &ctx.kind.file("-findings.json"),
@@ -2009,6 +2077,8 @@ fn fix(ctx: &StepContext, state: &mut State) -> Result<Action> {
         }
     }
     leave_for_owner(ctx.kind, state, &left);
+    // Best effort: a diff that git cannot give leaves the follow-ups open.
+    mark_fixed_follow_ups(ctx, state, &after);
     // Until the core's checks prove the fix, the core can revert it to the reviewed tree.
     // A revert makes only the findings of the fix not fixed.
     state.pending_fix = state
@@ -2060,6 +2130,54 @@ fn fix(ctx: &StepContext, state: &mut State) -> Result<Action> {
     state.phase = Phase::Passed;
     Ok(Action::Pass)
 }
+/// Marks each follow-up whose cited line this fix changes as fixed in the reviewed tree. Only a
+/// follow-up whose file is the same in its own tree and in the reviewed tree counts, so its line
+/// still points at the text that the reviewer read. A finding on line 1, which also stands for
+/// a whole file, never counts. A later round can raise it again. A diff that git cannot give
+/// leaves the follow-up open.
+fn mark_fixed_follow_ups(ctx: &StepContext, state: &mut State, after: &str) {
+    let reviewed = state.to.clone();
+    let Ok(plain) = crate::snapshot::Plain::open(ctx.top) else {
+        return;
+    };
+    for entry in &mut state.unfixed {
+        if entry.group != state::Group::FollowUp
+            || entry.fixed_in.is_some()
+            || entry.finding.line <= 1
+        {
+            continue;
+        }
+        let Some(tree) = entry.tree.as_deref() else {
+            continue;
+        };
+        let path = entry.finding.path.as_str();
+        if tree != reviewed
+            && !plain
+                .diff(tree, &reviewed, Some(path))
+                .is_ok_and(|diff| diff.is_empty())
+        {
+            continue;
+        }
+        let Ok(diff) = plain.diff(&reviewed, after, Some(path)) else {
+            continue;
+        };
+        if changes_line(&String::from_utf8_lossy(&diff), entry.finding.line) {
+            entry.fixed_in = Some(reviewed.clone());
+        }
+    }
+}
+/// Whether a diff with no context lines changes or removes `line` of the old file. Lines that
+/// a hunk only adds do not count: they leave the cited line as it was.
+fn changes_line(diff: &str, line: u32) -> bool {
+    diff.lines()
+        .filter_map(|header| header.strip_prefix("@@ -"))
+        .filter_map(|rest| rest.split_whitespace().next())
+        .filter_map(|old| {
+            let (start, count) = old.split_once(',').unwrap_or((old, "1"));
+            Some((start.parse::<u32>().ok()?, count.parse::<u32>().ok()?))
+        })
+        .any(|(start, count)| (start..start.saturating_add(count)).contains(&line))
+}
 /// Each finding that the fixer left for the owner becomes not fixed, with its reason.
 fn leave_for_owner(kind: Kind, state: &mut State, left: &[crate::fix::Left]) {
     for entry in left {
@@ -2099,7 +2217,10 @@ pub(crate) fn clear_rerun_failure(dir: &Path, kind: Kind) -> Result<()> {
     }
 }
 fn reopen_round(state: &mut State, kind: Kind, tree: String) {
-    let reviewers = if kind == Kind::Review && !state.chosen.is_empty() {
+    // A resolution round has one reviewer, which reads only the resolution.
+    let reviewers = if state.resolution && kind == Kind::Review {
+        vec![RESOLUTION_REVIEWER.to_owned()]
+    } else if kind == Kind::Review && !state.chosen.is_empty() {
         state.chosen.iter().map(|c| c.reviewer.clone()).collect()
     } else {
         state.reviewers.clone()

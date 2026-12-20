@@ -518,16 +518,90 @@ fn scenario_with_usage(
         }));
         return;
     }
+    // The owner releases the hold of a finished real run; the run reopens at pull-request only.
+    let released = held && !eval && usage_case.is_none();
+    let release = json!({"overrides":[{"key":"pullRequest.hold","value":"false","quote":"open the pull request"}]});
     if held {
         assert!(reviewed["step"].is_null(), "{reviewed}");
         let instruction = reviewed["instruction"].as_str().unwrap();
         let expected = if eval {
             "Tell the owner the run is finished and not certified. Reason: it is an eval run, and eval runs are never certified. Its statements are also unsigned, because the eval config has no `signing.key`. The eval `pullRequest` policy is `hold`, so no pull request was opened. Next action: the owner opens a pull request from branch `change` by hand, or sets the policy to `open` and starts a new run."
         } else {
-            "Tell the owner the run is finished. Personal `pullRequest.hold` is true, so no pull request was opened. Next action: the owner opens a pull request from branch `change` by hand, or sets `pullRequest.hold` to false before the next run."
+            "Tell the owner the run is finished. Personal `pullRequest.hold` is true, so no pull request was opened. Next action: tell the owner to say \"open the pull request\" to let adlc-next open it from branch `change`."
         };
         assert!(instruction.starts_with(expected), "{reviewed}");
-    } else {
+        if eval {
+            // An eval run keeps its policy: the release changes nothing.
+            let kept = ask_with(&mut serve, "next", release.clone());
+            assert!(kept["step"].is_null(), "{kept}");
+            assert_eq!(ask(&mut serve, &mut judge, "status")["finished"], true);
+        }
+    }
+    if released {
+        // A commit after the certificate: the release refuses and names the way back.
+        let certified = git(&repo.0, &["rev-parse", "HEAD"]);
+        std::fs::write(repo.0.join("later.txt"), "later\n").unwrap();
+        git(&repo.0, &["add", "later.txt"]);
+        git(
+            &repo.0,
+            &[
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "-m",
+                "chore: later change",
+            ],
+        );
+        let moved = ask_with(&mut serve, "next", release.clone());
+        assert_eq!(moved["refusal"]["code"], "pull-request-moved", "{moved}");
+        assert!(
+            moved["refusal"]["next"]
+                .as_str()
+                .unwrap()
+                .contains(&certified),
+            "{moved}"
+        );
+        assert_eq!(ask(&mut serve, &mut judge, "status")["finished"], true);
+        git(&repo.0, &["reset", "-q", "--hard", &certified]);
+        let reopened = ask_with(&mut serve, "next", release.clone());
+        assert_eq!(reopened["step"], "pull-request", "{reopened}");
+        assert!(
+            reopened["settingsChanged"][0]
+                .as_str()
+                .unwrap()
+                .contains("pullRequest.hold"),
+            "{reopened}"
+        );
+        // With no pull request for the branch, the step opens one.
+        let create = ask(&mut serve, &mut judge, "done");
+        assert!(
+            create["refusal"]["next"]
+                .as_str()
+                .is_some_and(|next| next.contains("gh pr create --head change")),
+            "{create}"
+        );
+        // A pull request for the branch exists, such as one the owner opened by hand: the step
+        // edits it and opens no other.
+        server.open_with(
+            &certified,
+            run,
+            "\n## Disputed\n\n- R1 (medium): the verifier found the boundary covered.\n",
+        );
+        let footer = ask(&mut serve, &mut judge, "done");
+        assert_eq!(footer["refusal"]["code"], "not-ready", "{footer}");
+        let next = footer["refusal"]["next"].as_str().unwrap();
+        assert!(next.contains("gh pr edit 7"), "{footer}");
+        let body = std::fs::read_to_string(dir.join("pull-request-body.md")).unwrap();
+        server.respond(json!([{"number":7,"html_url":"https://github.com/example/project/pull/7","head":{"ref":"change","sha":certified,"repo":{"full_name":"example/project"}},"state":"open","merged_at":null,"title":"Synthetic change","body":body}]));
+        let passed = ask(&mut serve, &mut judge, "done");
+        assert_eq!(passed["ok"], true, "{passed}");
+        assert!(passed["step"].is_null(), "{passed}");
+        assert!(
+            server.bodies.lock().unwrap().is_empty(),
+            "no pull request was created"
+        );
+    } else if !held {
         assert_eq!(reviewed["step"], "pull-request", "{reviewed}");
         let certified: Value = serde_json::from_str(&git(
             &remote,
@@ -717,7 +791,7 @@ fn scenario_with_usage(
         log.iter()
             .filter(|e| e["event"] == "pull-request" && e["number"] == 7)
             .count(),
-        usize::from(!held)
+        usize::from(!held || released)
     );
     let mut order: Vec<&str> = log
         .iter()
@@ -740,7 +814,7 @@ fn scenario_with_usage(
     if unclear {
         expected.insert(1, "questions");
     }
-    if !held {
+    if !held || released {
         expected.push("pull-request");
     }
     assert_eq!(order, expected);
@@ -753,7 +827,7 @@ fn scenario_with_usage(
         .rposition(|e| e["reply"]["step"] == "review")
         .unwrap();
     assert!(review_index < cert_index);
-    if !held {
+    if !held || released {
         let tail_index = log
             .iter()
             .position(|e| e["reply"]["step"] == "pull-request")
@@ -797,7 +871,7 @@ fn scenario_with_usage(
         assert_eq!(draft["draft"], true, "{draft}");
     }
     // One lookup with no pull request, one that writes the footer block, one that passes.
-    assert_eq!(checks.len(), if held { 0 } else { 3 });
+    assert_eq!(checks.len(), if held && !released { 0 } else { 3 });
     if !eval {
         assert!(
             chain

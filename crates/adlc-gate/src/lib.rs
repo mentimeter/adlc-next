@@ -214,6 +214,7 @@ fn verify_scoped(
         trust_root_opened,
         delegated,
         countersigned,
+        carried,
     } = checked.unwrap_or_else(|e| checks::Checked {
         findings: vec![e.to_string()],
         ..checks::Checked::default()
@@ -349,6 +350,12 @@ fn verify_scoped(
         text.push_str(&format!(
             "Countersigned by the owner: remote decision {} binds the closing statement {}.\n",
             report::name(id),
+            report::name(commit)
+        ));
+    }
+    if let Some((commit, how)) = &carried {
+        text.push_str(&format!(
+            "Certificate carried through conflict resolution at {} ({how}).\n",
             report::name(commit)
         ));
     }

@@ -21,6 +21,7 @@ pub(crate) mod footer_summary;
 pub(crate) mod guide;
 pub(crate) mod issue_comment;
 mod planning_host;
+pub mod release;
 pub(crate) mod run_report;
 pub(crate) mod screenshots;
 mod team_host;
