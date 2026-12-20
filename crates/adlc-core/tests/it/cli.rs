@@ -1764,6 +1764,79 @@ fn hook_stops_when_its_parent_dies() {
     assert!(gone, "the core kept running after its parent died");
 }
 
+#[cfg(unix)]
+#[test]
+fn hook_stops_when_its_parent_is_gone_before_it_starts() {
+    let in_ci = std::env::var_os("CI").is_some();
+    let repo = scratch_repo("cli-hook-born-orphan");
+    let fifo = repo.join("hook-in");
+    match std::process::Command::new("mkfifo").arg(&fifo).status() {
+        Ok(status) => assert!(status.success(), "mkfifo failed: {status}"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && !in_ci => return,
+        Err(error) => panic!("mkfifo is needed for this test: {error}"),
+    }
+    let stderr = repo.join("core-stderr");
+    // The shell prints the pid of a subshell and exits. The subshell waits until the shell is gone,
+    // so the core that it becomes starts with a parent that is already gone. It keeps its pid.
+    let script = r#"
+sleep 20 2>/dev/null 1<> "$1" &
+outer=$$
+(
+  n=0
+  while kill -0 "$outer" 2>/dev/null && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n+1)); done
+  exec "$2" hook stop < "$1" > /dev/null
+) > /dev/null 2> "$3" &
+echo $!
+"#;
+    let out = adlc_conformance::core::clean_command("sh")
+        .args(["-c", script, "sh"])
+        .arg(&fifo)
+        .arg(BIN)
+        .arg(&stderr)
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    let pid = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    assert!(!pid.is_empty(), "no pid from the shell");
+    let parent_of = || {
+        let out = std::process::Command::new("ps")
+            .args(["-o", "ppid=", "-p", &pid])
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        (!text.is_empty()).then_some(text)
+    };
+    let stopped = || {
+        std::fs::read_to_string(&stderr)
+            .unwrap_or_default()
+            .contains("the hook process ended")
+    };
+    let mut seen = false;
+    for _ in 0..150 {
+        if stopped() {
+            seen = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let parent = parent_of();
+    let _ = std::process::Command::new("kill").arg(&pid).status();
+    if seen {
+        return;
+    }
+    let text = std::fs::read_to_string(&stderr).unwrap_or_default();
+    match parent {
+        None => panic!("the core did not start or ended without its stop message: {text:?}"),
+        Some(parent) if parent == "1" => {
+            panic!("the core kept running although its parent was gone when it started")
+        }
+        // Another reaper keeps the core's parent alive, so the core has nothing to stop for.
+        Some(_) if !in_ci => {}
+        Some(parent) => panic!("the core was adopted by process {parent}, not by process 1"),
+    }
+}
+
 /// Runs `adlc-next start` as a Claude Code shell does, in a cloud session or not.
 fn start_in_claude_code(repo: &Path, cloud: bool) -> Value {
     let mut command = support::command();

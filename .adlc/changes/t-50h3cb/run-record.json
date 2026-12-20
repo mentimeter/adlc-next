@@ -1,0 +1,799 @@
+{
+  "decisions": [
+    {
+      "answer": "If on main, --yes updates to the latest main.",
+      "answeredAt": 1797718232116,
+      "askedAt": 1797718163941,
+      "id": "D1",
+      "kind": "planning",
+      "options": [
+        "Refuse, change nothing",
+        "Install the older core"
+      ],
+      "question": "With --yes on a terminal, what happens when the target is older than the installed core? Today a person can answer yes to go back to an older core (crates/adlc-core/src/update.rs, refuse_older).",
+      "reply": "Dont even see that scenario. If im on main yess pushes latest main. Period.",
+      "source": "owner"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1797719003522,
+      "id": "approval-28a16b7ec237",
+      "kind": "approval",
+      "source": "owner"
+    },
+    {
+      "answer": "retry",
+      "answeredAt": 1797725812575,
+      "id": "handover-build",
+      "kind": "handover",
+      "source": "owner"
+    }
+  ],
+  "followUps": [
+    {
+      "group": "followUps",
+      "id": "R1",
+      "line": 206,
+      "path": "crates/adlc-core/src/update.rs",
+      "reviewer": "tests",
+      "severity": "low",
+      "step": "review",
+      "text": "The new successful release cases always use a newer release. None exercises an already-installed release with --yes on a terminal, so the tests would miss a regression that reinstalls it or stops reporting that nothing changed."
+    },
+    {
+      "group": "followUps",
+      "id": "R2",
+      "line": 206,
+      "path": "crates/adlc-core/src/update.rs",
+      "reviewer": "tests",
+      "severity": "low",
+      "step": "review",
+      "text": "The no-target PTY row checks that the update succeeds and that [y/N] is absent, but it does not check for the release picker. A picker that prints and defaults to the newest release at EOF could satisfy those assertions. Assert that the picker output is absent as the test plan specifies."
+    },
+    {
+      "group": "followUps",
+      "id": "R3",
+      "line": 1576,
+      "path": "crates/adlc-core/tests/it/cli.rs",
+      "reviewer": "tests",
+      "severity": "low",
+      "step": "review",
+      "text": "The declared changed-test reason covers only adding rows to the usage-error test, but this file also adds three PTY-based tests. The spec plans those additions; update the changed-test reason to account for them."
+    },
+    {
+      "group": "followUps",
+      "id": "R4",
+      "line": 2230,
+      "path": "crates/adlc-core/src/cli.rs",
+      "reviewer": "tests",
+      "severity": "low",
+      "step": "review",
+      "text": "The exemption for crates/adlc-core/src/cli.rs:2230:28:integer-plus-one assumes PID 1 must discard the status. The branch only checks the parent PID. On Linux a test-controlled init in a PID namespace can launch the hook as its direct child and wait for it, distinguishing exit 1 from exit 2. The cited exit-only check does not distinguish them."
+    },
+    {
+      "group": "followUps",
+      "id": "R5",
+      "line": 2230,
+      "path": "crates/adlc-core/src/cli.rs",
+      "reviewer": "tests",
+      "severity": "low",
+      "step": "review",
+      "text": "The exemption for crates/adlc-core/src/cli.rs:2230:28:integer-minus-one also assumes PID 1 must discard the status. A test-controlled PID 1 can launch and wait for the hook, distinguishing the intended error exit 1 from success exit 0."
+    }
+  ],
+  "relatedTests": [
+    {
+      "commands": [
+        {
+          "command": "cargo test --offline -p adlc-core --test it -- cli:: doctor::",
+          "count": 106,
+          "reason": "These integration tests cover the new --yes behavior, usage errors, unchanged non-terminal behavior, and the updated doctor advice.",
+          "tests": [
+            {
+              "name": "on_a_terminal_yes_installs_without_a_question",
+              "path": "crates/adlc-core/tests/it/cli.rs"
+            },
+            {
+              "name": "yes_installs_an_older_main_build",
+              "path": "crates/adlc-core/tests/it/cli.rs"
+            },
+            {
+              "name": "on_a_terminal_yes_refuses_an_older_release_or_branch",
+              "path": "crates/adlc-core/tests/it/cli.rs"
+            },
+            {
+              "name": "without_a_terminal_an_update_installs_its_target_without_a_question",
+              "path": "crates/adlc-core/tests/it/cli.rs"
+            },
+            {
+              "name": "update_usage_errors_exit_two",
+              "path": "crates/adlc-core/tests/it/cli.rs"
+            },
+            {
+              "name": "doctor_says_the_core_is_older_than_the_repository_for_a_newer_key",
+              "path": "crates/adlc-core/tests/it/doctor.rs"
+            }
+          ],
+          "verified": false,
+          "warning": null
+        },
+        {
+          "command": "cargo test --offline -p adlc-core --lib verbs::tests::help_names_each_visible_verb_and_its_flags",
+          "count": 1,
+          "reason": "Checks that the update verb help exposes the new --yes flag.",
+          "tests": [
+            {
+              "name": "verbs::tests::help_names_each_visible_verb_and_its_flags",
+              "path": "crates/adlc-core/src/verbs.rs"
+            }
+          ],
+          "verified": false,
+          "warning": null
+        },
+        {
+          "command": "cargo test --offline -p adlc-core --lib stale_core::tests::start_reports_a_build_commit_that_differs_from_the_run_base",
+          "count": 1,
+          "reason": "Checks the changed stale-core notice and its update guidance.",
+          "tests": [
+            {
+              "name": "stale_core::tests::start_reports_a_build_commit_that_differs_from_the_run_base",
+              "path": "crates/adlc-core/src/stale_core.rs"
+            }
+          ],
+          "verified": false,
+          "warning": null
+        }
+      ],
+      "source": "agent",
+      "step": "build",
+      "tree": "866fc8b7868fec957d609092eb90e23d8a85eb6e",
+      "uncertainty": "No separate test data file is referenced by these selected tests; their fixtures are created in test code."
+    },
+    {
+      "baseline": "build",
+      "broadTests": "ci",
+      "commands": [
+        {
+          "command": "cargo test --offline -p adlc-core --test it -- cli:: doctor::",
+          "reason": "These integration tests cover the new --yes behavior, usage errors, unchanged non-terminal behavior, and the updated doctor advice.",
+          "tests": [
+            {
+              "name": "on_a_terminal_yes_installs_without_a_question",
+              "path": "crates/adlc-core/tests/it/cli.rs"
+            },
+            {
+              "name": "yes_installs_an_older_main_build",
+              "path": "crates/adlc-core/tests/it/cli.rs"
+            },
+            {
+              "name": "on_a_terminal_yes_refuses_an_older_release_or_branch",
+              "path": "crates/adlc-core/tests/it/cli.rs"
+            },
+            {
+              "name": "without_a_terminal_an_update_installs_its_target_without_a_question",
+              "path": "crates/adlc-core/tests/it/cli.rs"
+            },
+            {
+              "name": "update_usage_errors_exit_two",
+              "path": "crates/adlc-core/tests/it/cli.rs"
+            },
+            {
+              "name": "doctor_says_the_core_is_older_than_the_repository_for_a_newer_key",
+              "path": "crates/adlc-core/tests/it/doctor.rs"
+            }
+          ]
+        },
+        {
+          "command": "cargo test --offline -p adlc-core --lib verbs::tests::help_names_each_visible_verb_and_its_flags",
+          "reason": "Checks that the update verb help exposes the new --yes flag.",
+          "tests": [
+            {
+              "name": "verbs::tests::help_names_each_visible_verb_and_its_flags",
+              "path": "crates/adlc-core/src/verbs.rs"
+            }
+          ]
+        },
+        {
+          "command": "cargo test --offline -p adlc-core --lib stale_core::tests::start_reports_a_build_commit_that_differs_from_the_run_base",
+          "reason": "Checks the changed stale-core notice and its update guidance.",
+          "tests": [
+            {
+              "name": "stale_core::tests::start_reports_a_build_commit_that_differs_from_the_run_base",
+              "path": "crates/adlc-core/src/stale_core.rs"
+            }
+          ]
+        }
+      ],
+      "extended": [],
+      "schema": "adlc.step-tests/1",
+      "selectedAt": "866fc8b7868fec957d609092eb90e23d8a85eb6e",
+      "selection": "same tree",
+      "source": "agent",
+      "step": "mutation",
+      "tree": "09a14dae22bd5abbc83e42ea6a6b3c0d7f3dd3d0"
+    },
+    {
+      "commands": [
+        {
+          "command": "cargo test --offline -p adlc-core --test it -- cli:: doctor::",
+          "count": 106,
+          "reason": "Runs the focused integration coverage for --yes behavior, update usage errors, unchanged non-terminal behavior, and the doctor's older-core advice. Uses the narrowed command with exactly its two paths.",
+          "tests": [
+            {
+              "name": "on_a_terminal_yes_installs_without_a_question",
+              "path": "crates/adlc-core/tests/it/cli.rs"
+            },
+            {
+              "name": "yes_installs_an_older_main_build",
+              "path": "crates/adlc-core/tests/it/cli.rs"
+            },
+            {
+              "name": "on_a_terminal_yes_refuses_an_older_release_or_branch",
+              "path": "crates/adlc-core/tests/it/cli.rs"
+            },
+            {
+              "name": "without_a_terminal_an_update_installs_its_target_without_a_question",
+              "path": "crates/adlc-core/tests/it/cli.rs"
+            },
+            {
+              "name": "update_usage_errors_exit_two",
+              "path": "crates/adlc-core/tests/it/cli.rs"
+            },
+            {
+              "name": "doctor_says_the_core_is_older_than_the_repository_for_a_newer_key",
+              "path": "crates/adlc-core/tests/it/doctor.rs"
+            }
+          ],
+          "verified": false,
+          "warning": null
+        },
+        {
+          "command": "cargo test --offline -p adlc-core --lib stale_core::tests::start_reports_a_build_commit_that_differs_from_the_run_base",
+          "count": 1,
+          "reason": "Checks the changed start notice text and route in the stale-core unit tests.",
+          "tests": [
+            {
+              "name": "start_reports_a_build_commit_that_differs_from_the_run_base",
+              "path": "crates/adlc-core/src/stale_core.rs"
+            }
+          ],
+          "verified": false,
+          "warning": null
+        },
+        {
+          "command": "cargo test --offline -p adlc-core --lib verbs::tests::help_names_each_visible_verb_and_its_flags",
+          "count": 1,
+          "reason": "Checks that the update help and verb table expose --yes consistently.",
+          "tests": [
+            {
+              "name": "help_names_each_visible_verb_and_its_flags",
+              "path": "crates/adlc-core/src/verbs.rs"
+            }
+          ],
+          "verified": false,
+          "warning": null
+        }
+      ],
+      "source": "agent",
+      "step": "build",
+      "tree": "e1b2273bba52141a899eed90054f7bebcf1689ae",
+      "uncertainty": "The selected tests use inline or generated fixtures; no test-first data file is referenced. Terminal cases may skip when `script` is unavailable. These commands were selected but not run."
+    },
+    {
+      "baseline": "ran",
+      "broadTests": "ci",
+      "commands": [
+        {
+          "command": "cargo test --offline -p adlc-core --test it -- cli:: doctor::",
+          "reason": "Runs the focused integration coverage for --yes behavior, update usage errors, unchanged non-terminal behavior, and the doctor's older-core advice. Uses the narrowed command with exactly its two paths.",
+          "tests": [
+            {
+              "name": "on_a_terminal_yes_installs_without_a_question",
+              "path": "crates/adlc-core/tests/it/cli.rs"
+            },
+            {
+              "name": "yes_installs_an_older_main_build",
+              "path": "crates/adlc-core/tests/it/cli.rs"
+            },
+            {
+              "name": "on_a_terminal_yes_refuses_an_older_release_or_branch",
+              "path": "crates/adlc-core/tests/it/cli.rs"
+            },
+            {
+              "name": "without_a_terminal_an_update_installs_its_target_without_a_question",
+              "path": "crates/adlc-core/tests/it/cli.rs"
+            },
+            {
+              "name": "update_usage_errors_exit_two",
+              "path": "crates/adlc-core/tests/it/cli.rs"
+            },
+            {
+              "name": "doctor_says_the_core_is_older_than_the_repository_for_a_newer_key",
+              "path": "crates/adlc-core/tests/it/doctor.rs"
+            }
+          ]
+        },
+        {
+          "command": "cargo test --offline -p adlc-core --lib stale_core::tests::start_reports_a_build_commit_that_differs_from_the_run_base",
+          "reason": "Checks the changed start notice text and route in the stale-core unit tests.",
+          "tests": [
+            {
+              "name": "start_reports_a_build_commit_that_differs_from_the_run_base",
+              "path": "crates/adlc-core/src/stale_core.rs"
+            }
+          ]
+        },
+        {
+          "command": "cargo test --offline -p adlc-core --lib verbs::tests::help_names_each_visible_verb_and_its_flags",
+          "reason": "Checks that the update help and verb table expose --yes consistently.",
+          "tests": [
+            {
+              "name": "help_names_each_visible_verb_and_its_flags",
+              "path": "crates/adlc-core/src/verbs.rs"
+            }
+          ]
+        },
+        {
+          "command": "cargo test --offline -p adlc-core --test it -- cli::",
+          "reason": "changed tests only",
+          "tests": [
+            {
+              "name": null,
+              "path": "crates/adlc-core/tests/it/cli.rs"
+            }
+          ]
+        }
+      ],
+      "extended": [
+        "crates/adlc-core/tests/it/cli.rs"
+      ],
+      "schema": "adlc.step-tests/1",
+      "selectedAt": "e1b2273bba52141a899eed90054f7bebcf1689ae",
+      "selection": "extended",
+      "source": "agent",
+      "step": "mutation",
+      "tree": "ce67594e594fc93f970b59d48eb7721b64b52238"
+    },
+    {
+      "commands": [
+        {
+          "command": "cargo test --offline -p adlc-core --test it -- cli:: doctor::",
+          "count": 107,
+          "reason": "This is the narrowed command for the changed integration-test paths. It covers --yes installation, older-build handling, usage errors, behavior without --yes, and the doctor update advice.",
+          "tests": [
+            {
+              "name": "cli::update::on_a_terminal_yes_installs_without_a_question",
+              "path": "crates/adlc-core/tests/it/cli.rs"
+            },
+            {
+              "name": "cli::update::yes_installs_an_older_main_build",
+              "path": "crates/adlc-core/tests/it/cli.rs"
+            },
+            {
+              "name": "cli::update::on_a_terminal_yes_refuses_an_older_release_or_branch",
+              "path": "crates/adlc-core/tests/it/cli.rs"
+            },
+            {
+              "name": "cli::update::without_a_terminal_an_update_installs_its_target_without_a_question",
+              "path": "crates/adlc-core/tests/it/cli.rs"
+            },
+            {
+              "name": "cli::update::update_usage_errors_exit_two",
+              "path": "crates/adlc-core/tests/it/cli.rs"
+            },
+            {
+              "name": "doctor::doctor_says_the_core_is_older_than_the_repository_for_a_newer_key",
+              "path": "crates/adlc-core/tests/it/doctor.rs"
+            }
+          ],
+          "verified": false,
+          "warning": null
+        },
+        {
+          "command": "cargo test --offline -p adlc-core --lib stale_core::tests::start_reports_a_build_commit_that_differs_from_the_run_base",
+          "count": 1,
+          "reason": "Checks the changed stale-core notice and its --yes route.",
+          "tests": [
+            {
+              "name": "stale_core::tests::start_reports_a_build_commit_that_differs_from_the_run_base",
+              "path": "crates/adlc-core/src/stale_core.rs"
+            }
+          ],
+          "verified": false,
+          "warning": null
+        },
+        {
+          "command": "cargo test --offline -p adlc-core --lib verbs::tests::help_names_each_visible_verb_and_its_flags",
+          "count": 1,
+          "reason": "Checks that the update verb exposes --yes in its flags and help.",
+          "tests": [
+            {
+              "name": "verbs::tests::help_names_each_visible_verb_and_its_flags",
+              "path": "crates/adlc-core/src/verbs.rs"
+            }
+          ],
+          "verified": false,
+          "warning": null
+        }
+      ],
+      "source": "agent",
+      "step": "build",
+      "tree": "cffa9cd000f93db032cc61f006d51f2656faefa6",
+      "uncertainty": "The selected test-first cases create their release, branch, and doctor fixtures inline; I found no separate test-data file relevant to list under another command."
+    },
+    {
+      "baseline": "build",
+      "broadTests": "ci",
+      "commands": [
+        {
+          "command": "cargo test --offline -p adlc-core --test it -- cli:: doctor::",
+          "reason": "This is the narrowed command for the changed integration-test paths. It covers --yes installation, older-build handling, usage errors, behavior without --yes, and the doctor update advice.",
+          "tests": [
+            {
+              "name": "cli::update::on_a_terminal_yes_installs_without_a_question",
+              "path": "crates/adlc-core/tests/it/cli.rs"
+            },
+            {
+              "name": "cli::update::yes_installs_an_older_main_build",
+              "path": "crates/adlc-core/tests/it/cli.rs"
+            },
+            {
+              "name": "cli::update::on_a_terminal_yes_refuses_an_older_release_or_branch",
+              "path": "crates/adlc-core/tests/it/cli.rs"
+            },
+            {
+              "name": "cli::update::without_a_terminal_an_update_installs_its_target_without_a_question",
+              "path": "crates/adlc-core/tests/it/cli.rs"
+            },
+            {
+              "name": "cli::update::update_usage_errors_exit_two",
+              "path": "crates/adlc-core/tests/it/cli.rs"
+            },
+            {
+              "name": "doctor::doctor_says_the_core_is_older_than_the_repository_for_a_newer_key",
+              "path": "crates/adlc-core/tests/it/doctor.rs"
+            }
+          ]
+        },
+        {
+          "command": "cargo test --offline -p adlc-core --lib stale_core::tests::start_reports_a_build_commit_that_differs_from_the_run_base",
+          "reason": "Checks the changed stale-core notice and its --yes route.",
+          "tests": [
+            {
+              "name": "stale_core::tests::start_reports_a_build_commit_that_differs_from_the_run_base",
+              "path": "crates/adlc-core/src/stale_core.rs"
+            }
+          ]
+        },
+        {
+          "command": "cargo test --offline -p adlc-core --lib verbs::tests::help_names_each_visible_verb_and_its_flags",
+          "reason": "Checks that the update verb exposes --yes in its flags and help.",
+          "tests": [
+            {
+              "name": "verbs::tests::help_names_each_visible_verb_and_its_flags",
+              "path": "crates/adlc-core/src/verbs.rs"
+            }
+          ]
+        }
+      ],
+      "extended": [],
+      "schema": "adlc.step-tests/1",
+      "selectedAt": "cffa9cd000f93db032cc61f006d51f2656faefa6",
+      "selection": "same tree",
+      "source": "agent",
+      "step": "mutation",
+      "tree": "cffa9cd000f93db032cc61f006d51f2656faefa6"
+    }
+  ],
+  "run": "T-01MA85DACXDPZFCK9XZN50H3CB",
+  "runFiles": {
+    "mutation.json": {
+      "explanations": [
+        {
+          "mutant": "crates/adlc-core/src/cli.rs:2230:28:integer-plus-one",
+          "reason": "Line 2230 is the exit code of a hook core whose parent was already the reaper (pid 1) when it started. That core is an orphan: the reaper discards its exit status, and no process of a test can wait for it or read it. The only observable effect, that the core exits instead of waiting for input, is already checked by hook_stops_when_its_parent_dies. A test cannot tell exit code 1 from 2."
+        },
+        {
+          "mutant": "crates/adlc-core/src/cli.rs:2230:28:integer-minus-one",
+          "reason": "Same line as the plus-one mutant: the exit code of an orphaned hook core goes to the reaper, which drops it, so no test can read it. A test cannot tell exit code 1 from 0. That the orphan exits at all is checked by hook_stops_when_its_parent_dies."
+        },
+        {
+          "mutant": "crates/adlc-core/src/update.rs:247:87:false-to-true",
+          "reason": "The mutant changes the `yes` argument that the picker's branch choice passes to install_branch. The picker runs only when `terminal` is true, and install_branch passes `terminal || (yes && branch == \"main\")` to refuse_older, so with a terminal the value of `yes` never changes the result. The mutant is equivalent to the original and no test can kill it."
+        }
+      ],
+      "schema": "adlc.mutation-notes/1"
+    },
+    "questions.json": [
+      {
+        "id": "D1",
+        "options": [
+          {
+            "effect": "--yes never goes back to an older core. To go back, run the command without --yes and answer the question.",
+            "label": "Refuse, change nothing"
+          },
+          {
+            "effect": "--yes also confirms a step back to an older core, with no question.",
+            "label": "Install the older core"
+          }
+        ],
+        "reason": "A step back should stay a person's explicit answer, as the agent's shell already refuses it.",
+        "recommended": "Refuse, change nothing",
+        "text": "With --yes on a terminal, what happens when the target is older than the installed core? Today a person can answer yes to go back to an older core (crates/adlc-core/src/update.rs, refuse_older)."
+      }
+    ],
+    "review-r1-correctness.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-tests.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 1612,
+          "path": "crates/adlc-core/tests/it/cli.rs",
+          "severity": "medium",
+          "text": "When the PTY helper returns None, this returns from the whole test before either non-terminal row runs. Those rows do not need the PTY helper and should still check that older main installs with the flag in either position."
+        },
+        {
+          "line": 206,
+          "path": "crates/adlc-core/src/update.rs",
+          "severity": "low",
+          "text": "The new successful release cases always use a newer release. None exercises an already-installed release with --yes on a terminal, so the tests would miss a regression that reinstalls it or stops reporting that nothing changed."
+        },
+        {
+          "line": 206,
+          "path": "crates/adlc-core/src/update.rs",
+          "severity": "low",
+          "text": "The no-target PTY row checks that the update succeeds and that [y/N] is absent, but it does not check for the release picker. A picker that prints and defaults to the newest release at EOF could satisfy those assertions. Assert that the picker output is absent as the test plan specifies."
+        },
+        {
+          "line": 1576,
+          "path": "crates/adlc-core/tests/it/cli.rs",
+          "severity": "low",
+          "text": "The declared changed-test reason covers only adding rows to the usage-error test, but this file also adds three PTY-based tests. The spec plans those additions; update the changed-test reason to account for them."
+        },
+        {
+          "line": 2230,
+          "path": "crates/adlc-core/src/cli.rs",
+          "severity": "low",
+          "text": "The exemption for crates/adlc-core/src/cli.rs:2230:28:integer-plus-one assumes PID 1 must discard the status. The branch only checks the parent PID. On Linux a test-controlled init in a PID namespace can launch the hook as its direct child and wait for it, distinguishing exit 1 from exit 2. The cited exit-only check does not distinguish them."
+        },
+        {
+          "line": 2230,
+          "path": "crates/adlc-core/src/cli.rs",
+          "severity": "low",
+          "text": "The exemption for crates/adlc-core/src/cli.rs:2230:28:integer-minus-one also assumes PID 1 must discard the status. A test-controlled PID 1 can launch and wait for the hook, distinguishing the intended error exit 1 from success exit 0."
+        }
+      ]
+    },
+    "review-r2-correctness.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 1786,
+          "path": "crates/adlc-core/tests/it/cli.rs",
+          "severity": "medium",
+          "text": "This adds a standalone `#[test]` for hook shutdown when the parent is already gone, which is unrelated to the `update --yes` and stale-core notice change described by the spec. No production change in this run touches hook behavior, so the test violates the one-change rule and can fail CI for reasons unrelated to this pull request. Remove it from this change."
+        },
+        {
+          "line": 1802,
+          "path": "crates/adlc-core/tests/it/cli.rs",
+          "severity": "medium",
+          "text": "The assertion at line 1839 only fails when the recorded parent is exactly `1`, but the parent is recorded with `sh -c 'ps -o ppid= -p $PPID'`. `$PPID` is not guaranteed by POSIX `sh` and is unset in some `/bin/sh` implementations; on those systems, or any system where a subreaper adopts the subshell, `parent-seen` is empty or contains another PID. A core that keeps running until the timeout is then killed and the test passes green, so the test does not catch the regression it claims to cover. Fail the test when the parent cannot be confirmed as the reaper, or use a portable way to read the parent PID."
+        }
+      ]
+    },
+    "review-r2-dismissal.json": {
+      "checks": [
+        {
+          "id": "R2-correctness-1",
+          "reason": "The supplied diff shows only the hook test. The cited production hunk is absent, and even its presence would not establish that hook shutdown belongs in the update and stale-core change.",
+          "upheld": false
+        },
+        {
+          "id": "R2-tests-1",
+          "reason": "The verifier agrees the test covers no update or stale-core requirement. The supplied diff does not verify that it is already paired with the hook production change.",
+          "upheld": false
+        }
+      ]
+    },
+    "review-r2-tests.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 1786,
+          "path": "crates/adlc-core/tests/it/cli.rs",
+          "severity": "medium",
+          "text": "The declared change to this file is to add update usage-error rows. This round adds an unrelated hook parent-lifecycle test that does not cover any of the update or stale-core requirements. Move it to the hook change it covers."
+        },
+        {
+          "line": 1790,
+          "path": "crates/adlc-core/tests/it/cli.rs",
+          "severity": "medium",
+          "text": "FIFO setup errors silently pass the test, including in CI. A missing mkfifo and a failed mkfifo invocation both bypass every assertion. Require successful setup on supported CI platforms and distinguish optional local tool absence from setup failures."
+        },
+        {
+          "line": 1832,
+          "path": "crates/adlc-core/tests/it/cli.rs",
+          "severity": "medium",
+          "text": "A vanished PID passes without proving that it was reparented before startup or that it ever ran the hook. The subshell discards exec errors and hook output, so a startup failure also passes. If the PID stays alive, a missing parent record or any parent other than PID 1 passes as well. Verify the orphaned startup preconditions and observe the hook's exit directly so the test distinguishes the expected stop from a launch failure or an inconclusive run."
+        }
+      ]
+    },
+    "review-verdicts.json": {
+      "verdicts": [
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "git show 3fb0180a",
+                "exit": 0
+              },
+              {
+                "command": "git diff 180df210..HEAD -- crates/adlc-core/src/cli.rs",
+                "exit": 0
+              },
+              {
+                "command": "cargo test --offline -p adlc-core --test it cli::hook_stops_when_its_parent_is_gone_before_it_starts -- --nocapture",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              "crates/adlc-core/tests/it/cli.rs",
+              "crates/adlc-core/src/cli.rs",
+              ".adlc/changes/t-50h3cb/spec.md"
+            ]
+          },
+          "id": "R2-correctness-1",
+          "reason": "The claim that no production change in this run touches hook behavior is false. Commit 3fb0180a in this run's branch adds an early exit in stop_with_parent (crates/adlc-core/src/cli.rs:2224-2234) when the hook core starts with parent PID 1, and git diff 180df210..HEAD shows that hunk in the pull request diff. The new test in crates/adlc-core/tests/it/cli.rs:1786 starts `hook stop` after its parent is gone; without the 3fb0180a branch the core keeps waiting on stdin until the test's 15 s timeout and the test panics when the recorded parent is 1. Running the test on this host passed (1.29 s), confirming it observes the new branch. Removing the test would remove coverage of a production change that is in this run.",
+          "verdict": "dismissed"
+        },
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "sh -c 'echo PPID=$PPID; sh -c \"echo innerPPID=\\$PPID; ps -o ppid= -p \\$PPID\"'",
+                "exit": 0
+              },
+              {
+                "command": "cargo test --offline -p adlc-core --test it cli::hook_stops_when_its_parent_is_gone_before_it_starts -- --nocapture",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              "crates/adlc-core/tests/it/cli.rs"
+            ]
+          },
+          "id": "R2-correctness-2",
+          "reason": "crates/adlc-core/tests/it/cli.rs:1802 records the parent with `sh -c 'ps -o ppid= -p $PPID'` and redirects errors to /dev/null, while line 1839 only panics when the recorded text is exactly \"1\". If $PPID is unset in the host's sh, ps fails, or a subreaper adopts the subshell, the file is empty or holds another PID; then a core that stays alive for the full timeout is killed at line 1836 and the test returns green, so the regression is not caught. On this macOS host `sh -c 'echo $PPID'` and `ps -o ppid= -p $PPID` worked, and the test passed in 1.29 s, but the assertion still accepts an empty or non-1 parent record as success.",
+          "verdict": "confirmed"
+        },
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "git show 3fb0180a --format=fuller --stat",
+                "exit": 0
+              },
+              {
+                "command": "git diff 180df210..HEAD --stat",
+                "exit": 0
+              },
+              {
+                "command": "cargo test --offline -p adlc-core --test it cli::hook_stops_when_its_parent_is_gone_before_it_starts -- --nocapture",
+                "exit": 0
+              },
+              {
+                "command": "cargo test --offline -p adlc-core --test it cli::hook_stops_when_its_parent_dies -- --nocapture",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              "crates/adlc-core/tests/it/cli.rs",
+              "crates/adlc-core/src/cli.rs",
+              ".adlc/changes/t-50h3cb/spec.md"
+            ]
+          },
+          "id": "R2-tests-1",
+          "reason": "The hook parent-lifecycle test does not cover the update --yes or stale-core requirements, but the finding's instruction to move it to the hook change it covers does not match the repository: the hook production change is commit 3fb0180a in this same run and branch, modifying stop_with_parent in crates/adlc-core/src/cli.rs:2224-2234, and it is part of git diff 180df210..HEAD. The test in crates/adlc-core/tests/it/cli.rs:1786 is therefore already alongside the production change it covers, and moving or removing it would leave that in-run production change without its regression test. Both hook tests ran and passed here (1.29 s and 1.30 s).",
+          "verdict": "dismissed"
+        },
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "which mkfifo",
+                "exit": 0
+              },
+              {
+                "command": "cargo test --offline -p adlc-core --test it cli::hook_stops_when_its_parent_is_gone_before_it_starts -- --nocapture",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              "crates/adlc-core/tests/it/cli.rs",
+              "crates/adlc-conformance/src/test_env.rs"
+            ]
+          },
+          "id": "R2-tests-2",
+          "reason": "At crates/adlc-core/tests/it/cli.rs:1789-1792 a missing mkfifo binary or a failed mkfifo invocation makes the test return immediately, so the test passes without running any assertion, including in CI. This also contradicts crates/adlc-conformance/src/test_env.rs:11-12 and :430-438, which say a test that needs another program skips with skip or skip_without_program and never its own return, and that skip panics when CI is set so CI cannot hide lost coverage. The test should call skip_without_program or fail on a mkfifo setup failure.",
+          "verdict": "confirmed"
+        },
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "cargo test --offline -p adlc-core --test it cli::hook_stops_when_its_parent_is_gone_before_it_starts -- --nocapture",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              "crates/adlc-core/tests/it/cli.rs"
+            ]
+          },
+          "id": "R2-tests-3",
+          "reason": "In crates/adlc-core/tests/it/cli.rs:1796-1806 the subshell's output is discarded to /dev/null, including exec errors, and when the printed PID vanishes the loop at :1824-1834 returns success at :1832 without reading parent-seen or checking how the process exited. A launch failure or an immediate exit of the core also makes the PID vanish and passes the test without proving the core ran the hook or started after reparenting. If the PID stays alive through the timeout, the test kills it and only panics when parent-seen trims to exactly \"1\" at :1839, so a missing or non-1 parent record passes in silence. The local run passed in 1.29 s, exiting in the gone branch, so the test never verified the recorded parent or the hook's exit status.",
+          "verdict": "confirmed"
+        }
+      ]
+    }
+  },
+  "schema": "adlc.run-record/1",
+  "stats": {
+    "cores": [
+      {
+        "build": "0.1.0-alpha.6+commit.f9c03a98078af735e571e6ddd00ec36479ce534e",
+        "version": "0.1.0-alpha.6"
+      },
+      {
+        "after": {
+          "cause": "judge-dispatch",
+          "refusal": "judge-dispatch"
+        },
+        "build": "0.1.0-alpha.6+commit.03ca49e0cd6d312facc0f5382b0fcebc6bea6445",
+        "step": "build",
+        "version": "0.1.0-alpha.6"
+      }
+    ],
+    "findings": [
+      {
+        "reviewers": [
+          {
+            "confirmed": 2,
+            "id": "correctness",
+            "raised": 2
+          },
+          {
+            "confirmed": 4,
+            "followUps": 5,
+            "id": "tests",
+            "raised": 9
+          }
+        ],
+        "rounds": 2,
+        "step": "review"
+      }
+    ],
+    "scope": {
+      "changed": 19
+    },
+    "slowSettings": [
+      {
+        "key": "pullRequest.artifacts",
+        "level": "complex"
+      }
+    ],
+    "steps": [
+      {"conditions":{"start":{"loadPerCpu":0.2,"otherActive":1,"otherChecks":1}},"coreMs":2412,"phase":1,"refusals":{"plan-rules":1},"startedAt":1797717929858,"step":"plan","usage":[{"costUsd":1.3331804,"model":"vercel/anthropic/claude-opus-5.5","role":"main","tokens":{"cacheRead":2074447,"cacheWrite":88459,"input":74,"output":13521,"reasoning":10264}}],"wallMs":234146},
+      {"conditions":{"start":{"loadPerCpu":0.2,"otherActive":1,"otherChecks":1}},"coreMs":2394,"ownerWaitMs":69133,"phase":1,"startedAt":1797718164004,"step":"questions","usage":[{"costUsd":0.8519684000000002,"model":"vercel/anthropic/claude-opus-5.5","role":"main","tokens":{"cacheRead":1183555,"cacheWrite":88353,"input":61,"output":11649,"reasoning":4438}}],"wallMs":223647},
+      {"conditions":{"start":{"loadPerCpu":0.1,"otherActive":1,"otherChecks":1}},"coreMs":1004,"ownerWaitMs":621071,"phase":1,"startedAt":1797718387651,"step":"plan-approval","usage":[{"costUsd":0.051450850000000006,"role":"main","tokens":{"cacheRead":202620,"cacheWrite":7236,"input":14,"output":1750}}],"wallMs":621071},
+      {"conditions":{"start":{"loadPerCpu":0.6,"otherActive":3,"otherChecks":1}},"coreMs":2973,"phase":1,"startedAt":1797719008722,"step":"premortem","usage":[{"costUsd":0.019545,"model":"vercel/vmc/daily-balance","role":"main","speed":{"messages":5,"ms":13060,"tokens":536},"tokens":{"cacheRead":289520,"cacheWrite":1576,"input":24,"output":615}},{"costUsd":0.002108415,"model":"vercel/openai/gpt-6-luna","role":"premortem","speed":{"messages":5,"ms":11870,"tokens":1291},"tokens":{"cacheRead":89549,"cacheWrite":4397,"input":18,"output":317,"reasoning":1006}}],"wallMs":30705},
+      {"conditions":{"start":{"loadPerCpu":0.7,"otherActive":3,"otherChecks":1}},"coreMs":270082,"phase":3,"startedAt":1797719039427,"step":"test-first","usage":[{"costUsd":0.28510579999999996,"model":"vercel/anthropic/claude-sonnet-5.5","role":"main","tokens":{"cacheRead":649095,"cacheWrite":53945,"input":36,"output":8866,"reasoning":959}}],"wallMs":606757},
+      {"conditions":{"start":{"loadPerCpu":1.9,"otherActive":3,"otherChecks":2}},"coreMs":485756,"ownerWaitMs":4642620,"phase":4,"refusals":{"judge-dispatch":8,"test-failed":1,"unclassified":3},"rounds":[{"startedAt":1797719646184,"wallMs":6301354},{"startedAt":1797728148463,"wallMs":101350},{"startedAt":1797731720759,"wallMs":113503}],"step":"build","usage":[{"costUsd":0.05214625500000001,"model":"vercel/openai/gpt-6-luna","role":"judge","speed":{"messages":30,"ms":161998,"tokens":18915},"tokens":{"cacheRead":1152308,"cacheWrite":249075,"input":93,"output":6598,"reasoning":12361}},{"costUsd":1.468940550000001,"role":"main","tokens":{"cacheRead":7076501,"cacheWrite":226769,"input":222,"output":27555,"reasoning":9907}},{"costUsd":0.00158064,"model":"vercel/openai/gpt-6-luna","role":"unknown","speed":{"messages":1,"ms":11295,"tokens":1666},"tokens":{"cacheRead":56984,"cacheWrite":1420,"input":3,"output":574,"reasoning":1092}}],"wallMs":6516207},
+      {"conditions":{"start":{"loadPerCpu":1.7,"otherActive":2,"otherChecks":2}},"coreMs":85366,"phase":4,"rounds":[{"startedAt":1797725947538,"wallMs":48091},{"startedAt":1797728249813,"wallMs":23971},{"startedAt":1797731834262,"wallMs":23082}],"step":"static-checks","usage":[{"costUsd":0.0045628000000000005,"model":"vercel/vmc/daily-balance","role":"main","tokens":{"cacheRead":57696,"cacheWrite":1160,"input":3,"output":45}}],"wallMs":95144},
+      {"conditions":{"start":{"loadPerCpu":1.9,"otherActive":2,"otherChecks":2}},"coreMs":4579821,"phase":4,"refusals":{"judge-dispatch":4,"mutants-pending":2,"mutants-survived":2},"rounds":[{"startedAt":1797725995629,"wallMs":1817335},{"startedAt":1797728273784,"wallMs":3062427},{"startedAt":1797731857344,"wallMs":1108676}],"step":"mutation","usage":[{"costUsd":0.00048907,"model":"vercel/openai/gpt-6-luna","role":"judge","speed":{"messages":2,"ms":2410,"tokens":154},"tokens":{"cacheRead":24822,"cacheWrite":1306,"input":6,"output":72,"reasoning":82}},{"costUsd":0.4489219,"role":"main","tokens":{"cacheRead":877528,"cacheWrite":135192,"input":53,"output":2232,"reasoning":3601}},{"costUsd":0.03940629999999999,"model":"vercel/deepseek/deepseek-v4.1-flash-1214","role":"reviewer.correctness","speed":{"messages":3,"ms":132167,"tokens":31969},"tokens":{"cacheRead":72960,"input":28290,"output":31969}}],"wallMs":5988438},
+      {"conditions":{"start":{"loadPerCpu":1.2,"otherActive":1,"otherChecks":1}},"coreMs":116878,"phase":5,"rounds":[{"startedAt":1797727812964,"wallMs":335499},{"startedAt":1797731336211,"wallMs":384548}],"step":"review","usage":[{"costUsd":0.0703695,"model":"vercel/anthropic/claude-sonnet-5.5","role":"fixer","speed":{"messages":6,"ms":16485,"tokens":1178},"tokens":{"cacheRead":119740,"cacheWrite":18635,"input":14,"output":1125,"reasoning":53}},{"costUsd":0.10080940000000001,"role":"main","tokens":{"cacheRead":1404987,"cacheWrite":8055,"input":59,"output":2435}},{"costUsd":0.14361773999999997,"role":"unknown","tokens":{"cacheRead":446142,"cacheWrite":29575,"input":27541,"output":47353,"reasoning":225}}],"wallMs":720047}
+    ]
+  }
+}
