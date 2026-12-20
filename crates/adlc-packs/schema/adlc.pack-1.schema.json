@@ -36,6 +36,7 @@
     "ignoreLists": { "$ref": "#/$defs/globs" },
     "ignorePatternConfigs": { "$ref": "#/$defs/globs" },
     "testFocusSkipMarkers": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "compiled": { "type": "boolean" },
     "mutation": {
       "type": "object",
       "additionalProperties": false,

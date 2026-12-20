@@ -323,6 +323,8 @@ pub struct Pack {
     pub test_files: Vec<String>,
     pub test_modules: Option<TestModules>,
     pub test_focus_skip_markers: Vec<String>,
+    /// The pack's source files compile into a program, so no test loads one at run time.
+    pub compiled: bool,
     pub(crate) mutation: Mutation,
     pub test: TestSpec,
     pub static_checks: Vec<StaticCheck>,
@@ -1121,6 +1123,7 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                 })
             })
             .transpose()?,
+        compiled: value["compiled"].as_bool().unwrap_or(false),
         test_focus_skip_markers: value
             .get("testFocusSkipMarkers")
             .map(strings)

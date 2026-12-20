@@ -24847,10 +24847,17 @@ of the repository.
   `new URL(`, `std::fs`, `include_str!`, `#[path` or `CARGO_MANIFEST_DIR`, or calls `require(`, `import(`,
   `jest.mock(` or `vi.mock(` with an argument other than one plain quoted text.
 - A test may reach a changed file when a quoted text in it names the file name as a part of a path. It also may when a
-  quoted text names the file name without its extensions as a part of a path, and the text holds `/` or `.` or the
-  test builds a path at run time. `index`, `mod`, `lib` and `main` do not count alone.
-- A test that builds a path at run time also may reach a changed file when its own folder holds the file, or when a
-  quoted text names a folder of the file's path, or resolves from the test's folder to a folder that holds the file.
+  quoted text that holds `/` or `.` names the file name without its extensions as a part of a path. `index`, `mod`,
+  `lib` and `main` do not count alone.
+- A test that builds a path at run time also may reach a changed file in these cases:
+  - its own folder holds the file;
+  - a quoted text with `/` names a folder of the file's path as a part;
+  - a quoted single name is a folder that holds the file, next to the test's folder or next to a folder above it, up to
+    the repository root;
+  - a quoted relative path resolves from the test's folder to a folder that holds the file.
+- A pack with `compiled` set to `true`, such as the Rust pack, compiles its source files into a program. No test loads
+  such a file at run time. So for a changed file that the pack owns and that is not a test file, only the first rule
+  counts: a quoted text names its file name.
 
 A command of the plan runs such a test when it lists the test, when one of its words is the test's path or a folder
 path that holds the test, or when it is a plain `cargo test` that runs the whole package that owns the test. For each
