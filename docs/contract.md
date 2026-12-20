@@ -5918,6 +5918,9 @@ Each finding of the run that the run does not fix gets a stable id. The id is `R
   that raises the same claim again, with the same path and the same text up to case and white space, puts it back. So
   does a revert of that fix (see "Review: a fix that fails its checks"). The review records keep it, and the review
   statement still counts it.
+- A later round of the same step that raises a follow-up's claim again, with the same path and the same text up to
+  case and white space, adds no second follow-up. The earlier entry keeps its id and takes the new line. So each view
+  lists the claim once.
 
 Each finding is in one group:
 
@@ -13204,7 +13207,8 @@ round. Both forms give the same totals. `stats_over_two_commits_groups_by_step_m
   - `confirmed` and `dismissed`: the verifier's verdicts on them, with the copies for merged findings
     (§6, "Review: duplicate findings"). A `design-change` verdict counts as `confirmed`;
   - `notFixed`, `disputed` and `followUps`: the findings in each group of "Review: findings the run does not fix". A
-    merged finding counts for each of its reviewers.
+    merged finding counts for each of its reviewers. A finding that left its group, such as a follow-up that a later
+    fix changed, counts in no group, so the counts match the run record's `followUps`.
 - `feedbackRounds` has one entry for each `feedback-round` line of the log, in order (§6, "`pull-request`: a feedback
   round"). An entry has `round`, `source`, `items`, `adopted`, `costUsd` and `steps`:
   - `items` counts the picked items by kind. An id such as `R3` or `S1` is a `finding`. Any other id is its kind and a

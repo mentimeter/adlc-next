@@ -1613,6 +1613,20 @@ fn conclude(ctx: &StepContext, state: &mut State) -> Result<Action> {
         .into_iter()
         .partition(|f| state.autofix.covers(f.severity));
     for finding in below {
+        // A claim that an earlier round left as a follow-up keeps that entry and its id. The
+        // entry takes this round's finding, so its line and tree point at the current text.
+        let tree = state.to.clone();
+        if let Some(entry) = state.unfixed.iter_mut().find(|entry| {
+            entry.group == state::Group::FollowUp
+                && entry.finding.id != finding.id
+                && crate::findings::same_claim(&finding, &entry.finding)
+        }) {
+            let earlier = std::mem::replace(&mut entry.finding, finding.clone());
+            entry.tree = Some(tree);
+            entry.fixed_in = None;
+            // The list of follow-ups names the entry by its finding, so it takes the new one too.
+            state.follow_ups.retain(|f| f.id != earlier.id);
+        }
         state.name_unfixed(ctx.kind, state::Group::FollowUp, &finding, None);
         if !state.follow_ups.iter().any(|f| f.id == finding.id) {
             state.follow_ups.push(finding);

@@ -19,7 +19,7 @@ pub(crate) const FIXED_FILE: &str = "fixed-findings.json";
 const FIXED_SCHEMA: &str = "adlc.fixed-findings/1";
 
 /// The ids of the findings that a certified feedback round fixed.
-fn fixed(dir: &Path) -> Vec<String> {
+pub(crate) fn fixed(dir: &Path) -> Vec<String> {
     std::fs::read(dir.join(FIXED_FILE))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())

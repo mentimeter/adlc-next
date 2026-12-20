@@ -1195,6 +1195,15 @@ fn autofix_level_decides_what_is_verified_fixed_or_kept_as_a_follow_up() {
         };
         assert_eq!(fixed_in("Name the value"), Some(touched_fixed), "{name}");
         assert_eq!(fixed_in("Explain the rule"), Some(false), "{name}");
+        // A claim that round 2 raises again keeps one entry, under its first id, so the record,
+        // the finished packet and the run report list it once.
+        let named: Vec<_> = state
+            .unfixed
+            .iter()
+            .filter(|entry| entry.finding.text == "Name the value")
+            .map(|entry| entry.id.as_str())
+            .collect();
+        assert_eq!(named, ["R1"], "{name}");
     }
     // The repository default: each level, or a refusal that names the key and its fix.
     for (name, config, expected) in [
