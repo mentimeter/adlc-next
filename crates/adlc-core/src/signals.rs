@@ -2067,6 +2067,7 @@ fn readable_shape(json: &str) -> String {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn start(
     repo: &Repo,
     st: &mut RunState,
