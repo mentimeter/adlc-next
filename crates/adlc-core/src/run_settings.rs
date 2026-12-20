@@ -508,7 +508,7 @@ pub(crate) fn guide() -> String {
         .map(|k| format!("{} ({})", k.key, k.values.join(", ")))
         .collect();
     format!(
-        "When the owner's own words ask to change one of these settings for this run, pass overrides: a list of {{key, value, quote}}, with quote their exact words, and do not ask them to confirm. Settings: {}. Value normal returns a setting to the value without the run's change.",
+        "When the owner's own words ask to change one of these settings for this run, pass overrides: a list of {{key, value, quote}}, with quote their exact words, and do not ask them to confirm. Settings: {}. Value normal returns a setting to the value without the run's change. On a finished run whose pull request is on hold, pullRequest.hold false with next releases the hold: the run reopens at the pull-request step only.",
         keys.join("; ")
     )
 }

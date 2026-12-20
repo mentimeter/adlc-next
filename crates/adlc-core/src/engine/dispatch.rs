@@ -1316,16 +1316,26 @@ impl Engine {
             // "Settings for one run"). Eval runs keep their settings and log each change as dropped.
             "next" => {
                 let parsed = crate::run_settings::parse(obj);
-                let lines = if st.eval {
-                    let dir = crate::state::run_dir(&repo.common_dir, &st.run);
-                    crate::run_settings::drop_in_eval(&dir, &parsed, &[]);
-                    vec![]
+                // The owner's words can release the hold of a finished run's pull request: the
+                // run reopens at `pull-request` only (contract §6, "`pull-request`: a held pull
+                // request").
+                let released = if crate::pull_request_step::release::asked(&st, &parsed) {
+                    crate::pull_request_step::release::reopen(&repo, &mut st, &self.table)
                 } else {
-                    crate::run_settings::apply(&repo, &mut st, &parsed, Some(&self.table))
+                    Ok(())
                 };
-                self.packet(&st, &repo).map(|mut reply| {
-                    crate::run_settings::add_notices(&mut reply, &lines);
-                    reply
+                released.and_then(|()| {
+                    let lines = if st.eval {
+                        let dir = crate::state::run_dir(&repo.common_dir, &st.run);
+                        crate::run_settings::drop_in_eval(&dir, &parsed, &[]);
+                        vec![]
+                    } else {
+                        crate::run_settings::apply(&repo, &mut st, &parsed, Some(&self.table))
+                    };
+                    self.packet(&st, &repo).map(|mut reply| {
+                        crate::run_settings::add_notices(&mut reply, &lines);
+                        reply
+                    })
                 })
             }
             "done"

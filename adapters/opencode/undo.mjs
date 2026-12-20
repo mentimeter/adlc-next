@@ -692,7 +692,8 @@ function agentTool(ctx, { ask, checking, cancelled, look, calls, undo, titles, t
           type: "array",
           items: { type: "object", properties: { key: text(), value: text(), quote: text() }, required: ["key", "value", "quote"], additionalProperties: false },
           description: "Only for start and next: each setting that the owner's own words ask to change for this run, as the /adlc-next text "
-            + "lists them, with quote their exact words. Do not ask the owner to confirm; post the settingsChanged lines of the reply.",
+            + "lists them, with quote their exact words. Do not ask the owner to confirm; post the settingsChanged lines of the reply. "
+            + "On a finished run whose pull request is on hold, pullRequest.hold false with next releases the hold: the run reopens at the pull-request step only.",
         },
         // The owner's words for a model, by work role. The core matches them; the agent does not pick an id.
         models: {

@@ -2245,7 +2245,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `review` | Dispatches the harness reviewers, then the verifier, the dismissal check or the fixer; commits their allowed changes | Validates reviewer answers; a verifier confirms or dismisses each finding; a dismissal check upholds or rejects each dismissal | By signal |
 | `second-opinion` | Dispatches the `reviewer.second-opinion` subagent, then the verifier, the dismissal check or the fixer; commits their allowed changes | A model of a third family reviews; on a harness without `subagents` it does not run, and the statement says so | By signal |
 | `certificate` | Nothing. The core's closing action, not an agent step | Writes and signs the final statement, pushes the refs and the run's branch unless it is origin's default branch (§9.3) | Always (a minimal one with no signals) |
-| `pull-request` | Writes the title and the description by the guide file, checks the description with `done`, and opens the pull request with the body file | An open pull request at the certified commit has a description that passes the structure rules, and a title that matches the repository's title pattern; the tool never merges | Unless personal `pullRequest.hold` is true |
+| `pull-request` | Writes the title and the description by the guide file, checks the description with `done`, and opens the pull request with the body file | An open pull request at the certified commit has a description that passes the structure rules, and a title that matches the repository's title pattern; the tool never merges | Unless personal `pullRequest.hold` is true. After a held finish, also when the owner releases the hold (see "`pull-request`: a held pull request") |
 
 Not built yet: the smaller steps named in the signal table. They are `consumer-list`, `rollback-note`,
 `visual-check` and `consent`. They will follow the same shape. The opt-in `visual-check` rule pack
@@ -6654,7 +6654,25 @@ reply names each process that listens on a TCP port and whose working directory 
 #### `pull-request`
 
 `pull-request` runs last, after `certificate`, when it is available. It does not run when personal `pullRequest.hold`
-is true. Eval runs use the `pullRequest` policy instead (§7.5). The core silently omits an unavailable tail step.
+is true, until the owner releases the hold (see "`pull-request`: a held pull request"). Eval runs use the `pullRequest`
+policy instead (§7.5). The core silently omits an unavailable tail step.
+
+#### `pull-request`: a held pull request
+
+A run whose `pullRequest.hold` is true finishes after `certificate` with `pullRequestHeld` true. The finished packet
+tells the agent to offer the owner the release: the owner says "open the pull request". The agent then calls `next`
+with the override `pullRequest.hold` `false` and the owner's words
+([`release.rs`](../crates/adlc-core/src/pull_request_step/release.rs)):
+
+- The core reads the run's certified commit. When `HEAD` or the run's branch is not on it, `next` refuses with
+  `pull-request-moved` and names the commit. The owner puts the branch back on it, or starts a new run for the newer
+  commits. A run without a certificate refuses with `pull-request-release`. The run stays finished in both cases.
+- Otherwise the run reopens at `pull-request` only. No other step runs again. When the hold left `pull-request` out of
+  the run's schedule, the core adds it after the last step. The run log records a `pull-request-released` event.
+- The override applies as other settings for one run do (§12, "Settings for one run"), so the step reads hold false.
+- The step works as usual on the certified commit. A pull request that the owner opened by hand for the branch is the
+  open pull request of the step: the step edits it and opens no second one.
+- An eval run keeps its `pullRequest` policy. The override is dropped, and the run stays finished.
 
 The agent reads the guide file, writes the title and the description, checks the description with `done`, and opens
 the pull request with the body file. The step writes no file in the worktree.
@@ -26604,6 +26622,8 @@ with more words.
 
 After `start`, a change to a key whose point in the table has passed is dropped. The reply gives one line for it:
 `This run: <key> keeps its value: it no longer changes the run <point>.` The other changes of the call still apply.
+One exception: `pullRequest.hold` `false` on a finished run whose pull request is on hold releases the hold (§6,
+"`pull-request`: a held pull request").
 
 A change that the core cannot read or store, for example because the settings file has an error, is dropped too.
 

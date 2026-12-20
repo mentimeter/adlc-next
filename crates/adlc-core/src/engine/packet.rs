@@ -82,14 +82,17 @@ impl Engine {
                 .branch
                 .as_deref()
                 .map_or("the run's branch".to_string(), |b| format!("branch `{b}`"));
-            text.push_str(&format!(
-                " {policy}, so no pull request was opened. Next action: the owner opens a pull request from {branch} by hand"
-            ));
-            text.push_str(if st.eval {
-                ", or sets the policy to `open` and starts a new run."
+            if st.eval {
+                text.push_str(&format!(
+                    " {policy}, so no pull request was opened. Next action: the owner opens a pull request from {branch} by hand, or sets the policy to `open` and starts a new run."
+                ));
             } else {
-                ", or sets `pullRequest.hold` to false before the next run."
-            });
+                // The owner can release the hold: the run reopens at `pull-request` only
+                // (contract §6, "`pull-request`: a held pull request").
+                text.push_str(&format!(
+                    " {policy}, so no pull request was opened. Next action: tell the owner to say \"open the pull request\" to let adlc-next open it from {branch}. When they do, call next with overrides [{{key: pullRequest.hold, value: false, quote: their words}}]; the run then reopens at the pull-request step only. Do not open the pull request by hand."
+                ));
+            }
         }
         text
     }

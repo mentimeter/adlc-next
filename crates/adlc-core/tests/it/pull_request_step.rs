@@ -239,6 +239,25 @@ fn head_moved_after_certificate() {
         .1,
         "reset",
     );
+    // Releasing a held pull request needs the certified commit too: a moved HEAD refuses and
+    // names the way back, a HEAD on the certificate gives the certified commit.
+    use adlc_core::pull_request_step::release::certified_head;
+    let (repo, _) = scenario(|_, _| {});
+    let certified = git(&repo.0, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        certified_head(&repo.0, RUN, Some("main")).unwrap(),
+        certified
+    );
+    repo.commit("later.txt", "later\n");
+    let moved = certified_head(&repo.0, RUN, Some("main")).unwrap_err();
+    assert_eq!(moved.code, "pull-request-moved", "{moved:?}");
+    assert!(moved.next.contains(&certified), "{moved:?}");
+    assert_eq!(
+        certified_head(&repo.0, "T-0000000000000000000000000B", Some("main"))
+            .unwrap_err()
+            .code,
+        "pull-request-release"
+    );
 }
 /// The Appendix checks of the run `run`, whose spec is in `.adlc/changes/<folder>/`, compared
 /// with its approval, as `pull-request` reads them.

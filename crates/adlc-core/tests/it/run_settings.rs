@@ -48,6 +48,10 @@ fn owner_words_change_settings_for_one_run() {
         issue: Option<&'static str>,
         /// The `run-override` events with status `dropped` at the end of the row.
         dropped: Option<usize>,
+        /// Before `next`, the run finished with its pull request on hold.
+        held: bool,
+        /// The refusal code of `next`, when it refuses.
+        refused: Option<&'static str>,
     }
     let rows = [
         Row {
@@ -201,6 +205,33 @@ fn owner_words_change_settings_for_one_run() {
             dropped: Some(1),
             ..Default::default()
         },
+        Row {
+            name: "an eval run keeps a held pull request held",
+            request: "Export rows",
+            start: json!([]),
+            start_values: json!({}),
+            held: true,
+            next: Some(
+                json!([{"key":"pullRequest.hold","value":"false","quote":"open the pull request"}]),
+            ),
+            next_values: json!({}),
+            eval: true,
+            dropped: Some(1),
+            ..Default::default()
+        },
+        Row {
+            name: "a finished run with no certificate cannot release its held pull request",
+            request: "Export rows",
+            start: json!([]),
+            start_values: json!({}),
+            held: true,
+            next: Some(
+                json!([{"key":"pullRequest.hold","value":"false","quote":"open the pull request"}]),
+            ),
+            next_values: json!({}),
+            refused: Some("pull-request-release"),
+            ..Default::default()
+        },
     ];
     for row in rows {
         let mut model = Model::builtin("run-settings");
@@ -289,18 +320,36 @@ fn owner_words_change_settings_for_one_run() {
             }
         };
         check(&reply, &row.start_values, row.start_lines, &model);
+        let path = model
+            .repo
+            .join(format!(".git/adlc-next/runs/{run}/state.json"));
+        let state =
+            || -> Value { serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap() };
         if let Some(open) = row.open {
-            let path = model
-                .repo
-                .join(format!(".git/adlc-next/runs/{run}/state.json"));
-            let mut state: Value =
-                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let mut state = state();
             state["open"] = json!(open);
+            std::fs::write(&path, state.to_string()).unwrap();
+        }
+        if row.held {
+            let mut state = state();
+            state["status"] = json!("finished");
+            state["pullRequestHeld"] = json!(true);
             std::fs::write(&path, state.to_string()).unwrap();
         }
         if let Some(next) = row.next {
             let reply = model.one(Call::send_with("next", json!({"overrides":next})));
-            check(&reply, &row.next_values, row.next_lines, &model);
+            match row.refused {
+                Some(code) => {
+                    assert_eq!(reply["refusal"]["code"], code, "{}: {reply}", row.name);
+                    assert_eq!(&overrides(&model, &run), &row.next_values, "{}", row.name);
+                }
+                None => check(&reply, &row.next_values, row.next_lines, &model),
+            }
+        }
+        if row.held {
+            // Without a release, the run stays finished and held.
+            assert_eq!(state()["status"], "finished", "{}", row.name);
+            assert_eq!(state()["pullRequestHeld"], true, "{}", row.name);
         }
         if let Some(body) = row.issue {
             let read = std::fs::read_to_string(

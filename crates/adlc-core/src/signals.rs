@@ -2693,6 +2693,29 @@ pub(crate) fn schedule_feedback_round(
     Ok(round)
 }
 
+/// Schedules `pull-request` after a finished run whose hold left it out of the schedule. The
+/// owner released the hold (contract §6, "`pull-request`: a held pull request").
+pub(crate) fn schedule_pull_request(
+    repo: &Repo,
+    st: &mut RunState,
+    table: &StepTable,
+) -> Result<(), Refusal> {
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let mut run = verified(&repo.top, &dir, st, &table.ids())?;
+    if st.open != run.derived.steps.len() {
+        return Err(failure(
+            "the finished run's open step is not past its schedule",
+        ));
+    }
+    if table.index_of("pull-request").is_none() {
+        return Err(failure("the step table has no pull-request step"));
+    }
+    run.derived.steps.push("pull-request".into());
+    save(&dir, &run, st)?;
+    crate::dispatch_state::clear_at_open(&dir, st.open).map_err(failure)?;
+    Ok(())
+}
+
 /// The steps of a feedback round that a stopped reopen may already have scheduled: the
 /// steps past the finished run's open step. Without such steps, it schedules the round
 /// as [`schedule_feedback_round`] does.
