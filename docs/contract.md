@@ -24153,6 +24153,8 @@ only`.
   `done --judge-reply <id>=<file>` reads the reply from a file.
 - While the request waits, the step packet dispatches no builder. Its instruction says that a selection is pending.
   A refused `done` does not offer a builder. A builder whose packet says to return gets no turn-end reminder.
+- When the main agent calls `done` while a subagent holds the run and receives the selection dispatch, it takes the run
+  back. The rest of the refused `done` rolls back. The main agent's judge wait then has its normal expiry and wake.
 - A builder or planner subagent that holds the run cannot start a subagent. This includes a subagent that adopts the run
   with the `done` call. When its `done` gets a `judge-dispatch` refusal with a `dispatch` for the open step, and the
   refusal leaves the run as it was, the core keeps the dispatch and the subagent's session
