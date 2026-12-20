@@ -20,7 +20,7 @@ const RELATED: &str = "cargo test -p base";
 /// | `ordered` | `tests/order.rs`, in a test that fails when it runs alone |
 /// | `spawned` | a thread that a test of `tests/spawn.rs` starts |
 /// | `guarded` | `tests/setup.rs`, in a test that must panic and does so in its setup |
-/// | `exact` | `adds` in `tests/exact.rs`, which checks nothing. `adds_more` beside it is slow |
+/// | `exact` | `adds` in `tests/exact.rs`, which checks nothing. `adds_more` beside it stands for a slow test |
 /// | `first` | no test. A switch in the `else` block of its `let … else` could make the block not diverge |
 /// A scratch workspace. The folder that a one-off reply keeps beside it goes with it.
 struct Workspace(adlc_conformance::fixture::Scratch);
@@ -147,8 +147,6 @@ const GUARDED: std::ops::RangeInclusive<u64> = 41..=46;
 const EXACT: std::ops::RangeInclusive<u64> = 48..=50;
 const LET_ELSE: std::ops::RangeInclusive<u64> = 53..=55;
 const AFTER_LET_ELSE: std::ops::RangeInclusive<u64> = 56..=56;
-/// How long `adds_more` takes. A mutant run that is shorter did not run it.
-const SLOW_MS: u64 = 4000;
 
 const FEES: &str = "#[test]\nfn heavy() {\n    assert_eq!(base::fee(31), 9);\n    assert_eq!(base::fee(30), 4);\n}\n";
 const WEAK: &str = "#[test]\nfn calls() {\n    let _ = base::rate(3);\n}\n";
@@ -206,17 +204,47 @@ fn rejects_big() {
     base::guarded(3);
 }
 ";
-/// `adds` is a prefix of `adds_more`, so only an exact filter runs `adds` alone.
-const EXACT_TESTS: &str = "#[test]
-fn adds() {
-    let _ = base::exact(20);
+/// The marker file of `tests/exact.rs`. It is in the Git folder, which no run copies.
+fn exact_marker(top: &Path) -> std::path::PathBuf {
+    top.join(".git/exact-ran")
 }
 
+/// `adds` is a prefix of `adds_more`, so only an exact filter runs `adds` alone. `adds_more`
+/// stands for a slow test. Each test adds one line to `marker` when it runs: a token of its
+/// test program, its name and, for `adds`, what `exact(20)` gave. One write makes the line,
+/// so lines of two programs do not mix.
+fn exact_tests(marker: &Path) -> String {
+    format!(
+        "fn mark(words: &str) {{
+    use std::io::Write;
+    static RUN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let run = RUN.get_or_init(|| {{
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        format!(\"{{}}-{{}}\", std::process::id(), now.as_nanos())
+    }});
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open({marker:?})
+        .unwrap()
+        .write_all(format!(\"{{run}} {{words}}\\n\").as_bytes())
+        .unwrap();
+}}
+
 #[test]
-fn adds_more() {
-    std::thread::sleep(std::time::Duration::from_millis(4000));
+fn adds() {{
+    mark(&format!(\"adds {{}}\", base::exact(20)));
+}}
+
+#[test]
+fn adds_more() {{
+    mark(\"adds_more\");
+}}
+"
+    )
 }
-";
 
 fn mutate(top: &Path) -> Value {
     mutate_with(top, Value::Null)
@@ -234,7 +262,7 @@ fn mutate_with(top: &Path, workers: Value) -> Value {
 
 /// The workspace of the full run, with every test file.
 fn full_workspace(name: &str) -> Workspace {
-    workspace(
+    let scratch = workspace(
         name,
         SOURCE,
         &[
@@ -244,9 +272,15 @@ fn full_workspace(name: &str) -> Workspace {
             ("order.rs", ORDER),
             ("spawn.rs", SPAWN),
             ("setup.rs", SETUP),
-            ("exact.rs", EXACT_TESTS),
         ],
+    );
+    let marker = exact_marker(&scratch.path);
+    fs::write(
+        scratch.path.join("base/tests/exact.rs"),
+        exact_tests(&marker),
     )
+    .unwrap();
+    scratch
 }
 
 /// One mutation run of every line of `base` takes minutes, and nextest runs each test in a
@@ -265,7 +299,7 @@ fn rust_switched_build_of_the_full_workspace_decides_each_kind_of_mutant() {
     rust_child_with_a_cleared_environment_keeps_the_reach_of_its_unit_and_the_unit_decides(&result);
     rust_thread_that_a_test_starts_keeps_its_reach_and_the_unit_runs(&result);
     rust_test_that_panics_in_setup_keeps_its_reach(&result);
-    rust_test_whose_name_starts_another_name_runs_alone(&result);
+    rust_test_whose_name_starts_another_name_runs_alone(&result, &exact_marker(&scratch.path));
     rust_mutant_in_a_let_else_block_has_no_switch_and_the_copy_builds(&result);
 }
 
@@ -503,8 +537,22 @@ fn rust_test_that_panics_in_setup_keeps_its_reach(result: &Value) {
     );
 }
 
-fn rust_test_whose_name_starts_another_name_runs_alone(result: &Value) {
-    for mutant in on_lines(result, EXACT) {
+/// The lines of `test` in the marker of `tests/exact.rs`: the token of the test program, and
+/// the value that the test marked, if any.
+fn marked_runs<'a>(marked: &'a str, test: &str) -> Vec<(&'a str, Option<&'a str>)> {
+    marked
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split(' ');
+            let run = words.next()?;
+            (words.next()? == test).then(|| (run, words.next()))
+        })
+        .collect()
+}
+
+fn rust_test_whose_name_starts_another_name_runs_alone(result: &Value, marker: &Path) {
+    let mutants = on_lines(result, EXACT);
+    for mutant in &mutants {
         assert_eq!(
             mutant["reach"],
             json!({"units":1,"tests":1,"complete":true,
@@ -513,8 +561,24 @@ fn rust_test_whose_name_starts_another_name_runs_alone(result: &Value) {
         );
         assert_eq!(mutant["outcome"], "survived", "{mutant}");
         assert_eq!(mutant["path"], "switch", "{mutant}");
-        // `adds_more` did not run with the mutant: it takes longer than the whole run.
-        assert!(mutant["ms"].as_u64().unwrap() < SLOW_MS, "{mutant}");
+    }
+    // `adds_more` did not run with a mutant of `exact`. `exact(20)` gives 31 without a
+    // mutant, so each program where `adds` marked another value ran with a mutant on. Each
+    // mutant of `exact` gives another value, so the marker shows each of their runs. Such a
+    // program never marked `adds_more`.
+    let marked = fs::read_to_string(marker).unwrap();
+    let with_mutant = marked_runs(&marked, "adds")
+        .into_iter()
+        .filter(|(_, value)| *value != Some("31"))
+        .map(|(run, _)| run)
+        .collect::<Vec<_>>();
+    let slow = marked_runs(&marked, "adds_more");
+    assert!(
+        with_mutant.len() >= mutants.len() && !slow.is_empty(),
+        "{marked}"
+    );
+    for (run, _) in slow {
+        assert!(!with_mutant.contains(&run), "{marked}");
     }
 }
 

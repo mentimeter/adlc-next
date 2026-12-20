@@ -13,7 +13,7 @@ const RELATED: &str = "cargo test -p base";
 /// | Code | Run by |
 /// |---|---|
 /// | `fee` | `tests/fees.rs`, which checks it |
-/// | `idle` | `tests/slow.rs`, which sleeps and then checks it |
+/// | `idle` | `tests/a_slow.rs`, which marks that it ran and then checks it |
 /// | `rate` | `tests/weak.rs`, which checks nothing, and a documentation test, which does |
 /// | `unused` | no test |
 fn workspace(name: &str) -> adlc_conformance::fixture::Scratch {
@@ -39,22 +39,48 @@ fn workspace(name: &str) -> adlc_conformance::fixture::Scratch {
     )
     .unwrap();
     fs::write(top.join("base/src/lib.rs"), SOURCE).unwrap();
+    fs::create_dir_all(top.join("target")).unwrap();
     fs::write(
         top.join("base/tests/fees.rs"),
         "#[test]\nfn heavy() {\n    assert_eq!(base::fee(31), 9);\n    assert_eq!(base::fee(30), 4);\n}\n",
     )
     .unwrap();
-    fs::write(
-        top.join("base/tests/slow.rs"),
-        "#[test]\nfn waits() {\n    std::thread::sleep(std::time::Duration::from_secs(3));\n    assert_eq!(base::idle(), 7);\n}\n",
-    )
-    .unwrap();
+    fs::write(top.join("base/tests/a_slow.rs"), slow_test(&marker(top))).unwrap();
     fs::write(
         top.join("base/tests/weak.rs"),
         "#[test]\nfn calls() {\n    let _ = base::rate(3);\n}\n",
     )
     .unwrap();
     scratch
+}
+
+/// The marker file of `tests/a_slow.rs`. It is in the build folder, which no run copies.
+fn marker(top: &Path) -> std::path::PathBuf {
+    top.join("target/slow-ran")
+}
+
+/// `waits` stands for a slow test. Each run of it adds one line to `marker`: the source of
+/// `base` that its program was built from, quoted. So the marker names each mutant that
+/// `tests/a_slow.rs` ran with. One write makes the line, so lines of two runs do not mix.
+/// `cargo test` runs test targets in the order of their names and stops after the first that
+/// fails. So the name starts with `a`: a full command runs it before `tests/fees.rs` can fail.
+fn slow_test(marker: &Path) -> String {
+    format!(
+        "#[test]
+fn waits() {{
+    use std::io::Write;
+    let line = format!(\"{{:?}}\\n\", include_str!(\"../src/lib.rs\"));
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open({marker:?})
+        .unwrap()
+        .write_all(line.as_bytes())
+        .unwrap();
+    assert_eq!(base::idle(), 7);
+}}
+"
+    )
 }
 
 const SOURCE: &str = "pub fn fee(weight: u32) -> u32 {
@@ -97,7 +123,7 @@ fn rust_coverage_run_of_the_workspace_decides_each_kind_of_mutant() {
         "changed":[{"file":"base/src/lib.rs","lines":null}]}),
     );
     assert!(result["mutants"].is_array(), "{result}");
-    rust_mutant_runs_only_the_test_targets_that_cover_its_line(&result);
+    rust_mutant_runs_only_the_test_targets_that_cover_its_line(&result, &marker(&scratch.path));
     rust_mutant_that_the_covering_tests_do_not_kill_runs_the_full_command(&result);
     rust_mutant_on_a_line_that_no_unit_covers_survives_only_after_the_full_command(&result);
 }
@@ -131,14 +157,37 @@ fn on_lines(result: &Value, lines: std::ops::RangeInclusive<u64>) -> Vec<&Value>
     found
 }
 
-fn rust_mutant_runs_only_the_test_targets_that_cover_its_line(result: &Value) {
+/// The source of `base` with `mutant` written in, quoted as a line of the marker.
+fn mutated(mutant: &Value) -> String {
+    let line = usize::try_from(mutant["line"].as_u64().unwrap()).unwrap();
+    let column = usize::try_from(mutant["column"].as_u64().unwrap()).unwrap();
+    // The source is ASCII, so a column counts bytes.
+    let start = SOURCE
+        .split_inclusive('\n')
+        .take(line - 1)
+        .map(str::len)
+        .sum::<usize>()
+        + column
+        - 1;
+    let original = mutant["original"].as_str().unwrap();
+    assert!(SOURCE[start..].starts_with(original), "{mutant}");
+    let text = format!(
+        "{}{}{}",
+        &SOURCE[..start],
+        mutant["replacement"].as_str().unwrap(),
+        &SOURCE[start + original.len()..]
+    );
+    format!("{text:?}")
+}
+
+fn rust_mutant_runs_only_the_test_targets_that_cover_its_line(result: &Value, marker: &Path) {
     let covering = measured(result);
-    // `fee` runs only in `tests/fees.rs`, and `idle` only in `tests/slow.rs`. The first
+    // `fee` runs only in `tests/fees.rs`, and `idle` only in `tests/a_slow.rs`. The first
     // mutant that a test kills runs the full command, while the core proves that the test
     // passes alone without a mutant. Each later mutant never builds or runs another target.
     for (lines, command) in [
         (FEE, "cargo test -p base --test fees"),
-        (IDLE, "cargo test -p base --test slow"),
+        (IDLE, "cargo test -p base --test a_slow"),
     ] {
         let mutants = on_lines(result, lines);
         for mutant in &mutants {
@@ -161,10 +210,46 @@ fn rust_mutant_runs_only_the_test_targets_that_cover_its_line(result: &Value) {
             assert_eq!(mutant["syntaxCheck"]["status"], "not-run", "{result}");
         }
     }
-    // A covering kill of `fee` is over before `tests/slow.rs` could finish its 3 seconds.
+    // A covering kill of `fee` never ran `tests/a_slow.rs`: no line of its marker holds the
+    // mutant. The first mutant of `fee` ran the full command, which runs `tests/a_slow.rs`
+    // before `tests/fees.rs` fails, and each mutant of `idle` ran it. So the marker names
+    // each of them.
     if covering {
-        for mutant in &on_lines(result, FEE)[1..] {
-            assert!(mutant["ms"].as_u64().unwrap() < 3_000, "{result}");
+        let marked = fs::read_to_string(marker).unwrap();
+        let ran = marked.lines().collect::<Vec<_>>();
+        let fee = on_lines(result, FEE);
+        for mutant in on_lines(result, IDLE).into_iter().chain([fee[0]]) {
+            assert!(
+                ran.contains(&mutated(mutant).as_str()),
+                "{mutant}\n{marked}"
+            );
+        }
+        for mutant in &fee[1..] {
+            assert!(
+                !ran.contains(&mutated(mutant).as_str()),
+                "{mutant}\n{marked}"
+            );
+        }
+        // Every line is the plain source or the source of a mutant whose command runs
+        // `tests/a_slow.rs`. So a source rebuilt wrongly above cannot make the check of the
+        // later `fee` mutants pass without cause, and no mutant ran the slow test under a
+        // command that does not name it.
+        let expected = result["mutants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|mutant| {
+                let command = mutant["command"].as_str().unwrap_or_default();
+                command == RELATED || command.ends_with("--test a_slow")
+            })
+            .map(mutated)
+            .chain([format!("{SOURCE:?}")])
+            .collect::<Vec<_>>();
+        for line in &ran {
+            assert!(
+                expected.iter().any(|source| source == line),
+                "{line}\n{marked}"
+            );
         }
     }
 }
