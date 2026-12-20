@@ -4371,7 +4371,7 @@ mod planted_tests {
                 },
             );
             if evidence != "ordinary" {
-                let mut record = json!({"schema":adlc_evidence::MUTATION_TOOL_ERROR_SCHEMA,"kind":"builtin-mutator-init","stage":"pack-asset","pack":"typescript","attempts":2,"reason":adlc_evidence::MUTATION_TOOL_ERROR_REASON,"tree":mutation.subject[0].digest.git_tree,"restorationVerified":true,"priorCompleted":0,"priorPending":0});
+                let mut record = json!({"schema":adlc_evidence::MUTATION_TOOL_ERROR_SCHEMA,"kind":"builtin-mutator-init","stage":"pack-asset","pack":"rust","attempts":2,"reason":adlc_evidence::MUTATION_TOOL_ERROR_REASON,"tree":mutation.subject[0].digest.git_tree,"restorationVerified":true,"priorCompleted":0,"priorPending":0});
                 if evidence == "invalid" {
                     record["restorationVerified"] = json!(false);
                 } else if evidence == "unknown-pack" {
