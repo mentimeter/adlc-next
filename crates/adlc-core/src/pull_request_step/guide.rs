@@ -473,16 +473,22 @@ pub(crate) fn write(
     Ok(path)
 }
 
+/// The line of the ADLC block that says the machine was busy during the run.
+pub(crate) const HEAVY_LOAD_LINE: &str = "⚠️ Your machine was under heavy load during this run.";
+
 /// The ADLC block, the last part of the footer (contract §6, "`pull-request`: the ADLC
-/// block"): its heading, then the follow-ups part, the duration line and the version line,
-/// each when it has one. Empty when it has none. `first` marks the first section of the footer,
+/// block"): its heading, then the follow-ups part, the duration line, the heavy load note and the
+/// version line, each when it has one. The note comes only with the duration line. Empty when it has none. `first` marks the first section of the footer,
 /// whose heading starts with the compass.
 fn adlc_block(
     stats: Option<&serde_json::Value>,
     follow_ups: &str,
     first: bool,
     mutation_incomplete: bool,
+    heavy_load: bool,
 ) -> String {
+    let duration = stats.and_then(crate::run_stats::duration_line);
+    let heavy_load = duration.is_some() && heavy_load;
     let lines: Vec<String> = [
         mutation_incomplete.then(|| {
             format!(
@@ -491,7 +497,8 @@ fn adlc_block(
             )
         }),
         Some(follow_ups.to_owned()).filter(|part| !part.is_empty()),
-        stats.and_then(crate::run_stats::duration_line),
+        duration,
+        heavy_load.then(|| HEAVY_LOAD_LINE.to_owned()),
         stats
             .and_then(super::version_line::VersionLine::read)
             .map(|line| line.markdown()),
@@ -541,6 +548,7 @@ pub(crate) fn body_with_footer(
     let groups = crate::review_findings::grouped(dir);
     let stats = crate::run_record::committed_stats(top, &crate::state::folder_in_dir(dir, run));
     let mutation_incomplete = crate::statements::current_mutation_tool_error(top, run).is_some();
+    let heavy_load = crate::run_stats::heavy_load(dir);
     let with_footer = |compact: Option<(&str, &BTreeMap<String, footer_summary::Shortened>)>,
                        checks: &[crate::build_steps::HeldCheck]| {
         let sections = follow_ups::sections(top, &groups, checks, certified, compact);
@@ -550,6 +558,7 @@ pub(crate) fn body_with_footer(
             &part,
             sections.is_empty(),
             mutation_incomplete,
+            heavy_load,
         );
         follow_ups::apply(author, &join_footer(&sections, &block))
     };
@@ -737,6 +746,38 @@ pub(crate) fn save_description(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_heavy_load_line_follows_the_duration_line() {
+        let stats = serde_json::json!({"steps": [{"step": "build", "phase": 4, "wallMs": 60000}]});
+        let none = serde_json::json!({"steps": []});
+        let note = HEAVY_LOAD_LINE;
+        for (name, stats, heavy, expected) in [
+            (
+                "a busy machine",
+                Some(&stats),
+                true,
+                format!("⏱️ Duration: 1m 00s (1m 00s machine, 0s waiting for you)\n\n{note}\n"),
+            ),
+            (
+                "a quiet machine",
+                Some(&stats),
+                false,
+                "⏱️ Duration: 1m 00s (1m 00s machine, 0s waiting for you)\n".to_owned(),
+            ),
+            (
+                "a busy machine and no step",
+                Some(&none),
+                true,
+                String::new(),
+            ),
+            ("a busy machine and no stats", None, true, String::new()),
+        ] {
+            let block = adlc_block(stats, "", true, false, heavy);
+            let body = block.split_once("\n\n").map_or("", |(_, rest)| rest);
+            assert_eq!(body, expected, "{name}");
+        }
+    }
 
     fn mutation_tool_error_body_rows() {
         use adlc_evidence::{

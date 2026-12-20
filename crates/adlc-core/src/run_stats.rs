@@ -324,6 +324,20 @@ pub(crate) fn start_loads(dir: &Path, entries: &[Value], now: u64) -> Vec<f64> {
         .collect()
 }
 
+/// Whether the machine was under heavy load at the start of any step that the `stats` section
+/// covers: a load of at least [`crate::dashboard::HEAVY_LOAD`] for each CPU (contract §7.2, "Run
+/// conditions"). The run report page and the ADLC block of the description both read this.
+pub(crate) fn heavy_load(dir: &Path) -> bool {
+    let entries: Vec<Value> = std::fs::read_to_string(dir.join("log.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    start_loads(dir, &entries, crate::engine::now_millis())
+        .into_iter()
+        .any(|ratio| ratio >= crate::dashboard::HEAVY_LOAD)
+}
+
 /// The `stats` section for a run whose log is `entries`, up to `now`. `None` when the log holds
 /// no step of P1 to P5 before its first feedback round. `steps` covers the log up to the first
 /// feedback round, and `feedbackRounds` each round after it. `writer` is the core build that
