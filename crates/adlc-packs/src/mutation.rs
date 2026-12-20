@@ -372,6 +372,10 @@ impl Runner for CommandRunner<'_> {
         self.stopped_at.take()
     }
 
+    fn waited(&self) -> Duration {
+        command::slots::waited_total()
+    }
+
     fn take_killing_test(&mut self) -> Option<adlc_mutator::KillingTest> {
         self.killing_test.take()
     }
@@ -552,8 +556,10 @@ impl CommandRunner<'_> {
             return self.classify(file, command, timeout);
         }
         let started = Instant::now();
+        // A wait for a heavy-check slot is no part of the limit.
+        let started_waited = command::slots::waited_total();
         for check in self.rechecks.checks_first.clone() {
-            let left = timeout.saturating_sub(started.elapsed());
+            let left = timeout.saturating_sub(command::slots::ran_since(started, started_waited));
             if left.is_zero() {
                 break;
             }
@@ -591,6 +597,8 @@ impl CommandRunner<'_> {
         timeout: Duration,
     ) -> Result<bool, MutatorError> {
         let start = Instant::now();
+        // A wait for a heavy-check slot is no part of the limit.
+        let start_waited = command::slots::waited_total();
         self.killing_file = None;
         self.syntax_check = None;
         self.stopped_at = None;
@@ -609,7 +617,8 @@ impl CommandRunner<'_> {
                 // that ran before it. The proof runs when the source is restored.
                 match self.rechecks.proven.get(&alone) {
                     Some(true) => {
-                        let left = timeout.saturating_sub(start.elapsed());
+                        let left =
+                            timeout.saturating_sub(command::slots::ran_since(start, start_waited));
                         let failed = self.failed_alone(file, subset, &line, left)?;
                         if failed {
                             self.stopped_at = Some(line);
@@ -749,6 +758,8 @@ impl CommandRunner<'_> {
         timeout: Duration,
     ) -> Result<RunResult, MutatorError> {
         let start = Instant::now();
+        // A wait for a heavy-check slot is no part of the limit.
+        let start_waited = command::slots::waited_total();
         self.killing_file = None;
         self.killing_test = None;
         self.syntax_check = None;
@@ -759,13 +770,18 @@ impl CommandRunner<'_> {
             // A test could print the line itself. The kill holds only when that test, run
             // alone with the words of the part that printed the line, fails as the runner
             // reports it.
-            if self.failed_alone(file, &part, &line, timeout.saturating_sub(start.elapsed()))? {
+            if self.failed_alone(
+                file,
+                &part,
+                &line,
+                timeout.saturating_sub(command::slots::ran_since(start, start_waited)),
+            )? {
                 self.note_killing_test(file, &part, &line);
                 self.stopped_at = Some(line);
                 self.syntax_check = Some(adlc_mutator::SyntaxCheck::not_run());
                 return Ok(RunResult::Failed);
             }
-            let left = timeout.saturating_sub(start.elapsed());
+            let left = timeout.saturating_sub(command::slots::ran_since(start, start_waited));
             if left.is_zero() {
                 return Ok(RunResult::TimedOut);
             }
@@ -805,7 +821,7 @@ impl CommandRunner<'_> {
                 pack.id
             ))
         })?;
-        let left = timeout.saturating_sub(start.elapsed());
+        let left = timeout.saturating_sub(command::slots::ran_since(start, start_waited));
         if left.is_zero() {
             return Ok(RunResult::TimedOut);
         }

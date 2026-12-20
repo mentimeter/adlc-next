@@ -4920,7 +4920,8 @@ The verdict cases are in [`switch-verdict.jsonl`](../conformance/vectors/mutator
   `rust_tests_that_need_a_git_clone_pass_on_the_copy`,
   `rust_thread_that_a_test_starts_keeps_its_reach_and_the_unit_runs`, `rust_test_that_panics_in_setup_keeps_its_reach`,
   `rust_test_whose_name_starts_another_name_runs_alone`,
-  `rust_mutant_in_a_let_else_block_has_no_switch_and_the_copy_builds` and `rust_switched_path_never_writes_the_source` in
+  `rust_mutant_in_a_let_else_block_has_no_switch_and_the_copy_builds` and
+  `rust_switched_path_never_writes_the_source` in
   [`mutation_switched.rs`](../crates/adlc-packs/tests/it/mutation_switched.rs). They use the real toolchain. One
   mutation run of the full workspace takes minutes, so the test
   `rust_switched_build_of_the_full_workspace_decides_each_kind_of_mutant` makes it once and gives it to the eleven
@@ -5158,7 +5159,10 @@ When the cache key changes, a `killed` outcome from the saved result carries ove
   that file's place.
 
 Text appended to an earlier test file can disable the test that made the kill. So after an edit, a kill carries over
-only when it records its killing file (`killingFile`) and that file is not an edited one. `result.json` lists the
+only when it records its killing file (`killingFile`) and that file is not an edited one. A file that the test globs
+match but that is not named like a test, such as a helper that tests import, can change the tests of other files.
+So each edited file must match its pack's `mutation.addedTestNames`. Otherwise no kill carries over. A pack without
+those names, such as the Rust pack, never carries a kill over an edit. `result.json` lists the
 edited files in `carry.edited`. Any other kill, such as a kill by a test in an edited file or a kill that names only
 its killing test, does not carry over. It gets a recheck when it has a plan (see "Mutation: rechecking earlier
 kills"), and else runs in full. Without an edited file, every kill carries over.
@@ -5183,9 +5187,12 @@ A review fix gives a new cache key, so mutation runs again on the final head. A 
 first run only the test file that killed it before. This is a recheck. A recheck kill is as strong as a related kill,
 because the related run would run that file in isolation too.
 
-The saved result of the earlier key gives hints only when its `schema`, `base`, `binaryVersion` and `packAssets` match
-this call, and its `testCommand` is the selected test command or runs every command of it, as for carry-over. Otherwise every mutant runs in full. A resumed call with the same key keeps the hints saved
-on its mutants.
+The saved result of the earlier key gives hints only when these hold:
+
+- Its `schema`, `base`, `binaryVersion` and `packAssets` match this call.
+- The selected test command is its `testCommand`, or runs every command of it, as for carry-over.
+
+Otherwise every mutant runs in full. A resumed call with the same key keeps the hints saved on its mutants.
 
 The core matches each new mutant with the earlier mutants by these fields:
 
@@ -5204,11 +5211,13 @@ Otherwise it gets a recheck plan of its killing test when the earlier mutant is 
 kill.
 
 **The killing test.** A mutant run of the classic path records `killingTest` when its runner printed the failed-test
-line of a test ("Mutation: stopping at the first failed test"): the `name` of the test and the `command` that ran
-it. In a chain, the command is the part of the chain that printed the line. The core keeps it only when that command
-can run the test alone. A `killed` mutant and a `timeout` keep it; a timeout names a test that failed before the
-limit. A kill by an early stop names the test of the stop line, and any other run names the test of its first
-failed-test line.
+line of a test ("Mutation: stopping at the first failed test"). The record holds the `name` of the test and the
+`command` that ran it. The core keeps it only when that command can run the test alone.
+
+- In a chain, the command is the part of the chain that printed the line.
+- A kill by an early stop names the test of the stop line. Any other run names the test of its first failed-test
+  line.
+- A `killed` mutant and a `timeout` keep it. A timeout names a test that failed before the limit.
 
 Before mutants run, a plan is used only when all of these hold on the unmutated tree:
 
@@ -5261,9 +5270,10 @@ whole limit.
 Each telemetry line counts how the mutants of the result came to their outcomes (see "Mutation: telemetry").
 
 The scenarios in [`mutation_recheck_steps.rs`](../crates/adlc-packs/tests/support/mutation_recheck_steps.rs) and the
-tests in [`recheck_tests.rs`](../crates/adlc-packs/src/mutation/recheck_tests.rs) pin these rules. Among them,
-`after_a_test_edit_each_earlier_kill_runs_only_its_killing_test`, `a_kept_chain_saves_the_killing_test_with_its_own_command`
-and `a_one_line_test_edit_reruns_no_mutant_in_full_and_takes_less_time` pin the killing test.
+tests in [`recheck_tests.rs`](../crates/adlc-packs/src/mutation/recheck_tests.rs) pin these rules. The scenarios
+`after_a_test_edit_each_earlier_kill_runs_only_its_killing_test`,
+`a_kept_chain_saves_the_killing_test_with_its_own_command` and
+`a_one_line_test_edit_reruns_no_mutant_in_full_and_takes_less_time` pin the killing test.
 
 Packs are data. The TypeScript and Rust forms live in each pack's `pack.json`:
 
@@ -5630,6 +5640,8 @@ The `stages` fields come from the saved result:
 
 Each attempted mutant records `buildMs` and `testMs` when a run of its tests printed a line that starts the tests.
 `buildMs` is the time of its runs before that line, such as a rebuild, and `testMs` is the rest of its `ms`. The
+`ms` of a mutant leaves out each wait for a heavy-check slot, and so does the time that its runs have left. The
+times of the stages of the switched build hold such waits. The
 lines are Cargo's `Running` and `Doc-tests` lines, libtest's `running <n> tests`, Vitest's `RUN` banner, and Jest's
 first `PASS` or `FAIL` line ([`phases.rs`](../crates/adlc-packs/src/command/phases.rs)). A classic baseline before
 the mutant is no part of either. The step summary shows the total of each, when a mutant records them.
@@ -11346,9 +11358,13 @@ The runs of one repository take turns for heavy commands. A slot is the right to
 - **The number.** `ADLC_NEXT_HEAVY_SLOTS` sets the number of slots, from 1 to 256. Unset, empty, `auto` or any other
   value gives half of the cores that the process may use, at least 1. This is also the automatic number of mutation
   workers, so one run keeps its speed and two runs together use no more. `off` or `0` turns the limit off.
+- **A busy machine.** When `done` starts a check, the core reads the load of the machine for each CPU, as for its
+  host samples (§7.2, "Run conditions"). When that load is 1.0 or more, the automatic number is halved, to at least
+  1. An unknown load and a number that `ADLC_NEXT_HEAVY_SLOTS` sets do not change.
 - **Off for eval and CI.** The limit is off in eval mode and when `CI` is set to a value other than empty, `false` or
   `0`.
-- **Waiting.** When every slot is held, the command waits and tries again every 200 ms. There is no queue. While it
+- **Waiting.** When every slot is held, the command waits and tries again every 200 ms. There is no queue, so a run
+  that frees a slot can take it again before a waiting run does. While it
   waits, `status` shows `command.waiting` (§7.2, "`status`: a running check").
 - **Timing.** The command's time and its own time limit start after the wait. The time in the log, in `finished`, in
   `check-command-times.json` and in mutation baselines leaves the wait out. The wait does not stop the step budget:
@@ -11357,7 +11373,6 @@ The runs of one repository take turns for heavy commands. A slot is the right to
   holds a slot takes no other one. Each command in a slot gets `ADLC_NEXT_HEAVY_SLOT_HELD=1`. A core that starts with
   this variable takes no slots, so a test suite that starts the core never waits for the slot of its own command.
 - **Best effort.** When the core cannot create the folder or lock a slot file, the command runs without a slot.
-- The load of the machine (§7.2, "Run conditions") does not change the number of slots.
 
 The tests `the_limit_follows_the_setting_and_the_mode` and `heavy_checks_take_turns_for_slots` in
 [slots.rs](../crates/adlc-packs/src/command/slots.rs) pin these rules with fake checks.

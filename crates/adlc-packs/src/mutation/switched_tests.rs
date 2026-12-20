@@ -665,7 +665,8 @@ fn a_call_cut_in_the_build_goes_on_from_the_saved_stage() {
     let world = World::new("switched-cut");
     world.set("slow-build");
     let mut record = Value::Null;
-    let stages = world.prepare(KEY, &mut record, Duration::from_secs(1));
+    // The budget leaves room for the copy under load, and still cuts the build.
+    let stages = world.prepare(KEY, &mut record, Duration::from_secs(2));
     assert_eq!(
         stages,
         Stages::Cut {
@@ -1181,6 +1182,7 @@ fn the_copy_holds_the_tracked_settings_and_no_run_data() {
     let dir = work_dir(&world.state);
     let _ = fs::remove_dir_all(&dir);
     let record = world.ready();
+    // scratch: allow: compares the path of the step's folder; the test removes it at its end.
     assert!(dir.starts_with(std::env::temp_dir()), "{}", dir.display());
     assert!(
         !dir.components().any(|part| part.as_os_str() == ".git"),

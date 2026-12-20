@@ -582,7 +582,7 @@ fn after_a_test_edit_each_earlier_kill_runs_only_its_killing_test() {
     let helper = format!("./.git/helper{} run", std::env::consts::EXE_SUFFIX);
     let alone = format!("{helper} -- --exact fees::doubles");
     type Row<'a> = (&'a str, fn(&Libtest), &'a str);
-    let rows: [Row; 3] = [
+    let rows: [Row; 4] = [
         ("the killing test still fails alone", |_| {}, "recheck"),
         (
             "the killing test passes alone now",
@@ -600,6 +600,19 @@ fn after_a_test_edit_each_earlier_kill_runs_only_its_killing_test() {
                 fs::write(path, saved.to_string()).unwrap();
             },
             "recheck",
+        ),
+        (
+            "an earlier timeout whose killing test passes alone now",
+            |fixture| {
+                let path = fixture.scenario.state.join("mutation/result.json");
+                let mut saved = fixture.scenario.report();
+                for mutant in saved["mutants"].as_array_mut().unwrap() {
+                    mutant["outcome"] = json!("timeout");
+                }
+                fs::write(path, saved.to_string()).unwrap();
+                fixture.set("killer-passes", "yes");
+            },
+            "selected",
         ),
     ];
     for (case, change, decided) in rows {
@@ -620,11 +633,8 @@ fn after_a_test_edit_each_earlier_kill_runs_only_its_killing_test() {
         change(&fixture);
         assert_eq!(fixture.check(), Verdict::Pass, "{case}");
         let second = fixture.scenario.report();
-        assert_eq!(
-            second["carry"]["edited"],
-            json!(["tests/fees.rs"]),
-            "{case}"
-        );
+        // A Rust test file is not named like a test, so no kill carries over after its edit.
+        assert!(second["carry"].get("edited").is_none(), "{case}");
         let calls = fixture.calls();
         for mutant in second["mutants"].as_array().unwrap() {
             assert_eq!(mutant["outcome"], "killed", "{case}: {mutant}");

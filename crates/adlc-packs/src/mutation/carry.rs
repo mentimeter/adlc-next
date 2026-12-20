@@ -94,6 +94,7 @@ pub(crate) fn tests(
             .collect::<Vec<_>>();
         (old.keys().all(|path| tests.contains_key(path))
             && (!added.is_empty() || !edited.is_empty())
+            && edited.iter().all(|path| named_like_a_test(packs, path))
             && safe_additions(packs, &paths, added.into_iter()))
         .then_some(edited)
     });
@@ -110,6 +111,17 @@ pub(crate) fn carries(old: &Value, edited: &BTreeSet<String>) -> bool {
             || old["killingFile"]["file"]
                 .as_str()
                 .is_some_and(|file| !edited.contains(file)))
+}
+
+/// True when an edited test file is named like a test of its pack, by the pack's
+/// `mutation.addedTestNames`. Any other file that the test globs match, such as a helper that
+/// test files import, can change a test of another file. A pack without those names has no
+/// such proof.
+fn named_like_a_test(packs: &[Pack], path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    test_pack(packs, path)
+        .and_then(|pack| pack.mutation.added_test_names.as_ref())
+        .is_some_and(|patterns| adlc_paths::glob::any_match(patterns, name))
 }
 
 fn safe_additions<'a>(

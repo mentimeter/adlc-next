@@ -311,6 +311,11 @@ pub trait Runner {
     fn take_killing_file(&mut self) -> Option<TestFile> {
         None
     }
+    /// All the time that the runner waited before its commands could start, such as for a
+    /// slot that other runs hold. A mutant's time leaves out what this sum grew by.
+    fn waited(&self) -> Duration {
+        Duration::ZERO
+    }
     /// The test whose failed-test line the last mutant's runs printed, with its command.
     /// Each call takes the value, so it never applies to a later mutant.
     fn take_killing_test(&mut self) -> Option<KillingTest> {

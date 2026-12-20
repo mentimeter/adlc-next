@@ -97,12 +97,16 @@ pub fn output_with_open_stdin(command: &mut Command, input: &[u8], deadline: Dur
     // A program that ends before it reads its input closes the pipe. Its output then shows why.
     let _ = stdin.write_all(input);
     let status = child.wait().unwrap();
-    let passed = timer.passed();
     drop(stdin);
+    // A program that ends but leaves a child that holds its output keeps the readers open.
+    // The deadline still stops that child's group, so the readers end in time.
+    let stdout = stdout.join().unwrap_or_default();
+    let stderr = stderr.join().unwrap_or_default();
+    let passed = timer.passed();
     let output = Output {
         status,
-        stdout: stdout.join().unwrap_or_default(),
-        stderr: stderr.join().unwrap_or_default(),
+        stdout,
+        stderr,
     };
     assert!(
         !passed,

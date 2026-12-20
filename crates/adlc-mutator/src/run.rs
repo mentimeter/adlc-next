@@ -365,8 +365,10 @@ fn run_inner(
         }
         let mutant = &mut mutants[index];
         let start = Instant::now();
+        let waited = runner.waited();
         // The time that `before_classic` took, which is no part of the mutant's time.
         let mut gate = Duration::ZERO;
+        let mut gate_waited = Duration::ZERO;
         let mut limit = runner.limit(timeout);
         let mut allowed = limit.min(left);
         // A runner with a switched build decides the mutant without a change to the source.
@@ -389,8 +391,11 @@ fn run_inner(
             // The source holds its original bytes here. The runner may need a run on it before
             // the first mutant that it writes into the source.
             let started = Instant::now();
+            let waited_before = runner.waited();
             let go = runner.before_classic(deadline)?;
             gate = started.elapsed();
+            // The gate's own waits are in `gate` already.
+            gate_waited = runner.waited().saturating_sub(waited_before);
             if !go {
                 break;
             }
@@ -489,7 +494,16 @@ fn run_inner(
             }
             .into();
         }
-        mutant.ms = start.elapsed().saturating_sub(gate).as_millis();
+        mutant.ms = start
+            .elapsed()
+            .saturating_sub(gate)
+            .saturating_sub(
+                runner
+                    .waited()
+                    .saturating_sub(waited)
+                    .saturating_sub(gate_waited),
+            )
+            .as_millis();
         // The time before the runner started tests, such as a rebuild, and the rest.
         mutant.build_ms = build.map(|build| build.as_millis().min(mutant.ms));
         mutant.test_ms = mutant.build_ms.map(|build| mutant.ms - build);

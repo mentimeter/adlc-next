@@ -39,7 +39,9 @@ impl Slots {
     /// The slots for the checks of a run in the repository whose git common dir is
     /// `common_dir`, or `None` when the limit is off: in eval mode, in CI, under
     /// [`HELD_ENV`], or by [`LIMIT_ENV`].
-    pub fn for_run(common_dir: &Path, eval: bool) -> Option<Self> {
+    /// `load_per_cpu` is the load of the machine for each CPU when the check starts, as the
+    /// core records it in its host samples.
+    pub fn for_run(common_dir: &Path, eval: bool, load_per_cpu: Option<f64>) -> Option<Self> {
         let ci =
             std::env::var("CI").is_ok_and(|value| !matches!(value.as_str(), "" | "false" | "0"));
         let nested = std::env::var_os(HELD_ENV).is_some_and(|value| !value.is_empty());
@@ -48,6 +50,7 @@ impl Slots {
             value.as_deref(),
             crate::config::cores(),
             eval || ci || nested,
+            load_per_cpu,
         )?;
         Some(Self {
             dir: common_dir.join("adlc-next").join(DIR),
@@ -63,10 +66,21 @@ pub fn auto(cores: usize) -> usize {
     (cores / 2).max(1)
 }
 
+/// The load for each CPU at which the automatic number of slots is halved. The machine then
+/// already runs more than one process for each CPU, such as the checks of other runs or
+/// other programs, so fewer heavy commands of this repository start at once.
+pub const BUSY_LOAD_PER_CPU: f64 = 1.0;
+
 /// The number of slots that `value` of [`LIMIT_ENV`] sets for `cores` cores, or `None` when
 /// the limit is off. `off_mode` is eval mode, CI or a nested core. A value that is not `off`,
-/// `0` or a whole number from 1 to [`MOST`] counts as `auto`.
-pub fn limit(value: Option<&str>, cores: usize, off_mode: bool) -> Option<usize> {
+/// `0` or a whole number from 1 to [`MOST`] counts as `auto`. The automatic number is halved,
+/// to at least 1, when `load_per_cpu` is at least [`BUSY_LOAD_PER_CPU`].
+pub fn limit(
+    value: Option<&str>,
+    cores: usize,
+    off_mode: bool,
+    load_per_cpu: Option<f64>,
+) -> Option<usize> {
     if off_mode {
         return None;
     }
@@ -76,7 +90,14 @@ pub fn limit(value: Option<&str>, cores: usize, off_mode: bool) -> Option<usize>
             text.parse::<usize>()
                 .ok()
                 .filter(|total| (1..=MOST).contains(total))
-                .unwrap_or_else(|| auto(cores)),
+                .unwrap_or_else(|| {
+                    let total = auto(cores);
+                    if load_per_cpu.is_some_and(|load| load >= BUSY_LOAD_PER_CPU) {
+                        (total / 2).max(1)
+                    } else {
+                        total
+                    }
+                }),
         ),
     }
 }
@@ -89,6 +110,9 @@ thread_local! {
     static HOLDING: Cell<bool> = const { Cell::new(false) };
     /// The wait for the slot that this thread holds, until the first command in it claims it.
     static WAITED: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+    /// All the time that this thread waited for slots. A caller that times several commands
+    /// subtracts the growth of this sum.
+    static WAITED_TOTAL: Cell<Duration> = const { Cell::new(Duration::ZERO) };
 }
 
 /// Runs `f` with `slots` for the heavy commands that this process starts, on any thread.
@@ -122,6 +146,19 @@ pub(crate) fn heavy(kind: Kind) -> bool {
 /// Whether this thread holds a slot now. Its commands then carry [`HELD_ENV`].
 pub(crate) fn holding() -> bool {
     HOLDING.with(Cell::get)
+}
+
+/// All the time that this thread waited for slots so far.
+pub(crate) fn waited_total() -> Duration {
+    WAITED_TOTAL.with(Cell::get)
+}
+
+/// The time since `start` without the slot waits of this thread since then. `waited` is
+/// [`waited_total`] at `start`.
+pub(crate) fn ran_since(start: std::time::Instant, waited: Duration) -> Duration {
+    start
+        .elapsed()
+        .saturating_sub(waited_total().saturating_sub(waited))
 }
 
 /// How long this thread waited for the slot that it holds, the first time a command asks.
@@ -161,6 +198,7 @@ pub(crate) fn take_from(slots: &Slots, waiting: impl FnOnce(usize)) -> Held {
     let held = |file| {
         HOLDING.with(|holding| holding.set(true));
         WAITED.with(|waited| waited.set(started.elapsed()));
+        WAITED_TOTAL.with(|total| total.set(total.get().saturating_add(started.elapsed())));
         Held { _file: file }
     };
     if std::fs::create_dir_all(&slots.dir).is_err() {
@@ -196,7 +234,7 @@ mod limit_tests {
 
     #[test]
     fn the_limit_follows_the_setting_and_the_mode() {
-        // (setting, cores, eval or CI or nested, slots)
+        // (setting, cores, eval or CI or nested, slots). The load for each CPU is low.
         let rows: &[(Option<&str>, usize, bool, Option<usize>)] = &[
             (None, 14, false, Some(7)),
             (Some(""), 1, false, Some(1)),
@@ -213,9 +251,27 @@ mod limit_tests {
         ];
         for (value, cores, off_mode, expected) in rows {
             assert_eq!(
-                limit(*value, *cores, *off_mode),
+                limit(*value, *cores, *off_mode, Some(0.2)),
                 *expected,
                 "{value:?} {cores} {off_mode}"
+            );
+        }
+        // (setting, cores, load for each CPU, slots): a busy machine halves only the
+        // automatic number. An unknown load changes nothing.
+        let busy: &[(Option<&str>, usize, Option<f64>, Option<usize>)] = &[
+            (None, 14, Some(1.0), Some(3)),
+            (None, 14, Some(1.9), Some(3)),
+            (None, 14, Some(0.99), Some(7)),
+            (None, 14, None, Some(7)),
+            (None, 2, Some(3.0), Some(1)),
+            (Some("4"), 14, Some(3.0), Some(4)),
+            (Some("off"), 14, Some(3.0), None),
+        ];
+        for (value, cores, load, expected) in busy {
+            assert_eq!(
+                limit(*value, *cores, false, *load),
+                *expected,
+                "{value:?} {cores} {load:?}"
             );
         }
     }
@@ -390,13 +446,19 @@ mod tests {
                                 command::recording_groups_in(&run, || {
                                     barrier.wait();
                                     let since = Instant::now();
+                                    let before = waited_total();
                                     let ran = command::run_test(top, text, limits).unwrap();
                                     let wall = since.elapsed();
                                     let record: Value = serde_json::from_slice(
                                         &std::fs::read(run.join(command::running::FILE)).unwrap(),
                                     )
                                     .unwrap();
-                                    (ran, wall, record["finished"].clone())
+                                    (
+                                        ran,
+                                        wall,
+                                        record["finished"].clone(),
+                                        waited_total() - before,
+                                    )
                                 })
                             })
                         })
@@ -431,7 +493,7 @@ mod tests {
                 })
             });
             let (mut waits, mut longest) = (0, 0);
-            for (ran, wall, finished) in &results {
+            for (ran, wall, finished, counted) in &results {
                 assert!(ran.passed(), "{name}: {}", ran.tail);
                 let waited: u64 = finished
                     .as_array()
@@ -442,6 +504,11 @@ mod tests {
                 if waited > 0 {
                     waits += 1;
                 }
+                // The thread's sum of waits holds this wait, so a caller can leave it out.
+                assert!(
+                    counted.as_millis() + 5 >= u128::from(waited),
+                    "{name}: {counted:?} < {waited} ms"
+                );
                 longest = longest.max(waited);
                 // The time of the check leaves out its wait.
                 assert!(

@@ -72,11 +72,21 @@ fn refuses_append(path: &str, old: &str, append: &str) {
         "{append}: unchanged earlier test carries"
     );
     fs::write(earlier, format!("{old}{append}")).unwrap();
-    // The edited file is named, so no kill of a test in it carries over.
+    // The edited file is named, so no kill of a test in it carries over. A file that is not
+    // named like a test, such as a Rust test file or a helper, can change the tests of other
+    // files, so after its edit no kill carries over.
     let edited = snapshot_edited(top, Some(&previous)).unwrap().1;
-    assert_eq!(edited, Some(BTreeSet::from([path.to_owned()])), "{append}");
-    let kill = |file: &str| json!({"outcome": "killed", "killingFile": {"file": file}});
-    assert!(!carries(&kill(path), edited.as_ref().unwrap()), "{append}");
+    if path.ends_with(".rs") || path.contains("helper") {
+        assert_eq!(edited, None, "{append}");
+    } else {
+        assert_eq!(edited, Some(BTreeSet::from([path.to_owned()])), "{append}");
+        let kill = |file: &str| json!({"outcome": "killed", "killingFile": {"file": file}});
+        assert!(!carries(&kill(path), edited.as_ref().unwrap()), "{append}");
+        assert!(
+            carries(&kill("other.test.ts"), edited.as_ref().unwrap()),
+            "{append}"
+        );
+    }
     // A removed earlier test file carries nothing.
     fs::remove_file(top.join(path)).unwrap();
     assert!(!snapshot(top, Some(&previous)).unwrap().1, "{append}");
@@ -99,6 +109,11 @@ fn appended_mock_spy_or_exit_keeps_the_kills_of_that_file_from_carrying() {
             "tests/earlier.rs",
             "#[test] fn earlier() {}\n",
             "#[test] fn z() { std::process::exit(0) }\n",
+        ),
+        (
+            "__tests__/helpers.ts",
+            "export const expectFee = (fee) => expect(fee).toBe(5);\n",
+            "export const skip = true;\n",
         ),
     ] {
         refuses_append(earlier, old, append);
