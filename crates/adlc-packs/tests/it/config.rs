@@ -838,7 +838,15 @@ fn core_derived_scopes_cover_pnpm_monorepo_vitest_jest_and_root_affected() {
         let web = "pnpm --silent --filter @repo/web test";
         let admin = "pnpm --silent --filter @repo/admin test";
         let package = ["apps/web/src/page.ts", "apps/web/src/form.ts"];
-        let rows: [(&str, &str, &[&str], &[&str], &[&str]); 4] = [
+        // Each row: name, extra file, commands, uncovered files, kept entries.
+        type Row<'a> = (
+            &'a str,
+            &'a str,
+            &'a [&'a str],
+            &'a [&'a str],
+            &'a [&'a str],
+        );
+        let rows: [Row; 4] = [
             (
                 "a document",
                 "guide.md",
