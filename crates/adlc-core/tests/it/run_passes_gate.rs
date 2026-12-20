@@ -7706,7 +7706,8 @@ fn on_branch(dir: &std::path::Path) -> bool {
 
 /// The owner moves an approved run onto a newer base on the core's page, in a top-level chat
 /// (contract §7.1, "Move an approved run onto a newer base"). The page shows the move's own
-/// text, and the click moves the run once.
+/// text, and the click moves the run once. The newer base's gate only warns, so the move needs
+/// no verifier.
 #[test]
 fn a_move_from_the_core_page_moves_the_run_once() {
     if fixture::isolated("run_passes_gate::a_move_from_the_core_page_moves_the_run_once") {
@@ -7714,10 +7715,16 @@ fn a_move_from_the_core_page_moves_the_run_once() {
     }
     let run = move_at_build();
     let head = run.repo.head();
+    let mut config: Value = serde_json::from_str(
+        &std::fs::read_to_string(run.repo.0.join(".adlc/config.json")).unwrap(),
+    )
+    .unwrap();
+    config["gate"] = json!({"mode":"warn"});
+    let config = config.to_string();
     let to = advance_main(
         &run,
         &[
-            (".github/workflows/verify.yml", MOVE_VERIFIER),
+            (".adlc/config.json", &config),
             ("merged.md", "Merged upstream\n"),
             // A living spec is documentation: its change does not refuse the move.
             (".adlc/specs/auth.md", "# Auth\n"),
@@ -7745,6 +7752,7 @@ fn a_move_from_the_core_page_moves_the_run_once() {
         format!("Move run {} onto a newer base", run.id),
         "Branch: change".to_string(),
         "Before you confirm:".to_string(),
+        "in warn mode".to_string(),
         "Agent&#39;s reason (unverified): main moved".to_string(),
     ] {
         assert!(html.contains(&shown), "{shown}: {html}");

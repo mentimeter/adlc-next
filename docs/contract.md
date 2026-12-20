@@ -11008,7 +11008,7 @@ The core checks every input before it asks the owner and before its first write.
 | `rebase-not-forward` | The tip of origin's default branch does not contain the run base. |
 | `rebase-rules-changed` | A path under a `.adlc` folder differs between the two bases, other than `.adlc/config.json` at the root, the folders of other runs under `.adlc/changes/` and the living specs under `.adlc/specs/` (§5). An approved run keeps its rules and proof inputs. The core also refuses it when the newer base's rules ask the judge about other signals (§7.2, "Signals on the new base"). |
 | `rebase-steps-changed` | On the newer base, the steps up to the open step, or the steps that cannot run, would change (§7.2, "Signals on the new base"). |
-| `move-verifier` | The newer base cannot check a moved run (see "The verifier" below). |
+| `move-verifier` | The newer base's gate enforces, and it cannot check a moved run (see "The verifier" below). |
 | `move-cancelled` | The owner did not type `move`. |
 | `move-stale` | The run, its branch or origin's default branch changed between the confirmation and the run lock. |
 | `person-move-required` | The call did not come from a terminal. |
@@ -11023,10 +11023,10 @@ The fetch uses the refspec, the options and the trusted git of `rebase` (§7.2).
 leaves the branch, the source checkout and the run state as they were. A refusal can leave the tracking ref at the
 newer tip.
 
-The verifier: the newer base must run a gate that knows the `base-move` boundary (§10, "A move onto a newer base"),
-and it must fail a pull request that it cannot check.
+The verifier: when the newer base's `.adlc/config.json` sets `"gate": {"mode": "enforce"}`, the newer base must run a
+gate that knows the `base-move` boundary (§10, "A move onto a newer base"). In warn or off mode the gate never fails a
+pull request, so the core skips these checks and the confirmation names the mode.
 
-- The newer base's `.adlc/config.json` sets `"gate": {"mode": "enforce"}`.
 - At least one workflow under `.github/workflows/` runs `adlc-next verify --base`.
 - Each such workflow pins `ADLC_NEXT_VERSION` to `0.1.0-alpha.7` or later, or builds `adlc-next` with `cargo build`
   from a base that holds `crates/adlc-gate/src/base_move.rs`.
