@@ -138,8 +138,8 @@ for await (const line of createInterface({ input: process.stdin })) {
     usageLock.drained = usageLock.inbox.splice(0);
   }
   if (mode === "late-approve" && r.op === "approve") await new Promise(resolve => setTimeout(resolve, 250));
-  // Longer than the shortened limit of the slow-confirmation test, by a wide margin.
-  if (mode === "late-confirm" && r.op === "confirm") await new Promise(resolve => setTimeout(resolve, 3000));
+  // The slow-confirmation test releases this reply after the plugin's shortened limit passes.
+  if (mode === "late-confirm" && r.op === "confirm") await hold("confirm", 3000);
   if (mode === "budgeted-silent-done" && r.op === "done") continue;
   if (endable) continue;
   // A confirmed stop on the second process ends the done, as the core does.

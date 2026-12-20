@@ -262,6 +262,43 @@ fn opencode_plugin_usage_reporting() {
     assert!(output.status.success(), "{output:?}");
 }
 
+// Plugin tests that start only the fake core. Each row is a file under adapters/opencode/test/.
+#[test]
+fn opencode_plugin_tests_with_the_fake_core() {
+    for name in [
+        "confirmation-forward",
+        "judge-dispatch",
+        "model-base",
+        "nonce-capacity",
+        "nonce-forward",
+    ] {
+        let test = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../../adapters/opencode/test/{name}.test.mjs"));
+        let output = match std::process::Command::new("node")
+            .arg("--test")
+            .arg(test)
+            .output()
+        {
+            Ok(output) => output,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                adlc_conformance::test_env::skip(
+                    "opencode_plugin_tests_with_the_fake_core",
+                    "the program `node`",
+                    "Install Node 24.",
+                );
+                return;
+            }
+            Err(err) => panic!("{name}: could not run the OpenCode plugin test: {err}"),
+        };
+        assert!(
+            output.status.success(),
+            "{name}: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
 #[test]
 fn opencode_command_preserves_request_over_a_paraphrase() {
     for (name, args) in [

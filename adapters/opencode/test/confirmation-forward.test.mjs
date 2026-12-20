@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
+import { writeFileSync } from "node:fs";
 import { copyFile, mkdtemp, rm } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -64,9 +65,12 @@ test("a slow confirmation waits for the core instead of inviting a retry", async
     return child;
   });
   const realSetTimeout = globalThis.setTimeout;
-  // The shortened limit also bounds the plugin's other core calls, such as tool-before.
-  // It leaves a loaded host time to start the fake core, and stays well under its 3 s delay.
-  const timer = t.mock.method(globalThis, "setTimeout", (fn, ms, ...args) => realSetTimeout(fn, ms === 10000 ? 1500 : ms, ...args));
+  // The first request waits for the core's first answer under a separate limit, so the core has started before
+  // the shortened 10 s limit applies. When that limit passes, the fake core may answer the confirmation (see
+  // `hold` in fake-core.mjs), so the reply always comes after the limit and well before its 3 s fallback.
+  const release = () => writeFileSync(join(dir, "release-confirm-0"), "");
+  const timer = t.mock.method(globalThis, "setTimeout", (fn, ms, ...args) =>
+    ms === 10000 ? realSetTimeout((...a) => { fn(...a); release(); }, 200, ...args) : realSetTimeout(fn, ms, ...args));
   syncBuiltinESMExports();
   const fake = fakeContext(dir);
   let cleanup;

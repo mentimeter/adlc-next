@@ -216,27 +216,37 @@ test("a reloaded plugin keeps an older copy's done read-only", async t => {
     const done = fake.drive({ args: { action: "done" } });
     void done.catch(() => {});
     await sent.promise;
+    // Each reload writes code that marks each reply of the agent tool with the copy that served it.
     const file = join(folder.path, "undo.mjs"), code = await readFile(file, "utf8");
-    await writeFile(file, `${code}\n// reload during done\n`);
+    const marked = copy => code.replace("return { content: JSON.stringify(r) };", `return { content: JSON.stringify({ ...r, copy: "${copy}" }) };`);
+    assert.notEqual(marked("first"), code);
+    await writeFile(file, marked("first"));
     await pause();
     const earlyDone = done.then(() => assert.fail("done returned before the new copy's snapshots"));
     const [next, status] = await Promise.race([Promise.all([
       fake.drive({ args: { action: "next" } }),
       fake.drive({ args: { action: "status" } }),
     ]), earlyDone]);
+    assert.equal(next.result.copy, "first");
+    assert.equal(status.result.copy, "first");
     assert.equal(next.result.request.op, "next-snapshot");
     assert.equal(status.result.request.op, "status-snapshot");
     const held = await fake.holdCall({ args: { action: "status" } });
     try {
-      await writeFile(file, `${code}\n// reload after the status guard\n`);
+      await writeFile(file, marked("second"));
       await pause();
       // Ends the fake core's slow done now (see `hold` in fake-core.mjs).
       await writeFile(join(dir, "release-done-0"), "");
-      assert.equal((await done).result.ok, true);
+      const result = (await done).result;
+      assert.equal(result.ok, true);
+      assert.equal(result.copy, undefined, "the original copy answers its own done");
     } finally {
       held.release();
     }
-    assert.equal((await held.result).result.request.op, "status-snapshot");
+    const heldStatus = (await held.result).result;
+    // The first copy checked the held status; the second copy runs it and keeps it read-only.
+    assert.equal(heldStatus.copy, "second");
+    assert.equal(heldStatus.request.op, "status-snapshot");
   } finally {
     fake.stop(); await cleanup?.(); await Promise.all(closed);
     mock.mock.restore(); syncBuiltinESMExports();
