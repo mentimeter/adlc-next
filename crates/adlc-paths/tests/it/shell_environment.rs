@@ -201,3 +201,157 @@ fn git_output_file_option_is_read_by_its_name() {
         assert_eq!(run("review", command), Decision::Allow, "{command}");
     }
 }
+
+/// A `PATH` prefix may add only absolute folders that exist outside the worktree, the `.git`
+/// folder and the notes folder. The guard then decides the command after it (contract
+/// section 8, "A `PATH` prefix").
+#[cfg(unix)]
+#[test]
+fn a_path_prefix_adds_only_outside_folders() {
+    let scratch = adlc_conformance::fixture::Scratch::temp("path-prefix");
+    let base = scratch.path.canonicalize().unwrap();
+    let root = base.join("repo");
+    let tools = base.join("tools");
+    let notes = base.join("notes");
+    for folder in [
+        root.join("bin"),
+        root.join(".git/adlc-next/runs/T-x"),
+        tools.clone(),
+        notes.clone(),
+    ] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let (root, tools, notes) = (
+        root.to_str().unwrap().to_owned(),
+        tools.to_str().unwrap().to_owned(),
+        notes.to_str().unwrap().to_owned(),
+    );
+    let ctx = StepContext {
+        harness: "opencode".into(),
+        root: root.clone(),
+        step: "test-first".into(),
+        may_write: vec!["**/*.test.ts".into()],
+        protected: vec![],
+        harness_owned: vec![],
+        scratchpad: Some(notes.clone()),
+    };
+    let commit = "git commit -m x -- a.test.ts";
+    // Name, command, allowed, whether a refusal names the `PATH` rule.
+    for (name, command, allowed, rule) in [
+        (
+            "outside folder",
+            format!("PATH={tools}:$PATH {commit}"),
+            true,
+            false,
+        ),
+        (
+            "env form",
+            format!("env PATH={tools}:$PATH {commit}"),
+            true,
+            false,
+        ),
+        (
+            "quoted braces",
+            format!("PATH=\"{tools}:${{PATH}}\" {commit}"),
+            true,
+            false,
+        ),
+        (
+            "two folders",
+            format!("PATH={tools}:/usr:$PATH {commit}"),
+            true,
+            false,
+        ),
+        (
+            "relative",
+            format!("PATH=./bin:$PATH {commit}"),
+            false,
+            true,
+        ),
+        (
+            "in the worktree",
+            format!("PATH={root}/bin:$PATH {commit}"),
+            false,
+            true,
+        ),
+        (
+            "in the run folder",
+            format!("PATH={root}/.git/adlc-next/runs/T-x:$PATH {commit}"),
+            false,
+            true,
+        ),
+        (
+            "in the notes folder",
+            format!("PATH={notes}:$PATH {commit}"),
+            false,
+            true,
+        ),
+        (
+            "missing folder",
+            format!("PATH={tools}/missing:$PATH {commit}"),
+            false,
+            true,
+        ),
+        (
+            "home folder",
+            format!("PATH=~/bin:$PATH {commit}"),
+            false,
+            true,
+        ),
+        (
+            "parent part",
+            format!("PATH={tools}/..:$PATH {commit}"),
+            false,
+            true,
+        ),
+        (
+            "not a prefix",
+            format!("PATH={tools} {commit}"),
+            false,
+            true,
+        ),
+        (
+            "for the whole shell",
+            format!("PATH={tools}:$PATH; {commit}"),
+            false,
+            true,
+        ),
+        (
+            "no-verify after a prefix",
+            format!("PATH={tools}:$PATH git commit --no-verify -m x -- a.test.ts"),
+            false,
+            false,
+        ),
+        (
+            "no-verify",
+            "git commit --no-verify -m x -- a.test.ts".into(),
+            false,
+            false,
+        ),
+        (
+            "outside the step",
+            format!("PATH={tools}:$PATH git commit -m x -- src/a.ts"),
+            false,
+            false,
+        ),
+    ] {
+        let decision = decide(&ctx, "bash", &json!({"command": command, "workdir": root}));
+        match decision {
+            Decision::Allow => assert!(allowed, "{name}: {command} must be refused"),
+            Decision::Deny { reason, next } => {
+                assert!(!allowed, "{name}: {command} must pass: {reason}");
+                assert_eq!(
+                    reason.contains("A `PATH` prefix may only add"),
+                    rule,
+                    "{name}: {reason}"
+                );
+                if rule {
+                    assert!(
+                        next.contains("PATH=/opt/homebrew/bin:$PATH"),
+                        "{name}: {next}"
+                    );
+                }
+            }
+        }
+    }
+}

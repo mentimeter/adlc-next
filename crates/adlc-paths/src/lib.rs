@@ -31,6 +31,7 @@ pub mod glob;
 pub mod normalise;
 mod object_id;
 pub mod patch;
+pub mod path_prefix;
 pub mod quote;
 mod read_only;
 mod resolve;

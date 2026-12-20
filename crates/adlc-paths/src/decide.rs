@@ -391,6 +391,51 @@ pub(crate) fn decide_guarded(
     args: &Value,
     test_config_repair: TestConfigRepair,
 ) -> Decision {
+    // A `PATH` prefix of allowed folders leaves the command to decide on its own (contract
+    // section 8, "A `PATH` prefix").
+    if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+        && let Some(command) = args.get("command").and_then(Value::as_str)
+    {
+        // Another `PATH` assignment keeps the decision of the other rules, such as a runner's,
+        // and a refusal names this rule.
+        let refused = match crate::path_prefix::read(command) {
+            crate::path_prefix::Prefix::None => None,
+            crate::path_prefix::Prefix::Other => Some(None),
+            crate::path_prefix::Prefix::Form { folders, rest } => {
+                match crate::path_prefix::refused_folder(
+                    &folders,
+                    &ctx.root,
+                    ctx.scratchpad.as_deref(),
+                ) {
+                    Some(folder) => Some(Some(folder)),
+                    None => {
+                        let mut rest_args = args.clone();
+                        rest_args["command"] = Value::String(rest.to_owned());
+                        return decide_guarded(ctx, listed, tool, &rest_args, test_config_repair);
+                    }
+                }
+            }
+        };
+        if let Some(folder) = refused {
+            return match decide_unprefixed(ctx, listed, tool, args, test_config_repair) {
+                Decision::Allow => Decision::Allow,
+                Decision::Deny { .. } => deny(
+                    crate::path_prefix::reason(folder),
+                    crate::path_prefix::NEXT.into(),
+                ),
+            };
+        }
+    }
+    decide_unprefixed(ctx, listed, tool, args, test_config_repair)
+}
+
+fn decide_unprefixed(
+    ctx: &StepContext,
+    listed: &[Listed],
+    tool: &str,
+    args: &Value,
+    test_config_repair: TestConfigRepair,
+) -> Decision {
     let decision = decide_line(ctx, listed, tool, args, test_config_repair);
     if decision == Decision::Allow
         || !matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
