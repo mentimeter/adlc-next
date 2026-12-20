@@ -354,7 +354,9 @@ At `plan`, `questions` and `plan-approval`, the core refuses:
   `test` or `[` with one file operator, such as `-f`, `-e` or `-s`, and an optional `!`. The run writes a file that
   `### Changes` or the ticket's `scope` names, and a file that does not exist yet.
 - a changed path that is or lies in a folder named `evidence`, in any letter case, under `### Changes` or in the
-  ticket's `scope`. A folder in which git tracks a file is a folder of the product, and the rule skips it.
+  ticket's `scope`. A folder in which git tracks a file other than an image, a recording or a document is a folder of
+  the product, and the rule skips it. Images and documents that another agent lifecycle committed do not make a
+  product folder.
 
 The refusal of a check names the check line, and its next action asks for a command that runs the behavior. The
 refusal of a path names the path, and its next action asks to remove it. `build` refuses image and recording files
