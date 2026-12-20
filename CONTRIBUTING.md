@@ -109,11 +109,13 @@ The scope is one of: `core`, `gate`, `evidence`, `lint`, `review`, `paths`, `sig
   - A change to a `spec.md` under `.adlc/changes/` runs only the `spec` tests of
     [adlc-ticket](crates/adlc-ticket/tests/it/spec.rs), which check every committed spec. `READERS` in
     [ci-changes.ts](.github/scripts/ci-changes.ts) lists such files that a test reads through a path that it builds.
-  - A change to a file that no crate names, but that a JavaScript or TypeScript file names by a relative path, runs
-    the tests that a change to that file runs. An example is a test helper that a Node test imports. A path that a
-    script builds at run time does not count.
+  - A change to a file outside `crates/` that a script reads also runs the tests that a change to that script runs,
+    whether a crate names the file or not. An example is a test helper that a Node test imports. A JavaScript or
+    TypeScript file reads a file when it names it by a relative path, with or without its extension, or when it builds
+    the path in a folder that it lists or from a name that it holds. A data file, such as a config, reads a script
+    that it names by its full path. Markdown files and workflows read nothing.
   - A path that no crate owns or names, and that no script names, such as `Cargo.lock`, the toolchain or the nextest
-    config, runs every test.
+    config, runs every test. A path that such a file reads runs every test too.
   - The build job builds only those crates and uses fewer shards for fewer tests. The run's summary names the
     selection.
 - A push to `main`, a merge queue run and a manual run always run every job and every test. So `main` still catches a

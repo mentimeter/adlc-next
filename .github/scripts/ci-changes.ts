@@ -11,8 +11,10 @@
 //   tests of each file that includes such a file with #[path] or include!, transitively, run too. See includesIn;
 // - a change to a data file that a test reads through a path joined at run time tests only that test's module.
 //   See READERS;
-// - a change to a file that no Rust file names, but that scripts name by a relative path, such as a test helper
-//   that a Node test imports, tests what a change to each of those scripts tests. See readersOf.
+// - a change to a file outside crates/ that scripts read, such as a test helper that a Node test imports, also tests
+//   what a change to each of those scripts tests, whether a Rust file names the file or not. A script reads a file
+//   that it names by a relative path, or by a path that it builds in a folder that it lists or from a name that it
+//   holds. A data file, such as a config, reads a script that it names in full. See readersOf and buildsPathTo.
 // When the script cannot tell what a path affects, the pull request tests every crate.
 // Pushes to main always test every crate, so main still catches what a pull request did not run.
 import { execFileSync } from "node:child_process";
@@ -337,18 +339,105 @@ function includersOf(includes: Include[], starts: string[]): Include[] {
   return found;
 }
 
-// The scripts that name each file by a relative path in a quoted string, such as `import "./helper.mjs"` or
-// `new URL("../index.ts", import.meta.url)`: the file's path maps to the sorted paths of those scripts.
-// A path that a script builds at run time, such as a template string, is not found.
+// The files that an import of `path` can load: `path` without its ?query or #hash; with each script extension, or
+// as a folder's index file, when it has no extension; and the TypeScript file that a .js, .mjs or .cjs name stands
+// for.
+const EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
+function importTargets(path: string): string[] {
+  const bare = path.replace(/[?#].*$/, "");
+  const name = posix.basename(bare);
+  if (!name.includes(".")) return [bare, ...EXTENSIONS.flatMap((ext) => [`${bare}${ext}`, `${bare}/index${ext}`])];
+  const typed = { ".js": [".ts", ".tsx"], ".jsx": [".tsx"], ".mjs": [".mts"], ".cjs": [".cts"] }[posix.extname(bare)] ?? [];
+  return [bare, ...typed.map((ext) => bare.slice(0, -posix.extname(bare).length) + ext)];
+}
+
+// The scripts that name each file by a relative path in a quoted string, such as `import "./helper.mjs"`,
+// `import "./helper"` or `new URL("../index.ts", import.meta.url)`: the file's path maps to the sorted paths of
+// those scripts. A path that a script builds at run time is not in this map. See buildsPathTo.
 export function readersOf(scripts: Scripts): Map<string, string[]> {
   const readers = new Map<string, Set<string>>();
   for (const [script, text] of scripts) {
     for (const match of text.matchAll(/(["'`])(\.\.?\/[^"'`\s$]+)\1/g)) {
-      const target = posix.join(posix.dirname(script), match[2]);
-      if (target !== script) readers.set(target, (readers.get(target) ?? new Set()).add(script));
+      for (const target of importTargets(posix.join(posix.dirname(script), match[2]))) {
+        if (target !== script) readers.set(target, (readers.get(target) ?? new Set()).add(script));
+      }
     }
   }
   return new Map([...readers].map(([target, names]) => [target, [...names].sort()]));
+}
+
+// A folder in which a script builds paths at run time: `folder` from the repository root, "" for the root, the
+// fixed text before and after the built part of each path, and whether the script lists the folder.
+type Built = { folder: string; head: string; tail: string; lists: boolean };
+
+const OWN_FOLDER = /\bimport\.meta\.dirname\b|\b__dirname\b|dirname\(\s*fileURLToPath\(\s*import\.meta\.url/;
+
+// Each folder in which `script` builds a path at run time:
+// - a template string such as `../${name}.mjs` builds a path in its fixed folder, here `..`;
+// - a relative folder string such as "../workflows/" or "..", and import.meta.dirname or __dirname, name a folder
+//   that the script can join a name to;
+// - a call of readdir, opendir or glob lists the folder that its argument names: a relative path string, the
+//   script's own folder, or a variable bound to one of those. A call on any other folder, such as a temporary
+//   folder, lists no file of the repository.
+function builtPaths(script: string, text: string): Built[] {
+  const here = posix.dirname(script);
+  const folderOf = (relative: string) => {
+    const folder = posix.normalize(posix.join(here, relative)).replace(/\/$/, "");
+    return folder === "." ? "" : folder;
+  };
+  const built: Built[] = [];
+  for (const match of text.matchAll(/`(\.\.?\/[^`]*?\$\{[^`]*)`/g)) {
+    const fixed = match[1].slice(0, match[1].indexOf("${"));
+    const cut = fixed.lastIndexOf("/") + 1;
+    built.push({ folder: folderOf(fixed.slice(0, cut)), head: fixed.slice(cut), tail: match[1].slice(match[1].lastIndexOf("}") + 1), lists: false });
+  }
+  for (const match of text.matchAll(/(["'`])(\.\.?(?:\/[^"'`\s$]*)?)\1/g)) {
+    if (/(?:^|\/)\.?\.?$/.test(match[2])) built.push({ folder: folderOf(match[2]), head: "", tail: "", lists: false });
+  }
+  if (OWN_FOLDER.test(text)) built.push({ folder: folderOf("."), head: "", tail: "", lists: false });
+  // The folder that an expression names, following one variable binding.
+  const named = (expression: string, depth: number): string | undefined => {
+    const relative = expression.match(/(["'`])(\.\.?(?:\/[^"'`\s$]*)?)\1/)?.[2];
+    if (relative !== undefined) return folderOf(relative.endsWith("/") || /(?:^|\/)\.\.?$/.test(relative) ? relative : posix.dirname(relative));
+    if (OWN_FOLDER.test(expression)) return folderOf(".");
+    const variable = expression.match(/^\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*[,)]/)?.[1];
+    if (!variable || depth > 2) return undefined;
+    const bound = text.match(new RegExp(`\\b(?:const|let|var)\\s+${variable.replace(/\$/g, "\\$")}\\s*=\\s*([^;\\n]+)`))?.[1];
+    return bound === undefined ? undefined : named(`${bound})`, depth + 1);
+  };
+  for (const match of text.matchAll(/\b(?:readdir|readdirSync|opendir|opendirSync|glob|globSync)\s*\(([^\n]*)/g)) {
+    const folder = named(match[1], 0);
+    if (folder !== undefined) built.push({ folder, head: "", tail: "", lists: true });
+  }
+  return built;
+}
+
+// The folders in which a script builds paths, and the strings that it holds.
+type Builds = { built: Built[]; strings: Set<string> };
+const builds = (script: string, text: string): Builds => ({
+  built: builtPaths(script, text),
+  strings: new Set([...text.matchAll(/(["'`])([^"'`\s$]+)\1/g)].map((match) => match[2])),
+});
+
+// Whether `script` can read `path` through a path that it builds at run time in a folder that holds `path`: it lists
+// that folder, or it holds the built part of the path as a string, such as a name in a list of names.
+function buildsPathTo(script: string, { built, strings }: Builds, path: string): boolean {
+  if (script === path) return false;
+  return built.some(({ folder, head, tail, lists }) => {
+    if (folder !== "" && !path.startsWith(`${folder}/`)) return false;
+    const rest = folder === "" ? path : path.slice(folder.length + 1);
+    if (rest.length < head.length + tail.length || !rest.startsWith(head) || !rest.endsWith(tail)) return false;
+    return lists || strings.has(rest.slice(head.length, rest.length - tail.length));
+  });
+}
+
+// Whether a path is a script that a data file can run: a JavaScript, TypeScript, shell or PowerShell file.
+const isScript = (path: string) => [...EXTENSIONS, ".sh", ".bash", ".ps1"].includes(posix.extname(path));
+
+// Whether a data file's text names `path` in full, from the repository root, such as a config that runs a script.
+function namesInFull(text: string, path: string): boolean {
+  const escaped = path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<![A-Za-z0-9_./-])${escaped}(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9])`).test(text);
 }
 
 // Whether a CI run of this event tests everything. Only a pull request selects tests, so the release gate
@@ -357,7 +446,8 @@ export function isFullRun(event: string): boolean {
   return event !== "pull_request";
 }
 
-export function plan(event: string, files: string[], workspace: Workspace, scripts: Scripts = new Map()): Plan {
+// `scripts` holds the repository's scripts and `data` its data files, as scriptsIn and dataIn read them.
+export function plan(event: string, files: string[], workspace: Workspace, scripts: Scripts = new Map(), data: Scripts = new Map()): Plan {
   if (isFullRun(event)) return everything(`A ${event || "manual"} run tests every crate.`);
   // An empty diff gives no evidence, so run every job.
   if (files.length === 0) return everything("The diff is empty.");
@@ -410,6 +500,7 @@ export function plan(event: string, files: string[], workspace: Workspace, scrip
   };
   let unknown: string | undefined;
   const readers = readersOf(scripts);
+  const built = new Map([...scripts].map(([script, text]) => [script, builds(script, text)]));
   const done = new Set<string>();
   // Selects the tests that a change to `file` can change. `via` holds the files whose readers led here.
   const visit = (file: string, via: string[]) => {
@@ -459,16 +550,22 @@ export function plan(event: string, files: string[], workspace: Workspace, scrip
         addTests(CONFORMANCE, `package(=${CONFORMANCE})`);
         supportChange(reached);
       } else changed.add(owner.name);
-    } else if (VECTORS.test(file) && named && byName.has(CONFORMANCE)) {
-      addTests(CONFORMANCE, `package(=${CONFORMANCE})`);
-    } else if (!RUST_FREE.some((pattern) => pattern.test(file)) && !named) {
-      // A file that only scripts name, such as a test helper, changes the tests that run those scripts.
-      // A script in `via` already leads here, so it is no other reader.
-      const scriptsThatRead = (readers.get(file) ?? []).filter((script) => !via.includes(script));
-      // A Rust-relevant path that no crate owns or names and no script reads, such as Cargo.lock, the
-      // toolchain or the nextest config, can change any test.
-      if (!scriptsThatRead.length) unknown ??= via.length ? `${file}, a script that reads ${via[0]}` : file;
-      for (const script of scriptsThatRead) visit(script, [...via, file]);
+    } else {
+      if (VECTORS.test(file) && named && byName.has(CONFORMANCE)) addTests(CONFORMANCE, `package(=${CONFORMANCE})`);
+      if (RUST_FREE.some((pattern) => pattern.test(file))) return;
+      // A file that scripts read, such as a test helper or an adapter source, also changes the tests that run those
+      // scripts, whether a Rust file names it or not. A script is also read by each data file that names its full
+      // path, such as a config that runs it. A reader in `via` already leads here, so it is no other reader.
+      const others = new Set([
+        ...(readers.get(file) ?? []),
+        ...[...built].filter(([script, found]) => buildsPathTo(script, found, file)).map(([script]) => script),
+        ...(isScript(file) ? [...data].filter(([path, text]) => path !== file && isData(path) && namesInFull(text, file)).map(([path]) => path) : []),
+      ]);
+      const thatRead = [...others].filter((reader) => !via.includes(reader)).sort();
+      // A Rust-relevant path that no crate owns or names and nothing reads, such as Cargo.lock, the toolchain or the
+      // nextest config, can change any test.
+      if (!named && !thatRead.length) unknown ??= via.length ? `${file}, a ${scripts.has(file) ? "script" : "file"} that reads ${via[0]}` : file;
+      for (const reader of thatRead) visit(reader, [...via, file]);
     }
   };
   for (const file of files) visit(file, []);
@@ -628,6 +725,25 @@ export function scriptsIn(root: string): Scripts {
   return new Map(paths.map((path) => [path, readFileSync(join(root, path), "utf8")]));
 }
 
+// Whether a tracked path is a data file that can run or read a script by its full path, such as a config: a file
+// outside crates/ that is no script, no Markdown, no workflow and no RUST_FREE path. The crates' own files reach
+// their tests through the workspace, and a workflow runs no Rust test that the plan selects.
+const isData = (path: string) =>
+  !path.startsWith("crates/") && !path.endsWith(".md") && !path.startsWith(".github/workflows/") &&
+  !EXTENSIONS.includes(posix.extname(path)) && !RUST_FREE.some((pattern) => pattern.test(path));
+
+// Reads every data file that git tracks under `root`, without binary files.
+export function dataIn(root: string): Scripts {
+  const output = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  const data: Scripts = new Map();
+  for (const path of output.split("\0")) {
+    if (!path || !isData(path) || !existsSync(join(root, path))) continue;
+    const text = readFileSync(join(root, path), "utf8");
+    if (!text.includes("\0")) data.set(path, text);
+  }
+  return data;
+}
+
 export function changedFiles(base: string, head: string, cwd: string = process.cwd()): string[] {
   // Three dots: the changes since the merge base, as the pull request shows them.
   // --no-renames lists both sides of a rename, so a moved file counts where it was and where it is.
@@ -657,7 +773,8 @@ if (import.meta.main) {
       files = changedFiles(base, head);
       console.log(`${files.length} changed paths:\n${files.join("\n")}`);
     }
-    const result = plan(event, files, workspaceIn(process.cwd()), event === "pull_request" ? scriptsIn(process.cwd()) : new Map());
+    const pull = event === "pull_request";
+    const result = plan(event, files, workspaceIn(process.cwd()), pull ? scriptsIn(process.cwd()) : new Map(), pull ? dataIn(process.cwd()) : new Map());
     const packages = packageArgs(result);
     const filter = result.filter ?? "all()";
     console.log(`rust=${result.rust}\nsite=${result.site}\npackages=${packages}\nfilter=${filter}\n${result.reason}`);
