@@ -75,12 +75,18 @@ The first message of a run is mostly instructions to the agent, so the owner's r
 - Test: `crates/adlc-core/tests/it/worktree.rs`: new `hand_off_messages_put_the_request_first`, one table with a row each for new work, a carried branch, a pull request branch, an OpenChamber move, a failed move with a new session, a fresh start from a merged branch with setup lines, and Claude Code. Each row checks that the message after `Message:` (or the paste message) starts with the request, unchanged, and ends with the call line.
 - Test: `crates/adlc-core/tests/it/worktree.rs`: new `a_request_with_its_own_rule_line_reaches_the_new_run`. It hands off a request with its own `---` line, takes the text above the last `---` line of the message, starts there, and checks that `request.txt` holds the whole request.
 - Test: `crates/adlc-core/tests/it/worktree.rs`: new `attached_files_stay_in_the_request_of_the_new_run`. It hands off a request that names a data file, starts the new run from the message, and checks that its `request.txt` lists the copied path.
-- Unchanged: they already cover the retained behavior.
-  - `crates/adlc-core/tests/it/opencode_adapter.rs` (`opencode_command_preserves_request_over_a_paraphrase`)
+- Unchanged: they already cover the retained behavior, or they call helpers and constants that the plan does not change:
   - `crates/adlc-core/tests/it/run_settings.rs`
   - `crates/adlc-core/tests/it/claude_code_mcp_protocol.rs`
-  - `crates/adlc-core/src/worktree.rs` (`the_command_carries_the_request_in_one_quoted_word`)
-- `opencode_adapter.rs` needs Node, which CI installs.
+  - `crates/adlc-core/src/worktree.rs`
+  - `crates/adlc-core/tests/it/legacy_relation_budget.rs`
+  - `crates/adlc-core/tests/it/build_steps.rs`
+  - `crates/adlc-core/tests/it/run_passes_gate.rs`
+  - `crates/adlc-core/src/claude_code/tests.rs`
+  - `crates/adlc-paths/tests/it/tools.rs`
+  - `crates/adlc-core/tests/it/main.rs`
+- Unchanged: `crates/adlc-core/tests/it/retroactive.rs`: it compares the reply with `START_RETROACTIVE` itself, and still finds the start context hint in it.
+- `crates/adlc-core/tests/it/opencode_adapter.rs` gains the new test; its existing tests stay. They need Node, which CI installs.
 
 ### Checks
 
@@ -93,4 +99,4 @@ Check 6: `cargo nextest run -p adlc-core a_request_with_its_own_rule_line_reache
 Check 7: `cargo nextest run -p adlc-core the_command_reply_hands_the_request_to_the_worktree`
 Check 8: `cargo nextest run -p adlc-core attached_files_stay_in_the_request_of_the_new_run`
 Check 9: `cargo nextest run -p adlc-core the_command_carries_the_request_in_one_quoted_word`
-Check 10: `pull-request: the diff changes docs/contract.md §7.1 "New work in a worktree", §8 "The command reply" and §12 "Settings for one run"`
+Check 10: pull-request: the contract sections §7.1 New work in a worktree, §8 The command reply and §12 Settings for one run, as changed by this pull request
