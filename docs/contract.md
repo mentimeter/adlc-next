@@ -7217,7 +7217,8 @@ answered. An approval request is not a question. The last answer to a question c
 
 The run time and review rules:
 
-- The phase table has one row for each phase of P1 to P5 that the section lists, in phase order, and no total row.
+- The phase table has one row for each phase of P1 to P5 that the section lists, in phase order. With more than one
+  phase, a `Total` row follows. It sums each column but the model, which it leaves empty. A partial sum is marked.
   A row sums the steps of its phase. The core finds the phase of each step from its step id in the one phase table
   (§12, "Phases in titles").
 - The wall time includes the owner wait and the core time. `Waiting for you` is the owner wait.

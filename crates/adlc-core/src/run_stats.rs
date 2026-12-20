@@ -819,6 +819,7 @@ pub(crate) fn duration_line(stats: &Value) -> Option<String> {
 pub fn block(stats: &Value) -> String {
     let status = read::usage_status(stats);
     let mut rows: BTreeMap<u64, Row> = BTreeMap::new();
+    let mut total = Row::default();
     for step in stats["steps"].as_array().into_iter().flatten() {
         // The phase comes from the step id through the current table, so records saved
         // under an earlier table show current phases. The stored phase is for unknown ids.
@@ -831,6 +832,7 @@ pub fn block(stats: &Value) -> String {
             continue;
         };
         rows.entry(phase).or_default().add(step, status);
+        total.add(step, status);
     }
     let Some(line) = duration_line(stats).filter(|_| !rows.is_empty()) else {
         return String::new();
@@ -856,7 +858,15 @@ pub fn block(stats: &Value) -> String {
             escape(&label)
         ));
     }
-    text.push_str("</tbody></table></div>");
+    text.push_str("</tbody>");
+    // With more than one phase, a total row sums each column. It names no model.
+    if rows.len() > 1 {
+        let [wall, owner, core, _, tokens, cost] = total.cells().map(|c| escape(&c));
+        text.push_str(&format!(
+            "<tfoot><tr><td>Total</td><td class=\"num\">{wall}</td><td class=\"num\">{owner}</td><td class=\"num\">{core}</td><td></td><td class=\"num\">{tokens}</td><td class=\"num\">{cost}</td></tr></tfoot>"
+        ));
+    }
+    text.push_str("</table></div>");
     let slow: Vec<String> = stats["slowSettings"]
         .as_array()
         .into_iter()
