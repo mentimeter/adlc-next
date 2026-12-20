@@ -434,55 +434,88 @@ pub fn evidence_of(spec: &Spec) -> Vec<(usize, String)> {
     evidence
 }
 
+/// One Appendix check that differs between the approved spec and the current spec.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckChange {
+    pub number: usize,
+    /// The command in the approved spec. `None` for a check that was added.
+    pub approved: Option<String>,
+    /// The command in the current spec. `None` for a check that was removed.
+    pub current: Option<String>,
+    /// The line of the check in the current spec. `None` for a check that was removed.
+    pub line: Option<usize>,
+}
+
 /// Each Appendix check in `current` that differs from the checks in the
-/// `approved` spec, which is the spec at the approval's plan commit.
-pub fn changed_checks(approved: &Spec, current: &Spec) -> Vec<crate::Problem> {
+/// `approved` spec: the changed and added checks in spec order, then the removed
+/// checks in number order.
+pub fn check_changes(approved: &Spec, current: &Spec) -> Vec<CheckChange> {
     let frozen: std::collections::BTreeMap<_, _> = approved
         .checks()
         .into_iter()
         .map(|check| (check.number, check.command))
         .collect();
     let current = current.checks();
-    let mut problems = Vec::new();
+    let mut changes = Vec::new();
     for check in &current {
-        match frozen.get(&check.number) {
-            Some(approved) if *approved == check.command => {}
-            Some(approved) => problems.push(crate::spec::problem(
-                Some(check.line),
-                format!(
-                    "Check {} changed after the owner approved the plan. The approved check is `{approved}`.",
-                    check.number
-                ),
-                format!(
-                    "Restore Check {}: `{approved}` under ### Checks in the Appendix, then call done.",
-                    check.number
-                ),
-            )),
-            None => problems.push(crate::spec::problem(
-                Some(check.line),
-                format!(
-                    "Check {} was added after the owner approved the plan.",
-                    check.number
-                ),
-                format!(
-                    "Remove Check {} from ### Checks in the Appendix, then call done.",
-                    check.number
-                ),
-            )),
+        let approved = frozen.get(&check.number);
+        if approved == Some(&check.command) {
+            continue;
         }
+        changes.push(CheckChange {
+            number: check.number,
+            approved: approved.cloned(),
+            current: Some(check.command.clone()),
+            line: Some(check.line),
+        });
     }
     for (number, approved) in &frozen {
         if !current.iter().any(|check| check.number == *number) {
-            problems.push(crate::spec::problem(
-                None,
-                format!("Check {number} was removed after the owner approved the plan."),
-                format!(
-                    "Restore Check {number}: `{approved}` under ### Checks in the Appendix, then call done."
-                ),
-            ));
+            changes.push(CheckChange {
+                number: *number,
+                approved: Some(approved.clone()),
+                current: None,
+                line: None,
+            });
         }
     }
-    problems
+    changes
+}
+
+/// Each Appendix check in `current` that differs from the checks in the
+/// `approved` spec, which is the spec at the approval's plan commit.
+pub fn changed_checks(approved: &Spec, current: &Spec) -> Vec<crate::Problem> {
+    check_changes(approved, current)
+        .into_iter()
+        .map(|change| {
+            let number = change.number;
+            match (change.approved, change.current) {
+                (Some(approved), Some(_)) => crate::spec::problem(
+                    change.line,
+                    format!(
+                        "Check {number} changed after the owner approved the plan. The approved check is `{approved}`."
+                    ),
+                    format!(
+                        "Restore Check {number}: `{approved}` under ### Checks in the Appendix, then call done."
+                    ),
+                ),
+                (None, _) => crate::spec::problem(
+                    change.line,
+                    format!("Check {number} was added after the owner approved the plan."),
+                    format!(
+                        "Remove Check {number} from ### Checks in the Appendix, then call done."
+                    ),
+                ),
+                (Some(approved), None) => crate::spec::problem(
+                    None,
+                    format!("Check {number} was removed after the owner approved the plan."),
+                    format!(
+                        "Restore Check {number}: `{approved}` under ### Checks in the Appendix, then call done."
+                    ),
+                ),
+            }
+        })
+        .collect()
 }
 
 pub(crate) fn canonical(text: &str) -> String {

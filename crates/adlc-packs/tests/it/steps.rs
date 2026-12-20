@@ -4322,6 +4322,16 @@ fn build_runs_checks_that_changed_after_approval_and_lists_them_for_review() {
         change(&s);
         let lines = steps::checks_changed_after_approval(&s.ctx()).unwrap();
         assert!(lines.iter().any(|l| l.contains(line)), "{label}: {lines:?}");
+        // The owner sentence starts with the same words and leaves out the review's note.
+        let since = steps::checks_since_approval(&s.ctx()).unwrap().unwrap();
+        assert_eq!(since.review, lines, "{label}");
+        assert!(
+            since
+                .changed
+                .iter()
+                .any(|c| c.owner.starts_with(line) && !c.owner.contains("The review sees")),
+            "{label}: {since:?}"
+        );
         assert_eq!(steps::build(&s.ctx()), Verdict::Pass, "{label}");
         if label != "removed-script" {
             assert_eq!(

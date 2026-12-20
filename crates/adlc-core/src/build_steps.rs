@@ -971,9 +971,9 @@ fn pack_outcome(verdict: Verdict) -> Outcome {
 }
 
 /// The Appendix checks, and the files that they run, that changed after the plan approval,
-/// one line each, for the review packet and the `pull-request` draft hold (contract §4,
-/// "Appendix checks at build"). A state that the core cannot read lists none. The list never
-/// refuses a step.
+/// one line each, and each check whose files the core cannot compare, for the review packet
+/// (contract §4, "Appendix checks at build"). A state that the core cannot read lists none.
+/// The list never refuses a step.
 pub(crate) fn checks_changed_after_approval(ctx: &CheckCtx) -> Vec<String> {
     let mut pack = pack_context(ctx);
     if statement_state(ctx, &mut pack).is_err() {
@@ -982,15 +982,67 @@ pub(crate) fn checks_changed_after_approval(ctx: &CheckCtx) -> Vec<String> {
     steps::checks_changed_after_approval(&pack).unwrap_or_default()
 }
 
-/// [`checks_changed_after_approval`] for the run `run` whose run folder is `dir`, where the
-/// caller has no step context: the `pull-request` instruction, its footer block and `reopen`.
-pub(crate) fn checks_changed_in(
+/// One Appendix check that the owner decides on at `pull-request` (contract §4, "Appendix
+/// checks at build"): the owner sentence, and the key of the check's current state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HeldCheck {
+    pub line: String,
+    pub key: String,
+}
+
+/// The key of the line that says the core could not compare the checks.
+pub(crate) const COMPARE_FAILED_KEY: &str = "compare-failed";
+
+/// The Appendix checks that hold the pull request a draft: each check that changed, was added
+/// or was removed after the plan approval, and each check whose run file did. A check whose
+/// files the core cannot compare goes to the review only. A run log with no `planCommit` holds
+/// nothing. When the core cannot compare the checks, one line says so, and it holds the draft.
+pub(crate) fn held_checks(ctx: &CheckCtx) -> Vec<HeldCheck> {
+    let failed = |reason: &str| {
+        vec![HeldCheck {
+            line: format!(
+                "The core could not compare the Appendix checks with the approved plan. The reason: {}",
+                steps::capped(reason)
+            ),
+            key: COMPARE_FAILED_KEY.into(),
+        }]
+    };
+    match steps::plan_commit(ctx.state_dir) {
+        Ok(None) => return Vec::new(),
+        Ok(Some(_)) => {}
+        Err(error) => return failed(&error.message),
+    }
+    let mut pack = pack_context(ctx);
+    if let Err(outcome) = statement_state(ctx, &mut pack) {
+        let reason = match outcome {
+            Outcome::NotReady { message, .. } => message,
+            _ => "the core cannot read the run's evidence.".into(),
+        };
+        return failed(&reason);
+    }
+    match steps::checks_since_approval(&pack) {
+        Ok(Some(since)) => since
+            .changed
+            .into_iter()
+            .map(|check| HeldCheck {
+                line: check.owner,
+                key: check.key,
+            })
+            .collect(),
+        Ok(None) => Vec::new(),
+        Err(error) => failed(&error.message),
+    }
+}
+
+/// [`held_checks`] for the run `run` whose run folder is `dir`, where the caller has no step
+/// context: the `pull-request` instruction, the saved description and `reopen`.
+pub(crate) fn held_checks_in(
     top: &std::path::Path,
     dir: &std::path::Path,
     run: &str,
-) -> Vec<String> {
+) -> Vec<HeldCheck> {
     let folder = crate::state::folder_in_dir(dir, run);
-    checks_changed_after_approval(&CheckCtx {
+    held_checks(&CheckCtx {
         eval: None,
         top,
         run,

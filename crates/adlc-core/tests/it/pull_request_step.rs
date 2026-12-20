@@ -240,133 +240,333 @@ fn head_moved_after_certificate() {
         "reset",
     );
 }
-/// Contract §6, "Review: design changes" and "Appendix checks at build": while the run leaves a
-/// design change or a changed Appendix check for the owner, the check keeps the pull request a
-/// draft. After a feedback round, the owner may already have marked it ready to keep them as
-/// built.
+/// The Appendix checks of the run `run`, whose spec is in `.adlc/changes/<folder>/`, compared
+/// with its approval, as `pull-request` reads them.
+pub(crate) fn checks_since(
+    top: &std::path::Path,
+    dir: &std::path::Path,
+    run: &str,
+    folder: &str,
+) -> adlc_packs::steps::ChecksSinceApproval {
+    let ctx = adlc_packs::steps::Ctx {
+        top,
+        run,
+        folder,
+        run_dir: dir,
+        deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        tests_required: false,
+        config_only_no_test: false,
+        frozen_at: None,
+        frozen_base: None,
+        built_tree: None,
+        retroactive: None,
+    };
+    adlc_packs::steps::checks_since_approval(&ctx)
+        .unwrap()
+        .unwrap_or_default()
+}
+
+/// Which commit the run log names as `planCommit`.
+#[derive(Clone, Copy)]
+enum Plan {
+    /// No approval: the run log names none.
+    None,
+    /// The commit before the files of `now`.
+    Approved,
+    /// A revised plan, approved at the certified commit.
+    Revised,
+    /// A commit that the repository does not hold.
+    Missing,
+}
+
+/// The latest feedback round.
+enum Round {
+    None,
+    /// A record with these fields.
+    Fields(serde_json::Value),
+    /// A record that knows the current checks, as `reopen` writes it. With `stale`, it knows
+    /// the check before its last change. With `r1`, it also knows the design change R1.
+    Checks {
+        draft: bool,
+        r1: bool,
+        stale: bool,
+    },
+}
+
+/// Contract §6, "Review: design changes", and §4, "Appendix checks at build": while the run
+/// leaves a design change or a changed Appendix check for the owner, the check keeps the pull
+/// request a draft. After a feedback round, the owner may already have marked it ready to keep
+/// them as built.
 #[test]
 fn a_design_change_keeps_the_pull_request_a_draft() {
     use serde_json::json;
-    // The line that lists Check 1 after it changed from `true` to `false`.
-    let changed =
-        "Check 1 changed after the owner approved the plan. The approved check is `true`.";
-    // The latest feedback round, as its record keeps the pull request and the open design
-    // changes at the reopen. `None` is no round.
-    let ready_r1 = json!({"draftAtReopen": false, "decisionsAtReopen": ["R1"]});
-    let draft_r1 = json!({"draftAtReopen": true, "decisionsAtReopen": ["R1"]});
-    let ready_none = json!({"draftAtReopen": false, "decisionsAtReopen": []});
-    let ready_check = json!({"draftAtReopen": false, "decisionsAtReopen": [changed]});
-    let draft_check = json!({"draftAtReopen": true, "decisionsAtReopen": [changed]});
-    let old_record = json!({});
-    type Row<'a> = (
-        &'a str,
-        bool,
-        bool,
-        bool,
-        Option<&'a serde_json::Value>,
-        bool,
-    );
-    let rows: &[Row] = &[
-        // (name, a decision, a changed check, the pull request is a draft, the latest round,
-        // refused)
-        ("ready with a design change", true, false, false, None, true),
-        ("draft with a design change", true, false, true, None, false),
-        (
-            "ready at the reopen, same design changes",
-            true,
-            false,
-            false,
-            Some(&ready_r1),
-            false,
-        ),
-        (
-            "draft at the reopen, then ready",
-            true,
-            false,
-            false,
-            Some(&draft_r1),
-            true,
-        ),
-        (
-            "a design change after the round",
-            true,
-            false,
-            false,
-            Some(&ready_none),
-            true,
-        ),
-        (
-            "a round record without the fields",
-            true,
-            false,
-            false,
-            Some(&old_record),
-            true,
-        ),
-        (
-            "ready with only a not-fixed finding",
-            false,
-            false,
-            false,
-            None,
-            false,
-        ),
-        ("ready with a changed check", false, true, false, None, true),
-        ("draft with a changed check", false, true, true, None, false),
-        (
-            "ready at the reopen, same changed check",
-            false,
-            true,
-            false,
-            Some(&ready_check),
-            false,
-        ),
-        (
-            "draft at the reopen with a changed check, then ready",
-            false,
-            true,
-            false,
-            Some(&draft_check),
-            true,
-        ),
-        (
-            "a changed check after the round",
-            false,
-            true,
-            false,
-            Some(&ready_none),
-            true,
-        ),
-        (
-            "ready at the reopen with the check, a design change after",
-            true,
-            true,
-            false,
-            Some(&ready_check),
-            true,
-        ),
-    ];
-    let spec = adlc_evidence::run_folder::name(RUN, None);
-    let spec = format!(".adlc/changes/{spec}/spec.md");
-    let spec_text = |check: &str| {
+    let folder = adlc_evidence::run_folder::name(RUN, None);
+    let spec = format!(".adlc/changes/{folder}/spec.md");
+    let spec_text = |checks: &[&str]| {
+        let lines: String = checks
+            .iter()
+            .enumerate()
+            .map(|(index, check)| format!("Check {}: `{check}`\n", index + 1))
+            .collect();
         format!(
-            "# Checks\n\n## Intent\nVerify the change.\n\n## Done when\nFirst outcome.\n\n## Out of scope\n\n---\n\n## Appendix\n### Checks\nCheck 1: `{check}`\n"
+            "# Checks\n\n## Intent\nVerify the change.\n\n## Done when\nFirst outcome.\n\n## Out of scope\n\n---\n\n## Appendix\n### Checks\n{lines}"
         )
     };
-    let (approved, now) = (spec_text("true"), spec_text("false"));
-    for (name, decision, check, draft, round, refused) in rows {
-        // The approved plan holds Check 1 as `true`. The certified commit changed it.
-        let files: Vec<(&str, &str)> = if *check {
-            vec![(&spec, &approved), (&spec, &now)]
-        } else {
-            vec![]
-        };
+    let script = "scripts/check.sh";
+    let (one, two) = (
+        "#!/bin/sh\ntrue\n".to_string(),
+        "#!/bin/sh\nexit 0\n".to_string(),
+    );
+    let checks_true = spec_text(&["true"]);
+    let checks_false = spec_text(&["false"]);
+    let checks_exit = spec_text(&["exit 1"]);
+    let checks_two = spec_text(&["true", "false"]);
+    let checks_unnamed = spec_text(&["sh \"$SCRIPT\""]);
+    let checks_script = spec_text(&["sh scripts/check.sh"]);
+    let changed: Vec<(&str, &String)> = vec![(&spec, &checks_false)];
+    let ready_r1 = Round::Fields(json!({"draftAtReopen": false, "decisionsAtReopen": ["R1"]}));
+    let draft_r1 = Round::Fields(json!({"draftAtReopen": true, "decisionsAtReopen": ["R1"]}));
+    let ready_none = || Round::Fields(json!({"draftAtReopen": false, "decisionsAtReopen": []}));
+    let known = |draft, r1| Round::Checks {
+        draft,
+        r1,
+        stale: false,
+    };
+    struct Row<'a> {
+        name: &'a str,
+        decision: bool,
+        approved: Vec<(&'a str, &'a String)>,
+        now: Vec<(&'a str, &'a String)>,
+        plan: Plan,
+        draft: bool,
+        round: Round,
+        held: bool,
+    }
+    let design = |name, draft, round, held| Row {
+        name,
+        decision: true,
+        approved: vec![],
+        now: vec![],
+        plan: Plan::None,
+        draft,
+        round,
+        held,
+    };
+    let row = |name, approved, now, plan, draft, round, held| Row {
+        name,
+        decision: false,
+        approved,
+        now,
+        plan,
+        draft,
+        round,
+        held,
+    };
+    let approved_true = || vec![(spec.as_str(), &checks_true)];
+    let rows = vec![
+        design("ready with a design change", false, Round::None, true),
+        design("draft with a design change", true, Round::None, false),
+        design(
+            "ready at the reopen, same design changes",
+            false,
+            ready_r1,
+            false,
+        ),
+        design("draft at the reopen, then ready", false, draft_r1, true),
+        design("a design change after the round", false, ready_none(), true),
+        design(
+            "a round record without the fields",
+            false,
+            Round::Fields(json!({})),
+            true,
+        ),
+        Row {
+            decision: false,
+            ..design(
+                "ready with only a not-fixed finding",
+                false,
+                Round::None,
+                false,
+            )
+        },
+        row(
+            "ready with a changed check",
+            approved_true(),
+            changed.clone(),
+            Plan::Approved,
+            false,
+            Round::None,
+            true,
+        ),
+        row(
+            "draft with a changed check",
+            approved_true(),
+            changed.clone(),
+            Plan::Approved,
+            true,
+            Round::None,
+            false,
+        ),
+        row(
+            "ready at the reopen, same changed check",
+            approved_true(),
+            changed.clone(),
+            Plan::Approved,
+            false,
+            known(false, false),
+            false,
+        ),
+        row(
+            "draft at the reopen with a changed check, then ready",
+            approved_true(),
+            changed.clone(),
+            Plan::Approved,
+            false,
+            known(true, false),
+            true,
+        ),
+        row(
+            "the round knew the check, then it changed again",
+            approved_true(),
+            vec![(&spec, &checks_false), (&spec, &checks_exit)],
+            Plan::Approved,
+            false,
+            Round::Checks {
+                draft: false,
+                r1: false,
+                stale: true,
+            },
+            true,
+        ),
+        row(
+            "a changed check after the round",
+            approved_true(),
+            changed.clone(),
+            Plan::Approved,
+            false,
+            ready_none(),
+            true,
+        ),
+        Row {
+            decision: true,
+            ..row(
+                "a changed check and a design change at a draft round",
+                approved_true(),
+                changed.clone(),
+                Plan::Approved,
+                false,
+                known(true, true),
+                true,
+            )
+        },
+        Row {
+            decision: true,
+            ..row(
+                "ready at the reopen with the check, a design change after",
+                approved_true(),
+                changed.clone(),
+                Plan::Approved,
+                false,
+                known(false, false),
+                true,
+            )
+        },
+        Row {
+            decision: true,
+            ..row(
+                "ready at the reopen with the check and the design change",
+                approved_true(),
+                changed.clone(),
+                Plan::Approved,
+                false,
+                known(false, true),
+                false,
+            )
+        },
+        row(
+            "a removed check is held",
+            vec![(&spec, &checks_two)],
+            vec![(&spec, &checks_true)],
+            Plan::Approved,
+            false,
+            Round::None,
+            true,
+        ),
+        row(
+            "an added check is held",
+            approved_true(),
+            vec![(&spec, &checks_two)],
+            Plan::Approved,
+            false,
+            Round::None,
+            true,
+        ),
+        row(
+            "a revised plan empties the list",
+            approved_true(),
+            changed.clone(),
+            Plan::Revised,
+            false,
+            Round::None,
+            false,
+        ),
+        row(
+            "an unchanged check the core cannot name is not held",
+            vec![(&spec, &checks_unnamed)],
+            vec![],
+            Plan::Approved,
+            false,
+            Round::None,
+            false,
+        ),
+        row(
+            "a changed script is held",
+            vec![(script, &one), (&spec, &checks_script)],
+            vec![(script, &two)],
+            Plan::Approved,
+            false,
+            Round::None,
+            true,
+        ),
+        row(
+            "a plan commit that the core cannot read is held",
+            approved_true(),
+            changed.clone(),
+            Plan::Missing,
+            false,
+            Round::None,
+            true,
+        ),
+        row(
+            "no plan approval is not held",
+            approved_true(),
+            changed.clone(),
+            Plan::None,
+            false,
+            Round::None,
+            false,
+        ),
+    ];
+    for row in &rows {
+        let files: Vec<(&str, &str)> = row
+            .approved
+            .iter()
+            .chain(&row.now)
+            .map(|(path, text)| (*path, text.as_str()))
+            .collect();
         let (_, outcome) = scenario_files(&files, |repo, pulls| {
-            let pull = &mut pulls[0];
-            pull.draft = *draft;
+            pulls[0].draft = row.draft;
             let dir = repo.0.join(".git/run");
-            if *check {
-                let plan = git(&repo.0, &["rev-parse", "HEAD~1"]);
+            let plan = match row.plan {
+                Plan::None => None,
+                Plan::Approved => Some(git(
+                    &repo.0,
+                    &["rev-parse", &format!("HEAD~{}", row.now.len())],
+                )),
+                Plan::Revised => Some(git(&repo.0, &["rev-parse", "HEAD"])),
+                Plan::Missing => Some("d".repeat(40)),
+            };
+            if let Some(plan) = plan {
                 std::fs::write(
                     dir.join("log.jsonl"),
                     format!(
@@ -376,9 +576,20 @@ fn a_design_change_keeps_the_pull_request_a_draft() {
                 )
                 .unwrap();
             }
+            if row
+                .name
+                .starts_with("an unchanged check the core cannot name")
+            {
+                // The review still sees the check. It does not hold the draft.
+                let since = checks_since(&repo.0, &dir, RUN, &folder);
+                assert!(
+                    since.changed.is_empty() && since.review.len() == 1,
+                    "{since:?}"
+                );
+            }
             let mut entry = json!({"id": "R1", "group": "not-fixed", "reason": "design-change: In the request.",
                 "finding": {"id": "F-1", "reviewer": "review", "severity": "high", "path": "src/lib.rs", "line": 3, "text": "Times out."}});
-            if *decision {
+            if row.decision {
                 entry["decision"] = json!({"approved": "The export keeps no stored state.",
                     "observed": "It times out.", "remedy": "Queue it.", "consequence": "A queue to own."});
             }
@@ -389,7 +600,45 @@ fn a_design_change_keeps_the_pull_request_a_draft() {
                 "evidence": [], "last_id": 1, "unfixed": [entry],
             });
             std::fs::write(dir.join("review.json"), review.to_string()).unwrap();
-            if let Some(fields) = round {
+            let fields = match &row.round {
+                Round::None => None,
+                Round::Fields(fields) => Some(fields.clone()),
+                Round::Checks { draft, r1, stale } => {
+                    let current = checks_since(&repo.0, &dir, RUN, &folder);
+                    let known = if *stale {
+                        // The tree as it was at the round: the check before its last change.
+                        let path = repo.0.join(&spec);
+                        let now = std::fs::read_to_string(&path).unwrap();
+                        std::fs::write(&path, &checks_false).unwrap();
+                        let before = checks_since(&repo.0, &dir, RUN, &folder);
+                        std::fs::write(&path, now).unwrap();
+                        // The same words, so only the key tells the second change.
+                        let lines = |since: &adlc_packs::steps::ChecksSinceApproval| {
+                            since
+                                .changed
+                                .iter()
+                                .map(|c| c.owner.clone())
+                                .collect::<Vec<_>>()
+                        };
+                        assert_eq!(lines(&before), lines(&current));
+                        before
+                    } else {
+                        current
+                    };
+                    assert!(!known.changed.is_empty(), "{}", row.name);
+                    let checks: Vec<_> = known
+                        .changed
+                        .iter()
+                        .map(|c| json!({"line": c.owner, "key": c.key}))
+                        .collect();
+                    let decisions = if *r1 { json!(["R1"]) } else { json!([]) };
+                    Some(
+                        json!({"draftAtReopen": draft, "decisionsAtReopen": decisions,
+                        "checksAtReopen": checks}),
+                    )
+                }
+            };
+            if let Some(fields) = fields {
                 let mut record =
                     json!({"schema": "adlc.feedback-round/1", "round": 1, "items": []});
                 for (key, value) in fields.as_object().unwrap() {
@@ -399,7 +648,7 @@ fn a_design_change_keeps_the_pull_request_a_draft() {
             }
         });
         let undo = matches!(&outcome, Outcome::NotReady { next, .. } if next.contains("gh pr ready 7 --undo"));
-        assert_eq!(undo, *refused, "{name}: {outcome:?}");
+        assert_eq!(undo, row.held, "{}: {outcome:?}", row.name);
     }
 }
 #[test]

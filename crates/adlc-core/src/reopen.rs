@@ -760,10 +760,10 @@ pub(crate) fn reopen_from(
     if let Some(draft) = draft {
         round["draftAtReopen"] = json!(draft);
     }
-    round["decisionsAtReopen"] = json!(crate::pull_request_step::open_decisions(
-        &dir,
-        &crate::build_steps::checks_changed_in(&repo.top, &dir, &st.run),
-    ));
+    round["decisionsAtReopen"] = json!(crate::review_findings::decision_ids(&dir));
+    round["checksAtReopen"] = crate::pull_request_step::checks_at_reopen(
+        &crate::build_steps::held_checks_in(&repo.top, &dir, &st.run),
+    );
     if let Some((replay, tip)) = &replay {
         round["replay"] = json!(replay);
         round["defaultTip"] = json!(tip);

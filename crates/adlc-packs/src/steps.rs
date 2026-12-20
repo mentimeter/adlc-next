@@ -3008,12 +3008,67 @@ pub fn record_minimal(ctx: &Ctx) -> Verdict {
         changes::save_built(ctx.run_dir, &snapshot)
     })())
 }
-/// The Appendix checks that changed after the last plan approval, and the files that the
-/// approved checks run that changed since, one line each (contract §6, "Appendix checks at
-/// build"). Build runs the current checks; the review packet and the gate comment show these.
-pub fn checks_changed_after_approval(ctx: &Ctx) -> Result<Vec<String>, PackError> {
+/// The most characters of a command or path that an owner sentence quotes.
+const MAX_QUOTED_CHARS: usize = 200;
+
+/// `text` on one line, cut to [`MAX_QUOTED_CHARS`] characters with an ellipsis, for an owner
+/// sentence. A backtick becomes an apostrophe, so the quote cannot end early.
+pub fn capped(text: &str) -> String {
+    let line = text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace('`', "'");
+    if line.chars().count() <= MAX_QUOTED_CHARS {
+        return line;
+    }
+    let mut cut: String = line.chars().take(MAX_QUOTED_CHARS - 1).collect();
+    cut.push('…');
+    cut
+}
+
+/// One Appendix check that changed after the plan approval, or that runs a file that changed
+/// since (contract §4, "Appendix checks at build").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangedCheck {
+    /// The line for the review packet.
+    pub review: String,
+    /// A short sentence for the owner, with each quote capped.
+    pub owner: String,
+    /// The current state of the check or of its file. It changes when the check changes again.
+    pub key: String,
+}
+
+/// What the Appendix checks hold, compared with the last plan approval.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChecksSinceApproval {
+    /// The checks that changed, were added or were removed, and the checks whose run files
+    /// changed, were added or were removed.
+    pub changed: Vec<ChangedCheck>,
+    /// Each line for the review packet, in check order: the changed checks and the checks
+    /// whose files the core cannot compare, such as a file that it cannot name.
+    pub review: Vec<String>,
+}
+
+/// The key of a check's current command: a SHA-256 digest, so a long command stays short.
+fn command_key(number: usize, command: Option<&str>) -> String {
+    use sha2::{Digest, Sha256};
+    match command {
+        None => format!("check {number}: removed"),
+        Some(command) => {
+            let digest = Sha256::digest(command.as_bytes());
+            let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+            format!("check {number}: {hex}")
+        }
+    }
+}
+
+/// The Appendix checks compared with the last plan approval (contract §4, "Appendix checks at
+/// build"). `None` when the run log names no `planCommit`. An error when the core cannot read
+/// the approved spec, the current spec or a file that a check runs.
+pub fn checks_since_approval(ctx: &Ctx) -> Result<Option<ChecksSinceApproval>, PackError> {
     let Some((commit, approved)) = approved_spec(ctx)? else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
     let text = std::fs::read_to_string(change_dir(ctx).join("spec.md")).map_err(|e| {
         PackError::new(
@@ -3022,41 +3077,88 @@ pub fn checks_changed_after_approval(ctx: &Ctx) -> Result<Vec<String>, PackError
         )
     })?;
     let spec = spec::parse(&text).map_err(problems)?;
-    let mut lines: Vec<String> = adlc_ticket::approval::changed_checks(&approved, &spec)
-        .into_iter()
-        .map(|problem| problem.message)
-        .collect();
+    let mut since = ChecksSinceApproval::default();
+    let changes = adlc_ticket::approval::check_changes(&approved, &spec);
+    let problems = adlc_ticket::approval::changed_checks(&approved, &spec);
+    for (change, problem) in changes.into_iter().zip(problems) {
+        let number = change.number;
+        let owner = match (&change.approved, &change.current) {
+            (Some(approved), Some(_)) => format!(
+                "Check {number} changed after the owner approved the plan. The approved check is `{}`.",
+                capped(approved)
+            ),
+            (None, _) => format!("Check {number} was added after the owner approved the plan."),
+            (Some(approved), None) => format!(
+                "Check {number} was removed after the owner approved the plan. The approved check is `{}`.",
+                capped(approved)
+            ),
+        };
+        since.review.push(problem.message.clone());
+        since.changed.push(ChangedCheck {
+            review: problem.message,
+            owner,
+            key: command_key(number, change.current.as_deref()),
+        });
+    }
     let tests: Vec<String> = Record::at(ctx)?
         .files()
         .iter()
         .map(|file| file.path.clone())
         .collect();
-    lines.extend(
-        crate::check_files::changed_run_files(ctx.top, &commit, &spec.checks(), &tests)?
-            .into_iter()
-            .map(|problem| problem.message),
-    );
-    Ok(lines)
+    for file in crate::check_files::changed_run_files(ctx.top, &commit, &spec.checks(), &tests)? {
+        match file {
+            crate::check_files::RunFile::Changed {
+                problem,
+                owner,
+                key,
+            } => {
+                since.review.push(problem.message.clone());
+                since.changed.push(ChangedCheck {
+                    review: problem.message,
+                    owner,
+                    key,
+                });
+            }
+            crate::check_files::RunFile::Unverified(problem) => since.review.push(problem.message),
+        }
+    }
+    Ok(Some(since))
+}
+
+/// The Appendix checks that changed after the last plan approval, and the files that the
+/// approved checks run that changed since, one line each (contract §4, "Appendix checks at
+/// build"). It also names each check whose files the core cannot compare. Build runs the
+/// current checks; the review packet and the gate comment show these.
+pub fn checks_changed_after_approval(ctx: &Ctx) -> Result<Vec<String>, PackError> {
+    Ok(checks_since_approval(ctx)?
+        .map(|since| since.review)
+        .unwrap_or_default())
+}
+
+/// The plan commit of the last approval, `planCommit` in the run log of `run_dir`. `None` when
+/// the log is missing or names none.
+pub fn plan_commit(run_dir: &Path) -> Result<Option<String>, PackError> {
+    let log = match std::fs::read_to_string(run_dir.join("log.jsonl")) {
+        Ok(log) => log,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(PackError::new(
+                format!("Cannot read the run log: {error}."),
+                "The run's saved state is missing or changed. Ask the owner to restart the run with /adlc-next.",
+            ));
+        }
+    };
+    Ok(log.lines().rev().find_map(|line| {
+        let entry: serde_json::Value = serde_json::from_str(line).ok()?;
+        entry["planCommit"].as_str().map(str::to_string)
+    }))
 }
 
 /// The last approval's plan commit, `planCommit` in the run log, and the spec
 /// at it. A run log without one gives none.
 fn approved_spec(ctx: &Ctx) -> Result<Option<(String, spec::Spec)>, PackError> {
     let restart = "The run's saved state is missing or changed. Ask the owner to restart the run with /adlc-next.";
-    let log = match std::fs::read_to_string(ctx.run_dir.join("log.jsonl")) {
-        Ok(log) => log,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => {
-            return Err(PackError::new(
-                format!("Cannot read the run log: {error}."),
-                restart,
-            ));
-        }
-    };
-    let Some(commit) = log.lines().rev().find_map(|line| {
-        let entry: serde_json::Value = serde_json::from_str(line).ok()?;
-        entry["planCommit"].as_str().map(str::to_string)
-    }) else {
+    let Some(commit) = plan_commit(ctx.run_dir)? else {
         return Ok(None);
     };
     let unreadable = |reason: &str| {

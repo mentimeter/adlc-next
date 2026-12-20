@@ -1,5 +1,6 @@
 //! The read-only check after certification. Only the owner can merge.
 use crate::{
+    build_steps::HeldCheck,
     refusal::Refusal,
     settings::{DescriptionChoice, Settings},
     state::{self, Question},
@@ -152,45 +153,57 @@ pub(crate) fn evidence_records(top: &Path, folder: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The open decisions that hold the pull request a draft: the id of each open design change,
-/// then each line of `checks`, the Appendix checks that changed after the plan approval
-/// (contract §6, "Review: design changes", and §4, "Appendix checks at build"). A feedback round
-/// keeps them as `decisionsAtReopen`.
-pub(crate) fn open_decisions(dir: &Path, checks: &[String]) -> Vec<String> {
-    let mut decisions = crate::review_findings::decision_ids(dir);
-    decisions.extend(checks.iter().cloned());
-    decisions
+/// The `checksAtReopen` field of a feedback round record: each held check, with its line and
+/// the key of its current state (contract §6, "Review: design changes").
+pub(crate) fn checks_at_reopen(checks: &[HeldCheck]) -> Value {
+    Value::Array(
+        checks
+            .iter()
+            .map(|check| json!({"line": check.line, "key": check.key}))
+            .collect(),
+    )
 }
 
 /// The owner kept the open decisions as built: the latest feedback round found the pull
-/// request ready, and it knew each of `decisions`. A round record without these fields holds the
-/// pull request a draft.
-fn kept_as_built(dir: &std::path::Path, decisions: &[String]) -> bool {
+/// request ready, and it knew each design change of `ids` and each check of `checks` with the
+/// same key. A round record without these fields holds the pull request a draft.
+fn kept_as_built(dir: &std::path::Path, ids: &[String], checks: &[HeldCheck]) -> bool {
     let Some(round) = crate::reopen::latest_round(dir) else {
         return false;
     };
-    let Some(known) = round["decisionsAtReopen"].as_array() else {
+    if round["draftAtReopen"] != false {
         return false;
-    };
-    round["draftAtReopen"] == false
-        && decisions
-            .iter()
-            .all(|id| known.iter().any(|k| k.as_str() == Some(id)))
+    }
+    let ids_known = ids.is_empty()
+        || round["decisionsAtReopen"].as_array().is_some_and(|known| {
+            ids.iter()
+                .all(|id| known.iter().any(|k| k.as_str() == Some(id)))
+        });
+    let checks_known = checks.is_empty()
+        || round["checksAtReopen"].as_array().is_some_and(|known| {
+            checks.iter().all(|check| {
+                known.iter().any(|k| {
+                    k["line"].as_str() == Some(&check.line) && k["key"].as_str() == Some(&check.key)
+                })
+            })
+        });
+    ids_known && checks_known
 }
 
-/// The open decisions in words: the design changes by id, and the changed checks by count.
+/// The open decisions in words: the design changes by id, then the held checks.
 /// `None` when the run leaves none.
-fn decisions_text(ids: &[String], checks: &[String]) -> Option<String> {
+fn decisions_text(ids: &[String], checks: &[HeldCheck]) -> Option<String> {
     let mut parts = Vec::new();
     if !ids.is_empty() {
         parts.push(format!("design changes ({})", ids.join(", ")));
     }
-    match checks.len() {
-        0 => {}
-        1 => parts.push("1 Appendix check that changed after the plan approval".into()),
-        count => parts.push(format!(
-            "{count} Appendix checks that changed after the plan approval"
-        )),
+    let failed = checks
+        .iter()
+        .any(|check| check.key == crate::build_steps::COMPARE_FAILED_KEY);
+    if failed {
+        parts.push("Appendix checks that the core could not compare with the approved plan".into());
+    } else if !checks.is_empty() {
+        parts.push("Appendix checks that changed after the plan approval".into());
     }
     (!parts.is_empty()).then(|| parts.join(" and "))
 }
@@ -199,10 +212,10 @@ fn decisions_text(ids: &[String], checks: &[String]) -> Option<String> {
 /// changed checks for the owner (contract §6, "Review: design changes"): `None` when it leaves
 /// none. The `bool` is true when the instruction holds the pull request a draft, and false when
 /// the owner already kept them as built.
-fn decision_sentence(dir: &Path, checks: &[String]) -> Option<(String, bool)> {
+fn decision_sentence(dir: &Path, checks: &[HeldCheck]) -> Option<(String, bool)> {
     let ids = crate::review_findings::decision_ids(dir);
     let what = decisions_text(&ids, checks)?;
-    Some(if kept_as_built(dir, &open_decisions(dir, checks)) {
+    Some(if kept_as_built(dir, &ids, checks) {
         (
             format!(
                 " Do not change the draft state of the pull request: the owner marked it ready to keep the {what} as built."
@@ -221,13 +234,13 @@ fn decision_sentence(dir: &Path, checks: &[String]) -> Option<(String, bool)> {
 
 /// The `pull-request` instruction. `evidence` names what the description records for each
 /// evidence check of the spec (contract §4, "Evidence checks"). `checks` lists the Appendix
-/// checks that changed after the plan approval (contract §4, "Appendix checks at build").
+/// checks that hold the pull request a draft (contract §4, "Appendix checks at build").
 pub(crate) fn instruction(
     dir: &Path,
     fallback: String,
     draft: bool,
     evidence: &[String],
-    checks: &[String],
+    checks: &[HeldCheck],
 ) -> String {
     // A design change or a changed check for the owner keeps the pull request a draft. When the
     // owner kept them as built, the instruction leaves the draft state as it is.
@@ -256,7 +269,7 @@ pub(crate) fn instruction(
     if let Some(sentence) = body::evidence_sentence(evidence) {
         text.push_str(&sentence);
     }
-    if let Some(sentence) = follow_ups::instruction(dir, checks) {
+    if let Some(sentence) = follow_ups::instruction(dir, !checks.is_empty()) {
         text.push_str(&sentence);
     }
     if let Some(sentence) = decisions {
@@ -1160,14 +1173,11 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
         // keeps the pull request a draft until the owner decides (contract §6, "Review: design
         // changes", and §4, "Appendix checks at build"). A ready pull request keeps them as built
         // only when it was ready at the last feedback round and that round knew every one.
-        let checks = crate::build_steps::checks_changed_after_approval(ctx);
-        let decisions = open_decisions(ctx.state_dir, &checks);
+        let checks = crate::build_steps::held_checks(ctx);
+        let ids = crate::review_findings::decision_ids(ctx.state_dir);
         if !pr.draft
-            && let Some(what) = decisions_text(
-                &crate::review_findings::decision_ids(ctx.state_dir),
-                &checks,
-            )
-            && !kept_as_built(ctx.state_dir, &decisions)
+            && let Some(what) = decisions_text(&ids, &checks)
+            && !kept_as_built(ctx.state_dir, &ids, &checks)
         {
             return Ok(not_ready(
                 format!(
@@ -1255,6 +1265,7 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
             Some(certified),
             &pr.body,
             kept,
+            &checks,
         ) {
             Ok(body) => body,
             Err(refusal) => return Ok(Outcome::Refused(refusal)),
@@ -1813,7 +1824,10 @@ mod tests {
             "Open it."
         );
         // An Appendix check that changed after the plan approval keeps the pull request a draft.
-        let checks = ["Check 1 changed after the owner approved the plan.".to_owned()];
+        let checks = [HeldCheck {
+            line: "Check 1 changed after the owner approved the plan.".into(),
+            key: "check 1: a".into(),
+        }];
         assert_eq!(
             instruction(
                 &dir,
@@ -1822,7 +1836,7 @@ mod tests {
                 &[],
                 &checks
             ),
-            "Run `gh pr create --draft --head x`. The core lists the Appendix checks that changed after the plan approval in the section \"ADLC: needs your decision\". Do not list them yourself. Keep the pull request a draft, whatever the owner's pullRequest.draft setting: the run leaves 1 Appendix check that changed after the plan approval for the owner to decide. Never run `gh pr ready`; the owner marks it ready."
+            "Run `gh pr create --draft --head x`. The core lists the Appendix checks that changed after the plan approval in the description, in the section \"ADLC: needs your decision\". Do not write that section or list the checks yourself. The length rules skip it. Keep the pull request a draft, whatever the owner's pullRequest.draft setting: the run leaves Appendix checks that changed after the plan approval for the owner to decide. Never run `gh pr ready`; the owner marks it ready."
         );
         crate::review_findings::tests::write_state(
             &dir,

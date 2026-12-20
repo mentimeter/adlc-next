@@ -5856,6 +5856,51 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
     let mut state = run.state();
     state["auto_retried"] = json!(["build", "review", "test-first"]);
     std::fs::write(run.dir().join("state.json"), state.to_string()).unwrap();
+    // An approved check changed after the approval: the run log names a plan commit whose spec
+    // holds another Check 1. The round keeps the check with the key of its current state.
+    let folder = adlc_core::state::folder_in_dir(&run.dir(), &run.id);
+    let spec_path = format!(".adlc/changes/{folder}/spec.md");
+    let side = run.repo.0.with_extension("approved-side");
+    git(
+        &run.repo.0,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            side.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    let spec_text = std::fs::read_to_string(side.join(&spec_path)).unwrap();
+    let approved_spec: String = spec_text
+        .lines()
+        .map(|line| {
+            if line.starts_with("Check 1:") {
+                "Check 1: `printf approved`\n".to_string()
+            } else {
+                format!("{line}\n")
+            }
+        })
+        .collect();
+    assert_ne!(approved_spec, spec_text, "the spec has a Check 1");
+    std::fs::write(side.join(&spec_path), approved_spec).unwrap();
+    git(&side, &["commit", "-qam", "Synthetic approved plan"]);
+    let plan_commit = git(&side, &["rev-parse", "HEAD"]);
+    git(
+        &run.repo.0,
+        &["worktree", "remove", "--force", side.to_str().unwrap()],
+    );
+    let log_path = run.dir().join("log.jsonl");
+    let log_before = std::fs::read_to_string(&log_path).unwrap();
+    std::fs::write(
+        &log_path,
+        format!(
+            "{log_before}{}\n",
+            json!({"event": "plan-approved", "planCommit": plan_commit.trim()})
+        ),
+    )
+    .unwrap();
     let reply = reopen(
         &run,
         &adopted,
@@ -5863,6 +5908,21 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
         true,
     )
     .unwrap();
+    let held = crate::pull_request_step::checks_since(&run.repo.0, &run.dir(), &run.id, &folder);
+    let checks_at_reopen: Vec<Value> = held
+        .changed
+        .iter()
+        .map(|check| json!({"line": check.owner, "key": check.key}))
+        .collect();
+    assert_eq!(checks_at_reopen.len(), 1, "{held:?}");
+    // The rest of the round runs against the run's own approval.
+    let log_after = std::fs::read_to_string(&log_path).unwrap();
+    let kept: String = log_after
+        .lines()
+        .filter(|line| !line.contains(plan_commit.trim()))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    std::fs::write(&log_path, kept).unwrap();
     let queued: Vec<&str> = reply["steps"]
         .as_array()
         .unwrap()
@@ -5905,6 +5965,11 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
     // The record keeps the host's draft state and the open design changes at the reopen.
     assert_eq!(record["draftAtReopen"], false, "{record}");
     assert_eq!(record["decisionsAtReopen"], json!([]), "{record}");
+    assert_eq!(
+        record["checksAtReopen"],
+        json!(checks_at_reopen),
+        "{record}"
+    );
 
     // The build packet dispatches the builder; item text stays out of the instruction.
     let packet = run.call(&["next"]);

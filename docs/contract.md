@@ -725,26 +725,37 @@ How the tool treats an approval with a schema 2 digest:
   ([`packet.rs`](../crates/adlc-review/src/packet.rs)). So the reviewers see each changed check.
 - The list never refuses a step. A run approved before `planCommit` existed lists nothing. So does a `planCommit`
   that names a missing commit or a commit without the run's `spec.md`, and approval state that the core cannot read.
-- While the list is not empty, `pull-request` keeps the pull request a draft. Each line of the list is an open
-  decision for the owner, the same as a design change. The draft hold, the way it ends and the round fields are in
-  "Review: design changes" (§6). The core never asks the owner a question about it.
-- The footer block lists each line in the section `ADLC: needs your decision`, after the design changes (see
-  "`pull-request`: the follow-up sections").
+- The list has two groups
+  ([`checks_since_approval`](../crates/adlc-packs/src/steps.rs)):
+  - **Changed after approval**: a check that changed, was added or was removed, and a check whose run file changed,
+    was added or was removed.
+  - **Cannot verify**: a check whose files the core cannot name, and a check that runs a file through more links than
+    the core follows. These do not depend on a change since the approval. They go to the review packet only and do
+    not hold the pull request a draft.
+- While the first group is not empty, `pull-request` keeps the pull request a draft. Each check of the group is an
+  open decision for the owner, the same as a design change. The draft hold, the way it ends and the round field
+  `checksAtReopen` are in "Review: design changes" (§6). The core never asks the owner a question about it.
+- At `pull-request`, a run log with a `planCommit` that the core cannot compare holds the pull request a draft too.
+  Examples are a commit that the repository does not hold, a `spec.md` that does not parse and a check file that git
+  cannot read. One line says that the core could not compare the checks with the approved plan. A run log with no
+  `planCommit` holds nothing.
+- The footer block lists each held check in the section `ADLC: needs your decision`, after the design changes, as
+  one short sentence (see "`pull-request`: the follow-up sections").
+- Each held check has a key for its current state: a digest of the current command, or the current blob of its run
+  file. A feedback round keeps the line and the key. So a check that the owner kept and that changed again holds the
+  pull request a draft again.
+- Each approval statement also binds the approved checks as `approved-checks` evidence (§9.3). The pull request gate
+  compares it with the checks in the head `spec.md` and notes a difference in its status comment (§10).
+- The `approved-checks` digest covers each command check, by number and command. A spec with evidence checks adds
+  each one, by number and record. So a later swap between a command check and an evidence check changes it.
 
 The owner decides on the pull request, after the run:
 
 | The owner wants | The owner does |
 | --- | --- |
-| The check as it is now | Marks the pull request ready. The check passes as kept as built. |
+| The check as it is now | Marks the pull request ready. When a feedback round reopens the run, the check passes as kept as built. |
 | The changed check in the plan | Approves a revised plan. Its `planCommit` holds the check, so the list is empty. |
 | The approved check | Starts a new run. |
-
-The rows of `a_design_change_keeps_the_pull_request_a_draft` in
-[`pull_request_step.rs`](../crates/adlc-core/tests/it/pull_request_step.rs) pin the draft hold for a changed check.
-- Each approval statement also binds the approved checks as `approved-checks` evidence (§9.3). The pull request gate
-  compares it with the checks in the head `spec.md` and notes a difference in its status comment (§10).
-- The `approved-checks` digest covers each command check, by number and command. A spec with evidence checks adds
-  each one, by number and record. So a later swap between a command check and an evidence check changes it.
 
 A check **runs a file** when its program word is a path, such as `./scripts/check.sh`. It also runs the script operand
 of a known interpreter, such as `sh scripts/check.sh`, and a file that an interpreter option loads. The scan is in
@@ -758,8 +769,8 @@ of a known interpreter, such as `sh scripts/check.sh`, and a file that an interp
   that `test-first` wrote after approval, such as `node --test test/fee.test.mjs`.
 - A path that git ignores is a build output, such as `./target/debug/tool`. The core does not compare it while no
   `.gitignore` file changed since approval.
-- A check whose files the core cannot name is listed. An example is `sh -s`, which reads its script from standard
-  input.
+- A check whose files the core cannot name is listed in the Cannot verify group. An example is `sh -s`, which reads
+  its script from standard input.
 - Limits: the core does not follow a file that a script runs in turn. It does not read a file that a program loads
   by itself, such as a test runner's config.
 - The conformance checks are `owner_approval_records_the_checks_contract` in
@@ -5830,19 +5841,19 @@ changes passes with no fix.
 
 A not-fixed finding with `decision` is **open**. A feedback round never closes it, also when the round changes its
 code: it stays in its group until the owner marks the pull request ready, approves a revised plan or starts a new
-run. An Appendix check that changed after the plan approval is also an open decision, by its line in the list of
-[`checks_changed_after_approval`](../crates/adlc-packs/src/steps.rs) (§4, "Appendix checks at build"). While one is
-open:
+run. An Appendix check that changed after the plan approval is also an open decision, by its line and the key of its
+current state (§4, "Appendix checks at build"). While one is open:
 
 - The `pull-request` instruction tells the agent to keep the pull request a draft, whatever the personal
   `pullRequest.draft`. It never tells the agent to mark the pull request ready. Without an open pull request, it names
   `gh pr create --draft`.
 - The `pull-request` check refuses an open pull request that is not a draft, and names `gh pr ready <number> --undo`.
   It passes a pull request that is not a draft only when the round record of the latest feedback round has
-  `draftAtReopen: false` and its `decisionsAtReopen` holds each open decision: the id of each design change and the
-  line of each changed check. Then the owner marked the pull request ready before that round, with these decisions
-  in view, to keep them as built. A round record without these fields does not pass. In that case the instruction
-  does not ask for a draft. It tells the agent not to change the draft state of the pull request.
+  `draftAtReopen: false`, its `decisionsAtReopen` holds the id of each open design change, and its `checksAtReopen`
+  holds the line and the key of each held check. Then the owner marked the pull request ready before that round,
+  with these decisions in view, to keep them as built. So "kept as built" applies after a feedback round reopens the
+  run. A round record without these fields does not pass. In that case the instruction does not ask for a draft. It
+  tells the agent not to change the draft state of the pull request.
 - The footer block shows the open decisions first, in the section `ADLC: needs your decision` (see "`pull-request`:
   the follow-up sections").
 
@@ -6653,10 +6664,13 @@ finding list, shows the severity counts in the summary, and keeps the hint outsi
   field of its `decision`. A compact footer never omits a design change.
 - The hint of the design changes is exactly `<small>To keep the change as built, mark the pull request ready. To fix it
   inside the approved plan, ask your agent to "fix <id>". To change the approved plan, start a new run.</small>`.
-- A changed Appendix check has the entry `- **Changed check:** <line>`, where the line is the one from the list of
-  "Appendix checks at build" (§4), as plain text. The summary counts the checks as `N changed check` or
+- A held Appendix check has the entry `- **Changed check:** <sentence>`, as plain text (§4, "Appendix checks at
+  build"). The sentence names the check and what changed. It quotes at most 200 characters of a command or a path,
+  then an ellipsis. It never shows the key. The summary counts the checks as `N changed check` or
   `N changed checks`, after the severity counts. The section exists also without a design change. A compact footer
-  never omits a changed check.
+  never omits a held check.
+- When the description fits without the held checks and does not fit with them, the size refusal says that the
+  changed Appendix checks make it too long.
 - With changed checks, the hint of the section ends with `To keep a changed check as it is now, mark the pull request
   ready. To make it part of the plan, approve a revised plan. To build with the approved checks, start a new run.`
   Without a design change, the hint holds only these sentences.
@@ -7260,9 +7274,9 @@ After the person types `reopen`, the core:
 
 1. Writes the round record (`adlc.feedback-round/1`) to the evidence ref. It holds the run, the round number, the
    pull request, the certified commit as `base`, `untrusted: true` and the picked items. It also holds
-   `decisionsAtReopen`, the open decisions: the ids of the open design changes and the lines of the changed Appendix
-   checks. It also holds `draftAtReopen`, the draft state of the pull request when the host gives it (§6, "Review:
-   design changes"). Each item keeps `id`,
+   `decisionsAtReopen`, the ids of the open design changes, and `checksAtReopen`, a `{line, key}` object for each held
+   Appendix check (§4, "Appendix checks at build"). It also holds `draftAtReopen`, the draft state of the pull
+   request when the host gives it (§6, "Review: design changes"). Each item keeps `id`,
    `group`, `kind`, `author`, `name`, `conclusion`, `state`, `path`, `line`, `step`, `severity`, `url`, `text`,
    `truncated` and `designChange`, with `untrusted: true`. It drops `replyDraft` and `postWith`.
 2. Appends a `feedback-round` statement after the certificate, signed by the person (§9.2). Its subject is HEAD: the
