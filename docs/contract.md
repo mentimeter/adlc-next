@@ -7207,9 +7207,10 @@ ADLC block of the description links (see "`pull-request`: the ADLC block"):
 The questions are the planner's questions, the core's planning questions and the settle question that the run
 answered. An approval request is not a question. The last answer to a question counts. Each answer is one item:
 
-- `User:` when the owner answered, else `Agent:`. A recommended answer that the core recorded, a proxy answer and an
+- `User` when the owner answered, else `Agent`. A recommended answer that the core recorded, a proxy answer and an
   away answer are the agent's: the planner recommended them.
-- Then the answer, and `(recommended)` when it is the recommended option, or `(text input)` when it is no option.
+- Then `choice:` when the answer is an option, or `input:` when it is no option, such as `User input:`.
+- Then the answer, and `(recommended)` when it is the recommended option.
 - With questions from more than one phase, each phase has its own heading, such as `P1 Plan`.
 
 The run time and review rules:

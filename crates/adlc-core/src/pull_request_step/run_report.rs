@@ -635,14 +635,14 @@ impl Report {
                     phase = Some(q.phase.as_str());
                 }
                 let who = if q.by_user { "User" } else { "Agent" };
-                let suffix = match q.kind {
-                    AnswerKind::Recommended => " (recommended)",
-                    AnswerKind::Option => "",
-                    AnswerKind::TextInput => " (text input)",
+                let (how, suffix) = match q.kind {
+                    AnswerKind::Recommended => ("choice", " (recommended)"),
+                    AnswerKind::Option => ("choice", ""),
+                    AnswerKind::TextInput => ("input", ""),
                 };
                 let _ = write!(
                     out,
-                    "<details><summary><b>{}.</b> {}</summary><ul><li><strong>{who}:</strong> {}{suffix}</li></ul></details>",
+                    "<details><summary><b>{}.</b> {}</summary><ul><li><strong>{who} {how}:</strong> {}{suffix}</li></ul></details>",
                     e(&q.id),
                     e(&q.text),
                     e(&q.answer)
@@ -1304,11 +1304,11 @@ mod tests {
         );
         // Each answer names who gave it, then how. One phase shows no phase heading.
         assert!(
-            html.contains("<li><strong>User:</strong> &lt;script&gt;alert(1)&lt;/script&gt;&quot;&#39;&amp; (text input)</li>"),
+            html.contains("<li><strong>User input:</strong> &lt;script&gt;alert(1)&lt;/script&gt;&quot;&#39;&amp;</li>"),
             "{html}"
         );
         assert!(
-            html.contains("<li><strong>Agent:</strong> Keep (recommended)</li>"),
+            html.contains("<li><strong>Agent choice:</strong> Keep (recommended)</li>"),
             "{html}"
         );
         assert!(!html.contains("<h3>P1 Plan</h3>"), "{html}");
