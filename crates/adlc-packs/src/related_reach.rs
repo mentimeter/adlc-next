@@ -1,0 +1,796 @@
+//! Tests that can reach a changed file through a path that they build at run time (contract
+//! §11.1, "Related test selection", "Paths built at run time").
+//!
+//! A runner's import graph, the Cargo package graph and an agent that reads files can all miss
+//! a test that builds the path of a file at run time, such as `path.join(__dirname, name)` or
+//! a `std::fs` read of a data file. This module finds such tests with text rules, not with a
+//! compiler, and never runs code of the repository. When a rule cannot tell, it names the test
+//! or says that the scan is incomplete.
+use crate::{changes, manifest::Pack};
+use std::{io::Read, path::Path};
+
+/// The most bytes of a test file that the rules read. The scan of a longer file is incomplete.
+const FILE_BYTES: u64 = 256 * 1024;
+/// The most candidate test files that the rules read for one selection.
+const MAX_CANDIDATES: usize = 2_000;
+/// The most changed files that the scan looks for. More make the scan incomplete.
+const MAX_CHANGED: usize = 500;
+/// The longest quoted text that the rules read as a path.
+const QUOTED_BYTES: usize = 300;
+/// File names without their extension that are too common to name a file alone.
+const ENTRY_NAMES: &[&str] = &["index", "mod", "lib", "main"];
+
+/// Words that show that a test builds a path or reads a file at run time.
+const SIGNS: &[&str] = &[
+    // JavaScript.
+    "__dirname",
+    "__filename",
+    "import.meta",
+    "process.cwd(",
+    "path.join(",
+    "path.resolve(",
+    "createRequire",
+    "fileURLToPath",
+    "require.resolve(",
+    "readFile",
+    "readdir",
+    "createReadStream",
+    "existsSync",
+    "fs.",
+    "fs/promises",
+    "new URL(",
+    // Rust.
+    "std::fs",
+    "fs::",
+    "File::open",
+    "read_dir",
+    "include_str!",
+    "include_bytes!",
+    "include!",
+    "#[path",
+    "CARGO_MANIFEST_DIR",
+    "current_dir(",
+];
+
+/// Calls whose argument is a path. With an argument other than one plain quoted text, the
+/// test builds the path at run time.
+const LOADERS: &[&str] = &[
+    "require(",
+    "import(",
+    "jest.mock(",
+    "jest.doMock(",
+    "jest.requireActual(",
+    "vi.mock(",
+    "vi.doMock(",
+    "vi.importActual(",
+];
+
+/// A test file that may reach a changed file at run time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reach {
+    /// The test file.
+    pub test: String,
+    /// The first changed file, in path order, that it may reach.
+    pub changed: String,
+}
+
+/// What the scan found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Found {
+    /// Each test file that may reach a changed file, in path order.
+    pub reaches: Vec<Reach>,
+    /// The scan stopped at a limit, so it may miss a test.
+    pub cap_reached: bool,
+    /// Git could not search the repository, so the scan may miss a test.
+    pub scan_error: bool,
+}
+
+/// The `runTimePathGaps` value of a related-tests record: what a selection may miss.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Gaps {
+    /// The test files that may reach a changed file and that no command runs.
+    pub count: u64,
+    /// The scan stopped at a limit or could not search, so it may miss more.
+    pub incomplete: bool,
+}
+
+impl Gaps {
+    /// The gaps of the related-tests `record`, or `None` when the record has none or its value
+    /// has another shape.
+    pub fn of(record: &serde_json::Value) -> Option<Gaps> {
+        let gaps = record.get("runTimePathGaps")?.as_object()?;
+        let count = gaps.get("count")?.as_u64()?;
+        let missed = gaps.get("missed")?.as_array()?;
+        let cap = gaps.get("capReached")?.as_bool()?;
+        let error = gaps.get("scanError")?.as_bool()?;
+        let valid = gaps.len() == 4
+            && missed.len() as u64 <= count
+            && missed.iter().all(|entry| {
+                entry.as_object().is_some_and(|entry| {
+                    entry.len() == 2
+                        && entry["test"].as_str().is_some_and(|text| !text.is_empty())
+                        && entry["changed"]
+                            .as_str()
+                            .is_some_and(|text| !text.is_empty())
+                })
+            })
+            && (count > 0 || cap || error);
+        valid.then_some(Gaps {
+            count,
+            incomplete: cap || error,
+        })
+    }
+
+    /// The words that end `may miss …` in a notice or a caveat.
+    pub fn describe(&self) -> String {
+        let scan = if self.incomplete {
+            " (scan incomplete)"
+        } else {
+            ""
+        };
+        match self.count {
+            0 => format!("tests that reach a changed file through a run-time path{scan}"),
+            1 => format!("1 test file that reaches a changed file through a run-time path{scan}"),
+            count => format!(
+                "{count} test files that reach a changed file through a run-time path{scan}"
+            ),
+        }
+    }
+}
+
+/// The test files of the repository that may reach one of the files `changed` at run time.
+///
+/// A candidate is a file that a pack names as a test file, or a file of a pack's
+/// `testModules` rule whose text holds the rule's attribute. Git finds the files that hold a
+/// sign or a name at all. The rules then read only those, at most [`FILE_BYTES`] each.
+pub fn scan(top: &Path, packs: &[Pack], changed: &[String]) -> Found {
+    let mut found = Found::default();
+    let mut changed: Vec<&str> = changed
+        .iter()
+        .map(String::as_str)
+        .filter(|path| !path.starts_with(".adlc/") && !path.is_empty())
+        .collect();
+    changed.sort_unstable();
+    changed.dedup();
+    if changed.is_empty() {
+        return found;
+    }
+    if changed.len() > MAX_CHANGED {
+        changed.truncate(MAX_CHANGED);
+        found.cap_reached = true;
+    }
+    let mut patterns: Vec<String> = SIGNS
+        .iter()
+        .chain(LOADERS)
+        .map(|sign| (*sign).to_string())
+        .collect();
+    for path in &changed {
+        let file = path.rsplit('/').next().unwrap_or(path);
+        patterns.push(file.to_string());
+        if let Some(stem) = stem_of(file) {
+            patterns.push(stem.to_string());
+        }
+    }
+    patterns.sort_unstable();
+    patterns.dedup();
+    let mut args = vec!["grep", "-l", "-z", "-I", "--untracked", "-F"];
+    for pattern in &patterns {
+        args.extend(["-e", pattern.as_str()]);
+    }
+    let output = match changes::git(top, &args) {
+        // Exit code 1 means that no file holds a pattern.
+        Ok(output) if output.status.success() || output.status.code() == Some(1) => output,
+        _ => {
+            found.scan_error = true;
+            return found;
+        }
+    };
+    let mut candidates: Vec<&str> = std::str::from_utf8(&output.stdout)
+        .unwrap_or_default()
+        .split_terminator('\0')
+        .filter(|path| !path.starts_with(".adlc/"))
+        .filter(|path| {
+            packs
+                .iter()
+                .any(|pack| pack.is_test(path) || pack.has_test_modules(path))
+        })
+        .collect();
+    candidates.sort_unstable();
+    if candidates.len() > MAX_CANDIDATES {
+        candidates.truncate(MAX_CANDIDATES);
+        found.cap_reached = true;
+    }
+    for test in candidates {
+        let Some(text) = read_bounded(&top.join(test)) else {
+            found.cap_reached = true;
+            continue;
+        };
+        let is_test = packs.iter().any(|pack| pack.is_test(test));
+        let has_modules = || {
+            packs.iter().any(|pack| {
+                pack.test_modules.as_ref().is_some_and(|rule| {
+                    adlc_paths::glob::any_match(&rule.files, test)
+                        && text
+                            .split_whitespace()
+                            .collect::<String>()
+                            .contains(&rule.attribute)
+                })
+            })
+        };
+        if !is_test && !has_modules() {
+            continue;
+        }
+        if let Some(path) = changed.iter().find(|path| reaches(test, &text, path)) {
+            found.reaches.push(Reach {
+                test: test.to_string(),
+                changed: (*path).to_string(),
+            });
+        }
+    }
+    found
+}
+
+/// Whether a command of `plan` runs the test file `test`, as far as the core can tell:
+/// - a command lists it in its `tests`;
+/// - a word of a command is its path, or the path of a folder that holds it;
+/// - a plain `cargo test` command runs every test of the package that owns it.
+///
+/// Any other command, such as one with a target, a filter or an unknown runner, does not count.
+pub fn selects(top: &Path, plan: &crate::related_plan::Plan, test: &str) -> bool {
+    let owner = owning_package(top, test);
+    plan.commands.iter().any(|command| {
+        command.tests.iter().any(|listed| listed.path == test)
+            || crate::command::words(&command.command).iter().any(|word| {
+                // A word without `/`, such as `test` or `run`, is no folder.
+                let path_like = word.contains('/');
+                let word = word.strip_prefix("./").unwrap_or(word);
+                let word = word.trim_end_matches('/');
+                word == test
+                    || (path_like
+                        && !word.is_empty()
+                        && test
+                            .strip_prefix(word)
+                            .is_some_and(|rest| rest.starts_with('/')))
+            })
+            || owner.as_ref().is_some_and(|(dir, package)| {
+                crate::test_targets::cargo_runs_package(&command.command, dir, package)
+            })
+    })
+}
+
+/// The folder and the `[package]` name of the nearest `Cargo.toml` above `test`, or `None`.
+fn owning_package(top: &Path, test: &str) -> Option<(String, String)> {
+    let mut dir = test.rsplit_once('/').map_or("", |(dir, _)| dir);
+    loop {
+        let manifest = top.join(dir).join("Cargo.toml");
+        if manifest.is_file() {
+            let text = read_bounded(&manifest)?;
+            return crate::test_targets::manifest_package(&text)
+                .map(|package| (dir.to_string(), package));
+        }
+        if dir.is_empty() {
+            return None;
+        }
+        dir = dir.rsplit_once('/').map_or("", |(parent, _)| parent);
+    }
+}
+
+/// The text of a regular file of at most [`FILE_BYTES`] bytes, or `None`.
+fn read_bounded(path: &Path) -> Option<String> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > FILE_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= FILE_BYTES).then(|| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The file name `file` without its extensions, when it can name the file alone.
+fn stem_of(file: &str) -> Option<&str> {
+    let (stem, _) = file.split_once('.')?;
+    (!stem.is_empty() && !ENTRY_NAMES.contains(&stem)).then_some(stem)
+}
+
+/// Whether the test file `test`, with the text `text`, may reach the file `changed` through a
+/// path that it builds at run time.
+///
+/// - A quoted text names the file name of `changed` as one part of a path.
+/// - A quoted text names the file name without its extensions as one part of a path, when the
+///   text looks like a path (it holds `/` or `.`) or the test builds paths at run time. Common
+///   entry names, such as `index` or `mod`, do not count alone.
+/// - The test builds paths at run time (see [`SIGNS`] and [`LOADERS`]), and the folder of the
+///   test holds `changed`, or a quoted text names a folder that holds `changed`: by one of its
+///   folder names, or as a relative path from the folder of the test.
+pub fn reaches(test: &str, text: &str, changed: &str) -> bool {
+    if test == changed {
+        return false;
+    }
+    let file = changed.rsplit('/').next().unwrap_or(changed);
+    let stem = stem_of(file);
+    let quoted = quoted(text);
+    let builds = builds_paths(text);
+    let names_file = quoted.iter().any(|text| {
+        let path_like = text.contains(['/', '\\', '.']);
+        text.split(['/', '\\']).any(|part| {
+            part == file
+                || stem.is_some_and(|stem| {
+                    (builds || path_like)
+                        && (part == stem || part.split_once('.').map(|(s, _)| s) == Some(stem))
+                })
+        })
+    });
+    if names_file {
+        return true;
+    }
+    if !builds {
+        return false;
+    }
+    let test_dir = test.rsplit_once('/').map_or("", |(dir, _)| dir);
+    let changed_dir = changed.rsplit_once('/').map_or("", |(dir, _)| dir);
+    if holds(test_dir, changed_dir) {
+        return true;
+    }
+    let folders: Vec<&str> = changed_dir
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect();
+    quoted.iter().any(|text| {
+        let text = text.replace('\\', "/");
+        let relative =
+            text == "." || text == ".." || text.starts_with("./") || text.starts_with("../");
+        (relative && resolve(test_dir, &text).is_some_and(|named| holds(&named, changed_dir)))
+            || text
+                .split('/')
+                .any(|part| !part.is_empty() && folders.contains(&part))
+    })
+}
+
+/// Whether `text` builds a path or reads a file at run time.
+fn builds_paths(text: &str) -> bool {
+    if SIGNS.iter().any(|sign| text.contains(sign)) {
+        return true;
+    }
+    LOADERS.iter().any(|loader| {
+        text.match_indices(loader).any(|(at, _)| {
+            let before = text[..at].chars().next_back();
+            if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$' || c == '.') {
+                return false;
+            }
+            !one_quoted_argument(&text[at + loader.len()..])
+        })
+    })
+}
+
+/// Whether the argument text `rest`, after an opening bracket, starts with one quoted text
+/// without `${`, followed by `,` or `)`.
+fn one_quoted_argument(rest: &str) -> bool {
+    let rest = rest.trim_start();
+    let Some(quote) = rest
+        .chars()
+        .next()
+        .filter(|c| matches!(c, '"' | '\'' | '`'))
+    else {
+        return false;
+    };
+    let body = &rest[1..];
+    let Some(end) = body.find(quote) else {
+        return false;
+    };
+    if quote == '`' && body[..end].contains("${") {
+        return false;
+    }
+    matches!(body[end + 1..].trim_start().chars().next(), Some(',' | ')'))
+}
+
+/// Whether the folder `outer` is the folder `inner` or holds it. The empty folder is the
+/// repository root.
+fn holds(outer: &str, inner: &str) -> bool {
+    outer.is_empty()
+        || inner == outer
+        || inner
+            .strip_prefix(outer)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// `path` from the folder `dir`, without `.` and `..` parts. `None` when it leaves the top.
+fn resolve(dir: &str, path: &str) -> Option<String> {
+    let mut parts: Vec<&str> = dir.split('/').filter(|part| !part.is_empty()).collect();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            part => parts.push(part),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// Each text between two equal quote characters on one line, without whitespace. A template
+/// literal counts up to its first `${`.
+fn quoted(text: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    for line in text.lines() {
+        let mut rest = line;
+        while let Some(start) = rest.find(['"', '\'', '`']) {
+            let quote = rest.as_bytes()[start] as char;
+            let after = &rest[start + 1..];
+            let Some(end) = after.find(quote) else {
+                break;
+            };
+            let mut inner = &after[..end];
+            if quote == '`' {
+                inner = inner.split("${").next().unwrap_or_default();
+            }
+            if !inner.is_empty()
+                && inner.len() <= QUOTED_BYTES
+                && !inner.contains(char::is_whitespace)
+            {
+                found.push(inner);
+            }
+            rest = &after[end + 1..];
+        }
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::related_plan::{Plan, PlannedCommand, PlannedTest};
+
+    /// Each row: a name, the test file, its text, the changed file, and whether the test may
+    /// reach the changed file at run time.
+    #[test]
+    fn tests_that_build_a_path_at_run_time_reach_the_changed_file() {
+        let rows: &[(&str, &str, &str, &str, bool)] = &[
+            (
+                "ts: path.join from __dirname to a parent folder",
+                "src/cart/total.test.ts",
+                "const file = path.join(__dirname, \"..\", name);",
+                "src/rules/tax.ts",
+                true,
+            ),
+            (
+                "ts: new URL from import.meta.url",
+                "src/plugins/load.test.ts",
+                "const url = new URL(`./${name}.js`, import.meta.url);",
+                "src/plugins/csv.js",
+                true,
+            ),
+            (
+                "ts: require of a variable",
+                "src/loader.test.js",
+                "const handler = require(modulePath);",
+                "src/handlers/save.js",
+                true,
+            ),
+            (
+                "ts: import of a template literal",
+                "src/routes.test.ts",
+                "const route = await import(`./routes/${name}.js`);",
+                "src/routes/home.ts",
+                true,
+            ),
+            (
+                "ts: vi.mock of a built path",
+                "tests/app.test.ts",
+                "const target = \"services/\" + name;\nvi.mock(target);",
+                "src/services/mail.ts",
+                true,
+            ),
+            (
+                "ts: jest.mock of a built path",
+                "tests/app.test.js",
+                "jest.mock(root + \"/lib/\" + name);",
+                "lib/store.js",
+                true,
+            ),
+            (
+                "ts: a fixture read with fs",
+                "src/report.test.ts",
+                "const data = readFileSync(join(__dirname, \"fixtures\", `${name}.json`));",
+                "src/fixtures/monthly.json",
+                true,
+            ),
+            (
+                "rust: include_str! of a data file",
+                "tests/schema.rs",
+                "const SCHEMA: &str = include_str!(\"../schema/order.json\");",
+                "schema/order.json",
+                true,
+            ),
+            (
+                "rust: a #[path] module",
+                "tests/generated.rs",
+                "#[path = \"../gen/codes.rs\"]\nmod codes;",
+                "gen/codes.rs",
+                true,
+            ),
+            (
+                "rust: std::fs read of a data file",
+                "tests/data.rs",
+                "let text = std::fs::read_to_string(Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"fixtures\").join(name));",
+                "fixtures/orders.csv",
+                true,
+            ),
+            (
+                "rust: an inline test module that reads a folder",
+                "src/loader.rs",
+                "#[cfg(test)]\nmod tests {\n    fn pages() { std::fs::read_dir(\"templates\").unwrap(); }\n}",
+                "templates/page.html",
+                true,
+            ),
+            (
+                "ts: a static import of another file",
+                "src/cart/total.test.ts",
+                "import { total } from \"./total\";",
+                "src/rules/tax.ts",
+                false,
+            ),
+            (
+                "ts: a require of one quoted path",
+                "src/cart/total.test.ts",
+                "const { total } = require(\"./total\");",
+                "src/rules/tax.ts",
+                false,
+            ),
+            (
+                "rust: a test with no path",
+                "tests/api.rs",
+                "use shop::cart;\n#[test]\nfn adds() { assert_eq!(cart::total(&[1]), 1); }",
+                "src/cart.rs",
+                false,
+            ),
+            (
+                "rust: std::fs of another folder",
+                "tests/io.rs",
+                "let text = std::fs::read_to_string(\"tests/data/a.txt\");",
+                "src/cart.rs",
+                false,
+            ),
+            (
+                "ts: a common entry name alone",
+                "src/app.test.ts",
+                "expect(route).toBe(\"index\");",
+                "pages/index.ts",
+                false,
+            ),
+            (
+                "ts: a plain word that is the name without its extension",
+                "src/app.test.ts",
+                "expect(kind).toBe(\"total\");",
+                "src/rules/total.ts",
+                false,
+            ),
+            (
+                "the changed file itself",
+                "tests/data.rs",
+                "std::fs::read(\"tests/data.rs\");",
+                "tests/data.rs",
+                false,
+            ),
+        ];
+        for (name, test, text, changed, expected) in rows {
+            assert_eq!(reaches(test, text, changed), *expected, "{name}");
+        }
+    }
+
+    /// The scan finds the test files of a repository, and the plan check tells which of them a
+    /// command runs. Each row of `selects`: a name, a command, its listed tests, the test file,
+    /// and whether the command runs it.
+    #[test]
+    fn the_scan_names_the_tests_that_no_command_runs() {
+        let scratch = adlc_conformance::fixture::Scratch::temp("related-reach");
+        let top = scratch.path.as_path();
+        adlc_conformance::test_env::git_in(top, &["init", "-q"]).unwrap();
+        for (path, text) in [
+            (
+                "crates/shop/Cargo.toml",
+                "[package]\nname = \"shop\"\nversion = \"0.1.0\"\n",
+            ),
+            (
+                "crates/shop/tests/data.rs",
+                "let text = std::fs::read_to_string(Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"fixtures\").join(name));",
+            ),
+            ("crates/shop/tests/api.rs", "#[test]\nfn adds() {}\n"),
+            (
+                "crates/shop/src/loader.rs",
+                "#[cfg(test)]\nmod tests {\n    fn pages() { std::fs::read_dir(\"fixtures\").unwrap(); }\n}",
+            ),
+            (
+                "crates/shop/src/plain.rs",
+                "fn pages() { std::fs::read_dir(\"fixtures\").unwrap(); }\n",
+            ),
+            (
+                "web/report.test.ts",
+                "const data = readFileSync(join(__dirname, \"reports\", `${name}.json`));",
+            ),
+            (
+                "web/util.ts",
+                "const data = readFileSync(\"fixtures/a.json\");",
+            ),
+            ("crates/shop/fixtures/orders.csv", "id\n"),
+        ] {
+            std::fs::create_dir_all(top.join(path).parent().unwrap()).unwrap();
+            std::fs::write(top.join(path), text).unwrap();
+        }
+        let packs = crate::manifest::builtin().unwrap();
+        let tests = |found: &Found| -> Vec<String> {
+            found
+                .reaches
+                .iter()
+                .map(|reach| reach.test.clone())
+                .collect()
+        };
+        let found = scan(top, packs, &["crates/shop/fixtures/orders.csv".into()]);
+        assert_eq!(
+            tests(&found),
+            ["crates/shop/src/loader.rs", "crates/shop/tests/data.rs"]
+        );
+        assert!(!found.cap_reached && !found.scan_error);
+        let found = scan(top, packs, &["web/reports/monthly.json".into()]);
+        assert_eq!(tests(&found), ["web/report.test.ts"]);
+        // No test names the file or builds a path in a folder that holds it.
+        let found = scan(top, packs, &["docs/guide.md".into()]);
+        assert_eq!(found, Found::default());
+        // A test file over the read limit makes the scan incomplete.
+        std::fs::write(
+            top.join("web/big.test.ts"),
+            format!("readFileSync(x);\n{}", " ".repeat(FILE_BYTES as usize)),
+        )
+        .unwrap();
+        let found = scan(top, packs, &["docs/guide.md".into()]);
+        assert!(found.cap_reached && found.reaches.is_empty());
+        // Outside a repository Git cannot search.
+        let outside = adlc_conformance::fixture::outside_git_scratch("related-reach-outside");
+        let found = scan(&outside.path, packs, &["docs/guide.md".into()]);
+        assert!(found.scan_error);
+
+        let rows: &[(&str, &str, &[&str], &str, bool)] = &[
+            (
+                "a listed test",
+                "custom check",
+                &["web/report.test.ts"],
+                "web/report.test.ts",
+                true,
+            ),
+            (
+                "a test path word",
+                "npx vitest run web/report.test.ts",
+                &[],
+                "web/report.test.ts",
+                true,
+            ),
+            (
+                "a folder word",
+                "npx vitest run ./web/",
+                &[],
+                "web/report.test.ts",
+                true,
+            ),
+            (
+                "another file",
+                "npx vitest run web/other.test.ts",
+                &[],
+                "web/report.test.ts",
+                false,
+            ),
+            (
+                "a whole package",
+                "cargo test -p shop",
+                &[],
+                "crates/shop/tests/data.rs",
+                true,
+            ),
+            (
+                "a whole package for an inline module",
+                "cargo test -p shop --offline",
+                &[],
+                "crates/shop/src/loader.rs",
+                true,
+            ),
+            (
+                "one target of the package",
+                "cargo test -p shop --test api",
+                &[],
+                "crates/shop/tests/data.rs",
+                false,
+            ),
+            (
+                "a name filter",
+                "cargo test -p shop -- adds",
+                &[],
+                "crates/shop/tests/data.rs",
+                false,
+            ),
+            (
+                "another package",
+                "cargo test -p other",
+                &[],
+                "crates/shop/tests/data.rs",
+                false,
+            ),
+        ];
+        for (name, command, listed, test, expected) in rows {
+            let plan = Plan {
+                tree: "0".repeat(40),
+                commands: vec![PlannedCommand {
+                    command: (*command).into(),
+                    reason: "Synthetic".into(),
+                    tests: listed
+                        .iter()
+                        .map(|path| PlannedTest {
+                            path: (*path).into(),
+                            name: None,
+                        })
+                        .collect(),
+                }],
+                uncertainty: None,
+            };
+            assert_eq!(selects(top, &plan, test), *expected, "{name}");
+        }
+    }
+
+    /// Each row: a name, the `runTimePathGaps` value, and the words after `may miss`, or
+    /// `None` for a value that is no gap.
+    #[test]
+    fn a_gap_record_reads_back_only_in_its_own_shape() {
+        use serde_json::json;
+        let missed = json!([{"test": "tests/data.rs", "changed": "fixtures/a.csv"}]);
+        let rows = [
+            (
+                "one missed test",
+                json!({"count": 1, "missed": missed, "capReached": false, "scanError": false}),
+                Some("1 test file that reaches a changed file through a run-time path"),
+            ),
+            (
+                "more tests than named",
+                json!({"count": 25, "missed": missed, "capReached": true, "scanError": false}),
+                Some(
+                    "25 test files that reach a changed file through a run-time path (scan incomplete)",
+                ),
+            ),
+            (
+                "an incomplete scan alone",
+                json!({"count": 0, "missed": [], "capReached": false, "scanError": true}),
+                Some("tests that reach a changed file through a run-time path (scan incomplete)"),
+            ),
+            ("no gap", json!(null), None),
+            (
+                "nothing missed",
+                json!({"count": 0, "missed": [], "capReached": false, "scanError": false}),
+                None,
+            ),
+            (
+                "fewer counted than named",
+                json!({"count": 0, "missed": missed, "capReached": false, "scanError": false}),
+                None,
+            ),
+            (
+                "an unknown key",
+                json!({"count": 1, "missed": missed, "capReached": false, "scanError": false, "more": 1}),
+                None,
+            ),
+            (
+                "an entry without its test",
+                json!({"count": 1, "missed": [{"changed": "a"}], "capReached": false, "scanError": false}),
+                None,
+            ),
+        ];
+        for (name, value, expected) in rows {
+            let gaps = Gaps::of(&json!({"runTimePathGaps": value}));
+            assert_eq!(
+                gaps.map(|gaps| gaps.describe()).as_deref(),
+                expected,
+                "{name}"
+            );
+        }
+    }
+}

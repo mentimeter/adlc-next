@@ -431,6 +431,22 @@ impl Report {
                     "Related tests: {unverified} commands unverified, {zero} ran zero tests."
                 ));
             }
+            // The check that missed the most tests speaks for the run: each check selects
+            // for its own tree, so the counts of two checks do not add up.
+            let gaps = state
+                .related_tests
+                .values()
+                .filter_map(adlc_packs::related_reach::Gaps::of)
+                .reduce(|most, gaps| adlc_packs::related_reach::Gaps {
+                    count: most.count.max(gaps.count),
+                    incomplete: most.incomplete || gaps.incomplete,
+                });
+            if let Some(gaps) = gaps {
+                report.caveats.push(format!(
+                    "Related tests: selection may miss {}.",
+                    gaps.describe()
+                ));
+            }
         }
         report.findings = crate::review_findings::groups(dir);
         let certified = super::valid_commit(commit).then_some(commit);
@@ -1486,25 +1502,59 @@ mod tests {
         let run = "T-0000000000000000000000000A";
         let dir = repo.join(".git/adlc-next/runs").join(run);
         std::fs::create_dir_all(&dir).unwrap();
-        for (commands, expected) in [
+        // Each row: the commands and the run-time path gaps of one check, and the caveat
+        // lines that the page shows, or none.
+        let gap = |count: u64, cap: bool| {
+            serde_json::json!({"count":count,
+                "missed":[{"test":"tests/data.rs","changed":"fixtures/a.csv"}],
+                "capReached":cap,"scanError":false})
+        };
+        let rows: [(serde_json::Value, serde_json::Value, &[&str]); 7] = [
             (
                 serde_json::json!([
                     {"verified":false,"count":"unknown"},
                     {"verified":true,"count":"zero"}
                 ]),
-                Some("Related tests: 1 commands unverified, 1 ran zero tests."),
+                serde_json::Value::Null,
+                &["Related tests: 1 commands unverified, 1 ran zero tests."],
             ),
             (
                 serde_json::json!([{"verified":false,"count":2}]),
-                Some("Related tests: 1 commands unverified, 0 ran zero tests."),
+                serde_json::Value::Null,
+                &["Related tests: 1 commands unverified, 0 ran zero tests."],
             ),
-            (serde_json::json!([{"verified":true,"count":3}]), None),
-            (serde_json::json!([]), None),
-        ] {
+            (
+                serde_json::json!([{"verified":true,"count":3}]),
+                serde_json::Value::Null,
+                &[],
+            ),
+            (serde_json::json!([]), serde_json::Value::Null, &[]),
+            (
+                serde_json::json!([{"verified":true,"count":3}]),
+                gap(1, false),
+                &[
+                    "Related tests: selection may miss 1 test file that reaches a changed file through a run-time path.",
+                ],
+            ),
+            (
+                serde_json::json!([{"verified":false,"count":3}]),
+                gap(2, true),
+                &[
+                    "Related tests: 1 commands unverified, 0 ran zero tests.",
+                    "Related tests: selection may miss 2 test files that reach a changed file through a run-time path (scan incomplete).",
+                ],
+            ),
+            (
+                serde_json::json!([{"verified":true,"count":3}]),
+                serde_json::json!({"count":0,"missed":[],"capReached":false,"scanError":false}),
+                &[],
+            ),
+        ];
+        for (commands, gaps, expected) in rows {
             let state = serde_json::json!({
                 "run":run, "request":"Synthetic request", "session":"s-1", "open":0,
                 "status":"open", "flail":{}, "waiting_for":"agent", "questions":[], "answers":[],
-                "relatedTests":{"2":{"commands":commands}}
+                "relatedTests":{"2":{"commands":commands,"runTimePathGaps":gaps}}
             });
             std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
             let page = Report {
@@ -1512,10 +1562,14 @@ mod tests {
                 ..Report::read(&repo, &dir, run, "HEAD")
             }
             .render();
-            match expected {
-                Some(line) => assert!(page.contains(line), "{page}"),
-                None => assert!(!page.contains("Related tests:"), "{page}"),
+            for line in expected {
+                assert!(page.contains(line), "{page}");
             }
+            assert_eq!(
+                page.matches("Related tests:").count(),
+                expected.len(),
+                "{page}"
+            );
         }
     }
 

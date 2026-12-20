@@ -1109,6 +1109,8 @@ fn record_related_value(
             .is_none_or(|value| !value.eq_ignore_ascii_case(tree))
         || !matches!(record["source"].as_str(), Some("agent" | "deterministic"))
         || !record["uncertainty"].is_null() && !record["uncertainty"].is_string()
+        || !record["runTimePathGaps"].is_null()
+            && adlc_packs::related_reach::Gaps::of(&record).is_none()
     {
         return Err(fail(
             "The related-test evidence has an invalid binding or source.".into(),
@@ -1174,6 +1176,9 @@ fn record_related_value(
             "Step `{step}` reported zero tests for {}.",
             list(zero)
         ));
+    }
+    if let Some(gaps) = adlc_packs::related_reach::Gaps::of(&record) {
+        notices.push(format!("Step `{step}` may miss {}.", gaps.describe()));
     }
     let bytes = serde_json::to_vec(&record)
         .map_err(|error| fail(format!("Cannot encode related-test evidence: {error}.")))?;
@@ -1881,7 +1886,8 @@ mod tests {
             ),
         ] {
             let record = json!({"schema":"adlc.related-tests-run/1", "step":step, "tree":tree,
-                "source":"agent", "commands":commands, "uncertainty":"Custom execution"});
+                "source":"agent", "commands":commands, "uncertainty":"Custom execution",
+                "runTimePathGaps":null});
             let mut evidence = Vec::new();
             let mut notices = Vec::new();
             let saved = super::record_related_value(
@@ -1909,6 +1915,48 @@ mod tests {
                 serde_json::from_str(&super::git(&repo.top, &["show", &reference]).unwrap())
                     .unwrap();
             assert_eq!(stored, record, "{step}");
+        }
+        // Run-time path gaps: each row has the gaps value and the notice it adds, or `None`
+        // when the core refuses the value.
+        let ok = json!([{"command":"example-test ok", "reason":"Changed behavior", "tests":[], "verified":true,"count":3,"warning":null}]);
+        for (name, gaps, expected) in [
+            (
+                "a missed test",
+                json!({"count":1,"missed":[{"test":"tests/data.rs","changed":"fixtures/a.csv"}],"capReached":false,"scanError":false}),
+                Some(vec![
+                    "Step `build` may miss 1 test file that reaches a changed file through a run-time path.",
+                ]),
+            ),
+            (
+                "a scan error",
+                json!({"count":0,"missed":[],"capReached":false,"scanError":true}),
+                Some(vec![
+                    "Step `build` may miss tests that reach a changed file through a run-time path (scan incomplete).",
+                ]),
+            ),
+            ("no gap", json!(null), Some(vec![])),
+            ("another shape", json!({"count":"many"}), None),
+        ] {
+            let record = json!({"schema":"adlc.related-tests-run/1", "step":"build", "tree":tree,
+                "source":"deterministic", "commands":ok, "uncertainty":null, "runTimePathGaps":gaps});
+            let mut evidence = Vec::new();
+            let mut notices = Vec::new();
+            let saved = super::record_related_value(
+                &repo,
+                &st,
+                "build",
+                &tree,
+                record,
+                &mut evidence,
+                &mut notices,
+            );
+            match expected {
+                Some(expected) => {
+                    assert!(saved.is_ok(), "{name}");
+                    assert_eq!(notices, expected, "{name}");
+                }
+                None => assert!(saved.is_err(), "{name}"),
+            }
         }
     }
 

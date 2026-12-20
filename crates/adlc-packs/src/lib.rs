@@ -13,6 +13,7 @@ mod module_paths;
 pub mod related_cargo;
 pub mod related_plan;
 pub mod related_preflight;
+pub mod related_reach;
 pub mod related_results;
 pub mod related_runners;
 pub mod related_selection;

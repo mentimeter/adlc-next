@@ -1360,6 +1360,16 @@ fn packages<'a>(args: &[&'a str]) -> Option<Selection<'a>> {
 /// of the package `package` in the crate folder `dir`. It has only package, feature, profile,
 /// job and network options, it does not ask for quiet output, and it selects that package.
 pub(crate) fn cargo_prints_tests_of(command: &str, dir: &str, package: &str) -> bool {
+    !crate::command::words(command)
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "-q" | "--quiet"))
+        && cargo_runs_package(command, dir, package)
+}
+
+/// Whether `command` is a plain `cargo test` that runs every test of the package `package` in
+/// the crate folder `dir`: it has only package, feature, profile, job, network and output
+/// options, and it selects that package.
+pub(crate) fn cargo_runs_package(command: &str, dir: &str, package: &str) -> bool {
     let words = crate::command::words(command);
     let Some((program, args)) = words.split_first() else {
         return false;
@@ -1374,7 +1384,7 @@ pub(crate) fn cargo_prints_tests_of(command: &str, dir: &str, package: &str) -> 
         ["test", rest @ ..] => rest,
         _ => return false,
     };
-    if !cargo || args.iter().any(|arg| matches!(*arg, "-q" | "--quiet")) {
+    if !cargo {
         return false;
     }
     match packages(args) {
