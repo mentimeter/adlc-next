@@ -22,7 +22,7 @@ const ENTRY_NAMES: &[&str] = &["index", "mod", "lib", "main"];
 
 /// Words that show that a test builds a path or reads a file at run time.
 const SIGNS: &[&str] = &[
-    // JavaScript and TypeScript.
+    // JavaScript.
     "__dirname",
     "__filename",
     "import.meta",
@@ -589,15 +589,7 @@ mod tests {
     fn the_scan_names_the_tests_that_no_command_runs() {
         let scratch = adlc_conformance::fixture::Scratch::temp("related-reach");
         let top = scratch.path.as_path();
-        let git = |args: &[&str]| {
-            let output = adlc_conformance::test_env::git()
-                .args(args)
-                .current_dir(top)
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "{args:?}");
-        };
-        git(&["init", "-q"]);
+        adlc_conformance::test_env::git_in(top, &["init", "-q"]).unwrap();
         for (path, text) in [
             (
                 "crates/shop/Cargo.toml",
