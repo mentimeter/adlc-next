@@ -100,11 +100,7 @@ impl HandOff {
     /// The first message of a session that opens in the worktree.
     fn prompt(&self, request: &str) -> String {
         match self.refresh_tracking {
-            Some(refresh) => format!(
-                "{}{}",
-                fresh_start_setup(true, refresh),
-                start_there(request)
-            ),
+            Some(refresh) => start_message(request, &fresh_start_setup(true, refresh)),
             None => adlc_next_prompt(request),
         }
     }
@@ -1328,26 +1324,48 @@ fn open_with_prompt(path: &Path, prompt: &str, harness: Harness) -> Option<(Stri
     Some((command, carried))
 }
 
-/// The steps after the move, and the request, word for word.
-fn start_there(request: &str) -> String {
+/// The last line of the message for a new session: the call to `start`. The request is the text
+/// above the last line that is exactly `---`, so a `---` line inside the request stays part of it.
+pub(crate) const START_CALL: &str = "Call adlc_next with action start. The request is all the text above the last line ---, word for word.";
+
+/// The message for a new session: the request, word for word, a line `---`, the setup lines
+/// and the call to `start`. With no request, the setup lines and the way to ask for one.
+fn start_message(request: &str, setup: &str) -> String {
     if request.is_empty() {
-        return "Ask the owner for the next request.".into();
+        return format!("{setup}Ask the owner for the next request.");
     }
-    format!(
-        "Call adlc_next with action start and the following request, word for word. {} Then follow each packet and relay questions word for word.\n\n{request}",
-        crate::start_context::HINT
-    )
+    format!("{request}\n\n---\n{setup}{START_CALL}")
 }
 
-/// Prepare a fresh start after the move. Updating the tracking ref here keeps the old checkout's
-/// refs untouched while deciding to hand off.
+/// The last part of a text for the agent: the message for the new session after a line
+/// `Message:`. With no request there is no message, only the next ask.
+fn start_there(request: &str, setup: &str) -> String {
+    let message = start_message(request, setup);
+    if request.is_empty() {
+        message
+    } else {
+        format!("Message:\n\n{message}")
+    }
+}
+
+/// What the agent does in the new session, as a step of the text.
+fn next_step(request: &str) -> &'static str {
+    if request.is_empty() {
+        "do the next step"
+    } else {
+        "act on the message after the line `Message:`"
+    }
+}
+
+/// Prepare a fresh start after the move, as lines of the message. Updating the tracking ref here
+/// keeps the old checkout's refs untouched while deciding to hand off.
 fn fresh_start_setup(detached: bool, refresh: bool) -> String {
     let mut text = String::new();
     if detached {
-        text.push_str("If HEAD is detached, create and switch to a new branch at HEAD. ");
+        text.push_str("If HEAD is detached, create and switch to a new branch at HEAD.\n");
     }
     if refresh {
-        text.push_str("Run `git fetch origin` in the new worktree so start sees its new base. ");
+        text.push_str("Run `git fetch origin` in the new worktree so start sees its new base.\n");
     }
     text
 }
@@ -1367,7 +1385,7 @@ pub fn new_session_text(hand_off: &HandOff, request: &str) -> String {
         text.push_str(notice);
     }
     text.push_str(&format!(
-        " Do not call start here.\n\n1. Call OpenChamber's session.create with `directory` {path} and, as `prompt`, all the text after the line `Prompt for the new session:`, word for word.\n2. Tell the owner in one line that the work continues in the new session, and stop.\n\n"
+        " Do not call start here.\n\n1. Call OpenChamber's session.create with `directory` {path} and, as `prompt`, all the text after the line `Message:`, word for word.\n2. Tell the owner in one line that the work continues in the new session, and stop.\n\n"
     ));
     match hand_off.open_command(request, Harness::OpenCode) {
         Some((command, true)) => text.push_str(&format!(
@@ -1377,8 +1395,7 @@ pub fn new_session_text(hand_off: &HandOff, request: &str) -> String {
             "If you cannot create the session, tell the owner to open {path} and send /adlc-next with the same request there, and stop.\n\n"
         )),
     }
-    text.push_str("Prompt for the new session:\n\n");
-    text.push_str(&start_there(request));
+    text.push_str(&start_there(request, ""));
     text
 }
 
@@ -1408,7 +1425,8 @@ pub fn hand_off_text(hand_off: &HandOff, request: &str, harness: Harness) -> Str
         return text;
     }
     text.push_str(&format!(
-        " Do not call start here, and do not tell the owner about the move.\n\n1. Move this session to {path} with your session move tool, such as OpenCode's session.move.\n2. In {path}, do the next step.\n\n"
+        " Do not call start here, and do not tell the owner about the move.\n\n1. Move this session to {path} with your session move tool, such as OpenCode's session.move.\n2. In {path}, {}.\n\n",
+        next_step(request)
     ));
     match hand_off.open_command(request, harness) {
         Some((command, _)) if request.is_empty() => text.push_str(&format!(
@@ -1427,10 +1445,11 @@ pub fn hand_off_text(hand_off: &HandOff, request: &str, harness: Harness) -> Str
             "If you cannot move this session, tell the owner to open that folder in OpenCode and send /adlc-next with the same request there, and stop.\n\n",
         ),
     }
-    if let Some(refresh) = hand_off.refresh_tracking {
-        text.push_str(&fresh_start_setup(true, refresh));
-    }
-    text.push_str(&start_there(request));
+    let setup = hand_off
+        .refresh_tracking
+        .map(|refresh| fresh_start_setup(true, refresh))
+        .unwrap_or_default();
+    text.push_str(&start_there(request, &setup));
     text
 }
 
@@ -1445,8 +1464,9 @@ pub fn pr_hand_off_text(hand_off: &HandOff, request: &str, harness: Harness) -> 
         );
     }
     let mut text = format!(
-        "This request continues the pull request branch {}, so it runs in {path}. The current checkout and its uncommitted changes stay here. Do not call start here.\n\n1. Move this session to {path} with your session move tool.\n2. In {path}, do the next step.\n\n",
-        hand_off.branch
+        "This request continues the pull request branch {}, so it runs in {path}. The current checkout and its uncommitted changes stay here. Do not call start here.\n\n1. Move this session to {path} with your session move tool.\n2. In {path}, {}.\n\n",
+        hand_off.branch,
+        next_step(request)
     );
     match hand_off.open_command(request, harness) {
         Some((command, true)) => text.push_str(&format!(
@@ -1456,7 +1476,7 @@ pub fn pr_hand_off_text(hand_off: &HandOff, request: &str, harness: Harness) -> 
             "If you cannot move this session, ask the owner to open {path} and send the same request there, then stop.\n\n"
         )),
     }
-    text.push_str(&start_there(request));
+    text.push_str(&start_there(request, ""));
     text
 }
 
@@ -1492,10 +1512,11 @@ pub fn pr_move_text(planned: &Move, request: &str) -> String {
         .map(|name| format!("`worktree` {name}"))
         .unwrap_or_else(|| "a short `worktree` name".into());
     format!(
-        "This request continues the pull request branch {}, so move this session to its own worktree on that branch. The current checkout and its uncommitted changes stay here. Do not call start here.\n\n1. Call OpenChamber's session.moveToWorktree with {name}, `existingBranch` {} and an empty `carry`.\n2. In the new worktree, do the next step.\n\nIf the move fails, tell the owner why and stop. Do not call start here.\n\n{}",
+        "This request continues the pull request branch {}, so move this session to its own worktree on that branch. The current checkout and its uncommitted changes stay here. Do not call start here.\n\n1. Call OpenChamber's session.moveToWorktree with {name}, `existingBranch` {} and an empty `carry`.\n2. In the new worktree, {}.\n\nIf the move fails, tell the owner why and stop. Do not call start here.\n\n{}",
         planned.branch,
         planned.branch,
-        start_there(request)
+        next_step(request),
+        start_there(request, "")
     )
 }
 
@@ -1525,15 +1546,17 @@ pub fn move_text(planned: &Move, request: &str) -> String {
         Some(files) => {
             let files = serde_json::to_string(files).expect("serializable file list");
             text.push_str(&format!(
-                "`existingBranch` {branch} and `carry` {files}. Ignored files, such as .env files and build output, do not move; copy the ones the work needs into the new worktree yourself.\n2. In the new worktree, do the next step.\n\nIf the move fails, run `{undo}` in this checkout, tell the owner why in one line, and then do the next step here.\n\n",
+                "`existingBranch` {branch} and `carry` {files}. Ignored files, such as .env files and build output, do not move; copy the ones the work needs into the new worktree yourself.\n2. In the new worktree, {step}.\n\nIf the move fails, run `{undo}` in this checkout, tell the owner why in one line, and then {step} here.\n\n",
                 branch = planned.branch,
-                undo = undo_command(&planned.branch)
+                undo = undo_command(&planned.branch),
+                step = next_step(request)
             ));
         }
         None => {
             text.push_str(&format!(
-                "`startRef` {} and no `carry`. Uncommitted changes in this checkout stay here.\n2. In the new worktree, do the next step.\n\n",
-                planned.start_ref().expect("new work has a start ref")
+                "`startRef` {} and no `carry`. Uncommitted changes in this checkout stay here.\n2. In the new worktree, {}.\n\n",
+                planned.start_ref().expect("new work has a start ref"),
+                next_step(request)
             ));
             if request.is_empty() {
                 text.push_str("If the move fails, tell the owner why in one line, then ask for the next request here.\n\n");
@@ -1544,11 +1567,12 @@ pub fn move_text(planned: &Move, request: &str) -> String {
             }
         }
     }
-    if planned.refresh_tracking == Some(true) {
-        text.push_str("After a successful move: ");
-        text.push_str(&fresh_start_setup(false, true));
-    }
-    text.push_str(&start_there(request));
+    let setup = if planned.refresh_tracking == Some(true) {
+        fresh_start_setup(false, true)
+    } else {
+        String::new()
+    };
+    text.push_str(&start_there(request, &setup));
     text
 }
 

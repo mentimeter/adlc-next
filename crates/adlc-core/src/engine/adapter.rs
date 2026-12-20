@@ -49,34 +49,32 @@ pub const RETROACTIVE_HINT: &str = crate::start_context::retroactive_hint!();
 pub const START_RETROACTIVE: &str = concat!(
     "Call adlc_next with action start and no request, to check the commits on this branch. ",
     crate::start_context::retroactive_hint!(),
-    " Then follow each packet and relay questions word for word."
 );
 
 pub fn command_text(arguments: &str) -> String {
     // A fresh session that a long chat handed off (contract §7.2, "A long chat at `start`").
     if let Some(id) = crate::handoff::command_id(arguments) {
         return format!(
-            "Call adlc_next with action start, `handoff` set to `{id}` and no request. adlc-next restores the owner's request and the summary from the earlier session. Then follow each packet and relay questions word for word."
+            "Call adlc_next with action start, `handoff` set to `{id}` and no request. adlc-next restores the owner's request and the summary from the earlier session."
         );
     }
     match arguments.trim() {
-        "" => "Call adlc_next with action next to resume the run of this branch. Follow each packet and relay questions word for word.".into(),
-        "bug-report" => "Load the adlc-next-report-issue skill and follow it. Do not start a run.".into(),
-        _ => format!(
-            "Call adlc_next with action start and the following request, word for word. {} {} Then follow each packet and relay questions word for word.\n\n{arguments}",
-            crate::start_context::HINT,
-            crate::run_settings::guide()
-        ),
+        "" => "Call adlc_next with action next to resume the run of this branch.".into(),
+        "bug-report" => {
+            "Load the adlc-next-report-issue skill and follow it. Do not start a run.".into()
+        }
+        _ => format!("{arguments}\n\nCall adlc_next with action start and the request above."),
     }
 }
 
+/// The words before the JSON of the fields that a hand-off carries to the next `start`.
+const CARRIED_FIELDS: &str =
+    "Pass these fields to that start too, exactly as this JSON gives them:";
+
 /// Adds the `start` fields that a hand-off reply must carry to the next `start`, as one JSON
-/// line before the request at the end of the text. Each value stays word for word.
-pub(super) fn keep_start_fields(
-    reply: &mut Value,
-    request: &str,
-    fields: &[(&str, Option<Value>)],
-) {
+/// value at the end of the call line, which is the last line of the text. Each value stays
+/// word for word. A text that does not end with the call line stays as it is.
+pub(super) fn keep_start_fields(reply: &mut Value, fields: &[(&str, Option<Value>)]) {
     let kept: Map<String, Value> = fields
         .iter()
         .filter_map(|(name, value)| value.clone().map(|value| ((*name).to_owned(), value)))
@@ -88,12 +86,8 @@ pub(super) fn keep_start_fields(
         .get("text")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    if let Some(head) = text.strip_suffix(request) {
-        let text = format!(
-            "{head}Pass these fields to that start too, with the values exactly as this JSON gives them: {}\n\n{request}",
-            Value::Object(kept)
-        );
-        reply["text"] = json!(text);
+    if text.ends_with(crate::worktree::START_CALL) {
+        reply["text"] = json!(format!("{text} {CARRIED_FIELDS} {}", Value::Object(kept)));
     }
 }
 

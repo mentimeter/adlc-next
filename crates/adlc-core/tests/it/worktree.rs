@@ -1040,6 +1040,7 @@ fn a_request_with_its_own_rule_line_reaches_the_new_run() {
     // The agent takes the text above the last line ---, and starts in the new worktree.
     let sent = message_request(handed_message(text));
     let path = PathBuf::from(reply["worktree"]["path"].as_str().unwrap());
+    git(&path, &["switch", "--quiet", "-c", "new-work"]);
     let started = serve_as(&path, &settings, "start", "new", json!({"request":sent}));
     assert!(started.get("refusal").is_none(), "{started}");
     let run = f
@@ -1091,6 +1092,7 @@ fn attached_files_stay_in_the_request_of_the_new_run() {
     // The new run records the request with the path of the copy.
     let sent = message_request(handed_message(text));
     let path = PathBuf::from(handed["worktree"]["path"].as_str().unwrap());
+    git(&path, &["switch", "--quiet", "-c", "new-work"]);
     let started = serve_as(&path, &settings, "start", "new", json!({"request":sent}));
     assert!(started.get("refusal").is_none(), "{started}");
     let run = f

@@ -688,7 +688,6 @@ impl Engine {
                         Self::with_files(&mut reply, &files);
                         adapter::keep_start_fields(
                             &mut reply,
-                            text,
                             &[
                                 ("artifacts", artifacts.as_deref().map(Value::from)),
                                 ("diagram", diagram.as_deref().map(Value::from)),
