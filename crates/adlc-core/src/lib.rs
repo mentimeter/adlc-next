@@ -72,6 +72,7 @@ pub mod node_version;
 pub mod owner_page;
 pub(crate) mod owner_waits;
 mod path_text;
+mod phase_intro;
 mod plan_diagram;
 mod plan_hygiene;
 #[cfg(test)]

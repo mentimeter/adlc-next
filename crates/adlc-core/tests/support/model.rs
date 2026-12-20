@@ -336,6 +336,17 @@ fn assert_packet_shape(reply: &Value, step: &str, position: [u64; 2], titled: bo
             "{reply}"
         );
     }
+    // A packet at the first step of a new phase explains that phase in one fixed line.
+    if let Some(intro) = reply.get("phaseIntro") {
+        want.push("phaseIntro");
+        let label = reply["stepPhase"]["label"].as_str().unwrap_or_default();
+        assert!(
+            intro.as_str().is_some_and(
+                |line| line.starts_with(&format!("**{label}")) && !line.contains('\n')
+            ),
+            "{reply}"
+        );
+    }
     // The packet's phase label is the label of the session title.
     if let Some(label) = reply["stepPhase"]["label"].as_str()
         && titled
