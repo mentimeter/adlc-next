@@ -9616,6 +9616,14 @@ Rules for a hand-off from a branch with an open run:
 
 - The core never starts a run on the occupied branch. When preparing the worktree fails, it refuses `run-open`, and
   the message names the failure.
+- Every `run-open` refusal of `start` names why the request did not get its own worktree: the failure, a
+  `worktree.mode` of `off` or `ask`, a missing ref of origin's default branch, a session that is part of the run, or a
+  request that is the run's request, a go-ahead, a pull request link or a direction for this branch. Its next action
+  tells the agent to ask the owner one question with three choices: separate work in its own worktree, resume the
+  run, or stop it.
+- When the open run has had no activity for more than 24 hours, by the times of its `state.json` and `log.jsonl`, the
+  `run-open` message and the hand-off reply name its age and its open step. A hand-off reply has them in `idleRun`,
+  and its text tells the agent to tell the owner first.
 - An error in steps 1 to 3, for example a policy that cannot be saved, refuses with that error. In `command`, that
   refusal is the reply.
 - In OpenChamber, when the move fails, the agent calls `start` here with `params.worktreeMoveFailed: true`. That

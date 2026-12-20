@@ -579,6 +579,12 @@ impl Engine {
             let different = request
                 .as_deref()
                 .is_some_and(|text| text.trim() != open.request.trim());
+            // Why the request stays with the open run, for the refusal below.
+            let mut why = if request.is_none() {
+                "the start names no request".to_string()
+            } else {
+                "the request is the open run's request".to_string()
+            };
             if different {
                 let related = match crate::adoption::related(&repo.common_dir, &open, session) {
                     Ok(related) => related,
@@ -599,9 +605,13 @@ impl Engine {
                     policy.save(&dir)?;
                     // Separate work moves to its own worktree and leaves the open run alone. The
                     // move wins over Undo: an Undo during the move may not stop the new run.
-                    if approved_work.is_none()
-                        && let Some(text) = request.as_deref()
-                        && let Some(target) = self.separate_work_target(repo, &open, text)
+                    let target = match (approved_work, request.as_deref()) {
+                        (None, Some(text)) => self.separate_work(repo, &open, text),
+                        _ => Err("the owner already chose to check these commits".into()),
+                    };
+                    let target = target.map_err(|reason| why = reason);
+                    if let Some(text) = request.as_deref()
+                        && let Ok(target) = target
                     {
                         drop(policy_lock);
                         if phased {
@@ -659,6 +669,8 @@ impl Engine {
                         );
                         return Ok(reply);
                     }
+                } else {
+                    why = format!("this session is part of run {}", open.run);
                 }
             }
             let blocked = policy.blocks_session(&repo.common_dir, &open, session)?;
@@ -672,14 +684,18 @@ impl Engine {
             let next = if blocked && open.eval {
                 "Continue in the eval run's holder session, or stop the eval and start it again."
                     .into()
-            } else if blocked {
-                blocked_next(&open.run)
             } else {
-                format!("Call next to resume {}.", open.run)
+                open_run_choices(&open.run, blocked)
             };
+            let idle = Self::idle_note(repo, &open)
+                .map(|note| format!(" {note}"))
+                .unwrap_or_default();
             return Err(Refusal::new(
                 "run-open",
-                format!("Branch `{branch}` already has an open run, {}.", open.run),
+                format!(
+                    "Branch `{branch}` already has an open run, {}.{idle} adlc-next did not start this request in its own worktree: {why}.",
+                    open.run
+                ),
                 next,
             ));
         }
@@ -1566,10 +1582,21 @@ pub(super) struct SeparateWork {
     default: String,
 }
 
-/// The next action when a different request from outside an open run meets it.
-pub(super) fn blocked_next(run: &str) -> String {
+/// An open run with no activity for this many hours gets its age and open step in the reply of a
+/// separate request.
+const IDLE_HOURS: u64 = 24;
+
+/// The three choices for a request that the core did not start beside the open run `run`, as one
+/// owner question (contract §7.1, "A branch with an open run"). A `blocked` session cannot take
+/// the run back with `next`: the owner confirms the resume.
+pub(super) fn open_run_choices(run: &str, blocked: bool) -> String {
+    let resume = if blocked {
+        "To resume, request confirm in the session whose start was refused, with kind `resume-run`, params containing that run id, and a reason. A child session must relay the page to an eligible ancestor."
+    } else {
+        "To resume, call next."
+    };
     format!(
-        "Ask the owner whether to resume {run}, or to start this request as separate work in its own worktree. To resume, request confirm in the session whose start was refused, with kind `resume-run`, params containing that run id, and a reason. A child session must relay the page to an eligible ancestor. For separate work, the owner sends the request from a new session that is not part of {run}."
+        "Ask the owner one question with three choices: start this request as separate work in its own worktree, resume {run}, or stop {run}. For separate work, the owner sends the request from a new session that is not part of {run}, with worktree.mode reuse or new. {resume} To stop, ask the owner to stop {run} with the `confirm` action, kind `stop`, then call start again."
     )
 }
 
@@ -1583,17 +1610,81 @@ impl Engine {
         open: &RunState,
         request: &str,
     ) -> Option<SeparateWork> {
+        self.separate_work(repo, open, request).ok()
+    }
+
+    /// Like [`Self::separate_work_target`], with why the request stays with the open run.
+    pub(super) fn separate_work(
+        &self,
+        repo: &Repo,
+        open: &RunState,
+        request: &str,
+    ) -> Result<SeparateWork, String> {
         if self.eval.is_some() || open.eval {
+            return Err("an eval run keeps its branch".into());
+        }
+        let mode = crate::settings::effective_worktree_mode(&repo.top).map_err(|refusal| {
+            format!("the worktree setting cannot be read: {}", refusal.message)
+        })?;
+        if !matches!(
+            mode,
+            crate::settings::WorktreeMode::Reuse | crate::settings::WorktreeMode::New
+        ) {
+            let name = serde_json::to_value(mode)
+                .ok()
+                .and_then(|value| value.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            return Err(format!(
+                "worktree.mode is {name}, so adlc-next makes no worktree on its own"
+            ));
+        }
+        let default = worktree::default_branch(&repo.top).ok_or_else(|| {
+            "origin has no default branch ref (origin/HEAD, origin/main or origin/master) to start a worktree from".to_string()
+        })?;
+        let occupied = worktree::Occupied::of(repo, Some(&default))
+            .ok_or_else(|| "the checkout is on no branch".to_string())?;
+        if worktree::open_run_target(&occupied, mode, request, &open.request) {
+            return Ok(SeparateWork { mode, default });
+        }
+        let text = request.trim();
+        Err(if text.is_empty() || text == open.request.trim() {
+            "the request is the open run's request".into()
+        } else if crate::start_context::go_ahead(text) {
+            "the request is a go-ahead for the open run".into()
+        } else if crate::named_issue::pr::parse(text).is_some() {
+            "the request is a pull request link".into()
+        } else {
+            "the request asks to continue this branch".into()
+        })
+    }
+
+    /// The age and the open step of `open` when it has been idle for more than a day, for the
+    /// owner, who may want to stop it (contract §7.1, "A branch with an open run").
+    pub(super) fn idle_note(repo: &Repo, open: &RunState) -> Option<String> {
+        let dir = state::run_dir(&repo.common_dir, &open.run);
+        let last = ["log.jsonl", "state.json"]
+            .iter()
+            .filter_map(|file| {
+                std::fs::metadata(dir.join(file))
+                    .and_then(|m| m.modified())
+                    .ok()
+            })
+            .max()?;
+        let idle = std::time::SystemTime::now().duration_since(last).ok()?;
+        let hours = idle.as_secs() / 3600;
+        if hours < IDLE_HOURS {
             return None;
         }
-        let mode = crate::settings::effective_worktree_mode(&repo.top).ok()?;
-        let default = worktree::default_branch(&repo.top)?;
-        let occupied = worktree::Occupied::of(repo, Some(&default))?;
-        if worktree::open_run_target(&occupied, mode, request, &open.request) {
-            Some(SeparateWork { mode, default })
+        let age = if hours >= 48 {
+            format!("{} days", hours / 24)
         } else {
-            None
-        }
+            format!("{hours} hours")
+        };
+        let step = state::step_id(&dir, open.open).unwrap_or_else(|| "unknown".into());
+        Some(format!(
+            "Run {} has had no activity for {age}. Its open step is `{step}`. The owner can stop it with the `confirm` action, kind `stop`.",
+            open.run
+        ))
     }
 
     /// Hands `request` off to its own worktree from origin's default branch. It never starts
@@ -1616,7 +1707,11 @@ impl Engine {
             worktree::now_secs(),
         ) {
             decision @ worktree::Decision::Move(_) => {
-                return Ok(Self::decision_reply(decision, request));
+                return Ok(Self::with_idle_note(
+                    repo,
+                    open,
+                    Self::decision_reply(decision, request),
+                ));
             }
             worktree::Decision::HandOff(hand_off) => {
                 let text = new_session.then(|| worktree::new_session_text(&hand_off, request));
@@ -1625,19 +1720,34 @@ impl Engine {
                 if let Some(text) = text {
                     reply["text"] = json!(text);
                 }
-                return Ok(reply);
+                return Ok(Self::with_idle_note(repo, open, reply));
             }
             worktree::Decision::Here(_, Some(why)) => why,
             _ => "the worktree mode does not hand off".into(),
         };
+        let idle = Self::idle_note(repo, open)
+            .map(|note| format!(" {note}"))
+            .unwrap_or_default();
         Err(Refusal::new(
             "run-open",
             format!(
-                "Branch `{branch}` already has an open run, {}. adlc-next could not prepare a separate worktree for this request ({why}), so it did not start here.",
+                "Branch `{branch}` already has an open run, {}.{idle} adlc-next could not prepare a separate worktree for this request ({why}), so it did not start here.",
                 open.run
             ),
-            blocked_next(&open.run),
+            open_run_choices(&open.run, true),
         ))
+    }
+
+    /// Puts the idle note of `open` first in a hand-off reply, so the owner hears about the old
+    /// run that the new request leaves alone.
+    fn with_idle_note(repo: &Repo, open: &RunState, mut reply: Value) -> Value {
+        if let Some(note) = Self::idle_note(repo, open) {
+            if let Some(text) = reply["text"].as_str() {
+                reply["text"] = json!(format!("Tell the owner first: {note}\n\n{text}"));
+            }
+            reply["idleRun"] = json!(note);
+        }
+        reply
     }
 
     /// The `command` reply for a separate request on a branch with an open run, or `None` for

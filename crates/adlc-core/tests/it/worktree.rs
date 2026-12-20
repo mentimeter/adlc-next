@@ -1138,6 +1138,59 @@ fn open_run_cases(f: &Fixture, settings: &Path) {
     let (_, after) = the_run(f);
     assert_eq!(after, before, "the open run did not change");
     assert_eq!(git(&f.main, &["branch", "--show-current"]), "main");
+
+    // The open run is a retroactive run for a pull request, with no activity for three days.
+    let mut state: Value = serde_json::from_slice(&after).unwrap();
+    state["retroactive"] = json!({"intent":{"source":"request"}});
+    std::fs::write(run.join("state.json"), state.to_string()).unwrap();
+    let three_days_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 86_400);
+    for file in ["state.json", "log.jsonl"] {
+        if let Ok(handle) = std::fs::File::options().write(true).open(run.join(file)) {
+            handle.set_modified(three_days_ago).unwrap();
+        }
+    }
+    let idle_parts =
+        |text: &str| text.contains("no activity for 3 days") && text.contains("Its open step is `");
+    // A separate request starts in its own worktree, and the reply names the idle run first.
+    for (op, field) in [("command", "arguments"), ("start", "request")] {
+        let session = format!("idle-{op}");
+        let idle = serve_as(
+            &f.main,
+            settings,
+            op,
+            &session,
+            json!({field:"Add PDF export"}),
+        );
+        assert!(is_hand_off(&idle), "{op}: {idle}");
+        assert!(
+            idle["idleRun"].as_str().is_some_and(idle_parts),
+            "{op}: {idle}"
+        );
+        assert!(
+            idle["text"]
+                .as_str()
+                .is_some_and(|text| text.starts_with("Tell the owner first: ") && idle_parts(text)),
+            "{op}: {idle}"
+        );
+    }
+    // When no worktree can be made, the refusal names why and the owner's three choices.
+    std::fs::write(settings, r#"{"worktree":{"mode":"off"}}"#).unwrap();
+    let refused = serve_as(
+        &f.main,
+        settings,
+        "start",
+        "idle-off",
+        json!({"request":"Add PDF export"}),
+    );
+    assert_eq!(refused["refusal"]["code"], "run-open", "{refused}");
+    let message = refused["refusal"]["message"].as_str().unwrap();
+    assert!(message.contains("worktree.mode is off"), "{refused}");
+    assert!(idle_parts(message), "{refused}");
+    let next = refused["refusal"]["next"].as_str().unwrap();
+    for choice in ["own worktree", "resume", "stop"] {
+        assert!(next.contains(choice), "{choice}: {refused}");
+    }
+    std::fs::remove_file(settings).unwrap();
 }
 
 #[test]
