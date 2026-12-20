@@ -107,11 +107,8 @@ fn the_command_writes_the_pages_and_publishes_them_only_on_request() {
             assert!(requests.is_empty(), "{label}: {requests:?}");
             assert!(reply["artifacts"][0].get("problem").is_none(), "{reply}");
             assert!(reply["artifacts"][0].get("url").is_none(), "{reply}");
-            assert_eq!(
-                page.contains("pull/7"),
-                recorded,
-                "{label}: the report links the pull request"
-            );
+            // The page header links the commit, never the pull request.
+            assert!(!page.contains(">pull request</a>"), "{label}");
         }
     }
 }

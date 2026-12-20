@@ -315,20 +315,15 @@ pub(crate) fn with_link(body: &str, start: &str, line: &str) -> String {
 }
 
 /// The pages of the run in `dir` at `commit`, in the order they go out: the run report, then
-/// at a level above `off` the visual diff and the code tour when the run has them. `pull` is
-/// the URL of the pull request that the report links.
+/// at a level above `off` the visual diff and the code tour when the run has them.
 fn pages(
     top: &Path,
     dir: &Path,
     run: &str,
     level: ArtifactsLevel,
-    pull: Option<&str>,
     commit: &str,
 ) -> Vec<(&'static str, String)> {
     let mut report = super::run_report::Report::read(top, dir, run, commit);
-    if let Some(url) = pull {
-        report.pull_url = Some(url.to_owned());
-    }
     report.detail = wants_run_report(level, &report);
     let mut pages = vec![(super::run_report::NAME, report.render())];
     if level == ArtifactsLevel::Off {
@@ -353,7 +348,7 @@ pub(crate) fn publish_all(
     pull: (u64, &str),
     commit: &str,
 ) -> Vec<Value> {
-    pages(top, dir, run, level, Some(pull.1), commit)
+    pages(top, dir, run, level, commit)
         .into_iter()
         .map(|(name, html)| publish(dir, host, pull, name, &html, Some(commit)))
         .collect()
@@ -432,39 +427,32 @@ pub(crate) fn rebuild(cwd: &Path, run_id: Option<&str>, publish: bool) -> Result
         records
     } else {
         let folder = dir.join(DIR);
-        pages(
-            &repo.top,
-            &dir,
-            &run.run,
-            level,
-            pull.as_ref().map(|(_, url)| url.as_str()),
-            &commit,
-        )
-        .into_iter()
-        .map(|(name, html)| {
-            let html = space_after_links(&html);
-            let file = folder.join(format!("{name}.html"));
-            std::fs::create_dir_all(&folder)
-                .and_then(|()| std::fs::write(&file, &html))
-                .map_err(|_| {
-                    Refusal::new(
-                        "run-folder-unwritable",
-                        format!("The core could not write {name}.html in the run folder."),
-                        "Make the run folder writable, then run adlc-next artifacts again.",
-                    )
-                })?;
-            let mut record = json!({
-                "name": name,
-                "file": crate::path_text::run_path(&file).display().to_string(),
-            });
-            if let Some(problem) = host_filter_problem(&html) {
-                record["problem"] = json!(format!(
-                    "GitHub's content filter would refuse the page: {problem}."
-                ));
-            }
-            Ok(record)
-        })
-        .collect::<Result<Vec<_>, Refusal>>()?
+        pages(&repo.top, &dir, &run.run, level, &commit)
+            .into_iter()
+            .map(|(name, html)| {
+                let html = space_after_links(&html);
+                let file = folder.join(format!("{name}.html"));
+                std::fs::create_dir_all(&folder)
+                    .and_then(|()| std::fs::write(&file, &html))
+                    .map_err(|_| {
+                        Refusal::new(
+                            "run-folder-unwritable",
+                            format!("The core could not write {name}.html in the run folder."),
+                            "Make the run folder writable, then run adlc-next artifacts again.",
+                        )
+                    })?;
+                let mut record = json!({
+                    "name": name,
+                    "file": crate::path_text::run_path(&file).display().to_string(),
+                });
+                if let Some(problem) = host_filter_problem(&html) {
+                    record["problem"] = json!(format!(
+                        "GitHub's content filter would refuse the page: {problem}."
+                    ));
+                }
+                Ok(record)
+            })
+            .collect::<Result<Vec<_>, Refusal>>()?
     };
     let next = if publish {
         "Each published page has its URL. The pull-request step links the run report from the description at its next done."
@@ -493,7 +481,6 @@ pub(crate) fn publish_run_report(
     commit: &str,
 ) -> Value {
     let mut report = super::run_report::Report::read(top, dir, run, commit);
-    report.pull_url = Some(pull.1.to_owned());
     report.detail = wants_run_report(level, &report);
     publish(
         dir,

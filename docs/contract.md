@@ -6989,7 +6989,7 @@ links the run report for the rest (see "`pull-request`: artifacts"):
 
 ⏱️ Duration: 4h 09m (2h 41m machine, 1h 28m waiting for you)
 
-<sub>ADLC 0.1.0-alpha.6 · [03ca49e](https://github.com/mentimeter/adlc-next/commit/<commit>) · Dec 20, 2026</sub>
+<sub>ADLC [03ca49e](https://github.com/mentimeter/adlc-next/commit/<commit>) (Dec 20, 2026)</sub>
 ```
 
 - The heading is `ADLC`. It starts with 🧭 when no follow-up section comes before it.
@@ -7011,9 +7011,11 @@ partial value.
 
 The version line comes from the `stats` section only, so the same record always gives the same line:
 
-- the version and the build commit of the last entry of `cores`, with the commit as a link of its first 7 digits to
-  this project's repository. A build without a commit shows the version only.
-- the day in UTC that the last step of the section ended: the start of its last round plus its wall time.
+- `ADLC`, then the build of the last entry of `cores`. A branch build names its commit: the line shows a link of its
+  first 7 digits to this project's repository. A release names no commit: the line shows its version, such as
+  `ADLC 0.1.0-alpha.6`.
+- Then, in brackets, the day in UTC that the last step of the section ended: the start of its last round plus its wall
+  time.
 
 The core publishes the run report after the check of the open pull request passes. Then it writes the description again
 with the linked line, best effort: a failed write is the artifact record's `descriptionLink` `failed`. A later check
@@ -7258,9 +7260,8 @@ The core renders the report from run data only, and no model writes any of it. T
 | Visual evidence: each shot and its changed pixels | The `visual-check` statement's record. The images stay in `adlc-visual-diff` |
 | Added registry package versions | The changed lockfiles at the run base and the commit (§5, "`advisory-check`"). Other dependency kinds are not listed |
 
-The page header, with or without the detail, links the commit, the run base, the pull request, the named issue and
-the spec. It reads the origin of the repository, the open pull request and run state. A reference without a known web
-address stays plain text.
+The page header, with or without the detail, names the run and links the commit, the named issue and the spec. It
+reads the origin of the repository and run state. A reference without a known web address stays plain text.
 
 A part whose source the core cannot read shows that it is unavailable. It never shows as a pass or as no change. Counts
 use thousands separators.

@@ -33,10 +33,7 @@ pub(crate) struct Report {
     /// The commit that the page describes.
     pub commit: String,
     pub commit_url: Option<String>,
-    pub base: Option<String>,
-    pub base_url: Option<String>,
     pub spec_url: Option<String>,
-    pub pull_url: Option<String>,
     pub issue: Option<(String, Option<String>)>,
     pub scope: Vec<String>,
     /// The ticket or its scope could not be read.
@@ -317,7 +314,6 @@ impl Report {
             commit: commit.into(),
             scope_missing: true,
             commit_url: commit_url(top, commit),
-            pull_url: super::artifacts::open_pull(dir).map(|(_, url)| url),
             issue: state
                 .as_ref()
                 .and_then(|state| state.named_issue.clone())
@@ -382,8 +378,6 @@ impl Report {
                     .collect();
                 report.added_packages = added_packages(top, &base, commit, &report.files);
             }
-            report.base_url = commit_url(top, &base);
-            report.base = Some(base);
         }
         for (_, bytes) in adlc_evidence::read_chain(top, run).unwrap_or_default() {
             if let Ok(statement) = serde_json::from_slice::<adlc_evidence::Statement>(&bytes) {
@@ -555,13 +549,6 @@ impl Report {
             }
         };
         out.push_str(&reference(short(&self.commit), self.commit_url.as_deref()));
-        if let Some(base) = &self.base {
-            out.push_str(" · base ");
-            out.push_str(&reference(short(base), self.base_url.as_deref()));
-        }
-        if let Some(url) = self.pull_url.as_deref().filter(|url| web_url(url)) {
-            let _ = write!(out, " · <a href=\"{}\">pull request</a>", e(url));
-        }
         if let Some((issue, url)) = &self.issue {
             out.push_str(" · issue ");
             if let Some(url) = url.as_deref().filter(|url| web_url(url)) {
@@ -573,7 +560,7 @@ impl Report {
         if let Some(url) = self.spec_url.as_deref().filter(|url| web_url(url)) {
             let _ = write!(out, " · <a href=\"{}\">spec</a>", e(url));
         }
-        out.push_str("</p><p class=\"note\">The core wrote this page from the run's records. No model wrote it.</p></header>");
+        out.push_str("</p></header>");
 
         if self.heavy_load {
             let _ = write!(out, "<p class=\"note\">{}</p>", e(HEAVY_LOAD));
@@ -1391,9 +1378,6 @@ mod tests {
 
         let mut detailed = report.clone();
         detailed.commit_url = Some("https://example.com/commit/123".into());
-        detailed.base = Some("b".repeat(40));
-        detailed.base_url = Some("https://example.com/commit/base".into());
-        detailed.pull_url = Some("https://example.com/pull/1".into());
         detailed.issue = Some((hostile.into(), Some("https://example.com/issue/1".into())));
         detailed.files[0].lines = Some((1_234, 5_678));
         detailed
@@ -1433,13 +1417,14 @@ mod tests {
             "<strong>1</strong> other",
             "added version",
             "href=\"https://example.com/commit/123\"",
-            "href=\"https://example.com/commit/base\"",
-            "href=\"https://example.com/pull/1\"",
             "href=\"https://example.com/issue/1\"",
         ] {
             assert!(html.contains(expected), "missing {expected}: {html}");
         }
         assert!(!html.contains("<script"));
+        // The header names the run and links the commit, the issue and the spec only.
+        assert!(!html.contains(" · base ") && !html.contains(">pull request</a>"));
+        assert!(!html.contains("No model wrote it"));
         detailed.commit_url = Some("javascript:alert(1)".into());
         detailed.issue = Some(("ISSUE-1".into(), Some("javascript:alert(1)".into())));
         let html = detailed.render();

@@ -1,6 +1,7 @@
-//! The small line that ends the ADLC block and the run report: the core version, its build
-//! commit and the date of the run, such as `ADLC 0.1.0-alpha.6 · 03ca49e · Dec 20, 2026`
-//! (contract §6, "`pull-request`: the ADLC block").
+//! The small line that ends the ADLC block and the run report: the core build and the date of
+//! the run, such as `ADLC 03ca49e (Dec 20, 2026)` for a branch build or
+//! `ADLC 0.1.0-alpha.6 (Dec 20, 2026)` for a release (contract §6, "`pull-request`: the ADLC
+//! block").
 //!
 //! It comes from the `stats` section of the run record only, so the same record always gives
 //! the same line: the last core build that the section names, and the end of its last step.
@@ -52,19 +53,21 @@ impl VersionLine {
         )
     }
 
-    /// The parts joined with ` · `. `text` escapes the version, `link` makes the commit link.
+    /// `ADLC <build>`, then the date in brackets. The build is the commit of a branch build,
+    /// linked, or the version of a release, which names no commit. `text` escapes the version,
+    /// `link` makes the commit link.
     fn parts(&self, text: impl Fn(&str) -> String, link: impl Fn(&str, &str) -> String) -> String {
-        let mut parts = vec![format!("ADLC {}", text(&self.version))];
-        if let Some(commit) = &self.commit {
-            parts.push(link(&commit[..7], &Self::commit_url(commit)));
+        let build = match &self.commit {
+            Some(commit) => link(&commit[..7], &Self::commit_url(commit)),
+            None => text(&self.version),
+        };
+        match &self.date {
+            Some(date) => format!("ADLC {build} ({date})"),
+            None => format!("ADLC {build}"),
         }
-        if let Some(date) = &self.date {
-            parts.push(date.clone());
-        }
-        parts.join(" · ")
     }
 
-    /// The line for the description: `<sub>ADLC 0.1.0 · [03ca49e](url) · Dec 20, 2026</sub>`.
+    /// The line for the description: `<sub>ADLC [03ca49e](url) (Dec 20, 2026)</sub>`.
     pub(crate) fn markdown(&self) -> String {
         let line = self.parts(super::follow_ups::plain, |label, url| {
             format!("[{label}]({url})")
@@ -127,9 +130,13 @@ mod tests {
                 json!({"cores": [{"build": "0.1.0+commit.f9c03a9"}, {"build": format!("0.1.0-alpha.6+commit.{sha}")}],
                     "steps": [{"rounds": [{"startedAt": 1_797_000_000_000_u64, "wallMs": 1000}]}],
                     "feedbackRounds": [{"steps": [{"rounds": [{"startedAt": 1_797_800_000_000_u64, "wallMs": 5}]}]}]}),
-                Some(format!(
-                    "<sub>ADLC 0.1.0-alpha.6 · [03ca49e]({url}) · Dec 20, 2026</sub>"
-                )),
+                Some(format!("<sub>ADLC [03ca49e]({url}) (Dec 20, 2026)</sub>")),
+            ),
+            // A release names no commit: its version stands in.
+            (
+                json!({"cores": [{"build": "0.1.0-alpha.6+binary.3f2a"}],
+                    "steps": [{"rounds": [{"startedAt": 1_797_800_000_000_u64, "wallMs": 5}]}]}),
+                Some("<sub>ADLC 0.1.0-alpha.6 (Dec 20, 2026)</sub>".to_owned()),
             ),
             (
                 json!({"cores": [{"build": "0.1.0+3f2a"}], "steps": []}),
