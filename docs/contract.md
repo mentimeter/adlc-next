@@ -7257,7 +7257,7 @@ The core renders the report from run data only, and no model writes any of it. T
 | Signals | `ticket.json` at the commit, and the signals that the run found later |
 | Settings for this run: each key, its value, the owner's words or `--set`, and the step | `overrides` in run state (§7.2, "Models for one run", and §12, "Settings for one run"). A run without overrides has no section |
 | Steps | The statements of the certificate chain, with their results |
-| Caveats | The check caveats of the guide file (see "`pull-request`: the guide file"). When `relatedTests` in run state has an unverified command or a command that ran zero tests, one more line: `Related tests: <n> commands unverified, <m> ran zero tests.` (§11.1, "Related test selection") |
+| Caveats | The check caveats of the guide file (see "`pull-request`: the guide file"). When `relatedTests` in run state has an unverified command or a command that ran zero tests, one more line: `Related tests: <n> commands unverified, <m> ran zero tests.` When a check of `relatedTests` has `runTimePathGaps`, one more line: `Related tests: selection may miss <k> test files that reach a changed file through a run-time path.`, with the largest count of one check, and ` (scan incomplete)` when a scan stopped (§11.1, "Related test selection") |
 | Review findings and explained mutants | The records that the description lists |
 | Large files that grew, with the limit and the note | The diff from the run base to the commit (§6, "Review: large files that grow") |
 | Validation overview: statements by result | The statements of the certificate chain. It counts statements, not single tests or checks |
@@ -21326,7 +21326,7 @@ A `build` or `static-checks` statement whose check ran a related-test plan (§11
 
 - The core takes the value from the check in the same process. It never reads it from the run folder, which a test
   command can write.
-- It holds `step`, `tree`, `source`, `commands` and `uncertainty`:
+- It holds `step`, `tree`, `source`, `commands`, `uncertainty` and `runTimePathGaps`:
 
 | Field | Value |
 |---|---|
@@ -21335,6 +21335,7 @@ A `build` or `static-checks` statement whose check ran a related-test plan (§11
 | `source` | `deterministic` for a plan that the core made, `agent` for an agent's plan |
 | `commands` | One entry for each command of the plan, in plan order |
 | `uncertainty` | The plan's `uncertainty`, or `null` |
+| `runTimePathGaps` | The tests that the plan may miss ("Related test selection", "Paths built at run time"), or `null` |
 
 Each command entry holds:
 
@@ -21347,7 +21348,10 @@ Each command entry holds:
 | `count` | The number of tests that the runner reported, `"zero"`, or `"unknown"` |
 | `warning` | `The runner reported zero executed tests.` when `count` is `"zero"`, else `null` |
 
+- `runTimePathGaps` holds `count`, the number of missed tests; `missed`, at most 20 of them as `{test, changed}`;
+  `capReached`; and `scanError`. A value with another shape, or with no missed test and no flag, refuses `evidence`.
 - The core scrubs the value as it scrubs other evidence.
+- The statement's notice says when the step may miss tests that reach a changed file through a run-time path.
 - The statement's notice names, for the step, the commands whose execution the core could not verify, and the
   commands that reported zero tests. Each list shows at most 10 commands and about 2,000 bytes, then how many more
   there are.
@@ -24468,7 +24472,8 @@ tested packages that depend on them`.
 - So the plan runs every test of the selected command that links the change, runs a program built from it, or names
   a changed file by a path. It never runs a test that the selected command does not run. When it leaves out nothing,
   the core still selects it itself.
-- A test that reads a file at run time, such as with `std::fs`, is outside this rule.
+- A test that reads a file at run time, such as with `std::fs`, is outside this rule. "Paths built at run time" covers
+  it.
 - Each other changed file, such as a document, a test data file, `Cargo.toml` or `Cargo.lock`, needs an agent's
   plan. So does a failed or unclear listing, and a failed same-build check.
 - The commands are `verified: false`, because they are not narrowed forms (see "The record" below).
@@ -24489,6 +24494,8 @@ tested packages that depend on them`.
 - The brief tells the agent to use each narrowed command for its files. For Cargo, it tells the agent to name only
   the packages and test targets that hold the selected tests. A test name filter alone limits which tests run, not
   which targets Cargo builds.
+- The brief tells the agent to find tests that reach a changed file through a path built at run time, to list each
+  one that it can resolve, and to name each path that it cannot resolve under `uncertainty`.
 - The agent calls `done` again with the reply under the packet id in `judgeReplies`. On the command line,
   `done --judge-reply <id>=<file>` reads the reply from a file.
 - While the request waits, the step packet dispatches no builder. Its instruction says that a selection is pending.
@@ -24597,6 +24604,37 @@ The refusal says to select related tests for the current tree, and not to run a 
 no command, it is a `build` refusal like any other. A plan that the core made itself and that fails these rules is
 never refused: the core asks an agent for a plan instead.
 
+**Paths built at run time.** A runner's import graph, the Cargo package graph and an agent can all miss a test that
+builds the path of a changed file at run time. So before the check accepts a plan, of the core or of an agent, the core
+looks for such tests with text rules ([`related_reach.rs`](../crates/adlc-packs/src/related_reach.rs)). It runs no code
+of the repository.
+
+- The core looks for each changed file other than run data and a test file that a command of the plan lists.
+- A candidate is a test file of a pack, or a file of a pack's `testModules` rule whose text holds the rule's attribute,
+  such as a Rust file with `#[cfg(test)]`. Git finds the candidates that hold a sign or a name below. The core reads at
+  most 2,000 candidates and 256 KiB of each.
+- A test builds a path at run time when its text holds a sign such as `__dirname`, `import.meta`, `path.join(`, `fs.`,
+  `new URL(`, `std::fs`, `include_str!`, `#[path` or `CARGO_MANIFEST_DIR`, or calls `require(`, `import(`,
+  `jest.mock(` or `vi.mock(` with an argument other than one plain quoted text.
+- A test may reach a changed file when a quoted text in it names the file name as a part of a path. It also may when a
+  quoted text names the file name without its extensions as a part of a path, and the text holds `/` or `.` or the
+  test builds a path at run time. `index`, `mod`, `lib` and `main` do not count alone.
+- A test that builds a path at run time also may reach a changed file when its own folder holds the file, or when a
+  quoted text names a folder of the file's path, or resolves from the test's folder to a folder that holds the file.
+
+A command of the plan runs such a test when it lists the test, when one of its words is the test's path or a folder
+path that holds the test, or when it is a plain `cargo test` that runs the whole package that owns the test. For each
+other such test:
+
+- The core adds the pack's narrowed form of the configured command for the test ("Supported narrowing"), when the
+  command passes the rules of a fresh reply. Its reason is `a test that may reach a changed file through a path built
+  at run time`. The core adds at most 32 tests to one plan.
+- Otherwise the record names the test under `runTimePathGaps` ("The record"). So does a scan that stops at a limit
+  (`capReached`) or that Git cannot run (`scanError`). The check does not refuse.
+
+A change that no test reaches in this way keeps the plan as it was. The added commands are part of the kept selection
+("One selection per tree").
+
 **The run.** The check runs the commands of the plan in plan order, after the done-when checks of the Appendix, as
 "`build`: the order of the checks" says.
 
@@ -24625,7 +24663,8 @@ The runner is known when the program, after a wrapper of `npx`, `bunx`, `pnpm ex
 
 **The record.** A passing check records the plan as `related-tests` evidence on its statement (§9, "Related tests
 evidence"), and the run record keeps it (§7.2, "The run record"). For each command, the record holds its reason, its
-listed tests, the test count and `verified`.
+listed tests, the test count and `verified`. The record also holds `runTimePathGaps`: the tests of "Paths built at run
+time" that the plan may miss, or `null`.
 
 A command is `verified` only when all of these hold (`mark_related_verified` in
 [`steps.rs`](../crates/adlc-packs/src/steps.rs)):
@@ -24667,7 +24706,9 @@ The pinning tests are `check_accepts_literal_quoted_characters` in
 [`related_results.rs`](../crates/adlc-packs/src/related_results.rs),
 `related_runners_select_files_or_refuse_ambiguous_commands` in
 [`related_runners.rs`](../crates/adlc-packs/src/related_runners.rs),
-`nextest_selection_is_targeted_or_refused` in [`related_cargo.rs`](../crates/adlc-packs/src/related_cargo.rs) and
+`nextest_selection_is_targeted_or_refused` in [`related_cargo.rs`](../crates/adlc-packs/src/related_cargo.rs),
+`tests_that_build_a_path_at_run_time_reach_the_changed_file`, `the_scan_names_the_tests_that_no_command_runs` and
+`a_gap_record_reads_back_only_in_its_own_shape` in [`related_reach.rs`](../crates/adlc-packs/src/related_reach.rs) and
 `build_selects_the_packages_of_rust_changes_or_asks_an_agent` in
 [`mutation_related_unit.rs`](../crates/adlc-packs/tests/support/mutation_related_unit.rs).
 

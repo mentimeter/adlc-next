@@ -3699,6 +3699,7 @@ fn remember_related_tests(
     source: &str,
     plan: &crate::related_plan::Plan,
     counts: &[crate::related_results::Count],
+    gaps: Option<serde_json::Value>,
 ) {
     let commands: Vec<_> = plan.commands.iter().enumerate().map(|(index, command)| {
         let count = counts.get(index).copied().unwrap_or(crate::related_results::Count::Unknown);
@@ -3719,6 +3720,7 @@ fn remember_related_tests(
     let value = serde_json::json!({
         "schema": "adlc.related-tests-run/1", "step": step, "tree": plan.tree,
         "source": source, "commands": commands, "uncertainty": plan.uncertainty,
+        "runTimePathGaps": gaps,
     });
     let mut records = CHECKED_RELATED_TESTS
         .lock()
@@ -4622,6 +4624,109 @@ pub(crate) fn narrowed_test_commands(
     Ok(commands)
 }
 
+/// The reason of a command that the core adds for a test that may reach a changed file through
+/// a path built at run time.
+const RUN_TIME_REASON: &str =
+    "a test that may reach a changed file through a path built at run time";
+/// The most test files that the core adds to one plan for paths built at run time.
+const MAX_RUN_TIME_ADDED: usize = 32;
+/// The most missed test files that the record names one by one.
+const MAX_RUN_TIME_MISSED: usize = 20;
+
+/// `plan` with each test that may reach one of the changed files `changed` through a path
+/// built at run time, and that no command runs (contract §11.1, "Paths built at run time").
+/// Such a test joins the plan as the pack's narrowed form of its configured command. A test
+/// that the core cannot add, and a scan that stopped at a limit, give the `runTimePathGaps`
+/// value of the record. Without a gap the value is `None`.
+fn with_run_time_reach(
+    ctx: &Ctx,
+    plan: &crate::related_plan::Plan,
+    changed: &[String],
+) -> Result<(crate::related_plan::Plan, Option<serde_json::Value>), PackError> {
+    let packs = manifest::builtin()?;
+    // A test file that the plan lists runs. Another test that reads its source at run time
+    // is no test of the change, so the scan looks only for the other changed files.
+    let changed: Vec<String> = changed
+        .iter()
+        .filter(|path| {
+            !(packs.iter().any(|pack| pack.is_test(path))
+                && plan
+                    .commands
+                    .iter()
+                    .any(|command| command.tests.iter().any(|test| &test.path == *path)))
+        })
+        .cloned()
+        .collect();
+    let found = crate::related_reach::scan(ctx.top, packs, &changed);
+    let mut plan = plan.clone();
+    let base = changes::base(ctx.run_dir)?;
+    let mut missed = Vec::new();
+    let mut added = 0;
+    for reach in found.reaches {
+        if crate::related_reach::selects(ctx.top, &plan, &reach.test) {
+            continue;
+        }
+        let command = (added < MAX_RUN_TIME_ADDED)
+            .then(|| narrowed_test_commands(ctx, std::slice::from_ref(&reach.test)).ok())
+            .flatten()
+            .and_then(|commands| match commands.as_slice() {
+                [one] => Some(one.command.clone()),
+                _ => None,
+            })
+            .filter(|command| {
+                let planned = crate::related_plan::PlannedCommand {
+                    command: command.clone(),
+                    reason: RUN_TIME_REASON.into(),
+                    tests: Vec::new(),
+                };
+                narrow_commands_only(ctx, &[planned], false).is_ok()
+                    && agent_selected_scripts(ctx, &base, &[command.as_str()]).is_ok()
+            });
+        let test = crate::related_plan::PlannedTest {
+            path: reach.test.clone(),
+            name: None,
+        };
+        let full = plan.commands.len() >= crate::related_plan::MAX_COMMANDS;
+        match command {
+            Some(command) => match plan
+                .commands
+                .iter_mut()
+                .find(|kept| kept.command == command)
+            {
+                Some(kept) => {
+                    added += 1;
+                    if !kept.tests.contains(&test) {
+                        kept.tests.push(test);
+                    }
+                }
+                None if !full => {
+                    added += 1;
+                    plan.commands.push(crate::related_plan::PlannedCommand {
+                        command,
+                        reason: RUN_TIME_REASON.into(),
+                        tests: vec![test],
+                    });
+                }
+                None => missed.push(reach),
+            },
+            None => missed.push(reach),
+        }
+    }
+    let gaps = (!missed.is_empty() || found.cap_reached || found.scan_error).then(|| {
+        serde_json::json!({
+            "count": missed.len(),
+            "missed": missed
+                .iter()
+                .take(MAX_RUN_TIME_MISSED)
+                .map(|reach| serde_json::json!({"test": reach.test, "changed": reach.changed}))
+                .collect::<Vec<_>>(),
+            "capReached": found.cap_reached,
+            "scanError": found.scan_error,
+        })
+    });
+    Ok((plan, gaps))
+}
+
 fn build_checked<'a>(
     ctx: &Ctx<'a>,
     step: &str,
@@ -4639,6 +4744,14 @@ fn build_checked<'a>(
             None
         };
     let plan = plan.or(generated.as_ref());
+    // A test that reaches a changed file through a path built at run time joins the plan,
+    // or the record says that the plan may miss it ("Paths built at run time").
+    let reach = match plan {
+        Some(plan) => Some(with_run_time_reach(ctx, plan, &changed.paths)?),
+        None => None,
+    };
+    let plan = reach.as_ref().map(|(plan, _)| plan);
+    let gaps = reach.as_ref().and_then(|(_, gaps)| gaps.clone());
     // A command that edits the tests it runs cannot prove them.
     let watched = test_record::freeze(ctx.top, &frozen.existing_paths(ctx.top))?;
     let selected = if let Some(plan) = plan {
@@ -4826,6 +4939,7 @@ fn build_checked<'a>(
             },
             plan,
             &selected_counts,
+            gaps,
         );
     }
     watched.unchanged(ctx.top, "the build checks")?;

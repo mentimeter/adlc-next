@@ -180,7 +180,7 @@ fn request(
         pending.binding.tree,
     );
     let brief = format!(
-        "{brief} State unresolved uncertainty, including why if no command is selected. Use each command in narrowedCommands for exactly its paths, so it can be verified; list a test data file of test-first under another command. For Cargo, name only the packages and test targets that hold the selected tests, such as -p <package> --test <target> -- <module>::; a test name filter alone still builds every test target of each named package. Custom targeted commands are allowed but their execution is unverified. Listing a test does not prove it ran. Do not choose a broad suite as a fallback."
+        "{brief} State unresolved uncertainty, including why if no command is selected. Use each command in narrowedCommands for exactly its paths, so it can be verified; list a test data file of test-first under another command. For Cargo, name only the packages and test targets that hold the selected tests, such as -p <package> --test <target> -- <module>::; a test name filter alone still builds every test target of each named package. Custom targeted commands are allowed but their execution is unverified. Listing a test does not prove it ran. Also find tests that reach a changed file through a run-time path, such as path.join, import.meta.url, a dynamic require or import, a mock of a built path, a fixture read with fs, or include_str! or std::fs in Rust. Include every such test you can resolve, and list under uncertainty any path you cannot resolve. Do not choose a broad suite as a fallback."
     );
     let note = invalid.map_or_else(String::new, |reason| {
         format!(" The last reply was invalid: {reason}")

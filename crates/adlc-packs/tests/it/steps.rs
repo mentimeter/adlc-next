@@ -518,6 +518,166 @@ fn build_limits_cargo_to_the_changed_tests_only_when_ci_runs_the_broad_tests() {
     selected_result_certainty_cases();
     selected_runner_wrapper_cases();
     related_opt_in_cases();
+    run_time_path_cases();
+}
+
+/// A test that reaches a changed file through a path built at run time joins an agent's plan
+/// when the pack can narrow its command to it. Otherwise the record names it as a gap.
+/// Each row: a name, the file that the change edits besides the test of test-first, the
+/// commands that `build` runs, and the test files that the record names as missed.
+#[cfg(unix)]
+fn run_time_path_cases() {
+    use adlc_packs::related_plan::{Plan, PlannedCommand, PlannedTest};
+    let s = Scenario::new("run-time-paths", true, "./cargo test");
+    std::fs::write(
+        s.top.join(".adlc/config.json"),
+        json!({
+            "test": {"command": "./cargo test", "scopes": [
+                {"paths": ["web/**"], "command": "./npx vitest run"},
+                {"paths": ["legacy/**"], "command": "./check"}
+            ]},
+            "staticChecks": {"rust/format": "true", "rust/clippy": "true"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    for (path, text) in [
+        (
+            "web/report.test.ts",
+            "const data = readFileSync(join(__dirname, \"reports\", `${name}.json`));\n",
+        ),
+        ("web/reports/monthly.json", "{}\n"),
+        (
+            "legacy/plugins.test.js",
+            "const plugin = await import(`./plugins/${name}.js`);\n",
+        ),
+        ("legacy/plugins/csv.js", "export default 1;\n"),
+        (
+            "tests/data.rs",
+            "#[test]\nfn orders() {\n    let dir = std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"fixtures\");\n    assert!(std::fs::read_dir(dir).is_ok());\n}\n",
+        ),
+        (
+            "src/loader.rs",
+            "#[cfg(test)]\nmod tests {\n    #[test]\n    fn pages() {\n        assert!(std::fs::read_dir(\"templates\").is_ok());\n    }\n}\n",
+        ),
+        ("fixtures/orders.csv", "id\n1\n"),
+        ("templates/page.html", "<p>page</p>\n"),
+    ] {
+        std::fs::create_dir_all(s.top.join(path).parent().unwrap()).unwrap();
+        std::fs::write(s.top.join(path), text).unwrap();
+    }
+    evidence_repo::write_executable(
+        &s.top.join("cargo"),
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> .git/runs\nif [ -f .git/fail ]; then exit 101; fi\nprintf '%s\\n' 'running 1 test' 'test missing ... ok' 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s'\n",
+        0o755,
+    );
+    evidence_repo::write_executable(
+        &s.top.join("npx"),
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> .git/runs\nprintf '%s\\n' ' Test Files  1 passed (1)' ' Tests  1 passed (1)'\n",
+        0o755,
+    );
+    support::commit(&s.top);
+    changes::record_base(&s.top, &s.state).unwrap();
+    std::fs::write(s.top.join(".git/fail"), "").unwrap();
+    s.red();
+    std::fs::remove_file(s.top.join(".git/fail")).unwrap();
+    support::commit(&s.top);
+    let mut ctx = s.ctx();
+    ctx.frozen_at = Some(support::git(&s.top, &["rev-parse", "HEAD"]));
+    type Row<'a> = (
+        &'a str,
+        Option<(&'a str, &'a str)>,
+        &'a [&'a str],
+        &'a [&'a str],
+    );
+    let rows: [Row; 5] = [
+        ("no run-time reference", None, &["test --test new"], &[]),
+        (
+            "rust: a fixture read with std::fs",
+            Some(("fixtures/orders.csv", "id\n2\n")),
+            &["test --test new", "test --test data"],
+            &[],
+        ),
+        (
+            "rust: an inline module that reads a folder",
+            Some(("templates/page.html", "<p>new page</p>\n")),
+            &["test --test new"],
+            &["src/loader.rs"],
+        ),
+        (
+            "ts: a fixture read with fs",
+            Some(("web/reports/monthly.json", "{\"total\": 1}\n")),
+            &["test --test new", "vitest run web/report.test.ts"],
+            &[],
+        ),
+        (
+            "ts: a dynamic import under a command that the pack cannot narrow",
+            Some(("legacy/plugins/csv.js", "export default 2;\n")),
+            &["test --test new"],
+            &["legacy/plugins.test.js"],
+        ),
+    ];
+    for (name, edit, runs, missed) in rows {
+        support::git(
+            &s.top,
+            &["checkout", "--", "fixtures", "templates", "web", "legacy"],
+        );
+        if let Some((path, text)) = edit {
+            std::fs::write(s.top.join(path), text).unwrap();
+        }
+        let tree = adlc_evidence::subject(&s.top, "HEAD", None)
+            .unwrap()
+            .git_tree;
+        let plan = Plan {
+            tree: tree.clone(),
+            commands: vec![PlannedCommand {
+                command: "./cargo test --test new".into(),
+                reason: "The changed test target".into(),
+                tests: vec![PlannedTest {
+                    path: "tests/new.rs".into(),
+                    name: None,
+                }],
+            }],
+            uncertainty: None,
+        };
+        let _ = std::fs::remove_file(s.top.join(".git/runs"));
+        assert_eq!(steps::build_selected(&ctx, &plan), Verdict::Pass, "{name}");
+        assert_eq!(
+            std::fs::read_to_string(s.top.join(".git/runs"))
+                .unwrap()
+                .lines()
+                .collect::<Vec<_>>(),
+            runs,
+            "{name}"
+        );
+        let record = steps::statement_related_tests(&s.state, "build", &tree)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            record["commands"].as_array().unwrap().len(),
+            runs.len(),
+            "{name}"
+        );
+        if runs.len() > 1 {
+            assert_eq!(
+                record["commands"][1]["reason"],
+                "a test that may reach a changed file through a path built at run time",
+                "{name}"
+            );
+        }
+        let named: Vec<&str> = record["runTimePathGaps"]["missed"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry["test"].as_str())
+            .collect();
+        assert_eq!(named, missed, "{name}");
+        assert_eq!(
+            record["runTimePathGaps"].is_null(),
+            missed.is_empty(),
+            "{name}"
+        );
+    }
 }
 
 #[cfg(unix)]
