@@ -192,6 +192,7 @@ impl Engine {
                 instruction,
                 settings.pull_request_draft,
                 &crate::pull_request_step::evidence_records(&repo.top, st.folder()),
+                &crate::build_steps::checks_changed_in(&repo.top, &state_dir, &st.run),
             );
             if crate::reopen::round_tail(&state_dir, st.open) {
                 instruction = format!("{} {instruction}", crate::reopen::PULL_REQUEST_NOTE);

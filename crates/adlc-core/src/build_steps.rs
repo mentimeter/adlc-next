@@ -971,14 +971,34 @@ fn pack_outcome(verdict: Verdict) -> Outcome {
 }
 
 /// The Appendix checks, and the files that they run, that changed after the plan approval,
-/// one line each, for the review packet (contract §6, "Appendix checks at build"). A state
-/// that the core cannot read lists none: the line is context, not a check.
+/// one line each, for the review packet and the `pull-request` draft hold (contract §4,
+/// "Appendix checks at build"). A state that the core cannot read lists none. The list never
+/// refuses a step.
 pub(crate) fn checks_changed_after_approval(ctx: &CheckCtx) -> Vec<String> {
     let mut pack = pack_context(ctx);
     if statement_state(ctx, &mut pack).is_err() {
         return Vec::new();
     }
     steps::checks_changed_after_approval(&pack).unwrap_or_default()
+}
+
+/// [`checks_changed_after_approval`] for the run `run` whose run folder is `dir`, where the
+/// caller has no step context: the `pull-request` instruction, its footer block and `reopen`.
+pub(crate) fn checks_changed_in(
+    top: &std::path::Path,
+    dir: &std::path::Path,
+    run: &str,
+) -> Vec<String> {
+    let folder = crate::state::folder_in_dir(dir, run);
+    checks_changed_after_approval(&CheckCtx {
+        eval: None,
+        top,
+        run,
+        folder: &folder,
+        state_dir: dir,
+        answers: &[],
+        on_done: false,
+    })
 }
 
 pub(crate) fn pack_context<'a>(ctx: &CheckCtx<'a>) -> Ctx<'a> {

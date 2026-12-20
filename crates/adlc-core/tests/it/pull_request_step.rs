@@ -240,25 +240,41 @@ fn head_moved_after_certificate() {
         "reset",
     );
 }
-/// Contract §6, "Review: design changes": while the run leaves a design change for the owner,
-/// the check keeps the pull request a draft. After a feedback round, the owner may already have
-/// marked it ready to keep the change as built.
+/// Contract §6, "Review: design changes" and "Appendix checks at build": while the run leaves a
+/// design change or a changed Appendix check for the owner, the check keeps the pull request a
+/// draft. After a feedback round, the owner may already have marked it ready to keep them as
+/// built.
 #[test]
 fn a_design_change_keeps_the_pull_request_a_draft() {
     use serde_json::json;
+    // The line that lists Check 1 after it changed from `true` to `false`.
+    let changed =
+        "Check 1 changed after the owner approved the plan. The approved check is `true`.";
     // The latest feedback round, as its record keeps the pull request and the open design
     // changes at the reopen. `None` is no round.
     let ready_r1 = json!({"draftAtReopen": false, "decisionsAtReopen": ["R1"]});
     let draft_r1 = json!({"draftAtReopen": true, "decisionsAtReopen": ["R1"]});
     let ready_none = json!({"draftAtReopen": false, "decisionsAtReopen": []});
+    let ready_check = json!({"draftAtReopen": false, "decisionsAtReopen": [changed]});
+    let draft_check = json!({"draftAtReopen": true, "decisionsAtReopen": [changed]});
     let old_record = json!({});
-    let rows: &[(&str, bool, bool, Option<&serde_json::Value>, bool)] = &[
-        // (name, a decision, the pull request is a draft, the latest round, refused)
-        ("ready with a design change", true, false, None, true),
-        ("draft with a design change", true, true, None, false),
+    type Row<'a> = (
+        &'a str,
+        bool,
+        bool,
+        bool,
+        Option<&'a serde_json::Value>,
+        bool,
+    );
+    let rows: &[Row] = &[
+        // (name, a decision, a changed check, the pull request is a draft, the latest round,
+        // refused)
+        ("ready with a design change", true, false, false, None, true),
+        ("draft with a design change", true, false, true, None, false),
         (
             "ready at the reopen, same design changes",
             true,
+            false,
             false,
             Some(&ready_r1),
             false,
@@ -267,12 +283,14 @@ fn a_design_change_keeps_the_pull_request_a_draft() {
             "draft at the reopen, then ready",
             true,
             false,
+            false,
             Some(&draft_r1),
             true,
         ),
         (
             "a design change after the round",
             true,
+            false,
             false,
             Some(&ready_none),
             true,
@@ -281,6 +299,7 @@ fn a_design_change_keeps_the_pull_request_a_draft() {
             "a round record without the fields",
             true,
             false,
+            false,
             Some(&old_record),
             true,
         ),
@@ -288,14 +307,75 @@ fn a_design_change_keeps_the_pull_request_a_draft() {
             "ready with only a not-fixed finding",
             false,
             false,
+            false,
             None,
             false,
         ),
+        ("ready with a changed check", false, true, false, None, true),
+        ("draft with a changed check", false, true, true, None, false),
+        (
+            "ready at the reopen, same changed check",
+            false,
+            true,
+            false,
+            Some(&ready_check),
+            false,
+        ),
+        (
+            "draft at the reopen with a changed check, then ready",
+            false,
+            true,
+            false,
+            Some(&draft_check),
+            true,
+        ),
+        (
+            "a changed check after the round",
+            false,
+            true,
+            false,
+            Some(&ready_none),
+            true,
+        ),
+        (
+            "ready at the reopen with the check, a design change after",
+            true,
+            true,
+            false,
+            Some(&ready_check),
+            true,
+        ),
     ];
-    for (name, decision, draft, round, refused) in rows {
-        let (_, outcome) = scenario(|repo, pull| {
+    let spec = adlc_evidence::run_folder::name(RUN, None);
+    let spec = format!(".adlc/changes/{spec}/spec.md");
+    let spec_text = |check: &str| {
+        format!(
+            "# Checks\n\n## Intent\nVerify the change.\n\n## Done when\nFirst outcome.\n\n## Out of scope\n\n---\n\n## Appendix\n### Checks\nCheck 1: `{check}`\n"
+        )
+    };
+    let (approved, now) = (spec_text("true"), spec_text("false"));
+    for (name, decision, check, draft, round, refused) in rows {
+        // The approved plan holds Check 1 as `true`. The certified commit changed it.
+        let files: Vec<(&str, &str)> = if *check {
+            vec![(&spec, &approved), (&spec, &now)]
+        } else {
+            vec![]
+        };
+        let (_, outcome) = scenario_files(&files, |repo, pulls| {
+            let pull = &mut pulls[0];
             pull.draft = *draft;
             let dir = repo.0.join(".git/run");
+            if *check {
+                let plan = git(&repo.0, &["rev-parse", "HEAD~1"]);
+                std::fs::write(
+                    dir.join("log.jsonl"),
+                    format!(
+                        "{}\n",
+                        json!({"event": "plan-approved", "planCommit": plan.trim()})
+                    ),
+                )
+                .unwrap();
+            }
             let mut entry = json!({"id": "R1", "group": "not-fixed", "reason": "design-change: In the request.",
                 "finding": {"id": "F-1", "reviewer": "review", "severity": "high", "path": "src/lib.rs", "line": 3, "text": "Times out."}});
             if *decision {
