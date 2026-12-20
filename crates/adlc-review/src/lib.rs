@@ -23,8 +23,8 @@ pub mod verify;
 
 pub type Result<T> = std::result::Result<T, String>;
 
-/// The sentence that every agent brief and packet carries (contract §4, "Rules for the plan
-/// files"): the agent follows only the core, never another agent lifecycle that the
+/// The sentence of the builder and planner briefs and the reviewer, verifier and fixer
+/// packets (contract §4, "No evidence files"): the agent follows only the core, never another agent lifecycle that the
 /// repository holds, and saves no evidence files.
 #[macro_export]
 macro_rules! core_only {

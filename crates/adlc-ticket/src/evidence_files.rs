@@ -51,8 +51,9 @@ pub(crate) fn check(top: &Path, spec: &Spec, ticket: Option<&Value>) -> Vec<Prob
             ),
         ));
     }
+    let tracked = |path: &str| evidence_folder(path).is_some_and(|folder| tracks(top, folder));
     for (line, path) in spec.changed_files() {
-        if evidence_path(&path) {
+        if evidence_path(&path) && !tracked(&path) {
             problems.push(crate::spec::problem(
                 Some(line),
                 evidence_message(&path),
@@ -60,7 +61,10 @@ pub(crate) fn check(top: &Path, spec: &Spec, ticket: Option<&Value>) -> Vec<Prob
             ));
         }
     }
-    for path in scope.into_iter().filter(|path| evidence_path(path)) {
+    for path in scope
+        .into_iter()
+        .filter(|path| evidence_path(path) && !tracked(path))
+    {
         problems.push(Problem {
             file: "ticket.json",
             line: None,
@@ -84,6 +88,31 @@ fn evidence_message(path: &str) -> String {
 fn evidence_path(path: &str) -> bool {
     path.split('/')
         .any(|part| part.eq_ignore_ascii_case("evidence"))
+}
+
+/// The part of `path` up to and with its first folder named `evidence`.
+fn evidence_folder(path: &str) -> Option<&str> {
+    let mut end = 0;
+    for part in path.split('/') {
+        end += part.len();
+        if part.eq_ignore_ascii_case("evidence") {
+            return Some(&path[..end]);
+        }
+        end += 1;
+    }
+    None
+}
+
+/// Whether git tracks a file in `folder` of the repository at `top`. A git that cannot answer
+/// counts as no tracked file, so the rule refuses.
+fn tracks(top: &Path, folder: &str) -> bool {
+    let Ok(reader) = adlc_evidence::GitReader::open(top) else {
+        return false;
+    };
+    let mut command = reader.command();
+    command.args(["ls-files", "-z", "--", folder]);
+    adlc_evidence::git_output(&mut command, &[])
+        .is_ok_and(|output| output.status.success() && !output.stdout.is_empty())
 }
 
 /// The file operands of a check that only lists or tests files: `ls`, `stat`, or `test` and
@@ -189,6 +218,11 @@ mod tests {
             ("docs/evidence", true),
         ] {
             assert_eq!(evidence_path(path), evidence, "{path}");
+            assert_eq!(evidence_folder(path).is_some(), evidence, "{path}");
         }
+        assert_eq!(
+            evidence_folder(".omo/Evidence/run/a.png"),
+            Some(".omo/Evidence")
+        );
     }
 }
