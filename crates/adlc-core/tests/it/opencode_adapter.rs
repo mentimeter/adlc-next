@@ -884,17 +884,20 @@ fn opencode_done_waits_for_the_turns_other_calls() {
 /// null id, or stays silent lets writes pass and names its cause in the notice.
 #[test]
 fn opencode_broken_core_lets_writes_pass_and_names_its_cause() {
-    for mode in [
-        "exit",
-        "crash",
-        "refuse-start",
-        "junk",
-        "unknown-id",
-        "null-id",
-        "silent",
-    ] {
-        broken_core(mode);
-    }
+    // Each mode has its own repository and processes, so the modes run at the same time.
+    std::thread::scope(|s| {
+        for mode in [
+            "exit",
+            "crash",
+            "refuse-start",
+            "junk",
+            "unknown-id",
+            "null-id",
+            "silent",
+        ] {
+            s.spawn(move || broken_core(mode));
+        }
+    });
 }
 #[test]
 fn opencode_start_that_misses_its_limit_says_the_core_is_still_running() {
@@ -1799,8 +1802,8 @@ fn assert_lookup_timeout(reply: &Value) {
 fn opencode_stalled_session_lookup_denies_a_tool_call_without_the_core() {
     let Some(r) = fake_scaled_with(
         "valid",
-        1.0,
-        json!({"stallLookups":true}),
+        0.1,
+        json!({"stallLookups":true,"scaleSignals":true}),
         &[
             json!({"tool":"write","args":{"filePath":"src/lib.rs"},"deadline":8000}),
             json!({"kind":"core"}),
@@ -1945,7 +1948,7 @@ fn opencode_rejects_invalid_or_repeated_reply_budget_lines() {
 fn opencode_unannounced_done_uses_the_standard_preflight_limit() {
     let Some(r) = fake_scaled_with(
         "silent-done",
-        0.1,
+        0.01,
         json!({"realFirst":1}),
         &[
             json!({"args":{"action":"done"},"deadline":9000}),
@@ -2563,9 +2566,9 @@ fn opencode_fast_start_without_judge_gets_only_git_window() {
 #[test]
 fn opencode_queued_write_and_turn_get_deadlines_after_slow_done() {
     let Some(r) = fake_scaled_with(
-        "slow-done",
-        0.1,
-        json!({"firstReplyLatency":1500,"realFirst":1}),
+        "slow-done-short",
+        0.01,
+        json!({"firstReplyLatency":500,"realFirst":1}),
         &[
             json!({"kind":"queued-behind-done","turn":true,"deadline":12000}),
             json!({"kind":"timers"}),
@@ -2628,10 +2631,10 @@ fn opencode_done_waits_past_ten_seconds_for_an_admitted_write() {
     // The write takes 40 scaled seconds. Only the first timer, the first-answer wait, uses real time.
     let Some(r) = fake_scaled_with(
         "valid",
-        0.1,
-        json!({"firstReplyLatency":1500,"realFirst":1}),
+        0.01,
+        json!({"firstReplyLatency":500,"realFirst":1}),
         &[
-            json!({"kind":"slow-admitted-write","delay":4000,"deadline":7000}),
+            json!({"kind":"slow-admitted-write","delay":400,"deadline":7000}),
             json!({"kind":"timers"}),
         ],
     ) else {
@@ -2730,12 +2733,13 @@ fn opencode_forwards_an_answered_approval_prompt_and_shows_the_core_text() {
     let Some(r) = fake_scaled_with(
         "ok",
         1.0,
-        json!({"chatLatency":2500}),
+        json!({"chatLatency":1200}),
+        // Each approval child takes longer than the action's limit; its time is not counted.
         &[
-            json!({"tool":"question","args":approval_prompt(),"result":answered("Approve")}),
-            json!({"tool":"question","args":other,"result":answered("A")}),
-            json!({"tool":"question","args":approval_prompt(),"result":answered("Approve"),"status":"error"}),
-            json!({"tool":"read","args":{"filePath":"notes.md"},"result":answered("Approve")}),
+            json!({"tool":"question","args":approval_prompt(),"result":answered("Approve"),"deadline":1000}),
+            json!({"tool":"question","args":other,"result":answered("A"),"deadline":1000}),
+            json!({"tool":"question","args":approval_prompt(),"result":answered("Approve"),"status":"error","deadline":1000}),
+            json!({"tool":"read","args":{"filePath":"notes.md"},"result":answered("Approve"),"deadline":1000}),
         ],
     ) else {
         return;

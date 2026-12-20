@@ -70,6 +70,12 @@ globalThis.setTimeout = (callback, ms, ...args) => {
   return new ScaledTimer(() => callback(...args), ms);
 };
 globalThis.clearTimeout = timer => timer instanceof ScaledTimer ? timer.close() : nativeClear(timer);
+// With `scaleSignals`, an AbortSignal.timeout limit also runs on the scaled clock. Without it, that limit is real time.
+if (options.scaleSignals) AbortSignal.timeout = ms => {
+  const controller = new AbortController();
+  globalThis.setTimeout(() => controller.abort(new DOMException("The operation timed out.", "TimeoutError")), ms).unref?.();
+  return controller.signal;
+};
 // A scaled timer is due on the same clock as Date.now(). Node fires a native timer by a whole-millisecond clock
 // that is not the one Date.now() reads, so it can fire up to one real millisecond early. At a scale of 0.01 that
 // is 100 virtual milliseconds. The timer arms again until Date.now() reaches its due time.
