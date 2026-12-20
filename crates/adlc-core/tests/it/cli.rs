@@ -1781,6 +1781,66 @@ fn hook_stops_when_its_parent_dies() {
     assert!(gone, "the core kept running after its parent died");
 }
 
+#[cfg(unix)]
+#[test]
+fn hook_stops_when_its_parent_is_gone_before_it_starts() {
+    let repo = scratch_repo("cli-hook-born-orphan");
+    let fifo = repo.join("hook-in");
+    let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+    if !made.is_ok_and(|status| status.success()) {
+        return;
+    }
+    let seen = repo.join("parent-seen");
+    // The shell prints the pid of a subshell and exits. The subshell waits until the shell is gone,
+    // records its own parent, then becomes the core with a stdin that never ends.
+    let script = r#"
+sleep 20 2>/dev/null 1<> "$1" &
+outer=$$
+(
+  n=0
+  while kill -0 "$outer" 2>/dev/null && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n+1)); done
+  sh -c 'ps -o ppid= -p $PPID' > "$3" 2>/dev/null
+  exec "$2" hook stop < "$1" > /dev/null 2>&1
+) > /dev/null 2>&1 &
+echo $!
+"#;
+    let out = adlc_conformance::core::clean_command("sh")
+        .args(["-c", script, "sh"])
+        .arg(&fifo)
+        .arg(BIN)
+        .arg(&seen)
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    let pid = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    assert!(!pid.is_empty(), "no pid from the shell");
+    let alive = || {
+        std::process::Command::new("kill")
+            .args(["-0", &pid])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    };
+    let mut gone = false;
+    for _ in 0..150 {
+        if !alive() {
+            gone = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    if gone {
+        return;
+    }
+    let parent = std::fs::read_to_string(&seen).unwrap_or_default();
+    let _ = std::process::Command::new("kill").arg(&pid).status();
+    // Only a core that the reaper adopted has no parent left to wait for. A system with another
+    // reaper, or a ps that cannot name a parent, proves nothing here.
+    if parent.trim() == "1" {
+        panic!("the core kept running although its parent was gone when it started");
+    }
+}
+
 /// Runs `adlc-next start` as a Claude Code shell does, in a cloud session or not.
 fn start_in_claude_code(repo: &Path, cloud: bool) -> Value {
     let mut command = support::command();
