@@ -2079,8 +2079,11 @@ fn a_new_key_keeps_the_earlier_result_and_records_the_base() {
     assert!(!previous.exists());
 }
 
-// Use the full minimum per-mutant limit, not the two-second setup window above.
-// Only the selected mutant waits; all setup and earlier mutants finish normally.
+// The call's deadline is the minimum per-mutant limit, so the parked mutant can never
+// finish. Only the selected mutant waits; all setup and earlier mutants finish normally.
+// A command budget, as in `cut`, ends the parked mutant soon after it starts, so the call
+// does not wait out its whole deadline. The budget starts at the call's first test command,
+// so the earlier mutants share it. Four seconds leaves them room on a loaded runner.
 fn check_progress_through_real_path(reuse: bool) -> (Verdict, Value) {
     let fixture = DeadlineScenario::new();
     let top = &fixture.scenario.scratch.path;
@@ -2115,7 +2118,13 @@ fn check_progress_through_real_path(reuse: bool) -> (Verdict, Value) {
         cached.to_string(),
     )
     .unwrap();
+    let budget = CommandBudget::start(Duration::from_secs(4), top.join(".git/mutant-started"));
     let verdict = fixture.check(Duration::from_secs(60));
+    assert!(
+        budget.started().elapsed() < Duration::from_secs(8),
+        "the command budget, not the call's deadline, must end the parked mutant"
+    );
+    drop(budget);
     let result = fixture.scenario.report();
     assert!(top.join(".git/mutant-started").exists());
     assert_eq!(result["mutants"][0]["outcome"], "killed");
