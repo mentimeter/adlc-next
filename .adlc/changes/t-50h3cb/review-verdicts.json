@@ -1,9 +1,85 @@
 {
   "verdicts": [
     {
-      "id": "R1-tests-1",
+      "id": "R2-correctness-1",
+      "verdict": "dismissed",
+      "reason": "The claim that no production change in this run touches hook behavior is false. Commit 3fb0180a in this run's branch adds an early exit in stop_with_parent (crates/adlc-core/src/cli.rs:2224-2234) when the hook core starts with parent PID 1, and git diff 180df210..HEAD shows that hunk in the pull request diff. The new test in crates/adlc-core/tests/it/cli.rs:1786 starts `hook stop` after its parent is gone; without the 3fb0180a branch the core keeps waiting on stdin until the test's 15 s timeout and the test panics when the recorded parent is 1. Running the test on this host passed (1.29 s), confirming it observes the new branch. Removing the test would remove coverage of a production change that is in this run.",
+      "checked": {
+        "paths": [
+          "crates/adlc-core/tests/it/cli.rs",
+          "crates/adlc-core/src/cli.rs",
+          ".adlc/changes/t-50h3cb/spec.md"
+        ],
+        "commands": [
+          {
+            "command": "git show 3fb0180a",
+            "exit": 0
+          },
+          {
+            "command": "git diff 180df210..HEAD -- crates/adlc-core/src/cli.rs",
+            "exit": 0
+          },
+          {
+            "command": "cargo test --offline -p adlc-core --test it cli::hook_stops_when_its_parent_is_gone_before_it_starts -- --nocapture",
+            "exit": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": "R2-correctness-2",
       "verdict": "confirmed",
-      "reason": "In `yes_installs_an_older_main_build` (crates/adlc-core/tests/it/cli.rs:1600-1631), the loop mixes two terminal rows (`on_terminal = true`) and two non-terminal rows (`on_terminal = false`). The terminal branch at line 1615-1617 does `let Some(output) = bed.run_on_terminal(&args, \"\") else { return; };`. `run_on_terminal` returns `None` when `skip_without_program` cannot find a working `script` (crates/adlc-core/tests/it/cli.rs:1195-1202, crates/adlc-conformance/src/test_env.rs:478-484), which happens on Windows or any host without util-linux `script`. Because the first row (`main-yes-a`) is terminal, that `return` exits the entire test, so rows `main-yes-c` and `main-yes-d` never run. Those rows call `bed.run(&args)`, which uses `Command::output()` with stdin set to null and does not need `script`. The fix is narrow: skip only the current terminal row (e.g. `continue`) instead of returning from the test. Running the test on this macOS host (where `script` exists) passed, so the defect is the skipped coverage when `script` is absent, not a runtime failure here.",
+      "reason": "crates/adlc-core/tests/it/cli.rs:1802 records the parent with `sh -c 'ps -o ppid= -p $PPID'` and redirects errors to /dev/null, while line 1839 only panics when the recorded text is exactly \"1\". If $PPID is unset in the host's sh, ps fails, or a subreaper adopts the subshell, the file is empty or holds another PID; then a core that stays alive for the full timeout is killed at line 1836 and the test returns green, so the regression is not caught. On this macOS host `sh -c 'echo $PPID'` and `ps -o ppid= -p $PPID` worked, and the test passed in 1.29 s, but the assertion still accepts an empty or non-1 parent record as success.",
+      "checked": {
+        "paths": [
+          "crates/adlc-core/tests/it/cli.rs"
+        ],
+        "commands": [
+          {
+            "command": "sh -c 'echo PPID=$PPID; sh -c \"echo innerPPID=\\$PPID; ps -o ppid= -p \\$PPID\"'",
+            "exit": 0
+          },
+          {
+            "command": "cargo test --offline -p adlc-core --test it cli::hook_stops_when_its_parent_is_gone_before_it_starts -- --nocapture",
+            "exit": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": "R2-tests-1",
+      "verdict": "dismissed",
+      "reason": "The hook parent-lifecycle test does not cover the update --yes or stale-core requirements, but the finding's instruction to move it to the hook change it covers does not match the repository: the hook production change is commit 3fb0180a in this same run and branch, modifying stop_with_parent in crates/adlc-core/src/cli.rs:2224-2234, and it is part of git diff 180df210..HEAD. The test in crates/adlc-core/tests/it/cli.rs:1786 is therefore already alongside the production change it covers, and moving or removing it would leave that in-run production change without its regression test. Both hook tests ran and passed here (1.29 s and 1.30 s).",
+      "checked": {
+        "paths": [
+          "crates/adlc-core/tests/it/cli.rs",
+          "crates/adlc-core/src/cli.rs",
+          ".adlc/changes/t-50h3cb/spec.md"
+        ],
+        "commands": [
+          {
+            "command": "git show 3fb0180a --format=fuller --stat",
+            "exit": 0
+          },
+          {
+            "command": "git diff 180df210..HEAD --stat",
+            "exit": 0
+          },
+          {
+            "command": "cargo test --offline -p adlc-core --test it cli::hook_stops_when_its_parent_is_gone_before_it_starts -- --nocapture",
+            "exit": 0
+          },
+          {
+            "command": "cargo test --offline -p adlc-core --test it cli::hook_stops_when_its_parent_dies -- --nocapture",
+            "exit": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": "R2-tests-2",
+      "verdict": "confirmed",
+      "reason": "At crates/adlc-core/tests/it/cli.rs:1789-1792 a missing mkfifo binary or a failed mkfifo invocation makes the test return immediately, so the test passes without running any assertion, including in CI. This also contradicts crates/adlc-conformance/src/test_env.rs:11-12 and :430-438, which say a test that needs another program skips with skip or skip_without_program and never its own return, and that skip panics when CI is set so CI cannot hide lost coverage. The test should call skip_without_program or fail on a mkfifo setup failure.",
       "checked": {
         "paths": [
           "crates/adlc-core/tests/it/cli.rs",
@@ -11,15 +87,27 @@
         ],
         "commands": [
           {
-            "command": "cargo nextest run -p adlc-core yes_installs_an_older_main_build",
+            "command": "which mkfifo",
             "exit": 0
           },
           {
-            "command": "git status --short && git log --oneline -5",
+            "command": "cargo test --offline -p adlc-core --test it cli::hook_stops_when_its_parent_is_gone_before_it_starts -- --nocapture",
             "exit": 0
-          },
+          }
+        ]
+      }
+    },
+    {
+      "id": "R2-tests-3",
+      "verdict": "confirmed",
+      "reason": "In crates/adlc-core/tests/it/cli.rs:1796-1806 the subshell's output is discarded to /dev/null, including exec errors, and when the printed PID vanishes the loop at :1824-1834 returns success at :1832 without reading parent-seen or checking how the process exited. A launch failure or an immediate exit of the core also makes the PID vanish and passes the test without proving the core ran the hook or started after reparenting. If the PID stays alive through the timeout, the test kills it and only panics when parent-seen trims to exactly \"1\" at :1839, so a missing or non-1 parent record passes in silence. The local run passed in 1.29 s, exiting in the gone branch, so the test never verified the recorded parent or the hook's exit status.",
+      "checked": {
+        "paths": [
+          "crates/adlc-core/tests/it/cli.rs"
+        ],
+        "commands": [
           {
-            "command": "git log --oneline -3 -- crates/adlc-core/tests/it/cli.rs && git show --stat 43e48618 | head -20",
+            "command": "cargo test --offline -p adlc-core --test it cli::hook_stops_when_its_parent_is_gone_before_it_starts -- --nocapture",
             "exit": 0
           }
         ]
