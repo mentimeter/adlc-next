@@ -379,39 +379,65 @@ impl Report {
                 report.added_packages = added_packages(top, &base, commit, &report.files);
             }
         }
-        for (_, bytes) in adlc_evidence::read_chain(top, run).unwrap_or_default() {
-            if let Ok(statement) = serde_json::from_slice::<adlc_evidence::Statement>(&bytes) {
-                if report.visual.is_none()
-                    && statement.predicate.step == adlc_evidence::visual::VISUAL_EVIDENCE
-                {
-                    report.visual = statement
-                        .predicate
-                        .evidence
-                        .iter()
-                        .find(|entry| entry.name == adlc_evidence::visual::VISUAL_EVIDENCE)
-                        .and_then(|entry| adlc_evidence::read_evidence(top, run, entry).ok()?)
-                        .and_then(|bytes| {
-                            serde_json::from_slice::<adlc_evidence::visual::VisualEvidence>(&bytes)
-                                .ok()
-                        })
-                        .filter(|record| record.shape_problem().is_none());
-                }
-                // A `test-first` that passed without a failing test says so (contract §6,
-                // "`test-first` after `build`").
-                let no_proof = statement
+        let statements: Vec<adlc_evidence::Statement> = adlc_evidence::read_chain(top, run)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(_, bytes)| serde_json::from_slice(&bytes).ok())
+            .collect();
+        let boundary = adlc_evidence::after_base_move(
+            statements
+                .iter()
+                .map(|statement| statement.predicate.step.as_str()),
+        );
+        let latest_mutation = statements
+            .iter()
+            .enumerate()
+            .skip(boundary)
+            .rfind(|(_, statement)| statement.predicate.step == "mutation")
+            .map(|(index, _)| index);
+        for (index, statement) in statements.into_iter().enumerate() {
+            if report.visual.is_none()
+                && statement.predicate.step == adlc_evidence::visual::VISUAL_EVIDENCE
+            {
+                report.visual = statement
                     .predicate
                     .evidence
                     .iter()
-                    .any(|entry| entry.name == "no-test-proof");
-                let result = match statement.predicate.result {
-                    adlc_evidence::StepResult::Pass if no_proof => "pass, no failing test needed",
-                    adlc_evidence::StepResult::Pass => "pass",
-                    adlc_evidence::StepResult::Fail => "fail",
-                    adlc_evidence::StepResult::NeedsAttention => "needs attention",
-                    adlc_evidence::StepResult::NotRun { .. } => "not run",
-                };
-                report.steps.push((statement.predicate.step, result.into()));
+                    .find(|entry| entry.name == adlc_evidence::visual::VISUAL_EVIDENCE)
+                    .and_then(|entry| adlc_evidence::read_evidence(top, run, entry).ok()?)
+                    .and_then(|bytes| {
+                        serde_json::from_slice::<adlc_evidence::visual::VisualEvidence>(&bytes).ok()
+                    })
+                    .filter(|record| record.shape_problem().is_none());
             }
+            // A `test-first` that passed without a failing test says so (contract §6,
+            // "`test-first` after `build`").
+            let no_proof = statement
+                .predicate
+                .evidence
+                .iter()
+                .any(|entry| entry.name == "no-test-proof");
+            let tool_error = statement
+                .predicate
+                .evidence
+                .iter()
+                .any(|entry| entry.name == adlc_evidence::MUTATION_TOOL_ERROR_EVIDENCE);
+            let result = match statement.predicate.result {
+                adlc_evidence::StepResult::Pass if no_proof => "pass, no failing test needed",
+                adlc_evidence::StepResult::Pass => "pass",
+                adlc_evidence::StepResult::Fail => "fail",
+                adlc_evidence::StepResult::NeedsAttention => "needs attention",
+                adlc_evidence::StepResult::NotRun { .. }
+                    if tool_error && latest_mutation == Some(index) =>
+                {
+                    "incomplete (ADLC tool error)"
+                }
+                adlc_evidence::StepResult::NotRun { .. } if tool_error => {
+                    "incomplete in an earlier attempt (ADLC tool error)"
+                }
+                adlc_evidence::StepResult::NotRun { .. } => "not run",
+            };
+            report.steps.push((statement.predicate.step, result.into()));
         }
         report.caveats = super::guide::check_caveats(top, dir, run);
         if let Ok(state) = crate::state::load_from_dir(dir, run) {

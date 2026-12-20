@@ -756,8 +756,13 @@ fn mutation(ctx: &CheckCtx) -> Outcome {
     check_outcome(
         ctx,
         "mutation",
-        |pack| match adlc_packs::mutation::check_with_totals(pack) {
-            Ok(totals) => Outcome::MutationPassed { totals },
+        |pack| match adlc_packs::mutation::check_with_outcome(pack) {
+            Ok(adlc_packs::mutation::MutationOutcome::Passed(totals)) => {
+                Outcome::MutationPassed { totals }
+            }
+            Ok(adlc_packs::mutation::MutationOutcome::ToolError(error)) => {
+                Outcome::MutationToolError(error)
+            }
             Err(verdict) => pack_outcome(verdict),
         },
     )

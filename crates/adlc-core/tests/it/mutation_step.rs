@@ -1,5 +1,8 @@
 use crate::support;
-use adlc_core::engine::FLAIL_LIMIT;
+use adlc_core::{
+    engine::FLAIL_LIMIT,
+    steps::{CheckCtx, Outcome, Step, StepTable},
+};
 use serde_json::{Value, json};
 use support::model::assert_refusal;
 use support::scenario::Scenario;
@@ -27,6 +30,49 @@ fn prepared_with_files(label: &str, files: &[(&str, &str)]) -> Scenario {
     assert_eq!(s.done()["step"], "static-checks");
     assert_eq!(s.done()["step"], "mutation");
     s
+}
+
+fn synthetic_mutation_check(ctx: &CheckCtx) -> Outcome {
+    use adlc_evidence::{
+        MUTATION_TOOL_ERROR_REASON, MUTATION_TOOL_ERROR_SCHEMA, MutationToolError,
+        MutationToolErrorKind, MutationToolErrorStage,
+    };
+
+    if !ctx.on_done {
+        return Outcome::Continue;
+    }
+    let case = std::fs::read_to_string(ctx.state_dir.join("synthetic-mutation-case")).unwrap();
+    match case.as_str() {
+        "test failure" | "lint failure" | "surviving mutant" => Outcome::NotReady {
+            message: case,
+            next: "Fix the failure, then call done.".into(),
+        },
+        _ => Outcome::MutationToolError(MutationToolError {
+            schema: MUTATION_TOOL_ERROR_SCHEMA.into(),
+            kind: MutationToolErrorKind::BuiltinMutatorInit,
+            stage: if case == "pack asset" {
+                MutationToolErrorStage::PackAsset
+            } else {
+                MutationToolErrorStage::MutatorLoad
+            },
+            pack: if case == "unknown pack" {
+                "unknown"
+            } else {
+                "rust"
+            }
+            .into(),
+            attempts: 2,
+            reason: MUTATION_TOOL_ERROR_REASON.into(),
+            tree: if case == "stale tree" {
+                "0".repeat(40)
+            } else {
+                support::git(ctx.top, &["rev-parse", "HEAD^{tree}"])
+            },
+            restoration_verified: case != "restoration not verified",
+            prior_completed: 1,
+            prior_pending: 2,
+        }),
+    }
 }
 
 fn flip_tests_required(s: &Scenario) -> (std::path::PathBuf, Vec<u8>) {
@@ -601,4 +647,87 @@ fn changed_code_without_mutants_asks_before_mutation_continues_as_not_run() {
     let done = s.done();
     assert_eq!(done["ok"], true, "{done}");
     assert!(done["step"].is_null(), "{done}");
+
+    // A confirmed tool error is distinct from both a no-mutant result and a failed check.
+    for (name, advances) in [
+        ("pack asset", true),
+        ("mutator load", true),
+        ("test failure", false),
+        ("lint failure", false),
+        ("surviving mutant", false),
+        ("stale tree", false),
+        ("restoration not verified", false),
+        ("unknown pack", false),
+    ] {
+        let repo = support::scratch_repo("synthetic-mutation-outcome");
+        std::fs::create_dir_all(repo.join(".adlc")).unwrap();
+        std::fs::write(
+            repo.join(".adlc/config.json"),
+            r#"{"signing":{"mode":"unsigned"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            repo.join(".gitignore"),
+            ".adlc/*\n!/.adlc/changes/\n!/.adlc/changes/**\n",
+        )
+        .unwrap();
+        support::git(&repo, &["add", "-f", ".adlc/config.json", ".gitignore"]);
+        support::git(&repo, &["commit", "-qm", "Synthetic policy"]);
+        let table = StepTable::new(vec![
+            Step {
+                id: "mutation",
+                instruction: "Call done.",
+                may_write: &[],
+                why: "Check the mutation result.",
+                check: synthetic_mutation_check,
+                dispatch: None,
+            },
+            Step {
+                id: "after",
+                instruction: "Continue.",
+                may_write: &[],
+                why: "Check that the run advances.",
+                check: |_| Outcome::Continue,
+                dispatch: None,
+            },
+        ])
+        .unwrap();
+        let engine = support::held_engine(repo.path.clone(), table);
+        let call = |op| {
+            support::handle(
+                &engine,
+                &json!({"op":op,"session":"mutation-outcome","request":"Edit a synthetic note"}),
+            )
+        };
+        let started = call("start");
+        assert_eq!(started["step"], "mutation", "{name}: {started}");
+        let run = started["run"].as_str().unwrap();
+        let dir = repo.join(".git/adlc-next/runs").join(run);
+        std::fs::write(dir.join("synthetic-mutation-case"), name).unwrap();
+        let reply = call("done");
+        if advances {
+            assert_eq!(reply["ok"], true, "{name}: {reply}");
+            assert_eq!(reply["step"], "after", "{name}: {reply}");
+            assert_eq!(reply["waitingFor"], "agent", "{name}: {reply}");
+            assert!(
+                reply["questions"].is_null() || reply["questions"] == json!([]),
+                "{name}: {reply}"
+            );
+            let notice = reply["notice"].as_str().unwrap().to_lowercase();
+            assert!(
+                notice.contains("incomplete")
+                    || notice.contains("did not complete")
+                    || notice.contains("not complete"),
+                "{name}: {reply}"
+            );
+            assert!(
+                !reply.to_string().to_lowercase().contains("mutation passed"),
+                "{name}: {reply}"
+            );
+        } else {
+            assert_eq!(reply["ok"], false, "{name}: {reply}");
+            let next = call("next");
+            assert_eq!(next["step"], "mutation", "{name}: {next}");
+        }
+    }
 }

@@ -116,6 +116,69 @@ fn subject_digest_shapes_and_head_binding() {
         };
         let head = st.subject[0].digest.clone();
         check_statements(TICKET, &[bytes(&st)], Some(&head)).unwrap();
+        let mut mutation = st.clone();
+        mutation.predicate.step = "mutation".into();
+        mutation.predicate.result = StepResult::NotRun {
+            reason: MUTATION_TOOL_ERROR_REASON.into(),
+        };
+        mutation.predicate.evidence = vec![EvidenceRef {
+            name: MUTATION_TOOL_ERROR_EVIDENCE.into(),
+            digest: format!("sha256:{}", "a".repeat(64)),
+        }];
+        let record = serde_json::json!({
+            "schema":"adlc.mutation-tool-error/1","kind":"builtin-mutator-init",
+            "stage":"pack-asset","pack":"rust","attempts":2,"reason":MUTATION_TOOL_ERROR_REASON,
+            "tree":head.git_tree,"restorationVerified":true,"priorCompleted":0,"priorPending":1
+        });
+        for (case, field, value, valid) in [
+            ("pack asset", "stage", serde_json::json!("pack-asset"), true),
+            (
+                "mutator load",
+                "stage",
+                serde_json::json!("mutator-load"),
+                true,
+            ),
+            ("unknown stage", "stage", serde_json::json!("run"), false),
+            ("unknown kind", "kind", serde_json::json!("timeout"), false),
+            ("schema", "schema", serde_json::json!("other"), false),
+            ("reason", "reason", serde_json::json!("other"), false),
+            ("unknown field", "extra", serde_json::json!(true), false),
+            ("attempts", "attempts", serde_json::json!(3), false),
+            (
+                "unsafe",
+                "restorationVerified",
+                serde_json::json!(false),
+                false,
+            ),
+            ("path", "pack", serde_json::json!("../rust"), false),
+            ("empty", "pack", serde_json::json!(""), false),
+            ("long", "pack", serde_json::json!("a".repeat(65)), false),
+            ("tree", "tree", serde_json::json!("a".repeat(width)), false),
+        ] {
+            let mut edited = record.clone();
+            edited[field] = value;
+            let accepted = serde_json::from_value::<MutationToolError>(edited)
+                .is_ok_and(|error| error.matches_statement(&mutation));
+            assert_eq!(accepted, valid, "{case} ({width})");
+        }
+        for case in ["duplicate", "mixed", "wrong reason"] {
+            let mut bad = mutation.clone();
+            let mut extra = bad.predicate.evidence[0].clone();
+            if case == "wrong reason" {
+                bad.predicate.result = StepResult::NotRun {
+                    reason: "other".into(),
+                };
+            } else {
+                if case == "mixed" {
+                    extra.name = "mutation".into();
+                }
+                bad.predicate.evidence.push(extra);
+            }
+            assert!(
+                check_statements(TICKET, &[bytes(&bad)], None).is_err(),
+                "{case}"
+            );
+        }
         for field in ["commit", "tree", "patch"] {
             let mut bad = st.clone();
             let digest = &mut bad.subject[0].digest;

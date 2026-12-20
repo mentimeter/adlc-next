@@ -148,6 +148,8 @@ pub enum Outcome {
     MutationPassed {
         totals: serde_json::Value,
     },
+    /// Mutation did not complete because a confirmed ADLC tool error stopped it.
+    MutationToolError(adlc_evidence::MutationToolError),
     Continue,
     /// A dispatched role has not written its output yet. Adds no try.
     Waiting {
@@ -666,6 +668,19 @@ pub fn builtin() -> StepTable {
     table.steps.push(minimal_step());
     table.steps.push(crate::pull_request_step::step());
     table.named("builtin")
+}
+
+/// Use the built-in signal-driven table with a fixture's mutation check.
+#[cfg(feature = "fixture-tables")]
+pub fn builtin_with_mutation_check(check: fn(&CheckCtx) -> Outcome) -> StepTable {
+    let mut table = builtin();
+    table
+        .steps
+        .iter_mut()
+        .find(|step| step.id == "mutation")
+        .expect("the built-in table has a mutation step")
+        .check = check;
+    table
 }
 
 /// Isolate build scenarios from planning, without bypassing the workflow engine.

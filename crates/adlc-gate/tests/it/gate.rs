@@ -4500,18 +4500,148 @@ fn not_run_step_without_a_waiver_fails_enforce_and_warns() {
     let r = f.report(Mode::Warn);
     assert_eq!(r.verdict, Verdict::Warn, "{}", r.text);
     assert!(r.text.contains("no person waived it"), "{}", r.text);
+
+    for (case, expected) in [
+        ("mutator-load", Verdict::Pass),
+        ("pack-asset", Verdict::Pass),
+        ("actor: person", Verdict::Fail),
+        ("actor: policy", Verdict::Fail),
+        ("actor: express", Verdict::Fail),
+        ("actor: unknown", Verdict::Fail),
+        ("actor: missing", Verdict::Fail),
+        ("actor: duplicate", Verdict::Fail),
+        ("reason only", Verdict::Fail),
+        ("missing blob", Verdict::Fail),
+        ("wrong tree", Verdict::Fail),
+        ("invalid with waiver", Verdict::Fail),
+        ("stage object", Verdict::Fail),
+        ("unknown pack", Verdict::Fail),
+        ("one attempt", Verdict::Fail),
+        ("unsigned", Verdict::Fail),
+        ("stale patch with waiver", Verdict::Fail),
+        ("later not-run", Verdict::Fail),
+        ("later pass", Verdict::Pass),
+        ("other failure", Verdict::Fail),
+    ] {
+        let f = Fixture::standard();
+        let mut steps = STEPS.to_vec();
+        match case {
+            "later not-run" | "later pass" => steps.insert(4, "mutation"),
+            "stale patch with waiver" | "invalid with waiver" => steps.insert(4, WAIVER_STEP),
+            _ => {}
+        }
+        f.chain_steps(&steps[..3], true, |_, _| {});
+        f.chain_steps(&["mutation"], case != "unsigned", |_, st| {
+            if case == "stale patch with waiver" {
+                st.subject[0].digest = subject(&f.repo.0, &f.first, Some(&f.base)).unwrap();
+            }
+            mutation_tool_error(&f, st, case);
+        });
+        f.chain_steps(&steps[4..], true, |_, st| {
+            match st.predicate.step.as_str() {
+                WAIVER_STEP => st.predicate.evidence.push(
+                    waiver_target(&f.repo.0, ID, "mutation")
+                        .unwrap()
+                        .unwrap()
+                        .evidence,
+                ),
+                "mutation" if case == "later not-run" => {
+                    st.predicate.result = StepResult::NotRun {
+                        reason: NOT_RUN_REASON.into(),
+                    };
+                }
+                "review" if case == "other failure" => st.predicate.result = StepResult::Fail,
+                _ => {}
+            }
+        });
+        if let Some(actor) = case.strip_prefix("actor: ") {
+            let trailer = match actor {
+                "missing" => String::new(),
+                "duplicate" => "Adlc-Actor: run\nAdlc-Actor: person\n".into(),
+                other => format!("Adlc-Actor: {other}\n"),
+            };
+            rewrite_actor(&f, "mutation", "run", &trailer);
+        }
+        let report = f.report(Mode::Enforce);
+        assert_eq!(report.verdict, expected, "{case}: {}", report.text);
+        if case == "invalid with waiver" || case.starts_with("actor: ") {
+            assert!(
+                report.text.contains("mutation-tool-error evidence")
+                    && !report.text.contains("waived it")
+                    && !report.text.contains("approve --waive"),
+                "{}",
+                report.text
+            );
+        }
+        let notice = report.text.contains(
+            "Mutation did not complete: ADLC could not initialize its built-in mutation engine.",
+        );
+        assert_eq!(
+            notice,
+            matches!(
+                case,
+                "mutator-load" | "pack-asset" | "other failure" | "stale patch with waiver"
+            ),
+            "{case}: {}",
+            report.text
+        );
+        if notice {
+            assert!(
+                !report.text.contains("Mutation passed") && !report.text.contains("waived it"),
+                "{case}: {}",
+                report.text
+            );
+        }
+    }
 }
 
-/// Rewrites the actor trailer of the waiver commit and rebuilds the ref above it.
-fn forge_waiver_actor(f: &Fixture, actor: &str) {
+fn mutation_tool_error(f: &Fixture, st: &mut Statement, case: &str) {
+    let reason = "ADLC could not initialize its built-in mutation engine.";
+    st.predicate.result = StepResult::NotRun {
+        reason: reason.into(),
+    };
+    if case == "reason only" {
+        return;
+    }
+    let mut value = json!({
+        "schema":"adlc.mutation-tool-error/1", "kind":"builtin-mutator-init",
+        "stage":"mutator-load", "pack":"rust", "attempts":2, "reason":reason,
+        "tree":st.subject[0].digest.git_tree, "restorationVerified":true,
+        "priorCompleted":3, "priorPending":2
+    });
+    match case {
+        "pack-asset" => value["stage"] = json!("pack-asset"),
+        "wrong tree" => value["tree"] = json!("b".repeat(40)),
+        "invalid with waiver" => value["restorationVerified"] = json!(false),
+        "stage object" => value["stage"] = json!({"mutator-load": null}),
+        "unknown pack" => value["pack"] = json!("synthetic-pack"),
+        "one attempt" => value["attempts"] = json!(1),
+        _ => {}
+    }
+    let mut evidence = put_evidence(
+        &f.repo.0,
+        ID,
+        EvidenceKind::TestOutput,
+        value.to_string().as_bytes(),
+    )
+    .unwrap();
+    evidence.name = "mutation-tool-error".into();
+    if case == "missing blob" {
+        evidence.digest = format!("sha256:{}", "f".repeat(64));
+    }
+    st.predicate.evidence.push(evidence);
+}
+
+/// Rewrites the actor trailer of a statement and rebuilds the ref above it.
+fn rewrite_actor(f: &Fixture, step: &str, original: &str, trailer: &str) {
     let entries = read_chain(&f.repo.0, ID).unwrap();
     let mut parent: Option<String> = None;
     for (commit, bytes) in entries {
         let st: Statement = serde_json::from_slice(&bytes).unwrap();
         let raw =
             String::from_utf8(git_bytes(&f.repo.0, &["cat-file", "commit", &commit], &[])).unwrap();
-        let mut raw = if st.predicate.step == WAIVER_STEP {
-            raw.replace("Adlc-Actor: person\n", &format!("Adlc-Actor: {actor}\n"))
+        let mut raw = if st.predicate.step == step {
+            raw.replace(&format!("Adlc-Actor: {original}\n"), trailer)
                 .replace("Adlc-Approval-Source: terminal\n", "")
         } else {
             raw
@@ -4549,7 +4679,7 @@ fn a_waiver_not_written_by_a_person_waives_nothing() {
         f.chain_steps(&not_run_review_steps(&[WAIVER_STEP]), true, |_, st| {
             not_run_review(&f, st)
         });
-        forge_waiver_actor(&f, actor);
+        rewrite_actor(&f, WAIVER_STEP, "person", &format!("Adlc-Actor: {actor}\n"));
         let r = f.report(Mode::Enforce);
         assert_eq!(r.verdict, Verdict::Fail, "{actor}: {}", r.text);
         assert!(
@@ -4659,6 +4789,9 @@ fn an_eval_waiver_passes_only_an_eval_gate() {
             }];
         }
         not_run_review(&f, &mut st);
+        if step == "mutation" {
+            mutation_tool_error(&f, &mut st, "mutator-load");
+        }
         append_local(&f.repo.0, ID, st, &eval).unwrap();
     }
     let verify_eval = |allow_eval| {
@@ -4678,6 +4811,11 @@ fn an_eval_waiver_passes_only_an_eval_gate() {
     };
     let report = verify_eval(true);
     assert_eq!(report.verdict, Verdict::Eval, "{}", report.text);
+    assert!(
+        report.text.contains("Mutation did not complete:"),
+        "{}",
+        report.text
+    );
     assert!(
         report
             .text

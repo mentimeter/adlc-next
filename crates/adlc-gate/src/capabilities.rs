@@ -15,6 +15,7 @@ pub(crate) fn check(
     run: &str,
     statements: &[Statement],
     secret: &Secret,
+    mutation_incomplete: bool,
 ) -> Vec<String> {
     let passing = || {
         statements
@@ -37,13 +38,24 @@ pub(crate) fn check(
     }
     for statement in passing() {
         for value in &statement.predicate.missing_capabilities {
-            let line = capability(value, statement, secret);
+            let line = if mutation_incomplete && value == "fix-review" {
+                "A fixer changed code after the last reviewer round. No reviewer read the fix. The build and static checks ran on it.".into()
+            } else {
+                capability(value, statement, secret)
+            };
             if !lines.contains(&line) {
                 lines.push(line);
             }
         }
     }
-    lines.extend(no_mutants(reader, top, run, statements));
+    if mutation_incomplete {
+        lines.push(format!(
+            "Mutation did not complete: {}",
+            adlc_evidence::MUTATION_TOOL_ERROR_REASON
+        ));
+    } else {
+        lines.extend(no_mutants(reader, top, run, statements));
+    }
     lines
 }
 

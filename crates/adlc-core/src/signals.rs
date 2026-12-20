@@ -3040,6 +3040,73 @@ fn checked_build_tree(repo: &Repo, st: &RunState) -> Result<Option<String>, Refu
     checked_tree(repo, st, false)
 }
 
+/// An incomplete mutation cannot extend the trees that build and static checks proved.
+fn mutation_rebuild_needed(repo: &Repo, st: &RunState) -> Result<bool, Refusal> {
+    let entries = adlc_evidence::checked_chain(&repo.top, &st.run)
+        .map_err(|e| Refusal::new("evidence", e.message, e.next))?;
+    let statements = entries
+        .iter()
+        .map(|(_, bytes)| {
+            serde_json::from_slice::<adlc_evidence::Statement>(bytes).map_err(failure)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let Some(mutation) = statements.last() else {
+        return Ok(false);
+    };
+    let Some(entry) = mutation
+        .predicate
+        .evidence
+        .iter()
+        .find(|entry| entry.name == adlc_evidence::MUTATION_TOOL_ERROR_EVIDENCE)
+    else {
+        return Ok(false);
+    };
+    let Ok(bytes) = step_evidence_bytes(&repo.top, &st.run, entry) else {
+        return Ok(false);
+    };
+    let Ok(record) = serde_json::from_slice::<adlc_evidence::MutationToolError>(&bytes) else {
+        return Ok(false);
+    };
+    if !record.matches_statement(mutation)
+        || serde_json::from_slice::<Value>(&bytes).ok() != serde_json::to_value(&record).ok()
+        || !test_packs()?
+            .iter()
+            .any(|pack| pack.id == record.pack && pack.rules.is_some() && !pack.grammars.is_empty())
+    {
+        return Ok(false);
+    }
+    let Some(current) = head(&repo.top)? else {
+        return Ok(true);
+    };
+    if review_trees_differ(repo, st, &record.tree, &current)? {
+        return Ok(true);
+    }
+    // A base move invalidates checks from before its boundary.
+    let since_move = statements
+        .iter()
+        .rposition(|statement| statement.predicate.step == "base-move")
+        .map_or(&statements[..], |at| &statements[at + 1..]);
+    for step in ["build", "static-checks"] {
+        let checked = since_move
+            .iter()
+            .rev()
+            .find(|statement| statement.predicate.step == step);
+        let Some(tree) = checked
+            .filter(|statement| statement.predicate.result == adlc_evidence::StepResult::Pass)
+            .and_then(|statement| match statement.subject.as_slice() {
+                [subject] if subject.name == "change" => Some(subject.digest.git_tree.as_str()),
+                _ => None,
+            })
+        else {
+            return Ok(true);
+        };
+        if review_trees_differ(repo, st, tree, &current)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn checked_tree(
     repo: &Repo,
     st: &RunState,
@@ -3101,8 +3168,6 @@ fn mutation_static_base(
     st: &RunState,
     statement: &adlc_evidence::Statement,
 ) -> Result<Option<String>, ()> {
-    use std::io::Read;
-    use std::process::Stdio;
     let Some(entry) = statement
         .predicate
         .evidence
@@ -3111,16 +3176,28 @@ fn mutation_static_base(
     else {
         return Ok(None);
     };
+    let bytes = step_evidence_bytes(&repo.top, &st.run, entry)?;
+    let value: Value = serde_json::from_slice(&bytes).map_err(|_| ())?;
+    Ok(value["staticCheckBase"].as_str().map(str::to_owned))
+}
+
+pub(crate) fn step_evidence_bytes(
+    top: &Path,
+    run: &str,
+    entry: &adlc_evidence::EvidenceRef,
+) -> Result<Vec<u8>, ()> {
+    use std::io::Read;
+    use std::process::Stdio;
     let hex = entry.digest.strip_prefix("sha256:").ok_or(())?;
     if hex.len() != 64 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(());
     }
     let path = format!(
         "refs/adlc/evidence/{}/{}:sha256/{hex}",
-        adlc_evidence::shard(&st.run),
-        st.run
+        adlc_evidence::shard(run),
+        run
     );
-    let mut child = adlc_evidence::git_read_command(&repo.top)
+    let mut child = adlc_evidence::git_read_command(top)
         .map_err(|_| ())?
         .args(["show", &path])
         .stdout(Stdio::piped())
@@ -3134,6 +3211,9 @@ fn mutation_static_base(
         .ok_or(())?
         .take(65_537)
         .read_to_end(&mut bytes);
+    if read.is_err() || bytes.len() > 65_536 {
+        let _ = child.kill();
+    }
     let status = child.wait().map_err(|_| ())?;
     if read.is_err()
         || !status.success()
@@ -3142,8 +3222,7 @@ fn mutation_static_base(
     {
         return Err(());
     }
-    let value: Value = serde_json::from_slice(&bytes).map_err(|_| ())?;
-    Ok(value["staticCheckBase"].as_str().map(str::to_owned))
+    Ok(bytes)
 }
 
 fn review_trees_differ(
@@ -3465,7 +3544,9 @@ pub(crate) fn after_with_eval(
             .iter()
             .take(st.open + 1)
             .any(|id| id == "build");
-    let rebuild = if step == "static-checks" && build_after_review(&run.derived.steps, st.open) {
+    let rebuild = if step == "mutation" {
+        mutation_rebuild_needed(repo, st)?
+    } else if step == "static-checks" && build_after_review(&run.derived.steps, st.open) {
         // Mutation requires the implementation from build. Refresh it before
         // mutation starts, rather than relying on the earlier review to close.
         match (checked_build_tree(repo, st)?, head(&repo.top)?) {
@@ -3475,6 +3556,18 @@ pub(crate) fn after_with_eval(
     } else {
         review_rebuild_needed(repo, st, &dir, step, &run.derived.steps)?
     };
+    if step == "mutation"
+        && rebuild
+        && ["build", "static-checks", "mutation"]
+            .iter()
+            .any(|required| !derived.steps.iter().any(|step| step == required))
+    {
+        return Err(Refusal::new(
+            "signals-state",
+            "An incomplete mutation needs build and static checks on the current tree, but the schedule cannot repeat them.",
+            "Restore a step table that can run build, static-checks and mutation, then call done.",
+        ));
+    }
     run.derived.steps = adlc_signals::steps::reschedule_with_build(
         &run.derived.steps,
         st.open,
@@ -3594,7 +3687,10 @@ pub(crate) fn after_with_eval(
                     "Wait for the dispatched role's output, then call done.",
                 ));
             }
-            Outcome::Ask { .. } | Outcome::Continue | Outcome::PullRequestHeld => {
+            Outcome::Ask { .. }
+            | Outcome::Continue
+            | Outcome::PullRequestHeld
+            | Outcome::MutationToolError(_) => {
                 return Err(Refusal::new(
                     "not-ready",
                     "The build preparation needs a decision.",
@@ -3971,6 +4067,255 @@ mod planted_tests {
                 tests_required(&repo.0, run, &dir).unwrap(),
                 "chain {step} must retain the requirement"
             );
+        }
+
+        // Each row records build and static checks, then the just-completed mutation.
+        // The result decides whether the next schedule must repeat all three checks.
+        for (name, built_late, checked_late, change, evidence, trailing, expected) in [
+            ("both-stale", false, false, "test", "valid", false, true),
+            ("build-stale", false, true, "test", "valid", false, true),
+            ("static-stale", true, false, "test", "valid", false, true),
+            ("both-current", true, true, "test", "valid", false, false),
+            ("missing-static", true, true, "test", "valid", false, true),
+            ("static-not-run", true, true, "test", "valid", false, true),
+            ("code-stale", false, false, "code", "valid", false, true),
+            ("head-moved", true, true, "head-moved", "valid", false, true),
+            (
+                "unknown-pack",
+                false,
+                false,
+                "test",
+                "unknown-pack",
+                false,
+                false,
+            ),
+            (
+                "wrong-tree",
+                false,
+                false,
+                "test",
+                "wrong-tree",
+                false,
+                false,
+            ),
+            (
+                "run-data-only",
+                false,
+                false,
+                "run-data",
+                "valid",
+                false,
+                false,
+            ),
+            (
+                "ordinary-not-run",
+                false,
+                false,
+                "test",
+                "ordinary",
+                false,
+                false,
+            ),
+            (
+                "missing-blob",
+                false,
+                false,
+                "test",
+                "missing",
+                false,
+                false,
+            ),
+            (
+                "invalid-record",
+                false,
+                false,
+                "test",
+                "invalid",
+                false,
+                false,
+            ),
+            ("older-mutation", false, false, "test", "valid", true, false),
+        ] {
+            let repo = fixture::Repo::new();
+            let engine = crate::engine::Engine::new(repo.0.clone(), crate::steps::stubs());
+            let started = engine.handle(
+                &json!({"session":"mutation-rebuild", "op":"start", "request":"Synthetic change"}),
+            );
+            let run = started["run"].as_str().unwrap();
+            let discovered = crate::git::discover(&repo.0).unwrap();
+            let st = state::load(&discovered.common_dir, run).unwrap();
+            let before = repo.head();
+            let path = if change == "run-data" {
+                let path = format!(".adlc/changes/{}/mutation.json", st.folder());
+                let folder = repo.0.join(&path).parent().unwrap().to_path_buf();
+                std::fs::create_dir_all(&folder).unwrap();
+                std::fs::write(folder.join("ticket.json"), json!({"id": run}).to_string()).unwrap();
+                fixture::git(
+                    &repo.0,
+                    &["add", folder.join("ticket.json").to_str().unwrap()],
+                );
+                path
+            } else if change == "code" {
+                "source.js".into()
+            } else {
+                "added.test.js".into()
+            };
+            let after = repo.commit(&path, "synthetic test\n");
+            let statement = |step: &str, commit: &str, result| adlc_evidence::Statement {
+                _type: adlc_evidence::STATEMENT_TYPE.into(),
+                predicate_type: adlc_evidence::PREDICATE_TYPE.into(),
+                subject: vec![adlc_evidence::Subject {
+                    name: "change".into(),
+                    digest: adlc_evidence::subject(&repo.0, commit, None).unwrap(),
+                }],
+                predicate: adlc_evidence::Predicate {
+                    ticket: run.into(),
+                    step: step.into(),
+                    eval: false,
+                    result,
+                    signals: vec![],
+                    reviewers: vec![],
+                    missing_capabilities: vec![],
+                    evidence: vec![],
+                    tool: adlc_evidence::Tool {
+                        version: "test".into(),
+                        policy: None,
+                    },
+                    previous: None,
+                    time: "2026-01-01T00:00:00Z".into(),
+                },
+            };
+            for (step, commit) in [
+                ("build", if built_late { &after } else { &before }),
+                ("static-checks", if checked_late { &after } else { &before }),
+            ] {
+                if name == "missing-static" && step == "static-checks" {
+                    continue;
+                }
+                adlc_evidence::append_local(
+                    &repo.0,
+                    run,
+                    statement(step, commit, adlc_evidence::StepResult::Pass),
+                    &adlc_evidence::Signer::Unsigned,
+                )
+                .unwrap();
+            }
+            if name == "static-not-run" {
+                adlc_evidence::append_local(
+                    &repo.0,
+                    run,
+                    statement(
+                        "static-checks",
+                        &after,
+                        adlc_evidence::StepResult::NotRun {
+                            reason: "Unavailable".into(),
+                        },
+                    ),
+                    &adlc_evidence::Signer::Unsigned,
+                )
+                .unwrap();
+            }
+            let reason = if evidence == "ordinary" {
+                "Unavailable"
+            } else {
+                adlc_evidence::MUTATION_TOOL_ERROR_REASON
+            };
+            let mut mutation = statement(
+                "mutation",
+                &after,
+                adlc_evidence::StepResult::NotRun {
+                    reason: reason.into(),
+                },
+            );
+            if evidence != "ordinary" {
+                let mut record = json!({"schema":adlc_evidence::MUTATION_TOOL_ERROR_SCHEMA,"kind":"builtin-mutator-init","stage":"pack-asset","pack":"typescript","attempts":2,"reason":adlc_evidence::MUTATION_TOOL_ERROR_REASON,"tree":mutation.subject[0].digest.git_tree,"restorationVerified":true,"priorCompleted":0,"priorPending":0});
+                if evidence == "invalid" {
+                    record["restorationVerified"] = json!(false);
+                } else if evidence == "unknown-pack" {
+                    record["pack"] = json!("unknown-pack");
+                } else if evidence == "wrong-tree" {
+                    record["tree"] = json!(fixture::git(
+                        &repo.0,
+                        &["rev-parse", &format!("{before}^{{tree}}")]
+                    ));
+                }
+                let mut reference = adlc_evidence::put_evidence(
+                    &repo.0,
+                    run,
+                    adlc_evidence::EvidenceKind::TestOutput,
+                    record.to_string().as_bytes(),
+                )
+                .unwrap();
+                reference.name = adlc_evidence::MUTATION_TOOL_ERROR_EVIDENCE.into();
+                if evidence == "missing" {
+                    reference.digest = adlc_evidence::sha256(b"missing evidence");
+                }
+                mutation.predicate.evidence.push(reference);
+            }
+            adlc_evidence::append_local(
+                &repo.0,
+                run,
+                mutation.clone(),
+                &adlc_evidence::Signer::Unsigned,
+            )
+            .unwrap();
+            if change == "head-moved" {
+                repo.commit("after.test.js", "changed after the statement\n");
+            }
+            if trailing {
+                adlc_evidence::append_local(
+                    &repo.0,
+                    run,
+                    statement("review", &after, adlc_evidence::StepResult::Pass),
+                    &adlc_evidence::Signer::Unsigned,
+                )
+                .unwrap();
+            }
+            let rebuild = mutation_rebuild_needed(&discovered, &st).unwrap();
+            assert_eq!(rebuild, expected, "{name}");
+            let ids = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+            let scheduled = adlc_signals::steps::reschedule_with_build(
+                &ids(&["build", "static-checks", "mutation", "review"]),
+                2,
+                &ids(&["build", "static-checks", "mutation", "review"]),
+                rebuild,
+            );
+            let expected_tail = if expected {
+                ids(&["build", "static-checks", "mutation", "review"])
+            } else {
+                ids(&["review"])
+            };
+            assert_eq!(&scheduled[3..], expected_tail, "{name}");
+            if expected && change != "head-moved" {
+                for step in ["build", "static-checks"] {
+                    adlc_evidence::append_local(
+                        &repo.0,
+                        run,
+                        statement(step, &after, adlc_evidence::StepResult::Pass),
+                        &adlc_evidence::Signer::Unsigned,
+                    )
+                    .unwrap();
+                }
+                mutation.predicate.previous = None;
+                adlc_evidence::append_local(
+                    &repo.0,
+                    run,
+                    mutation,
+                    &adlc_evidence::Signer::Unsigned,
+                )
+                .unwrap();
+                assert!(
+                    !mutation_rebuild_needed(&discovered, &st).unwrap(),
+                    "{name}: retry loops"
+                );
+                let retried = adlc_signals::steps::reschedule_with_build(
+                    &scheduled,
+                    5,
+                    &ids(&["build", "static-checks", "mutation", "review"]),
+                    false,
+                );
+                assert_eq!(&retried[6..], ids(&["review"]), "{name}: retry schedule");
+            }
         }
     }
 
