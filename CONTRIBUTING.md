@@ -102,7 +102,10 @@ The scope is one of: `core`, `gate`, `evidence`, `lint`, `review`, `paths`, `sig
     the files that use that module, or a module that uses it. A change to its `src/lib.rs`, its `build.rs` or a file
     outside its modules runs every test of each crate that uses the library.
   - A change to test code, or to a file that only test code names, runs those tests: one test module when the file is
-    a standalone module of an integration test target, else the whole target or crate.
+    a standalone module of an integration test target, else the whole target or crate. The tests of each file that
+    includes such a file with `#[path]` or `include!`, directly or through another included file, run too. When the
+    script cannot tell which file a `#[path]` names, such as one inside an inline module, the including crate runs
+    every test.
   - A change to a `spec.md` under `.adlc/changes/` runs only the `spec` tests of
     [adlc-ticket](crates/adlc-ticket/tests/it/spec.rs), which check every committed spec. `READERS` in
     [ci-changes.ts](.github/scripts/ci-changes.ts) lists such files that a test reads through a path that it builds.

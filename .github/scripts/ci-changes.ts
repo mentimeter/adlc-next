@@ -7,7 +7,8 @@
 //   builds only into the tests of the crate that lists it, so the script does not follow it further;
 // - a change to one module of the conformance library tests only the test files that use that module;
 // - a change to test code, or to a file that only test code reads, tests only those tests: one
-//   test module when the file is a module of an integration test target, else the whole target or crate;
+//   test module when the file is a module of an integration test target, else the whole target or crate. The
+//   tests of each file that includes such a file with #[path] or include!, transitively, run too. See includesIn;
 // - a change to a data file that a test reads through a path joined at run time tests only that test's module.
 //   See READERS;
 // - a change to a file that no Rust file names, but that scripts name by a relative path, such as a test helper
@@ -279,6 +280,63 @@ function supportModules(conformance: Crate): Support | undefined {
   return { reached, resolve };
 }
 
+// One #[path = "…"], #[cfg_attr(…, path = "…")] or include!("…") value in a Rust file of a crate.
+// - `target` is the path from the repository root that the value names. A value is relative to the folder of its
+//   file. A #[path] on an indented line sits inside an inline module, whose folder the script does not compute, so
+//   its target is undefined.
+// - `test` is true when the attribute group of the value holds #[cfg(test)] or #[cfg(all(test, …))].
+type Include = { folder: string; relative: string; value: string; target?: string; test: boolean };
+
+const TEST_ONLY = /#\[cfg\((?:test|all\((?:[^()]*,\s*)?test\s*[,)])/;
+
+// Every include of the workspace's Rust files. A crate without `sources` gives the includes of its test code.
+function includesIn(workspace: Workspace): Include[] {
+  const found: Include[] = [];
+  for (const [folder, crate] of workspace) {
+    for (const [relative, text] of crate.sources ?? crate.tests) {
+      for (const match of text.matchAll(/#\[(?:cfg_attr\([^\]]*?\b)?path\s*=\s*"([^"]+)"|\binclude!\s*\(\s*"([^"]+)"/g)) {
+        const value = match[1] ?? match[2];
+        const start = text.lastIndexOf("\n", match.index - 1) + 1;
+        const lines = text.slice(0, start).split("\n").slice(0, -1);
+        const group = [text.slice(start, match.index)];
+        while (lines.length && lines.at(-1)!.trim().startsWith("#[")) group.push(lines.pop()!);
+        const known = match[2] !== undefined || !/^\s/.test(text.slice(start, match.index));
+        found.push({
+          folder, relative, value, test: group.some((line) => TEST_ONLY.test(line)),
+          target: known && !value.startsWith("/") ? posix.join(posix.dirname(`crates/${folder}/${relative}`), value) : undefined,
+        });
+      }
+    }
+  }
+  return found;
+}
+
+// Whether an include can name `path`: its target is `path`, its value holds a spelling of `path`, or its target is
+// unknown and `path` ends with the value without its leading ../ parts, which every target of the value does.
+function canName(include: Include, path: string): boolean {
+  if (include.target === path || spellings(path).some((spelling) => include.value.includes(spelling))) return true;
+  const tail = posix.normalize(include.value).replace(/^(?:\.\.?\/|\/)+/, "");
+  return include.target === undefined && tail !== "" && (path === tail || path.endsWith(`/${tail}`));
+}
+
+// The includes through which a file of a crate compiles one of `starts`, transitively.
+function includersOf(includes: Include[], starts: string[]): Include[] {
+  const found: Include[] = [];
+  const seen = new Set<string>();
+  const pending = [...starts];
+  while (pending.length) {
+    const path = pending.pop()!;
+    if (seen.has(path)) continue;
+    seen.add(path);
+    for (const include of includes) {
+      if (!canName(include, path)) continue;
+      found.push(include);
+      pending.push(`crates/${include.folder}/${include.relative}`);
+    }
+  }
+  return found;
+}
+
 // The scripts that name each file by a relative path in a quoted string, such as `import "./helper.mjs"` or
 // `new URL("../index.ts", import.meta.url)`: the file's path maps to the sorted paths of those scripts.
 // A path that a script builds at run time, such as a template string, is not found.
@@ -318,43 +376,37 @@ export function plan(event: string, files: string[], workspace: Workspace, scrip
       (crate.deps.includes(CONFORMANCE) && !crate.devDeps?.includes(CONFORMANCE)) || crate.renamed?.includes(CONFORMANCE))
     ? supportModules(conformance)
     : undefined;
+  const includes = includesIn(workspace);
+  // Selects the tests of a file that compiles a changed file through `include`. `testOnly` is true when the change
+  // can reach only test code, such as code that uses a dev dependency.
+  // - a library file whose include is not under #[cfg(test)] changes the library;
+  // - an include whose target the script cannot tell runs every test of the crate;
+  // - else the tests of the including file, as a change to it selects them.
+  const addIncluder = (include: Include, testOnly: boolean) => {
+    const crate = workspace.get(include.folder)!;
+    const test = isTestCode(include.relative);
+    if (!test && !include.test && !testOnly) changed.add(crate.name);
+    else if (include.target === undefined || !test) addTests(crate.name, `package(=${crate.name})`);
+    else addTests(crate.name, testsOf(crate, include.relative));
+  };
   // A change to one module of the conformance library changes only the tests of the files that compile
   // code that uses the module: the files of any crate that name it, and the files that include one of
   // those with #[path], #[cfg_attr(..., path)] or include!, transitively. A library file that uses it is test code under
   // #[cfg(test)], and it can serve every test of its crate. A file that only reads such a file as text
   // does not change. A crate whose files the script did not read runs every test.
   const supportChange = (reached: Set<string>) => {
-    const pending: [string, string][] = [];
+    const users: string[] = [];
     for (const [folder, crate] of workspace) {
       if (!crate.sources && crate.deps.includes(CONFORMANCE)) addTests(crate.name, `package(=${crate.name})`);
       for (const [relative, text] of crate.sources ?? []) {
         if (crate.name === CONFORMANCE && relative.startsWith("src/")) continue;
         const names = namesAfter(text, CONFORMANCE.replaceAll("-", "_"), true);
-        if (names.some((name) => support!.resolve(name).some((module) => reached.has(module)))) pending.push([folder, relative]);
+        if (!names.some((name) => support!.resolve(name).some((module) => reached.has(module)))) continue;
+        users.push(`crates/${folder}/${relative}`);
+        addTests(crate.name, isTestCode(relative) ? testsOf(crate, relative) : `package(=${crate.name})`);
       }
     }
-    const includes = [...workspace].flatMap(([folder, crate]) =>
-      [...crate.sources ?? []].map(([relative, text]) => ({
-        folder, relative, paths: [...text.matchAll(/#\[(?:cfg_attr\([^\]]*?\b)?path\s*=\s*"([^"]+)"|\binclude!\s*\(\s*"([^"]+)"/g)]
-          .map((match) => match[1] ?? match[2]),
-      })).filter((file) => file.paths.length));
-    const seen = new Set<string>();
-    while (pending.length) {
-      const [folder, relative] = pending.pop()!;
-      const path = `crates/${folder}/${relative}`;
-      if (seen.has(path)) continue;
-      seen.add(path);
-      const crate = workspace.get(folder)!;
-      addTests(crate.name, isTestCode(relative) ? testsOf(crate, relative) : `package(=${crate.name})`);
-      for (const file of includes) {
-        // A #[path] is relative to the folder of its file, or inside an inline module of a.rs, to the folder a/.
-        const from = `crates/${file.folder}/${file.relative}`;
-        const bases = [posix.dirname(from), from.replace(/\.rs$/, "")];
-        const names = (included: string) =>
-          spellings(path).some((spelling) => included.includes(spelling)) || bases.some((base) => posix.join(base, included) === path);
-        if (file.paths.some(names)) pending.push([file.folder, file.relative]);
-      }
-    }
+    for (const include of includersOf(includes, users)) addIncluder(include, true);
   };
   let unknown: string | undefined;
   const readers = readersOf(scripts);
@@ -366,7 +418,9 @@ export function plan(event: string, files: string[], workspace: Workspace, scrip
     const names = (text: string) => spellings(file).some((spelling) => text.includes(spelling));
     const folder = file.match(/^crates\/([^/]+)\//)?.[1];
     let named = false;
-    for (const crate of workspace.values()) {
+    // The file and the test files that name it. A file that includes one of them compiles it too.
+    const starts = [file];
+    for (const [crateFolder, crate] of workspace) {
       if (names(crate.library)) {
         named = true;
         if (crate.name === CONFORMANCE && folder === undefined) {
@@ -380,8 +434,13 @@ export function plan(event: string, files: string[], workspace: Workspace, scrip
         if (names(text)) {
           named = true;
           addTests(crate.name, testsOf(crate, relative));
+          starts.push(`crates/${crateFolder}/${relative}`);
         }
       }
+    }
+    for (const include of includersOf(includes, starts)) {
+      named = true;
+      addIncluder(include, false);
     }
     const reader = READERS.find((entry) => entry.paths.test(file));
     if (reader) {
