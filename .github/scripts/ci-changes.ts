@@ -7,7 +7,9 @@
 //   builds only into the tests of the crate that lists it, so the script does not follow it further;
 // - a change to one module of the conformance library tests only the test files that use that module;
 // - a change to test code, or to a file that only test code reads, tests only those tests: one
-//   test module when the file is a module of an integration test target, else the whole target or crate.
+//   test module when the file is a module of an integration test target, else the whole target or crate;
+// - a change to a data file that a test reads through a path joined at run time tests only that test's module.
+//   See READERS.
 // When the script cannot tell what a path affects, the pull request tests every crate.
 // Pushes to main always test every crate, so main still catches what a pull request did not run.
 import { execFileSync } from "node:child_process";
@@ -43,8 +45,18 @@ const everything = (reason: string): Plan => ({ rust: true, site: true, packages
 const SELF = [".github/workflows/ci.yml", ".github/scripts/ci-changes.ts"];
 
 // Paths that no Rust build or test reads. A pull request that changes only these skips the Rust jobs.
-// A path stays Rust work when a Rust file names it.
-const RUST_FREE = [/^apps\//, /^docs\/.+\.md$/, /^[^/]+\.md$/];
+// A path stays Rust work when a Rust file names it, or when a reader below reads it.
+const RUST_FREE = [/^apps\//, /^docs\/.+\.md$/, /^[^/]+\.md$/, /^\.adlc\/changes\//];
+
+// Data files that one test module reads through a path that it joins at run time, so no text match finds them.
+// Each reader: the paths that it reads, the crate folder, the test target and the module that reads them, and the
+// path piece that the module's code names. When the module no longer names that piece, the script cannot tell
+// who reads the paths, so a change to one of them tests every crate.
+type Reader = { paths: RegExp; folder: string; target: string; module: string; names: string };
+const READERS: Reader[] = [
+  // committed_specs_use_the_current_shape parses every committed .adlc/changes/<run>/spec.md.
+  { paths: /^\.adlc\/changes\/.+\/spec\.md$/, folder: "adlc-ticket", target: "it", module: "spec", names: ".adlc/changes" },
+];
 
 // Paths that the site build reads: its own files, the workspace, the documents, the lint rule data, the schemas and
 // the core's step rules. apps/site/scripts/generate.ts lists the same sources.
@@ -348,7 +360,14 @@ export function plan(event: string, files: string[], workspace: Workspace): Plan
         }
       }
     }
-    if (folder !== undefined) {
+    const reader = READERS.find((entry) => entry.paths.test(file));
+    if (reader) {
+      const crate = workspace.get(reader.folder);
+      // The module reads the file as data, so only the tests of that module can change.
+      if (crate?.tests.get(`tests/${reader.target}/${reader.module}.rs`)?.includes(reader.names)) {
+        addTests(crate.name, `(binary_id(=${crate.name}::${reader.target}) & test(/^${reader.module}::/))`);
+      } else unknown ??= file;
+    } else if (folder !== undefined) {
       const owner = workspace.get(folder);
       const relative = file.slice(`crates/${folder}/`.length);
       const reached = owner?.name === CONFORMANCE ? support?.reached(relative) : undefined;
