@@ -6,6 +6,9 @@
 //! - a check that only lists or tests a file that the run writes, with `ls`, `stat`, `test` or
 //!   `[`: it passes once the file exists, so it proves nothing about the behaviour;
 //! - a changed path that is or lies in a folder named `evidence`, under `### Changes` or in the ticket's `scope`.
+//!   A folder in which git tracks a file other than an image, a recording or a document is a
+//!   folder of the product, and the rule skips it. Evidence that another agent lifecycle
+//!   committed does not make a folder a product folder.
 
 use crate::{Problem, program, spec::Spec};
 use serde_json::Value;
@@ -103,16 +106,36 @@ fn evidence_folder(path: &str) -> Option<&str> {
     None
 }
 
-/// Whether git tracks a file in `folder` of the repository at `top`. A git that cannot answer
-/// counts as no tracked file, so the rule refuses.
+/// The file name endings of images, recordings and documents, in lower case. Another agent
+/// lifecycle commits such files as evidence, so they do not make a folder a product folder.
+const EVIDENCE_KINDS: &[&str] = &[
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".avif", ".heic", ".svg",
+    ".mp4", ".mov", ".webm", ".mkv", ".avi", ".md", ".markdown", ".txt", ".log", ".pdf", ".html",
+    ".htm", ".rst", ".adoc",
+];
+
+/// Whether `path` names an image, a recording or a document.
+fn evidence_kind(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    EVIDENCE_KINDS.iter().any(|end| lower.ends_with(end))
+}
+
+/// Whether git tracks a file in `folder` of the repository at `top` that is not an image, a
+/// recording or a document. A git that cannot answer counts as no such file, so the rule refuses.
 fn tracks(top: &Path, folder: &str) -> bool {
     let Ok(reader) = adlc_evidence::GitReader::open(top) else {
         return false;
     };
     let mut command = reader.command();
     command.args(["ls-files", "-z", "--", folder]);
-    adlc_evidence::git_output(&mut command, &[])
-        .is_ok_and(|output| output.status.success() && !output.stdout.is_empty())
+    adlc_evidence::git_output(&mut command, &[]).is_ok_and(|output| {
+        output.status.success()
+            && output
+                .stdout
+                .split(|byte| *byte == 0)
+                .filter(|path| !path.is_empty())
+                .any(|path| !evidence_kind(&String::from_utf8_lossy(path)))
+    })
 }
 
 /// The file operands of a check that only lists or tests files: `ls`, `stat`, or `test` and
@@ -224,5 +247,17 @@ mod tests {
             evidence_folder(".omo/Evidence/run/a.png"),
             Some(".omo/Evidence")
         );
+        // Tracked path, whether it is an image, a recording or a document.
+        for (path, kind) in [
+            (".omo/evidence/run/a.PNG", true),
+            (".omo/evidence/run/a.webm", true),
+            (".omo/evidence/run/report.md", true),
+            (".omo/evidence/run/run.log", true),
+            ("src/evidence/mod.rs", false),
+            ("conformance/vectors/evidence/rows.jsonl", false),
+            ("src/evidence/Makefile", false),
+        ] {
+            assert_eq!(evidence_kind(path), kind, "{path}");
+        }
     }
 }
