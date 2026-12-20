@@ -7,6 +7,10 @@ use serde_json::Value;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// The most vectors that run at the same time.
+const MAX_WORKERS: usize = 8;
 
 const RUN_STATE: &str = ".git/adlc-next/runs/T-01J0000000000000000000000A/state.json";
 
@@ -27,56 +31,45 @@ pub fn run_vectors(bin: &Path, scratch_base: &Path, select: impl Fn(&Value) -> b
         .filter(|case| select(&case.value))
         .collect();
     assert!(!cases.is_empty(), "no Claude Code vectors selected");
-    let mut errors = Vec::new();
-    for case in &cases {
-        let scratch = crate::fixture::Scratch::new(scratch_base, "claude-code").unwrap();
-        let cwd = &scratch.path;
-        git(cwd, &["init", "--quiet", "--initial-branch=master"]);
-        let missing = case.value["binary"] == "missing";
-        if missing && case.value["setup"] == "open-run" {
-            let state = cwd.join(RUN_STATE);
-            std::fs::create_dir_all(state.parent().unwrap()).unwrap();
-            std::fs::write(state, r#"{"status":"open"}"#).unwrap();
-        }
-        let core_bin = if missing {
-            cwd.join("no-such-binary")
-        } else {
-            bin.to_path_buf()
-        };
-        for (path, text) in case.value["files"].as_object().into_iter().flatten() {
-            let path = cwd.join(path);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, text.as_str().unwrap()).unwrap();
-        }
-        // Outside the work tree, so the start finds a clean tree.
-        let env_file = cwd.join(".git/claude-env.sh");
-        for (index, step) in case
-            .get("steps")
-            .as_array()
+    // Each vector has its own scratch folder and repository. No step sets a variable of this
+    // process or opens a fixed port, and the only file a step writes outside its scratch folder
+    // has a name unique to its process. So the vectors run side by side. Each worker takes the
+    // next vector.
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(MAX_WORKERS)
+        .min(cases.len());
+    let next = AtomicUsize::new(0);
+    let mut errors: Vec<(usize, String)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut found = Vec::new();
+                    loop {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(case) = cases.get(index) else {
+                            return found;
+                        };
+                        if let Some(problem) = run_case(case, bin, &shim, scratch_base) {
+                            found.push((index, problem));
+                        }
+                    }
+                })
+            })
+            .collect();
+        handles
             .into_iter()
-            .flatten()
-            .enumerate()
-        {
-            let at = format!("{} step {index}", case.at());
-            let problem = if let Some(event) = step["hook"].as_str() {
-                hook_step(&shim, &core_bin, cwd, &env_file, event, step)
-            } else if step.get("mcp").is_some() {
-                mcp_step(bin, cwd, step)
-            } else if step.get("doctor").is_some() {
-                doctor_step(bin, cwd, step)
-            } else if let Some(args) = step["git"].as_array() {
-                let args: Vec<&str> = args.iter().filter_map(Value::as_str).collect();
-                git(cwd, &args);
-                Ok(())
-            } else {
-                cli_step(bin, cwd, step)
-            };
-            if let Err(problem) = problem {
-                errors.push(format!("{at}: {problem}"));
-                break;
-            }
-        }
-    }
+            .flat_map(|handle| {
+                // A panic in a worker fails the test with the worker's own message.
+                handle
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect()
+    });
+    // The report lists the problems in vector order, whichever worker found them.
+    errors.sort_by_key(|(index, _)| *index);
+    let errors: Vec<String> = errors.into_iter().map(|(_, problem)| problem).collect();
     assert!(
         errors.is_empty(),
         "{} problems in {} vectors:\n{}",
@@ -84,6 +77,62 @@ pub fn run_vectors(bin: &Path, scratch_base: &Path, select: impl Fn(&Value) -> b
         cases.len(),
         errors.join("\n")
     );
+}
+
+/// Runs one vector in a new scratch folder under `scratch_base`, and returns its first problem.
+fn run_case(
+    case: &crate::vectors::Case,
+    bin: &Path,
+    shim: &Path,
+    scratch_base: &Path,
+) -> Option<String> {
+    let scratch = crate::fixture::Scratch::new(scratch_base, "claude-code").unwrap();
+    let cwd = &scratch.path;
+    git(cwd, &["init", "--quiet", "--initial-branch=master"]);
+    let missing = case.value["binary"] == "missing";
+    if missing && case.value["setup"] == "open-run" {
+        let state = cwd.join(RUN_STATE);
+        std::fs::create_dir_all(state.parent().unwrap()).unwrap();
+        std::fs::write(state, r#"{"status":"open"}"#).unwrap();
+    }
+    let core_bin = if missing {
+        cwd.join("no-such-binary")
+    } else {
+        bin.to_path_buf()
+    };
+    for (path, text) in case.value["files"].as_object().into_iter().flatten() {
+        let path = cwd.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text.as_str().unwrap()).unwrap();
+    }
+    // Outside the work tree, so the start finds a clean tree.
+    let env_file = cwd.join(".git/claude-env.sh");
+    for (index, step) in case
+        .get("steps")
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        let at = format!("{} step {index}", case.at());
+        let problem = if let Some(event) = step["hook"].as_str() {
+            hook_step(shim, &core_bin, cwd, &env_file, event, step)
+        } else if step.get("mcp").is_some() {
+            mcp_step(bin, cwd, step)
+        } else if step.get("doctor").is_some() {
+            doctor_step(bin, cwd, step)
+        } else if let Some(args) = step["git"].as_array() {
+            let args: Vec<&str> = args.iter().filter_map(Value::as_str).collect();
+            git(cwd, &args);
+            Ok(())
+        } else {
+            cli_step(bin, cwd, step)
+        };
+        if let Err(problem) = problem {
+            return Some(format!("{at}: {problem}"));
+        }
+    }
+    None
 }
 
 fn git(cwd: &Path, args: &[&str]) {
