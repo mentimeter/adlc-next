@@ -8,7 +8,7 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -30,6 +30,8 @@ pub(crate) const LOG_BYTES: usize = 1024 * 1024;
 /// another process. The command's own exit closes its output, so a reader reaches the end
 /// at once. The time only covers a reader thread that the machine starts late.
 pub const OUTPUT_SETTLE: Duration = Duration::from_millis(100);
+/// The longest wait between two checks of a running command's time limit and state.
+const WAIT_SLICE: Duration = Duration::from_millis(50);
 pub const CARGO_TEST_WRAPPER_ENV: &str = "ADLC_NEXT_CARGO_TEST_WRAPPER";
 #[derive(Clone)]
 pub struct Limits {
@@ -280,12 +282,16 @@ impl Capture {
         Ok(())
     }
 }
+/// Reads one output of a command into `capture`. The end of the thread drops `wake`, so the
+/// thread that waits for the command wakes when the output ends: a command's exit ends it.
 fn reader(
     mut stream: impl Read + Send + 'static,
     capture: Arc<Mutex<Capture>>,
     stderr: bool,
+    wake: mpsc::Sender<()>,
 ) -> thread::JoinHandle<std::io::Result<()>> {
     thread::spawn(move || {
+        let _wake = wake;
         let mut buffer = [0; 8192];
         let index = usize::from(stderr);
         loop {
@@ -831,16 +837,22 @@ fn execute(
         took: None,
         running: Some(running::begin(command, limits, waited)),
     };
+    let (wake, woken) = mpsc::channel::<()>();
     let stdout = reader(
         child.stdout.take().expect("piped stdout"),
         capture.clone(),
         false,
+        wake.clone(),
     );
     let stderr = reader(
         child.stderr.take().expect("piped stderr"),
         capture.clone(),
         true,
+        wake,
     );
+    // After both outputs end, the command is about to exit, or a process that it left keeps
+    // running without output: check again soon, then less often.
+    let mut after_output = Duration::from_micros(100);
     let mut timer = started;
     let exit = loop {
         hold_timer_until_start_marker(&mut timer);
@@ -880,7 +892,18 @@ fn execute(
                 .map_err(|e| error(format!("Cannot reap `{command}`: {e}.")))?;
             break Exit::TimedOut;
         }
-        thread::sleep(Duration::from_millis(50));
+        // Wait until both outputs end, at most until the next check of the time limit and of
+        // a failed test. A failed test stops the command at that check, as a check without
+        // output events would: a kill right after the line can reach the command while it
+        // starts a child.
+        let pause = WAIT_SLICE.min(limits.timeout.saturating_sub(timer.elapsed()));
+        match woken.recv_timeout(pause) {
+            Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                thread::sleep(after_output.min(pause));
+                after_output = (after_output * 2).min(WAIT_SLICE);
+            }
+        }
     };
     record.exit = exit;
     // A descendant can leave the process group and keep a pipe open even after
