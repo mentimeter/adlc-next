@@ -1060,6 +1060,13 @@ fn mutation_runs_the_scope_build_passed_and_new_tests_outside_fall_back() {
     assert_eq!(scenario.report()["testCommand"], command);
     assert_eq!(scenario.report()["testCommandFallback"], Value::Null);
     assert!(!summary(&scenario).contains("test command fallback"));
+    // A document outside every scope changes no test result: the scope still runs the mutants.
+    let notes = scenario.scratch.path.join("notes.md");
+    fs::write(&notes, "Notes.\n").unwrap();
+    assert_eq!(scenario.check(false), Verdict::Pass);
+    assert_eq!(scenario.report()["testCommandFallback"], Value::Null);
+    assert!(!summary(&scenario).contains("test command fallback"));
+    fs::remove_file(&notes).unwrap();
     // A file outside every scope runs test.command, and the result names the file.
     fs::write(
         scenario.scratch.path.join("tests/other.rs"),

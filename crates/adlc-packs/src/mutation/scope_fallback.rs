@@ -19,7 +19,8 @@ pub(crate) struct Choice {
     /// Why `test.command` runs, or `null`. A change with several scopes sets it only in
     /// [`prepare`], for the files that get no scope command.
     pub fallback: Value,
-    /// The selected scope commands with their paths, in run order, when there are several.
+    /// The selected scope commands with their paths, in run order, when there are several,
+    /// or when rule 8 ran `test.command` only for files that change no test result.
     pub scopes: Vec<(String, Vec<String>)>,
 }
 
@@ -50,6 +51,29 @@ pub(crate) fn choose(
             command: full()?,
             fallback: Value::Null,
             scopes: Vec::new(),
+        });
+    }
+    // Rule 8 ran test.command only for files that change no test result by themselves.
+    // Each other file runs the mutants of its entry. A derived related-test command is
+    // no scope: mutation applies its own related tests per file.
+    if !selected.partial.is_empty() {
+        let mut scopes: Vec<(String, Vec<String>)> = Vec::new();
+        for scope in &selected.partial {
+            if scope.derived && crate::scope_derive::is_affected_command(&scope.command) {
+                continue;
+            }
+            match scopes
+                .iter_mut()
+                .find(|(command, _)| *command == scope.command)
+            {
+                Some((_, paths)) => paths.extend(scope.paths.iter().cloned()),
+                None => scopes.push((scope.command.clone(), scope.paths.clone())),
+            }
+        }
+        return Ok(Choice {
+            command: selected.command,
+            fallback: Value::Null,
+            scopes,
         });
     }
     let fallback = if selected.uncovered.is_empty() {

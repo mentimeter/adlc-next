@@ -24421,7 +24421,12 @@ commands from its checked tree:
      that script and `test.command` is a plain non-affected root package-manager test command.
    When these cover every remaining uncovered file, run the configured picks followed by the derived picks.
 8. Otherwise, run `test.command`. This covers no remaining files and any file that neither configured nor derived scopes
-   cover.
+   cover. The selection keeps these uncovered files, also when the config has no `test.scopes`.
+   - An **inert file** is a changed document or image, by its extension, that no built-in pack owns or calls a test
+     ([`is_inert`](../crates/adlc-packs/src/scope_derive.rs)). It changes no test result by itself.
+   - When every uncovered file is inert, the selection also keeps the configured and derived entries that cover the
+     other files. Mutation ("Mutation: scope commands") and `build` with `broadTests: "ci"` ("Broad tests in CI") use
+     these entries.
 
 Several selected commands count as one command. The selection passes when every command passes. It fails with the
 first command that fails. A proof run stops at that command. `build` runs every command.
@@ -24433,7 +24438,10 @@ The selected command is part of the key, and its baseline runs as described in "
 the cache". With `test.selection: "related"`, mutation selects build's related
 selection instead ("One selection per tree").
 
-When rules 6 and 7 select several commands, each file runs the mutants of its own scope:
+**Mutation: scope commands.** When rules 6 and 7 select several commands, each file runs the mutants of its own
+scope. When rule 8 runs `test.command` and every uncovered file is inert, the entries that cover the other files act
+as the selected commands here. A derived related-test command is not a scope in either case.
+
 
 - A file's scope command is the command of the first selected entry, in run order, whose paths cover the file.
 - A file with a related command (see "Mutation: related tests") keeps that command.
@@ -24448,7 +24456,7 @@ When mutants run `test.command` for another reason than one selected command, th
 
 | `testCommandFallback` | When |
 |---|---|
-| `{"reason":"uncovered","files":[…]}` | Rule 8 ran `test.command` for changed files that no entry covers. `files` lists them. |
+| `{"reason":"uncovered","files":[…]}` | Rule 8 ran `test.command` for changed files that no configured or derived entry covers, and one of them is not inert. `files` lists them. |
 | `{"reason":"scope-baseline","files":[…]}` | The scope baseline of `files` failed or had no time, so their mutants run `test.command`. |
 | `null` | Every other case. |
 
@@ -24904,6 +24912,8 @@ Repository `test.broadTests` sets where the broad tests run. The value is `local
   files and the tests of test-first.
 - A command that the pack cannot limit runs as configured. Examples are a command of another pack, and a change to
   an inline test module or a test data file.
+- When rule 8 of "Scoped test commands" selects `test.command` and every uncovered file is inert, `build` runs the
+  entries that cover the other files instead, and limits them as above. CI runs the tests for the inert files.
 - `build` still runs every done-when check. `test-first` narrows Cargo, Vitest and Jest commands to changed test files
   in both modes.
 - The limit holds for each `build` run: the first one, the scoped build after review, and the build checks that
