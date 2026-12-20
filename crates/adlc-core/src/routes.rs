@@ -104,9 +104,7 @@ pub fn ambient(name: &str) -> bool {
 pub fn program_digest(get: impl Fn(&str) -> Option<OsString>) -> String {
     let file = |path: Option<std::path::PathBuf>| {
         path.map(|path| {
-            let bytes = std::fs::read(&path)
-                .ok()
-                .map(|bytes| adlc_evidence::sha256(&bytes));
+            let bytes = file_digest(&path);
             (
                 adlc_evidence::sha256(path.as_os_str().as_encoded_bytes()),
                 bytes,
@@ -124,6 +122,64 @@ pub fn program_digest(get: impl Fn(&str) -> Option<OsString>) -> String {
         "sha256:{}",
         adlc_evidence::sha256(held.to_string().as_bytes())
     )
+}
+
+/// The SHA-256 of the bytes of the file at `path`, or `None` when it cannot be read.
+///
+/// On Unix a process keeps each digest under the identity of the file: its device, inode,
+/// size, modification time and change time. A write changes the change time, and a replaced
+/// file has another inode, so a kept digest is only reused for the same bytes. A file changed
+/// in the last second is read again, because a write in the same clock tick can keep its times.
+fn file_digest(path: &std::path::Path) -> Option<String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        use std::sync::{Mutex, OnceLock};
+        type Identity = (u64, u64, u64, i64, i64, i64, i64);
+        static KEPT: OnceLock<Mutex<BTreeMap<std::path::PathBuf, (Identity, String)>>> =
+            OnceLock::new();
+        let kept = || {
+            KEPT.get_or_init(Default::default)
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let identity = std::fs::metadata(path).ok().map(|meta| {
+            (
+                meta.dev(),
+                meta.ino(),
+                meta.len(),
+                meta.mtime(),
+                meta.mtime_nsec(),
+                meta.ctime(),
+                meta.ctime_nsec(),
+            )
+        });
+        if let Some(identity) = identity
+            && let Some((held, digest)) = kept().get(path)
+            && *held == identity
+        {
+            return Some(digest.clone());
+        }
+        let digest = std::fs::read(path)
+            .ok()
+            .map(|bytes| adlc_evidence::sha256(&bytes))?;
+        let settled = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|now| i64::try_from(now.as_secs()).ok())
+            .zip(identity)
+            .is_some_and(|(now, identity)| identity.5 < now - 1);
+        if let Some(identity) = identity.filter(|_| settled) {
+            kept().insert(path.to_path_buf(), (identity, digest.clone()));
+        }
+        Some(digest)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::read(path)
+            .ok()
+            .map(|bytes| adlc_evidence::sha256(&bytes))
+    }
 }
 
 /// What the core holds of the route variables: for each set variable, `sha256:<hex>` of its

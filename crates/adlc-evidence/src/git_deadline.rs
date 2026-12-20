@@ -1,7 +1,7 @@
 //! Request-local deadlines for Git commands during phased start.
 use std::cell::Cell;
 use std::io::{self, Read, Write};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -90,6 +90,27 @@ fn too_large(limit: usize) -> io::Error {
     )
 }
 
+/// The exit status of `child`, whose output pipes have closed. Without a deadline, a plain wait.
+/// With one, a short poll: git ends right after it closes its output, so the first checks find
+/// it, and the deadline cuts off a git that keeps running.
+fn exit_status(child: &mut Child, deadline: Option<Instant>) -> io::Result<ExitStatus> {
+    let Some(deadline) = deadline else {
+        return child.wait();
+    };
+    let mut pause = Duration::from_micros(100);
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(timed_out());
+        }
+        std::thread::sleep(pause.min(remaining));
+        pause = (pause * 2).min(Duration::from_millis(5));
+    }
+}
+
 fn run(
     command: &mut Command,
     input: &[u8],
@@ -169,32 +190,11 @@ fn run(
             })?;
             Some(receive)
         };
-        // Stdout that arrived while the child still ran.
-        let mut early = None;
-        let status = loop {
-            if let Some(status) = child.try_wait()? {
-                break status;
-            }
-            if limit.is_some() && early.is_none() {
-                match stdout.try_recv() {
-                    Ok(Err(error)) => return Err(error),
-                    Ok(Ok(bytes)) => early = Some(bytes),
-                    Err(_) => {}
-                }
-            }
-            let pause = Duration::from_millis(5);
-            let pause = match deadline {
-                Some(deadline) => {
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    if remaining.is_zero() {
-                        return Err(timed_out());
-                    }
-                    pause.min(remaining)
-                }
-                None => pause,
-            };
-            std::thread::sleep(pause);
-        };
+        // Wait on the output itself: both pipes close when git ends, so the readers wake this
+        // thread at once. A reader error, such as more stdout than `limit`, stops the wait early.
+        let stdout = receive(stdout, deadline)?;
+        let stderr = receive(stderr, deadline)?;
+        let status = exit_status(&mut child, deadline)?;
         fn receive<T>(
             channel: mpsc::Receiver<io::Result<T>>,
             deadline: Option<Instant>,
@@ -216,11 +216,6 @@ fn run(
                 }
             }
         }
-        let stdout = match early {
-            Some(bytes) => bytes,
-            None => receive(stdout, deadline)?,
-        };
-        let stderr = receive(stderr, deadline)?;
         if let Some(written) = written
             && let Err(error) = receive(written, deadline)
             && (status.success() || error.kind() == io::ErrorKind::TimedOut)
