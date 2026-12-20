@@ -33,7 +33,13 @@ fn main() {
             let deleted = read("deleted");
             let files: Vec<&str> = listed.lines().filter(|f| !deleted.lines().any(|d| d == *f)).collect();
             let killer = read("related-kills");
-            if mutated && !killer.trim().is_empty() { fail(killer.trim(), "AssertionError: unequal") }
+            if mutated && !killer.trim().is_empty() {
+                if flag("related-two-failures") {
+                    println!(" RUN  v3.2.4 /synthetic\n\n Failed Tests 2\n\n FAIL  {} > first\nAssertionError: unequal\n FAIL  tests/b.test.ts > second\nAssertionError: unequal\n\n Test Files  2 failed (2)\n      Tests  2 failed (2)", killer.trim());
+                    process::exit(1)
+                }
+                fail(killer.trim(), "AssertionError: unequal")
+            }
             pass(&files)
         }
         Some("run") => {
@@ -68,6 +74,10 @@ struct Recheck {
 impl Recheck {
     /// A first full run in which the related run kills every mutant with `KILLER`.
     fn new(recheck: bool) -> Self {
+        Self::with_two_failures(recheck, false)
+    }
+
+    fn with_two_failures(recheck: bool, two_failures: bool) -> Self {
         let scenario = Scenario::with_helper(
             true,
             Some(json!({"command": format!("./.git/helper{} run", std::env::consts::EXE_SUFFIX)})),
@@ -81,6 +91,9 @@ impl Recheck {
         )
         .unwrap();
         fs::write(top.join(".git/related-kills"), KILLER).unwrap();
+        if two_failures {
+            fs::write(top.join(".git/related-two-failures"), "yes").unwrap();
+        }
         let mut pack = manifest::builtin()
             .unwrap()
             .iter()
@@ -193,7 +206,7 @@ fn recheck_run() -> String {
 
 #[test]
 fn a_one_line_fix_runs_its_mutants_in_full_and_rechecks_earlier_kills() {
-    let fixture = Recheck::new(true);
+    let fixture = Recheck::with_two_failures(true, true);
     fixture.flag("recheck-kills");
     fixture.shift();
     let totals = fixture.totals().unwrap();

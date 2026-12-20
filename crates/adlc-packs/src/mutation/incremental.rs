@@ -194,6 +194,7 @@ pub(crate) fn prepare(
         let Some(command) = prepared
             .plans
             .get(&mutant.file)
+            .filter(|plan| &plan.command == related)
             .and_then(|plan| plan.recheck_command(file))
         else {
             continue;

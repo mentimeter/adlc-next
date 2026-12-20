@@ -1238,8 +1238,30 @@ pub(crate) fn prepare_plans(
     let mut related = BTreeMap::new();
     for (file, plan) in &candidates {
         let command = &plan.command;
+        // A command's scope or related baseline may not prove this form's requirements.
+        // Remember which requirements were checked so another selected command cannot reuse
+        // a weaker proof for the same command.
+        let checks = json!({
+            "requireTest": require_test.contains(command.as_str()),
+            "sameBuild": plan.same_build.iter().map(|same| json!({
+                "selected": same.selected, "related": same.related, "ignore": same.ignore
+            })).collect::<Vec<_>>()
+        });
+        let scope = baselines
+            .records
+            .get(command)
+            .is_some_and(|record| record["scope"] == true);
+        let needs_run = baselines.records.get(command).is_none_or(|record| {
+            if record.get("relatedProof").is_some() {
+                record["relatedProof"]["checks"] != checks
+                    || !record["relatedProof"]["passed"].is_boolean()
+            } else {
+                // A legacy record does not say which requirements were checked.
+                scope || record["passed"] == false || passed(record, baselines.key, command)
+            }
+        });
         // A previous call may have run out of time before trying this command.
-        if !baselines.records.contains_key(command) {
+        if needs_run {
             let left = super::time_left(deadline);
             if left.is_zero() {
                 why.get_or_insert("no time was left for the related baseline");
@@ -1263,19 +1285,19 @@ pub(crate) fn prepare_plans(
                 })
                 .flatten()
                 .unzip();
-            let passed = ran.as_ref().is_some_and(|ran| {
+            let baseline_passed = ran.as_ref().is_some_and(|ran| {
                 ran.passed()
                     && (!require_test.contains(command.as_str())
                         || test_report::reports_passing_test(&ran.tail))
             });
             let ms = started.elapsed().as_millis();
             verify()?;
-            let mut record = json!({"baselineMs":ms,"passed":passed});
+            let mut record = json!({"baselineMs":ms,"passed":baseline_passed});
             if !plan.same_build.is_empty() {
                 record["sameBuild"] = json!(same);
             }
             // Only a passing run vouches for this key and exact command.
-            if passed {
+            if baseline_passed {
                 record["key"] = json!(baselines.key);
                 record["command"] = json!(command);
                 // The files the run itself reported, when its whole report can be read.
@@ -1291,13 +1313,39 @@ pub(crate) fn prepare_plans(
                     record["passedTests"] = json!(names);
                 }
             }
+            if let Some(original) = baselines.records.get(command)
+                && passed(original, baselines.key, command)
+            {
+                // Keep its test files and timing for scope fallback and saved outcomes.
+                // A stronger run may fill fields that the earlier baseline did not report.
+                let mut saved = original.clone();
+                for field in ["testFiles", "passedTests"] {
+                    if saved.get(field).is_none()
+                        && let Some(value) = record.get(field)
+                    {
+                        saved[field] = value.clone();
+                    }
+                }
+                record = saved;
+            }
+            if scope {
+                record["scope"] = json!(true);
+            }
+            record["relatedProof"] =
+                json!({"checks":checks,"passed":baseline_passed,"sameBuild":same});
             baselines.records.insert(command.clone(), record);
         }
         match baselines.records.get(command) {
-            Some(record) if passed(record, baselines.key, command) => {
+            Some(record)
+                if passed(record, baselines.key, command)
+                    && record["relatedProof"]["checks"] == checks
+                    && record["relatedProof"]["passed"] == true =>
+            {
                 related.insert(file.clone(), command.clone());
             }
-            Some(record) if record["sameBuild"] == false => {
+            Some(record)
+                if record["sameBuild"] == false || record["relatedProof"]["sameBuild"] == false =>
+            {
                 why.get_or_insert(
                     "the related command builds other features than the selected command",
                 );

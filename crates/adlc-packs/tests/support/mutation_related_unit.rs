@@ -3,6 +3,7 @@ use crate::{
     mutation::{
         builtin,
         related::{Baselines, planned, prepare, verified_kill},
+        scope_fallback,
     },
 };
 use adlc_mutator::Input;
@@ -199,6 +200,258 @@ fn resumed_related_baseline_must_belong_to_this_key_and_command() {
         assert!(prepare(&mut results).is_empty(), "{results:?}");
         let saved = json!({"key":key,"relatedBaselines":results});
         assert!(!verified_kill(&saved, &kill));
+    }
+
+    // A scope baseline needs no test report. Related use must run the stronger check, but
+    // failure must not invalidate the scope baseline or a kill made with that command.
+    for (name, output, related_passes) in [
+        ("no test", "No test files found", false),
+        ("test passed", "Tests  1 passed (1)", true),
+    ] {
+        fs::write(
+            &runner,
+            format!("#!/bin/sh\nprintf 'call\\n' >> calls\nprintf '%s\\n' '{output}'\n"),
+        )
+        .unwrap();
+        let _ = fs::remove_file(top.join("calls"));
+        let scope = json!({"baselineMs":10,"passed":true,"scope":true,"key":key,"command":command,
+            "testFiles":[{"file":"prior.test.ts"}]});
+        let mut records: serde_json::Map<_, _> = [(command.into(), scope)].into_iter().collect();
+        assert!(
+            crate::mutation::related::prepare(
+                top,
+                None,
+                packs,
+                "./vitest run",
+                &mutants,
+                Instant::now(),
+                Baselines {
+                    key,
+                    records: &mut records
+                },
+                || Ok(())
+            )
+            .unwrap()
+            .is_empty(),
+            "{name}: no time"
+        );
+        assert!(!top.join("calls").exists(), "{name}: no time");
+        let related = prepare(&mut records);
+        assert_eq!(
+            related.contains_key("src.ts"),
+            related_passes,
+            "{name}: {records:?}"
+        );
+        assert_eq!(records[command]["baselineMs"], 10, "{name}");
+        assert_eq!(
+            records[command]["testFiles"],
+            json!([{"file":"prior.test.ts"}]),
+            "{name}"
+        );
+        assert_eq!(
+            fs::read_to_string(top.join("calls")).unwrap(),
+            "call\n",
+            "{name}"
+        );
+        let saved = json!({"key":key,"baselineMs":5,"relatedBaselines":records});
+        assert!(
+            verified_kill(&saved, &kill),
+            "{name}: scope kill remains valid"
+        );
+        let mut fallback = std::collections::BTreeMap::new();
+        let choice = scope_fallback::Choice {
+            command: "full suite".into(),
+            fallback: Value::Null,
+            scopes: vec![(command.into(), vec!["src.ts".into()])],
+        };
+        assert_eq!(
+            scope_fallback::prepare(
+                &choice,
+                &mutants,
+                scope_fallback::Prepare {
+                    top,
+                    packs,
+                    key,
+                    deadline: Instant::now() + Duration::from_secs(15),
+                    records: &mut records,
+                    related: &mut fallback,
+                },
+                || Ok(()),
+            )
+            .unwrap(),
+            Value::Null,
+            "{name}"
+        );
+        assert_eq!(
+            fallback.get("src.ts").map(String::as_str),
+            Some(command),
+            "{name}"
+        );
+        assert_eq!(
+            prepare(&mut records).contains_key("src.ts"),
+            related_passes,
+            "{name}: cache"
+        );
+        assert_eq!(
+            fs::read_to_string(top.join("calls")).unwrap(),
+            "call\n",
+            "{name}: cache"
+        );
+    }
+    for (name, legacy) in [
+        ("non-scope proof without requireTest", false),
+        ("legacy non-scope proof without requireTest", true),
+    ] {
+        fs::write(
+            &runner,
+            "#!/bin/sh\nprintf 'call\\n' >> calls\nprintf 'No test files found\\n'\n",
+        )
+        .unwrap();
+        let _ = fs::remove_file(top.join("calls"));
+        let mut packs = manifest::builtin().unwrap().to_vec();
+        let pack = packs.iter_mut().find(|pack| pack.owns("src.ts")).unwrap();
+        let mut unchecked = pack
+            .mutation
+            .related
+            .iter()
+            .find(|form| form.ends_with == ["vitest", "run"])
+            .unwrap()
+            .clone();
+        unchecked.ends_with = vec!["vitest".into(), "unchecked".into()];
+        unchecked.require_test = false;
+        pack.mutation.related.push(unchecked);
+        let mut records = serde_json::Map::new();
+        let prepare = |selected, records: &mut serde_json::Map<String, Value>| {
+            crate::mutation::related::prepare(
+                top,
+                None,
+                &packs,
+                selected,
+                &mutants,
+                Instant::now() + Duration::from_secs(15),
+                Baselines { key, records },
+                || Ok(()),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            prepare("./vitest unchecked", &mut records)["src.ts"],
+            command,
+            "{name}"
+        );
+        if legacy {
+            records
+                .get_mut(command)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .remove("relatedProof");
+        }
+        assert!(
+            prepare("./vitest run", &mut records).is_empty(),
+            "{name}: {records:?}"
+        );
+        let saved = json!({"key":key,"baselineMs":5,"relatedBaselines":records});
+        assert!(verified_kill(&saved, &kill), "{name}: prior kill");
+        assert!(
+            prepare("./vitest run", &mut records).is_empty(),
+            "{name}: cached refusal"
+        );
+        assert_eq!(
+            fs::read_to_string(top.join("calls")).unwrap(),
+            "call\ncall\n",
+            "{name}"
+        );
+    }
+    for (name, legacy) in [
+        ("failed non-scope proof retries changed requireTest", false),
+        ("legacy failed proof retries changed requireTest", true),
+    ] {
+        fs::write(
+            &runner,
+            "#!/bin/sh\nprintf 'call\\n' >> calls\nprintf 'No test files found\\n'\n",
+        )
+        .unwrap();
+        let _ = fs::remove_file(top.join("calls"));
+        let mut packs = manifest::builtin().unwrap().to_vec();
+        let pack = packs.iter_mut().find(|pack| pack.owns("src.ts")).unwrap();
+        let mut unchecked = pack
+            .mutation
+            .related
+            .iter()
+            .find(|form| form.ends_with == ["vitest", "run"])
+            .unwrap()
+            .clone();
+        unchecked.ends_with = vec!["vitest".into(), "unchecked".into()];
+        unchecked.require_test = false;
+        pack.mutation.related.push(unchecked);
+        let mut records = serde_json::Map::new();
+        let prepare = |selected, records: &mut serde_json::Map<String, Value>, deadline| {
+            crate::mutation::related::prepare(
+                top,
+                None,
+                &packs,
+                selected,
+                &mutants,
+                deadline,
+                Baselines { key, records },
+                || Ok(()),
+            )
+            .unwrap()
+        };
+        let deadline = || Instant::now() + Duration::from_secs(15);
+        assert!(
+            prepare("./vitest run", &mut records, deadline()).is_empty(),
+            "{name}"
+        );
+        assert_eq!(records[command]["passed"], false, "{name}");
+        assert_eq!(records[command]["relatedProof"]["passed"], false, "{name}");
+        assert_eq!(
+            records[command]["relatedProof"]["checks"]["requireTest"], true,
+            "{name}"
+        );
+        assert!(
+            prepare("./vitest run", &mut records, deadline()).is_empty(),
+            "{name}: cached refusal"
+        );
+        assert_eq!(
+            fs::read_to_string(top.join("calls")).unwrap(),
+            "call\n",
+            "{name}: cached refusal"
+        );
+        if legacy {
+            records
+                .get_mut(command)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .remove("relatedProof");
+        }
+        let before = records.clone();
+        assert!(
+            prepare("./vitest unchecked", &mut records, Instant::now()).is_empty(),
+            "{name}: deadline"
+        );
+        assert_eq!(records, before, "{name}: deadline preserves evidence");
+        assert_eq!(
+            fs::read_to_string(top.join("calls")).unwrap(),
+            "call\n",
+            "{name}: deadline"
+        );
+        assert_eq!(
+            prepare("./vitest unchecked", &mut records, deadline())["src.ts"],
+            command,
+            "{name}"
+        );
+        assert_eq!(
+            records[command]["relatedProof"]["checks"]["requireTest"], false,
+            "{name}"
+        );
+        assert_eq!(
+            fs::read_to_string(top.join("calls")).unwrap(),
+            "call\ncall\n",
+            "{name}"
+        );
     }
 }
 
@@ -513,6 +766,251 @@ fn package_form_runs_the_nearest_package_after_matching_builds() {
             "test -p core",
         ]
     );
+    for (name, matches) in [("matching", true), ("different features", false)] {
+        let scratch = package_fixture("related-package-scope-proof");
+        let top = &scratch.path;
+        if !matches {
+            fs::write(
+                top.join("tree-related"),
+                format!("{PACKAGE_LINE}\nserde v1.0.0 default,std\n"),
+            )
+            .unwrap();
+        }
+        let mutants = rust_mutants("crates/core/src/lib.rs");
+        let mut records: serde_json::Map<_, _> = [(
+            command.into(),
+            json!({
+                "baselineMs":10,"passed":true,"scope":true,"key":"key","command":command
+            }),
+        )]
+        .into_iter()
+        .collect();
+        let prepare = |records: &mut serde_json::Map<String, Value>| {
+            prepare(
+                top,
+                None,
+                manifest::builtin().unwrap(),
+                "./cargo test",
+                &mutants,
+                Instant::now() + Duration::from_secs(15),
+                Baselines {
+                    key: "key",
+                    records,
+                },
+                || Ok(()),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            prepare(&mut records).contains_key("crates/core/src/lib.rs"),
+            matches,
+            "{name}: {records:?}"
+        );
+        assert!(
+            calls(top)
+                .iter()
+                .any(|call| call.starts_with("tree -q --prefix none -f {p} {f}")),
+            "{name}"
+        );
+        assert_eq!(
+            calls(top).iter().any(|call| call.starts_with("test")),
+            matches,
+            "{name}"
+        );
+        let saved = json!({"key":"key","baselineMs":5,"relatedBaselines":records});
+        assert!(
+            verified_kill(
+                &saved,
+                &json!({"outcome":"killed","tests":"related","command":command})
+            ),
+            "{name}: scope kill remains valid"
+        );
+        let before = calls(top);
+        assert_eq!(
+            prepare(&mut records).contains_key("crates/core/src/lib.rs"),
+            matches,
+            "{name}: cache"
+        );
+        assert_eq!(
+            calls(top)
+                .iter()
+                .filter(|call| call.starts_with("test") || call.starts_with("tree -q --prefix"))
+                .count(),
+            before
+                .iter()
+                .filter(|call| call.starts_with("test") || call.starts_with("tree -q --prefix"))
+                .count(),
+            "{name}: cache"
+        );
+        if matches {
+            // A different selected command needs its own same-build proof, even though its
+            // related command is the same and already has a passing scope and related proof.
+            fs::write(
+                top.join("tree-related"),
+                format!("{PACKAGE_LINE}\nserde v1.0.0 default,std\n"),
+            )
+            .unwrap();
+            let other = crate::mutation::related::prepare(
+                top,
+                None,
+                manifest::builtin().unwrap(),
+                "./cargo test --workspace",
+                &mutants,
+                Instant::now() + Duration::from_secs(15),
+                Baselines {
+                    key: "key",
+                    records: &mut records,
+                },
+                || Ok(()),
+            )
+            .unwrap();
+            assert!(other.is_empty(), "{name}: changed build check: {records:?}");
+            let saved = json!({"key":"key","baselineMs":5,"relatedBaselines":records});
+            assert!(
+                verified_kill(
+                    &saved,
+                    &json!({"outcome":"killed","tests":"related","command":command})
+                ),
+                "{name}: scope proof survives a later failed check"
+            );
+        }
+    }
+    for (name, legacy) in [
+        ("non-scope proof for another selected build", false),
+        ("legacy non-scope proof without checks", true),
+    ] {
+        let scratch = package_fixture("related-non-scope-proof");
+        let top = &scratch.path;
+        let script = fs::read_to_string(top.join("cargo")).unwrap().replace(
+            "case \"$*\" in *' -p '*) cat \"$1-related\";; *) cat \"$1-selected\";; esac",
+            "case \"$*\" in *' -p '*) cat \"$1-related\";; *'--workspace'*) cat \"$1-workspace\";; *) cat \"$1-selected\";; esac",
+        );
+        fs::write(top.join("cargo"), script).unwrap();
+        fs::write(
+            top.join("tree-workspace"),
+            format!("{PACKAGE_LINE}\nserde v1.0.0 default,std\n"),
+        )
+        .unwrap();
+        fs::write(top.join("roots-workspace"), SELECTED_ROOTS).unwrap();
+        let mutants = rust_mutants("crates/core/src/lib.rs");
+        let mut records = serde_json::Map::new();
+        let prepare = |selected, records: &mut serde_json::Map<String, Value>| {
+            prepare(
+                top,
+                None,
+                manifest::builtin().unwrap(),
+                selected,
+                &mutants,
+                Instant::now() + Duration::from_secs(15),
+                Baselines {
+                    key: "key",
+                    records,
+                },
+                || Ok(()),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            prepare("./cargo test", &mut records)["crates/core/src/lib.rs"],
+            command,
+            "{name}"
+        );
+        assert_ne!(records[command]["scope"], true, "{name}");
+        if legacy {
+            records
+                .get_mut(command)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .remove("relatedProof");
+        }
+        assert!(
+            prepare("./cargo test --workspace", &mut records).is_empty(),
+            "{name}: {records:?}"
+        );
+        let saved = json!({"key":"key","baselineMs":5,"relatedBaselines":records});
+        assert!(
+            verified_kill(
+                &saved,
+                &json!({"outcome":"killed","tests":"related","command":command})
+            ),
+            "{name}: prior kill"
+        );
+        let mut fallback = std::collections::BTreeMap::new();
+        let choice = scope_fallback::Choice {
+            command: "full suite".into(),
+            fallback: Value::Null,
+            scopes: vec![(command.into(), vec!["crates/core/**".into()])],
+        };
+        assert_eq!(
+            scope_fallback::prepare(
+                &choice,
+                &mutants,
+                scope_fallback::Prepare {
+                    top,
+                    packs: manifest::builtin().unwrap(),
+                    key: "key",
+                    deadline: Instant::now() + Duration::from_secs(15),
+                    records: &mut records,
+                    related: &mut fallback,
+                },
+                || Ok(())
+            )
+            .unwrap(),
+            Value::Null,
+            "{name}: scope fallback"
+        );
+        assert_eq!(fallback["crates/core/src/lib.rs"], command, "{name}");
+        let before = calls(top);
+        assert!(
+            prepare("./cargo test --workspace", &mut records).is_empty(),
+            "{name}: cache"
+        );
+        assert_eq!(
+            calls(top)
+                .iter()
+                .filter(|call| call.starts_with("test") || call.starts_with("tree -q --prefix"))
+                .count(),
+            before
+                .iter()
+                .filter(|call| call.starts_with("test") || call.starts_with("tree -q --prefix"))
+                .count(),
+            "{name}: cache"
+        );
+        if !legacy {
+            let name = "failed non-scope proof retries changed sameBuild";
+            let mut records = serde_json::Map::new();
+            assert!(
+                prepare("./cargo test --workspace", &mut records).is_empty(),
+                "{name}"
+            );
+            assert_eq!(records[command]["sameBuild"], false, "{name}");
+            assert_eq!(records[command]["relatedProof"]["passed"], false, "{name}");
+            let before = calls(top);
+            assert!(
+                prepare("./cargo test --workspace", &mut records).is_empty(),
+                "{name}: cache"
+            );
+            assert_eq!(
+                calls(top)
+                    .iter()
+                    .filter(|call| call.starts_with("tree -q --prefix"))
+                    .count(),
+                before
+                    .iter()
+                    .filter(|call| call.starts_with("tree -q --prefix"))
+                    .count(),
+                "{name}: cache"
+            );
+            assert_eq!(
+                prepare("./cargo test", &mut records)["crates/core/src/lib.rs"],
+                command,
+                "{name}"
+            );
+            assert_eq!(records[command]["sameBuild"], true, "{name}");
+            assert_eq!(records[command]["relatedProof"]["passed"], true, "{name}");
+        }
+    }
 }
 
 #[test]
@@ -548,9 +1046,26 @@ fn package_form_with_other_features_cannot_make_a_related_kill() {
             package_candidates(top, "./cargo test", &["crates/core/src/lib.rs"]);
         let command = "./cargo test -p core";
         assert!(commands.is_empty(), "{name}: {commands:?}");
+        let plan = &planned(
+            top,
+            None,
+            manifest::builtin().unwrap(),
+            "./cargo test",
+            &rust_mutants("crates/core/src/lib.rs"),
+        )["crates/core/src/lib.rs"];
+        let checks = plan
+            .same_build
+            .iter()
+            .map(|same| {
+                json!({
+                    "selected":same.selected,"related":same.related,"ignore":same.ignore
+                })
+            })
+            .collect::<Vec<_>>();
         assert_eq!(
             records[command],
-            json!({"baselineMs":records[command]["baselineMs"],"passed":false,"sameBuild":false}),
+            json!({"baselineMs":records[command]["baselineMs"],"passed":false,"sameBuild":false,
+                "relatedProof":{"checks":{"requireTest":false,"sameBuild":checks},"passed":false,"sameBuild":false}}),
             "{name}"
         );
         assert!(
