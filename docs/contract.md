@@ -18970,6 +18970,20 @@ These are known gaps:
   the step can write.
 - `.gitattributes` chooses which filter applies.
 
+#### Commit hooks
+
+A commit never skips the repository's commit hooks. In every step, the guard refuses a shell line with `git commit`
+and `--no-verify`, a unique prefix of it such as `--no-ver`, or `-n` alone or in a group of short options such as
+`-nm`. The words of a value option, such as the message of `-m -n`, do not count. Other `git commit` forms keep the
+decisions of the other rules.
+
+- The refusal names the rule. Its next action is to commit without the option and fix what the hook reports, or to
+  put the folder of a program that the hook needs before the command ("A `PATH` prefix").
+- A line that the reader cannot split is not judged by this rule; the other rules read it.
+- The `a_commit_never_skips_the_hooks` table in
+  [shell_environment.rs](../crates/adlc-paths/tests/it/shell_environment.rs) and the
+  `tool-before.*-no-verify-denied` vectors pin this rule.
+
 #### A `PATH` prefix
 
 A commit hook or a check can need a program that the agent's shell does not find first, such as a newer Bash in a
@@ -18989,8 +19003,7 @@ judges `<command>` on its own, with every rule of the step. Folders are separate
 - The guard reads a prefix only at the start of the line, not in a later part of a command list.
 - `export PATH=…` and an assignment that sets `PATH` for the rest of the shell, such as `PATH=/folder:$PATH;`, are
   not a prefix.
-- A prefix changes no step rule. A scoped commit still has its exact form, so `git commit --no-verify` stays refused
-  where the scoped commit forms apply.
+- A prefix changes no step rule. `git commit --no-verify` stays refused in every step ("Commit hooks").
 - On Windows the guard reads no prefix.
 - The `a_path_prefix_adds_only_outside_folders` table in
   [shell_environment.rs](../crates/adlc-paths/tests/it/shell_environment.rs) pins this rule.

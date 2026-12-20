@@ -370,3 +370,60 @@ fn a_path_prefix_adds_only_outside_folders() {
         }
     }
 }
+
+/// A commit never skips the repository's hooks, in any step (contract section 8, "Commit
+/// hooks").
+#[test]
+fn a_commit_never_skips_the_hooks() {
+    // Command, whether it skips the hooks.
+    for (command, skips) in [
+        ("git commit --no-verify -m x -- src/a.rs", true),
+        ("git commit -n -m x -- src/a.rs", true),
+        ("git commit -nm x -- src/a.rs", true),
+        ("git commit -anm x", true),
+        ("git commit --no-ver -m x -- src/a.rs", true),
+        ("git -C . commit --no-verify -m x", true),
+        (
+            "git add -- src/a.rs && git commit --no-verify -m x -- src/a.rs",
+            true,
+        ),
+        (
+            "PATH=/usr/bin:$PATH git commit --no-verify -m x -- src/a.rs",
+            true,
+        ),
+        ("git commit -m x -- src/a.rs", false),
+        ("git commit -m -n -- src/a.rs", false),
+        ("git commit -m x --no-edit -- src/a.rs", false),
+        ("git log -n 3", false),
+    ] {
+        for step in ["build", "minimal", "mutation"] {
+            let mut ctx = context(step);
+            ctx.may_write = vec!["**".into()];
+            ctx.protected = vec![];
+            let decision = decide(
+                &ctx,
+                "bash",
+                &json!({"command": command, "workdir": ctx.root}),
+            );
+            match decision {
+                Decision::Deny { reason, next } if skips => {
+                    assert!(
+                        reason.contains("commit hooks"),
+                        "{step}: {command}: {reason}"
+                    );
+                    assert!(
+                        next.contains("PATH=/opt/homebrew/bin:$PATH"),
+                        "{step}: {next}"
+                    );
+                }
+                Decision::Deny { reason, .. } => {
+                    assert!(
+                        !reason.contains("commit hooks"),
+                        "{step}: {command}: {reason}"
+                    )
+                }
+                Decision::Allow => assert!(!skips, "{step}: {command} must be refused"),
+            }
+        }
+    }
+}

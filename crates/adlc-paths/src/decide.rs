@@ -439,6 +439,19 @@ fn decide_unprefixed(
     args: &Value,
     test_config_repair: TestConfigRepair,
 ) -> Decision {
+    // A commit never skips the repository's hooks, in any step (contract section 8, "Commit
+    // hooks").
+    if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+        && args
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(crate::shell::skips_commit_hooks)
+    {
+        return deny(
+            "Skipping the repository's commit hooks with `git commit --no-verify` or `-n` is refused in every step.".into(),
+            "Commit without it and fix what the hook reports. When the hook needs a program that your shell does not find first, such as a newer Bash, put its folder before the command: `PATH=/opt/homebrew/bin:$PATH git commit -m \"<message>\" -- <paths>`.".into(),
+        );
+    }
     let decision = decide_line(ctx, listed, tool, args, test_config_repair);
     if decision == Decision::Allow
         || !matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
