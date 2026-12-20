@@ -4576,18 +4576,23 @@ no part of the checkout. The switched folder also holds the build and the folder
   treat every path under a Git folder as Git's own, so a test of the copy that writes in the temporary folder of its
   build would be refused there.
 - In that case, the switched folder is in the system temporary folder. Its name is `adlc-next-switched-` and 16
-  hexadecimal characters from the path of the mutation state folder. Only the owner can enter it. The core refuses, and
-  never uses, a folder that is a link, that another user owns or that others can enter. Then the switched build is not
-  used.
+  hexadecimal characters from the path of the mutation state folder, at the real place of the system temporary
+  folder. Only the owner can enter it. The core refuses, and never uses, a folder that is a link or that another user
+  owns. Then the switched build is not used.
 - The folder holds `owner.json`, with the checkout (`top`) and the mutation state folder (`state`) of its run. The run
   folder records the folder in `switched-folder.json`. When the core cannot write either file, the switched build is
   not used.
+- Before a build uses the folder, the core checks that it is its own: `owner.json` and the record name it, and only
+  the owner can enter it. Otherwise the core removes the folder and makes it again, empty. So nothing that another
+  program put there first, such as a planted build, is used. When the saved stages had a copy there, the switched
+  build is not used under that cache key.
 - The write guard denies an agent's write into a switched folder whose `owner.json` names the checkout that it guards
   ("Writes outside the worktree"). So no agent changes the copy or its build between two `done` calls. A switched
   folder of another checkout keeps the rules of any path outside the worktree. So the guard's own tests pass in a copy.
-- The core removes the switched folder when the mutation step passes, and when the run is saved as stopped or
+- The core removes the switched folder when the mutation step passes, and after it saves the run as stopped or
   finished. At the start of each mutation call, it removes each switched folder in the system temporary folder whose
-  run folder is gone, such as after the run folder was removed.
+  run folder is gone, such as after the run folder was removed. A folder without a readable `owner.json`, or whose run
+  folder the core cannot check, stays.
 - The pinning rows are in `the_copy_holds_the_tracked_settings_and_no_run_data` in
   [`switched_tests.rs`](../crates/adlc-packs/src/mutation/switched_tests.rs), and
   `stops_preserves_progress_and_waiting_clears_questions_and_logs` in [`stop.rs`](../crates/adlc-core/tests/it/stop.rs).

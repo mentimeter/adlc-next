@@ -13,38 +13,77 @@ pub use adlc_paths::switched_copy::{OWNER_FILE, PREFIX};
 /// The file in the run folder that names the switched folder of the run.
 pub const RECORD: &str = "switched-folder.json";
 
-/// Writes `owner.json` in the switched folder `dir` and the record in the run folder of
-/// `state`. `top` is the checkout. A failed write gives `false`: then the switched build is
-/// not used, because the guard could not protect its folder.
-pub(crate) fn claim(top: &Path, state: &Path, dir: &Path) -> bool {
+/// What [`claim`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Claim {
+    /// The folder was the core's own already: its owner and the run's record name it.
+    Kept,
+    /// The folder was not the core's own, such as one that an agent made first. The core
+    /// made it again, empty, and claimed it.
+    Fresh,
+    /// The core could not claim the folder. The switched build is not used, because the
+    /// guard could not protect it.
+    Failed,
+}
+
+/// Claims the switched folder `dir` of the run whose mutation state is `state`, in the
+/// checkout `top`: `owner.json` in the folder and the record in the run folder. A folder
+/// that both do not name already is made again first, so nothing that another program put
+/// there before the claim is used.
+pub(crate) fn claim(top: &Path, state: &Path, dir: &Path) -> Claim {
     let top = top.canonicalize().unwrap_or_else(|_| top.to_path_buf());
     let owner = json!({"top": top, "state": state});
     let Some(run_dir) = state.parent() else {
-        return false;
+        return Claim::Failed;
     };
-    adlc_evidence::write_atomic(&dir.join(OWNER_FILE), format!("{owner}\n").as_bytes()).is_ok()
-        && adlc_evidence::write_atomic(
-            &run_dir.join(RECORD),
-            format!("{}\n", json!({"path": dir})).as_bytes(),
-        )
-        .is_ok()
+    let read = |path: &Path| {
+        fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+    };
+    let ours = read(&run_dir.join(RECORD)).is_some_and(|record| record["path"] == json!(dir))
+        && read(&dir.join(OWNER_FILE)).is_some_and(|saved| saved == owner)
+        && parallel::private_and_ours(dir, state);
+    let claim = if ours {
+        Claim::Kept
+    } else {
+        if is_switched_folder(dir) && fs::remove_dir_all(dir).is_err() {
+            return Claim::Failed;
+        }
+        if parallel::private_dir(dir).is_err() || !parallel::private_and_ours(dir, state) {
+            return Claim::Failed;
+        }
+        Claim::Fresh
+    };
+    let written =
+        adlc_evidence::write_atomic(&dir.join(OWNER_FILE), format!("{owner}\n").as_bytes()).is_ok()
+            && adlc_evidence::write_atomic(
+                &run_dir.join(RECORD),
+                format!("{}\n", json!({"path": dir})).as_bytes(),
+            )
+            .is_ok();
+    if written { claim } else { Claim::Failed }
 }
 
 /// Whether `dir` is a switched folder of the core in the system temporary folder: its name
-/// has [`PREFIX`] and its parent is that folder. Only such a folder is ever removed.
+/// has [`PREFIX`], its parent is that folder, and it is a folder, not a link. Only such a
+/// folder is ever removed.
 fn is_switched_folder(dir: &Path) -> bool {
-    let temp = std::env::temp_dir();
-    let temp = temp.canonicalize().unwrap_or(temp);
-    let parent = dir.parent().map(|parent| {
-        parent
-            .canonicalize()
-            .unwrap_or_else(|_| parent.to_path_buf())
-    });
-    dir.file_name()
+    let named = dir
+        .file_name()
         .and_then(|name| name.to_str())
-        .is_some_and(|name| name.starts_with(PREFIX) && name.len() > PREFIX.len())
-        && parent.as_deref() == Some(temp.as_path())
+        .is_some_and(|name| name.starts_with(PREFIX) && name.len() > PREFIX.len());
+    named
+        && dir
+            .parent()
+            .is_some_and(|parent| parent.canonicalize().ok() == Some(temp_folder()))
         && fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir())
+}
+
+/// The real place of the system temporary folder.
+fn temp_folder() -> PathBuf {
+    let temp = std::env::temp_dir();
+    temp.canonicalize().unwrap_or(temp)
 }
 
 /// Removes the switched folder of the run in `run_dir`, by its record and by its name, and
@@ -65,12 +104,22 @@ pub fn remove(run_dir: &Path) {
 }
 
 /// Removes each switched folder of the core whose run folder is gone, such as after a run
-/// folder was removed. A folder without a readable owner whose state folder exists stays.
+/// folder was removed. A folder without a readable owner stays, and so does a folder whose
+/// run folder cannot be checked, such as on a drive that is not there now.
 pub(crate) fn sweep() {
-    let Ok(entries) = fs::read_dir(std::env::temp_dir()) else {
+    let temp = temp_folder();
+    let Ok(entries) = fs::read_dir(&temp) else {
         return;
     };
     for entry in entries.flatten() {
+        // The name first: the temporary folder can hold many other entries.
+        if !entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(PREFIX))
+        {
+            continue;
+        }
         let dir = entry.path();
         if !is_switched_folder(&dir) {
             continue;
@@ -82,9 +131,12 @@ pub(crate) fn sweep() {
         else {
             continue;
         };
-        // Only a folder of a run whose folder is gone. A folder of another user stays, as
-        // only its owner can remove it.
-        if state.parent().is_some_and(|run_dir| !run_dir.exists()) {
+        // Only a folder of a run whose folder is certainly gone. A folder of another user
+        // stays, as only its owner can remove it.
+        if state
+            .parent()
+            .is_some_and(|run_dir| matches!(run_dir.try_exists(), Ok(false)))
+        {
             let _ = fs::remove_dir_all(&dir);
         }
     }

@@ -20,6 +20,17 @@ fn folder(base: &Path, name: &str, owner: Option<&Path>) -> std::path::PathBuf {
     dir
 }
 
+/// `path` as a home path: `~/`, a `..` for each part of the home folder, then the path.
+fn from_home(path: &Path) -> String {
+    let home = adlc_paths::decide::home_folder().expect("a home folder");
+    let up = home.components().skip(1).map(|_| "..").collect::<Vec<_>>();
+    format!(
+        "~/{}/{}",
+        up.join("/"),
+        path.to_str().unwrap().trim_start_matches('/')
+    )
+}
+
 /// Each row: the case, the request, and whether the guard allows it.
 #[cfg(unix)]
 #[test]
@@ -61,6 +72,25 @@ fn only_the_switched_copy_of_the_guarded_checkout_is_closed_to_writes() {
         (
             "a shell redirect into this checkout's copy",
             bash(format!("echo x > {}", ours.join("src/lib.rs").display())),
+            false,
+        ),
+        (
+            "a path through a folder that does not exist",
+            write(&base.join("nope/../adlc-next-switched-0123456789abcdef/build/debug/it")),
+            false,
+        ),
+        (
+            "a shell copy through a folder that does not exist",
+            bash(format!(
+                "cp /dev/null {}",
+                base.join("nope/../adlc-next-switched-0123456789abcdef/src/lib.rs")
+                    .display()
+            )),
+            false,
+        ),
+        (
+            "a home path that climbs to the copy",
+            write(Path::new(&from_home(&ours.join("build/debug/it")))),
             false,
         ),
         (

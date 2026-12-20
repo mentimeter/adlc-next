@@ -8,7 +8,7 @@
 //! another checkout, such as a copy whose own tests run the guard, keeps the rules of any
 //! path outside the worktree.
 
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 /// The start of the name of a switched folder.
 pub const PREFIX: &str = "adlc-next-switched-";
@@ -43,34 +43,57 @@ pub const REASON: &str = "This path is in the switched copy of a mutation run of
 pub const NEXT: &str = "Leave the switched copy as it is. Change the source in the repository, then call done; the core updates the copy itself.";
 
 /// Whether a write of `raw`, read from `cwd` under `root`, lands in a switched folder of
-/// the checkout `root`. A home path names no such folder.
+/// the checkout `root`. A home path starts at the home folder, as for any write outside the
+/// worktree.
 pub fn denies(root: &str, cwd: Option<&str>, raw: &str) -> bool {
-    if raw.starts_with('~') {
-        return false;
-    }
-    let path = Path::new(raw);
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        Path::new(root).join(cwd.unwrap_or("")).join(path)
+    let path = match raw.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
+            let Some(home) = crate::decide::home_folder() else {
+                return false;
+            };
+            home.join(rest.trim_start_matches(['/', '\\']))
+        }
+        Some(_) => return false,
+        None => Path::new(root).join(cwd.unwrap_or("")).join(raw),
     };
-    // The real place of the deepest existing folder, then the rest as written.
-    let mut existing = absolute.as_path();
+    denied(root, &lexical(&path)) || denied(root, &real_place(&path))
+}
+
+/// `path` with each `.` part left out and each `..` part taking away the part before it.
+fn lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// The real place of `path`: the deepest folder that exists, through its links, then the
+/// other parts. A `..` part among those other parts takes away the part before it.
+fn real_place(path: &Path) -> PathBuf {
+    let mut existing = path;
     let mut rest = Vec::new();
-    let real = loop {
+    loop {
         if let Ok(real) = std::fs::canonicalize(existing) {
-            break rest
+            let joined = rest
                 .iter()
                 .rev()
-                .fold(real, |path: std::path::PathBuf, part| path.join(part));
+                .fold(real, |path: PathBuf, part| path.join(part));
+            return lexical(&joined);
         }
         match (existing.file_name(), existing.parent()) {
             (Some(name), Some(parent)) => {
                 rest.push(name.to_os_string());
                 existing = parent;
             }
-            _ => return false,
+            // A part such as `..` has no name: the rest stays as written.
+            _ => return lexical(path),
         }
-    };
-    denied(root, &real) || denied(root, &absolute)
+    }
 }

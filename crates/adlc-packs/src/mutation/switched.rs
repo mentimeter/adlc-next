@@ -76,20 +76,6 @@ pub(crate) fn work_dir(state: &Path) -> PathBuf {
     temp.join(format!("{TEMP_PREFIX}{}", &name[..16]))
 }
 
-/// Makes the folder of [`work_dir`] in the system temporary folder, which only the owner
-/// can enter. `false` for a folder that is a link, that another user owns or that others
-/// can enter: such a folder is never used.
-fn private_work_dir(state: &Path, dir: &Path) -> bool {
-    if !names_git_folder(state) {
-        return true;
-    }
-    match parallel::private_dir(dir) {
-        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return false,
-        _ => {}
-    }
-    parallel::private_and_ours(dir, state)
-}
-
 impl Layout {
     fn new(state: &Path, name: &str) -> Self {
         let dir = work_dir(state);
@@ -1270,11 +1256,21 @@ fn stages(
         return Ok(Stages::Done);
     };
     let layout = Layout::new(ctx.state, &name);
-    // A folder outside the Git folder names its checkout, so the guard keeps agents out.
-    if !private_work_dir(ctx.state, &layout.dir)
-        || (names_git_folder(ctx.state)
-            && !super::switched_folder::claim(ctx.top, ctx.state, &layout.dir))
-    {
+    // A folder outside the Git folder names its checkout, so the guard keeps agents out. A
+    // folder that was not the core's own is made again; then the saved stages are of no use.
+    let claim = if names_git_folder(ctx.state) {
+        super::switched_folder::claim(ctx.top, ctx.state, &layout.dir)
+    } else {
+        super::switched_folder::Claim::Kept
+    };
+    if claim == super::switched_folder::Claim::Fresh && record["copied"] == true {
+        unavailable(
+            record,
+            "the switched folder was not the core's own, so the core made it again. The next cache key builds again.",
+        );
+        return Ok(Stages::Done);
+    }
+    if claim == super::switched_folder::Claim::Failed {
         unavailable(
             record,
             format!(

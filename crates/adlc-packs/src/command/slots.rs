@@ -617,6 +617,8 @@ mod tests {
             let b_call = scope.spawn(|| {
                 using(None, || {
                     barrier.wait();
+                    // Without settings of its own, `b` would wait for `a`'s held slot.
+                    assert_eq!(current(), None, "repository b keeps the limit off");
                     // The holder of `a`'s slot does not make `b` wait: `b` has no limit.
                     let since = Instant::now();
                     let ran = command::run_test(&top, "./check", &limits).unwrap();
@@ -660,6 +662,6 @@ mod tests {
         });
         let (started, waiting) = started;
         assert!(started.is_err(), "the broken command must not start");
-        assert_eq!(waiting, None, "a wait that is over stays in status");
+        assert_eq!(waiting, None, "a failed start leaves no waiting entry");
     }
 }

@@ -533,8 +533,10 @@ pub(crate) fn run_test_with_env(
     for part in parts {
         let mut part_limits = limits.clone();
         part_limits.timeout = limits.timeout.saturating_sub(started.elapsed());
+        // A part that cannot start leaves no waiting entry of the chain behind.
         let (mut ran, extra) =
-            run_with_env_inner(top, &part, None, &part_limits, env, remove_env, true)?;
+            run_with_env_inner(top, &part, None, &part_limits, env, remove_env, true)
+                .inspect_err(|_| running::not_started())?;
         ran.took = started.elapsed();
         WATCHED.with(|cell| {
             let mut watched = cell.borrow_mut();

@@ -1219,21 +1219,35 @@ fn the_copy_holds_the_tracked_settings_and_no_run_data() {
                 dir.join(name_of(&record)).display()
             ))
     );
-    // A folder that others can enter is never used.
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-    let mut other = Value::Null;
-    assert_eq!(
-        world.prepare("other-key", &mut other, Duration::from_secs(60)),
-        Stages::Done
-    );
-    assert_eq!(other["status"], "unavailable", "{other}");
-    assert!(
-        other["note"]
-            .as_str()
-            .unwrap()
-            .contains("others can enter it"),
-        "{other}"
-    );
+    // A folder that is not the core's own is made again, empty and private, before the
+    // build uses it: one that others can enter, and one without the core's owner file, such
+    // as a folder that an agent made first with a planted build.
+    for (case, change) in [
+        ("others can enter it", 0o755),
+        ("an agent made it first", 0o700),
+    ] {
+        fs::set_permissions(&dir, fs::Permissions::from_mode(change)).unwrap();
+        if change == 0o700 {
+            fs::remove_file(dir.join(super::switched_folder::OWNER_FILE)).unwrap();
+        }
+        fs::create_dir_all(dir.join("build/planted")).unwrap();
+        let mut other = Value::Null;
+        assert_eq!(
+            world.prepare("other-key", &mut other, Duration::from_secs(60)),
+            Stages::Done,
+            "{case}"
+        );
+        assert!(!dir.join("build/planted").exists(), "{case}");
+        assert_eq!(
+            fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700,
+            "{case}"
+        );
+        assert!(
+            dir.join(super::switched_folder::OWNER_FILE).is_file(),
+            "{case}"
+        );
+    }
     // A mutation call removes the folder of a run whose run folder is gone.
     fs::remove_dir_all(&run_dir).unwrap();
     super::switched_folder::sweep();
