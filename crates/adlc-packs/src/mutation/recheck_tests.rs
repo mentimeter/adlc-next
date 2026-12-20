@@ -60,6 +60,72 @@ fn a_shifted_line_matches_and_plans_a_recheck_of_its_killing_file() {
     plan(&earlier(vec![killed(6, "aa")]), &mut mutants);
     assert!(mutants[0].matched);
     assert_eq!(mutants[0].recheck, Some(killer()));
+
+    let related_command = "package test";
+    let alone = "vitest run src/calc.test.ts";
+    for (name, plan_command, expected) in [
+        ("matching related plan", related_command, true),
+        (
+            "failed root plan with a passing scope",
+            "root related",
+            false,
+        ),
+    ] {
+        let prepared = related::Prepared {
+            related: [("src/calc.ts".into(), related_command.into())].into(),
+            plans: [(
+                "src/calc.ts".into(),
+                related::Planned {
+                    command: plan_command.into(),
+                    require_test: true,
+                    same_build: vec![],
+                    recheck: Some((
+                        vec!["vitest".into()],
+                        manifest::RecheckForm {
+                            args: vec!["run".into(), "{file}".into()],
+                            project: None,
+                        },
+                    )),
+                    dependents: None,
+                    keep: vec![],
+                    coverage: None,
+                    switch: None,
+                    prefix: vec![],
+                },
+            )]
+            .into(),
+            coverage: BTreeMap::new(),
+            switch: BTreeMap::new(),
+            kept: BTreeMap::new(),
+            no_switch: None,
+        };
+        let related_records = json!({related_command: {
+            "passed": true, "key": "current", "command": related_command,
+            "baselineMs": 1, "testFiles": [killer()]
+        }})
+        .as_object()
+        .unwrap()
+        .clone();
+        let mut records = json!({alone: {
+            "passed": true, "key": "current", "command": alone, "baselineMs": 1,
+            "related": related_command, "file": killer()
+        }})
+        .as_object()
+        .unwrap()
+        .clone();
+        let rechecks = prepare(
+            Path::new("."),
+            &prepared,
+            &mutants,
+            Instant::now() + Duration::from_secs(10),
+            "current",
+            &related_records,
+            &mut records,
+            || panic!("{name}: cached baseline should not run"),
+        )
+        .unwrap();
+        assert_eq!(rechecks.contains_key("new:7"), expected, "{name}");
+    }
 }
 
 #[test]
@@ -241,16 +307,34 @@ const KILL: &str = "printf ' RUN  v3.2.4 /s\\n\\n Failed Tests 1\\n\\n FAIL  src
 #[test]
 fn only_a_verified_failure_of_the_killing_file_is_a_recheck_kill() {
     let cases = [
-        (KILL.to_owned(), "recheck"),
-        (KILL.replace("AssertionError", "Error"), "related"),
+        ("killing file", KILL.to_owned(), "recheck"),
+        ("not an assertion", KILL.replace("AssertionError", "Error"), "related"),
         (
+            "another file",
             KILL.replace("src/calc.test.ts", "src/other.test.ts"),
             "related",
         ),
-        ("exit 0".to_owned(), "related"),
-        ("sleep 5".to_owned(), "related"),
+        (
+            "killing file and another file",
+            KILL.replace("Failed Tests 1", "Failed Tests 2")
+                .replace("AssertionError: unequal", "AssertionError: unequal\\n FAIL  src/other.test.ts > other\\nAssertionError: unequal")
+                .replace("Test Files  1 failed (1)", "Test Files  2 failed (2)")
+                .replace("Tests  1 failed (1)", "Tests  2 failed (2)"),
+            "related",
+        ),
+        ("passes", "exit 0".to_owned(), "related"),
+        ("timeout", "sleep 5".to_owned(), "related"),
     ];
-    for (index, (recheck, decided)) in cases.into_iter().enumerate() {
+    for (index, (name, recheck, decided)) in cases.into_iter().enumerate() {
+        if name == "killing file and another file" {
+            let report = recheck
+                .strip_prefix("printf '")
+                .and_then(|text| text.strip_suffix("'; exit 1"))
+                .unwrap()
+                .replace("\\n", "\n");
+            assert!(test_report::reports_failed_test(&report), "{name}");
+            assert_eq!(test_report::killing_file(&report), Some(killer()), "{name}");
+        }
         let script = format!(
             "#!/bin/sh\nprintf '%s\\n' \"$1\" >> calls\nif [ \"$1\" = recheck ]; then {recheck}; fi\nexit 1\n"
         );
@@ -264,18 +348,18 @@ fn only_a_verified_failure_of_the_killing_file_is_a_recheck_kill() {
         )
         .unwrap();
         let mutant = &mutants[0];
-        assert_eq!(mutant.outcome, "killed", "{index}");
+        assert_eq!(mutant.outcome, "killed", "{name}");
         let calls = fs::read_to_string(top.join("calls")).unwrap();
         if decided == "recheck" {
-            assert_eq!(mutant.tests, Some(TestSelection::Recheck), "{index}");
-            assert_eq!(mutant.command.as_deref(), Some("./check recheck"));
-            assert_eq!(mutant.killing_file, Some(killer()));
-            assert_eq!(calls, "recheck\n");
+            assert_eq!(mutant.tests, Some(TestSelection::Recheck), "{name}");
+            assert_eq!(mutant.command.as_deref(), Some("./check recheck"), "{name}");
+            assert_eq!(mutant.killing_file, Some(killer()), "{name}");
+            assert_eq!(calls, "recheck\n", "{name}");
         } else {
             // The selected command decided, after the recheck proved nothing.
-            assert_eq!(mutant.tests, Some(TestSelection::Selected), "{index}");
-            assert_eq!(mutant.command.as_deref(), Some("./check full"), "{index}");
-            assert_eq!(calls, "recheck\nfull\n", "{index}");
+            assert_eq!(mutant.tests, Some(TestSelection::Selected), "{name}");
+            assert_eq!(mutant.command.as_deref(), Some("./check full"), "{name}");
+            assert_eq!(calls, "recheck\nfull\n", "{name}");
         }
     }
 }

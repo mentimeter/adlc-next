@@ -1150,6 +1150,300 @@ fn mutation_runs_the_mutants_of_each_scope_with_its_command() {
             trace.commands
         );
     }
+
+    // The root script sets a variable, but each selected package has a plain runner script.
+    // The fake pnpm keeps the test independent of a local JavaScript installation.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
+        let runner = Scratch::new(&root, "scoped-pnpm").unwrap();
+        let pnpm = runner.path.canonicalize().unwrap().join("pnpm");
+        fs::write(
+            &pnpm,
+            r##"#!/bin/sh
+[ -f .git/green ] || exit 1
+if [ "$1" = --dir ] && [ "$2" = packages/beta ] && [ -f .git/fail-related ]; then exit 1; fi
+if [ -f .git/recheck-enabled ] && [ "$1" = --dir ] && [ "$2" = packages/alpha ] && [ "$3" = exec ]; then
+    if cmp -s .git/alpha-source packages/alpha/src/value.ts; then kind=baseline; else kind=mutant; fi
+    printf '%s %s\n' "$kind" "$*" >> .git/calls
+    if [ "$kind" = mutant ]; then
+        printf ' RUN  v3.2.4 /synthetic\n\n ❯ tests/a.test.ts (1 test | 1 failed) 0ms\n\n Failed Tests 1\n\n FAIL  tests/a.test.ts > checks the value\nAssertionError: unequal\n\n Test Files  1 failed (1)\n      Tests  1 failed (1)\n'
+        exit 1
+    fi
+    if [ "$5" = related ]; then
+        printf ' RUN  v3.2.4 /synthetic\n\n ✓ tests/a.test.ts (1 test) 0ms\n ✓ tests/b.test.ts (1 test) 0ms\n\n Test Files  2 passed (2)\n      Tests  2 passed (2)\n'
+    else
+        printf ' RUN  v3.2.4 /synthetic\n\n ✓ tests/a.test.ts (1 test) 0ms\n\n Test Files  1 passed (1)\n      Tests  1 passed (1)\n'
+    fi
+    exit 0
+fi
+printf 'Tests  1 passed (1)\n'
+"##,
+        )
+        .unwrap();
+        fs::set_permissions(&pnpm, fs::Permissions::from_mode(0o755)).unwrap();
+        let full = format!("{} test", pnpm.display());
+        let alpha = format!("{} --silent --filter alpha test", pnpm.display());
+        let beta = format!("{} --silent --filter beta test", pnpm.display());
+        let alpha_related = format!(
+            "{} --dir packages/alpha exec vitest related src/value.ts --run --bail=1 --isolate",
+            pnpm.display()
+        );
+        let beta_related = format!(
+            "{} --dir packages/beta exec vitest related src/value.ts --run --bail=1 --isolate",
+            pnpm.display()
+        );
+        for (row, fail_related, recheck, inert) in [
+            ("both related baselines pass", false, false, false),
+            ("beta related baseline fails", true, false, false),
+            ("a review fix rechecks a scoped kill", false, true, false),
+            (
+                "an uncovered document keeps package scopes",
+                false,
+                false,
+                true,
+            ),
+        ] {
+            let scenario = Scenario::with_base_files(
+                false,
+                json!({
+                    "test":{
+                        "command":full,
+                        "scopes":[
+                            {"paths":["packages/alpha/**", "src/**", "tests/**"],"command":alpha},
+                            {"paths":["packages/beta/**"],"command":beta}
+                        ]
+                    },
+                    "staticChecks":{"typescript/typecheck":"git --version"}
+                }),
+                None,
+                None,
+                &[
+                    (
+                        "package.json",
+                        r#"{"name":"root","scripts":{"test":"MODE=all vitest run"}}"#,
+                    ),
+                    ("pnpm-workspace.yaml", "packages:\n  - 'packages/*'\n"),
+                    (
+                        "packages/alpha/package.json",
+                        r#"{"name":"alpha","scripts":{"test":"vitest run"}}"#,
+                    ),
+                    (
+                        "packages/beta/package.json",
+                        r#"{"name":"beta","scripts":{"test":"vitest run"}}"#,
+                    ),
+                    (
+                        "packages/alpha/src/value.ts",
+                        "export const value = 1;\nexport const label = 'old';\n",
+                    ),
+                    ("packages/beta/src/value.ts", "export const value = 1;\n"),
+                    ("packages/alpha/tests/a.test.ts", "// Synthetic test.\n"),
+                    (
+                        "packages/alpha/tests/b.test.ts",
+                        "// Another synthetic test.\n",
+                    ),
+                ],
+            );
+            let top = &scenario.scratch.path;
+            for package in ["alpha", "beta"] {
+                fs::write(
+                    top.join(format!("packages/{package}/src/value.ts")),
+                    if package == "alpha" {
+                        "export const value = 2;\nexport const label = 'old';\n"
+                    } else {
+                        "export const value = 2;\n"
+                    },
+                )
+                .unwrap();
+            }
+            if inert {
+                fs::write(top.join("README.md"), "# Synthetic document\n").unwrap();
+            }
+            assert_eq!(crate::steps::build(&scenario.ctx()), Verdict::Pass, "{row}");
+            if fail_related {
+                fs::write(top.join(".git/fail-related"), "fail").unwrap();
+            }
+            if recheck {
+                fs::copy(
+                    top.join("packages/alpha/src/value.ts"),
+                    top.join(".git/alpha-source"),
+                )
+                .unwrap();
+                fs::write(top.join(".git/recheck-enabled"), "yes").unwrap();
+            }
+            let mut typescript = manifest::builtin()
+                .unwrap()
+                .iter()
+                .find(|p| p.id == "typescript")
+                .unwrap()
+                .clone();
+            typescript.setup = None;
+            typescript.syntax_check = Some("git --version".into());
+            let packs = vec![manifest::parse("plain", PLAIN).unwrap(), typescript];
+            let check = || {
+                check_with_packs(&scenario.ctx(), &packs, |pack, name| {
+                    if pack.id == "plain" {
+                        Ok(match name {
+                            "pack.json" => PLAIN.as_bytes().to_vec(),
+                            "rules.json" => br#"{"schema":"adlc.rules/1","rules":[]}"#.to_vec(),
+                            "syntax.wasm" => manifest::builtin_file("rust", "rust.wasm")
+                                .unwrap()
+                                .to_vec(),
+                            _ => panic!("unexpected synthetic asset {name}"),
+                        })
+                    } else {
+                        Ok(manifest::builtin_file(&pack.id, name).unwrap().to_vec())
+                    }
+                })
+            };
+            let verdict = check();
+            assert!(
+                scenario.state.join("mutation/result.json").exists(),
+                "{row}: {verdict:?}"
+            );
+            let report = scenario.report();
+            assert_eq!(report["testCommand"], full, "{row}: {report}");
+            assert_eq!(
+                report["testCommandFallback"],
+                Value::Null,
+                "{row}: {report}"
+            );
+            if fail_related {
+                assert_eq!(
+                    report["relatedBaselines"][&beta]["scope"], true,
+                    "{row}: {report}"
+                );
+                assert_eq!(
+                    report["relatedBaselines"][&beta]["passed"], true,
+                    "{row}: {report}"
+                );
+            }
+            for (file, related, expected) in [
+                (
+                    "packages/alpha/src/value.ts",
+                    &alpha_related,
+                    &alpha_related,
+                ),
+                (
+                    "packages/beta/src/value.ts",
+                    &beta_related,
+                    if fail_related { &beta } else { &beta_related },
+                ),
+            ] {
+                let mutants: Vec<_> = report["mutants"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|m| m["file"] == file)
+                    .collect();
+                assert!(!mutants.is_empty(), "{row}: {report}");
+                let outcome = if recheck && file.contains("alpha") {
+                    "killed"
+                } else {
+                    "survived"
+                };
+                assert!(
+                    mutants
+                        .iter()
+                        .all(|m| m["command"] == *expected && m["outcome"] == outcome),
+                    "{row}: {report}"
+                );
+                if recheck && file.contains("alpha") {
+                    assert!(
+                        mutants.iter().all(|m| m["tests"] == "related"
+                            && m["killingFile"]["file"] == "tests/a.test.ts"),
+                        "{row}: {report}"
+                    );
+                }
+                assert_eq!(
+                    report["relatedBaselines"][related]["passed"],
+                    !(fail_related && file.contains("beta")),
+                    "{row}: {report}"
+                );
+            }
+            if recheck {
+                assert_eq!(
+                    report["relatedBaselines"][&alpha_related]["testFiles"],
+                    json!([{"file":"tests/a.test.ts"},{"file":"tests/b.test.ts"}]),
+                    "{row}: {report}"
+                );
+                // The fix changes the source but leaves the mutant's line intact.
+                let source = top.join("packages/alpha/src/value.ts");
+                let before = fs::read_to_string(&source).unwrap();
+                let fixed = before.replace("label = 'old'", "label = 'new'");
+                assert_ne!(fixed, before, "{row}");
+                fs::write(&source, &fixed).unwrap();
+                fs::write(top.join(".git/alpha-source"), &fixed).unwrap();
+                changes::save_built(
+                    &scenario.state,
+                    &changes::snapshot(top, &scenario.state).unwrap(),
+                )
+                .unwrap();
+                fs::remove_file(top.join(".git/calls")).unwrap();
+                let verdict = check();
+                let after = scenario.report();
+                assert_ne!(after["key"], report["key"], "{row}: {verdict:?}");
+                let alone = format!(
+                    "{} --dir packages/alpha exec vitest run tests/a.test.ts --isolate",
+                    pnpm.display()
+                );
+                let record = &after["recheckBaselines"][&alone];
+                assert_eq!(record["passed"], true, "{row}: {after}");
+                assert_eq!(record["related"], alpha_related, "{row}: {after}");
+                assert_eq!(
+                    record["file"],
+                    json!({"file":"tests/a.test.ts"}),
+                    "{row}: {after}"
+                );
+                let mutants: Vec<_> = after["mutants"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|m| m["file"] == "packages/alpha/src/value.ts")
+                    .collect();
+                assert!(!mutants.is_empty(), "{row}: {after}");
+                for mutant in &mutants {
+                    assert_eq!(mutant["matched"], true, "{row}: {mutant}");
+                    assert_eq!(mutant["tests"], "recheck", "{row}: {mutant}");
+                    assert_eq!(mutant["command"], alone, "{row}: {mutant}");
+                    assert_eq!(mutant["outcome"], "killed", "{row}: {mutant}");
+                    assert_eq!(
+                        mutant["killingFile"]["file"], "tests/a.test.ts",
+                        "{row}: {mutant}"
+                    );
+                    assert!(
+                        crate::mutation::related::verified_kill(&after, mutant),
+                        "{row}: {mutant}"
+                    );
+                }
+                let calls = fs::read_to_string(top.join(".git/calls")).unwrap();
+                let baseline =
+                    "baseline --dir packages/alpha exec vitest run tests/a.test.ts --isolate";
+                let mutant =
+                    "mutant --dir packages/alpha exec vitest run tests/a.test.ts --isolate";
+                assert_eq!(
+                    calls.lines().filter(|call| *call == baseline).count(),
+                    1,
+                    "{row}: {calls}"
+                );
+                assert_eq!(
+                    calls.lines().filter(|call| *call == mutant).count(),
+                    mutants.len(),
+                    "{row}: {calls}"
+                );
+                assert_eq!(
+                    calls
+                        .lines()
+                        .filter(|call| call.starts_with("mutant "))
+                        .count(),
+                    mutants.len(),
+                    "{row}: {calls}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

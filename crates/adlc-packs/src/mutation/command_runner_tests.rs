@@ -217,12 +217,10 @@ fn main() {
         // Only a verified vitest assertion names the killing file.
         assert_eq!(
             runner.take_killing_file(),
-            // Two files in the FAIL headers still kill, but name no single killing file.
-            (proves_assertion && report.starts_with("vitest") && report != "vitest-two-files")
-                .then(|| adlc_mutator::TestFile {
-                    file: "example.test.ts".into(),
-                    project: None,
-                }),
+            (proves_assertion && report.starts_with("vitest")).then(|| adlc_mutator::TestFile {
+                file: "example.test.ts".into(),
+                project: None,
+            }),
             "{report}"
         );
         assert_eq!(runner.take_killing_file(), None, "{report}");

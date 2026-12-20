@@ -784,8 +784,8 @@ impl CommandRunner<'_> {
             return Ok(Some(RunResult::Failed));
         }
         let killed = matches!(ran.exit, Exit::Code(code) if code != 0)
-            && test_report::reports_failed_test(&ran.tail)
-            && test_report::killing_file(&ran.tail).as_ref() == Some(&recheck.file);
+            && test_report::vitest_failed_files(&ran.tail)
+                .is_some_and(|files| files.len() == 1 && files.contains(&recheck.file));
         if !killed {
             return Ok(None);
         }
@@ -3501,7 +3501,7 @@ fn mutation_checked(
             }
             Ok(())
         };
-        let (mut prepared, related_unavailable) = related::prepare_plans(
+        let (mut prepared, mut related_unavailable) = related::prepare_plans(
             ctx.top,
             Some(&base),
             packs,
@@ -3520,6 +3520,7 @@ fn mutation_checked(
             kept_switch::add(&mut prepared, ctx.top, packs, &command, &generated.mutants);
         }
         // Each file of a selected scope runs that scope's command, after its one baseline.
+        let already_related: BTreeSet<_> = prepared.related.keys().cloned().collect();
         let fallback = scope_fallback::prepare(
             &choice,
             &generated.mutants,
@@ -3534,6 +3535,51 @@ fn mutation_checked(
             verify_related,
         )?;
         scope_fallback::notice(&command, &fallback);
+        // A passing scope command can itself have a related form. Keep the scope command
+        // when that form cannot be planned or its baseline does not pass.
+        for (scope, _) in &choice.scopes {
+            let scoped = generated
+                .mutants
+                .iter()
+                .filter(|m| {
+                    !already_related.contains(&m.file)
+                        && prepared.related.get(&m.file) == Some(scope)
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            if scoped.is_empty() {
+                continue;
+            }
+            let (mut scoped, _) = related::prepare_plans(
+                ctx.top,
+                Some(&base),
+                packs,
+                scope,
+                &scoped,
+                ctx.deadline,
+                related::Baselines {
+                    key: &key,
+                    records: &mut related_baselines,
+                },
+                verify_related,
+            )?;
+            for (file, related) in scoped.related {
+                if let Some(plan) = scoped.plans.remove(&file) {
+                    prepared.coverage.remove(&file);
+                    prepared.switch.remove(&file);
+                    prepared.kept.remove(&file);
+                    if let Some(coverage) = scoped.coverage.remove(&file) {
+                        prepared.coverage.insert(file.clone(), coverage);
+                    }
+                    if let Some(switch) = scoped.switch.remove(&file) {
+                        prepared.switch.insert(file.clone(), switch);
+                    }
+                    prepared.plans.insert(file.clone(), plan);
+                    prepared.related.insert(file, related);
+                    related_unavailable = None;
+                }
+            }
+        }
         let mut recheck_baselines = cached
             .as_ref()
             .filter(|_| reuse)

@@ -4463,7 +4463,7 @@ except for a leading `./`. It must not start with `-`. The core strips a leading
 that the file is inside the folder.
 
 The folder must exist inside the repository and its path must not pass through a symbolic link. If any check fails, the
-mutant runs the selected command. On Windows, the folder check always fails, so scoped forms run the selected command.
+command gives no related form. On Windows, the folder check always fails for scoped forms.
 
 A selected test command can also run a package script: `npm test`, `npm run <name>`, `pnpm test`, `pnpm <name>`,
 `yarn test`, `yarn <name>` or `bun run <name>`. The core names related tests for it only when it can prove the script's
@@ -4480,6 +4480,11 @@ text plain. It uses the script rule of runner results at `build` (§11.1, "Runne
 | --- | --- |
 | `vitest run` | `--passWithNoTests`, `--silent`, `--no-color` |
 | `jest` | `--passWithNoTests`, `--silent`, `--ci`, `--colors` |
+
+When a file gets a scope command (§11.1, "Mutation: scope commands"), the core also tries its related form if the
+selected command gives that file no passing related command. For example, a root script that sets
+variables cannot give a related form, but a package scope's plain `vitest run` script can. The scope command must pass
+the same script, folder and related-baseline checks described here.
 
 The related command reaches the runner through the package manager in one of two ways:
 
@@ -4534,7 +4539,7 @@ of the Yarn major version:
 Yarn 1 takes the first `--` after `exec` itself, so its `exec` form has two. Yarn 2 or later needs none. Both forms
 pass the related arguments through the script without `--`.
 
-The core uses the folder only when the match is certain. These cases run the selected command, with a reason:
+The core uses the folder only when the match is certain. These cases give no related form, with a reason:
 
 - The value matches no package or more than one. npm also matches the value as a package name, and a folder also selects
   each package below it. An npm value must be the folder of the one match.
@@ -4558,8 +4563,10 @@ The core uses the folder only when the match is certain. These cases run the sel
 - A path that a pattern reaches is a symbolic link, or a package's `package.json` is no regular JSON file.
 - The mutated file is outside the selected folder.
 
-In each of these cases, and when any check fails, the mutant runs the selected command. The one-off mutation reply has no
-run base, so it names no related tests through a script. The checks are in
+In each of these cases, and when any check fails, the command gives no related form. The core can still try the file's
+scope command, when it has one. Without a passing related command, the mutant runs the scope command if its baseline
+passes, or the selected command. The one-off mutation reply has no run base, so it names no
+related tests through a script. The checks are in
 [`mutation_script_unit.rs`](../crates/adlc-packs/tests/support/mutation_script_unit.rs).
 
 The Rust pack names related tests when the selected test command is `cargo test`, with optional variable assignments
@@ -4629,11 +4636,15 @@ call, for all packages.
 Other packs run the selected command.
 
 Before any mutant uses a related command, that command runs once on the unmutated tree, under the same deadline. It must
-pass. For TypeScript, it must also find a test. Otherwise the mutant runs the selected test command. Every other command
-also runs the selected test command.
+pass. For TypeScript, it must also find a test. Otherwise the mutant runs its scope command when that command's baseline
+passes, or the selected test command (§11.1, "Scoped test commands").
 
 The core saves the related baselines with `baselineMs` under the cache key. A form with same-build checks also saves
-`sameBuild`. A related run is a subset of the selected command's tests, so a mutant it does not kill is `survived`.
+`sameBuild`. A passing related baseline records the form's test and same-build requirements under `relatedProof`. A
+later form can reuse it only when those requirements match. A scope baseline alone does not prove them. If a new related proof
+fails, the earlier passing baseline stays available for scope commands and saved outcomes.
+
+A related run is a subset of the selected command's tests, so a mutant it does not kill is `survived`.
 
 This can add survivors. A kill needs a related command that passed on the unmutated tree, and its same-build checks.
 
@@ -5337,6 +5348,10 @@ The core matches each new mutant with the earlier mutants by these fields:
 The line number is not part of the match, so a moved line still matches. A changed line has a new hash, so its mutants
 match nothing and run in full. A match must be unique in both results. The mutant records `matched: true`.
 
+**The killing file.** A killed mutant records `killingFile` from the first `FAIL` test header of a complete vitest
+report ("Mutation: outcomes"). It records the file and its project, when the header names one, even when other files
+also fail. If the report is not complete or the first file cannot be read, it records no killing file.
+
 A matched mutant gets a recheck plan of its killing file when the earlier mutant is `killed` and records
 `killingFile`. The plan is saved on the mutant as `recheck`.
 
@@ -5861,7 +5876,8 @@ The checks are `each_earlier_survivor_gets_one_transition`,
   only such a test kills runs the whole command on the copy and then the classic path.
 - **Several scopes and the whole suite.** When a change selects several scopes, the selected command is still
   `test.command`. Its baseline runs one time per key, the per-mutant limit comes from it, and a classic kill needs it.
-  So the change runs the whole suite one time per key, not one time per mutant. Each mutant runs its scope's command.
+  So the change runs the whole suite one time per key, not one time per mutant. Each mutant runs its scope's command or
+  that command's related form.
 - **Files outside Git.** The copy holds no ignored file. A test command that needs one fails on the copy, and then
   every mutant runs the classic path.
 - **The toolchain and reuse.** The `inputs` of a switched build do not hold the toolchain or files outside the copy. A
@@ -24557,14 +24573,14 @@ selection instead ("One selection per tree").
 scope. When rule 8 runs `test.command` and every uncovered file is inert, the entries that cover the other files act
 as the selected commands here. A derived related-test command is not a scope in either case.
 
-
 - A file's scope command is the command of the first selected entry, in run order, whose paths cover the file.
-- A file with a related command (see "Mutation: related tests") keeps that command.
-- Each scope command runs one baseline under the key, the first time that a file with pending mutants needs it. The
-  baseline is saved in `relatedBaselines` under the command, with `"scope": true`. A later call of the same key reuses
-  it.
-- When the baseline passes, every mutant of the file runs that command, as a related command does.
-- When it fails, or no time is left for it, the mutants of the file run the selected command.
+- A file with a related command from the selected command (see "Mutation: related tests") keeps that command.
+- Otherwise, the scope command runs one baseline under the key, the first time that a file with pending mutants needs it.
+  The baseline is saved in `relatedBaselines` under the command, with `"scope": true`. A later call of the same key
+  reuses it.
+- When the scope baseline passes, the core tries the scope command's related form. When its related baseline passes, the
+  mutants run that related command. Otherwise they run the scope command, as a related command does.
+- When the scope baseline fails, or no time is left for it, the mutants of the file run the selected command.
 
 When mutants run `test.command` for another reason than one selected command, the mutation result says why in
 `testCommandFallback`:

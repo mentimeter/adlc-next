@@ -425,23 +425,26 @@ fn test_file(label: &str) -> Option<adlc_mutator::TestFile> {
     })
 }
 
-/// The one test file that a verified vitest failed-test report names in every
-/// `FAIL` header. Several files, or any report that is not a verified failed-test
-/// report, give none.
+/// The first test file named in the failed-test section of a verified vitest report.
 pub(crate) fn killing_file(output: &str) -> Option<adlc_mutator::TestFile> {
     let lines = output.lines().collect::<Vec<_>>();
     if !vitest_failed(&lines) {
         return None;
     }
-    let mut files = lines.iter().map(|line| strip_csi(line)).filter_map(|line| {
-        let header = line.trim().strip_prefix("FAIL  ")?;
-        let (label, _) = header.split_once(" > ")?;
-        Some(test_file(label))
-    });
-    let first = files.next()??;
-    files
-        .all(|file| file.as_ref() == Some(&first))
-        .then_some(first)
+    let mut lines = lines.iter().map(|line| strip_csi(line));
+    lines.find(|line| {
+        line.split_once("Failed Tests ")
+            .and_then(|(_, rest)| rest.split_whitespace().next())
+            .and_then(|count| count.parse::<u64>().ok())
+            .is_some()
+    })?;
+    lines
+        .filter_map(|line| {
+            let header = line.trim().strip_prefix("FAIL  ")?;
+            let (label, _) = header.split_once(" > ")?;
+            Some(test_file(label))
+        })
+        .next()?
 }
 
 /// The test files with passing tests that a complete, passing vitest report
@@ -574,7 +577,7 @@ fn jest_failed_files(output: &str) -> Option<BTreeSet<adlc_mutator::TestFile>> {
 
 /// The test files that a verified vitest failed-test report names in its `FAIL` headers.
 /// A header without a plain file label gives none.
-fn vitest_failed_files(output: &str) -> Option<BTreeSet<adlc_mutator::TestFile>> {
+pub(super) fn vitest_failed_files(output: &str) -> Option<BTreeSet<adlc_mutator::TestFile>> {
     let lines = output.lines().collect::<Vec<_>>();
     if !vitest_failed(&lines) {
         return None;
@@ -633,38 +636,73 @@ mod tests {
     }
 
     #[test]
-    fn killing_file_needs_one_file_in_a_verified_assertion_report() {
+    fn killing_file_reads_the_first_file_in_a_verified_assertion_report() {
         let valid = "RUN  v3.2.4\nFailed Tests 1\nFAIL  src/a.test.ts > doubles\nAssertionError: unequal\nTest Files  1 failed (1)\nTests  1 failed (1)";
-        assert_eq!(killing_file(valid), Some(file("src/a.test.ts", None)));
-        assert_eq!(
-            killing_file(&valid.replace("FAIL  src", "FAIL  |unit| src")),
-            Some(file("src/a.test.ts", Some("unit")))
-        );
-        assert_eq!(
-            killing_file(&valid.replace("FAIL  ", "\x1b[41m\x1b[1m FAIL \x1b[22m\x1b[49m ")),
-            Some(file("src/a.test.ts", None))
-        );
         let same = "RUN  v3.2.4\nFailed Tests 2\nFAIL  src/a.test.ts > first\nFAIL  src/a.test.ts > second\nAssertionError: unequal\nTest Files  1 failed (1)\nTests  2 failed (2)";
-        assert_eq!(killing_file(same), Some(file("src/a.test.ts", None)));
-        for report in [
-            same.replace(
-                "FAIL  src/a.test.ts > second",
-                "FAIL  src/b.test.ts > second",
+        for (name, report, expected) in [
+            (
+                "one file",
+                valid.to_owned(),
+                Some(file("src/a.test.ts", None)),
             ),
-            same.replace(
-                "FAIL  src/a.test.ts > second",
-                "FAIL  |other| src/a.test.ts > second",
+            (
+                "project",
+                valid.replace("FAIL  src", "FAIL  |unit| src"),
+                Some(file("src/a.test.ts", Some("unit"))),
             ),
-            valid.replace("AssertionError:", "Error:"),
-            valid.replace("RUN  v3.2.4\n", ""),
-            valid.replace("src/a.test.ts", "|| src/a.test.ts"),
+            (
+                "color",
+                valid.replace("FAIL  ", "\x1b[41m\x1b[1m FAIL \x1b[22m\x1b[49m "),
+                Some(file("src/a.test.ts", None)),
+            ),
+            (
+                "same file",
+                same.to_owned(),
+                Some(file("src/a.test.ts", None)),
+            ),
+            (
+                "multiple files",
+                same.replace(
+                    "FAIL  src/a.test.ts > second",
+                    "FAIL  src/0.test.ts > second",
+                )
+                .replace("Test Files  1 failed (1)", "Test Files  2 failed (2)"),
+                Some(file("src/a.test.ts", None)),
+            ),
+            (
+                "multiple projects",
+                same.replace(
+                    "FAIL  src/a.test.ts > second",
+                    "FAIL  |other| src/a.test.ts > second",
+                ),
+                Some(file("src/a.test.ts", None)),
+            ),
+            (
+                "unverified header before the section",
+                valid.replace(
+                    "Failed Tests 1",
+                    "FAIL  src/other.test.ts > printed\nFailed Tests 1",
+                ),
+                Some(file("src/a.test.ts", None)),
+            ),
+            (
+                "not an assertion",
+                valid.replace("AssertionError:", "Error:"),
+                None,
+            ),
+            ("missing banner", valid.replace("RUN  v3.2.4\n", ""), None),
+            (
+                "invalid first label",
+                valid.replace("src/a.test.ts", "|| src/a.test.ts"),
+                None,
+            ),
         ] {
-            assert_eq!(killing_file(&report), None, "{report}");
+            assert_eq!(killing_file(&report), expected, "{name}");
         }
     }
 
     #[test]
-    fn spoofed_file_line_and_multi_file_fail_header_record_unknown() {
+    fn spoofed_file_line_records_unknown() {
         // A test that prints a file line of its own cannot add a file.
         let report = include_str!("../../tests/fixtures/vitest-3.2.4-related-pass.txt")
             .replace(
@@ -672,10 +710,6 @@ mod tests {
                 "stdout | src/a.test.ts > doubles\n ✓ src/killer.test.ts (1 test) 0ms\n\n ↓ src/c.test.ts",
             );
         assert_eq!(executed_files(&report), None);
-        // Assertion failures in two files kill the mutant, but name no single file.
-        let two = "RUN  v3.2.4\nFailed Tests 2\nFAIL  src/a.test.ts > first\nAssertionError: unequal\nFAIL  src/b.test.ts > second\nAssertionError: unequal\nTest Files  2 failed (2)\nTests  2 failed (2)";
-        assert!(reports_failed_test(two));
-        assert_eq!(killing_file(two), None);
     }
 
     #[test]
@@ -834,7 +868,10 @@ mod tests {
     fn failed_and_passed_files_read_whole_vitest_and_jest_reports() {
         let two = include_str!("../../tests/fixtures/vitest-3.2.7-two-files.txt");
         assert!(reports_failed_test(two));
-        assert_eq!(killing_file(two), None);
+        assert_eq!(
+            killing_file(two),
+            Some(file("tests/discount.test.ts", None))
+        );
         assert_eq!(
             failed_files(two),
             Some(
