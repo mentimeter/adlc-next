@@ -253,7 +253,8 @@ const LOGIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 const LOGIN_MARK: &str = "__ADLC_NEXT_LOGIN_PATH__";
 
 /// The `PATH` of the person's login shell, read once per process: [`LOGIN_PATH_VARIABLE`] when
-/// it is set, else what `$SHELL -l -i -c` prints from the home folder within five seconds.
+/// it is set, else what `$SHELL -l -i -c` prints from the home folder within five seconds. With
+/// a controlling terminal, the shell is not interactive (`-l -c`).
 /// `None` when neither gives one, and on Windows.
 pub fn login_path() -> Option<OsString> {
     static LOGIN: std::sync::OnceLock<Option<OsString>> = std::sync::OnceLock::new();
@@ -270,8 +271,8 @@ fn read_login_path() -> Option<OsString> {
     None
 }
 
-/// Starts the login shell that `SHELL` names, interactive so that it reads the same startup
-/// files as a terminal, and reads the `PATH` that it prints between two marks.
+/// Starts the login shell that `SHELL` names and reads the `PATH` that it prints between two
+/// marks.
 #[cfg(unix)]
 fn read_login_path() -> Option<OsString> {
     let shell = std::env::var_os("SHELL")
@@ -294,8 +295,18 @@ fn read_login_path_with(
     use std::os::unix::ffi::OsStringExt;
     use std::process::{Command, Stdio};
     let script = format!("printf '\\n{LOGIN_MARK}%s{LOGIN_MARK}\\n' \"$PATH\"");
+    // An interactive shell reads the same startup files as a terminal. With a controlling
+    // terminal, it would take the terminal's foreground, so the core then starts a login shell
+    // that is not interactive.
+    let interactive = std::fs::File::open("/dev/tty").is_err();
+    let flags: &[&str] = if interactive {
+        &["-l", "-i", "-c"]
+    } else {
+        &["-l", "-c"]
+    };
     let mut child = Command::new(shell)
-        .args(["-l", "-i", "-c", &script])
+        .args(flags)
+        .arg(&script)
         .current_dir(home)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -376,7 +387,7 @@ mod tests {
         for (name, script, expected) in [
             (
                 "startup noise",
-                "echo 'Using Node'\nexec /bin/sh -c \"$4\"\n",
+                "echo 'Using Node'\nfor last; do :; done\nexec /bin/sh -c \"$last\"\n",
                 Some("/opt/tools/bin:/usr/bin"),
             ),
             ("no mark", "echo /opt/tools/bin\n", None),
