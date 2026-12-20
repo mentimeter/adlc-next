@@ -1,5 +1,4 @@
 {
-  "schema": "adlc.ticket/1",
   "decisions": [],
   "id": "T-01MAAJZKBVXQF6K078PTK181PS",
   "links": {
@@ -15,6 +14,7 @@
     },
     "text": "Implement https://github.com/mentimeter/adlc-next/issues/2292 as the issue plans it."
   },
+  "schema": "adlc.ticket/1",
   "scope": [
     "crates/adlc-core/src/approval_request.rs",
     "crates/adlc-core/tests/it/plan_review.rs",
@@ -25,11 +25,18 @@
       "from": "request",
       "id": "behavior-change",
       "reason": "harness judge: The first plan approval prompt will replace its file list with a scope summary, changing user-visible behavior."
+    },
+    {
+      "from": "request",
+      "id": "unclear-request",
+      "reason": "The planner has open questions or low confidence"
     }
   ],
   "size": "standard",
   "steps": [
     "plan",
+    "questions",
+    "plan-approval",
     "premortem",
     "test-first",
     "build",
