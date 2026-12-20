@@ -229,7 +229,7 @@ impl VisualPage {
                 tone(shot.outcome),
                 outcome(shot.outcome)
             );
-            let name = escape(&shot.name);
+            let name = alt_text(&shot.name);
             match (&shot.base, &shot.head) {
                 (Some(base), Some(head)) => {
                     let (base, head) = (data_uri(base), data_uri(head));
@@ -374,6 +374,14 @@ pub(crate) fn base64(bytes: &[u8]) -> String {
         }
     }
     out
+}
+
+/// `text` for an `alt` attribute of an `<img>`, without the characters that need an entity.
+/// GitHub's content filter refuses an artifact with `&` in an `<img>` tag.
+fn alt_text(text: &str) -> String {
+    text.chars()
+        .filter(|c| !matches!(c, '&' | '<' | '>' | '"' | '\'' | '[' | ']') && !c.is_control())
+        .collect()
 }
 
 const STYLE: &str = r#"
@@ -569,10 +577,19 @@ mod tests {
             .masks
             .push(("<untrusted>".into(), 1_234, 5_678, 12_000, 34_000));
         let missing = readable.render();
+        // GitHub's content filter takes both pages as published.
+        for page in [&html, &missing] {
+            let published = super::super::artifacts::space_after_links(page);
+            assert_eq!(
+                super::super::artifacts::host_filter_problem(&published),
+                None
+            );
+        }
         assert!(missing.contains("1 shot to review"));
         assert!(missing.contains("1 removed"));
         assert!(missing.contains("&lt;untrusted&gt;"));
-        assert!(missing.contains("alt=\"Base screenshot of &lt;untrusted&gt;\""));
+        // An image's alt text drops the characters that need an entity.
+        assert!(missing.contains("alt=\"Base screenshot of untrusted\""));
         assert!(!missing.contains("<untrusted>"));
         assert!(missing.contains("No pixel count: a side lacks the shot, or the sizes differ."));
         assert!(missing.contains("Masked: 12,000×34,000 at 1,234, 5,678."));

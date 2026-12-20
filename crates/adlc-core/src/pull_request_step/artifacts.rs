@@ -112,6 +112,41 @@ pub(crate) fn space_after_links(html: &str) -> String {
     out
 }
 
+/// The longest run of text from the start of a URL that GitHub takes without a space.
+const URL_RUN: usize = 150;
+
+/// Why GitHub's content filter would refuse `html`, or `None` when no rule of it applies.
+/// The filter reads an artifact as Markdown, also when it is HTML, and refuses what could
+/// load an external image or hide a long link (contract §6, "`pull-request`: artifacts").
+pub(crate) fn host_filter_problem(html: &str) -> Option<String> {
+    for (at, _) in html.match_indices("://") {
+        let start = html[..at]
+            .rfind(|c: char| !c.is_ascii_alphanumeric())
+            .map_or(0, |i| i + 1);
+        let run: String = html[start..].chars().take(URL_RUN).collect();
+        if run.chars().count() == URL_RUN && !run.contains(char::is_whitespace) {
+            let shown: String = run.chars().take(60).collect();
+            return Some(format!(
+                "the URL that starts \"{shown}\" has no space within {URL_RUN} characters"
+            ));
+        }
+    }
+    for text in ["![", "](", "]:"] {
+        if html.contains(text) {
+            return Some(format!(
+                "the page holds \"{text}\", which Markdown reads as part of a link or an image"
+            ));
+        }
+    }
+    for (at, _) in html.match_indices("<img") {
+        let tag = html[at..].split_inclusive('>').next().unwrap_or_default();
+        if tag.contains(['\n', '&']) {
+            return Some("an <img> tag spans lines or holds \"&\"".into());
+        }
+    }
+    None
+}
+
 /// Keep `html` in the run folder as `<name>.html`, then publish it as artifact `name` on
 /// pull request `number`, tied to `commit` when one is given. Returns the record of the
 /// attempt, which never fails the caller: `status` is `published` or `saved`.
@@ -136,7 +171,15 @@ pub(crate) fn publish(
     if let Some(commit) = commit {
         body["commit_oid"] = json!(commit);
     }
-    match host.put_artifact(number, name, &body) {
+    let answer = match host_filter_problem(html) {
+        Some(problem) => Err(format!(
+            "GitHub's content filter would refuse the page: {problem}. Nothing was sent."
+        )),
+        None => host
+            .put_artifact(number, name, &body)
+            .map_err(|error| reason_for(&error.message)),
+    };
+    match answer {
         Ok(answer) => {
             record["status"] = json!("published");
             if let Some(artifact) = answer["number"].as_u64() {
@@ -156,9 +199,9 @@ pub(crate) fn publish(
                 }
             }
         }
-        Err(error) => {
+        Err(reason) => {
             record["status"] = json!("saved");
-            record["reason"] = json!(reason_for(&error.message));
+            record["reason"] = json!(reason);
             if saved {
                 let commit =
                     commit.map_or_else(|| "--commit ''".into(), |c| format!("--commit {c}"));
@@ -271,10 +314,36 @@ pub(crate) fn with_link(body: &str, start: &str, line: &str) -> String {
     lines.join(newline)
 }
 
-/// Publish each artifact of the run in `dir` at `commit` on pull request `pull`, at `level`:
-/// the run report always, with its detail sections when the level wants them, then, when the
-/// level is not `off`, the visual diff when the run's visual check found a shot that is not
-/// `same`, and the tour that the run keeps for the commit. Returns the record of each attempt.
+/// The pages of the run in `dir` at `commit`, in the order they go out: the run report, then
+/// at a level above `off` the visual diff and the code tour when the run has them. `pull` is
+/// the URL of the pull request that the report links.
+fn pages(
+    top: &Path,
+    dir: &Path,
+    run: &str,
+    level: ArtifactsLevel,
+    pull: Option<&str>,
+    commit: &str,
+) -> Vec<(&'static str, String)> {
+    let mut report = super::run_report::Report::read(top, dir, run, commit);
+    if let Some(url) = pull {
+        report.pull_url = Some(url.to_owned());
+    }
+    report.detail = wants_run_report(level, &report);
+    let mut pages = vec![(super::run_report::NAME, report.render())];
+    if level == ArtifactsLevel::Off {
+        return pages;
+    }
+    if let Some(page) = super::visual_report::VisualPage::read(top, dir, run) {
+        pages.push((super::visual_report::NAME, page.render()));
+    }
+    if let Some(html) = super::tour::render_for(top, dir, commit) {
+        pages.push((super::tour::NAME, html));
+    }
+    pages
+}
+
+/// Publish the pages of the run in `dir` at `commit` on pull request `pull` (see [`pages`]).
 pub(crate) fn publish_all(
     top: &Path,
     dir: &Path,
@@ -284,31 +353,132 @@ pub(crate) fn publish_all(
     pull: (u64, &str),
     commit: &str,
 ) -> Vec<Value> {
-    let mut records = vec![publish_run_report(top, dir, run, level, host, pull, commit)];
-    if level == ArtifactsLevel::Off {
-        return records;
-    }
-    if let Some(page) = super::visual_report::VisualPage::read(top, dir, run) {
-        records.push(publish(
-            dir,
-            host,
-            pull,
-            super::visual_report::NAME,
-            &page.render(),
-            Some(commit),
-        ));
-    }
-    if let Some(html) = super::tour::render_for(top, dir, commit) {
-        records.push(publish(
-            dir,
-            host,
-            pull,
-            super::tour::NAME,
-            &html,
-            Some(commit),
-        ));
-    }
-    records
+    pages(top, dir, run, level, Some(pull.1), commit)
+        .into_iter()
+        .map(|(name, html)| publish(dir, host, pull, name, &html, Some(commit)))
+        .collect()
+}
+
+/// `adlc-next artifacts`: write the pages of the selected run again from its records, into
+/// its run folder. With `publish`, also publish them on the pull request that the run's
+/// `pull-request.json` records, and keep their records there (contract §6, "`pull-request`:
+/// artifacts").
+pub(crate) fn rebuild(cwd: &Path, run_id: Option<&str>, publish: bool) -> Result<Value, Refusal> {
+    let repo = crate::git::discover(cwd)?;
+    let run = crate::feedback::select(&repo.common_dir, repo.branch.as_deref(), run_id)?;
+    let dir = crate::state::run_dir(&repo.common_dir, &run.run);
+    let record: Option<Value> = std::fs::read(dir.join("pull-request.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    let pull = record.as_ref().and_then(|record| {
+        Some((
+            record["number"].as_u64()?,
+            record["url"].as_str()?.to_owned(),
+        ))
+    });
+    // The pages describe the commit that the pull request step checked, else the checkout.
+    let commit = match record
+        .as_ref()
+        .and_then(|record| record["headSha"].as_str())
+    {
+        Some(head) if super::valid_commit(head) => head.to_owned(),
+        _ => crate::statements::head(&repo).map_err(|_| {
+            Refusal::new(
+                "no-commit",
+                "The checkout has no commit for the pages to describe.",
+                "Commit the change, then run adlc-next artifacts again.",
+            )
+        })?,
+    };
+    let personal = crate::settings::Settings::load_for_run(false)
+        .ok()
+        .and_then(|settings| settings.pull_request_artifacts);
+    let level = level(&repo.top, &dir, personal, false)?;
+    let records = if publish {
+        let (Some(mut record), Some((number, url))) = (record, pull) else {
+            return Err(Refusal::new(
+                "no-pull-request",
+                format!("Run {} has no checked pull request.", run.run),
+                "Finish the run's pull-request step first, or omit --publish to write the pages into the run folder.",
+            ));
+        };
+        let host = super::GitHubPullRequests::from_env(&repo.top)?;
+        let records = publish_all(
+            &repo.top,
+            &dir,
+            &run.run,
+            level,
+            &host,
+            (number, &url),
+            &commit,
+        );
+        // Keep the earlier records of pages that this call did not write.
+        let mut kept: Vec<Value> = record["artifacts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|old| records.iter().all(|new| new["name"] != old["name"]))
+            .cloned()
+            .collect();
+        kept.extend(records.iter().cloned());
+        record["artifacts"] = json!(kept);
+        std::fs::write(dir.join("pull-request.json"), format!("{record}\n")).map_err(|_| {
+            Refusal::new(
+                "run-folder-unwritable",
+                "The core could not write pull-request.json in the run folder.",
+                "Make the run folder writable, then run adlc-next artifacts --publish again.",
+            )
+        })?;
+        records
+    } else {
+        let folder = dir.join(DIR);
+        pages(
+            &repo.top,
+            &dir,
+            &run.run,
+            level,
+            pull.as_ref().map(|(_, url)| url.as_str()),
+            &commit,
+        )
+        .into_iter()
+        .map(|(name, html)| {
+            let html = space_after_links(&html);
+            let file = folder.join(format!("{name}.html"));
+            std::fs::create_dir_all(&folder)
+                .and_then(|()| std::fs::write(&file, &html))
+                .map_err(|_| {
+                    Refusal::new(
+                        "run-folder-unwritable",
+                        format!("The core could not write {name}.html in the run folder."),
+                        "Make the run folder writable, then run adlc-next artifacts again.",
+                    )
+                })?;
+            let mut record = json!({
+                "name": name,
+                "file": crate::path_text::run_path(&file).display().to_string(),
+            });
+            if let Some(problem) = host_filter_problem(&html) {
+                record["problem"] = json!(format!(
+                    "GitHub's content filter would refuse the page: {problem}."
+                ));
+            }
+            Ok(record)
+        })
+        .collect::<Result<Vec<_>, Refusal>>()?
+    };
+    let next = if publish {
+        "Each published page has its URL. The pull-request step links the run report from the description at its next done."
+    } else {
+        "Open each file to read the page. Run adlc-next artifacts --publish to publish the pages on the run's pull request."
+    };
+    Ok(json!({
+        "ok": true,
+        "run": run.run,
+        "commit": commit,
+        "level": level.as_str(),
+        "artifacts": records,
+        "next": next,
+    }))
 }
 
 /// Publish the run report of the run in `dir` at `commit` on pull request `pull`. `level`
@@ -464,6 +634,70 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_filter_check_names_what_github_refuses() {
+        // 140 characters: GitHub takes it when a space follows.
+        let long = format!("https://example.com/{}", "a".repeat(120));
+        for (html, refused) in [
+            (format!("<a href=\"{long}\">label</a>"), Some("no space")),
+            (format!("<a href=\"{long}\" >label</a>"), None),
+            (
+                "<p>See [the spec](docs/spec.md).</p>".into(),
+                Some("\"](\""),
+            ),
+            ("<p>![logo]</p>".into(), Some("\"![\"")),
+            ("<p>[1]: https://example.com</p>".into(), Some("\"]:\"")),
+            (
+                "<p>&#91;the spec&#93;(docs/spec.md) &#91;1&#93;: x</p>".into(),
+                None,
+            ),
+            ("<img alt=\"a\"\nsrc=\"data:,\">".into(), Some("<img>")),
+            ("<img src=\"data:,?a&b\">".into(), Some("<img>")),
+            ("<img alt=\"a\" src=\"data:,\"><p>a & b</p>".into(), None),
+            (
+                "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>".into(),
+                None,
+            ),
+        ] {
+            let problem = host_filter_problem(&html);
+            match refused {
+                Some(cause) => assert!(
+                    problem.as_deref().is_some_and(|p| p.contains(cause)),
+                    "{html}: {problem:?}"
+                ),
+                None => assert_eq!(problem, None, "{html}"),
+            }
+        }
+        // A page that the filter would refuse is kept, and nothing goes to GitHub.
+        let dir = crate::testutil::temp_dir("filter-refusal");
+        let server = crate::pull_request_step::host_fixture::Server::new();
+        let host = super::super::GitHubPullRequests(
+            adlc_evidence::GitHub::new(
+                server.url.clone(),
+                "example/project".into(),
+                adlc_evidence::Secret::new(["synthetic", "read"].join("-")),
+            )
+            .unwrap(),
+        );
+        let record = publish(
+            &dir,
+            &host,
+            (7, "https://github.com/example/project/pull/7"),
+            "adlc-run-report",
+            "<p>See [the spec](docs/spec.md).</p>",
+            None,
+        );
+        assert_eq!(record["status"], "saved", "{record}");
+        assert!(
+            record["reason"]
+                .as_str()
+                .unwrap()
+                .contains("content filter"),
+            "{record}"
+        );
+        assert!(server.requests.lock().unwrap().is_empty());
     }
 
     #[test]

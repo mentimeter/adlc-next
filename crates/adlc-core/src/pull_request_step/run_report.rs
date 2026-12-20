@@ -1053,6 +1053,10 @@ pub(crate) fn escape(text: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&#39;"),
+            // Markdown reads `[text](url)`, `![` and `[id]:` as links, also in HTML. GitHub's
+            // content filter refuses an artifact that holds them.
+            '[' => out.push_str("&#91;"),
+            ']' => out.push_str("&#93;"),
             c if c.is_control() && !matches!(c, '\n' | '\t') => {
                 let _ = write!(out, "&#x{:x};", c as u32);
             }
@@ -1250,7 +1254,7 @@ mod tests {
                     "https://github.com/example/project/blob/c/{hostile}"
                 )),
                 note: String::new(),
-                text: hostile.into(),
+                text: format!("{hostile} [spec](docs/spec.md) ![logo] [1]: x"),
             }],
             overrides: vec![
                 crate::state::RunOverride {
@@ -1292,6 +1296,12 @@ mod tests {
         };
         let html = report.render();
         assert!(html.contains("<title>ABC-12 · "), "missing handle in title");
+        // GitHub's content filter takes the page as published.
+        let published = super::super::artifacts::space_after_links(&html);
+        assert_eq!(
+            super::super::artifacts::host_filter_problem(&published),
+            None
+        );
         // Each answer names who gave it, then how. One phase shows no phase heading.
         assert!(
             html.contains("<li><strong>User:</strong> &lt;script&gt;alert(1)&lt;/script&gt;&quot;&#39;&amp; (text input)</li>"),

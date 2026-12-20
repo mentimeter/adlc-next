@@ -7297,8 +7297,20 @@ The core publishes each artifact with `PUT /repos/<repo>/pulls/<number>/artifact
   request is the one that team review opened or commented on, or the one of a retroactive run. The commit may not be on
   the host yet, so this version is tied to no commit.
 
-GitHub refuses a page with a URL that has no space within 150 characters of its start. A link's text often continues
-the URL without a space. So the core puts a space after each `href` value that `>` follows directly.
+GitHub's content filter reads each page as Markdown, also when it is HTML. It refuses a page that:
+
+- has a URL with no space within 150 characters of its start;
+- holds `![`, `](` or `]:`;
+- has an `<img>` tag that spans lines or holds `&`.
+
+So the core writes pages that the filter takes:
+
+- It puts a space after each `href` value that `>` follows directly, because a link's text often continues the URL.
+- It writes `[` and `]` in page text as `&#91;` and `&#93;`.
+- It leaves out `&`, `<`, `>`, quotes and brackets from the `alt` text of an image.
+
+Before each call, the core checks the page against these rules. A page that breaks one is kept but not sent. Its
+record is `saved`, and its reason names the rule.
 
 Publishing is best effort, and a refused call never blocks a step:
 
@@ -7311,6 +7323,19 @@ Publishing is best effort, and a refused call never blocks a step:
 `pull-request.json` keeps one record per artifact under `artifacts`: `name`, `commit`, `file`, `status` (`published` or
 `saved`), and `number` and `url`, or `reason` and `command`. The log adds a `pull-request-artifact` event for each
 attempt. The finished reply tells the owner each URL, or each reason and command.
+
+`adlc-next artifacts [--run ID] [--publish]` writes the pages of a run again from its records. Use it to read a page
+before it goes out, or to publish the pages of a run that the host refused earlier. Without `--run`, it takes this
+branch's run.
+
+- The pages describe the `headSha` of the run's `pull-request.json`, or the checkout's `HEAD` without one. Without a
+  commit, it refuses `no-commit`.
+- The level and the pages are the same as at `pull-request` (see the table above).
+- Without `--publish`, it writes each page to `artifacts/<name>.html` in the run folder and sends nothing. The reply
+  names each file, and a `problem` for a page that GitHub's content filter would refuse.
+- With `--publish`, it publishes the pages as `pull-request` does, on the pull request that `pull-request.json`
+  records, and keeps their records there. It does not change the description: the next pull request check links the
+  run report. Without a pull request record, it refuses `no-pull-request` before it reads the host.
 
 After each publish that GitHub accepts with an artifact number, the core links the artifact from the pull request
 description. It reads the description with `GET /repos/<repo>/pulls/<number>` and writes it with

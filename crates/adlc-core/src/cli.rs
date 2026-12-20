@@ -121,7 +121,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     // request or answer text.
     let verb_accepts_run_flag = matches!(
         verb.as_str(),
-        "report" | "feedback" | "reopen" | "repin" | "stop" | "move" | "approve"
+        "report" | "artifacts" | "feedback" | "reopen" | "repin" | "stop" | "move" | "approve"
     );
     let has_rest_run = verb_accepts_run_flag && rest.iter().any(|arg| arg == "--run");
     if !rest.iter().any(|arg| arg == "--remote")
@@ -176,6 +176,30 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 1
             }
         });
+    }
+    if verb == "artifacts" {
+        const FORM: &str = "Use adlc-next artifacts [--run ID] [--publish], without --session.";
+        if explicit_session || repeated_run {
+            return Err(usage(FORM));
+        }
+        let (mut run, mut publish) = (run_id.clone(), false);
+        let mut words = rest.iter();
+        while let Some(word) = words.next() {
+            match word.as_str() {
+                "--run" if run.is_none() => {
+                    run = Some(words.next().ok_or_else(|| usage(FORM))?.clone());
+                }
+                "--publish" if !publish => publish = true,
+                _ => return Err(usage(FORM)),
+            }
+        }
+        // No engine and no run lock: the command writes only pages and their records.
+        let reply = crate::pull_request_step::artifacts::rebuild(&cwd, run.as_deref(), publish)
+            .unwrap_or_else(|refusal| refusal.to_json());
+        let known = adlc_evidence::known_from_env();
+        let known: Vec<_> = known.iter().map(String::as_str).collect();
+        println!("{}", adlc_evidence::scrub(&reply.to_string(), &known));
+        return Ok(if reply["ok"] == true { 0 } else { 1 });
     }
     if verb == "feedback" {
         const FORM: &str = "Use adlc-next feedback [--run ID], without --session.";

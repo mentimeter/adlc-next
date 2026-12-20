@@ -1595,7 +1595,7 @@ mod tests {
     #[test]
     fn the_page_escapes_the_graph_and_marks_it_as_unverified() {
         let mut g = graph();
-        g["summary"] = json!("<img src=x onerror=alert(1)>");
+        g["summary"] = json!("<img src=x onerror=alert(1)> [spec](docs/spec.md) [1]: x");
         let sha = "a".repeat(40);
         let commit_url = format!("https://github.com/example/project/commit/{sha}");
         let html = render(
@@ -1611,6 +1611,12 @@ mod tests {
             },
         );
         assert!(!html.contains("<img"), "markup leaked");
+        // GitHub's content filter takes the page as published.
+        let published = super::super::artifacts::space_after_links(&html);
+        assert_eq!(
+            super::super::artifacts::host_filter_problem(&published),
+            None
+        );
         assert!(html.contains("Drawer &lt;b&gt;"));
         assert!(html.contains("did not verify"));
         assert!(html.contains("<title>ABC-12 · Architecture tour</title>"));

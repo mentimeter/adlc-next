@@ -361,6 +361,15 @@ pub const VERBS: &[Verb] = &[
         help: "  report [--run ID]       print a scrubbed diagnostic bundle",
     },
     Verb {
+        name: "artifacts",
+        aliases: &[],
+        flags: &[valued("--run", Values::Runs), flag("--publish")],
+        args: &[],
+        help: "  artifacts [--run ID]    write the run's pull request pages again into its run folder, from its records
+  artifacts --publish [--run ID]
+                          also publish them on the run's pull request",
+    },
+    Verb {
         name: "feedback",
         aliases: &[],
         flags: &[valued("--run", Values::Runs)],
