@@ -602,8 +602,73 @@ fn program_found_on_given_path() {
         top: &top,
         path: Some(std::env::join_paths([&top]).unwrap()),
         pathext: Some(".CMD".into()),
+        login: Some(std::ffi::OsString::new()),
     };
     assert_eq!(lookup.find("MODE=test checker --flag").unwrap(), file);
+}
+/// The lookup tries the process `PATH` first, then the folders that only the login shell's
+/// `PATH` holds, such as a version manager's shim folder (contract §4, "Programs of checks").
+#[test]
+fn program_found_on_the_login_path_after_the_process_path() {
+    let top = scratch();
+    let process = Scratch::temp("adlc-ticket-process-path");
+    let shims = Scratch::temp("adlc-ticket-shims");
+    let inside = top.join("bin");
+    std::fs::create_dir_all(&inside).unwrap();
+    let shim = fake(&shims);
+    fake(&inside);
+    let joined = |dirs: &[&Path]| std::env::join_paths(dirs).unwrap();
+    // Name, the login shell's PATH, the program and the PATH to run it with, or `None`.
+    for (name, login, found) in [
+        (
+            "only the login PATH holds it",
+            joined(&[&process, &shims]),
+            Some((shim.clone(), Some(joined(&[&process, &shims])))),
+        ),
+        (
+            "a login folder inside the repository",
+            joined(&[&inside]),
+            None,
+        ),
+        ("missing everywhere", std::ffi::OsString::new(), None),
+    ] {
+        let lookup = Lookup {
+            top: &top,
+            path: Some(joined(&[&process])),
+            pathext: Some(".CMD".into()),
+            login: Some(login),
+        };
+        match (lookup.resolve("checker --flag"), found) {
+            (Ok(got), Some((program, path))) => {
+                assert_eq!((got.program, got.path), (program, path), "{name}");
+                // The plan rules use the same lookup, so the check passes them.
+                let spec = fixture("missing-program")
+                    .replace("adlc-nonexistent-test-program", "checker --flag");
+                assert!(
+                    spec::parse(&spec).unwrap().check(&lookup).is_empty(),
+                    "{name}"
+                );
+            }
+            (Err(message), None) => {
+                // The refusal lists the folders that the lookup searched.
+                assert!(
+                    message.contains(&process.path.display().to_string()),
+                    "{name}: {message}"
+                );
+            }
+            (got, _) => panic!("{name}: {got:?}"),
+        }
+    }
+    // A program on the process PATH runs with the process PATH.
+    let found = Lookup {
+        top: &top,
+        path: Some(joined(&[&shims])),
+        pathext: Some(".CMD".into()),
+        login: Some(joined(&[&process])),
+    }
+    .resolve("checker")
+    .unwrap();
+    assert_eq!((found.program, found.path), (shim, None));
 }
 #[cfg(unix)]
 #[test]
@@ -614,7 +679,8 @@ fn non_executable_ignored() {
         Lookup {
             top: &top,
             path: Some(top.path.clone().into()),
-            pathext: None
+            pathext: None,
+            login: Some(std::ffi::OsString::new()),
         }
         .find("checker")
         .is_err()
@@ -629,7 +695,8 @@ fn pathext_tried() {
         Lookup {
             top: &top,
             path: Some(top.path.clone().into()),
-            pathext: Some(".CMD".into())
+            pathext: Some(".CMD".into()),
+            login: Some(std::ffi::OsString::new()),
         }
         .find("checker")
         .unwrap(),
@@ -660,6 +727,7 @@ fn pathext_shim_wins_over_extensionless_script() {
         top: &top,
         path: Some(top.path.clone().into()),
         pathext: Some(".COM;.EXE;.BAT;.CMD".into()),
+        login: Some(std::ffi::OsString::new()),
     };
     let found = lookup.find("tool run typecheck").unwrap();
     assert!(
@@ -685,6 +753,7 @@ fn pathext_named_extension_is_kept() {
         top: &top,
         path: Some(top.path.clone().into()),
         pathext: Some(".COM;.EXE;.BAT;.CMD".into()),
+        login: Some(std::ffi::OsString::new()),
     };
     assert_eq!(lookup.find("tool.cmd run").unwrap(), shim);
     assert_eq!(lookup.find("tool.CMD run").unwrap(), top.join("tool.CMD"));
@@ -699,7 +768,8 @@ fn pathext_absent_keeps_the_file_as_named() {
         Lookup {
             top: &top,
             path: Some(top.path.clone().into()),
-            pathext: Some(".CMD".into())
+            pathext: Some(".CMD".into()),
+            login: Some(std::ffi::OsString::new()),
         }
         .find("only-script")
         .unwrap(),
@@ -715,7 +785,8 @@ fn unix_runs_the_script_not_the_shim() {
         Lookup {
             top: &top,
             path: Some(top.path.clone().into()),
-            pathext: Some(".CMD".into())
+            pathext: Some(".CMD".into()),
+            login: Some(std::ffi::OsString::new()),
         }
         .find("tool run typecheck")
         .unwrap(),
@@ -731,7 +802,8 @@ fn relative_program_from_top() {
         Lookup {
             top: &top,
             path: None,
-            pathext: None
+            pathext: None,
+            login: Some(std::ffi::OsString::new()),
         }
         .find(&command)
         .unwrap(),
@@ -815,6 +887,7 @@ fn quoted_check_arguments_pass_the_plan_check() {
         top: &top,
         path: Some(top.path.clone().into()),
         pathext: Some(".CMD".into()),
+        login: Some(std::ffi::OsString::new()),
     };
     let text = format!(
         "{HUMAN}\n---\n\n## Appendix\n### Checks\nCheck 1: `node --test --test-name-pattern=\"invalid input\" x.test.mjs`\n"

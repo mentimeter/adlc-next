@@ -85,6 +85,7 @@ fn empty_program_word_is_refused_without_skipping_to_the_next_word() {
         top: std::path::Path::new("."),
         path: None,
         pathext: None,
+        login: Some(std::ffi::OsString::new()),
     };
     for command in [r#""" node"#, "A=1 '' node"] {
         assert_eq!(
