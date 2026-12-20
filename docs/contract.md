@@ -16322,8 +16322,9 @@ A late reply still settles the adapter's own records, though the request was alr
 
 #### A replaced core
 
-An install can replace the core while a harness runs (§7.1, "Update the core"). The OpenCode adapter then switches
-to the new core without a restart:
+An install can replace the core while a harness runs (§7.1, "Update the core"). The working folder of the core can
+also be removed and made again (§8, "The serve verb"). The OpenCode adapter then switches to a new core without a
+restart:
 
 | Reply | What the adapter does |
 |---|---|
@@ -18407,6 +18408,13 @@ agent command.
   - A replacement after the check can occur while a request runs; that request finishes on the old core. On platforms
     other than Linux, a replacement before serve records the path can also go undetected. When serve cannot record
     the file at its start, it makes no replacement check.
+- Serve also stops when its working folder was removed, or removed and made again at the same path, such as a
+  worktree that a harness sets up again. Serve then has no working folder, so no git read can run:
+  - On Unix, serve records the device and inode of its working folder at its start.
+  - Before it handles each request, serve checks the folder at that path. When the path holds another folder or no
+    folder, serve does not handle the request. It replies `core-replaced` with the request's `id`, and exits 0
+    without reading more lines. The harness then starts a new serve in the folder that is there now.
+  - Other platforms make no folder check: they do not let a process remove its working folder.
 - The `serve_exits_when_its_harness_session_ends` test in [serve.rs](../crates/adlc-core/tests/it/serve.rs) pins
   these stop rules.
 - The `tool-before.serve-verb*` [vectors](../conformance/vectors/path-rules/tool-before.jsonl) and

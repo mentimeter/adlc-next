@@ -127,12 +127,75 @@ impl ExeIdentity {
     }
 }
 
+/// The working folder of serve, as it was at the start. A folder that was removed and made
+/// again at the same path is another folder: serve then has no working folder left
+/// (contract §8, "The serve verb").
+struct FolderIdentity {
+    path: PathBuf,
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
+}
+
+impl FolderIdentity {
+    /// The folder at `path` now. `None` off Unix, or when the folder cannot be read: serve then
+    /// makes no folder check.
+    fn record(path: &Path) -> Option<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let meta = std::fs::metadata(path).ok()?;
+            Some(Self {
+                path: path.to_path_buf(),
+                device: meta.dev(),
+                inode: meta.ino(),
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+            None
+        }
+    }
+
+    /// Whether the path now holds another folder, or none. One metadata call.
+    fn replaced(&self) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            std::fs::metadata(&self.path).map_or(true, |meta| {
+                (meta.dev(), meta.ino()) != (self.device, self.inode)
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    }
+}
+
+/// Why serve stopped without handling a request.
+#[derive(Clone, Copy)]
+enum Replaced {
+    Executable,
+    Folder,
+}
+
 /// The reply to a request that a replaced core does not handle.
-fn replaced_reply(id: Value) -> Value {
+fn replaced_reply(id: Value, why: Replaced) -> Value {
+    let message = match why {
+        Replaced::Executable => {
+            "A new adlc-next was installed after this adlc-next serve started, so this old serve did not handle the request and stopped."
+        }
+        Replaced::Folder => {
+            "The working folder of this adlc-next serve was removed or made again after serve started, so serve did not handle the request and stopped."
+        }
+    };
     with_id(
         Refusal::new(
             "core-replaced",
-            "A new adlc-next was installed after this adlc-next serve started, so this old serve did not handle the request and stopped.",
+            message,
             "Start adlc-next serve again and repeat the request. Nothing of it was done.",
         )
         .to_json(),
@@ -148,8 +211,8 @@ pub fn serve(engine: &Engine, input: impl BufRead, out: impl Write) -> io::Resul
 }
 
 /// [`serve`], which also stops after the reply in progress when `watch` finds the parent gone.
-/// When the file at `exe` changed, serve refuses the next request with `core-replaced`, unhandled,
-/// and stops.
+/// When the file at `exe` changed, or the working folder was removed or made again, serve refuses
+/// the next request with `core-replaced`, unhandled, and stops.
 pub fn serve_watched(
     engine: &Engine,
     mut input: impl BufRead,
@@ -157,6 +220,7 @@ pub fn serve_watched(
     watch: Option<&ParentWatch>,
     exe: Option<&ExeIdentity>,
 ) -> io::Result<()> {
+    let folder = FolderIdentity::record(engine.cwd());
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -167,12 +231,19 @@ pub fn serve_watched(
         if text.trim().is_empty() {
             continue;
         }
-        if exe.is_some_and(ExeIdentity::replaced) {
+        let replaced = if exe.is_some_and(ExeIdentity::replaced) {
+            Some(Replaced::Executable)
+        } else if folder.as_ref().is_some_and(FolderIdentity::replaced) {
+            Some(Replaced::Folder)
+        } else {
+            None
+        };
+        if let Some(why) = replaced {
             let id = serde_json::from_str::<Value>(&text)
                 .ok()
                 .and_then(|request| request.get("id").cloned())
                 .unwrap_or(Value::Null);
-            writeln!(out, "{}", replaced_reply(id))?;
+            writeln!(out, "{}", replaced_reply(id, why))?;
             out.flush()?;
             return Ok(());
         }
