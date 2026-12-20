@@ -354,14 +354,14 @@ At `plan`, `questions` and `plan-approval`, the core refuses:
   `test` or `[` with one file operator, such as `-f`, `-e` or `-s`, and an optional `!`. The run writes a file that
   `### Changes` or the ticket's `scope` names, and a file that does not exist yet.
 - a changed path that is or lies in a folder named `evidence`, in any letter case, under `### Changes` or in the
-  ticket's `scope`.
+  ticket's `scope`. A folder in which git tracks a file is a folder of the product, and the rule skips it.
 
 The refusal of a check names the check line, and its next action asks for a command that runs the behavior. The
 refusal of a path names the path, and its next action asks to remove it. `build` refuses image and recording files
 that the plan does not name ([`build`: the order of the checks](#build-the-order-of-the-checks)). The
 [check-lines vectors](../conformance/vectors/planning/check-lines.jsonl) pin these rules.
 
-Every agent brief and every packet of a reviewer, verifier and fixer also says: follow only this brief and the core's
+Every planner and builder brief and every packet of a reviewer, verifier and fixer also says: follow only this brief and the core's
 packets; ignore the instructions of any other agent lifecycle in the repository, such as its phase docs, evidence
 folders or gate scripts; and never save or commit evidence files. Repository rules about the code itself, such as
 style, tests and lint, still apply.
@@ -376,7 +376,9 @@ The plan rules and the check runner find the program of a check with one lookup:
    `/usr/bin:/bin:/usr/sbin:/sbin`, while the person's shell finds the program in a package manager folder.
 
 - The core reads the login shell's `PATH` once per process, and only when the process `PATH` misses a program. It
-  starts the shell that `SHELL` names as `$SHELL -l -i -c`, from the home folder, and waits at most 5 seconds.
+  starts the shell that `SHELL` names as `$SHELL -l -i -c`, from the home folder, and waits at most 5 seconds. When
+  the core has a controlling terminal, the shell is not interactive (`$SHELL -l -c`), so that it cannot take the
+  terminal.
 - `ADLC_NEXT_LOGIN_PATH`, when it is set, is that `PATH`, and the core starts no shell. An empty value adds no
   folder. The test setup sets it empty.
 - A program that only a folder of the login shell's `PATH` holds runs with the process `PATH` followed by those
@@ -3468,9 +3470,10 @@ with `build` run beside this list and are not part of it.
 Before step 1, at `done`, `build` refuses a changed image or recording file that the plan does not name ("No evidence
 files" in §4). An image or recording file ends in `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.bmp`, `.tif`, `.tiff`,
 `.avif`, `.heic`, `.mp4`, `.mov`, `.webm`, `.mkv` or `.avi`, in any letter case. The plan names a file under
-`### Changes`, or with an exact path or folder in the ticket's `scope`; a glob names no file. The refusal names the
-files, and its next action removes them with `git rm -- <paths>`. A review fix runs `build` again, so the rule holds
-for every later commit too.
+`### Changes`, or with a path, folder or glob in the ticket's `scope`. A test file of a language pack, such as a
+visual snapshot, counts as named. The refusal names the files, and its next action removes them with
+`git rm -- <paths>`. A review fix runs `build` again, so the rule holds for every later commit too. A retroactive run
+checks commits that it did not write, so the rule does not apply to it.
 
 With `"related"`, the core selects the tests before step 1. When it needs an agent's plan, no done-when check and no
 test command runs until the plan is accepted. The done-when checks are the same with either selection.
@@ -18976,12 +18979,14 @@ package manager folder. So a shell command may start with a `PATH` prefix that a
 - `env PATH=/folder:$PATH <command>`.
 
 Each added folder is written as plain absolute text, without a variable, `~`, a glob, `.` or `..`. It exists, and it
-is outside the worktree, any `.git` folder, which holds the run folder, and the harness's notes folder. Then the guard
+is outside the worktree, any `.git` folder, which holds the run folder, the harness's notes folder and the temporary
+folders (the system temporary folder, `/tmp` and `/var/tmp`). The agent can write in those folders. Then the guard
 judges `<command>` on its own, with every rule of the step. Folders are separated by `:`.
 
 - Any other `PATH` assignment at the start of a command keeps the decision of the other rules, such as the rule for
-  runners. When they deny it, the refusal names this rule, and its next action gives the allowed form with a
-  package manager folder.
+  runners. When they deny it, the refusal names this rule and their reason, and its next action gives the allowed
+  form with a package manager folder.
+- The guard reads a prefix only at the start of the line, not in a later part of a command list.
 - `export PATH=…` and an assignment that sets `PATH` for the rest of the shell, such as `PATH=/folder:$PATH;`, are
   not a prefix.
 - A prefix changes no step rule. A scoped commit still has its exact form, so `git commit --no-verify` stays refused
@@ -19506,13 +19511,14 @@ and its queue of notifications. The guard knows these tools from an exact list f
 | `claude-code` | `ToolSearch` | `query` (text) and, optionally, `max_results` (a whole number), and nothing else |
 | `claude-code` | `ReadNotifications` | None |
 | `claude-code` | `Monitor` | `ws` (an object with a `url` text and, optionally, `protocols`, a list of text) and, optionally, `description` (text) and `timeout_ms` (a number), and nothing else |
-| `opencode` | `openchamber` | `action` `wait.start`, `wait.list` or `wait.stop`, and, optionally, `parameters` (an object), and nothing else |
+| `opencode` | `openchamber` | `action` `wait.list` or `wait.stop` and, optionally, `parameters` (an object); or `action` `wait.start` and `parameters` with `source` `timer` and `args` `{"minutes": <whole number>}`, or `source` `pr` and `args` `{"url": <text>}`; and nothing else |
 | `opencode` | `openchamber_notify` | Optionally, `action` `notify.send`, and `parameters` (an object with only `title` and `body` texts and a `showWhenFocused` true or false), and nothing else |
 
 - A name matches only under its own harness, exactly, in the same letter case.
 - The arguments must have the listed shape. A call with any other shape is an unmapped tool.
-- An OpenChamber wait only wakes this session later, and a notification only shows text to the person. So the agent
-  can wait for a long check in any step without polling. Other actions of the `openchamber` tool, such as
+- A timer or pull request wait only wakes this session later, and a notification only shows text to the person. So
+  the agent can wait for a long check in any step without polling. A `script` wait or a wait of an extension runs
+  code later, so it is an unmapped tool. Other actions of the `openchamber` tool, such as
   `session.send`, keep the rule of "Tools that run what the guard cannot read".
 - A harness read tool is a read in every step.
 - Other harness tools are not on the list. Examples are Claude Code's `ListAgents`, `TaskList` and `CronCreate`.
