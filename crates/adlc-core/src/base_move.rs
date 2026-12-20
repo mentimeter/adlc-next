@@ -384,10 +384,10 @@ pub(crate) fn verifier_of(text: &str, has_source: bool) -> Result<String, String
     Err("runs an adlc-next whose version the core cannot read".into())
 }
 
-/// Checks that the newer base runs a gate that can check a moved run, in enforce mode. An older
-/// gate in warn mode can pass a statement that it does not know.
+/// Checks that a newer base whose gate enforces runs a gate that can check a moved run. A gate
+/// in warn or off mode never fails a pull request, so a move cannot weaken it.
 fn verifier(top: &Path, to: &str) -> Result<String, Refusal> {
-    let next = "Ask the owner to make the default branch run adlc-next verify of a release that knows moves, in enforce mode (\"gate\": {\"mode\": \"enforce\"} in .adlc/config.json), as a required check. Then move the run again on the core's page in an OpenCode chat (confirm kind move) or with adlc-next move, or stop the run and start a new one.";
+    let next = "Ask the owner to make the default branch run adlc-next verify of a release that knows moves as a required check. Then move the run again on the core's page in an OpenCode chat (confirm kind move) or with adlc-next move, or stop the run and start a new one.";
     let policy = adlc_gate::policy::BasePolicy::read(top, to, None).map_err(|e| {
         refuse(
             "move-verifier",
@@ -399,14 +399,14 @@ fn verifier(top: &Path, to: &str) -> Result<String, Refusal> {
             next,
         )
     })?;
-    if policy.mode != adlc_gate::Mode::Enforce {
-        return Err(refuse(
-            "move-verifier",
-            format!(
-                "The gate of the newer base {} is not in enforce mode, so it would not fail a pull request with a statement it does not know.",
-                short(to)
-            ),
-            next,
+    let mode = match policy.mode {
+        adlc_gate::Mode::Enforce => None,
+        adlc_gate::Mode::Warn => Some("warn"),
+        adlc_gate::Mode::Off => Some("off"),
+    };
+    if let Some(mode) = mode {
+        return Ok(format!(
+            "not required: the gate of the newer base is in {mode} mode and does not fail a pull request"
         ));
     }
     let listing = trusted(
@@ -981,7 +981,7 @@ fn prompt(plan: &Plan, source: &Path, worktree: &Path) -> String {
          1. Stop every agent, editor and older adlc-next process that writes to {}. Do not start an older adlc-next on this run again.\n\
          2. The core replays the commits on the newer base in the new worktree. The source checkout keeps its files, with HEAD detached at {}. A later write there stays there and needs your reconciliation.\n\
          3. {}\n\
-         4. The verifier above is a required check of the default branch, in enforce mode. The branch rules are yours to keep.\n\n\
+         4. When the gate of the default branch enforces, the verifier above is a required check. The branch rules are yours to keep.\n\n\
          After the move, you approve the plan again, test-first proves the run's tests on the newer base, and every later check runs again.{}",
         plan.run,
         plan.branch,
