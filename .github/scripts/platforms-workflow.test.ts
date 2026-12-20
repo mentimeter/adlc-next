@@ -111,13 +111,21 @@ test("the platform suites run the same steps as the required Linux jobs", () => 
     "        env:\n          ADLC_TEST_REQUIRE_GIT_ISOLATION: 1\n" +
     "        run: cargo nextest run --locked --workspace --profile ci\n\n";
   assert.ok(mac.includes(nextest));
-  assert.equal(mac.replace(nextest, ""), steps(job(ci, "rust-checks")));
   const build = job(ci, "rust-build");
   const shards = job(ci, "rust-tests");
   const setup = mac.slice(0, mac.indexOf("      - name: cargo fmt"));
   const plain = "      - uses: ./.github/actions/rust-setup\n";
-  const ownCache = "      # This job builds the test binaries, which the checks job does not, so it keeps its own\n" +
-    "      # cache; otherwise the checks job, finishing first, saves a cache without them.\n" +
+  // Linux runs the macOS steps other than nextest in two jobs: lint, then binary conformance.
+  const ownLint = "      # Clippy only checks the code and builds no binary, so this job keeps its own cache;\n" +
+    "      # otherwise the lint job, finishing first, saves a cache without the conformance build.\n" +
+    "      - uses: ./.github/actions/rust-setup\n        with:\n          tests: 'false'\n          cache-key: rust-lint\n";
+  const lint = steps(job(ci, "rust-lint"));
+  assert.ok(lint.includes(ownLint));
+  const conformance = steps(job(ci, "rust-conformance"));
+  assert.ok(conformance.startsWith(setup));
+  assert.equal(mac.replace(nextest, ""), `${lint.replace(ownLint, plain)}\n\n${conformance.slice(setup.length)}`);
+  const ownCache = "      # This job builds the test binaries, which the conformance job does not, so it keeps its own\n" +
+    "      # cache; otherwise the conformance job, finishing first, saves a cache without them.\n" +
     "      - uses: ./.github/actions/rust-setup\n        with:\n          cache-key: rust-tests\n";
   assert.ok(steps(build).includes(ownCache));
   assert.ok(steps(build).replace(ownCache, plain).startsWith(setup));
@@ -258,15 +266,15 @@ test("no on-request check can stand in for a CI check", () => {
 test("CI requires every Linux Rust job and runs no macOS or Windows job", () => {
   const result = job(ci, "rust");
   assert.match(result, /^ {4}name: rust \(ubuntu-latest\)$/m);
-  assert.match(result, /^ {4}needs: \[changes, rust-checks, rust-tests\]$/m);
+  assert.match(result, /^ {4}needs: \[changes, rust-lint, rust-conformance, rust-tests\]$/m);
   assert.match(result, /^ {4}if: always\(\)$/m);
-  assert.match(result, /CHECKS: \$\{\{ needs\.rust-checks\.result \}\}/);
+  assert.match(result, /LINT: \$\{\{ needs\.rust-lint\.result \}\}/);
+  assert.match(result, /CONFORMANCE: \$\{\{ needs\.rust-conformance\.result \}\}/);
   assert.match(result, /TESTS: \$\{\{ needs\.rust-tests\.result \}\}/);
-  assert.match(result, /if \[ "\$CHECKS" != success \] \|\| \[ "\$TESTS" != success \]; then\n\s+echo [^\n]+\n\s+exit 1/);
   assert.match(result, /pattern: nextest-shard-\*/);
   assert.match(result, /SHARDS: \$\{\{ needs\.rust-tests\.outputs\.shards \}\}/);
   assert.match(result, /node \.github\/scripts\/shard-coverage\.ts shard-artifacts "\$SHARDS"/);
-  for (const name of ["changes", "rust", "rust-checks", "rust-build", "rust-tests", "scripts", "secret-scan"]) {
+  for (const name of ["changes", "rust", "rust-lint", "rust-conformance", "rust-build", "rust-tests", "scripts", "secret-scan"]) {
     assert.match(job(ci, name), /runs-on: ubuntu-latest/);
   }
   assert.doesNotMatch(ci, /macos|windows/);
@@ -275,11 +283,11 @@ test("CI requires every Linux Rust job and runs no macOS or Windows job", () => 
 
 test("only the Linux result job has the required Rust check name", () => {
   const jobs = [...ci.matchAll(/^ {2}(rust(?:-[\w-]+)?):$/gm)].map((match) => match[1]);
-  assert.deepEqual(jobs, ["rust-checks", "rust-build", "rust-tests", "rust"]);
+  assert.deepEqual(jobs, ["rust-lint", "rust-conformance", "rust-build", "rust-tests", "rust"]);
   const names = jobs.map((name) => job(ci, name).match(/^ {4}name: (.+)$/m)?.[1]);
   for (const name of names) assert.ok(name?.startsWith("rust (ubuntu-latest"), name);
   assert.equal(names.filter((name) => name === "rust (ubuntu-latest)").length, 1);
-  assert.equal(names[3], "rust (ubuntu-latest)");
+  assert.equal(names.at(-1), "rust (ubuntu-latest)");
 });
 
 // A required check must always report. GitHub leaves a required check pending forever when its
@@ -296,7 +304,7 @@ test("every required check runs on every event and reports", () => {
 });
 
 test("the Rust jobs skip only on the plan, and the result job passes a skip only when the plan allows it", () => {
-  for (const [name, needs] of [["rust-checks", "changes"], ["rust-build", "changes"], ["rust-tests", "[changes, rust-build]"]]) {
+  for (const [name, needs] of [["rust-lint", "changes"], ["rust-conformance", "changes"], ["rust-build", "changes"], ["rust-tests", "[changes, rust-build]"]]) {
     const text = job(ci, name);
     assert.ok(text.includes(`\n    needs: ${needs}\n`), `${name} must need ${needs}`);
     assert.match(text, /^ {4}if: needs\.changes\.outputs\.rust == 'true'$/m);
@@ -304,14 +312,6 @@ test("the Rust jobs skip only on the plan, and the result job passes a skip only
   const result = job(ci, "rust");
   assert.match(result, /CHANGES: \$\{\{ needs\.changes\.result \}\}/);
   assert.match(result, /RUST: \$\{\{ needs\.changes\.outputs\.rust \}\}/);
-  // The plan must pass before anything else counts.
-  const script = result.slice(result.indexOf("run: |"));
-  const changes = script.indexOf('if [ "$CHANGES" != success ]; then');
-  const skip = script.indexOf('if [ "$RUST" = false ] && [ "$CHECKS" = skipped ] && [ "$TESTS" = skipped ]; then');
-  const pass = script.indexOf('if [ "$CHECKS" != success ] || [ "$TESTS" != success ]; then');
-  assert.ok(changes !== -1 && skip !== -1 && pass !== -1);
-  assert.ok(changes < skip && skip < pass);
-  assert.match(script.slice(changes), /^if \[ "\$CHANGES" != success \]; then\n\s+echo [^\n]+\n\s+exit 1/);
   // Every later step of the result job runs only when the Rust jobs ran.
   const steps = result.split(/\n {6}- /).slice(2);
   assert.ok(steps.length > 0);
@@ -321,6 +321,61 @@ test("the Rust jobs skip only on the plan, and the result job passes a skip only
   assert.match(plan, /run: node \.github\/scripts\/ci-changes\.ts/);
   // A shallow clone has no merge base, and the three-dot diff fails.
   assert.match(plan, /^ {10}fetch-depth: 0$/m);
+});
+
+// Runs the step that decides the required result on each mix of job results. Only a passed plan
+// lets the Rust jobs skip, and then only all of them. Every other mix needs every job to pass.
+test("the result job passes only when every Linux job passes, or the plan skips them all", () => {
+  const result = job(ci, "rust");
+  const start = result.indexOf("      - name: Require every Linux job to pass\n");
+  assert.notEqual(start, -1, "missing step Require every Linux job to pass");
+  const step = result.slice(start, result.indexOf("\n      - ", start + 1));
+  const script = step.slice(step.indexOf("        run: |\n") + "        run: |\n".length)
+    .split("\n").map((line) => line.replace(/^ {10}/, "")).join("\n");
+  // Every job that the result needs is an input of the step, so no job can fail without notice.
+  const needs = result.match(/^ {4}needs: \[(.+)\]$/m)?.[1].split(", ") ?? [];
+  const inputs = Object.fromEntries([...step.matchAll(/^ {10}(\w+): \$\{\{ needs\.([\w-]+)\.result \}\}$/gm)].map((match) => [match[2], match[1]]));
+  assert.deepEqual(Object.keys(inputs).sort(), [...needs].sort());
+  const rust = ["rust-lint", "rust-conformance", "rust-tests"];
+  assert.deepEqual(needs.filter((name) => name !== "changes").sort(), [...rust].sort());
+  const dir = mkdtempSync(join(tmpdir(), "rust-result-"));
+  try {
+    let run = 0;
+    const decide = (changes: string, plan: string, results: Record<string, string>) => {
+      const output = join(dir, `output-${run++}`);
+      writeFileSync(output, "");
+      const env: NodeJS.ProcessEnv = { ...process.env, GITHUB_OUTPUT: output, RUST: plan, [inputs.changes]: changes };
+      for (const name of rust) env[inputs[name]] = results[name];
+      try {
+        execFileSync("bash", ["-e", "-c", script], { env, stdio: "pipe" });
+      } catch {
+        return "fail";
+      }
+      return readFileSync(output, "utf8").trim();
+    };
+    const all = (value: string) => Object.fromEntries(rust.map((name) => [name, value]));
+    const one = (name: string, value: string) => ({ ...all("success"), [name]: value });
+    const cases: [string, string, string, Record<string, string>, string][] = [
+      ["every job passes", "success", "true", all("success"), "ran=true"],
+      ["the plan skips every Rust job", "success", "false", all("skipped"), "ran=false"],
+      ["the plan fails", "failure", "", all("skipped"), "fail"],
+      ["the plan is cancelled", "cancelled", "", all("skipped"), "fail"],
+      ["the plan fails after it chose the Rust jobs", "failure", "true", all("success"), "fail"],
+      ["the plan needs Rust but every job skipped", "success", "true", all("skipped"), "fail"],
+      ["the plan skips Rust but a job ran", "success", "false", one("rust-lint", "skipped"), "fail"],
+    ];
+    for (const name of rust) {
+      for (const value of ["failure", "cancelled", "skipped"]) {
+        cases.push([`${name} is ${value}`, "success", "true", one(name, value), "fail"]);
+      }
+      cases.push([`only ${name} skips without the plan`, "success", "false", { ...all("skipped"), [name]: "success" }, "fail"]);
+    }
+    for (const [name, changes, plan, results, expected] of cases) {
+      assert.equal(decide(changes, plan, results), expected, name);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // The release builds the CLI and its npm packages. Site and app dependencies are not part of it.
@@ -351,7 +406,7 @@ test("the site job builds on the plan with a frozen lockfile and no registry tok
 
 test("CI plants a hostile personal settings file before every Rust test and conformance run", () => {
   for (const [workflow, name, runner] of [
-    [ci, "rust-checks", "conformance (ADLC_NEXT_BIN)"],
+    [ci, "rust-conformance", "conformance (ADLC_NEXT_BIN)"],
     [ci, "rust-tests", "cargo nextest"],
     [platforms, "macos", "cargo nextest"],
     [platforms, "windows-tests", "cargo nextest"],

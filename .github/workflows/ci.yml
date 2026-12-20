@@ -62,8 +62,10 @@ jobs:
   # Only the Linux result job uses the required name rust (ubuntu-latest); secret-scan
   # is also required. macOS and Windows run only on request, in platforms.yml.
   # The macOS and Windows suites take much longer than Linux, so pull request CI stays fast without them.
-  rust-checks:
-    name: rust (ubuntu-latest, checks)
+  # Lint and binary conformance run in separate jobs, at the same time as the test build,
+  # so neither waits for the other.
+  rust-lint:
+    name: rust (ubuntu-latest, lint)
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
@@ -73,7 +75,12 @@ jobs:
         with:
           persist-credentials: false
 
+      # Clippy only checks the code and builds no binary, so this job keeps its own cache;
+      # otherwise the lint job, finishing first, saves a cache without the conformance build.
       - uses: ./.github/actions/rust-setup
+        with:
+          tests: 'false'
+          cache-key: rust-lint
 
       - name: cargo fmt
         run: cargo fmt --all --check
@@ -84,6 +91,19 @@ jobs:
       # Tests turn fixture-tables on through the self dev-dependency; release builds have it off.
       - name: cargo clippy (no fixture tables)
         run: cargo clippy --locked -p adlc-core --bin adlc-next -- -D warnings
+
+  rust-conformance:
+    name: rust (ubuntu-latest, conformance)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/rust-setup
 
       # A test must not read the runner's personal settings file. Every version of adlc-next
       # refuses this file, so any test that reads ~/.config/adlc/settings.json fails.
@@ -111,8 +131,8 @@ jobs:
         with:
           persist-credentials: false
 
-      # This job builds the test binaries, which the checks job does not, so it keeps its own
-      # cache; otherwise the checks job, finishing first, saves a cache without them.
+      # This job builds the test binaries, which the conformance job does not, so it keeps its own
+      # cache; otherwise the conformance job, finishing first, saves a cache without them.
       - uses: ./.github/actions/rust-setup
         with:
           cache-key: rust-tests
@@ -283,7 +303,7 @@ jobs:
 
   rust:
     name: rust (ubuntu-latest)
-    needs: [changes, rust-checks, rust-tests]
+    needs: [changes, rust-lint, rust-conformance, rust-tests]
     # always(), not !cancelled(): a cancelled run must still run and fail.
     if: always()
     runs-on: ubuntu-latest
@@ -295,20 +315,21 @@ jobs:
         env:
           CHANGES: ${{ needs.changes.result }}
           RUST: ${{ needs.changes.outputs.rust }}
-          CHECKS: ${{ needs.rust-checks.result }}
+          LINT: ${{ needs.rust-lint.result }}
+          CONFORMANCE: ${{ needs.rust-conformance.result }}
           TESTS: ${{ needs.rust-tests.result }}
         run: |
-          echo "changes: $CHANGES, rust: $RUST, checks: $CHECKS, tests: $TESTS"
+          echo "changes: $CHANGES, rust: $RUST, lint: $LINT, conformance: $CONFORMANCE, tests: $TESTS"
           if [ "$CHANGES" != success ]; then
             echo "The changes job did not pass. Open its log." >&2
             exit 1
           fi
-          if [ "$RUST" = false ] && [ "$CHECKS" = skipped ] && [ "$TESTS" = skipped ]; then
+          if [ "$RUST" = false ] && [ "$LINT" = skipped ] && [ "$CONFORMANCE" = skipped ] && [ "$TESTS" = skipped ]; then
             echo "This pull request changes no path that the Rust jobs read."
             echo "ran=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if [ "$CHECKS" != success ] || [ "$TESTS" != success ]; then
+          if [ "$LINT" != success ] || [ "$CONFORMANCE" != success ] || [ "$TESTS" != success ]; then
             echo "A Linux job did not pass. Open its log." >&2
             exit 1
           fi
