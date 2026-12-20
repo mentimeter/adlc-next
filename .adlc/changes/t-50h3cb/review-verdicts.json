@@ -1,0 +1,29 @@
+{
+  "verdicts": [
+    {
+      "id": "R1-tests-1",
+      "verdict": "confirmed",
+      "reason": "In `yes_installs_an_older_main_build` (crates/adlc-core/tests/it/cli.rs:1600-1631), the loop mixes two terminal rows (`on_terminal = true`) and two non-terminal rows (`on_terminal = false`). The terminal branch at line 1615-1617 does `let Some(output) = bed.run_on_terminal(&args, \"\") else { return; };`. `run_on_terminal` returns `None` when `skip_without_program` cannot find a working `script` (crates/adlc-core/tests/it/cli.rs:1195-1202, crates/adlc-conformance/src/test_env.rs:478-484), which happens on Windows or any host without util-linux `script`. Because the first row (`main-yes-a`) is terminal, that `return` exits the entire test, so rows `main-yes-c` and `main-yes-d` never run. Those rows call `bed.run(&args)`, which uses `Command::output()` with stdin set to null and does not need `script`. The fix is narrow: skip only the current terminal row (e.g. `continue`) instead of returning from the test. Running the test on this macOS host (where `script` exists) passed, so the defect is the skipped coverage when `script` is absent, not a runtime failure here.",
+      "checked": {
+        "paths": [
+          "crates/adlc-core/tests/it/cli.rs",
+          "crates/adlc-conformance/src/test_env.rs"
+        ],
+        "commands": [
+          {
+            "command": "cargo nextest run -p adlc-core yes_installs_an_older_main_build",
+            "exit": 0
+          },
+          {
+            "command": "git status --short && git log --oneline -5",
+            "exit": 0
+          },
+          {
+            "command": "git log --oneline -3 -- crates/adlc-core/tests/it/cli.rs && git show --stat 43e48618 | head -20",
+            "exit": 0
+          }
+        ]
+      }
+    }
+  ]
+}
