@@ -53,6 +53,9 @@ never renames it.
 | No issue | `t-k7q2mp` | `t-k7q2mp` |
 
 - A Linear issue wins over a GitHub issue.
+- A `#N` names no issue when a word for a pull request comes before it, such as `PR #12`, `pull request #12` or
+  `MR #12`. A `#N` in the request's out-of-scope parts names no issue either (§5, "Rules for the request scan"). The
+  session title follows the same rules.
 - `start` skips a new id whose code a folder in the working tree or an existing run in the local run store already
   has.
 - `state.json` records the folder as `folder`. Run packets show `folder` and `handle`.
@@ -1306,6 +1309,23 @@ Signals are computed at these points:
 - from the diff, after the build;
 - by CI, on the trusted base.
 
+Rules for the request scan:
+
+- The scan runs the request path rules over the request text without its out-of-scope parts
+  ([`in_scope_text`](../crates/adlc-signals/src/rules.rs)). These parts are left out:
+  - a Markdown heading that starts with `Out of scope`, in any letter case, and every line up to the next heading;
+  - any other line that starts with `Out of scope`, after list and emphasis marks, and the lines below it up to a
+    blank line. When the line ends with `:`, a blank line before its list does not end the part;
+  - in the other lines, each sentence that holds `out of scope`. A sentence ends at `.`, `!` or `?` before a space, or
+    at the end of the line.
+- The judge still reads the whole request.
+- The diff check after the build still raises the signal when the build changes a path that the scan leaves out.
+
+Rules for every text scan, of the request and of the spec:
+
+- An absolute path, one that starts with `/`, names a file on a machine, not a path of the repository. It raises no
+  signal.
+
 Rules for the spec scan:
 
 - If the spec cannot be parsed or has no divider, the core scans the whole text.
@@ -2030,7 +2050,10 @@ The judge:
 - A new feature flag entry that no changed code reads, and an added or edited literal property value of an existing
   analytics call, alter no behavior. A change to an analytics schema, or a new value that code computes, does.
 - In a `tsx`, `jsx`, `vue`, `svelte` or `html` file, a change whose only other edits are added or removed lines that
-  each hold one string, such as a class name in a `clsx` list, goes to the judge too.
+  each hold one string, such as a class name in a `clsx` list, goes to the judge too. An attribute value that changes
+  between one string and a `clsx`, `cn`, `classnames`, `classNames` or `cx` call whose arguments are only strings,
+  such as `className="a"` and `className={clsx("a", "b")}`, counts as one string. A call with any other argument is
+  code.
 - [`rules.rs`](../crates/adlc-signals/src/rules.rs) holds the exact questions.
 
 Images and YAML:
