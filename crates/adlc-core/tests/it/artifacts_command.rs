@@ -32,18 +32,40 @@ fn the_command_writes_the_pages_and_publishes_them_only_on_request() {
         .output()
         .unwrap();
     assert_eq!(reply(&output)["refusal"]["code"], "no-commit", "{output:?}");
-    // (label, has a pull request record, --publish, expected refusal code)
-    for (label, recorded, publish, refused) in [
-        ("artifacts-write", false, false, None),
-        ("artifacts-write-recorded", true, false, None),
-        ("artifacts-publish", true, true, None),
+    // --yes only goes with --publish.
+    let output = command(&no_commit.root.path)
+        .args(["artifacts", "--yes"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    // (label, has a pull request record, flags, expected refusal code, description status).
+    // Tests run without a terminal: without --yes, nothing asks and the description stays.
+    for (label, recorded, flags, refused, description) in [
+        ("artifacts-write", false, &[][..], None, None),
+        ("artifacts-write-recorded", true, &[][..], None, None),
+        (
+            "artifacts-publish",
+            true,
+            &["--publish"][..],
+            None,
+            Some("not-confirmed"),
+        ),
+        (
+            "artifacts-publish-yes",
+            true,
+            &["--publish", "--yes"][..],
+            None,
+            Some("written"),
+        ),
         (
             "artifacts-publish-no-record",
             false,
-            true,
+            &["--publish"][..],
             Some("no-pull-request"),
+            None,
         ),
     ] {
+        let publish = flags.contains(&"--publish");
         let fx = fixture(label, None);
         let sha = head(&fx.root.path);
         let dir = state::run_dir(&git::discover(&fx.root.path).unwrap().common_dir, &fx.run);
@@ -53,10 +75,11 @@ fn the_command_writes_the_pages_and_publishes_them_only_on_request() {
         let server = pull_server::Server::new();
         let path = format!("/repos/{REPOSITORY}/pulls/7/artifacts/{REPORT}");
         server.respond_path(&path, 201, json!({"number": 3}));
+        let pull = format!("/repos/{REPOSITORY}/pulls/7");
+        let author = "Adds a greeting.";
+        server.respond_path(&pull, 200, json!({"number": 7, "body": author}));
         let mut args = vec!["artifacts", "--run", fx.run.as_str()];
-        if publish {
-            args.push("--publish");
-        }
+        args.extend(flags);
         let output = command(&fx.root.path)
             .args(&args)
             .env("GITHUB_API_URL", &server.url)
@@ -86,17 +109,44 @@ fn the_command_writes_the_pages_and_publishes_them_only_on_request() {
             .unwrap_or_else(|error| panic!("{label}: {error}"));
         assert!(page.starts_with("<!doctype html>"), "{label}");
         if publish {
-            // One write: the page, tied to the recorded head. The record keeps its URL.
-            assert_eq!(requests.len(), 1, "{label}: {requests:?}");
-            assert!(
-                requests[0].starts_with(&format!("PUT {path}")),
-                "{requests:?}"
+            // The page, tied to the recorded head, then a read of the description. Only with
+            // consent does the description change. The record keeps the page's URL.
+            let wrote = description == Some("written");
+            let expected = [
+                format!("PUT {path}"),
+                format!("GET {pull}"),
+                format!("PATCH {pull}"),
+            ];
+            assert_eq!(
+                requests.len(),
+                2 + usize::from(wrote),
+                "{label}: {requests:?}"
             );
-            let body = server.bodies.lock().unwrap()[0].clone();
+            for (request, start) in requests.iter().zip(&expected) {
+                assert!(request.starts_with(start.as_str()), "{label}: {requests:?}");
+            }
+            let bodies = server.bodies.lock().unwrap().clone();
+            let body = bodies[0].clone();
             assert_eq!(body["commit_oid"], sha.as_str());
             assert_eq!(body["body"], page.as_str());
             let url = "https://github.com/example/project/pull/7/artifacts/3";
             assert_eq!(reply["artifacts"][0]["url"], url, "{reply}");
+            assert_eq!(
+                reply["artifacts"][0]["descriptionLink"],
+                description.unwrap(),
+                "{label}: {reply}"
+            );
+            if wrote {
+                // The author's text stays; the ADLC block links the report.
+                let written = bodies[1]["body"].as_str().unwrap();
+                assert!(written.starts_with(author), "{written}");
+                assert!(
+                    written.contains(&format!("📋 [ADLC run report]({url})")),
+                    "{written}"
+                );
+            } else {
+                assert!(reply["next"].as_str().unwrap().contains("--yes"), "{reply}");
+            }
             let kept: Value =
                 serde_json::from_slice(&std::fs::read(dir.join("pull-request.json")).unwrap())
                     .unwrap();

@@ -445,7 +445,7 @@ until the restart. If OpenCode reads a different config folder from doctor's ins
 | `adlc-next approve` | Signs the plan of the open run. |
 | `adlc-next stop` | Stops the open run on this branch. Type `stop` to confirm. |
 | `adlc-next report` | Prints a diagnostic bundle, with secrets removed, for a bug report. |
-| `adlc-next artifacts` | Writes the run's pull request pages again into its run folder, so you can read them. `--publish` also publishes them on the run's pull request. |
+| `adlc-next artifacts` | Writes the run's pull request pages again into its run folder, so you can read them. `--publish` also publishes them on the run's pull request, and asks before it links the run report from the description. Add `--yes` to skip the question. |
 | `adlc-next settings` | Shows your settings. See [configuration](configuration.md). |
 | `adlc-next completion zsh` | Prints the Tab completion script for zsh. Use `bash` or `fish` for those shells. |
 
