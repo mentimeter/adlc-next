@@ -101,19 +101,6 @@ pub(crate) fn branch_tip(top: &Path, branch: &str) -> Result<Option<String>, Ref
     Ok(None)
 }
 
-fn is_ancestor(top: &Path, ancestor: &str, descendant: &str) -> Result<bool, Refusal> {
-    let out = adlc_evidence::git_output(
-        reader(top)?.args(["merge-base", "--is-ancestor", ancestor, descendant]),
-        &[],
-    )
-    .map_err(start_read_failure)?;
-    match out.status.code() {
-        Some(0) => Ok(true),
-        Some(1) => Ok(false),
-        _ => Err(start_read_failure(git_stderr("merge-base", &out.stderr))),
-    }
-}
-
 /// The stack base of a new run (§3, "The stack base"). `parent` is the branch that the owner
 /// named with `start --parent`. Without it, a branch that carries a parent run's ticket stacks
 /// on that run's branch when this clone knows the branch. `merge` is the merge base with
