@@ -18,7 +18,7 @@
 // When the script cannot tell what a path affects, the pull request tests every crate.
 // Pushes to main always test every crate, so main still catches what a pull request did not run.
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync, readdirSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { join, posix } from "node:path";
 
 // What the Rust tests of a run select. `packages` lists the crates to build, sorted, or is null
@@ -732,12 +732,13 @@ const isData = (path: string) =>
   !path.startsWith("crates/") && !path.endsWith(".md") && !path.startsWith(".github/workflows/") &&
   !EXTENSIONS.includes(posix.extname(path)) && !RUST_FREE.some((pattern) => pattern.test(path));
 
-// Reads every data file that git tracks under `root`, without binary files.
+// Reads every data file that git tracks under `root`, without binary files. A tracked symbolic link is skipped, so
+// the script reads only files inside the checkout.
 export function dataIn(root: string): Scripts {
   const output = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   const data: Scripts = new Map();
   for (const path of output.split("\0")) {
-    if (!path || !isData(path) || !existsSync(join(root, path))) continue;
+    if (!path || !isData(path) || !existsSync(join(root, path)) || !lstatSync(join(root, path)).isFile()) continue;
     const text = readFileSync(join(root, path), "utf8");
     if (!text.includes("\0")) data.set(path, text);
   }
