@@ -557,8 +557,12 @@ pub struct SelectedTest {
     /// Further selected entries, in config order. Empty unless several entries cover the change.
     pub more: Vec<SelectedScope>,
     /// The changed files that no entry covers, when that made the step run `test.command`
-    /// (rule 7 of "Scoped test commands"). Empty otherwise.
+    /// (rule 8 of "Scoped test commands"). Empty otherwise.
     pub uncovered: Vec<String>,
+    /// When rule 8 runs `test.command`, the configured and derived entries that cover the
+    /// other changed files, in run order. Mutation and a build whose broad tests CI runs use
+    /// them for those files. Empty otherwise.
+    pub partial: Vec<SelectedScope>,
     /// Whether the first selected entry was derived by the core rather than configured.
     pub derived: bool,
 }
@@ -673,6 +677,7 @@ pub fn select_test_command(
         paths: None,
         more: Vec::new(),
         uncovered: Vec::new(),
+        partial: Vec::new(),
         derived: false,
     };
     if files
@@ -731,16 +736,6 @@ pub fn select_test_command(
                     &test.command,
                     &uncovered,
                 );
-                if !derived.remaining.is_empty() {
-                    return Ok(Some(SelectedTest {
-                        uncovered: if test.scopes.is_empty() {
-                            Vec::new()
-                        } else {
-                            derived.remaining
-                        },
-                        ..full()
-                    }));
-                }
                 let covered_by_config: Vec<&String> = files
                     .iter()
                     .copied()
@@ -765,6 +760,19 @@ pub fn select_test_command(
                         derived: true,
                     });
                 }
+                if !derived.remaining.is_empty() {
+                    // Only files that change no test result by themselves leave the
+                    // other files to their entries.
+                    let inert = derived
+                        .remaining
+                        .iter()
+                        .all(|file| crate::scope_derive::is_inert(file));
+                    return Ok(Some(SelectedTest {
+                        uncovered: derived.remaining,
+                        partial: if inert { scopes } else { Vec::new() },
+                        ..full()
+                    }));
+                }
                 scopes
             }
         }
@@ -776,6 +784,7 @@ pub fn select_test_command(
         paths: Some(first.paths),
         more: scopes.collect(),
         uncovered: Vec::new(),
+        partial: Vec::new(),
         derived: first.derived,
     }))
 }

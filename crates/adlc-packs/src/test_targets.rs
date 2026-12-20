@@ -45,6 +45,7 @@ pub fn for_changed_tests(top: &Path, selected: &SelectedTest, tests: &[String]) 
             })
             .collect(),
         uncovered: selected.uncovered.clone(),
+        partial: selected.partial.clone(),
         derived: selected.derived,
     }
 }
@@ -1695,6 +1696,7 @@ mod tests {
                 derived: false,
             }],
             uncovered: vec![],
+            partial: vec![],
             derived: false,
         };
         let narrowed = for_changed_tests(
@@ -1719,6 +1721,7 @@ mod tests {
             paths: None,
             more: vec![],
             uncovered: vec![],
+            partial: vec![],
             derived: false,
         };
         let kept = for_changed_tests(&top, &full, &["crates/core/tests/support/mod.rs".into()]);
@@ -1728,6 +1731,7 @@ mod tests {
             paths: Some(vec!["crates/core/**".into()]),
             more: vec![],
             uncovered: vec![],
+            partial: vec![],
             derived: false,
         };
         let modules = for_changed_tests(

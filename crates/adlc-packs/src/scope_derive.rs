@@ -35,6 +35,30 @@ fn is_root_workspace_config(file: &str) -> bool {
         || (!file.contains('/') && file.ends_with("config.json"))
 }
 
+/// The extensions of documents and images, in lowercase.
+const INERT_EXTENSIONS: &[&str] = &[
+    "md", "mdx", "markdown", "txt", "rst", "adoc", "png", "jpg", "jpeg", "gif", "webp", "avif",
+    "bmp", "ico", "pdf",
+];
+
+/// Whether a changed file changes no test result by itself: a document or an image that no
+/// built-in pack owns or calls a test (contract §11, "Scoped test commands", rule 8).
+pub fn is_inert(file: &str) -> bool {
+    let name = file.rsplit('/').next().unwrap_or(file);
+    let Some((stem, extension)) = name.rsplit_once('.') else {
+        return false;
+    };
+    if stem.is_empty() || !INERT_EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str()) {
+        return false;
+    }
+    let Ok(packs) = manifest::builtin() else {
+        return false;
+    };
+    !packs
+        .iter()
+        .any(|pack| pack.owns(file) || pack.is_test(file) || pack.has_test_modules(file))
+}
+
 fn is_ignored_dir(name: &str) -> bool {
     if name == ".git" {
         return true;

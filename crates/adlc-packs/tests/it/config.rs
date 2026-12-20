@@ -831,6 +831,57 @@ fn core_derived_scopes_cover_pnpm_monorepo_vitest_jest_and_root_affected() {
             assert_eq!(fallback.commands(), ["pnpm -r test"], "{file}");
             assert!(fallback.paths.is_none(), "{file}");
             assert!(!fallback.derived, "{file}");
+            assert_eq!(fallback.uncovered, [file], "{file}");
+        }
+
+        // Package files with an inert file run test.command, and keep the package entries.
+        let web = "pnpm --silent --filter @repo/web test";
+        let admin = "pnpm --silent --filter @repo/admin test";
+        let package = ["apps/web/src/page.ts", "apps/web/src/form.ts"];
+        let rows: [(&str, &str, &[&str], &[&str], &[&str]); 4] = [
+            (
+                "a document",
+                "guide.md",
+                &["pnpm -r test"],
+                &["guide.md"],
+                &[web],
+            ),
+            (
+                "an image",
+                ".omo/evidence/run/shot.png",
+                &["pnpm -r test"],
+                &[".omo/evidence/run/shot.png"],
+                &[web],
+            ),
+            (
+                "a file of another package",
+                "apps/admin/src/form.ts",
+                &[admin, web],
+                &[],
+                &[],
+            ),
+            (
+                "a root build file",
+                "Cargo.toml",
+                &["pnpm -r test"],
+                &["Cargo.toml"],
+                &[],
+            ),
+        ];
+        for (row, extra, commands, uncovered, partial) in rows {
+            let mut files: Vec<String> = package.iter().map(|file| (*file).to_owned()).collect();
+            files.push(extra.to_owned());
+            let selected = select_test_command(&mono, at, &files).unwrap().unwrap();
+            let mut ran = selected.commands();
+            ran.sort_unstable();
+            assert_eq!(ran, commands, "{row}");
+            assert_eq!(selected.uncovered, uncovered, "{row}");
+            let kept: Vec<&str> = selected
+                .partial
+                .iter()
+                .map(|scope| scope.command.as_str())
+                .collect();
+            assert_eq!(kept, partial, "{row}");
         }
     }
 
