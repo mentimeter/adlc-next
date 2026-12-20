@@ -182,7 +182,106 @@ test("the workspace comes from each crate's manifest and Rust files", () => {
 test("this repository's workspace reads, and a change to adlc-core's library tests only adlc-core", () => {
   const real = workspaceIn(join(import.meta.dirname, "..", ".."));
   assert.equal(plan("pull_request", ["crates/adlc-core/src/engine.rs"], real).filter, "package(=adlc-core)");
-  assert.equal(plan("pull_request", ["crates/adlc-conformance/src/core.rs"], real).packages, null);
+  // adlc-lint's tests do not use the conformance library, so a change to it does not test adlc-lint.
+  const conformance = plan("pull_request", ["crates/adlc-conformance/src/core.rs"], real).packages;
+  assert.ok(conformance?.includes("adlc-core") && !conformance.includes("adlc-lint"), String(conformance));
+});
+
+// A workspace on disk with test support that other crates use as a dev dependency:
+// - adlc-conformance has the modules terminal, test_paths, fixture, schema and vectors. fixture uses schema,
+//   schema uses vectors and an item that build.rs writes. fixture exports the macro scratch!, and shim calls it.
+// - low uses ev. Its tests use scratch! in a module that a second target includes, shim in another module,
+//   and a support file that adlc-core includes. tool uses low.
+// - adlc-core's tests use terminal and vectors, and one of its library files uses fixture in a unit test.
+// - other names the support crate through an alias, so any change to it can change other's tests.
+// - adlc-conformance's tests use ev, as a dev dependency.
+const supportFiles: Record<string, string> = {
+  "crates/conf/Cargo.toml": '[package]\nname = "adlc-conformance"\n\n[dev-dependencies]\nev = { path = "../ev" }\n',
+  "crates/conf/build.rs": 'fn main() {\n    write("pub const PACKS: &[&str] = &[];");\n}\n',
+  "crates/conf/src/lib.rs":
+    "#[macro_use]\npub mod fixture;\npub mod schema;\npub mod shim;\npub mod terminal;\npub mod test_paths;\npub mod vectors;\ninclude!(\"packs.rs\");\n",
+  "crates/conf/src/shim.rs": "pub fn run() {\n    scratch!();\n}\n",
+  "crates/conf/src/fixture.rs": "use crate::{\n    schema,\n    vectors::{self, Case},\n};\n#[macro_export]\nmacro_rules! scratch {\n    () => {\n        $crate::fixture::new()\n    };\n}\n",
+  "crates/conf/src/schema.rs": "pub fn check() -> usize {\n    crate::vectors::load(crate::PACKS)\n}\n",
+  "crates/conf/src/terminal.rs": "pub fn deadline() {}\n#[cfg(test)]\nmod tests {\n    use super::*;\n}\n",
+  "crates/conf/src/test_paths.rs": "pub fn root() {}\n",
+  "crates/conf/src/vectors.rs": "pub fn load() {}\n",
+  "crates/conf/src/unlisted.rs": "pub fn loose() {}\n",
+  "crates/conf/tests/it/main.rs": "mod schema;\n",
+  "crates/conf/tests/it/schema.rs": "use adlc_conformance::schema;\n",
+  "crates/ev/Cargo.toml": '[package]\nname = "ev"\n',
+  "crates/ev/src/lib.rs": "pub fn digest() {}\n",
+  "crates/low/Cargo.toml": '[package]\nname = "low"\n\n[dependencies]\nev = { path = "../ev" }\n\n[dev-dependencies]\nadlc-conformance = { path = "../conf" }\n',
+  "crates/low/src/lib.rs": "pub fn low() {}\n",
+  "crates/low/tests/it/main.rs": "mod paths;\nmod plain;\n",
+  "crates/low/tests/it/paths.rs": "use adlc_conformance::scratch;\n",
+  "crates/low/tests/it/plain.rs": "use adlc_conformance::shim::run;\n",
+  "crates/low/tests/more/main.rs": '#[path = "../it/paths.rs"]\nmod paths;\n',
+  "crates/low/tests/support/shared.rs": "use adlc_conformance::test_paths::root;\n",
+  "crates/tool/Cargo.toml": '[package]\nname = "tool"\n\n[dependencies]\nlow = { path = "../low" }\n',
+  "crates/tool/src/lib.rs": "pub fn tool() {}\n",
+  "crates/core/Cargo.toml":
+    '[package]\nname = "adlc-core"\n\n[dependencies]\nlow = { path = "../low" }\n\n[target.\'cfg(unix)\'.dev-dependencies]\nadlc-conformance = { path = "../conf" }\n',
+  "crates/core/src/lib.rs": "pub mod git;\n",
+  "crates/core/src/git.rs": "#[cfg(test)]\nmod tests {\n    use adlc_conformance::fixture::Scratch;\n}\n",
+  "crates/core/tests/it/main.rs": 'mod cli;\nmod serve;\n#[path = "../../../low/tests/support/shared.rs"]\nmod shared;\n',
+  "crates/core/tests/it/cli.rs": "use adlc_conformance::terminal::deadline;\n",
+  "crates/core/tests/it/serve.rs": "use adlc_conformance::{vectors::{self, Case}};\n",
+  "crates/other/Cargo.toml": '[package]\nname = "other"\n\n[dev-dependencies]\nadlc-conformance = { path = "../conf" }\n',
+  "crates/other/tests/it.rs": "use adlc_conformance as support;\n",
+};
+
+const supportCases: [string, string, string[], string][] = [
+  ["one module: its users' test modules", "crates/conf/src/terminal.rs", ["adlc-conformance", "adlc-core", "other"],
+    "package(=adlc-conformance) | (binary_id(=adlc-core::it) & test(/^cli::/)) | binary_id(=other::it)"],
+  ["a module that others use: their users too, through a macro and a unit test", "crates/conf/src/vectors.rs",
+    ["adlc-conformance", "adlc-core", "low", "other"],
+    "package(=adlc-conformance) | package(=adlc-core) | (binary_id(=low::it) & test(/^paths::/)) | (binary_id(=low::it) & test(/^plain::/)) | binary_id(=low::more) | binary_id(=other::it)"],
+  ["a module whose macro another module calls: that module's users too", "crates/conf/src/fixture.rs",
+    ["adlc-conformance", "adlc-core", "low", "other"],
+    "package(=adlc-conformance) | package(=adlc-core) | (binary_id(=low::it) & test(/^paths::/)) | (binary_id(=low::it) & test(/^plain::/)) | binary_id(=low::more) | binary_id(=other::it)"],
+  ["a module that only its own users use", "crates/conf/src/shim.rs", ["adlc-conformance", "low", "other"],
+    "package(=adlc-conformance) | (binary_id(=low::it) & test(/^plain::/)) | binary_id(=other::it)"],
+  ["a file of a module's folder: as its module", "crates/conf/src/terminal/inner.rs", ["adlc-conformance", "adlc-core", "other"],
+    "package(=adlc-conformance) | (binary_id(=adlc-core::it) & test(/^cli::/)) | binary_id(=other::it)"],
+  ["a module that a shared support file uses: each crate that includes the file", "crates/conf/src/test_paths.rs",
+    ["adlc-conformance", "adlc-core", "low", "other"],
+    "package(=adlc-conformance) | binary_id(=adlc-core::it) | package(=low) | binary_id(=other::it)"],
+  ["src/lib.rs: the crates whose tests use it, not the crates that depend on those", "crates/conf/src/lib.rs",
+    ["adlc-conformance", "adlc-core", "low", "other"],
+    "package(=adlc-conformance) | package(=adlc-core) | package(=low) | package(=other)"],
+  ["a file that src/lib.rs does not declare: as src/lib.rs", "crates/conf/src/unlisted.rs",
+    ["adlc-conformance", "adlc-core", "low", "other"],
+    "package(=adlc-conformance) | package(=adlc-core) | package(=low) | package(=other)"],
+  ["build.rs: as src/lib.rs", "crates/conf/build.rs", ["adlc-conformance", "adlc-core", "low", "other"],
+    "package(=adlc-conformance) | package(=adlc-core) | package(=low) | package(=other)"],
+  ["a crate that the support crate's tests use: not the support crate's users", "crates/ev/src/lib.rs",
+    ["adlc-conformance", "adlc-core", "ev", "low", "tool"],
+    "package(=adlc-conformance) | package(=adlc-core) | package(=ev) | package(=low) | package(=tool)"],
+];
+
+test("a change to the support crate tests only the tests that can use the change", () => {
+  const root = mkdtempSync(join(tmpdir(), "ci-changes-"));
+  try {
+    for (const [path, text] of Object.entries(supportFiles)) {
+      mkdirSync(join(root, path, ".."), { recursive: true });
+      writeFileSync(join(root, path), text);
+    }
+    const found = workspaceIn(root);
+    assert.deepEqual(found.get("core")!.devDeps, ["adlc-conformance"]);
+    assert.deepEqual(found.get("low")!.devDeps, ["adlc-conformance"]);
+    for (const [name, file, packages, filter] of supportCases) {
+      const result = plan("pull_request", [file], found);
+      assert.deepEqual([result.packages, result.filter], [packages, filter], name);
+    }
+    // When a crate uses the support crate as a normal dependency, a change to it tests its dependents too.
+    writeFileSync(join(root, "crates/tool/Cargo.toml"), '[package]\nname = "tool"\n\n[dependencies]\nadlc-conformance = { path = "../conf" }\n');
+    assert.deepEqual(plan("pull_request", ["crates/conf/src/terminal.rs"], workspaceIn(root)).packages, [
+      "adlc-conformance", "adlc-core", "low", "other", "tool",
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("the diff lists both sides of a rename and only changes since the merge base", () => {

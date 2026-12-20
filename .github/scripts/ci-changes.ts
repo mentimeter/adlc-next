@@ -3,14 +3,16 @@
 // The result jobs in ci.yml always run and report, so a skipped job never leaves a required check missing.
 //
 // A pull request that runs the Rust jobs tests only what it can change:
-// - a change to a crate's library tests that crate and every crate that depends on it;
+// - a change to a crate's library tests that crate and every crate that depends on it. A dev dependency
+//   builds only into the tests of the crate that lists it, so the script does not follow it further;
+// - a change to one module of the conformance library tests only the test files that use that module;
 // - a change to test code, or to a file that only test code reads, tests only those tests: one
 //   test module when the file is a module of an integration test target, else the whole target or crate.
 // When the script cannot tell what a path affects, the pull request tests every crate.
 // Pushes to main always test every crate, so main still catches what a pull request did not run.
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 
 // What the Rust tests of a run select. `packages` lists the crates to build, sorted, or is null
 // for the whole workspace. `filter` is the nextest filterset of the tests to run, or null for every
@@ -19,10 +21,12 @@ export type Plan = { rust: boolean; site: boolean; packages: string[] | null; fi
 
 // One workspace crate: its package name, the crates it depends on (normal, build and dev), its
 // library code, and its test code by path from the crate folder. Comment lines are left out.
+// `devDeps` holds the deps that only its tests use: a crate that it lists only as a dev dependency.
 // `sources` holds every Rust file of the crate by its path from the crate folder, to follow `mod` lines.
 export type Crate = {
   name: string;
   deps: string[];
+  devDeps?: string[];
   library: string;
   tests: Map<string, string>;
   modules: Map<string, Set<string>>;
@@ -128,11 +132,17 @@ export function testsOf(crate: Crate, relative: string): string {
   return `package(=${crate.name})`;
 }
 
-// Every crate in `start`, and every crate that depends on one of them, transitively.
+// Every crate in `start`, every crate that depends on one of them, transitively, and every crate whose
+// tests use one of those crates. A dev dependency builds only into the tests of the crate that lists it,
+// never into its library, so the crates that depend on that crate do not change.
 export function withDependents(workspace: Workspace, start: Iterable<string>): string[] {
   const dependents = new Map<string, string[]>();
+  const testUsers = new Map<string, string[]>();
   for (const crate of workspace.values()) {
-    for (const dep of crate.deps) dependents.set(dep, [...(dependents.get(dep) ?? []), crate.name]);
+    for (const dep of crate.deps) {
+      const edges = crate.devDeps?.includes(dep) ? testUsers : dependents;
+      edges.set(dep, [...(edges.get(dep) ?? []), crate.name]);
+    }
   }
   const seen = new Set<string>();
   const pending = [...start];
@@ -142,7 +152,111 @@ export function withDependents(workspace: Workspace, start: Iterable<string>): s
     seen.add(name);
     pending.push(...(dependents.get(name) ?? []));
   }
+  for (const name of [...seen]) for (const user of testUsers.get(name) ?? []) seen.add(user);
   return [...seen].sort();
+}
+
+// The first path segments that `text` names after `root::`: `fixture` in `root::fixture::Scratch`, and
+// `core` and `vectors` in `root::{core::Serve, vectors::{self, Case}}`. A `root` that no `::` follows,
+// such as an alias, gives "*" when `bare` is true. "*" also stands for a glob import.
+function namesAfter(text: string, root: string, bare: boolean): string[] {
+  const names: string[] = [];
+  const escaped = root.replace(/[$]/g, "\\$&");
+  for (const match of text.matchAll(new RegExp(`(?<![A-Za-z0-9_$])${escaped}\\b(\\s*::\\s*)?`, "g"))) {
+    const at = match.index + match[0].length;
+    if (!match[1]) {
+      if (bare) names.push("*");
+      continue;
+    }
+    if (text[at] !== "{") {
+      names.push(text.slice(at).match(/^(?:[A-Za-z_][A-Za-z0-9_]*|\*)/)?.[0] ?? "*");
+      continue;
+    }
+    let depth = 0;
+    let entry = "";
+    for (const char of text.slice(at + 1)) {
+      if (depth === 0 && (char === "," || char === "}")) {
+        const name = entry.trim().match(/^(?:[A-Za-z_][A-Za-z0-9_]*|\*)/)?.[0];
+        if (name) names.push(name === "self" ? "*" : name);
+        entry = "";
+        if (char === "}") break;
+        continue;
+      }
+      if (char === "{") depth++;
+      if (char === "}") depth--;
+      entry += char;
+    }
+  }
+  return names;
+}
+
+// The conformance library's top modules that a change to src/<file> can change: the module that holds
+// the file and every module that uses it, transitively. Undefined when the script cannot tell, such as
+// for src/lib.rs, a file that no plain `mod` line of src/lib.rs declares, or a crate without sources.
+// - A module uses another when its code names `crate::<module>`, `$crate::<module>`, at the start of a
+//   line `super::<module>` or `super::*`, or calls a macro that the other module exports. An inner `super::`
+//   names its own file's module.
+// - A name that is no module, no exported macro and no item of src/lib.rs or build.rs can be anything,
+//   so it counts as every module.
+type Support = { reached: (file: string) => Set<string> | undefined; resolve: (name: string) => string[] };
+function supportModules(conformance: Crate): Support | undefined {
+  const sources = conformance.sources;
+  const lib = sources?.get("src/lib.rs");
+  if (!sources || lib === undefined) return undefined;
+  const modules = new Set(
+    [...lib.matchAll(/^\s*(?:pub(?:\([a-z]+\))? )?mod ([A-Za-z_][A-Za-z0-9_]*);$/gm)].map((match) => match[1]).filter((name) => declares(lib, name)),
+  );
+  const topOf = (relative: string) => relative.match(/^src\/([A-Za-z_][A-Za-z0-9_]*)(?:\.rs|\/)/)?.[1];
+  const macros = new Map<string, string>();
+  for (const [relative, text] of sources) {
+    const top = topOf(relative);
+    if (top && modules.has(top)) for (const match of text.matchAll(/macro_rules!\s*([A-Za-z_][A-Za-z0-9_]*)/g)) macros.set(match[1], top);
+  }
+  // Items of src/lib.rs, and the public items that build.rs writes for src/lib.rs to include.
+  const item = (pub: string) => new RegExp(`\\b${pub}(?:const|static|fn|struct|enum|type|trait|union)\\s+([A-Za-z_][A-Za-z0-9_]*)`, "g");
+  const items = new Set([
+    ...[...lib.matchAll(item(""))].map((match) => match[1]),
+    ...[...(sources.get("build.rs") ?? "").matchAll(item("pub "))].map((match) => match[1]),
+  ]);
+  const every = [...modules];
+  const resolve = (name: string): string[] => {
+    if (modules.has(name)) return [name];
+    if (macros.has(name)) return [macros.get(name)!];
+    if (items.has(name)) return [];
+    return every;
+  };
+  const users = new Map<string, Set<string>>();
+  for (const [relative, text] of sources) {
+    const top = topOf(relative);
+    if (!top || !modules.has(top)) continue;
+    const named = [...namesAfter(text, "crate", false), ...namesAfter(text, "$crate", false)];
+    if (relative === `src/${top}.rs`) {
+      const outer = text.split("\n").filter((line) => /^\S/.test(line)).join("\n");
+      named.push(...namesAfter(outer, "super", false));
+      named.push(...namesAfter(text, "super", false).filter((name) => modules.has(name)));
+    } else if (/\bsuper\s*::\s*super\b/.test(text)) {
+      named.push("*");
+    }
+    // A #[macro_use] module line lets later modules call a macro without a path.
+    for (const name of macros.keys()) if (new RegExp(`(?<![A-Za-z0-9_:])${name}!`).test(text)) named.push(name);
+    for (const used of named.flatMap(resolve)) {
+      if (used !== top) users.set(used, (users.get(used) ?? new Set()).add(top));
+    }
+  }
+  const reached = (file: string) => {
+    const top = topOf(file);
+    if (!top || !modules.has(top) || !file.endsWith(".rs")) return undefined;
+    const seen = new Set<string>();
+    const pending = [top];
+    while (pending.length) {
+      const name = pending.pop()!;
+      if (seen.has(name)) continue;
+      seen.add(name);
+      pending.push(...(users.get(name) ?? []));
+    }
+    return seen;
+  };
+  return { reached, resolve };
 }
 
 // Whether a CI run of this event tests everything. Only a pull request selects tests, so the release gate
@@ -164,6 +278,46 @@ export function plan(event: string, files: string[], workspace: Workspace): Plan
   // Tests that read a changed test file or data file, by crate.
   const tests = new Map<string, Set<string>>();
   const addTests = (name: string, filter: string) => tests.set(name, (tests.get(name) ?? new Set()).add(filter));
+  const conformance = byName.get(CONFORMANCE);
+  const support = conformance && ![...workspace.values()].some((crate) => crate.deps.includes(CONFORMANCE) && !crate.devDeps?.includes(CONFORMANCE))
+    ? supportModules(conformance)
+    : undefined;
+  // A change to one module of the conformance library changes only the tests of the files that compile
+  // code that uses the module: the files that name it, and the files that include one of those with
+  // #[path] or include!. A library file that uses it is test code under #[cfg(test)], and it can serve
+  // every test of its crate. A file that only reads such a file as text does not change.
+  const supportChange = (reached: Set<string>) => {
+    const pending: [string, string][] = [];
+    for (const [folder, crate] of workspace) {
+      if (crate.name === CONFORMANCE || !crate.devDeps?.includes(CONFORMANCE)) continue;
+      if (!crate.sources) addTests(crate.name, `package(=${crate.name})`);
+      for (const [relative, text] of crate.sources ?? []) {
+        const names = namesAfter(text, CONFORMANCE.replaceAll("-", "_"), true);
+        if (names.some((name) => support!.resolve(name).some((module) => reached.has(module)))) pending.push([folder, relative]);
+      }
+    }
+    const includes = [...workspace].flatMap(([folder, crate]) =>
+      [...crate.sources ?? []].map(([relative, text]) => ({
+        folder, relative, paths: [...text.matchAll(/#\[path\s*=\s*"([^"]+)"\]|\binclude!\s*\(\s*"([^"]+)"/g)].map((match) => match[1] ?? match[2]),
+      })).filter((file) => file.paths.length));
+    const seen = new Set<string>();
+    while (pending.length) {
+      const [folder, relative] = pending.pop()!;
+      const path = `crates/${folder}/${relative}`;
+      if (seen.has(path)) continue;
+      seen.add(path);
+      const crate = workspace.get(folder)!;
+      addTests(crate.name, isTestCode(relative) ? testsOf(crate, relative) : `package(=${crate.name})`);
+      for (const file of includes) {
+        // A #[path] is relative to the folder of its file, or inside an inline module of a.rs, to the folder a/.
+        const from = `crates/${file.folder}/${file.relative}`;
+        const bases = [posix.dirname(from), from.replace(/\.rs$/, "")];
+        const names = (included: string) =>
+          spellings(path).some((spelling) => included.includes(spelling)) || bases.some((base) => posix.join(base, included) === path);
+        if (file.paths.some(names)) pending.push([file.folder, file.relative]);
+      }
+    }
+  };
   let unknown: string | undefined;
   for (const file of files) {
     const names = (text: string) => spellings(file).some((spelling) => text.includes(spelling));
@@ -189,9 +343,13 @@ export function plan(event: string, files: string[], workspace: Workspace): Plan
     if (folder !== undefined) {
       const owner = workspace.get(folder);
       const relative = file.slice(`crates/${folder}/`.length);
+      const reached = owner?.name === CONFORMANCE ? support?.reached(relative) : undefined;
       if (!owner) unknown ??= file;
       else if (isTestCode(relative)) addTests(owner.name, testsOf(owner, relative));
-      else changed.add(owner.name);
+      else if (reached) {
+        addTests(CONFORMANCE, `package(=${CONFORMANCE})`);
+        supportChange(reached);
+      } else changed.add(owner.name);
     } else if (VECTORS.test(file) && named && byName.has(CONFORMANCE)) {
       addTests(CONFORMANCE, `package(=${CONFORMANCE})`);
     } else if (!RUST_FREE.some((pattern) => pattern.test(file)) && !named) {
@@ -207,7 +365,9 @@ export function plan(event: string, files: string[], workspace: Workspace): Plan
   const whole = withDependents(workspace, changed);
   const parts = whole.map((name) => `package(=${name})`);
   for (const [name, filters] of [...tests].sort(([a], [b]) => (a < b ? -1 : 1))) {
-    if (!whole.includes(name)) parts.push(...[...filters].sort());
+    if (whole.includes(name)) continue;
+    // A crate whose every test runs needs no narrower filter.
+    parts.push(...(filters.has(`package(=${name})`) ? [`package(=${name})`] : [...filters].sort()));
   }
   const packages = [...new Set([...whole, ...tests.keys()])].sort();
   const why = [
@@ -294,10 +454,19 @@ export function workspaceIn(root: string): Workspace {
   const workspace: Workspace = new Map();
   for (const folder of folders) {
     const deps = new Set<string>();
-    for (const match of manifests.get(folder)!.matchAll(/path\s*=\s*"\.\.\/([^"/]+)"/g)) {
-      const dep = names.get(match[1]);
-      if (!dep) throw new Error(`crates/${folder}/Cargo.toml names ../${match[1]}, which is no workspace crate.`);
-      deps.add(dep);
+    // A dev dependency sits in a table whose name holds `dev-dependencies`, such as
+    // [target.'cfg(unix)'.dev-dependencies] or [dev-dependencies.name].
+    const normal = new Set<string>();
+    let dev = false;
+    for (const line of manifests.get(folder)!.split("\n")) {
+      const table = line.match(/^\s*\[+([^\]]*)\]/)?.[1];
+      if (table !== undefined) dev = /(?:^|\.)dev-dependencies(?:\.|$)/.test(table.trim());
+      for (const match of line.matchAll(/path\s*=\s*"\.\.\/([^"/]+)"/g)) {
+        const dep = names.get(match[1]);
+        if (!dep) throw new Error(`crates/${folder}/Cargo.toml names ../${match[1]}, which is no workspace crate.`);
+        deps.add(dep);
+        if (!dev) normal.add(dep);
+      }
     }
     const library: string[] = [];
     const tests = new Map<string, string>();
@@ -313,6 +482,7 @@ export function workspaceIn(root: string): Workspace {
     workspace.set(folder, {
       name: names.get(folder)!,
       deps: [...deps].sort(),
+      devDeps: [...deps].filter((dep) => !normal.has(dep)).sort(),
       library: library.join("\n"),
       tests,
       modules: testModules(base),
