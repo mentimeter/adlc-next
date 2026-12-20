@@ -3,9 +3,9 @@
 # another through shared process state. Both profiles kill a hung test after five minutes
 # and name it in the report, so a local run stops on a hang as CI does.
 
-# Setup scripts are an experimental nextest feature. Every CI job installs the exact nextest version
+# Setup and wrapper scripts are experimental nextest features. Every CI job installs the exact nextest version
 # and checksum in .github/actions/rust-setup/action.yml (NEXTEST_VERSION).
-experimental = ["setup-scripts"]
+experimental = ["setup-scripts", "wrapper-scripts"]
 
 # Every test process reads no global or system git config, ignore or attributes file. Product code
 # that a test calls in its own process runs git with this environment. See scripts/test-git-env.sh.
@@ -15,6 +15,11 @@ command = "bash scripts/test-git-env.sh"
 
 [scripts.setup.git-isolation-windows]
 command = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-git-env.ps1"
+
+# The coverage profile runs each test through this wrapper, which keeps the coverage counters of each test apart.
+# A test runs in its crate's folder, so the path is from the workspace root.
+[scripts.wrapper.coverage]
+command = { command-line = "scripts/coverage-test.sh", relative-to = "workspace-root" }
 
 [[profile.default.scripts]]
 platform = "cfg(not(windows))"
@@ -69,3 +74,13 @@ priority = 100
 [[profile.ci.overrides]]
 filter = "binary_id(adlc-packs::it) & test(=mutation_coverage::rust_coverage_run_of_the_workspace_decides_each_kind_of_mutant)"
 priority = 90
+
+# The nightly coverage map (.github/workflows/coverage-map.yml) runs the ci profile with a wrapper that records which
+# source files each test reaches. It runs only on Linux.
+[profile.coverage]
+inherits = "ci"
+
+[[profile.coverage.scripts]]
+platform = "cfg(not(windows))"
+filter = "all()"
+run-wrapper = "coverage"

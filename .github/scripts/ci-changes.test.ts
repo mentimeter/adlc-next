@@ -5,8 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
-  changedFiles, code, dataIn, packageArgs, plan, readersOf, scriptsIn, withDependents, workspaceIn, type Crate, type Scripts, type Workspace,
+  bodySpans, changedFiles, changedLines, code, dataIn, MAP_FILTER_LIMIT, mapFilters, mapUse, packageArgs, plan, readCoverage, readersOf, scriptsIn, withDependents,
+  workspaceIn, type Crate, type MapUse, type Scripts, type Workspace,
 } from "./ci-changes.ts";
+import type { CoverageMap } from "./coverage-map.ts";
 
 const crate = (name: string, deps: string[], library = "", tests: Record<string, string> = {}, modules: Record<string, string[]> = {}): Crate => ({
   name, deps, library, tests: new Map(Object.entries(tests)),
@@ -174,6 +176,209 @@ for (const [name, files, packages, filter] of cases) {
     assert.equal(result.filter, filter);
   });
 }
+
+// The workspace above with library sources, a procedural macro crate that adlc-core uses, and a coverage map of it.
+// middle's library includes generated.rs and reads template.rs as text, and its test target loads shared.rs with #[path].
+// Every file of middle has a row, some of them empty, and plain.rs has two functions: lines 1 to 5 and 7 to 12. The
+// map holds every test of adlc-core, derive and middle, none of leaf, and a test of a crate that the head deleted.
+const sourced = (base: Crate, sources: Record<string, string>, more: Partial<Crate> = {}): Crate =>
+  ({ ...base, ...more, sources: new Map([...base.tests, ...Object.entries(sources)]) });
+const fn = "pub fn run() {\n    work();\n}\n";
+const mapWorkspace: Workspace = new Map(workspace)
+  .set("adlc-core", sourced({ ...workspace.get("adlc-core")!, deps: [...workspace.get("adlc-core")!.deps, "derive"] }, { "src/lib.rs": fn }))
+  .set("middle", sourced(workspace.get("middle")!, {
+    "src/lib.rs": 'pub mod plain;\ninclude!("generated.rs");\nconst TEMPLATE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/template.rs"));\n',
+    "tests/it/main.rs": 'mod gamma;\n#[path = "../../src/shared.rs"]\nmod shared;\n', "build.rs": fn, "src/shared.rs": fn,
+    "src/plain.rs": fn, "src/wide.rs": fn, "src/empty.rs": fn, "src/new.rs": fn, "src/generated.rs": fn, "src/template.rs": fn,
+    "src/macros.rs": "macro_rules! twice {\n    ($e:expr) => { $e; $e };\n}\n", "src/sizes.rs": "pub const fn size() -> usize {\n    4\n}\n",
+  }))
+  .set("leaf", sourced(workspace.get("leaf")!, { "src/lib.rs": fn }))
+  .set("derive", sourced(crate("derive", []), { "src/lib.rs": fn }, { procMacro: true }));
+const coverageMap: CoverageMap = {
+  version: 1, commit: "c".repeat(40), commits: ["c".repeat(40)], crates: ["adlc-core", "derive", "middle"],
+  tests: ["adlc-core adlc_unit", "adlc-core::it alpha::reads", "adlc-core::it beta::runs", "derive derive_unit", "middle middle_unit", "middle::it gamma::loads",
+    "gone::it old"],
+  files: Object.fromEntries([
+    ["crates/middle/src/plain.rs", [1, 5, 6]], ["crates/middle/src/wide.rs", [0, 1, 2, 5]], ["crates/middle/src/empty.rs", []],
+    ["crates/middle/src/macros.rs", [5]], ["crates/middle/src/sizes.rs", [5]], ["crates/middle/src/generated.rs", [5]],
+    ["crates/middle/src/template.rs", [5]], ["crates/middle/src/gone.rs", [5]], ["crates/middle/src/shared.rs", [5]],
+    ["crates/middle/build.rs", [5]], ["crates/middle/Cargo.toml", [5]], ["crates/middle/src/table.json", [5]], ["crates/leaf/src/lib.rs", [2]], ["crates/derive/src/lib.rs", [3]],
+  ]),
+  spans: {},
+};
+for (const file of Object.keys(coverageMap.files)) coverageMap.spans[file] = file.endsWith("plain.rs") ? [[1, 5], [7, 12]] : [[1, 9]];
+// The selections without a map: middle's library, and each other crate's.
+const middleCrates = "package(=adlc-core) | package(=middle)";
+// Each row: a name, the changed files, the changed lines by file (every file that the row does not name has line 2
+// changed; [n + 0.5, n + 0.5] adds lines after line n), the crates and the filter that the plan selects, whether the
+// plan gets no map, and the files that changed between the map's commit and the base.
+const mapCases: [string, string[], Record<string, [number, number][]>, string[] | null, string | null, boolean?, string[]?][] = [
+  ["the map's row: only the tests that run the file, of the crates that the head has", ["crates/middle/src/plain.rs"], {}, ["adlc-core", "middle"],
+    "(binary_id(=adlc-core::it) & (test(=alpha::reads))) | binary_id(=middle::it)"],
+  ["a row with every test of a crate: that crate whole", ["crates/middle/src/wide.rs"], {}, ["adlc-core", "middle"],
+    "package(=adlc-core) | binary_id(=middle::it)"],
+  ["two changed files: both rows", ["crates/middle/src/plain.rs", "crates/middle/src/wide.rs"], {}, ["adlc-core", "middle"],
+    "package(=adlc-core) | binary_id(=middle::it)"],
+  ["lines added inside a function and a line removed in another: the row", ["crates/middle/src/plain.rs"],
+    { "crates/middle/src/plain.rs": [[3.5, 3.5], [9, 9]] }, ["adlc-core", "middle"],
+    "(binary_id(=adlc-core::it) & (test(=alpha::reads))) | binary_id(=middle::it)"],
+  ["a file whose lines changed back to the map's commit: the row", ["crates/middle/src/plain.rs"], { "crates/middle/src/plain.rs": [] },
+    ["adlc-core", "middle"], "(binary_id(=adlc-core::it) & (test(=alpha::reads))) | binary_id(=middle::it)"],
+  ["a library change and a test change: the row and the test module", ["crates/middle/src/plain.rs", "crates/adlc-core/tests/it/beta.rs"], {},
+    ["adlc-core", "middle"],
+    "(binary_id(=adlc-core::it) & (test(=alpha::reads))) | (binary_id(=adlc-core::it) & test(/^beta::/)) | binary_id(=middle::it)"],
+  ["no map: whole crates", ["crates/middle/src/plain.rs"], {}, ["adlc-core", "middle"], middleCrates, true],
+  ["a line outside every function: whole crates", ["crates/middle/src/plain.rs"], { "crates/middle/src/plain.rs": [[6, 6]] },
+    ["adlc-core", "middle"], middleCrates],
+  ["lines added between two functions: whole crates", ["crates/middle/src/plain.rs"], { "crates/middle/src/plain.rs": [[5.5, 5.5]] },
+    ["adlc-core", "middle"], middleCrates],
+  ["a change to a function's first line, such as its name: whole crates", ["crates/middle/src/plain.rs"],
+    { "crates/middle/src/plain.rs": [[7, 7]] }, ["adlc-core", "middle"], middleCrates],
+  ["a change across two functions: whole crates", ["crates/middle/src/plain.rs"], { "crates/middle/src/plain.rs": [[4, 8]] },
+    ["adlc-core", "middle"], middleCrates],
+  ["a file whose changed lines are not known: whole crates", ["crates/middle/src/plain.rs"], { "crates/middle/src/plain.rs": undefined! },
+    ["adlc-core", "middle"], middleCrates],
+  ["a file with no row: whole crates", ["crates/middle/src/new.rs"], {}, ["adlc-core", "middle"], middleCrates],
+  ["a file with an empty row: whole crates", ["crates/middle/src/empty.rs"], {}, ["adlc-core", "middle"], middleCrates],
+  ["a file that the head deletes: whole crates", ["crates/middle/src/gone.rs"], {}, ["adlc-core", "middle"], middleCrates],
+  ["a build script: whole crates", ["crates/middle/build.rs"], {}, ["adlc-core", "middle"], middleCrates],
+  ["a manifest: whole crates", ["crates/middle/Cargo.toml"], {}, ["adlc-core", "middle"], middleCrates],
+  ["Cargo.lock with a mapped file: every crate", ["crates/middle/src/plain.rs", "Cargo.lock"], {}, null, null],
+  ["a file that defines a macro_rules! macro: whole crates", ["crates/middle/src/macros.rs"], {}, ["adlc-core", "middle"], middleCrates],
+  ["a file that defines a const fn: whole crates", ["crates/middle/src/sizes.rs"], {}, ["adlc-core", "middle"], middleCrates],
+  ["a file that include! reads: whole crates", ["crates/middle/src/generated.rs"], {}, ["adlc-core", "middle"], middleCrates],
+  ["a data file under src/: whole crates", ["crates/middle/src/table.json"], {}, ["adlc-core", "middle"], middleCrates],
+  ["a file that a test target loads with #[path]: whole crates", ["crates/middle/src/shared.rs"], {}, ["adlc-core", "middle"],
+    middleCrates],
+  ["a file that include_str! reads: whole crates", ["crates/middle/src/template.rs"], {}, ["adlc-core", "middle"], middleCrates],
+  ["a procedural macro crate: it and its dependents", ["crates/derive/src/lib.rs"], {}, ["adlc-core", "derive"],
+    "package(=adlc-core) | package(=derive)"],
+  ["a crate whose tests the map does not hold: it and its dependents", ["crates/leaf/src/lib.rs"], {}, ["adlc-core", "leaf", "middle"],
+    "package(=adlc-core) | package(=leaf) | package(=middle)"],
+  ["a test file that changed after the map's commit: the row and that file's tests", ["crates/middle/src/plain.rs"], {}, ["adlc-core", "middle"],
+    "(binary_id(=adlc-core::it) & (test(=alpha::reads))) | (binary_id(=adlc-core::it) & test(/^beta::/)) | binary_id(=middle::it)",
+    false, ["crates/adlc-core/tests/it/beta.rs"]],
+  ["a library file that changed after the map's commit inside a function: both rows", ["crates/middle/src/plain.rs"], {},
+    ["adlc-core", "middle"], "package(=adlc-core) | binary_id(=middle::it)", false, ["crates/middle/src/wide.rs"]],
+  ["a library file that changed after the map's commit outside a function: whole crates", ["crates/middle/src/plain.rs"],
+    { "crates/middle/src/wide.rs": [[0.5, 0.5]] }, ["adlc-core", "middle"], middleCrates, false, ["crates/middle/src/wide.rs"]],
+  ["a crate without rows that changed after the map's commit: it and its dependents", ["crates/middle/src/plain.rs"], {},
+    ["adlc-core", "leaf", "middle"], "package(=adlc-core) | package(=leaf) | package(=middle)", false, ["crates/leaf/src/lib.rs"]],
+  ["files that changed after the map's commit when the map selects no row: no more tests", ["crates/middle/src/new.rs"], {},
+    ["adlc-core", "middle"], middleCrates, false, ["crates/leaf/src/lib.rs"]],
+];
+
+for (const [name, files, lines, packages, filter, noMap, since] of mapCases) {
+  test(`coverage map: ${name}`, () => {
+    const changed = new Map([...files, ...since ?? []].map((file): [string, [number, number][]] => [file, [[2, 2]]]));
+    for (const [file, list] of Object.entries(lines)) {
+      if (list === undefined) changed.delete(file);
+      else changed.set(file, list);
+    }
+    const coverage: MapUse | undefined = noMap ? undefined : { map: coverageMap, lines: changed, since };
+    const result = plan("pull_request", files, mapWorkspace, scripts, data, coverage);
+    assert.deepEqual([result.packages, result.filter], [packages, filter]);
+  });
+}
+
+// Each row: a name, the tests that the map holds, the indexes of the selected tests, and the filters by crate.
+const long = (count: number) => Array.from({ length: count }, (_, at) => `big::it module_${at}::${"a_long_test_name_".repeat(4)}${at}`);
+const filterCases: [string, string[], number[], [string, string][]][] = [
+  ["some tests of a binary: those tests", ["one::it a", "one::it b", "one::it c"], [0, 2],
+    [["one", "(binary_id(=one::it) & (test(=a) | test(=c)))"]]],
+  ["every test of one of two binaries: that binary", ["one a", "one::it b"], [1], [["one", "binary_id(=one::it)"]]],
+  ["every test of every binary: the crate", ["one a", "one::it b"], [0, 1], [["one", "package(=one)"]]],
+  ["more tests than the limit holds: the binary whole", [...long(1000), "big other"], [...long(999).keys()], [["big", "binary_id(=big::it)"]]],
+];
+
+test("the map's tests become filters by crate, under the limit", () => {
+  assert.ok(long(999).join(" | ").length > MAP_FILTER_LIMIT);
+  for (const [name, tests, selected, filters] of filterCases) {
+    assert.deepEqual(mapFilters({ ...coverageMap, tests }, new Set(selected)), filters, name);
+  }
+});
+
+// Each row: a name, the source, the map's spans, and the spans from the bodies.
+const bodyCases: [string, string, [number, number][], [number, number][]][] = [
+  ["a signature on one line", "fn a() {\n    one();\n}\n", [[1, 3]], [[1, 3]]],
+  ["a signature on four lines: from the brace", "pub fn a(\n    x: u32,\n    y: Vec<Vec<u8>>,\n) -> Result<(), E> {\n    one();\n}\n", [[1, 6]], [[4, 6]]],
+  ["a where clause with a closure type", "fn a<F>(f: F)\nwhere\n    F: Fn(&str) -> Option<u32>,\n{\n    f(\"x\");\n}\n", [[1, 6]], [[4, 6]]],
+  ["a comment with a brace in the signature", "fn a() // {\n    -> u32 {\n    1\n}\n", [[1, 4]], [[2, 4]]],
+  ["a closure in a static: no body found", "static A: Lazy<u32> = Lazy::new(|| {\n    4\n});\n", [[1, 3]], []],
+  ["two functions", "fn a() {\n}\nfn b(\n) {\n}\n", [[1, 2], [3, 5]], [[1, 2], [4, 5]]],
+  ["a span past the end of the file", "fn a() {\n", [[3, 4]], []],
+];
+
+test("a function's span starts at the line of its body's brace", () => {
+  for (const [name, text, spans, bodies] of bodyCases) assert.deepEqual(bodySpans(text, spans), bodies, name);
+});
+
+test("a pull request uses the coverage map only when its commit holds every file of the base", () => {
+  const root = mkdtempSync(join(tmpdir(), "ci-changes-"));
+  const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], {
+    encoding: "utf8",
+    env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+  }).trim();
+  const commit = (files: Record<string, string>) => {
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(join(root, path, ".."), { recursive: true });
+      writeFileSync(join(root, path), text);
+    }
+    git("add", ".");
+    git("commit", "--quiet", "-m", "change");
+    return git("rev-parse", "HEAD");
+  };
+  const tree: Workspace = new Map([["a", crate("pkg-a", [])], ["b", crate("pkg-b", [])]]);
+  try {
+    git("init", "--quiet", "--initial-branch=main");
+    git("config", "user.email", "ci@example.invalid");
+    git("config", "user.name", "CI");
+    const mapped = commit({ "crates/a/src/lib.rs": "fn a() {\n    one();\n}\n\nfn b() {\n    two();\n}\n" });
+    const docs = commit({ "docs/new.md": "text\n", "crates/b/src/new.rs": "fn b() {}\n" });
+    const added = commit({ "crates/a/src/new.rs": "fn c() {}\n" });
+    const write = (map: unknown) => {
+      writeFileSync(join(root, "map.json"), typeof map === "string" ? map : JSON.stringify(map));
+      return join(root, "map.json");
+    };
+    const good = { ...coverageMap, commit: mapped, crates: ["pkg-a"] };
+    // Each row: a name, the map file's text or undefined for no file, the base, and the commit of the map that
+    // readCoverage returns, or the start of the reason that it gives.
+    const rows: [string, unknown, string, string][] = [
+      ["a map of an ancestor of the base, with files added only outside its crates", good, docs, mapped],
+      ["a map of the base itself", good, mapped, mapped],
+      ["no map", undefined, docs, "no map was restored"],
+      ["a map that is not JSON", "{", docs, `${join(root, "map.json")} is not JSON`],
+      ["a map of another version", { ...good, version: 2 }, docs, `${join(root, "map.json")} is not a coverage map`],
+      ["a map of a commit after the base", { ...good, commit: docs }, mapped, `its commit ${docs.slice(0, 12)} is not an ancestor`],
+      ["a map of a commit that the checkout does not hold", { ...good, commit: "d".repeat(40) }, docs, "its commit dddddddddddd is not an ancestor"],
+      ["a map whose crate gained a file before the base", good, added, "crates/a/src/new.rs was added after its commit"],
+    ];
+    for (const [name, map, base, expected] of rows) {
+      rmSync(join(root, "map.json"), { force: true });
+      const path = map === undefined ? join(root, "map.json") : write(map);
+      const result = readCoverage(path, base, tree, root);
+      assert.ok(typeof result === "string" ? result.startsWith(expected) : result.commit === expected, `${name}: ${typeof result === "string" ? result : result.commit}`);
+    }
+    // The changed lines from the map's commit: an edit in a function, lines added after line 4, a file that did not
+    // change, a new file, and a file whose name git quotes in a diff.
+    const head = commit({
+      "crates/a/src/lib.rs": "fn a() {\n    one(1);\n}\n\nmod x;\nfn b() {\n    two();\n}\n", "crates/a/src/\u00e9 [x].rs": "fn e() {}\n",
+    });
+    assert.deepEqual(
+      [...changedLines(mapped, head, ["crates/a/src/lib.rs", "crates/b/src/missing.rs", "crates/a/src/new.rs", "crates/a/src/\u00e9 [x].rs"], root)],
+      [["crates/a/src/lib.rs", [[2, 2], [4.5, 4.5]]], ["crates/b/src/missing.rs", []], ["crates/a/src/new.rs", [[0.5, 0.5]]],
+        ["crates/a/src/\u00e9 [x].rs", [[0.5, 0.5]]]],
+    );
+    // The map's use for a pull request from `added` to `head`: the files that changed after the map's commit, the
+    // lines of each library file, and spans from the bodies of the map's commit.
+    const use = mapUse({ ...good, spans: { "crates/a/src/lib.rs": [[1, 3], [5, 7]], "crates/a/src/new.rs": [[1, 1]] } }, added, head, ["crates/a/src/lib.rs"], root);
+    assert.deepEqual(use.since, ["crates/a/src/new.rs", "crates/b/src/new.rs"]);
+    assert.deepEqual([...use.lines.keys()], ["crates/a/src/lib.rs", "crates/a/src/new.rs", "crates/b/src/new.rs"]);
+    assert.deepEqual([use.map.spans["crates/a/src/lib.rs"], use.map.spans["crates/a/src/new.rs"]], [[[1, 3], [5, 7]], []]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test("a script names a file by a relative path in a quoted string", () => {
   const found = readersOf(scripts);

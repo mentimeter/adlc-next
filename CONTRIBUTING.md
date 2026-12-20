@@ -98,6 +98,23 @@ The scope is one of: `core`, `gate`, `evidence`, `lint`, `review`, `paths`, `sig
   - A change to a crate's library runs every test of that crate and of each crate that depends on it. A crate that
     lists it only as a dev dependency runs its tests too, but the crates that depend on that crate do not. A dev
     dependency builds only into the tests of the crate that lists it.
+  - With a usable coverage map, a change inside the functions of a library file runs only the tests that run that
+    file. The [coverage map](.github/workflows/coverage-map.yml) runs every test of `main` each night, with coverage
+    counters, and records which source files each test reaches. Each file's row also keeps the tests of the night
+    before, so one flaky run does not drop a test. [ci-changes.ts](.github/scripts/ci-changes.ts) uses the map only
+    when all of these are true:
+    - the map's commit is an ancestor of the pull request's base, and no later commit adds a file to a crate of the
+      map;
+    - the map holds every test of the changed crate and of each crate that depends on it;
+    - the file is a Rust file under `src/` with a row that is not empty, and every changed line is inside the body
+      of one of its functions, after the line of the body's opening brace;
+    - the file defines no `macro_rules!` macro and no `const fn`, its crate is no procedural macro crate, and no
+      `include!`, `include_str!`, `include_bytes!` or `#[path]` reads it.
+
+    Otherwise the change runs whole crates, as the rule above says. Coverage does not see code that only the compiler
+    runs, or a change to a constant, a type or a function's signature that code in other files uses. When the map
+    selects a row, each crate file that changed between the map's commit and the base counts as changed too, because
+    the map does not know its tests or the files that they now reach.
   - A change to one module of the [conformance library](crates/adlc-conformance/src/lib.rs) runs only the tests of
     the files that use that module, or a module that uses it. A change to its `src/lib.rs`, its `build.rs` or a file
     outside its modules runs every test of each crate that uses the library.
