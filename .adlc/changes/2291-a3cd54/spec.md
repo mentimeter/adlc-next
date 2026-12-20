@@ -19,7 +19,7 @@ The first message of a run is mostly instructions to the agent, so the owner's r
 
 ## Behavior choices
 
-- A command line that opens a new session keeps `/adlc-next <request>`, as the issue's failed-move example shows. Only a fresh start with setup lines uses the new message shape there.
+- The owner chose "Keep /adlc-next": a command line that opens a new session stays `/adlc-next <request>`, as the issue's failed-move example shows. Only a fresh start with setup lines uses the new message shape there.
 - Claude Code hand-off texts end with a command or a message for the owner, so carried fields are not added to them, as today.
 - The settings-list test sits with the core's tests, because the core holds the list of settings.
 - The texts with no request, the long-chat text and the retroactive text only lose their last sentence.

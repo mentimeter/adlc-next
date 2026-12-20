@@ -1,5 +1,13 @@
 {
-  "decisions": [],
+  "decisions": [
+    {
+      "answer": "Keep /adlc-next",
+      "by": "owner",
+      "id": "D1",
+      "question": "The issue's plan says command lines that open a new session use the new message shape, but its failed-move example still shows `/adlc-next <request>` there. Which should command lines use?",
+      "specSection": "Behavior choices"
+    }
+  ],
   "id": "T-01MAAJZKEZKJ2H17WFPMA3CD54",
   "links": {
     "issue": "https://github.com/mentimeter/adlc-next/issues/2291",
