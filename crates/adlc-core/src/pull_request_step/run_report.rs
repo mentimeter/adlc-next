@@ -602,6 +602,12 @@ impl Report {
         self.render_summary(&mut out, &e);
         if self.detail {
             self.render_detail(&mut out, &e);
+        } else if let Some(notice) = self
+            .caveats
+            .iter()
+            .find(|line| line.starts_with("Mutation testing had nothing to test in "))
+        {
+            let _ = write!(out, "<p>{}</p>", e(notice));
         }
         if let Some(version) = &self.version {
             out.push_str(&version.html());

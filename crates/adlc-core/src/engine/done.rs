@@ -1209,8 +1209,8 @@ impl Engine {
             crate::statements::Recorded::default()
         };
         let review_notice = review_record.notice;
-        // Changed code with no mutant: record the not-run statement first, so the
-        // owner's waiver or the eval policy's waiver can bind it, then ask.
+        // When code uses a changed test file, record not-run before asking so a waiver
+        // can bind the statement.
         let outcome = match outcome {
             Outcome::MutationPassed { totals }
                 if open.id == "mutation"
@@ -1498,12 +1498,18 @@ impl Engine {
                     }
                     recorded.notice
                 } else {
-                    tool_error.map(|error| {
-                        format!(
-                            "Mutation did not complete: {} The run continues without a mutation pass.",
-                            error.reason
-                        )
-                    })
+                    tool_error
+                        .map(|error| {
+                            format!(
+                                "Mutation did not complete: {} The run continues without a mutation pass.",
+                                error.reason
+                            )
+                        })
+                        .or_else(|| {
+                            mutation.and_then(|totals| {
+                                totals["nothingToMutate"].as_str().map(str::to_owned)
+                            })
+                        })
                 };
                 let plan_prefix = matches!(open.id, "plan" | "questions" | "plan-approval")
                     .then(|| format!(".adlc/changes/{}", st.folder()));

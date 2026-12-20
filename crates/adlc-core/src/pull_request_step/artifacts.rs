@@ -93,6 +93,7 @@ fn reason_for(message: &str) -> String {
 /// artifact with a URL that has no space within 150 characters of its start, because Markdown
 /// could read it as a long link, also in HTML. A link's text and the text after it often
 /// continue the URL without a space (contract §6, "`pull-request`: artifacts").
+#[cfg(test)]
 pub(crate) fn space_after_links(html: &str) -> String {
     let mut out = String::with_capacity(html.len() + 64);
     let mut rest = html;
@@ -115,21 +116,214 @@ pub(crate) fn space_after_links(html: &str) -> String {
 /// The longest run of text from the start of a URL that GitHub takes without a space.
 const URL_RUN: usize = 150;
 
+/// The URL rule of GitHub's content filter, at a `://` in the page.
+fn long_url_at(html: &str, at: usize) -> Option<String> {
+    let start = html[..at]
+        .rfind(|c: char| !c.is_ascii_alphanumeric())
+        .map_or(0, |i| i + 1);
+    let run: String = html[start..].chars().take(URL_RUN).collect();
+    if run.chars().count() == URL_RUN && !run.contains(char::is_whitespace) {
+        let shown: String = run.chars().take(60).collect();
+        return Some(format!(
+            "the URL that starts \"{shown}\" has no space within {URL_RUN} characters"
+        ));
+    }
+    None
+}
+
+fn long_url_problem(html: &str) -> Option<String> {
+    html.match_indices("://")
+        .find_map(|(at, _)| long_url_at(html, at))
+}
+
+/// The end of a tag, ignoring `>` inside an attribute value.
+fn tag_end(text: &str) -> Option<usize> {
+    let mut quote = None;
+    for (at, ch) in text.char_indices() {
+        match (quote, ch) {
+            (Some(delimiter), c) if c == delimiter => quote = None,
+            (None, '"' | '\'') => quote = Some(ch),
+            (None, '>') => return Some(at),
+            _ => {}
+        }
+    }
+    None
+}
+
+type HtmlParts = (Vec<(usize, usize)>, Vec<(usize, usize, &'static str)>);
+
+/// Locate real anchors and the contents of script and style elements.
+fn html_parts(html: &str) -> HtmlParts {
+    fn named(tag: &str, prefix: &str) -> bool {
+        tag.strip_prefix(prefix)
+            .and_then(|rest| rest.chars().next())
+            .is_some_and(|c| c.is_ascii_whitespace() || c == '/' || c == '>')
+    }
+
+    let lower = html.to_ascii_lowercase();
+    let mut anchors = Vec::new();
+    let mut raw = Vec::new();
+    let mut anchor = None;
+    let mut at = 0;
+    while let Some(offset) = lower[at..].find('<') {
+        let start = at + offset;
+        if lower[start..].starts_with("<!--") {
+            at = lower[start + 4..]
+                .find("-->")
+                .map_or(html.len(), |i| start + 4 + i + 3);
+            continue;
+        }
+        let Some(end) = tag_end(&html[start..]).map(|end| start + end + 1) else {
+            break;
+        };
+        let tag = &lower[start..end];
+        if named(tag, "<a") {
+            anchor = Some(start);
+        } else if named(tag, "</a")
+            && let Some(open) = anchor.take()
+        {
+            anchors.push((open, end));
+        } else if let Some(name) = ["script", "style"]
+            .into_iter()
+            .find(|name| named(tag, &format!("<{name}")))
+        {
+            let close = format!("</{name}");
+            let raw_end = lower[end..]
+                .match_indices(close.as_str())
+                .find(|(i, _)| named(&lower[end + *i..], &close))
+                .map_or(html.len(), |(i, _)| end + i);
+            raw.push((end, raw_end, name));
+            at = raw_end;
+            continue;
+        }
+        at = end;
+    }
+    (anchors, raw)
+}
+
+/// Escape the colon of every remaining long URL. Script and style contents are raw HTML text,
+/// so they need their own language escapes; JavaScript raw templates can observe the escape.
+fn escape_long_urls(html: &str) -> String {
+    fn append(out: &mut String, html: &str, start: usize, end: usize, colon: &str) {
+        let mut copied = start;
+        for (offset, _) in html[start..end].match_indices("://") {
+            let at = start + offset;
+            if long_url_at(html, at).is_some() {
+                out.push_str(&html[copied..at]);
+                out.push_str(colon);
+                copied = at + 1;
+            }
+        }
+        out.push_str(&html[copied..end]);
+    }
+
+    let mut out = String::with_capacity(html.len());
+    let mut at = 0;
+    for (start, end, name) in html_parts(html).1 {
+        append(&mut out, html, at, start, "&#58;");
+        let colon = if name == "script" { "\\u003a" } else { "\\3a " };
+        append(&mut out, html, start, end, colon);
+        at = end;
+    }
+    append(&mut out, html, at, html.len(), "&#58;");
+    out
+}
+
+/// Prepare the links on any published page for GitHub's content filter.
+fn publication_links(html: &str) -> String {
+    use regex::Regex;
+    use std::sync::OnceLock;
+
+    static ATTR: OnceLock<Regex> = OnceLock::new();
+    static BLOB: OnceLock<Regex> = OnceLock::new();
+    static TAG: OnceLock<Regex> = OnceLock::new();
+    let attr = ATTR.get_or_init(|| {
+        Regex::new(r#"\s+([^\s"'=<>`/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?"#)
+            .unwrap()
+    });
+    let blob = BLOB.get_or_init(|| {
+        Regex::new(r"(?i)^(https?://[^/?#]+/[^/?#]+/[^/?#]+/blob/)([a-f0-9]{40}|[a-f0-9]{64})(/)")
+            .unwrap()
+    });
+    let tag = TAG.get_or_init(|| Regex::new(r#"(?s)<(?:"[^"]*"|'[^']*'|[^'">])*>"#).unwrap());
+    let mut out = String::with_capacity(html.len());
+    let mut end = 0;
+    let (anchors, raw) = html_parts(html);
+    for (start, link_end) in anchors {
+        if raw
+            .iter()
+            .any(|(raw_start, raw_end, _)| *raw_start < link_end && *raw_end > start)
+        {
+            continue;
+        }
+        out.push_str(&html[end..start]);
+        let text = &html[start..link_end];
+        let open_end = tag_end(text).unwrap();
+        let open = &text[..open_end];
+        if let Some(value) = attr.captures_iter(open).find_map(|c| {
+            c.get(1)
+                .filter(|name| name.as_str().eq_ignore_ascii_case("href"))
+                .and_then(|_| (2..=4).find_map(|i| c.get(i)))
+        }) {
+            let url = blob.replace(value.as_str(), |c: &regex::Captures<'_>| {
+                format!("{}{}{}", &c[1], &c[2][..12], &c[3])
+            });
+            let prepared = format!(
+                "{}{}{} >{}",
+                &open[..value.start()],
+                url,
+                &open[value.end()..],
+                &text[open_end + 1..]
+            );
+            if url
+                .match_indices("://")
+                .any(|(at, _)| long_url_at(&prepared, value.start() + at).is_some())
+            {
+                let close = text.rfind('<').unwrap();
+                let label =
+                    tag.replace_all(&text[open_end + 1..close], |c: &regex::Captures<'_>| {
+                        let name = c[0]
+                            .trim_start_matches('<')
+                            .trim_start_matches('/')
+                            .split(|ch: char| ch.is_whitespace() || ch == '/' || ch == '>')
+                            .next()
+                            .unwrap_or_default();
+                        if ["div", "p", "br", "h1", "h2", "h3", "h4", "h5", "h6", "li"]
+                            .iter()
+                            .any(|block| name.eq_ignore_ascii_case(block))
+                        {
+                            " "
+                        } else {
+                            ""
+                        }
+                    });
+                out.push_str("<code>");
+                out.push_str(
+                    &label
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .replace("://", "&#58;//"),
+                );
+                out.push_str("</code>");
+            } else {
+                out.push_str(&prepared);
+            }
+        } else {
+            out.push_str(text);
+        }
+        end = link_end;
+    }
+    out.push_str(&html[end..]);
+    escape_long_urls(&out)
+}
+
 /// Why GitHub's content filter would refuse `html`, or `None` when no rule of it applies.
 /// The filter reads an artifact as Markdown, also when it is HTML, and refuses what could
 /// load an external image or hide a long link (contract §6, "`pull-request`: artifacts").
 pub(crate) fn host_filter_problem(html: &str) -> Option<String> {
-    for (at, _) in html.match_indices("://") {
-        let start = html[..at]
-            .rfind(|c: char| !c.is_ascii_alphanumeric())
-            .map_or(0, |i| i + 1);
-        let run: String = html[start..].chars().take(URL_RUN).collect();
-        if run.chars().count() == URL_RUN && !run.contains(char::is_whitespace) {
-            let shown: String = run.chars().take(60).collect();
-            return Some(format!(
-                "the URL that starts \"{shown}\" has no space within {URL_RUN} characters"
-            ));
-        }
+    if let Some(problem) = long_url_problem(html) {
+        return Some(problem);
     }
     for text in ["![", "](", "]:"] {
         if html.contains(text) {
@@ -159,7 +353,7 @@ pub(crate) fn publish(
     commit: Option<&str>,
 ) -> Value {
     let (number, url) = pull;
-    let html = &space_after_links(html);
+    let html = &publication_links(html);
     let folder = dir.join(DIR);
     let file: PathBuf = folder.join(format!("{name}.html"));
     let saved = std::fs::create_dir_all(&folder)
@@ -466,7 +660,7 @@ pub(crate) fn rebuild(
         pages(&repo.top, &dir, &run.run, level, &commit)
             .into_iter()
             .map(|(name, html)| {
-                let html = space_after_links(&html);
+                let html = publication_links(&html);
                 let file = folder.join(format!("{name}.html"));
                 std::fs::create_dir_all(&folder)
                     .and_then(|()| std::fs::write(&file, &html))
@@ -708,6 +902,215 @@ mod tests {
                     "{spaced}"
                 );
             }
+        }
+
+        let sha = "a".repeat(40);
+        let prefix = format!("https://github.com/example/project/blob/{sha}/");
+        let source_180 = format!("{prefix}{}", "x".repeat(180 - prefix.len()));
+        assert_eq!(source_180.len(), 180);
+        let short_source = format!("{prefix}src/a.rs");
+        let shortened = short_source.replace(&sha, &sha[..12]);
+        let boundary = |len: usize| format!("https://example.com/{}", "x".repeat(len - 20));
+        let long_label = boundary(180);
+        let path_sha = "b".repeat(40);
+        let nested_source = format!("{prefix}blob/{path_sha}/file.rs");
+        let nested_short = format!(
+            "https://github.com/example/project/blob/{}/blob/{path_sha}/file.rs",
+            &sha[..12]
+        );
+        // (name, page, input, published page)
+        for (name, page, html, expected) in [
+            (
+                "shorten source commit",
+                "adlc-run-report",
+                format!("<a href=\"{short_source}\">source</a>"),
+                format!("<a href=\"{shortened}\" >source</a>"),
+            ),
+            (
+                "only the commit segment is shortened",
+                "other-page",
+                format!("<a href=\"{nested_source}\">source</a>"),
+                format!("<a href=\"{nested_short}\" >source</a>"),
+            ),
+            (
+                "short commit keeps the entire path",
+                "other-page",
+                format!("<a href=\"{nested_short}\">source</a>"),
+                format!("<a href=\"{nested_short}\" >source</a>"),
+            ),
+            (
+                "180 character source link",
+                "adlc-code-tour",
+                format!(
+                    "<a class=\"stop\" href=\"{source_180}\"><span>Source</span> <code>file.rs</code></a>"
+                ),
+                "<code>Source file.rs</code>".into(),
+            ),
+            (
+                "inline text stays together",
+                "other-page",
+                format!("<a href=\"{source_180}\"><span>file</span>.rs</a>"),
+                "<code>file.rs</code>".into(),
+            ),
+            (
+                "greater than and fake href in a quoted attribute",
+                "other-page",
+                format!("<a title='href=\"short\" > text' href=\"{source_180}\">source</a>"),
+                "<code>source</code>".into(),
+            ),
+            (
+                "short link keeps quoted greater than",
+                "other-page",
+                format!("<a title=\"x > y\" href=\"{short_source}\">source</a>"),
+                format!("<a title=\"x > y\" href=\"{shortened}\" >source</a>"),
+            ),
+            (
+                "180 character URL in page text",
+                "adlc-code-tour",
+                format!("<p>Read {long_label}</p>"),
+                format!("<p>Read {}</p>", long_label.replace("://", "&#58;//")),
+            ),
+            (
+                "long URL in an attribute",
+                "other-page",
+                format!("<p title=\"{long_label}\">text</p>"),
+                format!(
+                    "<p title=\"{}\">text</p>",
+                    long_label.replace("://", "&#58;//")
+                ),
+            ),
+            (
+                "long label keeps its short link",
+                "other-page",
+                format!("<a href=\"https://example.com/x\">{long_label}</a>"),
+                format!(
+                    "<a href=\"https://example.com/x\" >{}</a>",
+                    long_label.replace("://", "&#58;//")
+                ),
+            ),
+            (
+                "short anchor string in script stays unchanged",
+                "other-page",
+                format!("<script>const html = '<a href=\"{short_source}\">source</a>';</script>"),
+                format!("<script>const html = '<a href=\"{short_source}\">source</a>';</script>"),
+            ),
+            (
+                "scripture is not a script end tag",
+                "other-page",
+                format!(
+                    "<script>const marker = '</scripture>'; const html = '<a href=\"{source_180}\">source</a>';</script><a href=\"{short_source}\">real</a>"
+                ),
+                format!(
+                    "<script>const marker = '</scripture>'; const html = '<a href=\"{}\">source</a>';</script><a href=\"{shortened}\" >real</a>",
+                    source_180.replace("://", "\\u003a//")
+                ),
+            ),
+            (
+                "stylesheet is not a style end tag",
+                "other-page",
+                format!(
+                    "<style>p::before {{ content: '</stylesheet><a href=\"{source_180}\">source</a>'; }}</style>"
+                ),
+                format!(
+                    "<style>p::before {{ content: '</stylesheet><a href=\"{}\">source</a>'; }}</style>",
+                    source_180.replace("://", "\\3a //")
+                ),
+            ),
+            (
+                "script end tag with whitespace ends raw text",
+                "other-page",
+                format!("<script>const x = 1;</script ><a href=\"{source_180}\">source</a>"),
+                "<script>const x = 1;</script ><code>source</code>".into(),
+            ),
+            (
+                "anchor string in an attribute stays unchanged",
+                "other-page",
+                format!("<p title='<a href=\"{short_source}\">source</a>'>text</p>"),
+                format!("<p title='<a href=\"{short_source}\">source</a>'>text</p>"),
+            ),
+            (
+                "long URL in a script string",
+                "other-page",
+                format!("<script>const url = '{long_label}';</script>"),
+                format!(
+                    "<script>const url = '{}';</script>",
+                    long_label.replace("://", "\\u003a//")
+                ),
+            ),
+            (
+                "long URL in a style string",
+                "other-page",
+                format!("<style>p::before {{ content: '{long_label}'; }}</style>"),
+                format!(
+                    "<style>p::before {{ content: '{}'; }}</style>",
+                    long_label.replace("://", "\\3a //")
+                ),
+            ),
+            (
+                "unrelated short link stays",
+                "adlc-visual-diff",
+                "<a href='https://example.com/x'>view</a>".into(),
+                "<a href='https://example.com/x' >view</a>".into(),
+            ),
+            (
+                "last accepted character",
+                "other-page",
+                format!("<a href=\"{}\">view</a>", boundary(148)),
+                format!("<a href=\"{}\" >view</a>", boundary(148)),
+            ),
+            (
+                "first refused character",
+                "other-page",
+                format!("<a href=\"{}\">view</a>", boundary(149)),
+                "<code>view</code>".into(),
+            ),
+            (
+                "URL used as link text",
+                "other-page",
+                format!("<a href=\"{long_label}\">{long_label}</a>"),
+                format!("<code>{}</code>", long_label.replace("://", "&#58;//")),
+            ),
+            (
+                "multiple links",
+                "other-page",
+                format!("<a href={short_source}>first</a> <a href=\"{source_180}\">second</a>"),
+                format!("<a href={shortened} >first</a> <code>second</code>"),
+            ),
+        ] {
+            let dir = crate::testutil::temp_dir("artifact-links");
+            let server = crate::pull_request_step::host_fixture::Server::new();
+            server.respond_path(
+                &format!("PUT /repos/example/project/pulls/7/artifacts/{page}"),
+                201,
+                json!({}),
+            );
+            let host = super::super::GitHubPullRequests(
+                adlc_evidence::GitHub::new(
+                    server.url.clone(),
+                    "example/project".into(),
+                    adlc_evidence::Secret::new(["synthetic", "write"].join("-")),
+                )
+                .unwrap(),
+            );
+            let record = publish(
+                &dir,
+                &host,
+                (7, "https://github.com/example/project/pull/7"),
+                page,
+                &html,
+                Some(&sha),
+            );
+            assert_eq!(record["status"], "published", "{name}: {record}");
+            let bodies = server.bodies.lock().unwrap();
+            assert_eq!(bodies.len(), 1, "{name}");
+            assert_eq!(bodies[0]["body"], expected, "{name}");
+            assert_eq!(bodies[0]["commit_oid"], sha, "{name}");
+            assert_eq!(host_filter_problem(&expected), None, "{name}");
+            assert_eq!(
+                std::fs::read_to_string(dir.join(DIR).join(format!("{page}.html"))).unwrap(),
+                expected,
+                "{name}"
+            );
         }
     }
 

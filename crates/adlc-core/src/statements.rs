@@ -1644,7 +1644,7 @@ fn record_inner(
             reason: error.reason.clone(),
         };
     }
-    // A mutation check that found changed code but no mutant did not run (§6).
+    // A mutation check that found code using a changed test file did not run (§6).
     if step == "mutation"
         && let Some(reason) = mutation.and_then(|totals| totals["notRun"].as_str())
     {
@@ -1660,7 +1660,7 @@ fn record_inner(
             error.reason
         ));
     }
-    // Changed code without mutants passed on the test proof; tell the person which lines.
+    // Changed code without mutants passed; tell the person which files.
     if step == "mutation"
         && let Some(notice) = mutation.and_then(|totals| totals["nothingToMutate"].as_str())
     {

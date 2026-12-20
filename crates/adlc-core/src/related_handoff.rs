@@ -275,7 +275,7 @@ pub(crate) fn handed_back(run_dir: &Path, step: &str, position: usize) -> Option
         (
             saved.dispatch,
             format!(
-                "A {role} for this step waits for a subagent that the builder cannot start. Dispatch this packet's `dispatch` to a subagent. The next action of the builder's refusal follows; its `refusal.dispatch` is this packet's `dispatch`: {} Do not dispatch a builder or ask the owner.",
+                "A {role} for this step waits for a subagent that the caller cannot start. Dispatch this packet's `dispatch` to a subagent. The next action of the caller's refusal follows; its `refusal.dispatch` is this packet's `dispatch`: {} Do not dispatch a builder or ask the owner.",
                 saved.next
             ),
         )

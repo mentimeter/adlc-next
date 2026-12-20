@@ -2709,7 +2709,23 @@ fn a_partial_set_of_reviewer_answers_waits_without_a_try() {
                 .contains(names),
             "{case}: {reply}"
         );
-        assert_eq!(ask(&engine, "status")["flail"]["count"], tries, "{case}");
+        let status = ask(&engine, "status");
+        assert_eq!(status["flail"]["count"], tries, "{case}");
+        let causes = &status["timing"]["review"]["causes"];
+        if matches!(
+            case,
+            "none"
+                | "two of three"
+                | "two of three, at the wait limit"
+                | "two of three, past the wait limit"
+        ) {
+            assert_eq!(causes["reviewer-not-answered"], dones, "{case}: {causes}");
+        } else {
+            assert!(
+                causes.get("reviewer-not-answered").is_none(),
+                "{case}: {causes}"
+            );
+        }
         // No answer was taken: the round still waits for every reviewer.
         let next = ask(&engine, "next");
         assert_eq!(next["waitingFor"], "agent", "{case}: {next}");

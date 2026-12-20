@@ -54,7 +54,7 @@ pub(crate) fn check(
             adlc_evidence::MUTATION_TOOL_ERROR_REASON
         ));
     } else {
-        lines.extend(no_mutants(reader, top, run, statements));
+        lines.extend(no_mutants(reader, top, run, statements, secret));
     }
     lines
 }
@@ -161,6 +161,7 @@ fn no_mutants(
     top: &Path,
     run: &str,
     statements: &[Statement],
+    secret: &Secret,
 ) -> Option<String> {
     let mutation = statements
         .iter()
@@ -171,6 +172,19 @@ fn no_mutants(
     let bytes = checks::evidence_blob(reader, top, run, mutation, "mutation")?;
     let totals: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
     (totals["selected"].as_u64() == Some(0)).then(|| {
-        "Mutation passed with 0 mutants, so it checked no test against a changed line.".into()
+        totals["nothingToMutate"]
+            .as_str()
+            .map(|notice| {
+                secret
+                    .scrub(notice)
+                    .chars()
+                    .filter(|c| !c.is_control() && !['\u{2028}', '\u{2029}'].contains(c))
+                    .map(|c| if c == '@' { '＠' } else { c })
+                    .collect()
+            })
+            .unwrap_or_else(|| {
+                "Mutation passed with 0 mutants, so it checked no test against a changed line."
+                    .into()
+            })
     })
 }

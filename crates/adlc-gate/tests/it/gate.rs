@@ -5526,7 +5526,7 @@ const CAPABILITY_LINES: [&str; 7] = [
 ];
 
 const NO_MUTANTS_LINE: &str =
-    "Mutation passed with 0 mutants, so it checked no test against a changed line.\n";
+    "Mutation testing had nothing to test in `View.tsx`, so the run goes on.\n";
 
 /// A full passing chain with a `second-opinion` statement. `review` and `second` are the
 /// `missingCapabilities` of the two review statements. `listed` keeps the reviewers of the
@@ -5558,7 +5558,7 @@ fn reviews_chain(
             &f.repo.0,
             ID,
             EvidenceKind::TestOutput,
-            json!({"selected":selected,"run":selected,"carriedOver":0,"ms":1,"skipped":{}})
+            json!({"selected":selected,"run":selected,"carriedOver":0,"ms":1,"skipped":{},"nothingToMutate":"Mutation testing had nothing to test in `View.tsx`, so the run goes on."})
                 .to_string()
                 .as_bytes(),
         )

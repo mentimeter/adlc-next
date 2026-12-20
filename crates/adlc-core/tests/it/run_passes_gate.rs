@@ -4774,7 +4774,29 @@ fn review_without_a_fix_reruns_only_the_checks_it_needs() {
     if fixture::isolated("run_passes_gate::review_without_a_fix_reruns_only_the_checks_it_needs") {
         return;
     }
-    let mut run = scoped_review_open();
+    let mut run = scoped_mutation_open(Run::default_static_checks());
+    let initial_state = std::fs::read(run.dir().join("state.json")).unwrap();
+    edit_state(&run, |state| {
+        state["capabilities"]["subagents"] = json!(true);
+    });
+    let pre_review = run.call(&["next"]);
+    assert!(
+        pre_review["dispatches"]
+            .as_array()
+            .is_some_and(|dispatches| {
+                dispatches.iter().any(|dispatch| {
+                    dispatch["role"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .starts_with("reviewer.")
+                })
+            }),
+        "the first mutation may start pre-reviewers: {pre_review}"
+    );
+    std::fs::write(run.dir().join("state.json"), initial_state).unwrap();
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "review", "{packet}");
+    assert!(!run.repo.0.join(".git/full-test-heads").exists());
     let at_review = Snapshot::take(&run);
 
     // Dismissed findings change no code, so build does not reopen.
@@ -4958,8 +4980,22 @@ fn review_without_a_fix_reruns_only_the_checks_it_needs() {
             "no builder offer is tracked for the reopened build"
         );
         assert_eq!(run.call(&["done"])["step"], "static-checks");
+        edit_state(&run, |state| {
+            state["capabilities"]["subagents"] = json!(true);
+        });
         let packet = run.call(&["done"]);
         assert_eq!(packet["step"], "mutation", "{packet}");
+        assert!(
+            packet["dispatches"].as_array().is_none_or(|dispatches| {
+                dispatches.iter().all(|dispatch| {
+                    !dispatch["role"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .starts_with("reviewer.")
+                })
+            }),
+            "the checks of a review fix must not start pre-reviewers: {packet}"
+        );
         assert!(
             !packet["instruction"]
                 .as_str()
@@ -5759,8 +5795,7 @@ fn mutation_without_mutants_passes_with_a_notice_after_a_failing_test() {
     assert_eq!(packet["step"], "review", "{packet}");
     assert!(packet["questions"].is_null(), "{packet}");
     assert_eq!(
-        packet["notice"],
-        "Mutation testing had nothing to test in these changes, so the run goes on:\n- lib.rs: line 2",
+        packet["notice"], "Mutation testing had nothing to test in `lib.rs`, so the run goes on.",
         "{packet}"
     );
     let recorded: Vec<_> = run

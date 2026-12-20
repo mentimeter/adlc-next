@@ -457,6 +457,33 @@ fn builder_hand_back_does_not_record_a_reviewer_dispatch() {
     let packet = run.call("next");
     assert_eq!(packet["dispatch"]["role"], role);
     assert!(record.exists());
+
+    // A verifier or reviewer that calls done must not receive the next dispatch.
+    let run = Run::new(unavailable, false);
+    let repo = adlc_core::git::discover(&run.repo.top).unwrap();
+    adlc_core::state::record_parent(&repo.common_dir, "review-child", "review-statement").unwrap();
+    let child = adlc_models::stub::without_provider_env(|| {
+        run.engine
+            .handle(&json!({"session":"review-child", "op":"done"}))
+    });
+    assert_eq!(child["ok"], true, "{child}");
+    assert!(child["dispatch"].is_null(), "{child}");
+    assert!(child["dispatches"].is_null(), "{child}");
+    assert!(
+        child["instruction"]
+            .as_str()
+            .unwrap()
+            .starts_with("Return to the main agent now"),
+        "{child}"
+    );
+    let parent = run.call("next");
+    assert!(
+        parent["dispatch"]["role"]
+            .as_str()
+            .unwrap()
+            .starts_with("reviewer."),
+        "{parent}"
+    );
 }
 
 #[test]

@@ -115,6 +115,7 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
         Ok(Action::Waiting(message)) => Outcome::Waiting { message },
         Ok(Action::StaleVerdict { message, next }) => Outcome::WaitingRefusal { message, next },
         Ok(Action::WaitingForReviewers { message, next }) => {
+            adlc_packs::trace::cause("reviewer-not-answered");
             Outcome::WaitingRefusal { message, next }
         }
         Ok(Action::Refused { message, next }) => Outcome::NotReady { message, next },
