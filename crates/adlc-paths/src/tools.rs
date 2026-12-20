@@ -130,14 +130,15 @@ pub fn is_harness_read_tool(harness: &str, tool: &str, args: &Value) -> bool {
                     _ => false,
                 })
         }
-        // A wait wakes only this session. Every other action keeps the unlisted-tool rule.
+        // A wait wakes only this session. A `script` or extension wait runs code later, so only
+        // a timer or a pull request wait is a read. Every other action keeps the unlisted-tool
+        // rule.
         "openchamber" => {
-            object
-                .get("action")
-                .and_then(Value::as_str)
-                .is_some_and(|action| OPENCHAMBER_WAIT_ACTIONS.contains(&action))
+            let action = object.get("action").and_then(Value::as_str);
+            action.is_some_and(|action| OPENCHAMBER_WAIT_ACTIONS.contains(&action))
                 && object.iter().all(|(key, value)| match key.as_str() {
                     "action" => true,
+                    "parameters" if action == Some("wait.start") => wait_source(value),
                     "parameters" => value.is_object(),
                     _ => false,
                 })
@@ -156,6 +157,26 @@ pub fn is_harness_read_tool(harness: &str, tool: &str, args: &Value) -> bool {
         }),
         _ => false,
     }
+}
+
+/// The parameters of an OpenChamber `wait.start` that only wakes this session: a `timer` with
+/// whole `minutes`, or a `pr` wait with a `url`.
+fn wait_source(parameters: &Value) -> bool {
+    let Some(parameters) = parameters.as_object() else {
+        return false;
+    };
+    let args = parameters.get("args").and_then(Value::as_object);
+    let only = |key: &str, ok: fn(&Value) -> bool| {
+        args.is_some_and(|args| args.len() == 1 && args.get(key).is_some_and(ok))
+    };
+    parameters
+        .keys()
+        .all(|key| matches!(key.as_str(), "source" | "args"))
+        && match parameters.get("source").and_then(Value::as_str) {
+            Some("timer") => only("minutes", Value::is_u64),
+            Some("pr") => only("url", Value::is_string),
+            _ => false,
+        }
 }
 
 /// A Monitor `ws` value: a URL and an optional list of subprotocol names.
