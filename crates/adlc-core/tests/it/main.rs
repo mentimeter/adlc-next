@@ -16,6 +16,8 @@ mod review_support;
 mod run_documents;
 #[path = "../support/mod.rs"]
 mod support;
+#[path = "../../../adlc-evidence/tests/support/template.rs"]
+mod template;
 
 mod adapter_ops;
 mod adoption_lock;

@@ -4950,14 +4950,7 @@ fn review_finding() -> Response {
 /// inside the test scope. Returns the fixed head, at the reopened build.
 #[cfg(unix)]
 fn fix_review(run: &mut Run) -> String {
-    run.models = Stub::start(vec![
-        review_finding(),
-        review_finding(),
-        review_reply(json!([])),
-        review_reply(json!([])),
-        review_reply(json!([])),
-        review_reply(json!([])),
-    ]);
+    run.models = Stub::start(fix_review_replies());
     let packet = run.call(&["done"]);
     assert_eq!(packet["dispatch"]["role"], "verifier", "{packet}");
     review_verdict(run, "confirmed");
@@ -4973,11 +4966,108 @@ fn fix_review(run: &mut Run) -> String {
     final_head
 }
 
+/// The model replies of [`fix_review`]: both reviewers raise a finding, and later reviewers
+/// raise none.
+#[cfg(unix)]
+fn fix_review_replies() -> Vec<Response> {
+    let mut replies = vec![review_finding(), review_finding()];
+    replies.extend((0..4).map(|_| review_reply(json!([]))));
+    replies
+}
+
+/// A run at the reopened build after a review fix, and its fixed head. The test binary builds
+/// this run once, with [`build_scoped_review_fixed`], into a template; each call copies it.
 #[cfg(unix)]
 fn scoped_review_fixed() -> (Run, String) {
+    assert!(
+        EXTRA_CONFIG.with(|extra| extra.borrow().is_empty()),
+        "The shared review state has the default config. Call build_scoped_review_fixed for another config."
+    );
+    let template = scoped_review_fixed_template();
+    let note: Value = serde_json::from_str(&template.note).unwrap();
+    // `Repo` removes its folder in Drop, so the template folder gets no `Repo` of its own.
+    let repo = std::mem::ManuallyDrop::new(Repo(template.path)).copy();
+    relocate(&repo.0, note["folder"].as_str().unwrap());
+    // The new model server answers as the old one would after the requests of the build.
+    let used = note["modelRequests"].as_u64().unwrap() as usize;
+    let models = Stub::start(fix_review_replies().into_iter().skip(used).collect());
+    let run = Run {
+        serve: std::cell::RefCell::new(None),
+        remote: repo.0.join(".git/remote.git"),
+        repo,
+        base: note["base"].as_str().unwrap().into(),
+        id: note["run"].as_str().unwrap().into(),
+        models,
+        // The build used every queued judge answer.
+        judge: std::cell::RefCell::new(HarnessJudge::default()),
+        _source: None,
+    };
+    (run, note["head"].as_str().unwrap().into())
+}
+
+/// The template of [`scoped_review_fixed`]: the run's repository, with its origin and run
+/// folder. Its note holds the old folder name, the base, the run, the fixed head and the
+/// number of model requests. The run reads the `adlc-next` binary, so the name holds the
+/// binary's build time.
+#[cfg(unix)]
+fn scoped_review_fixed_template() -> crate::template::Template {
+    let built = std::fs::metadata(support::BIN)
+        .and_then(|meta| meta.modified())
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    crate::template::prepared(&format!("run-passes-gate-review-fixed-{built}"), |tree| {
+        let (run, head) = build_scoped_review_fixed();
+        assert_eq!(run.remote, run.repo.0.join(".git/remote.git"));
+        assert!(run._source.is_none());
+        // The judge has one queued answer, so a judge that dispatched has none left.
+        assert!(run.judge.borrow().signal_packets() > 0);
+        // A process in the folder would keep writing while it is copied.
+        run.serve.borrow_mut().take();
+        crate::template::copy(&run.repo.0, tree);
+        json!({
+            "folder": run.repo.0.file_name().unwrap().to_str().unwrap(),
+            "base": run.base,
+            "run": run.id,
+            "head": head,
+            "modelRequests": run.models.requests().len(),
+        })
+        .to_string()
+    })
+}
+
+/// Builds the run of [`scoped_review_fixed`], with the config of this thread.
+#[cfg(unix)]
+fn build_scoped_review_fixed() -> (Run, String) {
     let mut run = scoped_review_open();
     let final_head = fix_review(&mut run);
     (run, final_head)
+}
+
+/// Replaces the old folder name `from` of a copied run repository with the name of `top`, in
+/// each text file under `top`. The git config names the signing key, the allowed signers and
+/// origin by their full path, and the run's logs name its files. Git objects and Cargo's build
+/// output are left as they are; Cargo builds again what it needs.
+#[cfg(unix)]
+fn relocate(top: &std::path::Path, from: &str) {
+    fn walk(top: &std::path::Path, dir: &std::path::Path, from: &str, to: &str) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                let skip = entry.file_name() == "objects" || path == top.join("target");
+                if !skip {
+                    walk(top, &path, from, to);
+                }
+            } else if let Ok(text) = std::fs::read_to_string(&path)
+                && text.contains(from)
+            {
+                std::fs::write(&path, text.replace(from, to)).unwrap();
+            }
+        }
+    }
+    walk(top, top, from, top.file_name().unwrap().to_str().unwrap());
 }
 
 /// Whether the last `build` statement names a reused review rerun.
@@ -5735,6 +5825,9 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
     {
         return;
     }
+    // The round writes into its copy of the shared review state, never into the template.
+    let template = scoped_review_fixed_template().path;
+    let template_before = crate::template::digest(&template);
     let (mut run, certified) = scoped_review_fixed();
     for next in ["static-checks", "mutation"] {
         assert_eq!(run.call(&["done"])["step"], next);
@@ -6141,6 +6234,7 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    assert_eq!(crate::template::digest(&template), template_before);
 }
 
 /// Every git call of the remote reopen test ignores the machine's global and system
@@ -6396,7 +6490,8 @@ fn remote_reopen_binds_to_the_certificate_and_items_and_acts_once() {
             json!({"level":"strict","grantKeys":[owner.public]}),
         )
     });
-    let (mut run, certified) = scoped_review_fixed();
+    // The owner's key is in the base config, so this run cannot copy the shared review state.
+    let (mut run, certified) = build_scoped_review_fixed();
     EXTRA_CONFIG.with(|extra| extra.borrow_mut().clear());
     for next in ["static-checks", "mutation"] {
         assert_eq!(run.call(&["done"])["step"], next);
