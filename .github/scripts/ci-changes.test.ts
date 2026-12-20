@@ -4,7 +4,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { changedFiles, code, packageArgs, plan, withDependents, workspaceIn, type Crate, type Workspace } from "./ci-changes.ts";
+import {
+  changedFiles, code, packageArgs, plan, readersOf, scriptsIn, withDependents, workspaceIn, type Crate, type Scripts, type Workspace,
+} from "./ci-changes.ts";
 
 const crate = (name: string, deps: string[], library = "", tests: Record<string, string> = {}, modules: Record<string, string[]> = {}): Crate => ({
   name, deps, library, tests: new Map(Object.entries(tests)),
@@ -13,22 +15,37 @@ const crate = (name: string, deps: string[], library = "", tests: Record<string,
 
 // A synthetic workspace with the shape of this one: a hub on top that builds the binary, a shared
 // middle crate, a leaf, an unrelated crate, test support that every crate uses as a dev dependency, and a crate
-// whose spec test module reads the committed run folders.
+// whose spec test module reads the committed run folders. adlc-core's beta module runs a Node test, and the
+// conformance library runs a Node driver.
 const workspace: Workspace = new Map([
   ["adlc-core", crate("adlc-core", ["middle", "leaf", "adlc-conformance"], "", {
     "tests/it/main.rs": "mod alpha;\nmod beta;\n#[path = \"../../../leaf/tests/support/repo.rs\"]\nmod fixture;\n",
     "tests/it/alpha.rs": 'read("docs/contract.md")',
-    "tests/it/beta.rs": "",
+    "tests/it/beta.rs": 'run("adapters/opencode/test/plugin.test.mjs")',
   }, { it: ["alpha", "beta"] })],
   ["middle", crate("middle", ["leaf", "adlc-conformance"], "", { "tests/it/main.rs": "mod gamma;\n", "tests/it/gamma.rs": 'load("lint/rust.jsonl")' }, { it: ["gamma"] })],
   ["leaf", crate("leaf", ["adlc-conformance"], 'include_str!("../../../packs/rust/pack.json")')],
   ["other", crate("other", ["adlc-conformance"])],
-  ["adlc-conformance", crate("adlc-conformance", [], 'vectors::load("adapter/serve.jsonl")')],
+  ["adlc-conformance", crate("adlc-conformance", [], 'vectors::load("adapter/serve.jsonl");\nnode("adapters/opencode/test/drive.mjs")')],
   ["adlc-ticket", crate("adlc-ticket", ["adlc-conformance"], "", {
     "tests/it/main.rs": "mod spec;\n", "tests/it/spec.rs": 'root.join("../../.adlc/changes")',
   }, { it: ["spec"] })],
 ]);
-const pr = (files: string[]) => plan("pull_request", files, workspace);
+// The scripts of that workspace. The Node test reads three helpers; the driver reads one. A test that no crate runs
+// reads one more helper, two helpers read each other, and a path that the Node test builds names no file.
+const scripts: Scripts = new Map([
+  ["adapters/opencode/test/plugin.test.mjs", [
+    'import { fakeContext } from "./fake-context.mjs";', "import { loadPlugin } from './load-plugin.mjs';",
+    'const core = new URL("./fake-core.mjs", import.meta.url);', "const other = new URL(`./${name}.mjs`, import.meta.url);",
+  ].join("\n")],
+  ["adapters/opencode/test/drive.mjs", 'import { loadPlugin } from "./load-plugin.mjs";'],
+  ["adapters/opencode/test/fake-context.mjs", 'process.env.ADLC_NEXT_BIN ||= new URL("./fake-core.mjs", import.meta.url);'],
+  ["adapters/opencode/test/load-plugin.mjs", 'copyFileSync(new URL("../undo.mjs", import.meta.url), dir);'],
+  ["adapters/opencode/test/unrun.test.mjs", 'import "./only-unrun.mjs";'],
+  ["adapters/opencode/test/loop-a.mjs", 'import "./loop-b.mjs";'],
+  ["adapters/opencode/test/loop-b.mjs", 'import "./loop-a.mjs";'],
+]);
+const pr = (files: string[]) => plan("pull_request", files, workspace, scripts);
 
 test("a pull request of docs and run data skips the Rust jobs", () => {
   assert.deepEqual(pr(["docs/how-it-works.md", "docs/decisions/worktrees.md", ".adlc/changes/T-sample/ticket.json"]), {
@@ -80,12 +97,21 @@ const cases: [string, string[], string[] | null, string | null][] = [
   ["a run folder's spec and other run data: only the spec test module",
     [".adlc/changes/T-sample/spec.md", ".adlc/changes/T-sample/ticket.json", ".adlc/changes/T-sample/review-verdicts.json"],
     ["adlc-ticket"], "(binary_id(=adlc-ticket::it) & test(/^spec::/))"],
+  ["a test helper that a named test reads, also through another helper: only that test",
+    ["adapters/opencode/test/fake-core.mjs"], ["adlc-core"], "(binary_id(=adlc-core::it) & test(/^beta::/))"],
+  ["a test helper that a named test imports: only that test", ["adapters/opencode/test/fake-context.mjs"], ["adlc-core"],
+    "(binary_id(=adlc-core::it) & test(/^beta::/))"],
+  ["a test helper that a named test and the conformance driver read: both", ["adapters/opencode/test/load-plugin.mjs"],
+    ["adlc-conformance", "adlc-core"], "package(=adlc-conformance) | package(=adlc-core)"],
   ["the conformance library: every crate", ["crates/adlc-conformance/src/core.rs"], null, null],
   ["Cargo.lock: every crate", ["crates/adlc-core/src/lib.rs", "Cargo.lock"], null, null],
   ["the toolchain: every crate", ["rust-toolchain.toml"], null, null],
   ["the nextest config: every crate", [".config/nextest.toml"], null, null],
   ["a vector that no crate names: every crate", ["conformance/vectors/new/area.jsonl"], null, null],
   ["an adapter file that no crate names: every crate", ["adapters/opencode/index.ts"], null, null],
+  ["a helper that only a test that no crate runs reads: every crate", ["adapters/opencode/test/only-unrun.mjs"], null, null],
+  ["helpers that only read each other: every crate", ["adapters/opencode/test/loop-a.mjs"], null, null],
+  ["a file that a script names only through a built path: every crate", ["adapters/opencode/test/other.mjs"], null, null],
   ["CI scripts: every crate", [".github/scripts/shard-plan.ts"], null, null],
   ["an unknown crate folder: every crate", ["crates/unknown/src/lib.rs"], null, null],
 ];
@@ -98,6 +124,16 @@ for (const [name, files, packages, filter] of cases) {
     assert.equal(result.filter, filter);
   });
 }
+
+test("a script names a file by a relative path in a quoted string", () => {
+  const found = readersOf(scripts);
+  assert.deepEqual(found.get("adapters/opencode/test/fake-core.mjs"), [
+    "adapters/opencode/test/fake-context.mjs", "adapters/opencode/test/plugin.test.mjs",
+  ]);
+  assert.deepEqual(found.get("adapters/opencode/undo.mjs"), ["adapters/opencode/test/load-plugin.mjs"]);
+  assert.equal(pr(["adapters/opencode/test/only-unrun.mjs"]).reason,
+    "No single crate owns adapters/opencode/test/unrun.test.mjs, a script that reads adapters/opencode/test/only-unrun.mjs.");
+});
 
 test("a change to how CI decides runs every job", () => {
   for (const file of [".github/workflows/ci.yml", ".github/scripts/ci-changes.ts"]) {
@@ -199,6 +235,35 @@ test("this repository's workspace reads, and a change to adlc-core's library tes
   // When that module no longer reads the run folders, the script cannot tell who does.
   const moved = new Map(real).set("adlc-ticket", { ...real.get("adlc-ticket")!, tests: new Map() });
   assert.equal(plan("pull_request", [spec], moved).packages, null);
+});
+
+test("in this repository, a change to an OpenCode test helper tests every test that reads it, and not every crate", () => {
+  const root = join(import.meta.dirname, "..", "..");
+  const real = workspaceIn(root);
+  const scripts = scriptsIn(root);
+  const named = readersOf(scripts);
+  const filterOf = (file: string) => plan("pull_request", [file], real, scripts).filter;
+  const folder = "adapters/opencode/test";
+  const helpers = [...scripts.keys()].filter((path) => path.startsWith(`${folder}/`) && !path.endsWith(".test.mjs"));
+  const tests = [...scripts.keys()].filter((path) => path.startsWith(`${folder}/`) && path.endsWith(".test.mjs"));
+  assert.ok(tests.length > 0 && helpers.includes(`${folder}/fake-core.mjs`), String(helpers));
+  for (const helper of helpers) {
+    const selected = plan("pull_request", [helper], real, scripts);
+    assert.ok(selected.filter !== null && !selected.packages?.includes("adlc-lint"), `${helper}: ${selected.reason}`);
+    // Each test that reads the helper, directly or through another helper, is selected when the helper changes.
+    const readers = (file: string, seen = new Set<string>()): string[] =>
+      (named.get(file) ?? []).filter((path) => !seen.has(path) && seen.add(path))
+        .flatMap((path) => [path, ...readers(path, seen)]);
+    for (const reader of readers(helper)) {
+      const own = filterOf(reader);
+      assert.ok(own !== null, `${reader} maps to no test`);
+      const parts = selected.filter.split(" | ");
+      for (const part of own.split(" | ")) {
+        const whole = `package(=${part.match(/=([a-z0-9-]+)/)?.[1]})`;
+        assert.ok(parts.includes(part) || parts.includes(whole), `${helper} misses ${part} of ${reader}`);
+      }
+    }
+  }
 });
 
 // A workspace on disk with test support that other crates use as a dev dependency:
