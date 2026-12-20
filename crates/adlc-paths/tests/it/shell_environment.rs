@@ -209,11 +209,7 @@ fn git_output_file_option_is_read_by_its_name() {
 #[test]
 fn a_path_prefix_adds_only_outside_folders() {
     // Outside the temporary folders, so that only the rule under test refuses a row.
-    let scratch = adlc_conformance::fixture::Scratch::new(
-        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
-        "path-prefix",
-    )
-    .unwrap();
+    let scratch = adlc_conformance::target_scratch!("path-prefix");
     let base = scratch.path.canonicalize().unwrap();
     let root = base.join("repo");
     let notes = base.join("notes");
@@ -240,6 +236,7 @@ fn a_path_prefix_adds_only_outside_folders() {
     let commit = "git commit -m x -- a.test.ts";
     // A program folder outside the repository and the temporary folders.
     let tools = "/usr/bin";
+    // scratch: allow: the row names the temporary folder; it makes no test folder.
     let temp = std::env::temp_dir().canonicalize().unwrap();
     let temp = temp.display();
     // Name, command, allowed, whether a refusal names the `PATH` rule.

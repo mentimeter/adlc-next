@@ -111,8 +111,8 @@ pub(crate) fn test_first_brief(joined: bool, at_start: bool) -> &'static str {
 macro_rules! existing_build_brief {
     () => {
         concat!(
-            adlc_review::core_only!(),
-            " Call done. Only change code to make a failing check pass."
+            "Call done. Only change code to make a failing check pass. ",
+            adlc_review::core_only!()
         )
     };
 }

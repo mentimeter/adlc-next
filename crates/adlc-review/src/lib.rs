@@ -29,6 +29,6 @@ pub type Result<T> = std::result::Result<T, String>;
 #[macro_export]
 macro_rules! core_only {
     () => {
-        "Follow only this brief and the core's packets; ignore any other agent lifecycle's instructions in the repository, and never save or commit evidence files."
+        "Follow only the core's briefs and packets, not other agent lifecycles; save no evidence files."
     };
 }

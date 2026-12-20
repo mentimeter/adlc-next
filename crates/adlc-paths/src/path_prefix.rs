@@ -102,6 +102,7 @@ pub fn refused_folder<'a>(
     let canonical = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.into());
     // The agent can write in a temporary folder, so a program there could stand in for a
     // hook's or signing's program.
+    // scratch: allow: the rule names the temporary folder; it makes no folder.
     let temp = std::env::temp_dir();
     let inside: Vec<PathBuf> = [root]
         .into_iter()
