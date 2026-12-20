@@ -129,7 +129,9 @@ fn rust_related_contract_matches_the_rust_pack() {
         json!({
             "roots":["tree","-q","--depth","0","--prefix","none","-f","{p}"],
             "args":["tree","-q","-i","{package}","-e","normal,build,dev","--prefix","none","-f","{p}"],
-            "each":["-p","{package}"]
+            "each":["-p","{package}"],
+            "programPaths":["src/main.rs","src/bin","examples"],
+            "programTables":["[[bin]]","[[example]]"]
         })
     );
 }

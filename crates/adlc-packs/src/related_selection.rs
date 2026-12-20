@@ -223,7 +223,7 @@ pub fn reuse(ctx: &Ctx, snapshot: &Value, carry: bool) -> Result<Reuse, String> 
             }
         }
     }
-    crate::steps::recheck_saved_selection(ctx, &tree, &commands)
+    crate::steps::recheck_saved_selection(ctx, &tree, &commands, source == "deterministic")
         .map_err(|error: PackError| error.message)?;
     let binary_changed = record["binaryVersion"]
         .as_str()
@@ -265,7 +265,8 @@ mod tests {
     }
 
     /// Each row: what changes after build kept the selection, the saved command, `carry`,
-    /// and the expected `how` or a part of the reason that there is none.
+    /// and the expected `how` or a part of the reason that there is none. A row whose name
+    /// starts with `core:` saves the selection with the source `deterministic`.
     #[test]
     fn a_later_step_reuses_extends_or_refuses_the_kept_selection() {
         if adlc_conformance::test_env::in_git_isolated_child() {
@@ -313,6 +314,34 @@ mod tests {
                 "a kept package command",
                 After::Nothing,
                 "cargo test -p example",
+                false,
+                Err("broad test command"),
+            ),
+            (
+                "core: a kept package command of a configured package",
+                After::Nothing,
+                "cargo test -p example",
+                false,
+                Ok("same tree"),
+            ),
+            (
+                "core: a kept command of two packages of the workspace command",
+                After::Nothing,
+                "cargo test -p example -p other",
+                false,
+                Ok("same tree"),
+            ),
+            (
+                "core: a kept command that names a package twice",
+                After::Nothing,
+                "cargo test -p example -p example",
+                false,
+                Err("broad test command"),
+            ),
+            (
+                "core: a kept package command with another word",
+                After::Nothing,
+                "cargo test -p example --release",
                 false,
                 Err("broad test command"),
             ),
@@ -422,8 +451,13 @@ mod tests {
             } else {
                 base.clone()
             };
+            let source = if name.starts_with("core:") {
+                "deterministic"
+            } else {
+                "agent"
+            };
             if !matches!(after, After::NoRecord) {
-                save(&run_dir, &saved_base, &snapshot, &plan, "agent");
+                save(&run_dir, &saved_base, &snapshot, &plan, source);
             }
             if matches!(after, After::OtherBinary | After::OtherSchema) {
                 let path = run_dir.join(FILE);
@@ -448,7 +482,7 @@ mod tests {
                 (Ok(how), Ok(reuse)) => {
                     assert_eq!(reuse.how(), *how, "{name}");
                     assert_eq!(reuse.commands[0].command, *command, "{name}");
-                    assert_eq!(reuse.source, "agent", "{name}");
+                    assert_eq!(reuse.source, source, "{name}");
                 }
                 (Err(part), Err(reason)) => {
                     assert!(reason.contains(part), "{name}: {reason}");

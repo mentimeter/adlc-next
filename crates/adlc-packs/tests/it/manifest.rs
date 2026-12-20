@@ -238,10 +238,27 @@ fn mutation_package_form_uses_its_own_placeholder_and_same_build_checks() {
         "sameBuild":[
             {"selected":["graph"],"related":["graph","--unit","{package}"],"ignoreLinesEndingWith":" (seen)"},
             {"selected":["roots"],"related":["roots"]}
-        ]
+        ],
+        "dependents":{
+            "roots":["roots"],"args":["users","{package}"],"each":["--unit","{package}"],
+            "programPaths":["main.src","tools/bin"],"programTables":["[[tool]]"]
+        }
     }]});
     assert!(parse("rust", &value.to_string()).is_ok());
     for (pointer, invalid) in [
+        (
+            "/mutation/related/0/dependents/programPaths",
+            json!(["../main.src"]),
+        ),
+        (
+            "/mutation/related/0/dependents/programPaths",
+            json!(["/main.src"]),
+        ),
+        (
+            "/mutation/related/0/dependents/programPaths",
+            json!(["tools//bin"]),
+        ),
+        ("/mutation/related/0/dependents/programTables", json!([])),
         ("/mutation/related/0/package/unknown", json!(true)),
         ("/mutation/related/0/package/manifest", json!("a/unit.conf")),
         ("/mutation/related/0/package/manifest", json!("..")),

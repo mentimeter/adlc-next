@@ -196,6 +196,11 @@ pub(crate) struct Dependents {
     pub args: Vec<String>,
     /// The words added to the related command for each dependent `{package}`.
     pub each: Vec<String>,
+    /// Paths in a package folder that show that the test command builds a program of the
+    /// package. Empty when the pack names none: then every package counts as one with a program.
+    pub program_paths: Vec<String>,
+    /// Lines of the package manifest that show the same.
+    pub program_tables: Vec<String>,
 }
 /// The arguments that run one earlier killing file alone, after the same words as the related form.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -614,7 +619,28 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                             "/mutation/{field}: only a form with package has dependents. args and each contain {{package}} once as its own word, and roots has none."
                         )));
                     }
-                    Ok(Dependents { roots, args, each })
+                    let optional = |name: &str| match dependents.get(name) {
+                        Some(list) => word_list(&format!("{field}/{name}"), list),
+                        None => Ok(Vec::new()),
+                    };
+                    let program_paths = optional("programPaths")?;
+                    let program_tables = optional("programTables")?;
+                    if program_paths.iter().any(|path| {
+                        path.starts_with('/')
+                            || path.contains('\\')
+                            || path.split('/').any(|part| matches!(part, "" | "." | ".."))
+                    }) {
+                        return Err(error(format!(
+                            "/mutation/{field}/programPaths: each path is relative to the package folder, with / and no empty, . or .. part."
+                        )));
+                    }
+                    Ok(Dependents {
+                        roots,
+                        args,
+                        each,
+                        program_paths,
+                        program_tables,
+                    })
                 })
                 .transpose()?;
             let coverage = form

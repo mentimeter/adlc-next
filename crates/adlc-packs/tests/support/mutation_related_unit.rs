@@ -767,3 +767,232 @@ fn package_form_runs_the_selected_command_when_the_dependents_are_unclear() {
     let (commands, records) = package_candidates(top, "./cargo test", &["crates/core/src/lib.rs"]);
     assert!(commands.is_empty() && records.is_empty(), "{commands:?}");
 }
+
+/// Each row: the change to the fixture, the changed files, and the package command that
+/// `build` selects for them, or a part of the reason that the core asks an agent.
+#[test]
+fn build_selects_the_packages_of_rust_changes_or_asks_an_agent() {
+    type Row<'a> = (&'a str, fn(&Path), &'a [&'a str], Result<&'a str, &'a str>);
+    fn append(top: &Path, file: &str, text: &str) {
+        let path = top.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let before = fs::read_to_string(&path).unwrap_or_default();
+        fs::write(path, format!("{before}{text}")).unwrap();
+    }
+    // `core` and `cli` are libraries in the fixture folder, and `web` is a third tested package.
+    fn roots(top: &Path) {
+        let line = |name: &str| {
+            format!(
+                "{name} v0.1.0 ({}) \n",
+                top.join("crates").join(name).display()
+            )
+        };
+        for name in ["cli", "web"] {
+            fs::create_dir_all(top.join("crates").join(name)).unwrap();
+            fs::write(
+                top.join("crates").join(name).join("Cargo.toml"),
+                format!("[package]\nname = \"{name}\"\n"),
+            )
+            .unwrap();
+        }
+        fs::write(
+            top.join("roots-list"),
+            format!("{}{}{}", line("core"), line("cli"), line("web")),
+        )
+        .unwrap();
+    }
+    let rows: &[Row] = &[
+        (
+            "a library with no tested dependent",
+            |top| roots(top),
+            &["crates/core/src/lib.rs", "crates/core/src/deep/mod.rs"],
+            Ok("./cargo test -p core --offline"),
+        ),
+        (
+            "a tested dependent",
+            |top| {
+                roots(top);
+                fs::write(
+                    top.join("dependents"),
+                    format!("{PACKAGE_LINE}\ncli v0.1.0 (/w/crates/cli) \n"),
+                )
+                .unwrap();
+            },
+            &["crates/core/src/lib.rs"],
+            Ok("./cargo test -p core -p cli --offline"),
+        ),
+        (
+            "a program of the package keeps every tested package",
+            |top| {
+                roots(top);
+                fs::write(top.join("crates/core/src/main.rs"), "fn main() {}\n").unwrap();
+            },
+            &["crates/core/src/lib.rs"],
+            Ok("./cargo test -p core -p cli -p web --offline"),
+        ),
+        (
+            "an example of the package keeps every tested package",
+            |top| {
+                roots(top);
+                let manifest = top.join("crates/core/Cargo.toml");
+                let text = fs::read_to_string(&manifest).unwrap();
+                fs::write(manifest, format!("{text}\n[[example]]\nname = \"demo\"\n")).unwrap();
+            },
+            &["crates/core/src/lib.rs"],
+            Ok("./cargo test -p core -p cli -p web --offline"),
+        ),
+        (
+            "a bin table with a comment and spaces keeps every tested package",
+            |top| {
+                roots(top);
+                append(
+                    top,
+                    "crates/core/Cargo.toml",
+                    "\n[[ bin ]] # tool\nname = \"tool\"\n",
+                );
+            },
+            &["crates/core/src/lib.rs"],
+            Ok("./cargo test -p core -p cli -p web --offline"),
+        ),
+        (
+            "an inline bin key before the first table keeps every tested package",
+            |top| {
+                roots(top);
+                let manifest = top.join("crates/core/Cargo.toml");
+                let text = fs::read_to_string(&manifest).unwrap();
+                fs::write(manifest, format!("bin = [{{ name = \"tool\" }}]\n{text}")).unwrap();
+            },
+            &["crates/core/src/lib.rs"],
+            Ok("./cargo test -p core -p cli -p web --offline"),
+        ),
+        (
+            "a left-out package that includes a file of another package keeps every tested package",
+            |top| {
+                roots(top);
+                append(
+                    top,
+                    "crates/web/src/lib.rs",
+                    "include!(\"../../core/src/lib.rs\");\n",
+                );
+            },
+            &["crates/core/src/lib.rs"],
+            Ok("./cargo test -p core -p cli -p web --offline"),
+        ),
+        (
+            "a left-out package with a module path into another package keeps every tested package",
+            |top| {
+                roots(top);
+                append(
+                    top,
+                    "crates/web/src/lib.rs",
+                    "#[path = \"../../core/src/deep/mod.rs\"]\nmod deep;\n",
+                );
+            },
+            &["crates/core/src/deep/mod.rs"],
+            Ok("./cargo test -p core -p cli -p web --offline"),
+        ),
+        (
+            "a left-out package with a target path into another package keeps every tested package",
+            |top| {
+                roots(top);
+                append(
+                    top,
+                    "crates/web/Cargo.toml",
+                    "\n[[test]]\nname = \"t\"\npath = \"../core/tests/t.rs\"\n",
+                );
+            },
+            &["crates/core/src/lib.rs"],
+            Ok("./cargo test -p core -p cli -p web --offline"),
+        ),
+        (
+            "a left-out package with a dependency path and an include of its own stays out",
+            |top| {
+                roots(top);
+                append(
+                    top,
+                    "crates/web/Cargo.toml",
+                    "\n[dependencies]\ncore = { path = \"../core\" }\n",
+                );
+                append(top, "crates/web/src/lib.rs", "include!(\"inner.rs\");\n");
+            },
+            &["crates/core/src/lib.rs"],
+            Ok("./cargo test -p core --offline"),
+        ),
+        (
+            "a package folder outside the repository keeps every tested package",
+            |top| {
+                fs::write(
+                    top.join("roots-list"),
+                    format!("{SELECTED_ROOTS}web v0.1.0 (/w/crates/web) \n"),
+                )
+                .unwrap()
+            },
+            &["crates/core/src/lib.rs"],
+            Ok("./cargo test -p core -p cli -p web --offline"),
+        ),
+        (
+            "a related build with other features",
+            |top| {
+                roots(top);
+                fs::write(
+                    top.join("tree-related"),
+                    format!("{PACKAGE_LINE}\nserde v1.0.0 default,std\n"),
+                )
+                .unwrap();
+            },
+            &["crates/core/src/lib.rs"],
+            Err("other features"),
+        ),
+        (
+            "a failed dependents listing",
+            |top| {
+                roots(top);
+                fs::write(top.join("dependents-exit"), "1").unwrap();
+            },
+            &["crates/core/src/lib.rs"],
+            Err("package listings"),
+        ),
+        (
+            "a file of no pack",
+            |top| roots(top),
+            &["crates/core/src/lib.rs", "crates/core/README.md"],
+            Err("no pack owns the file"),
+        ),
+    ];
+    for (index, (name, setup, files, expected)) in rows.iter().enumerate() {
+        let scratch = package_fixture(&format!("related-build-package-{index}"));
+        let top = &scratch.path;
+        setup(top);
+        let files: Vec<String> = files.iter().map(|file| (*file).to_owned()).collect();
+        let got = crate::mutation::related::package_command(
+            top,
+            manifest::builtin().unwrap(),
+            "./cargo test --workspace --offline",
+            &files,
+            Instant::now() + Duration::from_secs(15),
+            &crate::module_paths::package_reaches_outside,
+        );
+        match (expected, &got) {
+            (Ok(command), Ok(got)) => assert_eq!(got, command, "{name}"),
+            (Err(part), Err(why)) => assert!(why.contains(part), "{name}: {why}"),
+            _ => panic!("{name}: {got:?}"),
+        }
+        // No row runs a test: the core only selects the command here.
+        assert!(
+            !calls(top).iter().any(|call| call.starts_with("test")),
+            "{name}"
+        );
+        // A selected command passes the check of a later step.
+        if let Ok(command) = &got {
+            assert!(
+                crate::mutation::related::package_subset(
+                    top,
+                    manifest::builtin().unwrap(),
+                    "./cargo test --workspace --offline",
+                    command
+                ),
+                "{name}"
+            );
+        }
+    }
+}

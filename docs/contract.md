@@ -5361,7 +5361,10 @@ Packs are data. The TypeScript and Rust forms live in each pack's `pack.json`:
   `endsWith` in the text of a package script that the selected command runs. Each word starts with `-` and is not `--`.
 - `mutation.related[].dependents`, with `roots`, `args` and `each` word lists. `roots` lists the tested packages. `args`
   lists the packages that depend on `{package}`. The core adds `each` to the related command for each tested
-  dependent, with its name as `{package}`. Only a form with `package` has `dependents`.
+  dependent, with its name as `{package}`. Only a form with `package` has `dependents`. The optional `programPaths`
+  and `programTables` word lists name the signs that the test command builds a program of a package: a path in the
+  package folder, or a whole line of its manifest ("Related test selection", "Rust changes"). A form without either
+  list counts every package as one with a program. A path is relative, with `/` and no empty, `.` or `..` part.
 - `mutation.related[].recheck`, with `args` and an optional `project` word list. `args` contains `{file}` once, as its
   own word, for the killing file as the runner reports it. `project` contains `{project}` once, as its own word. A form
   with `package` has no `recheck`.
@@ -24382,7 +24385,8 @@ Repository `test.selection` sets how `build` picks its test commands. The value 
 `"related"`.
 
 - `"configured"`: `build` runs the selected test commands of "Scoped test commands".
-- `"related"`: `build` runs only the tests that relate to the change. It never falls back to a broad command.
+- `"related"`: `build` runs only the tests that relate to the change. It never falls back to a broad command. For a
+  change to Rust files, the related tests are whole packages ("Rust changes").
 
 The run reads the key from `.adlc/config.json` at the run base only. A `test.command` that the owner adds later at
 `test-first` does not change it ([`related_selection`](../crates/adlc-packs/src/config.rs)). Another value refuses
@@ -24404,6 +24408,45 @@ selection. Mutation and the quick test rerun after a review fix reuse the select
 
 Each command of the plan is then the limited command. It lists the covered files, with the reason `changed tests
 only`.
+
+**Rust changes.** When the rules above select no plan, the core also selects the commands itself when all of these
+hold ([`package_command`](../crates/adlc-packs/src/mutation/related.rs)):
+
+- Each changed file, other than run data under `.adlc/changes/`, is a Rust file (`*.rs`). So is each file of
+  test-first that the record does not mark deleted. A deleted file counts.
+- The core applies the rules of "Scoped test commands" to these files. Each command that the rules select has the
+  Rust form of "Mutation: related tests": `cargo test` with only the words of its table.
+- For each file, the core finds the package and its tested dependents as "Mutation: related tests" says. Both
+  listings must name the package.
+- The same-build checks of "Mutation: related tests" pass for the command below. So it builds with the same
+  features as the selected command.
+
+Each command of the plan is then `cargo test -p <package>` for each package of the files that its scope covers and
+each of their tested dependents, with the kept words at the end. It lists the covered test files and the files of
+test-first, such as a source file whose inline test module changed. Its reason is `changed Rust packages and the
+tested packages that depend on them`.
+
+- A test can link a changed file only from its own package or from a package that depends on it. This includes an
+  inline test module, a target in the `tests/` folder and a doc test.
+- A test of any tested package can also run a program that the same `cargo test` builds from the change. So when one
+  of these packages has a program, the command runs every tested package instead. The Rust pack names the signs of a
+  program in `dependents.programPaths` and `dependents.programTables` of
+  [`packs/rust/pack.json`](../packs/rust/pack.json). A sign in the manifest counts without its comment and its spaces.
+  Before the first table, a key with the name of a sign table counts too. A package whose folder the roots listing does
+  not show inside the repository counts as one with a program.
+- A tested package that the command leaves out can still compile or read a file of another package by its path. So
+  when such a package can reach a file outside its folder, the command runs every tested package instead
+  ([`package_reaches_outside`](../crates/adlc-packs/src/module_paths.rs)). It can when its `Cargo.toml` file sets the
+  `path` of a target or the `build` script outside its folder, or when one of its Rust files has a `path` attribute, an
+  `include!`, an `include_str!` or an `include_bytes!` that names a path outside its folder, or a path that the core
+  cannot read. The core resolves each path against the folder of the file that names it.
+- So the plan runs every test of the selected command that links the change, runs a program built from it, or names
+  a changed file by a path. It never runs a test that the selected command does not run. When it leaves out nothing,
+  the core still selects it itself.
+- A test that reads a file at run time, such as with `std::fs`, is outside this rule.
+- Each other changed file, such as a document, a test data file, `Cargo.toml` or `Cargo.lock`, needs an agent's
+  plan. So does a failed or unclear listing, and a failed same-build check.
+- The commands are `verified: false`, because they are not narrowed forms (see "The record" below).
 
 **Other changes.** Otherwise, before any done-when check or test command runs, the core asks an agent for a plan:
 
@@ -24518,7 +24561,10 @@ Before the first command runs, the check refuses a plan when:
   always refused;
 - a command is broad: it has the same words as a configured test command, or it is a known runner with options only
   ([`known_broad_runner`](../crates/adlc-packs/src/steps.rs)). Examples are `cargo test -p shop`, with no target,
-  filterset or name filter, and `npx vitest run`, with no file and no name pattern;
+  filterset or name filter, and `npx vitest run`, with no file and no name pattern. A command of "Rust changes" that
+  the core selected is not broad when a configured command tests each package that it names by its own words: a `-p`
+  name, any package with `--workspace`, or the package of the root `Cargo.toml` when it names no package
+  ([`package_subset`](../crates/adlc-packs/src/mutation/related.rs));
 - a file of test-first that the record does not mark deleted is in no command's `tests`;
 - the `package.json` script that a command runs differs from the run base, by the rule of "Package scripts".
 
@@ -24595,8 +24641,10 @@ The pinning tests are `check_accepts_literal_quoted_characters` in
 `related_results_classify_only_complete_consistent_summaries` in
 [`related_results.rs`](../crates/adlc-packs/src/related_results.rs),
 `related_runners_select_files_or_refuse_ambiguous_commands` in
-[`related_runners.rs`](../crates/adlc-packs/src/related_runners.rs) and
-`nextest_selection_is_targeted_or_refused` in [`related_cargo.rs`](../crates/adlc-packs/src/related_cargo.rs).
+[`related_runners.rs`](../crates/adlc-packs/src/related_runners.rs),
+`nextest_selection_is_targeted_or_refused` in [`related_cargo.rs`](../crates/adlc-packs/src/related_cargo.rs) and
+`build_selects_the_packages_of_rust_changes_or_asks_an_agent` in
+[`mutation_related_unit.rs`](../crates/adlc-packs/tests/support/mutation_related_unit.rs).
 
 #### One selection per tree
 
@@ -24632,6 +24680,10 @@ own rules.
 - Before a step runs a kept command, the core checks it again with the rules of a fresh reply: no shell characters, no
   refused program, no broad command and no edited package script ("Related test selection"). A command that fails
   these rules gives no kept selection. So the file authorizes no command that a reply could not.
+- The one exception is a package command of "Rust changes" in a record with the source `deterministic`. It passes when
+  it runs only packages that a configured command tests, as for the plan of `build`. So the file authorizes no test
+  that the configured commands do not run. The core does not select the command again: the record is a run file, so
+  `source` is trusted no further than this check.
 
 **Mutation.** With a kept selection, the selection is the selected test command of mutation:
 

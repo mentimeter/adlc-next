@@ -130,7 +130,9 @@
                 "properties": {
                   "roots": { "$ref": "#/$defs/words" },
                   "args": { "$ref": "#/$defs/words" },
-                  "each": { "$ref": "#/$defs/words" }
+                  "each": { "$ref": "#/$defs/words" },
+                  "programPaths": { "$ref": "#/$defs/words" },
+                  "programTables": { "$ref": "#/$defs/words" }
                 }
               },
               "coverage": {
