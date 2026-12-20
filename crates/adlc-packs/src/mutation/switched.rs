@@ -1985,6 +1985,9 @@ pub(crate) struct Plan {
     /// that reaches the fewest mutants, the command that runs it alone, and the command of
     /// the other reaching files. That file runs first.
     pub first: Option<(String, String, String)>,
+    /// The full command leaves out parts of the selected command that test other packages.
+    /// A survivor then runs the classic path, which runs them too.
+    pub survivor_classic: bool,
 }
 
 /// The longest command that runs single tests. A longer one runs the units instead, so that
@@ -2037,6 +2040,7 @@ pub(crate) fn plans(
             let number = number_of(record, &mutant.id)?;
             let full = base(prepared, selected, &mutant.file)?;
             let command = full.command;
+            let survivor_classic = full.kept.is_some_and(|kept| kept.foreign);
             let saved = &record["commands"][command];
             if saved["baseline"]["passed"] != true {
                 return None;
@@ -2110,6 +2114,7 @@ pub(crate) fn plans(
                     },
                     tests,
                     first,
+                    survivor_classic,
                 },
             ))
         })
@@ -2695,6 +2700,8 @@ impl CommandRunner<'_> {
                 self.stopped_at = line;
                 record(RunResult::Failed, self)
             }
+            // Parts of other packages did not run: the classic path decides the survivor.
+            Decision::Survived if plan.survivor_classic => None,
             Decision::Survived => record(RunResult::Passed, self),
             Decision::Pending => Some(RunResult::Cut),
             _ => None,
