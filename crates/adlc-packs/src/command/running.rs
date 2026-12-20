@@ -96,6 +96,14 @@ pub(super) fn waiting(command: &str, limits: &Limits, total: usize) {
     );
 }
 
+/// Removes the entry of a command that waited for a slot but could not start, so `status`
+/// shows no wait that is over.
+pub(super) fn not_started() {
+    if let Some(dir) = super::group::run_dir() {
+        write(&dir, Value::Null);
+    }
+}
+
 /// Writes the entry of `command`, which starts now with the time limit of `limits`, after it
 /// waited `waited` for a heavy-check slot.
 pub(super) fn begin(command: &str, limits: &Limits, waited: Duration) -> Entry {

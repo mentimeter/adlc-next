@@ -231,11 +231,12 @@ pub(crate) fn run(batch: &Batch<'_>, mutants: &mut [Mutant]) -> Result<usize, Pa
         let handles = (0..workers)
             .map(|n| {
                 let (root, modules, shared, alone) = (&root, &modules, &shared, &alone);
-                scope.spawn(move || {
+                // A worker runs for the same call, so it keeps the call's slots.
+                scope.spawn(crate::command::slots::carried(move || {
                     crate::trace::recording(|| {
                         worker(batch, n, root, modules, shared, alone);
                     })
-                })
+                }))
             })
             .collect::<Vec<_>>();
         // Joining each handle turns a worker's panic into an error here, so the scope

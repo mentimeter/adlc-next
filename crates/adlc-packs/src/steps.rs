@@ -4683,8 +4683,11 @@ fn build_checked<'a>(
     let mut selected_counts =
         vec![crate::related_results::Count::Unknown; plan.map_or(0, |plan| plan.commands.len())];
     let (result, passed) = std::thread::scope(|scope| {
-        let side = (!overlap.is_empty())
-            .then(|| scope.spawn(move || crate::trace::recording(|| run_overlap(ctx, overlap))));
+        let side = (!overlap.is_empty()).then(|| {
+            scope.spawn(crate::command::slots::carried(move || {
+                crate::trace::recording(|| run_overlap(ctx, overlap))
+            }))
+        });
         let result = run_checks_with(
             ctx,
             "build",

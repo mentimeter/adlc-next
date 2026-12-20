@@ -11372,9 +11372,15 @@ The runs of one repository take turns for heavy commands. A slot is the right to
 - **No nested wait.** A chain (§11.1, "One selection per tree") takes one slot for all its commands. A thread that
   holds a slot takes no other one. Each command in a slot gets `ADLC_NEXT_HEAVY_SLOT_HELD=1`. A core that starts with
   this variable takes no slots, so a test suite that starts the core never waits for the slot of its own command.
+- **Per call.** Each `done` call keeps its own slot settings: for its own thread and for each thread that it starts,
+  such as a mutation worker. Two calls in one process, such as for two repositories in `adlc-next serve`, never
+  share them.
+- **A failed start.** A command that waited for a slot but cannot start removes its waiting entry, so `status` shows
+  no wait that is over.
 - **Best effort.** When the core cannot create the folder or lock a slot file, the command runs without a slot.
 
-The tests `the_limit_follows_the_setting_and_the_mode` and `heavy_checks_take_turns_for_slots` in
+The tests `the_limit_follows_the_setting_and_the_mode`, `heavy_checks_take_turns_for_slots` and
+`slot_settings_stay_with_their_call_and_a_failed_start_leaves_no_wait` in
 [slots.rs](../crates/adlc-packs/src/command/slots.rs) pin these rules with fake checks.
 
 #### Time limits for `start` and `done`

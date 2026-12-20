@@ -10,7 +10,6 @@ use std::{
     cell::Cell,
     fs::{File, TryLockError},
     path::{Path, PathBuf},
-    sync::Mutex,
     time::{Duration, Instant},
 };
 
@@ -102,10 +101,10 @@ pub fn limit(
     }
 }
 
-/// The slots that the commands of this process use now.
-static ACTIVE: Mutex<Option<Slots>> = Mutex::new(None);
-
 thread_local! {
+    /// The slots of the `done` call that this thread works for. Each call keeps its own, so
+    /// two calls for two repositories in one process never share them.
+    static ACTIVE: std::cell::RefCell<Option<Slots>> = const { std::cell::RefCell::new(None) };
     /// Whether this thread holds a slot now.
     static HOLDING: Cell<bool> = const { Cell::new(false) };
     /// The wait for the slot that this thread holds, until the first command in it claims it.
@@ -115,23 +114,29 @@ thread_local! {
     static WAITED_TOTAL: Cell<Duration> = const { Cell::new(Duration::ZERO) };
 }
 
-/// Runs `f` with `slots` for the heavy commands that this process starts, on any thread.
-/// `None` turns the limit off.
+/// Runs `f` with `slots` for the heavy commands that this thread starts. `None` turns the
+/// limit off. A thread that the call starts gets the same slots through [`carried`].
 pub fn using<T>(slots: Option<Slots>, f: impl FnOnce() -> T) -> T {
     struct Restore(Option<Slots>);
     impl Drop for Restore {
         fn drop(&mut self) {
-            *active() = self.0.take();
+            let earlier = self.0.take();
+            ACTIVE.with(|active| *active.borrow_mut() = earlier);
         }
     }
-    let _restore = Restore(std::mem::replace(&mut *active(), slots));
+    let _restore = Restore(ACTIVE.with(|active| active.replace(slots)));
     f()
 }
 
-fn active() -> std::sync::MutexGuard<'static, Option<Slots>> {
-    ACTIVE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+/// The slots of this thread's call.
+pub(crate) fn current() -> Option<Slots> {
+    ACTIVE.with(|active| active.borrow().clone())
+}
+
+/// `f` with the slots of this thread's call, for a thread that the call starts.
+pub(crate) fn carried<T>(f: impl FnOnce() -> T) -> impl FnOnce() -> T {
+    let slots = current();
+    move || using(slots, f)
 }
 
 /// Whether a command of `kind` is heavy: the test, check, static, baseline and mutant
@@ -186,7 +191,7 @@ pub(crate) fn take(kind: Kind, waiting: impl FnOnce(usize)) -> Option<Held> {
     if !heavy(kind) || holding() {
         return None;
     }
-    let slots = active().clone()?;
+    let slots = current()?;
     Some(take_from(&slots, waiting))
 }
 
@@ -443,7 +448,8 @@ mod tests {
                             let run = top.join(format!("run-{index}"));
                             std::fs::create_dir(&run).unwrap();
                             let (top, text, limits, barrier) = (&top, &text, &limits, &barrier);
-                            scope.spawn(move || {
+                            // Each check works for the same call, so it keeps its slots.
+                            scope.spawn(carried(move || {
                                 command::recording_groups_in(&run, || {
                                     barrier.wait();
                                     let since = Instant::now();
@@ -461,7 +467,7 @@ mod tests {
                                         waited_total() - before,
                                     )
                                 })
-                            })
+                            }))
                         })
                         .collect();
                     if let Some(holder) = &_holder {
@@ -555,5 +561,105 @@ mod tests {
             let marked = if limited { "1" } else { "none" };
             assert!(read("held").iter().all(|held| held == marked), "{name}");
         }
+    }
+
+    /// Starts the holder process that holds every one of `slots` until it is dropped.
+    fn hold(slots: &Slots) -> Kill {
+        std::fs::create_dir_all(&slots.dir).unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "command::slots::tests::slot_holder_process"])
+            .env(HOLDER_ENV, &slots.dir)
+            .env(HOLDER_TOTAL_ENV, slots.total.to_string())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let holder = Kill(child);
+        let since = Instant::now();
+        while !slots.dir.join("held").exists() {
+            assert!(since.elapsed() < Duration::from_secs(60));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        holder
+    }
+
+    /// Two rows. Two `done` calls for two repositories run as threads of one process, with
+    /// other slot settings: each keeps its own. And a command that waited for a slot, but
+    /// cannot start, leaves no waiting entry for `status`.
+    #[test]
+    fn slot_settings_stay_with_their_call_and_a_failed_start_leaves_no_wait() {
+        let limits = Limits {
+            kind: Kind::Test,
+            id: "test".into(),
+            timeout: Duration::from_secs(60),
+            ..Limits::default()
+        };
+        // Row 1: repository `a` has one slot, which another process holds, and repository
+        // `b` has the limit off. Both calls run at the same time.
+        let top = adlc_conformance::fixture::Scratch::temp("heavy-slots-calls");
+        let a = Slots {
+            dir: top.join("a-slots"),
+            total: 1,
+        };
+        let holder = hold(&a);
+        std::fs::write(top.join("check"), "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(top.join("check"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        let (b_ran, a_slots) = std::thread::scope(|scope| {
+            let a_call = scope.spawn(|| {
+                using(Some(a.clone()), || {
+                    barrier.wait();
+                    // A thread that the call starts keeps the call's slots.
+                    std::thread::scope(|inner| inner.spawn(carried(current)).join().unwrap())
+                })
+            });
+            let b_call = scope.spawn(|| {
+                using(None, || {
+                    barrier.wait();
+                    // The holder of `a`'s slot does not make `b` wait: `b` has no limit.
+                    let since = Instant::now();
+                    let ran = command::run_test(&top, "./check", &limits).unwrap();
+                    assert!(ran.passed());
+                    (since.elapsed() < Duration::from_secs(30), current())
+                })
+            });
+            (b_call.join().unwrap(), a_call.join().unwrap())
+        });
+        assert_eq!(b_ran, (true, None), "repository b keeps the limit off");
+        assert_eq!(a_slots, Some(a.clone()), "repository a keeps its slots");
+        assert_eq!(current(), None, "the test thread has no slots");
+        // Row 2: a command that waits for `a`'s slot, which then cannot start, leaves no
+        // waiting entry in the record that `status` reads.
+        let run = top.join("run");
+        std::fs::create_dir(&run).unwrap();
+        std::fs::write(top.join("broken"), "#!/nonexistent/interpreter\n").unwrap();
+        std::fs::set_permissions(top.join("broken"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        let started = std::thread::scope(|scope| {
+            let call = scope.spawn(|| {
+                using(Some(a.clone()), || {
+                    command::recording_groups_in(&run, || {
+                        let ran = command::run_test(&top, "./broken", &limits).map(|_| ());
+                        // The check goes on after the failed start, and `status` reads the
+                        // record now.
+                        (ran, waiting_record(&run))
+                    })
+                })
+            });
+            let since = Instant::now();
+            while waiting_record(&run).is_none() {
+                assert!(
+                    since.elapsed() < Duration::from_secs(60),
+                    "no waiting entry"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            drop(holder);
+            call.join().unwrap()
+        });
+        let (started, waiting) = started;
+        assert!(started.is_err(), "the broken command must not start");
+        assert_eq!(waiting, None, "a wait that is over stays in status");
     }
 }

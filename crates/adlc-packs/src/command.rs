@@ -778,6 +778,8 @@ fn execute(
     let started = Instant::now();
     // A fresh process group, so a kill reaches cargo and its children together.
     let (mut child, _group) = spawn_group(&mut child).map_err(|e| {
+        // A command that waited for a slot wrote a waiting entry. It does not run now.
+        running::not_started();
         let message = if wrapped {
             format!("Cannot start the Cargo test wrapper: {e}.")
         } else {
