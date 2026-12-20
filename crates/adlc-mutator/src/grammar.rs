@@ -2,7 +2,7 @@
 use crate::{MutatorError, wasm};
 use std::{
     ops::ControlFlow,
-    sync::OnceLock,
+    sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
 use tree_sitter::{Language, ParseOptions, Parser, Tree, WasmStore};
@@ -19,22 +19,72 @@ pub enum LoadError {
 }
 
 /// A tree-sitter WebAssembly grammar, loaded in its sandbox, with its own parser.
+///
+/// Compiling a module takes most of a load, and starting a store takes most of the rest. So a
+/// process keeps what it compiled: the language of each module, by its exact bytes, and the
+/// store of each dropped grammar. A later load of the same bytes compiles nothing.
 pub struct Sandboxed {
     pub name: String,
     pub language: Language,
     parser: Parser,
 }
 
+/// What a process keeps for later loads.
+#[derive(Default)]
+struct Kept {
+    /// Each compiled module, by its exact bytes, as a language that any store can run.
+    languages: Vec<(Box<[u8]>, Language)>,
+    /// Stores that no grammar uses now. A store starts each parse with a clean heap.
+    stores: Vec<WasmStore>,
+}
+
+/// The most languages and the most stores that a process keeps. A request loads a few
+/// grammars at most.
+const KEPT_MAX: usize = 8;
+
+fn kept() -> std::sync::MutexGuard<'static, Kept> {
+    static KEPT: OnceLock<Mutex<Kept>> = OnceLock::new();
+    KEPT.get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 impl Sandboxed {
     /// Check the module imports, then load the module in a store on the shared engine.
     pub fn load(name: &str, bytes: &[u8]) -> Result<Self, LoadError> {
         let symbol = wasm::inspect(bytes).map_err(LoadError::Module)?;
-        static ENGINE: OnceLock<tree_sitter::wasmtime::Engine> = OnceLock::new();
-        let engine = ENGINE.get_or_init(tree_sitter::wasmtime::Engine::default);
-        let mut store = WasmStore::new(engine).map_err(|e| LoadError::Runtime(e.to_string()))?;
-        let language = store
-            .load_language(&symbol, bytes)
-            .map_err(|e| LoadError::Language(e.to_string()))?;
+        let (language, store) = {
+            let mut kept = kept();
+            let language = kept
+                .languages
+                .iter()
+                .find(|(held, _)| **held == *bytes)
+                .map(|(_, language)| language.clone());
+            (language, kept.stores.pop())
+        };
+        let mut store = match store {
+            Some(store) => store,
+            None => {
+                static ENGINE: OnceLock<tree_sitter::wasmtime::Engine> = OnceLock::new();
+                let engine = ENGINE.get_or_init(tree_sitter::wasmtime::Engine::default);
+                WasmStore::new(engine).map_err(|e| LoadError::Runtime(e.to_string()))?
+            }
+        };
+        let language = match language {
+            Some(language) => language,
+            None => {
+                let language = store
+                    .load_language(&symbol, bytes)
+                    .map_err(|e| LoadError::Language(e.to_string()))?;
+                let mut kept = kept();
+                if kept.languages.len() < KEPT_MAX
+                    && !kept.languages.iter().any(|(held, _)| **held == *bytes)
+                {
+                    kept.languages.push((bytes.into(), language.clone()));
+                }
+                language
+            }
+        };
         let mut parser = Parser::new();
         parser
             .set_wasm_store(store)
@@ -73,6 +123,18 @@ impl Sandboxed {
             None
         } else {
             tree
+        }
+    }
+}
+
+impl Drop for Sandboxed {
+    fn drop(&mut self) {
+        let Some(store) = self.parser.take_wasm_store() else {
+            return;
+        };
+        let mut kept = kept();
+        if kept.stores.len() < KEPT_MAX {
+            kept.stores.push(store);
         }
     }
 }
