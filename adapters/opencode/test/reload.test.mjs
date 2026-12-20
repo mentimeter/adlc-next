@@ -14,8 +14,12 @@ import { copyLifecycle } from "../lifecycle.mjs";
 
 const fixture = fileURLToPath(new URL("./fake-core.mjs", import.meta.url));
 const spawn = childProcess.spawn;
-// Longer than the loader's one-second check interval.
-const pause = () => new Promise(resolve => setTimeout(resolve, 1100));
+// The loader looks at undo.mjs at most once a second, by Date.now(). A pause moves that clock 1.1 s on, past the
+// interval, instead of waiting for it.
+const now = Date.now;
+let skipped = 0;
+Date.now = () => now() + skipped;
+const pause = async () => { skipped += 1100; };
 
 test("retired copies close after their calls or at the time limit", t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -226,6 +230,8 @@ test("a reloaded plugin keeps an older copy's done read-only", async t => {
     try {
       await writeFile(file, `${code}\n// reload after the status guard\n`);
       await pause();
+      // Ends the fake core's slow done now (see `hold` in fake-core.mjs).
+      await writeFile(join(dir, "release-done-0"), "");
       assert.equal((await done).result.ok, true);
     } finally {
       held.release();

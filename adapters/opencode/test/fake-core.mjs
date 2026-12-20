@@ -34,6 +34,17 @@ const usageLock = { freeAt: undefined, requests: 0, inbox: [], drained: [] };
 let heldStart, startCount = 0;
 const lateRun = "T-01J0000000000000000000000B", lateStart = /^(late-start|overlap-start)/.test(mode);
 const sendBudget = (id, replyTimeoutMs, phase) => console.log(JSON.stringify({ id, replyTimeoutMs, phase }));
+// A slow reply waits `ms`, or less when the test writes a release file in the core's folder. The nth wait of a
+// name (counted from 0) ends at `release-<name>-<n>`, so a release that comes after its wait timed out cannot end a
+// later wait. A test that releases a reply after the calls it checks needs no fixed wait; other tests keep `ms`.
+const holds = new Map();
+const hold = (name, ms) => new Promise(resolve => {
+  const n = holds.get(name) ?? 0, file = `release-${name}-${n}`;
+  holds.set(name, n + 1);
+  const end = () => { clearTimeout(timer); clearInterval(poll); resolve(); };
+  const timer = setTimeout(end, ms);
+  const poll = setInterval(() => { try { unlinkSync(file); end(); } catch { /* Not released yet. */ } }, 10);
+});
 process.send?.("ready");
 for await (const line of createInterface({ input: process.stdin })) {
   const r = JSON.parse(line);
@@ -79,10 +90,11 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (mode === "double-publication-budget") { sendBudget(r.id, 600000, "publication"); sendBudget(r.id, 600000, "publication"); }
     if (mode === "work-after-publication") { sendBudget(r.id, 600000, "publication"); sendBudget(r.id, 600000); }
     if (mode === "unknown-budget-phase") sendBudget(r.id, 600000, "other");
+    // Each stage waits 0.8 s less than its 1.5 s limit, and the three waits pass that limit by 0.6 s.
     if (mode === "staged-repeats") {
       for (const stage of ["git", "issue", "judge"]) {
         console.log(JSON.stringify({ id: r.id, replyTimeoutMs: 1500, stage }));
-        await new Promise(resolve => setTimeout(resolve, 900));
+        await new Promise(resolve => setTimeout(resolve, 700));
       }
     }
     if (mode === "stage-after-publication") {
@@ -109,10 +121,11 @@ for await (const line of createInterface({ input: process.stdin })) {
     } else if (!["late-done", "slow-done-unbudgeted", "slow-done-unbudgeted-quick-block", "slow-done-preflight"].includes(mode)) sendBudget(r.id, 600000);
     if (mode === "late-done") await new Promise(resolve => setTimeout(resolve, 250));
   }
-  // Another process holds the run lock for 1.5 s from the first usage report. The report waits in the
-  // run's inbox and gets a pending reply at once; done waits for the lock and applies the inbox first.
+  // Another process holds the run lock for 0.6 s from the first usage report, four times the test's shortened
+  // 150 ms usage limit. The report waits in the run's inbox and gets a pending reply at once; done waits for
+  // the lock and applies the inbox first.
   if (mode === "slow-usage-before-done" && r.op === "usage") {
-    usageLock.freeAt ??= Date.now() + 1500;
+    usageLock.freeAt ??= Date.now() + 600;
     usageLock.requests++;
     if (Date.now() < usageLock.freeAt) {
       usageLock.inbox.push(`report-${r.id}`);
@@ -146,15 +159,13 @@ for await (const line of createInterface({ input: process.stdin })) {
       run: r.run ?? "T-01J0000000000000000000000B", session: r.session, callId: r.checkCallId,
     }));
     process.send?.("slow-done");
-    await new Promise(resolve => setTimeout(resolve, mode === "slow-done-preflight" ? 2000 : mode === "slow-done-short" ? 1000 : 4000));
+    await hold("done", mode === "slow-done-preflight" ? 2000 : mode === "slow-done-short" ? 1000 : 4000);
     if (mode.startsWith("slow-done-titles")) unlinkSync("title-check.json");
   }
-  if (mode === "slow-turn-ended" && r.op === "turn-ended") {
-    await new Promise(resolve => setTimeout(resolve, 4000));
-  }
+  if (mode === "slow-turn-ended" && r.op === "turn-ended") await hold("turn-ended", 4000);
   if (mode === "slow-done-then-silent" && r.op === "tool-before" && r.tool === "write") continue;
   if (["slow-done-quick-block", "slow-done-unbudgeted-quick-block"].includes(mode) && r.op === "tool-before" && r.tool === "write") {
-    await new Promise(resolve => setTimeout(resolve, 2000));
+    await hold("write", 2000);
   }
   let reply = { id: r.id, ok: true, decision: "allow", step: "fixture-step", nudge: null, text: "Call adlc_next with action next." };
   if (["slow-done-quick-block", "slow-done-unbudgeted-quick-block"].includes(mode) && r.op === "tool-before" && r.tool === "adlc_next"

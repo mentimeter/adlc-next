@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
-import { copyFile, mkdtemp, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,7 +18,7 @@ async function exercise(t, mode, scenario, config) {
   await copyFile(new URL("../index.ts", import.meta.url), entry);
   await copyFile(new URL("../undo.mjs", import.meta.url), join(dir, "undo.mjs"));
   await copyFile(new URL("../lifecycle.mjs", import.meta.url), join(dir, "lifecycle.mjs"));
-  const closed = [], titlePolls = [], titleDones = [], quickTraffic = [];
+  const closed = [], titlePolls = [], titleDones = [], quickTraffic = [], pollReplies = [], pollWaiters = new Set();
   const budget = Promise.withResolvers(), sentDone = Promise.withResolvers();
   const replied = Promise.withResolvers(), blocked = Promise.withResolvers(), sentUsage = Promise.withResolvers();
   const sentUndo = Promise.withResolvers(), sentSecondDone = Promise.withResolvers();
@@ -85,19 +85,42 @@ async function exercise(t, mode, scenario, config) {
       });
     }
     if (mode.startsWith("slow-done-titles")) {
-      const write = child.stdin.write.bind(child.stdin);
+      const write = child.stdin.write.bind(child.stdin), asked = new Map();
       child.stdin.write = (line, ...rest) => {
         const request = JSON.parse(String(line));
-        if (["status", "status-snapshot"].includes(request.op)) titlePolls.push(request);
+        if (["status", "status-snapshot"].includes(request.op)) titlePolls.push(request), asked.set(request.id, request);
         if (request.op === "done") titleDones.push(request);
         return write(line, ...rest);
       };
+      // A poll counts once its reply names the running check, which the core adds only while done runs. This
+      // reader sees the line before the plugin's does, so the count waits for setImmediate: by then the plugin has
+      // read the line, and its title write has applied or refused the title, as that chain uses only promises.
+      createInterface({ input: child.stdout }).on("line", line => {
+        const reply = JSON.parse(line), request = asked.get(reply.id);
+        if (request && reply.runningCheck) setImmediate(() => { pollReplies.push(request); for (const wake of pollWaiters) wake(); });
+      });
     }
     closed.push(new Promise(resolve => child.once("close", resolve)));
     return child;
   });
   syncBuiltinESMExports();
   const fake = fakeContext(dir, { config });
+  // Ends the next slow reply of that name now (see `hold` in fake-core.mjs), instead of at its fixed time. Each
+  // test holds a name in one core only, so the test and the core count the same waits.
+  const released = new Map();
+  fake.release = name => {
+    const n = released.get(name) ?? 0;
+    released.set(name, n + 1);
+    return writeFile(join(dir, `release-${name}-${n}`), "");
+  };
+  // Resolves once the plugin has handled a check-title poll reply of the session that names the running check, or
+  // when `ended` settles.
+  fake.pollAnswered = (session, ended) => new Promise(resolve => {
+    const look = () => { if (pollReplies.some(request => request.session === session)) resolve(); };
+    pollWaiters.add(look);
+    look();
+    ended.then(resolve, resolve);
+  });
   let cleanup;
   try {
     cleanup = await (await import(pathToFileURL(entry).href)).default.setup(fake.ctx);
@@ -153,6 +176,7 @@ for (const mode of ["slow-done", "slow-done-unbudgeted"]) test(`${mode}: a long 
     assert.equal(next.result.request.op, "next-snapshot");
     assert.ok(performance.now() - started < 2000, "quick calls took more than 2 seconds");
     assert.equal(serveSpawns(), 4);
+    await fake.release("done");
     assert.equal((await done).result.ok, true);
   });
 });
@@ -185,6 +209,7 @@ test("a long done does not hold up why, owner verbs or a child's call end, and a
     const after = traffic().slice(1).flat().find(r => r.op === "tool-after" && r.session === "child-a");
     assert.equal(after?.callId, before.callId);
     assert.ok(!traffic()[0].some(r => r.op === "tool-after"), "tool-after waited behind done");
+    await fake.release("done");
     assert.equal((await done).result.ok, true);
     // An interrupted or failed session reports an aborted turn end, not a plain one.
     for (const [type, session] of [["session.execution.interrupted", "child-a"], ["session.execution.failed", "child-b"]]) {
@@ -262,7 +287,9 @@ for (const mode of ["slow-done-quick-block", "slow-done-unbudgeted-quick-block"]
       void edit.catch(() => {});
       const waited = await Promise.race([edit.then(() => false), new Promise(resolve => setTimeout(() => resolve(true), 100))]);
       assert.equal(waited, true, "a mutating tool passed before the undo event settled");
+      await fake.release("write");
       assert.equal((await write).decision, "allow");
+      await fake.release("done");
       assert.equal((await done).result.ok, true);
       assert.equal((await edit).decision, "allow");
       heldNext.release();
@@ -358,6 +385,7 @@ test("snapshots retry replacement and older cores refuse without bypassing pendi
       void edit.catch(() => {});
       const waited = await Promise.race([edit.then(() => false), new Promise(resolve => setTimeout(() => resolve(true), 100))]);
       assert.equal(waited, true, "a mutating tool passed before the undo event settled");
+      await fake.release("done");
       assert.equal((await done).result.ok, true);
       assert.equal((await edit).decision, "allow");
       heldNext.release();
@@ -412,6 +440,7 @@ test("a later queued done keeps snapshots read-only when the first done returns"
     await budget;
     const second = fake.drive({ session: "second", args: { action: "done", run } });
     await sentSecond;
+    await fake.release("done");
     assert.equal((await first).result.ok, true);
     const [next, status] = await Promise.all([
       fake.drive({ args: { action: "next", run } }),
@@ -419,6 +448,7 @@ test("a later queued done keeps snapshots read-only when the first done returns"
     ]);
     assert.equal(next.result.request.op, "next-snapshot");
     assert.equal(status.result.request.op, "status-snapshot");
+    await fake.release("done");
     assert.equal((await second).result.ok, true);
   });
 });
@@ -433,7 +463,9 @@ test("next does not dispatch when a different active run has a same-run done que
     const earlyFirst = first.then(() => assert.fail("the first done returned before the next snapshot"));
     const next = await Promise.race([fake.drive({ args: { action: "next", run: queuedRun } }), earlyFirst]);
     assert.equal(next.result.request.op, "next-snapshot");
+    await fake.release("done");
     assert.equal((await first).result.ok, true);
+    await fake.release("done");
     assert.equal((await second).result.ok, true);
   });
 });
@@ -458,7 +490,10 @@ test("a queued operation does not shorten a budgeted done", async t => {
 
 test("a long done shows the running check in the title, and its reply restores the title", async t => {
   await exercise(t, "slow-done-titles", async fake => {
-    const done = await fake.drive({ args: { action: "done" } });
+    const running = fake.drive({ args: { action: "done" } });
+    await fake.pollAnswered("s-1", running);
+    await fake.release("done");
+    const done = await running;
     assert.equal(done.result.ok, true);
     const titles = (await fake.drive({ kind: "session-updates" })).map(update => update.title);
     assert.ok(titles.length >= 2, JSON.stringify(titles));
@@ -486,8 +521,12 @@ test("a cancelled done ends its core through cancel, and the next call starts a 
 
 test("a stop that ends a running done restarts the core, keeps the armed wakes, and the next call starts a new core at once", async t => {
   await exercise(t, "slow-done-stop", async (fake, budget, serveSpawns) => {
-    const aborted = [];
+    const aborted = [], nudged = Promise.withResolvers();
     fake.ctx.session.abort = async input => { aborted.push(input.sessionID); };
+    for (const name of ["prompt", "synthetic"]) {
+      const deliver = fake.ctx.session[name];
+      fake.ctx.session[name] = async input => { await deliver(input); if (input.text === "Queued turn answered.") nudged.resolve(); };
+    }
     // The core arms a wake for this turn end. It must reach the new core after the restart.
     assert.deepEqual(await fake.drive({ kind: "turn", session: "main" }), []);
     const done = fake.drive({ session: "main", args: { action: "done" } });
@@ -503,7 +542,8 @@ test("a stop that ends a running done restarts the core, keeps the armed wakes, 
     assert.equal(status.result.ok, true);
     assert.equal(serveSpawns(), spawned + 1);
     assert.ok(performance.now() - started < 2000, "the next call waited for the core");
-    await new Promise(resolve => setTimeout(resolve, 2000));
+    // The armed wake is due 1.5 s after the turn end; wait at most 2 s for its nudge.
+    await Promise.race([nudged.promise, new Promise(resolve => setTimeout(resolve, 2000))]);
     const prompts = await fake.drive({ kind: "prompts" });
     assert.ok(prompts.some(prompt => prompt.text === "Queued turn answered."), JSON.stringify(prompts));
   });
@@ -521,7 +561,10 @@ test("check polls reject another run, call, session or an unqualified snapshot",
     { name: "child", mode: "slow-done-titles-child", run, expected: [] },
   ]) {
     await exercise(t, row.mode, async (fake, _signal, _spawns, _unused, polls) => {
-      const done = await fake.drive({ args: { action: "done", ...(row.run ? { run: row.run } : {}) } });
+      const running = fake.drive({ args: { action: "done", ...(row.run ? { run: row.run } : {}) } });
+      await fake.pollAnswered("s-1", running);
+      await fake.release("done");
+      const done = await running;
       assert.equal(done.result.ok, true, row.name);
       assert.ok(polls().length > 0, row.name);
       assert.ok(polls().every(request => request.run === row.run), row.name);
@@ -537,6 +580,9 @@ test("check polls reject another run, call, session or an unqualified snapshot",
     assert.ok(polls().some(request => request.session === "root-a"), "active run was polled");
     assert.ok(!polls().some(request => request.session === "root-b"), "queued run was polled");
     assert.equal(await fake.drive({ kind: "current-title", session: "root-b" }), undefined, "queued run");
+    await fake.release("done");
+    await fake.pollAnswered("root-b", second);
+    await fake.release("done");
     await Promise.all([first, second]);
     assert.ok(polls().some(request => request.session === "root-b"), "second run was polled once active");
     const ids = dones().map(request => request.checkCallId);
@@ -566,6 +612,7 @@ test("a slow turn-ended does not hold up tool checks or status", async t => {
     assert.equal(state.result.ok, true);
     assert.ok(performance.now() - started < 2000, "quick calls took more than 2 seconds");
     assert.equal(serveSpawns(), 2);
+    await fake.release("turn-ended");
     assert.equal((await replied).ok, true);
     await ended;
   });
