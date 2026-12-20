@@ -660,11 +660,10 @@ fn related_opt_in_cases() {
     })
     .to_string();
     std::fs::write(s.top.join(".adlc/config.json"), &settings).unwrap();
-    evidence_repo::write_executable(
-        &s.top.join("cargo"),
-        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> .git/related-runs\nif [ -f .git/related-fail ]; then exit 1; fi\nprintf '%s\\n' 'running 1 test' 'test missing ... ok' 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s'\n",
-        0o755,
-    );
+    // `tree` prints the package listings that `.git/tree-mode` names, or fails without it.
+    // With `features`, the related same-build listing has a line of its own.
+    let cargo = "#!/bin/sh\nif [ \"$1\" = tree ]; then\n  mode=$(cat .git/tree-mode 2>/dev/null) || exit 1\n  case \"$mode $*\" in features*'{f}'*' -p '*) echo 'shipping v0.0.0 (extra)' ;; esac\n  echo 'shipping v0.0.0'\n  exit 0\nfi\nprintf '%s\\n' \"$*\" >> .git/related-runs\nif [ -f .git/related-fail ]; then exit 1; fi\nprintf '%s\\n' 'running 1 test' 'test missing ... ok' 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s'\n";
+    evidence_repo::write_executable(&s.top.join("cargo"), cargo, 0o755);
     evidence_repo::write_executable(
         &s.top.join("check-appendix"),
         "#!/bin/sh\ntouch .git/appendix-ran\n",
@@ -719,16 +718,76 @@ fn related_opt_in_cases() {
     )
     .unwrap();
     s.spec("./check-appendix", &support::file_check("Cargo.lock"));
-    let _ = std::fs::remove_file(s.top.join(".git/related-runs"));
-    let _ = std::fs::remove_file(s.top.join(".git/appendix-ran"));
-    for verdict in [steps::build(&ctx), steps::static_checks(&ctx)] {
-        let Verdict::Refused { code, .. } = verdict else {
-            panic!("expected a related-test handoff, got {verdict:?}");
-        };
-        assert_eq!(code, "related-tests-needed");
-        assert!(!s.top.join(".git/related-runs").exists());
-        assert!(!s.top.join(".git/appendix-ran").exists());
+    // Each row: the package listings, another changed file, and the command that `build`
+    // runs, or `None` when the core asks an agent and runs nothing.
+    type Row<'a> = (&'a str, Option<&'a str>, Option<&'a str>, Option<&'a str>);
+    let rows: [Row; 4] = [
+        ("a listing that fails", None, None, None),
+        (
+            "a changed file of no pack",
+            Some("same"),
+            Some("notes.md"),
+            None,
+        ),
+        (
+            "a related build with other features",
+            Some("features"),
+            None,
+            None,
+        ),
+        ("one package", Some("same"), None, Some("test -p shipping")),
+    ];
+    for (name, mode, other, expected) in rows {
+        match mode {
+            Some(mode) => std::fs::write(s.top.join(".git/tree-mode"), mode).unwrap(),
+            None => {
+                let _ = std::fs::remove_file(s.top.join(".git/tree-mode"));
+            }
+        }
+        if let Some(other) = other {
+            std::fs::write(s.top.join(other), "Synthetic notes.\n").unwrap();
+        }
+        let _ = std::fs::remove_file(s.top.join(".git/related-runs"));
+        let _ = std::fs::remove_file(s.top.join(".git/appendix-ran"));
+        match expected {
+            None => {
+                for verdict in [steps::build(&ctx), steps::static_checks(&ctx)] {
+                    let Verdict::Refused { code, .. } = verdict else {
+                        panic!("{name}: expected a related-test handoff, got {verdict:?}");
+                    };
+                    assert_eq!(code, "related-tests-needed", "{name}");
+                    assert!(!s.top.join(".git/related-runs").exists(), "{name}");
+                    assert!(!s.top.join(".git/appendix-ran").exists(), "{name}");
+                }
+            }
+            Some(expected) => {
+                let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+                assert_eq!(steps::build(&ctx), Verdict::Pass, "{name}");
+                assert_eq!(
+                    std::fs::read_to_string(s.top.join(".git/related-runs"))
+                        .unwrap()
+                        .trim(),
+                    expected,
+                    "{name}"
+                );
+                assert!(s.top.join(".git/appendix-ran").exists(), "{name}");
+                let record = steps::statement_related_tests(&s.state, "build", &tree)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(record["source"], "deterministic", "{name}");
+                assert_eq!(
+                    record["commands"][0]["command"],
+                    format!("./cargo {expected}")
+                );
+                assert_eq!(record["commands"][0]["tests"][0]["path"], "tests/new.rs");
+            }
+        }
+        if let Some(other) = other {
+            std::fs::remove_file(s.top.join(other)).unwrap();
+        }
     }
+    let _ = std::fs::remove_file(s.top.join(".git/tree-mode"));
+    let _ = std::fs::remove_file(s.top.join(".git/related-runs"));
     std::fs::remove_file(s.top.join("src/implementation.rs")).unwrap();
     s.spec(
         &support::file_check("Cargo.toml"),
@@ -739,6 +798,41 @@ fn related_opt_in_cases() {
     unchanged.built_tree = Some(tree);
     assert_eq!(steps::static_checks(&unchanged), Verdict::Pass);
     assert!(!s.top.join(".git/related-runs").exists());
+
+    // A test of test-first in an inline test module of a source file: the core lists that
+    // source file under the package command, so it asks no agent.
+    let inline = Scenario::new("related-inline-module", true, "./cargo test");
+    std::fs::write(inline.top.join(".adlc/config.json"), &settings).unwrap();
+    evidence_repo::write_executable(&inline.top.join("cargo"), cargo, 0o755);
+    support::commit(&inline.top);
+    changes::record_base(&inline.top, &inline.state).unwrap();
+    std::fs::write(inline.top.join(".git/related-fail"), "1").unwrap();
+    let source = std::fs::read_to_string(inline.top.join("src/lib.rs")).unwrap();
+    std::fs::write(
+        inline.top.join("src/lib.rs"),
+        format!("{source}\n#[cfg(test)]\nmod inline_tests {{\n    #[test]\n    fn missing() {{\n        panic!(\"missing behaviour\");\n    }}\n}}\n"),
+    )
+    .unwrap();
+    assert_eq!(steps::test_first(&inline.ctx()), Verdict::Pass);
+    support::commit(&inline.top);
+    let mut ctx = inline.ctx();
+    ctx.frozen_at = Some(support::git(&inline.top, &["rev-parse", "HEAD"]));
+    let tree = support::git(&inline.top, &["rev-parse", "HEAD^{tree}"]);
+    std::fs::remove_file(inline.top.join(".git/related-fail")).unwrap();
+    std::fs::write(inline.top.join(".git/tree-mode"), "same").unwrap();
+    let _ = std::fs::remove_file(inline.top.join(".git/related-runs"));
+    assert_eq!(steps::build(&ctx), Verdict::Pass);
+    assert_eq!(
+        std::fs::read_to_string(inline.top.join(".git/related-runs"))
+            .unwrap()
+            .trim(),
+        "test -p shipping"
+    );
+    let record = steps::statement_related_tests(&inline.state, "build", &tree)
+        .unwrap()
+        .unwrap();
+    assert_eq!(record["source"], "deterministic");
+    assert_eq!(record["commands"][0]["tests"][0]["path"], "src/lib.rs");
 }
 
 #[cfg(unix)]

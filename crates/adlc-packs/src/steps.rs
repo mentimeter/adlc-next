@@ -3959,7 +3959,7 @@ fn selected_from_plan(
             )));
         }
     }
-    narrow_commands_only(ctx, &plan.commands)?;
+    narrow_commands_only(ctx, &plan.commands, deterministic)?;
     let mut commands = plan.commands.iter();
     let first = commands.next().expect("nonempty selection checked above");
     let paths = |command: &crate::related_plan::PlannedCommand| {
@@ -4038,19 +4038,28 @@ fn command_identity(text: &str) -> Option<Vec<(String, bool)>> {
 }
 
 /// Refuse a selected command that is broad, cannot be parsed, or runs a program that the
-/// selection rules refuse ("Related test selection").
+/// selection rules refuse ("Related test selection"). With `core`, the core selected the
+/// commands itself, so a Rust package command that runs only packages that a configured
+/// command tests is not broad (contract §11.1, "Rust changes").
 fn narrow_commands_only(
     ctx: &Ctx,
     commands: &[crate::related_plan::PlannedCommand],
+    core: bool,
 ) -> Result<(), PackError> {
     let configured = config::test_commands(ctx.top, config::At::Run(ctx.run_dir))?;
+    let packs = manifest::builtin()?;
     for command in commands {
         let words = command_identity(&command.command)
             .ok_or_else(|| invalid_selection("The selected command cannot be parsed."))?;
-        if configured
-            .iter()
-            .any(|base| command_identity(base).as_ref() == Some(&words))
-            || known_broad_runner(&command.command)
+        let packages = core
+            && configured.iter().any(|base| {
+                crate::mutation::related::package_subset(ctx.top, packs, base, &command.command)
+            });
+        if !packages
+            && (configured
+                .iter()
+                .any(|base| command_identity(base).as_ref() == Some(&words))
+                || known_broad_runner(&command.command))
         {
             return Err(invalid_selection(format!(
                 "The selected command `{}` is a broad test command.",
@@ -4069,6 +4078,7 @@ pub(crate) fn recheck_saved_selection(
     ctx: &Ctx,
     tree: &str,
     commands: &[crate::related_plan::PlannedCommand],
+    core: bool,
 ) -> Result<(), PackError> {
     if commands.is_empty() {
         return Err(invalid_selection("The saved selection has no commands."));
@@ -4093,7 +4103,7 @@ pub(crate) fn recheck_saved_selection(
             )));
         }
     }
-    narrow_commands_only(ctx, commands)?;
+    narrow_commands_only(ctx, commands, core)?;
     let base = changes::base(ctx.run_dir)?;
     let words: Vec<&str> = commands.iter().map(|c| c.command.as_str()).collect();
     agent_selected_scripts(ctx, &base, &words)
@@ -4472,19 +4482,31 @@ fn deterministic_related_plan(
         .filter(|path| !path.starts_with(".adlc/changes/"))
         .cloned()
         .collect();
-    if files.is_empty()
-        || files.iter().any(|path| {
-            !ctx.top.join(path).is_file() || !crate::test_data::is_test_or_data(packs, &data, path)
-        })
-    {
+    if files.is_empty() {
         return Err(related_tests_needed());
     }
+    let tests_only = files.iter().all(|path| {
+        ctx.top.join(path).is_file() && crate::test_data::is_test_or_data(packs, &data, path)
+    });
     for file in frozen.files() {
         if file.sha256 != "deleted" && !files.contains(&file.path) {
             files.push(file.path.clone());
         }
     }
-    let commands = narrowed_test_commands(ctx, &files)?;
+    // A test change that the pack cannot narrow, such as a shared support module, can still
+    // run its whole Rust packages.
+    let commands = match tests_only.then(|| narrowed_test_commands(ctx, &files)) {
+        Some(Ok(commands)) => commands,
+        _ => {
+            let required: Vec<String> = frozen
+                .files()
+                .iter()
+                .filter(|file| file.sha256 != "deleted")
+                .map(|file| file.path.clone())
+                .collect();
+            package_test_commands(ctx, packs, &data, &files, &required)?
+        }
+    };
     let tree = adlc_evidence::subject(ctx.top, "HEAD", None)
         .map_err(|error| PackError::new(error.message, error.next))?
         .git_tree;
@@ -4493,6 +4515,74 @@ fn deterministic_related_plan(
         commands,
         uncertainty: None,
     })
+}
+
+/// The reason of a command that the core selects for changed Rust source files.
+const PACKAGE_REASON: &str = "changed Rust packages and the tested packages that depend on them";
+
+/// For each selected configured command, the one command that runs every test of it that can
+/// reach the changed Rust files `files`: their packages and the tested packages that depend on
+/// them (contract §11.1, "Rust changes"). Each command lists the test files that its scope
+/// covers: test and test data files, and the files of test-first in `required`, such as a
+/// source file whose inline test module test-first changed. Any file or command that the pack cannot resolve gives
+/// [`related_tests_needed`].
+fn package_test_commands(
+    ctx: &Ctx,
+    packs: &[crate::manifest::Pack],
+    data: &crate::test_data::TestData,
+    files: &[String],
+    required: &[String],
+) -> Result<Vec<crate::related_plan::PlannedCommand>, PackError> {
+    let selected = selected_test(ctx.top, ctx.run_dir, files)?;
+    let mut commands: Vec<crate::related_plan::PlannedCommand> = Vec::new();
+    for (base, scope) in selected.runs() {
+        let covered: Vec<String> = files
+            .iter()
+            .filter(|path| {
+                scope.as_ref().is_none_or(|patterns| {
+                    patterns
+                        .iter()
+                        .any(|pattern| adlc_paths::glob::matches(pattern, path))
+                })
+            })
+            .cloned()
+            .collect();
+        if covered.is_empty() {
+            return Err(related_tests_needed());
+        }
+        let command = crate::mutation::related::package_command(
+            ctx.top,
+            packs,
+            base,
+            &covered,
+            ctx.deadline,
+            &crate::module_paths::package_reaches_outside,
+        )
+        .map_err(|_| related_tests_needed())?;
+        let tests = covered
+            .into_iter()
+            .filter(|path| {
+                ctx.top.join(path).is_file()
+                    && (required.contains(path)
+                        || crate::test_data::is_test_or_data(packs, data, path))
+            })
+            .map(|path| crate::related_plan::PlannedTest { path, name: None });
+        match commands.iter_mut().find(|kept| kept.command == command) {
+            Some(kept) => {
+                for test in tests {
+                    if !kept.tests.contains(&test) {
+                        kept.tests.push(test);
+                    }
+                }
+            }
+            None => commands.push(crate::related_plan::PlannedCommand {
+                command,
+                reason: PACKAGE_REASON.into(),
+                tests: tests.collect(),
+            }),
+        }
+    }
+    Ok(commands)
 }
 
 /// The pack's narrowed form of each selected configured command for the test files `files`,

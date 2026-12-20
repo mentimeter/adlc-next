@@ -60,6 +60,111 @@ pub(crate) fn manifest_includes(manifest: &Path, text: &str, own: &Path) -> bool
         .any(|value| normalize(&folder.join(value)) == own)
 }
 
+/// Whether the Rust source `text` of `file` can compile or read a file outside `folder`,
+/// the folder of its package (contract §11.1, "Rust changes"). It can when a `path = "…"`
+/// attribute, an `include!`, an `include_str!` or an `include_bytes!` names a path that,
+/// resolved against the folder of `file`, is outside `folder`. A value that is not a plain
+/// literal counts too, except a file in the build output folder. Every path is absolute.
+pub(crate) fn rust_reaches_outside(file: &Path, text: &str, folder: &Path) -> bool {
+    let Some(base) = file.parent() else {
+        return true;
+    };
+    let code = crate::test_imports::code_only(text);
+    let outside = |value: &str| !normalize(&base.join(value)).starts_with(folder);
+    path_values(&code, text, true)
+        .iter()
+        .any(|value| value.is_none_or(outside))
+        || ["include", "include_str", "include_bytes"]
+            .iter()
+            .flat_map(|name| macro_calls(&code, text, name))
+            .any(|include| match include {
+                Include::Literal(value) => outside(value),
+                Include::BuildOutput => false,
+                Include::Unknown => true,
+            })
+}
+
+/// Whether the `Cargo.toml` text `text` of the package in `folder` sets a target `path`, or
+/// the `build` script, outside `folder`. Only the target tables count, and the keys before
+/// the first table, not the `path` of a dependency.
+pub(crate) fn manifest_reaches_outside(folder: &Path, text: &str) -> bool {
+    let mut kept = String::new();
+    let mut target = true;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('[') {
+            let name: String = trimmed
+                .split('#')
+                .next()
+                .unwrap_or("")
+                .chars()
+                .filter(|c| !c.is_whitespace() && !matches!(c, '[' | ']'))
+                .collect();
+            target = matches!(
+                name.as_str(),
+                "lib" | "bin" | "test" | "example" | "bench" | "package"
+            );
+            continue;
+        }
+        if target {
+            // A build script is a target too: read `build = "…"` as a path.
+            match trimmed.strip_prefix("build") {
+                Some(rest) if rest.trim_start().starts_with('=') => {
+                    kept.push_str("path");
+                    kept.push_str(rest);
+                }
+                _ => kept.push_str(line),
+            }
+            kept.push('\n');
+        }
+    }
+    path_values(&kept, &kept, false)
+        .iter()
+        .flatten()
+        .any(|value| !normalize(&folder.join(value)).starts_with(folder))
+}
+
+/// Whether the package in the absolute folder `folder` can compile or read a file outside
+/// it: by its `Cargo.toml` file or by a Rust file in its folder. Nested packages, hidden
+/// folders and `target` are skipped. A file that cannot be read counts.
+pub(crate) fn package_reaches_outside(folder: &Path) -> bool {
+    let Ok(manifest) = std::fs::read_to_string(folder.join("Cargo.toml")) else {
+        return true;
+    };
+    if manifest_reaches_outside(folder, &manifest) {
+        return true;
+    }
+    let mut pending = vec![folder.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return true;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return true;
+            };
+            let path = entry.path();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let Ok(kind) = entry.file_type() else {
+                return true;
+            };
+            if kind.is_dir() {
+                let nested = path.join("Cargo.toml").exists();
+                if !name.starts_with('.') && name != "target" && !nested {
+                    pending.push(path);
+                }
+            } else if name.ends_with(".rs")
+                && std::fs::read_to_string(&path)
+                    .map_or(true, |text| rust_reaches_outside(&path, &text, folder))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// `path` without `.` parts, and with each `..` part taking away the part before it.
 pub(crate) fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
@@ -156,7 +261,12 @@ enum Include<'a> {
 /// Each `include!` call in the code `code` of `text` (see [`path_values`]). Text such as
 /// `include!` in prose, with no delimiter after the `!`, is no call.
 fn includes<'a>(code: &str, text: &'a str) -> Vec<Include<'a>> {
-    words(code, "include")
+    macro_calls(code, text, "include")
+}
+
+/// Each call of the macro `name` in the code `code` of `text`, as [`includes`] reads it.
+fn macro_calls<'a>(code: &str, text: &'a str, name: &'a str) -> Vec<Include<'a>> {
+    words(code, name)
         .filter_map(|end| {
             let bang = after_spaces(code, end);
             code[bang..].strip_prefix('!')?;

@@ -79,6 +79,9 @@ Commit the file before you start a run.
 - `test.selection` is optional. The default, `"configured"`, runs the test commands above at `build`. With
   `"selection": "related"`, `build` runs only the tests that relate to the change:
   - When the change touches only tests, the core limits the configured commands to those test files itself.
+  - When the change touches only Rust files, the core runs the changed packages and the tested packages that depend
+    on them. These are the tests of the configured commands that link the change, run a program built from it, or name a
+    changed file by its path.
   - Otherwise an agent reads the change and returns a plan of test commands, each with a reason. This asks you
     nothing and spends no try.
   - `build` never falls back to the whole test suite. A failed selected test is a real failure, with no rerun.

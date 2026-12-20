@@ -286,6 +286,11 @@ pub(crate) struct DependentsPlan {
     pub each: Vec<String>,
     /// The kept options at the end of the related command, which stay last.
     pub keep: Vec<String>,
+    /// The manifest file name of a package, and the pack's signs that the test command builds
+    /// a program of the package.
+    pub manifest: String,
+    pub program_paths: Vec<String>,
+    pub program_tables: Vec<String>,
 }
 
 impl Planned {
@@ -415,14 +420,17 @@ fn plan_file(
     let dependents = rule
         .dependents
         .as_ref()
-        .filter(|_| rule.package.is_some())
-        .map(|dependents| {
+        .zip(rule.package.as_ref())
+        .map(|(dependents, package)| {
             Some(DependentsPlan {
                 package: value.clone(),
                 roots: render(&dependents.roots, &all)?,
                 dependents: render(&dependents.args, &all)?,
                 each: dependents.each.clone(),
                 keep: keep.clone(),
+                manifest: package.manifest.clone(),
+                program_paths: dependents.program_paths.clone(),
+                program_tables: dependents.program_tables.clone(),
             })
         })
         .map_or(Some(None), |plan| plan.map(Some))
@@ -864,18 +872,14 @@ fn names(lines: &BTreeSet<String>) -> Option<BTreeSet<String>> {
         .collect()
 }
 
-/// The plan with every tested package that depends on the file's package added, so the
-/// related command runs every tested package whose tests link the mutated code. Any failed
-/// or unclear listing gives none, so the mutant runs the selected command.
-fn with_dependents(
+/// The tested packages that depend on the plan's package, the package itself included. Any
+/// failed or unclear listing gives none. `all` is true when they are every tested package.
+fn tested_dependents(
     top: &Path,
-    plan: &Planned,
+    found: &DependentsPlan,
     deadline: Instant,
     outputs: &mut Outputs,
-) -> Option<Planned> {
-    let Some(found) = &plan.dependents else {
-        return Some(plan.clone());
-    };
+) -> Option<(BTreeSet<String>, bool)> {
     let mut list = |command: &str| {
         outputs
             .entry((command.to_owned(), None))
@@ -889,14 +893,20 @@ fn with_dependents(
     if !roots.contains(&found.package) || !dependents.contains(&found.package) {
         return None;
     }
-    let tested: BTreeSet<_> = dependents.intersection(&roots).collect();
-    // The selected command already runs exactly these packages, so a related run would only
-    // add a baseline.
-    if tested.len() == roots.len() {
-        return None;
-    }
+    let tested: BTreeSet<String> = dependents.intersection(&roots).cloned().collect();
+    let all = tested.len() == roots.len();
+    Some((tested, all))
+}
+
+/// The plan with `names` added as packages, before the kept options of its command and of
+/// its related same-build commands.
+fn with_packages<'a>(
+    plan: &Planned,
+    found: &DependentsPlan,
+    names: impl IntoIterator<Item = &'a String>,
+) -> Option<Planned> {
     let mut added = Vec::new();
-    for name in tested {
+    for name in names {
         if *name == found.package {
             continue;
         }
@@ -923,6 +933,244 @@ fn with_dependents(
         }
     }
     Some(plan)
+}
+
+/// The plan with every tested package that depends on the file's package added, so the
+/// related command runs every tested package whose tests link the mutated code. Any failed
+/// or unclear listing gives none, so the mutant runs the selected command.
+fn with_dependents(
+    top: &Path,
+    plan: &Planned,
+    deadline: Instant,
+    outputs: &mut Outputs,
+) -> Option<Planned> {
+    let Some(found) = &plan.dependents else {
+        return Some(plan.clone());
+    };
+    let (tested, all) = tested_dependents(top, found, deadline, outputs)?;
+    // The selected command already runs exactly these packages, so a related run would only
+    // add a baseline.
+    if all {
+        return None;
+    }
+    with_packages(plan, found, &tested)
+}
+
+/// The one command that runs every test of the selected command that can reach the source
+/// `files`: the packages of the files and every tested package that depends on them, or
+/// every tested package when one of those packages builds a program (contract §11.1,
+/// "Related test selection"). Its same-build checks must pass first. Any file or listing
+/// that the core cannot read gives why.
+pub(crate) fn package_command(
+    top: &Path,
+    packs: &[Pack],
+    selected: &str,
+    files: &[String],
+    deadline: Instant,
+    reaches_outside: &dyn Fn(&Path) -> bool,
+) -> Result<String, Why> {
+    let words = words(selected).map_err(|_| UNSAFE_WORD)?;
+    let program = words
+        .iter()
+        .position(|word| !word.assignment_ok)
+        .ok_or(NO_FORM)?;
+    let mut outputs = BTreeMap::new();
+    let mut packages = BTreeSet::new();
+    // The plan of each package of the files, by name. The first one renders the command.
+    let mut plans = BTreeMap::new();
+    for file in files {
+        let pack = packs
+            .iter()
+            .find(|pack| pack.owns(file))
+            .ok_or("no pack owns the file")?;
+        let plan = plan_file(top, pack, file, &words, program, None)?;
+        let found = plan
+            .dependents
+            .as_ref()
+            .filter(|_| !plan.same_build.is_empty())
+            .ok_or(NO_FORM)?;
+        // A failed or unclear listing reads as one that fails (contract, "Mutation: related
+        // tests").
+        let (tested, _) = tested_dependents(top, found, deadline, &mut outputs)
+            .ok_or("the package listings name no smaller set of tests than the selected command")?;
+        packages.extend(tested);
+        plans.entry(found.package.clone()).or_insert(plan);
+    }
+    let first = plans.into_values().next().ok_or(NO_FORM)?;
+    let found = first.dependents.as_ref().ok_or(NO_FORM)?;
+    // A test of another tested package can run a program that this build makes from the
+    // change. So a program among these packages keeps every tested package.
+    let roots = outputs
+        .get(&(found.roots.clone(), None))
+        .cloned()
+        .flatten()
+        .ok_or(NO_FORM)?;
+    let every = names(&roots).ok_or(NO_FORM)?;
+    // A tested package that the command leaves out can still compile or read a changed file
+    // by a path outside its own folder. So such a package keeps every tested package too.
+    if packages.iter().any(|name| {
+        package_folder(top, &roots, name).is_none_or(|dir| builds_programs(&dir, found))
+    }) || every
+        .difference(&packages)
+        .any(|name| package_folder(top, &roots, name).is_none_or(|dir| reaches_outside(&dir)))
+    {
+        packages = every;
+    }
+    let plan = with_packages(&first, found, &packages).ok_or(UNSAFE_WORD)?;
+    if !plan
+        .same_build
+        .iter()
+        .all(|same| same_build(top, same, deadline, &mut outputs))
+    {
+        return Err("the related command builds other features than the selected command");
+    }
+    Ok(plan.command)
+}
+
+/// The folder of the package `name` from the line that a listing prints for it,
+/// `<name> v<version> (<folder>)`. A folder outside `top`, or any other line, gives none.
+fn package_folder(top: &Path, lines: &BTreeSet<String>, name: &str) -> Option<PathBuf> {
+    let line = lines
+        .iter()
+        .find(|line| line.split_whitespace().next() == Some(name))?;
+    let line = line.trim_end();
+    let folder = line[line.rfind(" (")? + 2..].strip_suffix(')')?;
+    let folder = Path::new(folder).canonicalize().ok()?;
+    folder
+        .starts_with(top.canonicalize().ok()?)
+        .then_some(folder)
+}
+
+/// True when the test command builds a program of the package in `dir`: a path or a manifest
+/// line that the pack names is there. A pack that names neither, or a manifest that cannot be
+/// read, counts as one.
+fn builds_programs(dir: &Path, found: &DependentsPlan) -> bool {
+    let Ok(manifest) = fs::read_to_string(dir.join(&found.manifest)) else {
+        return true;
+    };
+    // A line counts without its comment and its spaces, so `[[ name ]] # note` is
+    // `[[name]]`. Before the first table, a `name = […]` key is the same table inline.
+    let compact = |line: &str| -> String {
+        line.split('#')
+            .next()
+            .unwrap_or("")
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect()
+    };
+    let tables: Vec<String> = found.program_tables.iter().map(|t| compact(t)).collect();
+    let keys: Vec<String> = tables
+        .iter()
+        .filter_map(|table| {
+            Some(format!(
+                "{}=",
+                table.strip_prefix("[[")?.strip_suffix("]]")?
+            ))
+        })
+        .collect();
+    let mut top_level = true;
+    (found.program_paths.is_empty() && found.program_tables.is_empty())
+        || found
+            .program_paths
+            .iter()
+            .any(|path| dir.join(path).exists())
+        || manifest.lines().map(compact).any(|line| {
+            top_level &= !line.starts_with('[');
+            tables.contains(&line) || (top_level && keys.iter().any(|key| line.starts_with(key)))
+        })
+}
+
+/// True when `command` is the package form of the pack's related form with a package for the
+/// configured command `base`: the same words before the runner, one or more packages, and the
+/// kept options of `base` at the end. Each package must be one that `base` tests by its own
+/// words: a `-p` name, any name with `--workspace`, or the root package when `base` names
+/// no package. So the command runs no test that `base` would not run.
+pub(crate) fn package_subset(top: &Path, packs: &[Pack], base: &str, command: &str) -> bool {
+    let (Ok(base_words), Ok(candidate)) = (words(base), words(command)) else {
+        return false;
+    };
+    let Some(program) = base_words.iter().position(|word| !word.assignment_ok) else {
+        return false;
+    };
+    packs.iter().any(|pack| {
+        let Some((start, rule, None, trailing)) = form(pack, &base_words[program..]) else {
+            return false;
+        };
+        let (Some(_), Some(found), Some(options)) =
+            (&rule.package, &rule.dependents, &rule.options)
+        else {
+            return false;
+        };
+        if found.each.is_empty() {
+            return false;
+        }
+        // The packages that the configured command tests by its own words.
+        let tail = &base_words[program + start + rule.ends_with.len()..];
+        let mut named = BTreeSet::new();
+        let mut every = false;
+        let mut tail = tail.iter();
+        while let Some(word) = tail.next() {
+            if options.select.contains(&word.text) {
+                if let Some(name) = tail.next() {
+                    named.insert(name.text.clone());
+                }
+            } else if options.select_all.contains(&word.text) {
+                every = true;
+            }
+        }
+        // Without package words, the runner tests the package of the root manifest.
+        let root = rule
+            .package
+            .as_ref()
+            .filter(|_| named.is_empty() && !every)
+            .and_then(|package| {
+                let path = top.join(&package.manifest);
+                fs::symlink_metadata(&path)
+                    .ok()
+                    .filter(|meta| meta.is_file())?;
+                manifest_value(&fs::read_to_string(path).ok()?, package)
+            });
+        let allowed = |name: &str| every || named.contains(name) || root.as_deref() == Some(name);
+        let texts: Vec<&str> = candidate.iter().map(|word| word.text.as_str()).collect();
+        let prefix: Vec<&str> = base_words[..=program + start]
+            .iter()
+            .map(|word| word.text.as_str())
+            .collect();
+        let Some(mut rest) = texts.strip_prefix(prefix.as_slice()) else {
+            return false;
+        };
+        let mut packages = Vec::new();
+        let mut take = |pattern: &[String], rest: &mut &[&str]| -> bool {
+            if rest.len() < pattern.len() {
+                return false;
+            }
+            for (word, expected) in rest.iter().zip(pattern) {
+                if expected == "{package}" {
+                    if !plain_name(word) {
+                        return false;
+                    }
+                    packages.push((*word).to_owned());
+                } else if word != expected {
+                    return false;
+                }
+            }
+            *rest = &rest[pattern.len()..];
+            true
+        };
+        if !take(&rule.args, &mut rest) {
+            return false;
+        }
+        let keep: Vec<&str> = trailing.keep.iter().map(String::as_str).collect();
+        while rest != keep.as_slice() {
+            if !take(&found.each, &mut rest) {
+                return false;
+            }
+        }
+        let unique: BTreeSet<_> = packages.iter().collect();
+        !packages.is_empty()
+            && unique.len() == packages.len()
+            && packages.iter().all(|name| allowed(name))
+    })
 }
 
 /// The related command for each file whose related baseline passed.
