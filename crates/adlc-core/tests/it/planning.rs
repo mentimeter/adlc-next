@@ -854,11 +854,11 @@ fn planner_brief_preserves_answer_and_check_instructions() {
         "options:[]: suggest free-text answer",
         "noChange:true, specSection:null",
         "Done-when line N: one Check N runnable here",
-        "Core runs the test command; checks add filters.",
+        "Core runs test command; checks add filters.",
         "keep steps/size/tests; append-only signals add steps (unsure:",
         "paths only where asked; others/code/commands below",
         "Under ## Changed tests after Out of scope, list each expected existing test edit",
-        "Decisions: sections changed above ---, else noChange:true, specSection:null; confirms:true needs the answer's words.",
+        "Decisions: sections changed above ---, else noChange:true, specSection:null; confirms:true quotes answer.",
     ] {
         assert!(brief.contains(instruction), "{instruction}: {brief}");
     }

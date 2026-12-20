@@ -15,7 +15,9 @@ Intent: outcome sentence+issue link if any; reason bullets/boundary only if uncl
 Write .adlc/changes/{folder}/spec.md, ticket.json: {ticketShape}
 Core-owned: retroactive/signals/steps/size/tests. Preserve answers exactly. Answered D1: specSection=Intent, not noChange. questions.json:[{id,text,options:[{label,effect}],recommended,reason,scopeOnly?}] (D2+).
 "#,
-    crate::planning::planner_done!()
+    crate::planning::planner_done!(),
+    " ",
+    crate::planning::core_only!()
 );
 
 pub(crate) const REQUEST_BRIEF: &str = concat!(
@@ -31,7 +33,9 @@ Intent: outcome sentence+issue link if any; reason bullets/boundary only if uncl
 Write .adlc/changes/{folder}/spec.md, ticket.json: {ticketShape}
 questions.json:[{id,text,options:[{label,effect}],recommended,reason,scopeOnly?}] (D2+). Core-owned: retroactive/signals/steps/size/tests. Preserve answers exactly.
 "#,
-    crate::planning::planner_done!()
+    crate::planning::planner_done!(),
+    " ",
+    crate::planning::core_only!()
 );
 
 /// Outer None means a normal run. Inner None suppresses dispatch during the core read or question.

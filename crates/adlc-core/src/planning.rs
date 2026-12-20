@@ -14,7 +14,7 @@ use adlc_ticket::{
 
 macro_rules! standard_questions {
     () => {
-        "Ask per concern (conflict, relied-on behavior change, unsafe work, hidden scope/risk): name file and behavior; 2–3 options: keep behavior, follow request, smaller change. Recommend existing behavior unless explicitly changed, never unsafe work. Recommend one option verbatim; one-line reason; options:[]: suggest free-text answer. effect: user impact+keys; no(Recommended)-in-labels; scopeOnly:true if only scope; single-answer: don't ask."
+        "Ask per concern (conflict, relied-on behavior change, unsafe work, hidden scope/risk): name file and behavior; 2–3 options: keep behavior, follow request, smaller change. Recommend existing behavior unless explicitly changed, never unsafe work. Recommend one option verbatim; one-line reason; options:[]: suggest free-text answer. effect: user impact+keys; no(Recommended)-in-labels; scopeOnly:true if scope-only; single-answer: don't ask."
     };
 }
 pub(crate) use standard_questions;
@@ -23,7 +23,7 @@ pub(crate) use standard_questions;
 /// about it (contract §4, "Concerns about the request").
 macro_rules! settled_choice {
     () => {
-        " Request-settled options: don't ask."
+        " Request-settled: don't ask."
     };
 }
 
@@ -37,6 +37,14 @@ macro_rules! asked_route {
 
 /// How the planner hands in its files (contract §4, "The commit flow"): it commits and calls
 /// `done` itself, so a refusal costs the main agent no turn.
+/// The planner form of [`adlc_review::core_only`]: the planner briefs are at their word limit.
+macro_rules! core_only {
+    () => {
+        "Core packets only; ignore other agent lifecycles; no evidence files."
+    };
+}
+pub(crate) use core_only;
+
 macro_rules! planner_done {
     () => {
         "Commit .adlc/changes/{folder}, call done, fix refusals."
@@ -224,10 +232,12 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
 }
 
 const BRIEF: &str = concat!(
-    r#"Read request verbatim in `{requestFile}` first.
-Write .adlc/changes/{folder}/ticket.json and spec.md. questions.json: [{id,text,options≤4:[{label≤5words,effect}],recommended,reason,scopeOnly?,multiple?,askedByAgent?,earlierAnswer?}] (D1/D2/…). Preserve answers exactly. Decisions: sections changed above ---, else noChange:true, specSection:null; confirms:true needs the answer's words.
+    r#"Read request verbatim in `{requestFile}`.
+Write .adlc/changes/{folder}/ticket.json+spec.md. questions.json: [{id,text,options≤4:[{label≤5words,effect}],recommended,reason,scopeOnly?,multiple?,askedByAgent?,earlierAnswer?}] (D1/D2/…). Preserve answers exactly. Decisions: sections changed above ---, else noChange:true, specSection:null; confirms:true quotes answer.
 "#,
     planner_done!(),
+    " ",
+    core_only!(),
     r#"
 Fill <placeholders>; keep steps/size/tests; append-only signals add steps (unsure:{"id":"unclear-request","from":"request","reason":"<why>"}).
 {ticketShape}
@@ -236,7 +246,7 @@ Fill <placeholders>; keep steps/size/tests; append-only signals add steps (unsur
     settled_choice!(),
     build_route!(),
     r#"
-Above ---: plain words, paths only where asked; others/code/commands below. Roles: config names (`verifier`)/glossary. Intent: outcome+issue link. {textLimits} Links: line+status; Changes: files+mechanism+`Check N`/`No check: <why>`, no code; Test plan skips Changed tests. Done-when line N: one Check N runnable here; each distinct+self-contained. Core runs the test command; checks add filters. Absence-only? Test retained behavior. Don't test docs. Behavior unchanged? Behavior choices: `- No new test: <reason>`. Checks: tracked tests/scripts/files, not run-folder fixtures; quotes allowed; pipes/redirects/`;`/`&&`/`$` need scripts. Skip empty sections.
+Above ---: plain words, paths only where asked; others/code/commands below. Roles: config names (`verifier`)/glossary. Intent: outcome+issue link. {textLimits} Links: line+status; Changes: files+mechanism+`Check N`/`No check: <why>`, no code; Test plan skips Changed tests. Done-when line N: one Check N runnable here, distinct+self-contained. Core runs test command; checks add filters. Absence-only? Test retained behavior. Don't test docs. Behavior unchanged? Behavior choices: `- No new test: <reason>`. Checks: tracked tests/scripts/files, not run-folder fixtures; quotes allowed; pipes/redirects/`;`/`&&`/`$`: scripts. Skip empty sections.
 "#,
     spec_order!(),
     r#"
@@ -272,7 +282,9 @@ Keep one distinct Check N under ### Checks per Done-when line. Absence-only? Tes
     spec_order!(),
     r#"
 "#,
-    planner_done!()
+    planner_done!(),
+    " ",
+    core_only!()
 );
 
 const EXISTING_CHANGE_BRIEF: &str = concat!(
@@ -287,7 +299,9 @@ One distinct, runnable Check N per Done-when line under ### Checks; other paths,
     spec_order!(),
     r#"
 "#,
-    planner_done!()
+    planner_done!(),
+    " ",
+    core_only!()
 );
 
 /// An issue brief without links.
@@ -504,7 +518,7 @@ pub(crate) fn commit_paths_next(folder: &str, paths: &[String]) -> String {
 }
 
 /// A path as one shell word: plain when it holds only safe characters, else single-quoted.
-fn quote_path(path: &str) -> String {
+pub(crate) fn quote_path(path: &str) -> String {
     if !path.is_empty()
         && path
             .chars()

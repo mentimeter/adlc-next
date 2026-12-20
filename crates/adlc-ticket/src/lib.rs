@@ -1,6 +1,7 @@
 //! Ticket, spec and approval checks, independent of the workflow engine.
 pub mod approval;
 mod diff;
+mod evidence_files;
 pub mod json;
 pub mod owner_words;
 mod pattern;

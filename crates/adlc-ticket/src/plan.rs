@@ -205,6 +205,7 @@ fn draft(
                 problems.extend(spec.check_repeated());
                 problems.extend(spec.check_changed_files());
                 problems.extend(check_ignored_changes(top, &spec));
+                problems.extend(crate::evidence_files::check(top, &spec, ticket.as_ref()));
             }
             problems.extend(errors);
             Some(spec)
