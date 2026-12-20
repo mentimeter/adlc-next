@@ -784,8 +784,7 @@ impl CommandRunner<'_> {
             return Ok(Some(RunResult::Failed));
         }
         let killed = matches!(ran.exit, Exit::Code(code) if code != 0)
-            && test_report::vitest_failed_files(&ran.tail)
-                .is_some_and(|files| files.len() == 1 && files.contains(&recheck.file));
+            && test_report::only_failed_file(&ran.tail, &recheck.file);
         if !killed {
             return Ok(None);
         }
