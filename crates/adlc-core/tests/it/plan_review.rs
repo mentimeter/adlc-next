@@ -1060,6 +1060,7 @@ fn off_keeps_the_approval_packet() {
     let actual = actual
         .replace(&format!("<{path}>"), placeholder)
         .replace(&path, placeholder)
+        .replace(&format!("[See full spec]({placeholder})"), "[See full spec](<spec>)")
         .replace(&adlc_evidence::run_folder::name(run, None), "<folder>")
         .replace(run, "<run>");
     let golden = r####"{
@@ -1078,7 +1079,7 @@ fn off_keeps_the_approval_packet() {
               "label": "Change"
             }
           ],
-          "question": "Approve this plan? Export rows\n\nKeep exported rows readable.\n\nDone when:\n- Rows are exported.\n- Empty input works.\n\nCan change any file under `src`.\n\n[See full spec](<repo>/.adlc/changes/<folder>/spec.md)"
+          "question": "Approve this plan? Export rows\n\nKeep exported rows readable.\n\nDone when:\n- Rows are exported.\n- Empty input works.\n\nCan change any file under `src`.\n\n[See full spec](<spec>)"
         }
       ]
     },
