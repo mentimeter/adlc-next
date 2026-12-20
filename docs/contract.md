@@ -4579,8 +4579,18 @@ no part of the checkout. The switched folder also holds the build and the folder
   hexadecimal characters from the path of the mutation state folder. Only the owner can enter it. The core refuses, and
   never uses, a folder that is a link, that another user owns or that others can enter. Then the switched build is not
   used.
-- The pinning row is in `the_copy_holds_the_tracked_settings_and_no_run_data` in
-  [`switched_tests.rs`](../crates/adlc-packs/src/mutation/switched_tests.rs).
+- The folder holds `owner.json`, with the checkout (`top`) and the mutation state folder (`state`) of its run. The run
+  folder records the folder in `switched-folder.json`. When the core cannot write either file, the switched build is
+  not used.
+- The write guard denies an agent's write into a switched folder whose `owner.json` names the checkout that it guards
+  ("Writes outside the worktree"). So no agent changes the copy or its build between two `done` calls. A switched
+  folder of another checkout keeps the rules of any path outside the worktree. So the guard's own tests pass in a copy.
+- The core removes the switched folder when the mutation step passes, and when the run is saved as stopped or
+  finished. At the start of each mutation call, it removes each switched folder in the system temporary folder whose
+  run folder is gone, such as after the run folder was removed.
+- The pinning rows are in `the_copy_holds_the_tracked_settings_and_no_run_data` in
+  [`switched_tests.rs`](../crates/adlc-packs/src/mutation/switched_tests.rs), and
+  `stops_preserves_progress_and_waiting_clears_questions_and_logs` in [`stop.rs`](../crates/adlc-core/tests/it/stop.rs).
 
 - The copy holds every file that Git lists in the checkout, tracked or not, without ignored files. In `.adlc/` it holds
   only the files that Git tracks, such as the repository settings, because tests can read them. The untracked run data
@@ -18354,6 +18364,10 @@ records, not the work that the person asks for in the chat that started it.
 
 - A part of the path that names `.git` denies the write, as written and at its real place on disk. So the `.git`
   folder of another repository stays closed ("The `.git` folder").
+- A path in the switched folder of this checkout's mutation runs is denied, as written and at its real place on disk.
+  That folder is in the system temporary folder, and its `owner.json` names this checkout (§6, "Mutation: switched
+  build"). The denial names the switched copy. The checks are in
+  [`switched_copy.rs`](../crates/adlc-paths/tests/it/switched_copy.rs).
 - A write whose real place on disk is inside the repository gets the repository's rules. So does a path that a link
   leads back into the repository.
 - A path that the guard cannot place on disk, such as one below an unreadable folder, passes when its text names no

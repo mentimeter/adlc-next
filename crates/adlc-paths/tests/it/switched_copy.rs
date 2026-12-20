@@ -1,0 +1,103 @@
+//! The guard and the switched copy of mutation (contract section 8, "Writes outside the
+//! worktree"). The copy lives in a folder outside the worktree whose `owner.json` names its
+//! checkout. Only the copy of the guarded checkout is closed to agent writes.
+
+use adlc_paths::conformance::tool_before_reply;
+use serde_json::{Value, json};
+use std::path::Path;
+
+fn folder(base: &Path, name: &str, owner: Option<&Path>) -> std::path::PathBuf {
+    let dir = base.join(name);
+    std::fs::create_dir_all(dir.join("build/debug")).unwrap();
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    if let Some(owner) = owner {
+        std::fs::write(
+            dir.join(adlc_paths::switched_copy::OWNER_FILE),
+            json!({"top": owner, "state": "/runs/r1/mutation"}).to_string(),
+        )
+        .unwrap();
+    }
+    dir
+}
+
+/// Each row: the case, the request, and whether the guard allows it.
+#[cfg(unix)]
+#[test]
+fn only_the_switched_copy_of_the_guarded_checkout_is_closed_to_writes() {
+    let scratch = adlc_conformance::fixture::Scratch::temp("switched-copy-guard");
+    let base = std::fs::canonicalize(&scratch.path).unwrap();
+    let root = base.join("repo");
+    let other = base.join("other-repo");
+    for repo in [&root, &other] {
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+    }
+    let ours = folder(&base, "adlc-next-switched-0123456789abcdef", Some(&root));
+    let theirs = folder(&base, "adlc-next-switched-fedcba9876543210", Some(&other));
+    let unowned = folder(&base, "adlc-next-switched-00000000aaaaaaaa", None);
+    let plain = folder(&base, "notes", None);
+    let write = |path: &Path| json!({"tool":"write","args":{"filePath":path,"content":"x\n"}});
+    let bash = |command: String| json!({"tool":"bash","args":{"command":command}});
+    let rows: Vec<(&str, Value, bool)> = vec![
+        (
+            "a test binary in this checkout's copy",
+            write(&ours.join("build/debug/it")),
+            false,
+        ),
+        (
+            "a source file of this checkout's copy",
+            write(&ours.join("src/lib.rs")),
+            false,
+        ),
+        (
+            "the owner file of this checkout's copy",
+            write(&ours.join("owner.json")),
+            false,
+        ),
+        (
+            "a shell removal of this checkout's build",
+            bash(format!("rm -rf {}", ours.join("build").display())),
+            false,
+        ),
+        (
+            "a shell redirect into this checkout's copy",
+            bash(format!("echo x > {}", ours.join("src/lib.rs").display())),
+            false,
+        ),
+        (
+            "the copy of another checkout",
+            write(&theirs.join("src/lib.rs")),
+            true,
+        ),
+        (
+            "a folder with the name and no owner",
+            write(&unowned.join("src/lib.rs")),
+            true,
+        ),
+        (
+            "another folder outside the worktree",
+            write(&plain.join("notes.md")),
+            true,
+        ),
+    ];
+    for (index, (name, request, allowed)) in rows.into_iter().enumerate() {
+        let input = json!({
+            "id": format!("switched-copy-{index}"),
+            "context": {"harness":"opencode","step":"build","root":root,"mayWrite":["src/**"],"protected":[],"harnessOwned":[]},
+            "request": request,
+        });
+        let reply = tool_before_reply(&input);
+        assert_eq!(
+            reply["decision"],
+            if allowed { "allow" } else { "deny" },
+            "{name}: {reply}"
+        );
+        if !allowed {
+            assert!(
+                reply["reason"]
+                    .as_str()
+                    .is_some_and(|reason| reason.contains("switched copy")),
+                "{name}: the denial names the rule: {reply}"
+            );
+        }
+    }
+}

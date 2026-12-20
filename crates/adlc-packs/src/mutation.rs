@@ -163,6 +163,7 @@ pub(crate) mod saved_baselines;
 pub(crate) mod scope_fallback;
 pub use scope_fallback::{ScopeCover, scope_cover};
 pub(crate) mod switched;
+pub mod switched_folder;
 pub(crate) mod switched_workers;
 pub(crate) mod syntax_covered;
 pub(crate) mod test_report;
@@ -2924,6 +2925,8 @@ fn mutation_check(
     // a mutant in it, and no later call reads it.
     parallel::clean(&state)
         .map_err(|e| error(format!("Cannot remove the mutant worker copies: {e}.")))?;
+    // A switched copy whose run folder is gone has no run that removes it.
+    switched_folder::sweep();
     let built = changes::load_built_in(ctx.top, ctx.run_dir)?;
     let before = changes::snapshot(ctx.top, ctx.run_dir)?;
     let notes = format!(".adlc/changes/{}/mutation.json", ctx.folder);
@@ -3983,6 +3986,7 @@ fn mutation_check(
     save_explained(&state, &explained)?;
     // The step passed. Until then, a call with new tests builds on the switched build.
     let _ = fs::remove_dir_all(switched::work_dir(&state));
+    switched_folder::remove(ctx.run_dir);
     let mut totals = checked_totals(totals, ctx);
     if let Some(reason) = not_run {
         totals["notRun"] = json!(reason);

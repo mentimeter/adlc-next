@@ -1482,6 +1482,11 @@ fn save_checked(dir: &Path, state: &RunState) -> io::Result<()> {
     if state.status == RunStatus::Stopped {
         adlc_packs::command::end_recorded_groups(dir);
     }
+    // A stopped or finished run runs no more mutants, so its switched copy goes
+    // (contract §6, "Mutation: switched build").
+    if state.status != RunStatus::Open {
+        adlc_packs::mutation::switched_folder::remove(dir);
+    }
     let current = crate::writer::Writer::current();
     let saved = crate::writer::saved_state(&dir.join(STATE_FILE));
     let previous = saved

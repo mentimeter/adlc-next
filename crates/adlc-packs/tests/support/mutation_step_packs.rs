@@ -27,6 +27,13 @@ struct Scenario {
     scratch: Scratch,
     state: PathBuf,
 }
+/// A run's switched copy is in the system temp folder, outside the scratch folder, so the
+/// scenario removes it as a stopped run does.
+impl Drop for Scenario {
+    fn drop(&mut self) {
+        crate::mutation::switched_folder::remove(&self.state);
+    }
+}
 impl Scenario {
     fn new(mixed: bool) -> Self {
         Self::with_test(mixed, None)

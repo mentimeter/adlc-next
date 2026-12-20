@@ -45,7 +45,7 @@ pub(crate) struct Layout {
 }
 
 /// The start of the name of a switched folder in the system temporary folder.
-const TEMP_PREFIX: &str = "adlc-next-switched-";
+const TEMP_PREFIX: &str = super::switched_folder::PREFIX;
 
 /// Whether a part of `path` names a Git folder, such as `.git` or `repo.git`, as the
 /// write guard reads it.
@@ -1266,11 +1266,15 @@ fn stages(
         return Ok(Stages::Done);
     };
     let layout = Layout::new(ctx.state, &name);
-    if !private_work_dir(ctx.state, &layout.dir) {
+    // A folder outside the Git folder names its checkout, so the guard keeps agents out.
+    if !private_work_dir(ctx.state, &layout.dir)
+        || (names_git_folder(ctx.state)
+            && !super::switched_folder::claim(ctx.top, ctx.state, &layout.dir))
+    {
         unavailable(
             record,
             format!(
-                "the folder `{}` of the switched build is a link, belongs to another user or others can enter it.",
+                "the folder `{}` of the switched build is a link, belongs to another user, others can enter it, or the core cannot write its owner.",
                 layout.dir.display()
             ),
         );

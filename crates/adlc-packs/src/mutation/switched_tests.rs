@@ -1194,6 +1194,22 @@ fn the_copy_holds_the_tracked_settings_and_no_run_data() {
         0o700
     );
     assert!(!world.state.join("switched").exists());
+    // The folder names its checkout and its run, for the guard and the cleanup, and the run
+    // folder records it.
+    let owner: Value =
+        serde_json::from_slice(&fs::read(dir.join(super::switched_folder::OWNER_FILE)).unwrap())
+            .unwrap();
+    assert_eq!(
+        owner["top"],
+        json!(world.top.canonicalize().unwrap()),
+        "{owner}"
+    );
+    assert_eq!(owner["state"], json!(world.state), "{owner}");
+    let run_dir = world.state.parent().unwrap().to_path_buf();
+    let recorded: Value =
+        serde_json::from_slice(&fs::read(run_dir.join(super::switched_folder::RECORD)).unwrap())
+            .unwrap();
+    assert_eq!(recorded["path"], json!(dir), "{recorded}");
     assert!(
         fs::read_to_string(dir.join("src/source.rs"))
             .unwrap()
@@ -1217,7 +1233,10 @@ fn the_copy_holds_the_tracked_settings_and_no_run_data() {
             .contains("others can enter it"),
         "{other}"
     );
-    fs::remove_dir_all(&dir).unwrap();
+    // A mutation call removes the folder of a run whose run folder is gone.
+    fs::remove_dir_all(&run_dir).unwrap();
+    super::switched_folder::sweep();
+    assert!(!dir.exists(), "{}", dir.display());
 }
 
 #[test]
