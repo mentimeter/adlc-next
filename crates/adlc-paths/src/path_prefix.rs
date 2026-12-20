@@ -7,7 +7,7 @@
 //! - `env PATH=/abs/folder:$PATH <command>`.
 //!
 //! Each added folder is absolute, exists, and is outside the worktree, any `.git` folder, which
-//! holds the run folder, and the harness's notes folder. The guard then decides `<command>` on
+//! holds the run folder, the harness's notes folder and the temporary folders. The guard then decides `<command>` on
 //! its own. Any other `PATH` assignment at the start of a command is refused with this rule.
 
 use std::path::{Component, Path, PathBuf};
@@ -28,6 +28,9 @@ pub enum Prefix<'a> {
 
 /// Reads a `PATH` prefix at the start of `command`.
 pub fn read(command: &str) -> Prefix<'_> {
+    if !cfg!(unix) {
+        return Prefix::None;
+    }
     let line = command.trim_start();
     let line = match line.strip_prefix("env") {
         Some(rest) if rest.starts_with([' ', '\t']) => rest.trim_start(),
@@ -87,7 +90,6 @@ fn literal_absolute(folder: &str) -> bool {
         && Path::new(folder)
             .components()
             .all(|part| matches!(part, Component::RootDir | Component::Normal(_)))
-        && cfg!(unix)
 }
 
 /// The first added folder that does not exist, or lies inside `root`, a `.git` folder or the
@@ -98,9 +100,15 @@ pub fn refused_folder<'a>(
     scratchpad: Option<&str>,
 ) -> Option<&'a str> {
     let canonical = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.into());
-    let inside: Vec<PathBuf> = std::iter::once(root)
+    // The agent can write in a temporary folder, so a program there could stand in for a
+    // hook's or signing's program.
+    let temp = std::env::temp_dir();
+    let inside: Vec<PathBuf> = [root]
+        .into_iter()
         .chain(scratchpad)
-        .map(|folder| canonical(Path::new(folder)))
+        .map(Path::new)
+        .chain([temp.as_path(), Path::new("/tmp"), Path::new("/var/tmp")])
+        .map(canonical)
         .collect();
     folders.iter().copied().find(|folder| {
         let Ok(found) = std::fs::canonicalize(folder) else {
@@ -114,7 +122,7 @@ pub fn refused_folder<'a>(
 
 /// The refusal reason for a `PATH` assignment that the rule does not allow.
 pub fn reason(folder: Option<&str>) -> String {
-    let rule = "A `PATH` prefix may only add absolute folders that exist outside the worktree, the `.git` folder and the harness's notes folder";
+    let rule = "A `PATH` prefix may only add absolute folders that exist outside the worktree, the `.git` folder, the harness's notes folder and the temporary folders";
     match folder {
         Some(folder) => format!("{rule}; `{folder}` is not one."),
         None => format!(

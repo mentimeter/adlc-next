@@ -203,27 +203,29 @@ fn git_output_file_option_is_read_by_its_name() {
 }
 
 /// A `PATH` prefix may add only absolute folders that exist outside the worktree, the `.git`
-/// folder and the notes folder. The guard then decides the command after it (contract
-/// section 8, "A `PATH` prefix").
+/// folder, the notes folder and the temporary folders. The guard then decides the command after
+/// it (contract section 8, "A `PATH` prefix").
 #[cfg(unix)]
 #[test]
 fn a_path_prefix_adds_only_outside_folders() {
-    let scratch = adlc_conformance::fixture::Scratch::temp("path-prefix");
+    // Outside the temporary folders, so that only the rule under test refuses a row.
+    let scratch = adlc_conformance::fixture::Scratch::new(
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
+        "path-prefix",
+    )
+    .unwrap();
     let base = scratch.path.canonicalize().unwrap();
     let root = base.join("repo");
-    let tools = base.join("tools");
     let notes = base.join("notes");
     for folder in [
         root.join("bin"),
         root.join(".git/adlc-next/runs/T-x"),
-        tools.clone(),
         notes.clone(),
     ] {
         std::fs::create_dir_all(folder).unwrap();
     }
-    let (root, tools, notes) = (
+    let (root, notes) = (
         root.to_str().unwrap().to_owned(),
-        tools.to_str().unwrap().to_owned(),
         notes.to_str().unwrap().to_owned(),
     );
     let ctx = StepContext {
@@ -236,6 +238,10 @@ fn a_path_prefix_adds_only_outside_folders() {
         scratchpad: Some(notes.clone()),
     };
     let commit = "git commit -m x -- a.test.ts";
+    // A program folder outside the repository and the temporary folders.
+    let tools = "/usr/bin";
+    let temp = std::env::temp_dir().canonicalize().unwrap();
+    let temp = temp.display();
     // Name, command, allowed, whether a refusal names the `PATH` rule.
     for (name, command, allowed, rule) in [
         (
@@ -258,13 +264,25 @@ fn a_path_prefix_adds_only_outside_folders() {
         ),
         (
             "two folders",
-            format!("PATH={tools}:/usr:$PATH {commit}"),
+            format!("PATH={tools}:/usr/sbin:$PATH {commit}"),
             true,
             false,
         ),
         (
             "relative",
             format!("PATH=./bin:$PATH {commit}"),
+            false,
+            true,
+        ),
+        (
+            "env relative",
+            format!("env PATH=./bin:$PATH {commit}"),
+            false,
+            true,
+        ),
+        (
+            "temporary folder",
+            format!("PATH={temp}:$PATH {commit}"),
             false,
             true,
         ),

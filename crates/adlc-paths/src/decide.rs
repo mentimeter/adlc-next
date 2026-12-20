@@ -419,8 +419,11 @@ pub(crate) fn decide_guarded(
         if let Some(folder) = refused {
             return match decide_unprefixed(ctx, listed, tool, args, test_config_repair) {
                 Decision::Allow => Decision::Allow,
-                Decision::Deny { .. } => deny(
-                    crate::path_prefix::reason(folder),
+                Decision::Deny { reason, .. } => deny(
+                    format!(
+                        "{} The other rules also say: {reason}",
+                        crate::path_prefix::reason(folder)
+                    ),
                     crate::path_prefix::NEXT.into(),
                 ),
             };
