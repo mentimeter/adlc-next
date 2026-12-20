@@ -1879,10 +1879,15 @@ impl Engine {
         let held = record.as_ref().filter(|record| record.held_by(session));
         let expired_child =
             scheduled && held.is_some() && phase == Some(crate::dispatch_state::Phase::Expired);
-        // #1164: a dispatch of any role that the holder issued for the open
-        // step. A planner or builder record, while it exists, keeps its own rules.
+        // A judge handed back by a builder can run while the builder's record still exists.
         let wait = match self.open_step(st, repo).map(|step| step.id) {
-            Some(id) if record.is_none() && st.waiting_for == WaitingFor::Agent => {
+            Some(id)
+                if st.waiting_for == WaitingFor::Agent
+                    && (record.is_none()
+                        || (crate::related_handoff::pending(dir, id, st.open)
+                            .unwrap_or(false)
+                            && crate::dispatch_wait::has_role(dir, st.open, id, "judge"))) =>
+            {
                 crate::dispatch_wait::state(dir, &repo.top, session, st.open, id, now)
             }
             _ => crate::dispatch_wait::State::None,
@@ -1962,10 +1967,12 @@ impl Engine {
         // The stop that follows that block passes, so the agent can end its turn.
         let hold = obj.get("harness").and_then(Value::as_str) == Some(crate::claude_code::HARNESS)
             && obj.get("stopHookActive").and_then(Value::as_bool) != Some(true);
-        if let Some(flight) = record
-            .as_ref()
-            .filter(|flight| running && flight.dispatched_by(session) && flight.step == step.id)
-        {
+        if let Some(flight) = record.as_ref().filter(|flight| {
+            running
+                && flight.dispatched_by(session)
+                && flight.step == step.id
+                && !matches!(&wait, crate::dispatch_wait::State::Outstanding { .. })
+        }) {
             // A child that fails or is aborted reports no turn end. Wake the
             // holder when the record expires, so the run does not stall.
             let mut reply = if hold {
@@ -2152,7 +2159,13 @@ impl Engine {
             finish_turn_reply(dir, st, session, commit)?;
             return Ok(reply);
         }
-        let mut instruction = step.instruction_for(&st.run, st.folder());
+        let mut instruction = if crate::related_handoff::pending(dir, step.id, st.open)
+            .unwrap_or(false)
+        {
+            "Related-test selection is pending. Call next and follow its selection instructions; do not dispatch a builder or ask the owner to classify tests.".into()
+        } else {
+            step.instruction_for(&st.run, st.folder())
+        };
         if step.id == "plan-approval" {
             instruction = approval_text(repo, st, &instruction);
         }
@@ -2222,6 +2235,11 @@ impl Engine {
             return true;
         }
         let step = self.open_step(st, repo).map_or("", |step| step.id);
+        if crate::related_handoff::pending(dir, step, st.open).unwrap_or(false)
+            || crate::related_handoff::handed_back(dir, step, st.open).is_some()
+        {
+            return true;
+        }
         !crate::build_steps::builder_continues(
             step,
             crate::build_steps::joined(dir, &self.table),

@@ -1258,7 +1258,10 @@ impl Engine {
         // The main agent's `done` asks the judge itself, so a dispatch that a subagent handed
         // back is used up (contract §6, "Related test selection").
         if op == "done" && !Self::is_subagent_holder(&st) {
-            crate::related_handoff::clear_handback(&dir);
+            let selecting = self.open_step(&st, &repo).is_some_and(|step| {
+                crate::related_handoff::pending(&dir, step.id, st.open).unwrap_or(false)
+            });
+            crate::related_handoff::clear_handback(&dir, selecting);
         }
         let result = match op {
             "next" if interrupted_mutant.is_some() => {
@@ -1486,10 +1489,16 @@ impl Engine {
                     && st.open == original.open
                     && refusal.code == "judge-dispatch"
                     && refusal.dispatch.is_some()
-                    && Self::is_subagent_holder(&original) =>
+                    && Self::is_subagent_holder(&st) =>
             {
                 if let Some(step) = self.open_step(&original, &repo) {
-                    crate::related_handoff::hand_back(&dir, step.id, original.open, &mut refusal);
+                    crate::related_handoff::hand_back(
+                        &dir,
+                        step.id,
+                        original.open,
+                        &st.session,
+                        &mut refusal,
+                    );
                 }
                 Err(refusal)
             }
@@ -1639,6 +1648,15 @@ impl Engine {
         // planners and builders").
         let _ = crate::dispatch_state::record_child_request(&dir, &session);
         let _ = record_dispatch(&dir, &st, &reply);
+        // A judge can also be offered in a refusal, rather than in a step packet.
+        if reply["refusal"]["code"] == "judge-dispatch"
+            && let Some(role) = reply["refusal"]["dispatch"]["role"].as_str()
+            && let Some(step) = self.open_step(&st, &repo)
+            && crate::related_handoff::pending(&dir, step.id, st.open).unwrap_or(false)
+        {
+            let _ =
+                crate::dispatch_wait::record_offer(&dir, &st.run, step.id, st.open, role, &session);
+        }
         Ok(reply)
     }
 }

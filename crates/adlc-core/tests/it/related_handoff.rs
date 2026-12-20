@@ -406,15 +406,98 @@ fn subagent_hand_back_rows() {
     let repo = adlc_core::git::discover(&scenario.top).unwrap();
     let run = scenario.run.clone();
     let dir = adlc_core::state::run_dir(&repo.common_dir, &run);
-    let set = |builder: bool| {
-        let mut st = adlc_core::state::load(&repo.common_dir, &run).unwrap();
-        st.capabilities.insert("subagents".into(), true);
-        st.root_session = Some("main-agent".into());
-        st.builder = builder.then(|| st.session.clone());
-        adlc_core::state::save_atomic(&dir, &st).unwrap();
-    };
+    let state = || adlc_core::state::load(&repo.common_dir, &run).unwrap();
     adlc_core::state::record_parent(&repo.common_dir, "builder-scenario", "main-agent").unwrap();
-    set(true);
+    let mut st = state();
+    st.capabilities.insert("subagents".into(), true);
+    st.root_session = Some("main-agent".into());
+    st.session = "main-agent".into();
+    st.builder = None;
+    adlc_core::state::save_atomic(&dir, &st).unwrap();
+
+    // A judge offered in the main agent's refusal is tracked while it works.
+    let refusal = scenario.ask_as("main-agent", "done", json!({}));
+    assert_eq!(refusal["refusal"]["dispatch"]["role"], "judge", "{refusal}");
+    let offer: Value =
+        serde_json::from_slice(&fs::read(dir.join("dispatch-wait.json")).unwrap()).unwrap();
+    assert_eq!(offer["role"], "judge", "{offer}");
+    assert_eq!(offer["holder"], "main-agent", "{offer}");
+    let call = scenario.ask_as(
+        "main-agent",
+        "tool-before",
+        json!({"parentSession":null,"tool":"task","args":{"prompt":"Pick tests"}}),
+    );
+    assert_eq!(call["decision"], "allow", "{call}");
+    let issued: Value =
+        serde_json::from_slice(&fs::read(dir.join("dispatch-wait.json")).unwrap()).unwrap();
+    assert!(issued["issuedAt"].is_u64(), "{issued}");
+    for _ in 0..5 {
+        scenario.ask_as("main-agent", "turn-ended", json!({"harness":"opencode"}));
+        assert!(state().questions.is_empty());
+        assert_eq!(state().nudges.get("build"), None);
+    }
+    // A late turn end from the builder is not the judge's return.
+    let mut st = state();
+    st.builder = Some("builder-scenario".into());
+    st.builder_step = Some("build".into());
+    adlc_core::state::save_atomic(&dir, &st).unwrap();
+    scenario.ask_as(
+        "builder-scenario",
+        "turn-ended",
+        json!({"parentSession":"main-agent"}),
+    );
+    let waiting: Value =
+        serde_json::from_slice(&fs::read(dir.join("dispatch-wait.json")).unwrap()).unwrap();
+    assert_eq!(waiting["returned"], false, "{waiting}");
+    let mut st = state();
+    st.builder = None;
+    adlc_core::state::save_atomic(&dir, &st).unwrap();
+
+    // An invalid answer returns the judge even without a child turn-end event. The next
+    // selection starts a new bounded wait instead of inheriting the returned record.
+    let id = packet_id(&scenario.state());
+    let invalid = scenario.ask_as("main-agent", "done", json!({"judgeReplies":{id:"invalid"}}));
+    assert_eq!(invalid["refusal"]["code"], "judge-dispatch", "{invalid}");
+    let returned: Value =
+        serde_json::from_slice(&fs::read(dir.join("dispatch-wait.json")).unwrap()).unwrap();
+    assert_eq!(returned["returned"], true, "{returned}");
+    let call = scenario.ask_as(
+        "main-agent",
+        "tool-before",
+        json!({"parentSession":null,"tool":"task","args":{"prompt":"Pick tests again"}}),
+    );
+    assert_eq!(call["decision"], "allow", "{call}");
+    let mut wait: Value =
+        serde_json::from_slice(&fs::read(dir.join("dispatch-wait.json")).unwrap()).unwrap();
+    assert_eq!(wait["returned"], false, "{wait}");
+    for _ in 0..5 {
+        scenario.ask_as("main-agent", "turn-ended", json!({"harness":"opencode"}));
+        assert!(state().questions.is_empty());
+        assert_eq!(state().nudges.get("build"), None);
+    }
+
+    // A judge that never returns cannot hold the run forever.
+    wait["issuedAt"] = json!(
+        wait["issuedAt"]
+            .as_u64()
+            .unwrap()
+            .saturating_sub(31 * 60_000)
+    );
+    fs::write(dir.join("dispatch-wait.json"), wait.to_string()).unwrap();
+    for _ in 0..4 {
+        scenario.ask_as("main-agent", "turn-ended", json!({"harness":"opencode"}));
+    }
+    assert!(state().questions.iter().any(|q| q.id == "handover-build"));
+    let retry = scenario.ask_as(
+        "main-agent",
+        "answer",
+        json!({"question":"handover-build", "text":"retry"}),
+    );
+    assert_eq!(retry["ok"], true, "{retry}");
+    assert!(state().questions.is_empty());
+
+    // The first done adopts the builder. Its refusal must hand the judge back even though
+    // rollback restores the main agent as holder.
     let returned = scenario.done();
     assert_eq!(returned["refusal"]["code"], "judge-dispatch", "{returned}");
     assert!(returned["refusal"]["dispatch"].is_null(), "{returned}");
@@ -425,15 +508,86 @@ fn subagent_hand_back_rows() {
             .starts_with("Return to the main agent now"),
         "{returned}"
     );
-    // The builder sees the same hand-back in its packet.
-    let packet = scenario.ask("next", json!({}));
-    assert!(packet["dispatch"].is_null(), "{packet}");
-    let state = || adlc_core::state::load(&repo.common_dir, &run).unwrap();
     assert_eq!(state().flail.get("build"), None);
     assert!(state().questions.is_empty());
-    // The main agent takes the run back.
-    set(false);
+    let after_rollback = state();
+    assert_eq!(after_rollback.session, "main-agent");
+    assert!(after_rollback.builder.is_none());
+    // A builder whose selection is pending has been told to return, not to continue.
+    let mut st = state();
+    st.session = "builder-scenario".into();
+    st.builder = Some("builder-scenario".into());
+    st.builder_step = Some("build".into());
+    adlc_core::state::save_atomic(&dir, &st).unwrap();
     let packet = scenario.ask("next", json!({}));
+    assert!(packet["dispatch"].is_null(), "{packet}");
+    for _ in 0..5 {
+        let end = scenario.ask("turn-ended", json!({"harness":"opencode"}));
+        assert!(end["nudge"].is_null(), "{end}");
+        assert!(state().questions.is_empty());
+        assert_eq!(state().nudges.get("build"), None);
+    }
+    // The main agent can call done while the builder still holds the run. The refusal
+    // rolls adoption back, but its judge offer belongs to the main agent.
+    let direct = scenario.ask_as("main-agent", "done", json!({}));
+    assert_eq!(direct["refusal"]["dispatch"]["role"], "judge", "{direct}");
+    let offer: Value =
+        serde_json::from_slice(&fs::read(dir.join("dispatch-wait.json")).unwrap()).unwrap();
+    assert_eq!(offer["holder"], "main-agent", "{offer}");
+    let call = scenario.ask_as(
+        "main-agent",
+        "tool-before",
+        json!({"parentSession":null,"tool":"task","args":{"prompt":"Pick tests"}}),
+    );
+    assert_eq!(call["decision"], "allow", "{call}");
+    scenario.ask_as("main-agent", "next", json!({}));
+    for _ in 0..5 {
+        scenario.ask_as("main-agent", "turn-ended", json!({"harness":"opencode"}));
+        assert!(state().questions.is_empty());
+        assert_eq!(state().nudges.get("build"), None);
+    }
+    scenario.ask_as(
+        "judge-scenario",
+        "turn-ended",
+        json!({"parentSession":"main-agent"}),
+    );
+
+    // Restore the real post-rollback state: the builder was never recorded in run state.
+    adlc_core::state::save_atomic(&dir, &after_rollback).unwrap();
+    let returned = scenario.done();
+    assert_eq!(returned["refusal"]["code"], "judge-dispatch", "{returned}");
+    assert!(returned["refusal"]["dispatch"].is_null(), "{returned}");
+    let direct = scenario.ask_as("main-agent", "done", json!({}));
+    assert_eq!(direct["refusal"]["dispatch"]["role"], "judge", "{direct}");
+    let call = scenario.ask_as(
+        "main-agent",
+        "tool-before",
+        json!({"parentSession":null,"tool":"task","args":{"prompt":"Pick tests"}}),
+    );
+    assert_eq!(call["decision"], "allow", "{call}");
+    scenario.ask_as(
+        "builder-scenario",
+        "turn-ended",
+        json!({"parentSession":"main-agent"}),
+    );
+    let waiting: Value =
+        serde_json::from_slice(&fs::read(dir.join("dispatch-wait.json")).unwrap()).unwrap();
+    assert_eq!(waiting["returned"], false, "{waiting}");
+    for _ in 0..5 {
+        scenario.ask_as("main-agent", "turn-ended", json!({"harness":"opencode"}));
+        assert!(state().questions.is_empty());
+        assert_eq!(state().nudges.get("build"), None);
+    }
+    scenario.ask_as(
+        "judge-scenario",
+        "turn-ended",
+        json!({"parentSession":"main-agent"}),
+    );
+    let returned = scenario.done();
+    assert_eq!(returned["refusal"]["code"], "judge-dispatch", "{returned}");
+    assert!(returned["refusal"]["dispatch"].is_null(), "{returned}");
+
+    let packet = scenario.ask_as("main-agent", "next", json!({}));
     assert!(packet["dispatch"].is_object(), "{packet}");
     let instruction = packet["instruction"].as_str().unwrap();
     assert!(instruction.contains("`dispatch`"), "{packet}");
@@ -441,12 +595,31 @@ fn subagent_hand_back_rows() {
         instruction.contains("Do not dispatch a builder"),
         "{packet}"
     );
+    let call = scenario.ask_as(
+        "main-agent",
+        "tool-before",
+        json!({"parentSession":null,"tool":"task","args":{"prompt":"Pick tests"}}),
+    );
+    assert_eq!(call["decision"], "allow", "{call}");
+    scenario.ask_as(
+        "builder-scenario",
+        "turn-ended",
+        json!({"parentSession":"main-agent"}),
+    );
+    let waiting: Value =
+        serde_json::from_slice(&fs::read(dir.join("dispatch-wait.json")).unwrap()).unwrap();
+    assert_eq!(waiting["returned"], false, "{waiting}");
+    for _ in 0..5 {
+        scenario.ask_as("main-agent", "turn-ended", json!({"harness":"opencode"}));
+        assert!(state().questions.is_empty());
+        assert_eq!(state().nudges.get("build"), None);
+    }
     let tree = git(&scenario.top, &["rev-parse", "HEAD^{tree}"]);
     let plan = json!({"schema":"adlc.related-tests/1", "tree":tree,
         "commands":[{"command":"sh ./selected.sh tests/passing.rs", "reason":"Check the changed behavior", "tests":[{"path":"tests/passing.rs"}]}],
         "uncertainty":"Custom execution is unverified"}).to_string();
     let current = packet_id(&scenario.state());
-    let reply = scenario.ask("done", json!({"judgeReplies":{current:plan}}));
+    let reply = scenario.ask_as("main-agent", "done", json!({"judgeReplies":{current:plan}}));
     assert_eq!(reply["step"], "static-checks", "{reply}");
     assert!(!dir.join("judge-handback.json").exists());
 }

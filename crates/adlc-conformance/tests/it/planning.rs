@@ -1169,8 +1169,9 @@ fn question_prompt_contract() {
         ".adlc/config.json",
         r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
     );
-    // A missing personal settings file means the defaults, with away answers off.
-    let settings = repo.0.join(".git/personal-missing.json");
+    // The close-calls level keeps the separate questions step, with away answers off.
+    let settings = repo.0.join(".git/personal-close-calls.json");
+    std::fs::write(&settings, r#"{"questions":{"level":"close-calls"}}"#).unwrap();
     let mut serve = Serve::start_with_env(
         &bin,
         &repo.0,
@@ -1275,7 +1276,8 @@ fn question_page_contract() {
         ".adlc/config.json",
         r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
     );
-    let settings = repo.0.join(".git/personal-missing.json");
+    let settings = repo.0.join(".git/personal-close-calls.json");
+    std::fs::write(&settings, r#"{"questions":{"level":"close-calls"}}"#).unwrap();
     let mut serve = Serve::start_with_env(
         &bin,
         &repo.0,
