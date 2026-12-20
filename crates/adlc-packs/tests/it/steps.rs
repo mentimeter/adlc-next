@@ -193,6 +193,34 @@ impl Scenario {
             .unwrap();
         scenario
     }
+    /// A copy of the scenario that `build` makes. The test binary runs `build` once, for the
+    /// first caller of `name`, and copies its folder for each caller, in a new folder named
+    /// after `label`.
+    fn prepared(name: &str, label: &str, build: impl FnOnce() -> Self) -> Self {
+        use crate::template;
+        let template = template::prepared(name, |tree| {
+            let s = build();
+            // Cargo's build output is no part of the scenario.
+            let _ = std::fs::remove_dir_all(s.top.join("target"));
+            template::copy(&s.top, tree);
+            s.required.to_string()
+        });
+        let scratch = adlc_conformance::target_scratch!(&format!("pack-{label}"));
+        let top = scratch.path.clone();
+        template::copy(&template.path, &top);
+        // The copy has new file times, so git checks each file again once, as after a checkout.
+        adlc_conformance::test_env::git()
+            .args(["update-index", "-q", "--refresh"])
+            .current_dir(&top)
+            .output()
+            .unwrap();
+        Self {
+            state: top.join(".git/adlc-next/runs").join(RUN),
+            top,
+            required: template.note == "true",
+            _scratch: scratch,
+        }
+    }
     fn ctx(&self) -> Ctx<'_> {
         self.budget(steps::STEP_BUDGET)
     }
@@ -1598,7 +1626,14 @@ fn locked_ticket_rejects_planner_and_core_resealing() {
     refusal(steps::mutation(&s.ctx()), "keeps its ticket as sealed");
 }
 
+/// A scenario past `build`, ready for `mutation`. Each call copies one prepared scenario.
 fn mutation_ready(label: &str) -> Scenario {
+    Scenario::prepared("steps-mutation-ready", label, || {
+        build_mutation_ready(label)
+    })
+}
+
+fn build_mutation_ready(label: &str) -> Scenario {
     let command = format!("./.git/mutation-baseline{}", std::env::consts::EXE_SUFFIX);
     let s = Scenario::new(label, true, &command);
     // The helper models a baseline whose result changes without editing frozen
@@ -2796,13 +2831,20 @@ fn test_first_refuses_an_inline_module_file_that_cannot_be_parsed() {
 
 /// A fake `cargo` for the rerun scenarios. Its first run in build prints Cargo's
 /// failed-target list for `target`. `rerun` is what a run with `--test <target>` does.
+/// Each call copies the scenario past `test-first` that the test binary prepared once for
+/// `command`.
 #[cfg(unix)]
 fn flaky_scenario(label: &str, command: &str, target: &str, rerun: &str) -> Scenario {
-    let s = Scenario::new(label, true, command);
+    let name = format!("steps-flaky-{}", command.replace(['.', '/', ' '], "_"));
+    let s = Scenario::prepared(&name, label, || {
+        let s = Scenario::new(label, true, command);
+        let cargo = s.top.join("cargo");
+        evidence_repo::write_executable(&cargo, "#!/bin/sh\nexit 1\n", 0o755);
+        s.red();
+        std::fs::write(s.top.join("src/flaky.rs"), "// Synthetic change.\n").unwrap();
+        s
+    });
     let cargo = s.top.join("cargo");
-    evidence_repo::write_executable(&cargo, "#!/bin/sh\nexit 1\n", 0o755);
-    s.red();
-    std::fs::write(s.top.join("src/flaky.rs"), "// Synthetic change.\n").unwrap();
     evidence_repo::write_executable(
         &cargo,
         &format!(
