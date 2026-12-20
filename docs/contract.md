@@ -16112,6 +16112,12 @@ phases. The helpers are in [`memo.rs`](../crates/adlc-evidence/src/memo.rs).
   - an entry at a plain path, and a tree listing with `-z`, as `git ls-tree` prints them;
   - the tree or commit id of a full id, as `git rev-parse` prints it;
   - the blobs that `reuse_blob_bytes` reads by full id.
+- The batch answers in the top folder of a checkout and in a bare git folder, such as the gate's view. A bare folder
+  reads the objects of its alternates too. Git prints the same full paths in both. In a folder below the top of a
+  checkout, git prints paths relative to that folder, so git runs there.
+- The gate names its view by its resolved path. All readers then share one batch for the view, also where the
+  temporary folder is a link, such as `/var` on macOS.
+- An object that a fetch adds after the batch opened is read through the same batch.
 - For the size of a blob in an `ls-tree -l` listing, the batch keeps no blob larger than 1 MiB. A size check thus does
   not hold a large file in memory.
 - Git runs instead for any read that the batch does not fully cover. Examples are a missing object, a tag to peel or

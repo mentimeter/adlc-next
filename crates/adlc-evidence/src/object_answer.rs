@@ -28,8 +28,11 @@ struct Entry {
 /// checked that every object that `args` names is a full id of that width.
 pub(crate) fn answer(repo: &Path, args: &[&str], width: usize) -> Option<Vec<u8>> {
     // A listing prints paths relative to the folder that git runs in. Only the top of a
-    // checkout, the folder that holds `.git`, prints the full paths built here.
-    std::fs::symlink_metadata(repo.join(".git")).ok()?;
+    // checkout, the folder that holds `.git`, and a bare git folder print the full paths
+    // built here.
+    if std::fs::symlink_metadata(repo.join(".git")).is_err() && !git_folder(repo) {
+        return None;
+    }
     let mut read = args;
     let mut literal = false;
     while let ["-c", "core.quotePath=false", rest @ ..] | ["--literal-pathspecs", rest @ ..] = read
@@ -66,6 +69,13 @@ pub(crate) fn answer(repo: &Path, args: &[&str], width: usize) -> Option<Vec<u8>
         ["ls-tree", options @ .., oid] => objects.listing(options, oid),
         _ => None,
     }
+}
+
+/// Whether `repo` is itself a git folder, such as a bare repository: it holds `HEAD`,
+/// `objects` and `refs`, as git checks before it uses a folder as one. Git runs there with
+/// no checkout, so it prints full paths. Its alternates are object stores of the batch too.
+fn git_folder(repo: &Path) -> bool {
+    repo.join("HEAD").is_file() && repo.join("objects").is_dir() && repo.join("refs").is_dir()
 }
 
 struct Objects<'a> {
@@ -455,38 +465,86 @@ mod tests {
             vec!["ls-tree", "-r", "-l", "-z", &head],
             vec!["ls-tree", "-z", &blob],
         ]);
-        crate::reuse_object_reads(|| {
-            for row in &answered {
+        // The gate's view: a bare git folder that reads the checkout's objects through its
+        // alternates. It prints the same bytes as the checkout.
+        let bare = repo.0.join(".git/view.git");
+        fixtures::git(
+            &repo.0,
+            &["init", "--quiet", "--bare", bare.to_str().unwrap()],
+        );
+        let objects = repo.0.join(".git/objects");
+        std::fs::write(
+            bare.join("objects/info/alternates"),
+            format!("{}\n", objects.display()),
+        )
+        .unwrap();
+        // A commit that only another repository holds, until the bare folder fetches it.
+        let source = Repo::new();
+        let later = source.commit("later.txt", "synthetic later\n");
+        let later_spec = format!("{later}:later.txt");
+        let fetched = rows(vec![
+            vec!["cat-file", "commit", &later],
+            vec!["cat-file", "blob", &later_spec],
+            vec!["ls-tree", "-r", "-z", &later],
+        ]);
+        let check = |top: &Path, rows: &[Vec<String>]| {
+            for row in rows {
                 let args: Vec<&str> = row.iter().map(String::as_str).collect();
-                let read = || Err(format!("git ran for {args:?}"));
-                let bytes = crate::reuse_object_output(&repo.0, &args, read).unwrap();
-                let expected = fixtures::git_bytes(&repo.0, &args, &[]);
+                let read = || Err(format!("git ran for {args:?} in {top:?}"));
+                let bytes = crate::reuse_object_output(top, &args, read).unwrap();
+                let expected = fixtures::git_bytes(top, &args, &[]);
                 assert!(
                     bytes == expected,
-                    "{args:?}\n{}\n{}",
+                    "{args:?} in {top:?}\n{}\n{}",
                     String::from_utf8_lossy(&bytes),
                     String::from_utf8_lossy(&expected)
                 );
             }
-            // A blob read only for its size is not kept.
-            assert!(!crate::memo::object_kept(&repo.0, &big));
-            assert!(crate::memo::object_kept(&repo.0, &blob));
-            for row in &unusual {
-                let args: Vec<&str> = row.iter().map(String::as_str).collect();
-                assert_eq!(answer(&repo.0, &args, head.len()), None, "{args:?}");
-            }
-            // A commit is its own ancestor without git, but only a full id of a commit.
-            for (name, ancestor, expected) in [
-                ("full commit id", head.as_str(), true),
-                ("ref name", "HEAD", false),
-                ("blob id", blob.as_str(), false),
-                ("missing id", missing.as_str(), false),
-            ] {
-                let answer =
-                    crate::reuse_ancestry(&repo.0, ancestor, ancestor, || Ok::<_, ()>(false));
-                assert_eq!(answer, Ok(expected), "{name}");
-            }
-        });
+        };
+        for top in [repo.0.as_path(), bare.as_path()] {
+            crate::reuse_object_reads(|| {
+                check(top, &answered);
+                // A blob read only for its size is not kept.
+                assert!(!crate::memo::object_kept(top, &big), "{top:?}");
+                assert!(crate::memo::object_kept(top, &blob), "{top:?}");
+                if top == bare {
+                    // A pack fetched after the batch opened, as the gate fetches a run's
+                    // evidence into its view: the open batch reads it.
+                    let source = source.0.to_str().unwrap();
+                    let refspec = "+refs/heads/main:refs/heads/later";
+                    let args = [
+                        "-c",
+                        "fetch.unpackLimit=1",
+                        "fetch",
+                        "--quiet",
+                        source,
+                        refspec,
+                    ];
+                    fixtures::git(top, &args);
+                    let packs = std::fs::read_dir(top.join("objects/pack")).unwrap();
+                    let pack = |entry: std::fs::DirEntry| {
+                        entry.path().extension() == Some("pack".as_ref())
+                    };
+                    assert!(packs.flatten().any(pack), "the fetch keeps a pack");
+                    check(top, &fetched);
+                }
+                for row in &unusual {
+                    let args: Vec<&str> = row.iter().map(String::as_str).collect();
+                    assert_eq!(answer(top, &args, head.len()), None, "{args:?} in {top:?}");
+                }
+                // A commit is its own ancestor without git, but only a full id of a commit.
+                for (name, ancestor, expected) in [
+                    ("full commit id", head.as_str(), true),
+                    ("ref name", "HEAD", false),
+                    ("blob id", blob.as_str(), false),
+                    ("missing id", missing.as_str(), false),
+                ] {
+                    let answer =
+                        crate::reuse_ancestry(top, ancestor, ancestor, || Ok::<_, ()>(false));
+                    assert_eq!(answer, Ok(expected), "{name} in {top:?}");
+                }
+            });
+        }
         // A folder below the top prints paths relative to itself, so git lists it.
         crate::reuse_object_reads(|| {
             let args = ["ls-tree", "-r", "-z", head.as_str()];
