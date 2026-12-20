@@ -452,3 +452,340 @@ fn a_deleted_killing_file_runs_the_mutant_in_full() {
         0
     );
 }
+
+/// A synthetic test runner with libtest lines. Its part `one` runs `fees::alpha`, its part
+/// `two` runs `fees::doubles`, and a run without a part runs both. `fees::doubles` fails for
+/// every mutant, unless `.git/killer-passes` exists and the test runs alone. Each run of a
+/// part sleeps for the milliseconds in `.git/full-ms`, and a run of one test alone for those
+/// in `.git/alone-ms`, so the scenario can measure the time of a call.
+const LIBTEST_RUNNER: &str = r#"
+use std::{env, fs, io::Write, path::Path, process, thread, time::Duration};
+fn flag(name: &str) -> bool { Path::new(".git").join(name).exists() }
+fn ms(name: &str) -> u64 { fs::read_to_string(Path::new(".git").join(name)).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0) }
+fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if !flag("green") { process::exit(1) }
+    let mutated = fs::read(".git/source").is_ok_and(|source| source != fs::read("src/lib.rs").unwrap());
+    let mut log = fs::OpenOptions::new().create(true).append(true).open(".git/calls").unwrap();
+    writeln!(log, "{}{}", if mutated { "mutant " } else { "" }, args.join(" ")).unwrap();
+    if args.iter().any(|word| word == "--exact") {
+        thread::sleep(Duration::from_millis(ms("alone-ms")));
+        let name = args.last().unwrap();
+        println!("running 1 test");
+        if mutated && name == "fees::doubles" && !flag("killer-passes") {
+            println!("test {name} ... FAILED");
+            println!("test result: FAILED. 0 passed; 1 failed;");
+            process::exit(101)
+        }
+        println!("test {name} ... ok");
+        println!("test result: ok. 1 passed; 0 failed;");
+        process::exit(0)
+    }
+    thread::sleep(Duration::from_millis(ms("full-ms")));
+    let part = args.get(1).map(String::as_str);
+    if part != Some("two") { println!("test fees::alpha ... ok"); }
+    if part != Some("one") {
+        if mutated {
+            println!("test fees::doubles ... FAILED");
+            println!("test result: FAILED. 0 passed; 1 failed;");
+            process::exit(101)
+        }
+        println!("test fees::doubles ... ok");
+    }
+    println!("test result: ok. 2 passed; 0 failed;");
+}
+"#;
+
+/// A change with many mutants on new lines.
+const MANY: (&str, &str) = (
+    "return 9900;",
+    "let a = weight_kg + 1;\n        let b = a * 2 - 3;\n        let c = b / 4 + a % 5;\n        if a > b && c < 9 || a == 7 {\n            return 9901 + c;\n        }\n        return 9900 + a - b + c * 6;",
+);
+
+struct Libtest {
+    scenario: Scenario,
+    pack: manifest::Pack,
+}
+
+impl Libtest {
+    fn new() -> Self {
+        let scenario = Scenario::with_lib_change(
+            true,
+            Some(json!({"command": format!("./.git/helper{} run", std::env::consts::EXE_SUFFIX)})),
+            Some(LIBTEST_RUNNER),
+            None,
+            Some(MANY),
+        );
+        let top = &scenario.scratch.path;
+        fs::copy(top.join("src/lib.rs"), top.join(".git/source")).unwrap();
+        // A test file of this run that the review fix edits later.
+        fs::write(top.join("tests/fees.rs"), "// Fee tests.\n").unwrap();
+        changes::save_built(
+            &scenario.state,
+            &changes::snapshot(top, &scenario.state).unwrap(),
+        )
+        .unwrap();
+        let mut pack = manifest::builtin()
+            .unwrap()
+            .iter()
+            .find(|p| p.id == "rust")
+            .unwrap()
+            .clone();
+        pack.syntax_check = Some("git diff --no-index --quiet -- .git/green .git/green".into());
+        Self { scenario, pack }
+    }
+
+    fn top(&self) -> &Path {
+        &self.scenario.scratch.path
+    }
+
+    fn check(&self) -> Verdict {
+        check_with_packs(
+            &self.scenario.ctx(),
+            std::slice::from_ref(&self.pack),
+            |pack, name| Ok(manifest::builtin_file(&pack.id, name).unwrap().to_vec()),
+        )
+    }
+
+    fn set(&self, name: &str, value: &str) {
+        fs::write(self.top().join(".git").join(name), value).unwrap();
+    }
+
+    fn calls(&self) -> Vec<String> {
+        fs::read_to_string(self.top().join(".git/calls"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// A review fix that adds one line to the test file of this run.
+    fn edit_test(&self) {
+        let top = self.top();
+        let path = top.join("tests/fees.rs");
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(&path, format!("{text}// One more line.\n")).unwrap();
+        changes::save_built(
+            &self.scenario.state,
+            &changes::snapshot(top, &self.scenario.state).unwrap(),
+        )
+        .unwrap();
+        let _ = fs::remove_file(top.join(".git/calls"));
+    }
+}
+
+/// The scenario of a review fix that edits one line of a test file, with each earlier kill
+/// by a named test. Each row: the case, what changes before the second round, and how the
+/// mutants of the second round are decided.
+#[test]
+fn after_a_test_edit_each_earlier_kill_runs_only_its_killing_test() {
+    let helper = format!("./.git/helper{} run", std::env::consts::EXE_SUFFIX);
+    let alone = format!("{helper} -- --exact fees::doubles");
+    type Row<'a> = (&'a str, fn(&Libtest), &'a str);
+    let rows: [Row; 3] = [
+        ("the killing test still fails alone", |_| {}, "recheck"),
+        (
+            "the killing test passes alone now",
+            |fixture| fixture.set("killer-passes", "yes"),
+            "selected",
+        ),
+        (
+            "an earlier timeout with a known killing test",
+            |fixture| {
+                let path = fixture.scenario.state.join("mutation/result.json");
+                let mut saved = fixture.scenario.report();
+                for mutant in saved["mutants"].as_array_mut().unwrap() {
+                    mutant["outcome"] = json!("timeout");
+                }
+                fs::write(path, saved.to_string()).unwrap();
+            },
+            "recheck",
+        ),
+    ];
+    for (case, change, decided) in rows {
+        let fixture = Libtest::new();
+        assert_eq!(fixture.check(), Verdict::Pass, "{case}");
+        let first = fixture.scenario.report();
+        let mutants = first["mutants"].as_array().unwrap();
+        for mutant in mutants {
+            assert_eq!(mutant["outcome"], "killed", "{case}: {mutant}");
+            // The runner's report names the killing test and the command that ran it.
+            assert_eq!(
+                mutant["killingTest"],
+                json!({"name": "fees::doubles", "command": helper}),
+                "{case}: {mutant}"
+            );
+        }
+        fixture.edit_test();
+        change(&fixture);
+        assert_eq!(fixture.check(), Verdict::Pass, "{case}");
+        let second = fixture.scenario.report();
+        assert_eq!(
+            second["carry"]["edited"],
+            json!(["tests/fees.rs"]),
+            "{case}"
+        );
+        let calls = fixture.calls();
+        for mutant in second["mutants"].as_array().unwrap() {
+            assert_eq!(mutant["outcome"], "killed", "{case}: {mutant}");
+            assert_eq!(mutant["matched"], true, "{case}: {mutant}");
+            assert!(mutant.get("carried").is_none(), "{case}: {mutant}");
+            assert_eq!(mutant["tests"], decided, "{case}: {mutant}");
+            if decided == "recheck" {
+                assert_eq!(mutant["command"], alone.as_str(), "{case}: {mutant}");
+            }
+        }
+        // One recheck baseline of the test alone on the unmutated tree serves every mutant.
+        let alone_call = "run -- --exact fees::doubles".to_owned();
+        assert_eq!(
+            calls.iter().filter(|call| **call == alone_call).count(),
+            1,
+            "{case}: {calls:?}"
+        );
+        let full_mutant_runs = calls.iter().filter(|call| *call == "mutant run").count();
+        if decided == "recheck" {
+            assert_eq!(full_mutant_runs, 0, "{case}: {calls:?}");
+        } else {
+            // The full command stops at the failed line, and the test passes alone, so the
+            // full command runs again without the stop.
+            assert_eq!(full_mutant_runs, 2 * mutants.len(), "{case}: {calls:?}");
+        }
+        let totals = crate::mutation::totals(&fixture.scenario.state).unwrap();
+        assert_eq!(
+            totals["rechecked"],
+            if decided == "recheck" {
+                mutants.len()
+            } else {
+                0
+            },
+            "{case}"
+        );
+    }
+}
+
+/// The measurement of the issue: 30 or more mutants, each killed before, and a one-line edit
+/// of a test file. Without the killing tests, the round after the edit runs every mutant in
+/// full. With them, it runs none in full. The times are printed for the record.
+#[test]
+fn a_one_line_test_edit_reruns_no_mutant_in_full_and_takes_less_time() {
+    let mut times = Vec::new();
+    for with_tests in [false, true] {
+        let fixture = Libtest::new();
+        assert_eq!(fixture.check(), Verdict::Pass);
+        let count = fixture.scenario.report()["mutants"]
+            .as_array()
+            .unwrap()
+            .len();
+        assert!(count >= 30, "{count} mutants");
+        if !with_tests {
+            // The result of a core that kept no killing test.
+            let path = fixture.scenario.state.join("mutation/result.json");
+            let mut saved = fixture.scenario.report();
+            for mutant in saved["mutants"].as_array_mut().unwrap() {
+                mutant.as_object_mut().unwrap().remove("killingTest");
+            }
+            fs::write(path, saved.to_string()).unwrap();
+        }
+        fixture.set("full-ms", "300");
+        fixture.set("alone-ms", "50");
+        fixture.edit_test();
+        let started = Instant::now();
+        assert_eq!(fixture.check(), Verdict::Pass);
+        let took = started.elapsed();
+        let calls = fixture.calls();
+        let full = calls.iter().filter(|call| *call == "mutant run").count();
+        assert_eq!(full, if with_tests { 0 } else { count }, "{calls:?}");
+        eprintln!(
+            "round after a one-line test edit, {count} mutants, killing tests kept: {with_tests}: {} ms, {full} mutants in full",
+            took.as_millis()
+        );
+        times.push(took);
+    }
+    assert!(times[1] < times[0], "{times:?}");
+}
+
+/// A kept related selection that is a chain of two commands: the kill in its second command
+/// saves the killing test with that command, which can run it alone.
+#[test]
+fn a_kept_chain_saves_the_killing_test_with_its_own_command() {
+    let fixture = Libtest::new();
+    let top = fixture.top().to_path_buf();
+    let helper = format!("./.git/helper{} run", std::env::consts::EXE_SUFFIX);
+    fs::write(
+        top.join(".adlc/config.json"),
+        json!({"test":{"command":helper,"selection":"related"}}).to_string(),
+    )
+    .unwrap();
+    for args in [
+        vec!["add", ".adlc/config.json"],
+        vec![
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--quiet",
+            "-m",
+            "Related selection",
+        ],
+    ] {
+        assert!(
+            adlc_conformance::test_env::git()
+                .args(args)
+                .current_dir(&top)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    changes::record_base(&top, &fixture.scenario.state).unwrap();
+    let plan = crate::related_plan::Plan {
+        tree: adlc_evidence::subject(&top, "HEAD", None).unwrap().git_tree,
+        commands: ["one", "two"]
+            .iter()
+            .map(|part| crate::related_plan::PlannedCommand {
+                command: format!("{helper} {part}"),
+                reason: "Covers the changed rule".into(),
+                tests: ["tests/new.rs", "tests/fees.rs"]
+                    .iter()
+                    .map(|path| crate::related_plan::PlannedTest {
+                        path: (*path).into(),
+                        name: None,
+                    })
+                    .collect(),
+            })
+            .collect(),
+        uncertainty: None,
+    };
+    assert_eq!(
+        crate::steps::build_selected(&fixture.scenario.ctx(), &plan),
+        Verdict::Pass
+    );
+    let _ = fs::remove_file(top.join(".git/calls"));
+    assert_eq!(fixture.check(), Verdict::Pass);
+    let result = fixture.scenario.report();
+    assert!(result["selection"].is_object(), "{result}");
+    let calls = fixture.calls();
+    for mutant in result["mutants"].as_array().unwrap() {
+        assert_eq!(mutant["outcome"], "killed", "{mutant}");
+        assert_eq!(
+            mutant["killingTest"],
+            json!({"name": "fees::doubles", "command": format!("{helper} two")}),
+            "{mutant}"
+        );
+        // The chain stopped at the failed line in its second command, and the test ran alone
+        // with that command.
+        assert_eq!(
+            mutant["stoppedAt"], "test fees::doubles ... FAILED",
+            "{mutant}"
+        );
+    }
+    assert!(
+        calls
+            .iter()
+            .any(|call| call == "mutant run two -- --exact fees::doubles"),
+        "{calls:?}"
+    );
+}

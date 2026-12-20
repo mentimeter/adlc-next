@@ -60,6 +60,12 @@ pub struct Mutant {
     pub replacement: String,
     pub outcome: String,
     pub ms: u128,
+    /// The part of `ms` before the test runner started its tests, such as a rebuild, when
+    /// the runner printed such a line. `testMs` is the rest of `ms`.
+    #[serde(default, rename = "buildMs", skip_serializing_if = "Option::is_none")]
+    pub build_ms: Option<u128>,
+    #[serde(default, rename = "testMs", skip_serializing_if = "Option::is_none")]
+    pub test_ms: Option<u128>,
     #[serde(default, rename = "timeoutMs")]
     pub timeout_ms: u128,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -79,6 +85,23 @@ pub struct Mutant {
     /// earlier kill, so a resumed call keeps the plan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recheck: Option<TestFile>,
+    /// The test whose failed-test line the runner printed for this mutant, and the command
+    /// that ran it: for a `killed` mutant the test that killed it, for a `timeout` a test that
+    /// failed before the limit.
+    #[serde(
+        default,
+        rename = "killingTest",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub killing_test: Option<KillingTest>,
+    /// The earlier killing test that a recheck runs alone first. Set only from a unique match
+    /// with an earlier kill or timeout, so a resumed call keeps the plan.
+    #[serde(
+        default,
+        rename = "recheckTest",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub recheck_test: Option<KillingTest>,
     /// True when the mutant matched exactly one mutant of the earlier result.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub matched: bool,
@@ -176,6 +199,12 @@ pub struct TestFile {
     pub file: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+}
+/// One test by the name that the runner prints, and the selected command that runs it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub struct KillingTest {
+    pub name: String,
+    pub command: String,
 }
 /// The outcome of the pack's `syntaxCheck` for one mutant.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -282,6 +311,11 @@ pub trait Runner {
     fn take_killing_file(&mut self) -> Option<TestFile> {
         None
     }
+    /// The test whose failed-test line the last mutant's runs printed, with its command.
+    /// Each call takes the value, so it never applies to a later mutant.
+    fn take_killing_test(&mut self) -> Option<KillingTest> {
+        None
+    }
     /// The command and test selection that decided the last `run_mutant` call, when they differ
     /// from `test_command`. Each call takes the value, so it never applies to a later mutant.
     fn take_command(&mut self) -> Option<(String, TestSelection)> {
@@ -295,6 +329,12 @@ pub trait Runner {
     /// The line that stopped the last `run_mutant` call at its first failed test, if any.
     /// Each call takes the value, so it never applies to a later mutant.
     fn take_stopped_at(&mut self) -> Option<String> {
+        None
+    }
+    /// The time that the test runs of the last mutant spent before their runner started
+    /// tests, such as a rebuild. `None` when no run printed a line that starts tests. Each
+    /// call takes the value, so it never applies to a later mutant.
+    fn take_build_time(&mut self) -> Option<Duration> {
         None
     }
     /// What the covering tests did during the last `run_mutant` call, if they had a record.

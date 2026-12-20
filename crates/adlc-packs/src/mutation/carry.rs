@@ -29,12 +29,18 @@ pub(super) fn code_hash(top: &Path, base: &str, snapshot: &Value, packs: &[Pack]
     adlc_evidence::lower_hex(&hash.finalize())
 }
 
+/// The earlier test files that changed since the saved snapshot.
+pub(crate) type Edited = BTreeSet<String>;
+
+/// The test snapshot of this call, and the earlier test files that changed since the saved
+/// one when earlier kills may carry over: `None` when no kill carries (contract, "Mutation:
+/// carry-over").
 pub(crate) fn tests(
     ctx: &Ctx,
     packs: &[Pack],
     snapshot: &Value,
     previous: Option<&Map<String, Value>>,
-) -> Result<(Map<String, Value>, bool), String> {
+) -> Result<(Map<String, Value>, Option<Edited>), String> {
     let listed = changes::visible_paths(ctx.top).map_err(|e| e.message)?;
     let listed =
         std::str::from_utf8(&listed).map_err(|_| "A Git-visible path is not UTF-8.".to_owned())?;
@@ -73,21 +79,37 @@ pub(crate) fn tests(
         let sha = digest(&fs::read(resolved).map_err(unreadable)?);
         tests.insert(path.into(), json!({"kind":"file","sha256":sha}));
     }
-    let eligible = previous.is_some_and(|old| {
-        tests.len() > old.len()
-            && old
-                .iter()
-                .all(|(path, record)| tests.get(path) == Some(record))
-            && safe_additions(
-                packs,
-                &paths,
-                tests
-                    .keys()
-                    .map(String::as_str)
-                    .filter(|path| !old.contains_key(*path)),
-            )
+    // Every earlier test file still exists. Each added file is safe, and at least one test
+    // file was added or edited.
+    let carry = previous.and_then(|old| {
+        let edited = old
+            .iter()
+            .filter(|(path, record)| tests.get(*path).is_some_and(|now| now != *record))
+            .map(|(path, _)| path.clone())
+            .collect::<BTreeSet<_>>();
+        let added = tests
+            .keys()
+            .map(String::as_str)
+            .filter(|path| !old.contains_key(*path))
+            .collect::<Vec<_>>();
+        (old.keys().all(|path| tests.contains_key(path))
+            && (!added.is_empty() || !edited.is_empty())
+            && safe_additions(packs, &paths, added.into_iter()))
+        .then_some(edited)
     });
-    Ok((tests, eligible))
+    Ok((tests, carry))
+}
+
+/// True when an earlier kill carries over. With no edited test file, every kill does. Text
+/// added to a test file can disable the test that made a kill, so after an edit only a kill
+/// whose killing file is known and unedited carries. Any other kill is rechecked or runs in
+/// full.
+pub(crate) fn carries(old: &Value, edited: &BTreeSet<String>) -> bool {
+    old["outcome"] == "killed"
+        && (edited.is_empty()
+            || old["killingFile"]["file"]
+                .as_str()
+                .is_some_and(|file| !edited.contains(file)))
 }
 
 fn safe_additions<'a>(

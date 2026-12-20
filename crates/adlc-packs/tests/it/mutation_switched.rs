@@ -21,6 +21,7 @@ const RELATED: &str = "cargo test -p base";
 /// | `spawned` | a thread that a test of `tests/spawn.rs` starts |
 /// | `guarded` | `tests/setup.rs`, in a test that must panic and does so in its setup |
 /// | `exact` | `adds` in `tests/exact.rs`, which checks nothing. `adds_more` beside it is slow |
+/// | `first` | no test. A switch in the `else` block of its `let … else` could make the block not diverge |
 /// A scratch workspace. The folder that a one-off reply keeps beside it goes with it.
 struct Workspace(adlc_conformance::fixture::Scratch);
 
@@ -126,6 +127,13 @@ pub fn guarded(n: u32) -> u32 {
 pub fn exact(n: u32) -> u32 {
     n + 11
 }
+
+pub fn first(items: &[u32]) -> u32 {
+    let Some(head) = items.first() else {
+        return 0;
+    };
+    *head + 1
+}
 ";
 const FEE: std::ops::RangeInclusive<u64> = 1..=6;
 const UNUSED: std::ops::RangeInclusive<u64> = 8..=13;
@@ -137,6 +145,8 @@ const ORDERED: std::ops::RangeInclusive<u64> = 33..=35;
 const SPAWNED: std::ops::RangeInclusive<u64> = 37..=39;
 const GUARDED: std::ops::RangeInclusive<u64> = 41..=46;
 const EXACT: std::ops::RangeInclusive<u64> = 48..=50;
+const LET_ELSE: std::ops::RangeInclusive<u64> = 53..=55;
+const AFTER_LET_ELSE: std::ops::RangeInclusive<u64> = 56..=56;
 /// How long `adds_more` takes. A mutant run that is shorter did not run it.
 const SLOW_MS: u64 = 4000;
 
@@ -256,6 +266,7 @@ fn rust_switched_build_of_the_full_workspace_decides_each_kind_of_mutant() {
     rust_thread_that_a_test_starts_keeps_its_reach_and_the_unit_runs(&result);
     rust_test_that_panics_in_setup_keeps_its_reach(&result);
     rust_test_whose_name_starts_another_name_runs_alone(&result);
+    rust_mutant_in_a_let_else_block_has_no_switch_and_the_copy_builds(&result);
 }
 
 /// The mutants of `result` on the given lines.
@@ -356,6 +367,13 @@ fn rust_mutant_that_does_not_compile_behind_a_switch_runs_the_classic_way(result
         assert_eq!(mutant["command"], RELATED, "{mutant}");
         assert_eq!(mutant["tests"], "related", "{mutant}");
         assert!(mutant.get("reach").is_none(), "{mutant}");
+        // A classic mutant records its rebuild apart from its tests, and both make its time.
+        let (build, test) = (
+            mutant["buildMs"].as_u64().unwrap(),
+            mutant["testMs"].as_u64().unwrap(),
+        );
+        assert!(build > 0, "{mutant}");
+        assert_eq!(build + test, mutant["ms"].as_u64().unwrap(), "{mutant}");
     }
     // A longer array still compiles and no test sees it. A shorter one does too.
     assert!(
@@ -584,4 +602,21 @@ fn switch_verdict_vectors_pass() {
         seen += 1;
     }
     assert!(seen >= 12);
+}
+
+fn rust_mutant_in_a_let_else_block_has_no_switch_and_the_copy_builds(result: &Value) {
+    // The rules give the `else` block of a `let … else` no switch, because a switch there can
+    // make the block end without diverging. So the copy builds, and no syntax check blames it.
+    assert_eq!(result["switched"]["status"], "ready", "{result}");
+    for mutant in on_lines(result, LET_ELSE) {
+        let id = mutant["id"].as_str().unwrap();
+        assert!(!has_switch(result, mutant), "{mutant}");
+        assert!(result["switched"]["dropped"][id].is_null(), "{result}");
+        assert_eq!(mutant["path"], "classic", "{mutant}");
+    }
+    // The code after the `let … else` keeps its switches.
+    for mutant in on_lines(result, AFTER_LET_ELSE) {
+        assert!(has_switch(result, mutant), "{mutant}");
+        assert_eq!(mutant["path"], "switch", "{mutant}");
+    }
 }

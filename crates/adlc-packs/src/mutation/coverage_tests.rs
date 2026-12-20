@@ -52,6 +52,8 @@ const SELECTED: &str = "./runner test --all";
 
 fn prepared(form: manifest::Coverage) -> related::Prepared {
     related::Prepared {
+        kept: BTreeMap::new(),
+        no_switch: None,
         switch: BTreeMap::new(),
         coverage: [("source.rs".to_owned(), form.clone())].into(),
         related: [("source.rs".to_owned(), RELATED.to_owned())].into(),
@@ -526,6 +528,7 @@ fn run_with_subset(
             ..Default::default()
         },
         decided_by: None,
+        killing_test: None,
         stopped_at: None,
         classic: Classic::default(),
         passed_tests: [(
@@ -715,6 +718,7 @@ fn a_mutant_without_a_covering_unit_runs_the_full_command_at_once() {
             ..Default::default()
         },
         decided_by: None,
+        killing_test: None,
         stopped_at: None,
         classic: Classic::default(),
         passed_tests: BTreeMap::new(),
@@ -832,6 +836,7 @@ fn a_check_of_the_run_kills_a_mutant_before_the_full_command_with_the_proof_of_t
                 ..Default::default()
             },
             decided_by: None,
+            killing_test: None,
             stopped_at: None,
             classic: Classic::default(),
             passed_tests: [(

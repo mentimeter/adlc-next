@@ -4,7 +4,7 @@
 //! the related command on the unmutated tree runs the killing file, and that file alone passes
 //! on the unmutated tree. Anything else runs the full command.
 use super::*;
-use adlc_mutator::TestFile;
+use adlc_mutator::{KillingTest, TestFile};
 use serde_json::Map;
 
 /// What identifies a mutant across a review fix, without its line number.
@@ -40,10 +40,31 @@ fn key_of_saved(mutant: &Value) -> Option<MatchKey> {
 pub(crate) fn usable(saved: &Value, base: &str, command: &str, assets: &str) -> bool {
     saved["schema"] == "adlc.mutation-result/1"
         && saved["base"] == base
-        && saved["testCommand"] == command
+        && saved["testCommand"]
+            .as_str()
+            .is_some_and(|saved| same_tests(saved, command))
         && saved["binaryVersion"] == crate::binary_version()
         && saved["packAssets"] == assets
         && saved["mutants"].is_array()
+}
+
+/// True when the selected command `command` runs every test of the saved command `saved`: the
+/// same command, or a kept related selection that build's selection extended with more
+/// commands for the test files that changed since ("One selection per tree"). Each command
+/// of the saved chain is then a command of this chain, so a kill of the saved command is a
+/// kill of this one.
+pub(crate) fn same_tests(saved: &str, command: &str) -> bool {
+    if saved == command {
+        return true;
+    }
+    // A one-command selection that build's selection extended is a chain now.
+    let Some(parts) = command::chain_parts(command) else {
+        return false;
+    };
+    // The saved text joined checked commands, which hold no separator of their own.
+    saved
+        .split(command::CHAIN_SEPARATOR)
+        .all(|part| parts.iter().any(|known| known == part))
 }
 
 /// Marks each mutant that matches exactly one mutant of `earlier`, which must also match only
@@ -74,6 +95,14 @@ pub(crate) fn plan(earlier: &Value, mutants: &mut [Mutant]) {
         if mutant.outcome == "pending" && old["outcome"] == "killed" {
             mutant.recheck = serde_json::from_value::<TestFile>(old["killingFile"].clone()).ok();
         }
+        // A kill or a timeout whose runner named a failed test can run that test alone first.
+        if mutant.outcome == "pending"
+            && mutant.recheck.is_none()
+            && (old["outcome"] == "killed" || old["outcome"] == "timeout")
+        {
+            mutant.recheck_test =
+                serde_json::from_value::<KillingTest>(old["killingTest"].clone()).ok();
+        }
     }
 }
 
@@ -83,6 +112,9 @@ pub(crate) struct Recheck {
     pub command: String,
     pub file: TestFile,
     pub limit: Duration,
+    /// For a recheck of one killing test: that test, and the failed-test line that a kill
+    /// prints. `file` is then empty.
+    pub test: Option<(KillingTest, String)>,
 }
 
 /// The first phases of one call, with the full per-mutant limit and the deadline: the
@@ -184,7 +216,10 @@ pub(crate) fn prepare(
                     && test_report::executed_files(&ran.tail).as_deref()
                         == Some(std::slice::from_ref(file))
             });
-            let ms = started.elapsed().as_millis();
+            let ms = ran
+                .as_ref()
+                .map_or_else(|| started.elapsed(), |ran| ran.took)
+                .as_millis();
             verify()?;
             let mut record = json!({"baselineMs":ms,"passed":passed});
             // Only a passing run vouches for this key, command, related command and file.
@@ -205,11 +240,131 @@ pub(crate) fn prepare(
                     command,
                     file: file.clone(),
                     limit: super::timeout(baseline),
+                    test: None,
                 },
             );
         }
     }
     Ok(rechecks)
+}
+
+/// The command that runs `test` alone, the line that the runner prints when it passes and
+/// the line when it fails. `None` when the test's command is no longer one that the mutant's
+/// file runs, or the pack cannot run one test alone after it.
+pub(crate) fn test_alone(
+    packs: &[Pack],
+    selected: &str,
+    related: Option<&String>,
+    file: &str,
+    test: &KillingTest,
+) -> Option<(String, String, String)> {
+    let parts = command::chain_parts(selected).unwrap_or_else(|| vec![selected.to_owned()]);
+    if !parts.contains(&test.command) && related != Some(&test.command) {
+        return None;
+    }
+    let pack = packs.iter().find(|pack| pack.owns(file))?;
+    let stop = super::stop_at(std::slice::from_ref(pack), &test.command)?;
+    let words = stop
+        .alone
+        .iter()
+        .map(|word| related::literal(if word == "{test}" { &test.name } else { word }))
+        .collect::<Option<Vec<_>>>()?;
+    Some((
+        super::with_alone(&test.command, &words.join(" ")),
+        format!("{}{}{}", stop.prefix, test.name, stop.passed),
+        format!("{}{}{}", stop.prefix, test.name, stop.suffix),
+    ))
+}
+
+/// The recheck baselines of the killing tests, on the unmutated tree, and the rechecks they
+/// allow. A mutant gets one only when its killing test, run alone, exits 0 and prints its
+/// passed-test line. They share the time cap of the other recheck baselines.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_tests(
+    top: &Path,
+    packs: &[Pack],
+    selected: &str,
+    prepared: &related::Prepared,
+    mutants: &[Mutant],
+    deadline: Instant,
+    key: &str,
+    records: &mut Map<String, Value>,
+    rechecks: &mut BTreeMap<String, Recheck>,
+    mut verify: impl FnMut() -> Result<(), PackError>,
+) -> Result<(), PackError> {
+    let cap = Instant::now() + super::time_left(deadline) / BASELINE_SHARE;
+    for mutant in mutants.iter().filter(|m| m.outcome == "pending") {
+        let Some(test) = &mutant.recheck_test else {
+            continue;
+        };
+        if rechecks.contains_key(&mutant.id) {
+            continue;
+        }
+        let Some((command, passed_line, failed_line)) = test_alone(
+            packs,
+            selected,
+            prepared.related.get(&mutant.file),
+            &mutant.file,
+            test,
+        ) else {
+            continue;
+        };
+        if !records.contains_key(&command) {
+            let left = cap
+                .saturating_duration_since(Instant::now())
+                .min(super::time_left(deadline));
+            if left.is_zero() {
+                continue;
+            }
+            let started = Instant::now();
+            let ran = crate::trace::without_causes(|| {
+                run_tests(top, &command, left, Kind::Baseline, None)
+            })
+            .ok();
+            let passed = ran.as_ref().is_some_and(|ran| {
+                ran.passed()
+                    && ran
+                        .tail
+                        .lines()
+                        .any(|line| line.strip_suffix('\r').unwrap_or(line) == passed_line)
+            });
+            let ms = ran
+                .as_ref()
+                .map_or_else(|| started.elapsed(), |ran| ran.took)
+                .as_millis();
+            verify()?;
+            let mut record = json!({"baselineMs":ms,"passed":passed});
+            // Only a passing run vouches for this key, command and test.
+            if passed {
+                record["key"] = json!(key);
+                record["command"] = json!(command);
+                record["test"] = json!(test);
+            }
+            records.insert(command.clone(), record);
+        }
+        let record = &records[&command];
+        if test_recheck_passed(record, key, &command, test) {
+            let baseline = Duration::from_millis(record["baselineMs"].as_u64().unwrap_or(u64::MAX));
+            rechecks.insert(
+                mutant.id.clone(),
+                Recheck {
+                    command,
+                    file: TestFile {
+                        file: String::new(),
+                        project: None,
+                    },
+                    limit: super::timeout(baseline),
+                    test: Some((test.clone(), failed_line)),
+                },
+            );
+        }
+    }
+    Ok(())
+}
+
+fn test_recheck_passed(record: &Value, key: &str, command: &str, test: &KillingTest) -> bool {
+    related::passed(record, key, command)
+        && serde_json::from_value::<KillingTest>(record["test"].clone()).is_ok_and(|t| t == *test)
 }
 
 /// True when a kill made by a recheck has the evidence of its own key: the recheck baseline
@@ -218,6 +373,12 @@ pub(crate) fn verified_recheck(result: &Value, mutant: &Value) -> bool {
     let (Some(key), Some(command)) = (result["key"].as_str(), mutant["command"].as_str()) else {
         return false;
     };
+    // A recheck of one killing test needs the passing run of that test alone under this key.
+    if let Ok(test) = serde_json::from_value::<KillingTest>(mutant["killingTest"].clone())
+        && mutant.get("killingFile").is_none()
+    {
+        return test_recheck_passed(&result["recheckBaselines"][command], key, command, &test);
+    }
     let Ok(file) = serde_json::from_value::<TestFile>(mutant["killingFile"].clone()) else {
         return false;
     };

@@ -97,6 +97,32 @@ fn transitions(earlier: &[Value], mutants: &[Value], explained: &[String]) -> Va
     json!(counts)
 }
 
+/// The build time and the test time of the finished mutants that did not carry over, summed.
+/// `None` when no such mutant records them.
+pub(crate) fn phase_totals(mutants: &[Value]) -> Option<(u64, u64)> {
+    mutants
+        .iter()
+        .filter(|m| m["carried"] != true && m["outcome"] != "pending")
+        .filter_map(|m| Some((m["buildMs"].as_u64()?, m["testMs"].as_u64()?)))
+        .reduce(|(build, test), (more_build, more_test)| {
+            (
+                build.saturating_add(more_build),
+                test.saturating_add(more_test),
+            )
+        })
+}
+
+/// The line of the step summary with the build and test time of the mutants, or nothing.
+pub(crate) fn phase_summary(result: &Value) -> String {
+    let mutants = result["mutants"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    phase_totals(mutants).map_or_else(String::new, |(build, test)| {
+        format!(" Mutant runs: {build} ms before the tests started, such as a rebuild, and {test} ms of tests.")
+    })
+}
+
 /// The stage times that the saved result holds.
 fn stages(result: &Value, call: Duration) -> Value {
     let mutants = result["mutants"]
@@ -122,6 +148,8 @@ fn stages(result: &Value, call: Duration) -> Value {
         "switchedMs": result["switched"]["ms"].as_u64(),
         "coverageMs": coverage,
         "mutantsMs": mutants_ms,
+        "mutantsBuildMs": phase_totals(mutants).map(|(build, _)| build),
+        "mutantsTestMs": phase_totals(mutants).map(|(_, test)| test),
     })
 }
 
@@ -206,7 +234,36 @@ fn line(
         "survivors": survivors,
         "transitions": transitions(earlier, mutants, explained),
         "shadow": shadow(mutants),
+        "reuse": reuse(mutants),
     })
+}
+
+/// How the finished mutants of the result came to their outcomes after a review fix: carried
+/// over, killed by a recheck, or run in full, with the reasons for each full run (contract,
+/// "Mutation: rechecking earlier kills").
+pub(crate) fn reuse(mutants: &[Value]) -> Value {
+    let mut carried = 0;
+    let mut rechecked = 0;
+    let mut full = 0;
+    let mut reasons = BTreeMap::<&str, u64>::new();
+    for mutant in mutants.iter().filter(|m| m["outcome"] != "pending") {
+        if mutant["carried"] == true {
+            carried += 1;
+        } else if mutant["tests"] == "recheck" && mutant["outcome"] == "killed" {
+            rechecked += 1;
+        } else {
+            full += 1;
+            let reason = if mutant["matched"] != true {
+                "new or changed line"
+            } else if mutant["recheck"].is_null() && mutant["recheckTest"].is_null() {
+                "no earlier kill with a known killing file or test"
+            } else {
+                "the recheck did not kill"
+            };
+            *reasons.entry(reason).or_default() += 1;
+        }
+    }
+    json!({"carried": carried, "rechecked": rechecked, "full": full, "fullReasons": reasons})
 }
 
 /// Appends the line of this attempt. A line that cannot be written is left out: telemetry
@@ -297,6 +354,112 @@ mod tests {
         assert_eq!(got["mutantsMs"], 10, "{got}");
         assert_eq!(got["survivorLines"], 2, "{got}");
         assert_eq!(got["keptSurvivorLines"], 1, "{got}");
+    }
+
+    /// Each row: the build and test time of each mutant, as `(buildMs, testMs, carried)`,
+    /// and the totals of the stages and the summary.
+    #[test]
+    fn the_stages_and_the_summary_sum_the_build_and_test_time_of_the_mutants() {
+        type Row<'a> = (
+            &'a str,
+            &'a [(Option<u64>, Option<u64>, bool)],
+            Option<(u64, u64)>,
+        );
+        let rows: [Row; 3] = [
+            ("no mutant records its phases", &[(None, None, false)], None),
+            (
+                "two mutants, and one without phases",
+                &[
+                    (Some(4000), Some(1000), false),
+                    (Some(3000), Some(500), false),
+                    (None, None, false),
+                ],
+                Some((7000, 1500)),
+            ),
+            (
+                "a carried mutant does not count",
+                &[(Some(10), Some(20), false), (Some(4000), Some(1000), true)],
+                Some((10, 20)),
+            ),
+        ];
+        for (name, phases, totals) in rows {
+            let mutants = phases
+                .iter()
+                .enumerate()
+                .map(|(index, (build, test, carried))| {
+                    let mut m = mutant("m", index as u64, "killed");
+                    m["buildMs"] = json!(build);
+                    m["testMs"] = json!(test);
+                    m["carried"] = json!(carried);
+                    m
+                })
+                .collect::<Vec<_>>();
+            let result = json!({"mutants": mutants, "ms": 1});
+            let got = stages(&result, Duration::ZERO);
+            assert_eq!(got["mutantsBuildMs"], json!(totals.map(|t| t.0)), "{name}");
+            assert_eq!(got["mutantsTestMs"], json!(totals.map(|t| t.1)), "{name}");
+            let summary = phase_summary(&result);
+            match totals {
+                Some((build, test)) => assert!(
+                    summary.contains(&format!(" {build} ms before the tests"))
+                        && summary.contains(&format!(" {test} ms of tests")),
+                    "{name}: {summary}"
+                ),
+                None => assert!(summary.is_empty(), "{name}: {summary}"),
+            }
+        }
+    }
+
+    /// Each row: the mutant, and whether it counts as carried, rechecked or run in full, with
+    /// the reason of a full run.
+    #[test]
+    fn reuse_counts_each_finished_mutant_once_and_names_why_it_ran_in_full() {
+        let with = |fields: Value| {
+            let mut m = mutant("m", 1, "killed");
+            for (name, value) in fields.as_object().unwrap() {
+                m[name] = value.clone();
+            }
+            m
+        };
+        let rows = [
+            (
+                "carried",
+                with(json!({"carried": true, "matched": true})),
+                "carried",
+                None,
+            ),
+            (
+                "rechecked",
+                with(
+                    json!({"tests": "recheck", "matched": true, "recheckTest": {"name": "a", "command": "c"}}),
+                ),
+                "rechecked",
+                None,
+            ),
+            ("new", with(json!({})), "full", Some("new or changed line")),
+            (
+                "matched without a plan",
+                with(json!({"matched": true})),
+                "full",
+                Some("no earlier kill with a known killing file or test"),
+            ),
+            (
+                "a recheck that did not kill",
+                with(json!({"matched": true, "recheckTest": {"name": "a", "command": "c"}})),
+                "full",
+                Some("the recheck did not kill"),
+            ),
+        ];
+        for (name, mutant, kind, reason) in rows {
+            let got = reuse(&[mutant, self::mutant("p", 2, "pending")]);
+            for counted in ["carried", "rechecked", "full"] {
+                assert_eq!(got[counted], u64::from(counted == kind), "{name}: {got}");
+            }
+            match reason {
+                Some(reason) => assert_eq!(got["fullReasons"][reason], 1, "{name}: {got}"),
+                None => assert_eq!(got["fullReasons"], json!({}), "{name}: {got}"),
+            }
+        }
     }
 
     #[test]

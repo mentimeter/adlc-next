@@ -1066,6 +1066,8 @@ pub(crate) fn prepare_plans(
         plans: candidates,
         coverage,
         switch,
+        kept: BTreeMap::new(),
+        no_switch: None,
     };
     Ok((prepared, why))
 }
@@ -1078,4 +1080,9 @@ pub(crate) struct Prepared {
     pub coverage: BTreeMap<String, manifest::Coverage>,
     /// The switch form of each file whose pack has one for the selected command.
     pub switch: BTreeMap<String, manifest::Switch>,
+    /// The full command on the switched build of each file that no related form plans, but
+    /// whose package the parts of the selected command test.
+    pub kept: BTreeMap<String, super::kept_switch::KeptFull>,
+    /// Why a file of the change has no switch form, when the core tried one for it.
+    pub no_switch: Option<String>,
 }

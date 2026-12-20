@@ -52,6 +52,7 @@ fn mutation_records_baseline_mutant_and_syntax_kinds() {
             syntax_check: None,
             rechecks: Default::default(),
             decided_by: None,
+            killing_test: None,
             stopped_at: None,
             classic: Classic::default(),
             passed_tests: BTreeMap::new(),
@@ -196,6 +197,7 @@ fn main() {
             syntax_check: None,
             rechecks: Default::default(),
             decided_by: None,
+            killing_test: None,
             stopped_at: None,
             classic: Classic::default(),
             passed_tests: BTreeMap::new(),
@@ -349,6 +351,7 @@ fn main() {
         syntax_check: None,
         rechecks: Default::default(),
         decided_by: None,
+        killing_test: None,
         stopped_at: None,
         classic: Classic::default(),
         passed_tests: BTreeMap::new(),
@@ -471,4 +474,108 @@ fn the_checks_that_run_first_run_the_selected_test_runner_with_plain_words() {
         assert_eq!(checks_of_spec(&spec(checks), command), expected, "{name}");
     }
     assert!(checks_of_spec("not a spec", selected).is_empty());
+}
+
+/// Each row: the parts of a kept selection, whether the named test fails when it runs alone,
+/// the outcome, the line that stopped the run, and the alone command that ran. The suite
+/// prints `test b ... FAILED` in its part `two` and then hangs, so only a stop ends it in time.
+#[cfg(unix)]
+#[test]
+fn a_kept_chain_stops_in_the_part_that_printed_the_line_and_runs_the_test_alone_there() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let scratch =
+        adlc_conformance::fixture::Scratch::new(&root.join("target/tmp"), "kept-chain-stop")
+            .unwrap();
+    let top = &scratch.path;
+    // `alone-fails` says whether the run of `b` alone fails. Each start is logged.
+    fs::write(
+        top.join("suite"),
+        "#!/bin/sh\necho \"$*\" >> calls\ncase \"$*\" in\n  syntax*) exit 0;;\n  *--exact*) if test -f alone-fails; then echo 'test b ... FAILED'; exit 101; fi; echo 'test b ... ok'; exit 0;;\n  one*) echo 'test a ... ok'; exit 0;;\n  two*) echo 'test b ... FAILED'; if test -f full-hangs; then sleep 60; fi; exit 101;;\nesac\nexit 2\n",
+    )
+    .unwrap();
+    fs::set_permissions(top.join("suite"), fs::Permissions::from_mode(0o755)).unwrap();
+    let mut pack = manifest::builtin()
+        .unwrap()
+        .iter()
+        .find(|p| p.id == "rust")
+        .unwrap()
+        .clone();
+    pack.syntax_check = Some("./suite syntax".into());
+    let packs = [pack];
+    type Row<'a> = (
+        &'a str,
+        &'a [&'a str],
+        bool,
+        RunResult,
+        Option<&'a str>,
+        &'a str,
+    );
+    let rows: &[Row] = &[
+        (
+            "a chain kills in its second part after the alone run",
+            &["./suite one", "./suite two"],
+            true,
+            RunResult::Failed,
+            Some("test b ... FAILED"),
+            "two -- --exact b",
+        ),
+        (
+            "a part with filters after `--` runs the test alone with its filters",
+            &["./suite one", "./suite two -- filter"],
+            true,
+            RunResult::Failed,
+            Some("test b ... FAILED"),
+            "two -- filter --exact b",
+        ),
+        (
+            "a test that passes alone does not kill, and the full chain decides",
+            &["./suite one", "./suite two"],
+            false,
+            RunResult::Failed,
+            None,
+            "two -- --exact b",
+        ),
+    ];
+    for (name, parts, alone_fails, outcome, stopped, alone) in rows {
+        for file in ["calls", "alone-fails", "full-hangs"] {
+            let _ = fs::remove_file(top.join(file));
+        }
+        if *alone_fails {
+            fs::write(top.join("alone-fails"), "").unwrap();
+            fs::write(top.join("full-hangs"), "").unwrap();
+        }
+        let parts = parts.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>();
+        let command = command::chain(&parts);
+        assert!(stop_at(&packs, &command).is_some(), "{name}");
+        let mut runner = CommandRunner {
+            switched: None,
+            top,
+            related: BTreeMap::new(),
+            command: &command,
+            packs: &packs,
+            log: Some(top.join("test.log")),
+            setup_error: None,
+            killing_file: None,
+            syntax_check: None,
+            rechecks: Default::default(),
+            decided_by: None,
+            killing_test: None,
+            stopped_at: None,
+            classic: Classic::default(),
+            passed_tests: BTreeMap::from([(
+                command.clone(),
+                std::sync::Arc::new(["a".to_owned(), "b".to_owned()].into()),
+            )]),
+        };
+        let started = Instant::now();
+        let got = runner
+            .classify("source.rs", &command, Duration::from_secs(40))
+            .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(30), "{name}");
+        assert_eq!(got, *outcome, "{name}");
+        assert_eq!(runner.take_stopped_at().as_deref(), *stopped, "{name}");
+        let calls = fs::read_to_string(top.join("calls")).unwrap();
+        assert!(calls.lines().any(|line| line == *alone), "{name}: {calls}");
+    }
 }

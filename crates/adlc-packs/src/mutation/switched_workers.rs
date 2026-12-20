@@ -195,6 +195,7 @@ fn worker(
             ..Default::default()
         },
         decided_by: None,
+        killing_test: None,
         stopped_at: None,
         classic: Classic::default(),
         passed_tests: BTreeMap::new(),

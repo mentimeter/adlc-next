@@ -1704,6 +1704,18 @@ fn main() {
                     "{case}"
                 );
                 assert!(report["selectionUnavailable"].is_null(), "{case}: {report}");
+                // The commands are no Cargo commands, so no mutant has a switch form, and the
+                // result says why.
+                assert_eq!(
+                    report["switched"]["status"], "unavailable",
+                    "{case}: {report}"
+                );
+                assert!(
+                    report["switched"]["note"].as_str().is_some_and(|note| note
+                        .starts_with("no mutated file has a switch form: ")
+                        && note.contains("does not start with the runner of the pack")),
+                    "{case}: {report}"
+                );
                 let record = crate::steps::take_step_tests(&scenario.state, "mutation").unwrap();
                 assert_eq!(
                     record["baseline"],
@@ -1937,6 +1949,8 @@ fn carry_requires_unchanged_inputs_and_an_added_test_file() {
         "append",
         "unchanged",
         "no addition",
+        "edit, kill by another file",
+        "edit, kill by the edited file",
     ] {
         let fixture = DeadlineScenario::new();
         let top = &fixture.scenario.scratch.path;
@@ -1958,6 +1972,17 @@ fn carry_requires_unchanged_inputs_and_an_added_test_file() {
             "append" => fs::write(earlier_path, format!("{earlier}\n// a comment\n")).unwrap(),
             "unchanged" => {}
             "no addition" => cached["key"] = json!("stale-key"),
+            // After an edit to a test file, a kill by a test in another file carries over,
+            // and a kill by a test in the edited file does not.
+            "edit, kill by another file" | "edit, kill by the edited file" => {
+                fs::write(earlier_path, format!("{earlier}\n// a comment\n")).unwrap();
+                let killer = if change.ends_with("another file") {
+                    "tests/added.rs"
+                } else {
+                    "tests/passing.rs"
+                };
+                cached["mutants"][0]["killingFile"] = json!({"file": killer});
+            }
             _ => unreachable!(),
         }
         if change != "no addition" {
@@ -1985,16 +2010,9 @@ fn carry_requires_unchanged_inputs_and_an_added_test_file() {
         );
         let mutant = &result["mutants"][0];
         assert_eq!(mutant["outcome"], "killed", "{change}");
-        assert_eq!(
-            mutant["carried"] == true,
-            change == "unchanged",
-            "{change}: {mutant}"
-        );
-        assert_eq!(
-            mutant["ms"] == 543_210,
-            change == "unchanged",
-            "{change}: {mutant}"
-        );
+        let carried = matches!(change, "unchanged" | "edit, kill by another file");
+        assert_eq!(mutant["carried"] == true, carried, "{change}: {mutant}");
+        assert_eq!(mutant["ms"] == 543_210, carried, "{change}: {mutant}");
     }
 }
 

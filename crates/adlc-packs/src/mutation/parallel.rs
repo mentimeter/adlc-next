@@ -45,7 +45,7 @@ pub(crate) const RECORD: &str = "workers.json";
 /// Whether `dir` is a real folder, not a link, that the owner of `state` owns and that
 /// only that owner can enter.
 #[cfg(unix)]
-fn private_and_ours(dir: &Path, state: &Path) -> bool {
+pub(crate) fn private_and_ours(dir: &Path, state: &Path) -> bool {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let (Ok(dir), Ok(state)) = (fs::symlink_metadata(dir), fs::metadata(state)) else {
         return false;
@@ -57,11 +57,11 @@ fn private_and_ours(dir: &Path, state: &Path) -> bool {
 }
 
 #[cfg(not(unix))]
-fn private_and_ours(_: &Path, _: &Path) -> bool {
+pub(crate) fn private_and_ours(_: &Path, _: &Path) -> bool {
     false
 }
 
-fn private_dir(dir: &Path) -> std::io::Result<()> {
+pub(crate) fn private_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
@@ -345,6 +345,7 @@ fn worker(
             ..Default::default()
         },
         decided_by: None,
+        killing_test: None,
         stopped_at: None,
         classic: Classic::default(),
         passed_tests: batch.passed_tests.clone(),

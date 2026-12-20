@@ -6,6 +6,7 @@
 //! the run base, the changed files with their bytes and modes, the command, and the
 //! failed-test line that named the passed tests. Anything else runs the baseline again.
 use super::*;
+use std::collections::BTreeSet;
 
 /// The run-folder file of the kept test runs.
 const FILE: &str = "build-baseline.json";
@@ -128,7 +129,8 @@ pub(crate) fn load(
 }
 
 /// As [`load`], for a chain of selected commands too: a chain is kept when build kept each of
-/// its commands, and its time is their sum. A chain's passed tests stop no mutant early.
+/// its commands, and its time is their sum. Its passed tests are those of every command, and
+/// only when each command kept its own.
 pub(crate) fn load_command(
     top: &Path,
     run_dir: &Path,
@@ -141,8 +143,17 @@ pub(crate) fn load_command(
         return load(top, run_dir, base, snapshot, command, stop);
     };
     let mut took = Duration::ZERO;
+    let mut passed = Some(BTreeSet::new());
     for part in &parts {
-        took += load(top, run_dir, base, snapshot, part, None)?.took;
+        let run = load(top, run_dir, base, snapshot, part, stop)?;
+        took += run.took;
+        passed = passed.zip(run.passed).map(|(mut all, names)| {
+            all.extend(names);
+            all
+        });
     }
-    Some(Baseline { took, passed: None })
+    Some(Baseline {
+        took,
+        passed: passed.map(|names| names.into_iter().collect()),
+    })
 }

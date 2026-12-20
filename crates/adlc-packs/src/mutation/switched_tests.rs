@@ -17,6 +17,8 @@ struct World {
     control: PathBuf,
     pack: Pack,
     mutants: Vec<Mutant>,
+    /// The most time that the stages of one key may use. `None` sets no limit.
+    cap: std::cell::Cell<Option<Duration>>,
 }
 
 fn script(path: &Path, body: &str) {
@@ -221,6 +223,7 @@ impl World {
             control,
             pack,
             mutants,
+            cap: std::cell::Cell::new(None),
         }
     }
 
@@ -288,6 +291,7 @@ impl World {
                 selected,
                 packs: std::slice::from_ref(&self.pack),
                 reuse_only,
+                cap: self.cap.get(),
             },
             prepared,
             &self.mutants,
@@ -340,6 +344,7 @@ impl World {
                 ..Default::default()
             },
             decided_by: None,
+            killing_test: None,
             stopped_at: None,
             classic: Classic::default(),
             passed_tests: BTreeMap::new(),
@@ -420,6 +425,7 @@ impl World {
                 ..Default::default()
             },
             decided_by: None,
+            killing_test: None,
             stopped_at: None,
             classic: Classic::default(),
             passed_tests: BTreeMap::new(),
@@ -487,6 +493,8 @@ fn form() -> manifest::Switch {
 
 fn prepared() -> related::Prepared {
     related::Prepared {
+        kept: BTreeMap::new(),
+        no_switch: None,
         coverage: BTreeMap::new(),
         switch: [("source.rs".to_owned(), form())].into(),
         related: [("source.rs".to_owned(), RELATED.to_owned())].into(),
@@ -604,6 +612,16 @@ fn the_stages_copy_build_measure_and_save_each_part() {
     );
     assert_eq!(load_record(&world.state, KEY), record);
     assert_eq!(load_record(&world.state, "other-key"), Value::Null);
+    // The record holds the time of each stage, which together are the time of the stages.
+    let stage_ms = record["stageMs"].as_object().unwrap();
+    assert_eq!(
+        stage_ms.keys().collect::<Vec<_>>(),
+        ["baseline", "build", "copy", "reach", "testMap"]
+    );
+    assert!(
+        stage_ms.values().filter_map(Value::as_u64).sum::<u64>() <= record["ms"].as_u64().unwrap(),
+        "{record}"
+    );
     // Each mutant runs only the units that reach it.
     let plans = plans(&prepared(), SELECTED, &world.mutants, KEY, &record);
     let plan = |number: usize| &plans[&world.mutants[number - 1].id];
@@ -751,6 +769,41 @@ fn a_build_that_is_cut_too_often_runs_the_classic_way() {
     );
     assert!(ran[0].get("reach").is_none());
     // A later call does not build again.
+    let calls = world.calls().len();
+    assert_eq!(
+        world.prepare(KEY, &mut record, Duration::from_secs(60)),
+        Stages::Done
+    );
+    assert_eq!(world.calls().len(), calls);
+    // The stages of one key use at most the cap over all calls, here 1 second. The build
+    // takes 4 seconds, so it stops at the cap, also with time left in the call. The record
+    // says why, and the stages do not run again.
+    let world = World::new("switched-capped");
+    world.set("slow-build");
+    world.cap.set(Some(Duration::from_secs(1)));
+    let mut record = Value::Null;
+    let began = Instant::now();
+    assert_eq!(
+        world.prepare(KEY, &mut record, Duration::from_secs(60)),
+        Stages::Done
+    );
+    assert!(began.elapsed() < Duration::from_secs(4), "{record}");
+    assert_eq!(record["status"], "unavailable", "{record}");
+    assert_eq!(record["tried"], true, "{record}");
+    assert!(
+        record["note"]
+            .as_str()
+            .unwrap()
+            .contains("may use at most 1 s, one step budget"),
+        "{record}"
+    );
+    assert!(record["ms"].as_u64().unwrap() >= 1000, "{record}");
+    // The copy and the build together used the cap.
+    let stages = ["copy", "build"].map(|stage| record["stageMs"][stage].as_u64().unwrap());
+    assert!(
+        stages[1] > 0 && stages.iter().sum::<u64>() >= 900,
+        "{record}"
+    );
     let calls = world.calls().len();
     assert_eq!(
         world.prepare(KEY, &mut record, Duration::from_secs(60)),
@@ -1120,6 +1173,49 @@ fn the_copy_holds_the_tracked_settings_and_no_run_data() {
         "{}\n"
     );
     assert!(!copy.join(".adlc/changes").exists());
+    // A run's state is in the Git folder. The write guard and some test runners treat every
+    // path under a Git folder as Git's own, so there the copy and its build are in the system
+    // temporary folder, in a folder that only the owner can enter.
+    let mut world = World::new("switched-git-state");
+    world.state = world.top.join(".git/adlc-next/runs/run/mutation");
+    let dir = work_dir(&world.state);
+    let _ = fs::remove_dir_all(&dir);
+    let record = world.ready();
+    assert!(dir.starts_with(std::env::temp_dir()), "{}", dir.display());
+    assert!(
+        !dir.components().any(|part| part.as_os_str() == ".git"),
+        "{}",
+        dir.display()
+    );
+    assert_eq!(
+        fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert!(!world.state.join("switched").exists());
+    assert!(
+        fs::read_to_string(dir.join("src/source.rs"))
+            .unwrap()
+            .starts_with(&format!(
+                "// dir={} name=",
+                dir.join(name_of(&record)).display()
+            ))
+    );
+    // A folder that others can enter is never used.
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut other = Value::Null;
+    assert_eq!(
+        world.prepare("other-key", &mut other, Duration::from_secs(60)),
+        Stages::Done
+    );
+    assert_eq!(other["status"], "unavailable", "{other}");
+    assert!(
+        other["note"]
+            .as_str()
+            .unwrap()
+            .contains("others can enter it"),
+        "{other}"
+    );
+    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -1961,6 +2057,8 @@ fn the_classic_baseline_is_owed_unless_the_switched_build_decides_every_mutant()
 /// switch form, and the selected command is its full command.
 fn selected_only() -> related::Prepared {
     related::Prepared {
+        kept: BTreeMap::new(),
+        no_switch: None,
         coverage: BTreeMap::new(),
         switch: [("source.rs".to_owned(), form())].into(),
         related: BTreeMap::new(),
