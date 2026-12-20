@@ -1,0 +1,22 @@
+[
+  {
+    "id": "D1",
+    "text": "The issue lists many cases and rules. Which of them must this run ship, and which can wait?",
+    "options": [
+      {
+        "label": "Ship every listed case",
+        "effect": "All eight line forms, the five kinds, the area rules and the contract text ship in this run."
+      },
+      {
+        "label": "Concrete files first",
+        "effect": "Globs and `.` count as plain entries of their area. The wide `Can change any file` forms wait for a later change."
+      },
+      {
+        "label": "One count, no kinds",
+        "effect": "Non-critical files read as one total, such as `plus 6 test or support files`. The split by kind waits."
+      }
+    ],
+    "recommended": "Ship every listed case",
+    "reason": "The request says to implement the issue as it plans it, and all cases live in one function with one table."
+  }
+]
