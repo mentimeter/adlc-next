@@ -86,6 +86,8 @@ pub fn entry(q: &Question) -> Option<Value> {
     let first = q.text.split("\n\n").next().unwrap_or_default().trim();
     let question = if q.options == ["retry", "stop"] {
         format!("{first} Retry or stop?")
+    } else if q.options == ["retry", "continue"] {
+        format!("{first} Retry or continue?")
     } else {
         first.to_string()
     };
@@ -541,6 +543,13 @@ mod tests {
             "Option 1 · question handover-test-first"
         );
         assert!(handover["header"].as_str().unwrap().chars().count() <= MAX_HEADER);
+        let paused = super::entry(&question(
+            "handover-mutation",
+            "Paused.",
+            &["retry", "continue"],
+        ))
+        .unwrap();
+        assert_eq!(paused["question"], "Paused. Retry or continue?");
     }
 
     #[test]

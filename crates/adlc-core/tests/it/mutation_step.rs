@@ -108,51 +108,67 @@ fn assert_ticket_frozen(reply: &Value, run: &str) {
 
 #[test]
 fn a_mutation_run_over_the_runaway_limit_asks_the_owner_without_a_try() {
-    let mut s = prepared_with_files(
-        "mutation-runaway-handover",
-        &[(
-            ".adlc/config.json",
-            r#"{"test":{"command":"cargo test --offline"},"mutation":{"runawayMinutes":0}}"#,
-        )],
-    );
-    let paused = s.done();
-    assert_refusal(&paused, "not-ready");
-    let status = s.ask("status", json!({}));
-    assert_eq!(status["flail"]["count"], 0, "{status}");
-    let packet = s.ask("next", json!({}));
-    assert_eq!(packet["waitingFor"], "owner", "{packet}");
-    let question = &packet["questions"][0];
-    assert_eq!(question["id"], "handover-mutation", "{packet}");
-    assert_eq!(question["options"], json!(["retry", "stop"]), "{packet}");
-    let text = question["text"].as_str().unwrap();
-    assert!(text.contains("saved"), "{text}");
+    // Each row: the owner's answer, which the run saves for every key, and whether it saves
+    // the accepted estimate with it.
+    for (choice, accepts) in [("retry", true), ("continue", false)] {
+        let mut s = prepared_with_files(
+            &format!("mutation-runaway-handover-{choice}"),
+            &[(
+                ".adlc/config.json",
+                r#"{"test":{"command":"cargo test --offline"},"mutation":{"runawayMinutes":0}}"#,
+            )],
+        );
+        let paused = s.done();
+        assert_refusal(&paused, "not-ready");
+        let status = s.ask("status", json!({}));
+        assert_eq!(status["flail"]["count"], 0, "{status}");
+        let packet = s.ask("next", json!({}));
+        assert_eq!(packet["waitingFor"], "owner", "{packet}");
+        let question = &packet["questions"][0];
+        assert_eq!(question["id"], "handover-mutation", "{packet}");
+        // Mutation never ends a run: the owner chooses how it goes on.
+        assert_eq!(
+            question["options"],
+            json!(["retry", "continue"]),
+            "{packet}"
+        );
+        let text = question["text"].as_str().unwrap();
+        assert!(text.contains("saved"), "{text}");
+        assert!(!text.contains("`stop`"), "{text}");
 
-    let answer = s.ask(
-        "answer",
-        json!({"question":"handover-mutation","text":"retry"}),
-    );
-    assert_eq!(answer["ok"], true, "{answer}");
-    assert_eq!(answer["waitingFor"], "agent", "{answer}");
-    let resumed = s.done();
-    assert_refusal(&resumed, "not-ready");
-    assert!(
-        resumed["refusal"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("Surviving mutants"),
-        "{resumed}"
-    );
-    let packet = s.ask("next", json!({}));
-    assert_eq!(packet["waitingFor"], "agent", "{packet}");
-    let report: Value =
-        serde_json::from_slice(&std::fs::read(s.state().join("mutation/result.json")).unwrap())
-            .unwrap();
-    let mutants = report["mutants"].as_array().unwrap();
-    assert!(!mutants.is_empty(), "{report}");
-    assert!(
-        mutants.iter().all(|m| m["outcome"] != "pending"),
-        "{report}"
-    );
+        let answer = s.ask(
+            "answer",
+            json!({"question":"handover-mutation","text":choice}),
+        );
+        assert_eq!(answer["ok"], true, "{choice}: {answer}");
+        assert_eq!(answer["waitingFor"], "agent", "{choice}: {answer}");
+        let recorded: Value = serde_json::from_slice(
+            &std::fs::read(s.state().join("mutation/runaway-answer.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(recorded["choice"], choice, "{recorded}");
+        assert_eq!(recorded["acceptedMs"].is_u64(), accepts, "{recorded}");
+        let resumed = s.done();
+        assert_refusal(&resumed, "not-ready");
+        assert!(
+            resumed["refusal"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Surviving mutants"),
+            "{choice}: {resumed}"
+        );
+        let packet = s.ask("next", json!({}));
+        assert_eq!(packet["waitingFor"], "agent", "{choice}: {packet}");
+        let report: Value =
+            serde_json::from_slice(&std::fs::read(s.state().join("mutation/result.json")).unwrap())
+                .unwrap();
+        let mutants = report["mutants"].as_array().unwrap();
+        assert!(!mutants.is_empty(), "{report}");
+        assert!(
+            mutants.iter().all(|m| m["outcome"] != "pending"),
+            "{report}"
+        );
+    }
 }
 
 #[test]
