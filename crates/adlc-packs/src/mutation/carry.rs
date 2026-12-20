@@ -118,7 +118,7 @@ pub(crate) fn carries(old: &Value, edited: &BTreeSet<String>) -> bool {
 /// test files import, can change a test of another file. A pack without those names has no
 /// such proof.
 fn named_like_a_test(packs: &[Pack], path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path);
+    let name = path.split('/').next_back().unwrap_or(path);
     test_pack(packs, path)
         .and_then(|pack| pack.mutation.added_test_names.as_ref())
         .is_some_and(|patterns| adlc_paths::glob::any_match(patterns, name))

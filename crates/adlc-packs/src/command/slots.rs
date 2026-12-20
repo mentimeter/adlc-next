@@ -258,7 +258,8 @@ mod limit_tests {
         }
         // (setting, cores, load for each CPU, slots): a busy machine halves only the
         // automatic number. An unknown load changes nothing.
-        let busy: &[(Option<&str>, usize, Option<f64>, Option<usize>)] = &[
+        type Busy<'a> = (Option<&'a str>, usize, Option<f64>, Option<usize>);
+        let busy: &[Busy] = &[
             (None, 14, Some(1.0), Some(3)),
             (None, 14, Some(1.9), Some(3)),
             (None, 14, Some(0.99), Some(7)),
