@@ -1,6 +1,11 @@
-use crate::{manifest, mutation::carry::tests, steps::Ctx};
+use crate::{
+    manifest,
+    mutation::carry::{carries, tests},
+    steps::Ctx,
+};
 use adlc_conformance::fixture::Scratch;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
+use std::collections::BTreeSet;
 use std::{
     fs,
     path::Path,
@@ -28,6 +33,14 @@ fn snapshot(
     top: &Path,
     previous: Option<&Map<String, Value>>,
 ) -> Option<(Map<String, Value>, bool)> {
+    snapshot_edited(top, previous).map(|(tests, carry)| (tests, carry.is_some()))
+}
+
+/// The test snapshot, and the edited earlier test files when kills may carry over.
+fn snapshot_edited(
+    top: &Path,
+    previous: Option<&Map<String, Value>>,
+) -> Option<(Map<String, Value>, Option<crate::mutation::carry::Edited>)> {
     let state = top.join(".git/run");
     let ctx = Ctx {
         top,
@@ -59,11 +72,28 @@ fn refuses_append(path: &str, old: &str, append: &str) {
         "{append}: unchanged earlier test carries"
     );
     fs::write(earlier, format!("{old}{append}")).unwrap();
+    // The edited file is named, so no kill of a test in it carries over. A file that is not
+    // named like a test, such as a Rust test file or a helper, can change the tests of other
+    // files, so after its edit no kill carries over.
+    let edited = snapshot_edited(top, Some(&previous)).unwrap().1;
+    if path.ends_with(".rs") || path.contains("helper") {
+        assert_eq!(edited, None, "{append}");
+    } else {
+        assert_eq!(edited, Some(BTreeSet::from([path.to_owned()])), "{append}");
+        let kill = |file: &str| json!({"outcome": "killed", "killingFile": {"file": file}});
+        assert!(!carries(&kill(path), edited.as_ref().unwrap()), "{append}");
+        assert!(
+            carries(&kill("other.test.ts"), edited.as_ref().unwrap()),
+            "{append}"
+        );
+    }
+    // A removed earlier test file carries nothing.
+    fs::remove_file(top.join(path)).unwrap();
     assert!(!snapshot(top, Some(&previous)).unwrap().1, "{append}");
 }
 
 #[test]
-fn appended_mock_spy_or_exit_cancels_carry() {
+fn appended_mock_spy_or_exit_keeps_the_kills_of_that_file_from_carrying() {
     for (earlier, old, append) in [
         (
             "earlier.test.ts",
@@ -79,6 +109,11 @@ fn appended_mock_spy_or_exit_cancels_carry() {
             "tests/earlier.rs",
             "#[test] fn earlier() {}\n",
             "#[test] fn z() { std::process::exit(0) }\n",
+        ),
+        (
+            "__tests__/helpers.ts",
+            "export const expectFee = (fee) => expect(fee).toBe(5);\n",
+            "export const skip = true;\n",
         ),
     ] {
         refuses_append(earlier, old, append);
@@ -191,4 +226,61 @@ fn test_through_an_outside_directory_link_cancels_carry() {
     std::os::unix::fs::symlink(outside.path.join("tests"), top.join("tests")).unwrap();
     fs::write(top.join("added.test.ts"), "// new test\n").unwrap();
     assert!(snapshot(top, Some(&previous)).is_none_or(|(_, eligible)| !eligible));
+}
+
+/// Each row: the earlier mutant, the edited test files, and whether its outcome carries over.
+#[test]
+fn after_an_edit_only_a_kill_by_an_unedited_test_file_carries_over() {
+    let edited = BTreeSet::from(["tests/a.test.ts".to_owned()]);
+    let none = BTreeSet::new();
+    let kill = |file: Option<&str>| match file {
+        Some(file) => json!({"outcome": "killed", "killingFile": {"file": file}}),
+        None => json!({"outcome": "killed", "killingTest": {"name": "a", "command": "run"}}),
+    };
+    for (row, old, edited, carried) in [
+        (
+            "a kill by file B after an edit to A",
+            kill(Some("tests/b.test.ts")),
+            &edited,
+            true,
+        ),
+        (
+            "a kill by file A after an edit to A",
+            kill(Some("tests/a.test.ts")),
+            &edited,
+            false,
+        ),
+        (
+            "a kill by a named test after an edit",
+            kill(None),
+            &edited,
+            false,
+        ),
+        (
+            "a kill by a named test after only added tests",
+            kill(None),
+            &none,
+            true,
+        ),
+        (
+            "a kill by file A after only added tests",
+            kill(Some("tests/a.test.ts")),
+            &none,
+            true,
+        ),
+        (
+            "a timeout never carries",
+            json!({"outcome": "timeout", "killingFile": {"file": "tests/b.test.ts"}}),
+            &none,
+            false,
+        ),
+        (
+            "a survivor never carries",
+            json!({"outcome": "survived"}),
+            &none,
+            false,
+        ),
+    ] {
+        assert_eq!(carries(&old, edited), carried, "{row}");
+    }
 }

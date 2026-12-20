@@ -32,6 +32,7 @@ mod review_listed_commands;
 mod rust_test_repo;
 mod scratch;
 mod settings;
+mod terminal;
 mod test_env_git;
 mod test_env_node;
 mod test_env_skip;

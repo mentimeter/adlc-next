@@ -614,6 +614,15 @@ fn running_command(
     let text = running.get("command")?.as_str()?;
     let started = running.get("startedAt")?.as_u64()?;
     let deadline = running.get("deadlineAt")?.as_u64()?;
+    // A command that waits for a heavy-check slot has not started, and its time limit has not
+    // either (contract §7.2, "Heavy checks: slots").
+    let waiting = running
+        .get("waiting")
+        .and_then(|waiting| Some((waiting["since"].as_u64()?, waiting["slots"].as_u64()?)));
+    let (started, deadline) = match waiting {
+        Some(_) => (now, now.saturating_add(deadline.saturating_sub(started))),
+        None => (started, deadline),
+    };
     let known = adlc_evidence::known_from_env();
     let known: Vec<_> = known.iter().map(|value| value.trim()).collect();
     let mut command = json!({
@@ -627,6 +636,13 @@ fn running_command(
         "earlier": earlier_command(dir, text)
             .map(|(ms, exit)| json!({"ms": ms, "exit": exit})),
     });
+    if let Some((since, slots)) = waiting {
+        command["waiting"] = json!({
+            "since": since,
+            "waitedMs": now.saturating_sub(since),
+            "slots": slots,
+        });
+    }
     if adlc_packs::command::is_cargo_command(text)
         && let Some(progress) = running
             .get("log")
@@ -2527,6 +2543,35 @@ mod tests {
             .unwrap();
             let check = running_check(&dir, marker_started(&dir)).unwrap();
             assert_eq!(check["estimate"]["ms"], ms, "{name}");
+        }
+        // A command that waits for a heavy-check slot shows the wait, and its time limit has
+        // not started. Each record began 4 s ago with a 600 ms limit.
+        // (name, waits, expected startedAt before now, elapsedMs, leftMs)
+        for (name, waits, started_before, elapsed, left) in [
+            ("waiting for a slot", true, 0, 0, 600),
+            ("running", false, 4_000, 4_000, 0),
+        ] {
+            let scratch = dir("slot-wait");
+            let dir = scratch.join("adlc-next/runs/T-1");
+            std::fs::create_dir_all(&dir).unwrap();
+            let _marker = Marker::begin(&dir, "s-1", Some("build"));
+            let now = marker_started(&dir) + 10_000;
+            let mut running = json!({"command": "cargo test", "kind": "test", "startedAt": now - 4_000, "deadlineAt": now - 3_400});
+            if waits {
+                running["waiting"] = json!({"since": now - 4_000, "slots": 3});
+            }
+            std::fs::write(
+                dir.join(adlc_packs::command::running::FILE),
+                json!({"running": running, "finished": []}).to_string(),
+            )
+            .unwrap();
+            let command = running_check(&dir, now).unwrap()["command"].clone();
+            assert_eq!(command["startedAt"], now - started_before, "{name}");
+            assert_eq!(command["elapsedMs"], elapsed, "{name}");
+            assert_eq!(command["leftMs"], left, "{name}");
+            let waiting =
+                waits.then(|| json!({"since": now - 4_000, "waitedMs": 4_000, "slots": 3}));
+            assert_eq!(command.get("waiting"), waiting.as_ref(), "{name}");
         }
     }
 

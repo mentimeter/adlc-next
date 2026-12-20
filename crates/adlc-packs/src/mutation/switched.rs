@@ -44,9 +44,41 @@ pub(crate) struct Layout {
     pub switch: PathBuf,
 }
 
+/// The start of the name of a switched folder in the system temporary folder.
+const TEMP_PREFIX: &str = super::switched_folder::PREFIX;
+
+/// Whether a part of `path` names a Git folder, such as `.git` or `repo.git`, as the
+/// write guard reads it.
+fn names_git_folder(path: &Path) -> bool {
+    path.components().any(|part| {
+        part.as_os_str().to_str().is_none_or(|part| {
+            let part = part.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+            part == ".git" || part.ends_with(".git")
+        })
+    })
+}
+
+/// The folder of the copy, its build and its switches. A run's state is in the Git folder,
+/// and the write guard and some test runners treat every path under a Git folder as Git's
+/// own. So a test of the copy that writes in its build's temporary folder is refused there.
+/// Then the folder is in the system temporary folder, named from the state folder.
+pub(crate) fn work_dir(state: &Path) -> PathBuf {
+    if !names_git_folder(state) {
+        return state.join("switched");
+    }
+    let digest = Sha256::digest(state.as_os_str().as_encoded_bytes());
+    let name = adlc_evidence::lower_hex(&digest);
+    // scratch: allow: the step builds the switched copy here at run time, not a test folder; the passed step removes it.
+    let temp = std::env::temp_dir();
+    // The real place, such as `/private/var` for `/var` on macOS: the tests of the copy then
+    // see no link above their own folders, as in the checkout.
+    let temp = temp.canonicalize().unwrap_or(temp);
+    temp.join(format!("{TEMP_PREFIX}{}", &name[..16]))
+}
+
 impl Layout {
     fn new(state: &Path, name: &str) -> Self {
-        let dir = state.join("switched");
+        let dir = work_dir(state);
         Self {
             copy: dir.join("src"),
             switch: dir.join(name),
@@ -141,6 +173,9 @@ pub(crate) struct Full<'a> {
     /// The words before the form's arguments, when the mutant has a related plan.
     pub prefix: Option<&'a [String]>,
     pub form: &'a manifest::Switch,
+    /// For a selected command without a related form: the words that select the units of
+    /// its parts, and whether the tests that are no unit run too.
+    pub kept: Option<&'a super::kept_switch::KeptFull>,
 }
 
 impl Full<'_> {
@@ -168,12 +203,21 @@ impl Full<'_> {
         Some(command.join(" "))
     }
 
-    /// The command that builds and lists the units.
+    /// The command that builds and lists the units. For a selected command without a related
+    /// form, only the units that its parts select.
     fn list(&self) -> Option<String> {
-        if self.form.list.is_empty() {
+        let targets = self.kept.map_or(&[][..], |kept| kept.targets.as_slice());
+        if self.form.list.is_empty() && targets.is_empty() {
             return Some(self.command.to_owned());
         }
-        coverage::with_words(self.command, self.keep, &self.form.list)
+        let words = [targets, self.form.list.as_slice()].concat();
+        coverage::with_words(self.command, self.keep, &words)
+    }
+
+    /// Whether the full command runs tests that are no unit, which the form's `rest` words
+    /// run. A selected command whose parts each select their units runs none.
+    fn has_rest(&self) -> bool {
+        self.kept.is_none_or(|kept| kept.rest)
     }
 }
 
@@ -181,6 +225,15 @@ impl Full<'_> {
 /// the file's related plan.
 fn base<'a>(prepared: &'a related::Prepared, selected: &'a str, file: &str) -> Option<Full<'a>> {
     let form = prepared.switch.get(file)?;
+    if let Some(kept) = prepared.kept.get(file) {
+        return Some(Full {
+            command: &kept.command,
+            keep: &kept.keep,
+            prefix: None,
+            form,
+            kept: Some(kept),
+        });
+    }
     let full = match prepared.related.get(file) {
         Some(command) => {
             let plan = prepared.plans.get(file)?;
@@ -189,6 +242,7 @@ fn base<'a>(prepared: &'a related::Prepared, selected: &'a str, file: &str) -> O
                 keep: &plan.keep,
                 prefix: Some(&plan.prefix),
                 form,
+                kept: None,
             }
         }
         None => Full {
@@ -196,6 +250,7 @@ fn base<'a>(prepared: &'a related::Prepared, selected: &'a str, file: &str) -> O
             keep: &[],
             prefix: None,
             form,
+            kept: None,
         },
     };
     (full.form.files.is_none() || full.prefix.is_some()).then_some(full)
@@ -765,6 +820,7 @@ pub(crate) type Render<'a> = dyn FnMut(
     + 'a;
 
 /// What the stages need from their caller.
+#[derive(Clone, Copy)]
 pub(crate) struct Prepare<'a> {
     pub top: &'a Path,
     /// The mutation state folder of the run, outside the checkout.
@@ -776,6 +832,40 @@ pub(crate) struct Prepare<'a> {
     pub packs: &'a [Pack],
     /// Use only a saved ready build of the same inputs, on a checked copy. Build nothing.
     pub reuse_only: bool,
+    /// The most time that the stages of one key may use, over all calls. `None` sets no
+    /// limit.
+    pub cap: Option<Duration>,
+}
+
+/// The time of each stage in one call, in milliseconds.
+#[derive(Default)]
+struct Clock {
+    at: Option<(&'static str, Instant)>,
+    ms: BTreeMap<&'static str, u128>,
+}
+
+impl Clock {
+    /// Ends the stage that runs now, and starts `stage`.
+    fn enter(&mut self, stage: &'static str) {
+        self.stop();
+        self.at = Some((stage, Instant::now()));
+    }
+
+    fn stop(&mut self) {
+        if let Some((stage, began)) = self.at.take() {
+            *self.ms.entry(stage).or_default() += began.elapsed().as_millis();
+        }
+    }
+
+    /// Adds the time of each stage to `stageMs` in the record, which holds the earlier calls.
+    fn save(mut self, record: &mut Value) {
+        self.stop();
+        for (stage, ms) in self.ms {
+            let earlier = record["stageMs"][stage].as_u64().unwrap_or(0);
+            record["stageMs"][stage] =
+                json!(earlier.saturating_add(u64::try_from(ms).unwrap_or(u64::MAX)));
+        }
+    }
 }
 
 /// How a call left the stages.
@@ -919,6 +1009,7 @@ fn inputs_digest(
         digest_part(&mut hash, format!("{:?}", full.keep).as_bytes());
         digest_part(&mut hash, format!("{:?}", full.prefix).as_bytes());
         digest_part(&mut hash, format!("{:?}", full.form).as_bytes());
+        digest_part(&mut hash, format!("{:?}", full.kept).as_bytes());
         digest_part(&mut hash, format!("{command_files:?}").as_bytes());
     }
     for (file, switched) in rendered(
@@ -1017,7 +1108,14 @@ pub(crate) fn prepare(
         }
     }
     if commands.is_empty() {
-        *record = Value::Null;
+        // A pack of the change can build mutants behind switches, but no mutated file got a
+        // switch form. The record says why, so the summary shows it.
+        *record = match &prepared.no_switch {
+            Some(why) if !ctx.reuse_only => {
+                json!({"key": ctx.key, "status": "unavailable", "note": format!("no mutated file has a switch form: {why}."), "ms": 0})
+            }
+            _ => Value::Null,
+        };
         return Ok(Stages::Done);
     }
     // Without a pending mutant that can stand behind a switch, a build decides nothing.
@@ -1080,13 +1178,37 @@ pub(crate) fn prepare(
     }
     let started = Instant::now();
     let earlier_ms = record["ms"].as_u64().unwrap_or(0);
-    let result = stages(ctx, &commands, mutants, record, render);
+    // The stages of one key use at most the cap over all calls. So a build that cannot
+    // finish in it costs a bounded part of the step, and the classic way decides.
+    let cap_left = ctx
+        .cap
+        .map(|cap| cap.saturating_sub(Duration::from_millis(earlier_ms)));
+    let capped = Prepare {
+        deadline: cap_left.map_or(ctx.deadline, |left| ctx.deadline.min(started + left)),
+        ..*ctx
+    };
+    let mut clock = Clock::default();
+    let mut result = stages(&capped, &commands, mutants, record, render, &mut clock);
+    clock.save(record);
+    let ms =
+        earlier_ms.saturating_add(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
+    if let (Some(cap), Ok(Stages::Cut { .. })) = (ctx.cap, &result)
+        && u128::from(ms) >= cap.as_millis()
+    {
+        unavailable(
+            record,
+            format!(
+                "the stages used {} s over all calls, and may use at most {} s, one step budget. The mutants run the classic way.",
+                ms / 1000,
+                cap.as_secs()
+            ),
+        );
+        result = Ok(Stages::Done);
+    }
     if record["status"] == "unavailable" {
         record["tried"] = json!(true);
     }
-    record["ms"] = json!(
-        earlier_ms.saturating_add(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX))
-    );
+    record["ms"] = json!(ms);
     save_record(ctx.state, record)?;
     result
 }
@@ -1099,7 +1221,9 @@ fn stages(
     mutants: &[Mutant],
     record: &mut Value,
     render: &mut Render<'_>,
+    clock: &mut Clock,
 ) -> Result<Stages, PackError> {
+    clock.enter("copy");
     let files = commands
         .values()
         .flat_map(|(_, files)| files.iter().copied())
@@ -1132,6 +1256,30 @@ fn stages(
         return Ok(Stages::Done);
     };
     let layout = Layout::new(ctx.state, &name);
+    // A folder outside the Git folder names its checkout, so the guard keeps agents out. A
+    // folder that was not the core's own is made again; then the saved stages are of no use.
+    let claim = if names_git_folder(ctx.state) {
+        super::switched_folder::claim(ctx.top, ctx.state, &layout.dir)
+    } else {
+        super::switched_folder::Claim::Kept
+    };
+    if claim == super::switched_folder::Claim::Fresh && record["copied"] == true {
+        unavailable(
+            record,
+            "the switched folder was not the core's own, so the core made it again. The next cache key builds again.",
+        );
+        return Ok(Stages::Done);
+    }
+    if claim == super::switched_folder::Claim::Failed {
+        unavailable(
+            record,
+            format!(
+                "the folder `{}` of the switched build is a link, belongs to another user, others can enter it, or the core cannot write its owner.",
+                layout.dir.display()
+            ),
+        );
+        return Ok(Stages::Done);
+    }
     let (Some(dir), Some(switch_dir)) = (plain_dir(&layout.dir), plain_dir(&layout.switch)) else {
         unavailable(
             record,
@@ -1357,6 +1505,7 @@ fn stages(
             .as_array()
             .is_some_and(|checked| checked.iter().any(|done| done == check_text));
         if form.files.is_some() && !passed_check {
+            clock.enter("build");
             // The runner of a form with files does not check the types, so the check runs
             // before the tests.
             if let Some(stages) = check_copy(record, render, &mut advanced)? {
@@ -1369,6 +1518,7 @@ fn stages(
             advanced = true;
         }
         if record["commands"][command]["units"].as_array().is_none() {
+            clock.enter("build");
             // The build. A copy that does not build loses the switches on the reported lines.
             let Some(list) = full.list() else {
                 unavailable(record, format!("`{command}` cannot take the list words."));
@@ -1454,6 +1604,7 @@ fn stages(
         )
         .unwrap_or_default();
         if !record["commands"][command]["reach"]["measured"].is_boolean() {
+            clock.enter("reach");
             // The reach map: each test unit alone, with the switch off. The names of the
             // tests that passed are the tests that may kill a mutant.
             let mut saved = record["commands"][command]["reach"]["units"]
@@ -1516,7 +1667,7 @@ fn stages(
                             layout.set_unit(&token)?;
                             layout.set_active(RECORD)?;
                             let rerun = run(
-                                &format!("{unit} {words}"),
+                                &super::with_alone(unit, &words),
                                 "switched-retry",
                                 left(),
                                 Some(&token),
@@ -1586,9 +1737,25 @@ fn stages(
                 }
             }
             // The tests that are no unit run once, with the record of the whole command.
-            let rest_command = (!form.rest.is_empty() && failed.is_none())
+            let rest_command = (!form.rest.is_empty() && failed.is_none() && full.has_rest())
                 .then(|| coverage::with_words(command, keep, &form.rest))
                 .flatten();
+            // A full command whose parts each select their units runs no test that is no
+            // unit. The units are then the whole command, and nothing else reached a mutant.
+            if !full.has_rest()
+                && failed.is_none()
+                && !record["commands"][command]["reach"]["rest"].is_object()
+            {
+                fs::write(layout.reach("0"), b"").map_err(|e| {
+                    error(format!(
+                        "Cannot write the reach record of the switched copy: {e}."
+                    ))
+                })?;
+                record["commands"][command]["reach"]["rest"] = json!({
+                    "passed": true, "ms": 0, "passedTests": [], "none": true,
+                });
+                save_record(ctx.state, record)?;
+            }
             if let Some(rest) = &rest_command
                 && !record["commands"][command]["reach"]["rest"].is_object()
             {
@@ -1623,6 +1790,7 @@ fn stages(
             units.len() == listed.len() && units.iter().all(|unit| unit["passed"] == true)
         });
         if !record["commands"][command]["baseline"].is_object() {
+            clock.enter("baseline");
             // The baseline. When each unit and the other tests passed alone, they are the
             // baseline. Otherwise the whole command must pass with the switch off.
             let names = |value: &Value| {
@@ -1727,6 +1895,7 @@ fn stages(
             advanced = true;
         }
         if !record["commands"][command]["testMap"].is_object() {
+            clock.enter("testMap");
             // The test map: for each mutant, the single tests that reached it in the runs of
             // the units. It runs nothing, and reads the records of the reach map again.
             let map = test_map(
@@ -1920,7 +2089,7 @@ pub(crate) fn plans(
                 .filter(|_| full.form.files.is_none())
                 .and_then(|units| {
                     let (select, tests) = by_tests(&saved["testMap"], number)?;
-                    let command = format!("{units} {select}");
+                    let command = super::with_alone(units, &select);
                     (command.len() <= MAX_TESTS_COMMAND).then_some((command, tests))
                 });
             let (reaching, tests) = match single {
@@ -2185,6 +2354,7 @@ impl Build {
                 keep,
                 prefix: Some(prefix),
                 form,
+                kept: None,
             };
             for unit in record["commands"][command]["reach"]["units"]
                 .as_array()
@@ -2539,6 +2709,7 @@ impl CommandRunner<'_> {
             keep,
             prefix: Some(prefix),
             form,
+            kept: None,
         }
         .select(&[file.to_owned()])
     }

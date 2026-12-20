@@ -4049,7 +4049,8 @@ the step does not run the selected test command again on the same tree.
   it as `baselineMs` under the key with `"baselineFromBuild": true`, so later calls of the key reuse it.
 - A record that cannot be read, is not a regular file or has another `schema` gives nothing.
 - With `test.selection: "related"`, the selected test command is the kept related selection ("One selection per
-  tree"). A chain of several commands is kept when each of its commands is, and its time is their sum.
+  tree"). A chain of several commands is kept when each of its commands is, and its time is their sum. Its passed
+  tests are those of all its commands, when each command kept its own.
 
 `the_first_mutation_call_uses_the_build_test_run_only_on_the_same_tree` in
 [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs) pins this.
@@ -4242,13 +4243,21 @@ The text between the prefix and the suffix is the test's name. These rules keep 
 - Otherwise the full test command runs again without the stop, with the rest of the mutant's limit, and decides the
   outcome as usual.
 - A survivor prints no failed-test line, so it always runs every selected test.
-- A command with a `--` word can pass options such as `--nocapture` to the test binary, so it never stops early.
-- A chain of kept related commands ("One selection per tree") has no one command to run a test alone, so it never
-  stops early.
+- A command with a `--` word passes its later words to the test program. Such a command stops early only when the
+  pack's `alone` words start with `--`. The test then runs alone with every word of the command and the `alone` words
+  after them, without their own `--`. So `cargo test -p shop --test it -- cart::` runs a test alone as `cargo test -p
+  shop --test it -- cart:: --exact <test>`. With `--exact`, each earlier filter matches only a test of that whole
+  name, so the run holds the named test and at most such a test. The kill needs the same failed-test line as before.
+- A chain of kept related commands ("One selection per tree") runs each command in plan order under one watch. The
+  baseline keeps the passed tests of every command of the chain. A mutant run stops at the first failed-test line of
+  any command, and the test runs alone with the words of the command that printed the line. Each command of the
+  chain must be able to run a test alone, or the chain never stops early.
 
 The checks are `a_run_stops_at_the_first_failed_line_of_a_test_that_passed_in_the_baseline`,
 `a_failed_line_of_an_unknown_test_or_off_standard_output_runs_to_the_end` and
 `a_collecting_run_keeps_passed_names_and_notes_a_failed_line` in [`command.rs`](../crates/adlc-packs/src/command.rs),
+`a_kept_chain_stops_in_the_part_that_printed_the_line_and_runs_the_test_alone_there` in
+[`command_runner_tests.rs`](../crates/adlc-packs/src/mutation/command_runner_tests.rs),
 and `a_test_that_prints_a_fake_failed_line_cannot_kill_a_mutant` in
 [`mutation_related.rs`](../crates/adlc-packs/tests/it/mutation_related.rs).
 
@@ -4611,8 +4620,34 @@ switched build cannot decide runs the classic path. The full command of a mutant
 tests". When no related command applies, the full command is the selected command, and the reach map narrows it in the
 same way.
 
-**The copy.** The core makes a private copy of the source in the `switched/src` folder of the mutation state. The run's
-state is in the Git folder (§13), so the copy is no part of the checkout.
+**The copy.** The core makes a private copy of the source in the `src` folder of the **switched folder**. The copy is
+no part of the checkout. The switched folder also holds the build and the folder of each switch name.
+
+- The switched folder is the `switched` folder of the mutation state, unless a part of the state's path names a Git
+  folder, such as `.git` or `repo.git`. A run's state is in the Git folder (§13). The write guard and some test runners
+  treat every path under a Git folder as Git's own, so a test of the copy that writes in the temporary folder of its
+  build would be refused there.
+- In that case, the switched folder is in the system temporary folder. Its name is `adlc-next-switched-` and 16
+  hexadecimal characters from the path of the mutation state folder, at the real place of the system temporary
+  folder. Only the owner can enter it. The core refuses, and never uses, a folder that is a link or that another user
+  owns. Then the switched build is not used.
+- The folder holds `owner.json`, with the checkout (`top`) and the mutation state folder (`state`) of its run. The run
+  folder records the folder in `switched-folder.json`. When the core cannot write either file, the switched build is
+  not used.
+- Before a build uses the folder, the core checks that it is its own: `owner.json` and the record name it, and only
+  the owner can enter it. Otherwise the core removes the folder and makes it again, empty. So nothing that another
+  program put there first, such as a planted build, is used. When the saved stages had a copy there, the switched
+  build is not used under that cache key.
+- The write guard denies an agent's write into a switched folder whose `owner.json` names the checkout that it guards
+  ("Writes outside the worktree"). So no agent changes the copy or its build between two `done` calls. A switched
+  folder of another checkout keeps the rules of any path outside the worktree. So the guard's own tests pass in a copy.
+- The core removes the switched folder when the mutation step passes, and after it saves the run as stopped or
+  finished. At the start of each mutation call, it removes each switched folder in the system temporary folder whose
+  run folder is gone, such as after the run folder was removed. A folder without a readable `owner.json`, or whose run
+  folder the core cannot check, stays.
+- The pinning rows are in `the_copy_holds_the_tracked_settings_and_no_run_data` in
+  [`switched_tests.rs`](../crates/adlc-packs/src/mutation/switched_tests.rs), and
+  `stops_preserves_progress_and_waiting_clears_questions_and_logs` in [`stop.rs`](../crates/adlc-core/tests/it/stop.rs).
 
 - The copy holds every file that Git lists in the checkout, tracked or not, without ignored files. In `.adlc/` it holds
   only the files that Git tracks, such as the repository settings, because tests can read them. The untracked run data
@@ -4620,8 +4655,15 @@ state is in the Git folder (§13), so the copy is no part of the checkout.
 - The core replaces each mutated file with its switched text. The mutator puts the text together from the rule data
   (§11.1, "Grammars and mutation rules"). The mutator holds no language-specific form.
 - A mutant gets a switch only when its rule has a template, and its `wrap` node lies inside executable code, as the
-  `code` query names it. A switch that makes the file fail to parse is left out. A mutant without a switch runs the
-  classic path.
+  `code` query names it. The node must also lie outside each `@noswitch` capture of that query (§11.1). A switch that
+  makes the file fail to parse is left out. A mutant without a switch runs the classic path.
+- The Rust rules capture the `else` block of a `let … else` as `@noswitch`. That block must diverge. A switch of a
+  statement there, such as `return;`, makes the block end without diverging, so the copy does not compile. The
+  compiler names the line of `else`, not the line of the switch, so the syntax check cannot drop that switch. The
+  mutants in that block run the classic path. The pinning checks are `a_switch_that_does_not_parse_is_left_out` in
+  [`switched.rs`](../crates/adlc-mutator/tests/it/switched.rs) and
+  `rust_mutant_in_a_let_else_block_has_no_switch_and_the_copy_builds` in
+  [`mutation_switched.rs`](../crates/adlc-packs/tests/it/mutation_switched.rs).
 - Each mutant has a number in the build. Nested nodes give nested switches, so only one mutant is ever active.
 - The copy is a Git repository of its own, so its tests run inside a clone, as on the builder's tree. After the files
   are written, the core runs `git init` in the copy with the isolated Git of the core: without the person's config,
@@ -4686,8 +4728,8 @@ over:
 | Baseline | The full command with the record `0`, only when a part of the reach map did not pass and no unit failed twice | `baseline`, with `passedTests` and `reached` |
 | Test map | Nothing. The core reads the records of the units again, line by line | `testMap` |
 
-- Every command on the copy runs with the form's `env`. The Rust `env` builds into `switched/build`, so the switched
-  build never replaces the build of the builder's tree.
+- Every command on the copy runs with the form's `env`. The Rust `env` builds into the `build` folder of the switched
+  folder, so the switched build never replaces the build of the builder's tree.
 - The build keeps what it finished. A call that the budget cuts in the build, the baseline or the reach map replies
   `not-ready` and asks for `done` again. It adds no try when it finished a part. This rule also applies to the first
   call of a cache key. The core does not use a build or a baseline that the budget cuts in more than 2 calls. That
@@ -4695,7 +4737,21 @@ over:
 - When the core stops the switched build at its cut limit, the classic baseline runs in the same call. If the budget
   cuts that baseline, the call adds no try. The next call runs the baseline with the whole step budget.
 - A new cache key gets a new name and a new copy, and keeps the build folder. So a call after new tests builds only
-  what changed. The core removes the `switched` folder when the mutation step passes.
+  what changed. The core removes the switched folder when the mutation step passes.
+
+**The cost of the stages.** The record shows how long the stages took, and the stages of one key have a limit:
+
+- `ms` holds the time of the stages over all calls of the key. `stageMs` holds the part of each stage: `copy`, `build`
+  (with the syntax checks), `reach`, `baseline` and `testMap`, each over all calls.
+- The stages of one key use at most one step budget over all calls. A call gives them only the part of the budget that
+  is left. When they reach that limit before they finish, the switched build is not used. Its `note` names the time
+  of the stages and the limit, and it is `tried`.
+- So a switched build that is not used costs at most one step budget, and the mutants run the classic path. In that
+  call, the classic baseline runs next, as at the cut limit.
+- The one-off mutation reply sets no such limit, because its caller asks for the switched build.
+- The pinning rows are in `the_stages_copy_build_measure_and_save_each_part` and
+  `a_build_that_is_cut_too_often_runs_the_classic_way` in
+  [`switched_tests.rs`](../crates/adlc-packs/src/mutation/switched_tests.rs).
 
 **Reuse.** A later call reuses the saved stages only when nothing that they read has changed. Otherwise every stage
 runs again.
@@ -4868,6 +4924,35 @@ stages and, when the switched build is not used, the reason from `note`.
 The mutants of a switched build never run in worker copies. Workers of the switched build share its copy and its
 build instead (see "Mutation: parallel workers").
 
+**A kept related selection.** A kept related selection ("One selection per tree") matches no related form of a pack.
+Its commands can still give the mutants of a file a switched build. The core joins the commands into one full command
+for the file ([`kept_switch.rs`](../crates/adlc-packs/src/mutation/kept_switch.rs)). Every rule comes from the
+pack's data: the related form with a `package` and a `switch` form without `files`, its `options`, the units of its
+switch form, and the `--` that starts the pack's `stopAt.alone`.
+
+- Each command of the selection starts with the runner of that form (`endsWith`) and sets no variable.
+- Each command selects exactly the package of the mutated file, with a word of `options.select`.
+- The other words before `--` are `options.keep` words, the words of a unit of the switch form, such as `--lib` or
+  `--test <name>`, and at most one name filter. After `--` come only name filters: no word there starts with `-`.
+- The full command is the runner, the form's `args` with the package, the kept words, then `--` and every name
+  filter of the commands. When a command has no name filter, the full command has none.
+- The build lists only the units that the commands select. When a command selects no unit, it lists every unit, and
+  the `rest` run runs too. Otherwise no test is outside the units, so there is no `rest` run, and the units alone are
+  the baseline.
+- The full command runs at least every test that the commands run. So a survivor of the full command also survives
+  the selection, and a kill is a failed test of the package. The mutant keeps the selection as its full command on
+  the classic path.
+- A file without a full command runs the classic path. When no mutated file gets one, and the pack of a mutated
+  file has a switch form, `result.json` saves `switched` as `unavailable` with the `note` `no mutated file has a
+  switch form: <reason>`. The reason is the first one that the core found, such as a command that tests another
+  package. The step summary shows the note.
+
+So a call whose switched build of a kept selection decides every mutant runs no classic baseline.
+`a_call_whose_switched_build_decides_every_mutant_runs_no_classic_baseline` in
+[`mutation_switched_steps.rs`](../crates/adlc-packs/tests/support/mutation_switched_steps.rs) and
+`mutation_runs_the_kept_related_selection_and_never_a_broader_command` in
+[`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs) pin these rules.
+
 **A form with test files.** A runner that loads the source when a test runs needs no build. The TypeScript forms of
 Vitest and Jest name their test files with `files`, and these rules replace the build and the failed-test line:
 
@@ -4901,12 +4986,14 @@ The verdict cases are in [`switch-verdict.jsonl`](../conformance/vectors/mutator
   `rust_child_with_a_cleared_environment_keeps_the_reach_of_its_unit_and_the_unit_decides`,
   `rust_tests_that_need_a_git_clone_pass_on_the_copy`,
   `rust_thread_that_a_test_starts_keeps_its_reach_and_the_unit_runs`, `rust_test_that_panics_in_setup_keeps_its_reach`,
-  `rust_test_whose_name_starts_another_name_runs_alone` and `rust_switched_path_never_writes_the_source` in
+  `rust_test_whose_name_starts_another_name_runs_alone`,
+  `rust_mutant_in_a_let_else_block_has_no_switch_and_the_copy_builds` and
+  `rust_switched_path_never_writes_the_source` in
   [`mutation_switched.rs`](../crates/adlc-packs/tests/it/mutation_switched.rs). They use the real toolchain. One
   mutation run of the full workspace takes minutes, so the test
-  `rust_switched_build_of_the_full_workspace_decides_each_kind_of_mutant` makes it once and gives it to the ten checks
-  from `rust_mutants_are_built_once_and_decided_by_the_tests_that_reach_them` to
-  `rust_test_whose_name_starts_another_name_runs_alone`.
+  `rust_switched_build_of_the_full_workspace_decides_each_kind_of_mutant` makes it once and gives it to the eleven
+  checks from `rust_mutants_are_built_once_and_decided_by_the_tests_that_reach_them` to
+  `rust_mutant_in_a_let_else_block_has_no_switch_and_the_copy_builds`.
 - `the_stages_copy_build_measure_and_save_each_part`, `a_call_cut_in_the_build_goes_on_from_the_saved_stage`,
   `a_build_that_is_cut_too_often_runs_the_classic_way`, `mutants_on_the_lines_of_a_build_error_lose_their_switch`,
   `a_copy_that_still_does_not_build_runs_the_classic_way`, `a_baseline_that_fails_on_the_copy_runs_the_classic_way`,
@@ -5121,11 +5208,14 @@ These tests pin this behaviour:
 
 When the cache key changes, a `killed` outcome from the saved result carries over only when all of these hold:
 
-- The build identity, the selected test command and the pack assets are the same.
+- The build identity and the pack assets are the same. The selected test command is the same, or it runs every
+  command of the saved one: a kept related selection that build's selection extended for changed test files ("One
+  selection per tree").
 - The snapshot of every Git-visible file is the same, with the run base and file modes. The snapshot leaves out pack
   test files and the run's `mutation.json`. So the mutated file is unchanged too.
-- Every test file in the saved snapshot still exists, with the same bytes. New test files may be added.
-- At least one test file was added.
+- Every test file in the saved snapshot still exists. New test files may be added, and earlier test files may be
+  edited.
+- At least one test file was added or edited.
 - No test file is a symbolic link or resolves outside the repository.
 - Each added file is named like a test. For a pack with `mutation.addedTestNames`, the name matches those globs, such as
   the TypeScript pack's `*.test.*` and `*.spec.*`, and the Ruby pack's `*_spec.rb` and `*_test.rb`. For other packs, the
@@ -5135,12 +5225,24 @@ When the cache key changes, a `killed` outcome from the saved result carries ove
 - No added file shares its path without the extension, ignoring ASCII case, with another file. A runner may load it in
   that file's place.
 
-Text appended to an earlier test file can disable the test that made the kill. So any edit to an earlier test file runs
-every mutant.
+Text appended to an earlier test file can disable the test that made the kill. So after an edit, a kill carries over
+only when it records its killing file (`killingFile`) and that file is not an edited one. A file that the test globs
+match but that is not named like a test, such as a helper that tests import, can change the tests of other files.
+So each edited file must match its pack's `mutation.addedTestNames`. Otherwise no kill carries over. A pack without
+those names, such as the Rust pack, never carries a kill over an edit. `result.json` lists the
+edited files in `carry.edited`. Any other kill, such as a kill by a test in an edited file or a kill that names only
+its killing test, does not carry over. It gets a recheck when it has a plan (see "Mutation: rechecking earlier
+kills"), and else runs in full. Without an edited file, every kill carries over.
 
 A carried mutant keeps its saved outcome, command and time, and records `carried: true`. Survivors and `pending`,
-`invalid`, `unviable` and `timeout` mutants run again. When any condition fails, every mutant runs. A new key with a
-carried mutant always runs the classic baseline again.
+`invalid`, `unviable` and `timeout` mutants run again. When any condition fails, no mutant carries over. A new key with
+a carried mutant always runs the classic baseline again.
+
+The checks are `after_an_edit_only_a_kill_by_an_unedited_test_file_carries_over` and
+`appended_mock_spy_or_exit_keeps_the_kills_of_that_file_from_carrying` in
+[`mutation_carry_unit.rs`](../crates/adlc-packs/tests/support/mutation_carry_unit.rs), and
+`carry_requires_unchanged_inputs_and_an_added_test_file` in
+[`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs).
 
 The saved result is run state under the path rules, not a signed record.
 A limit follows: the tests and scripts of the run work as the same user as the core, so they can write this file. The
@@ -5152,9 +5254,12 @@ A review fix gives a new cache key, so mutation runs again on the final head. A 
 first run only the test file that killed it before. This is a recheck. A recheck kill is as strong as a related kill,
 because the related run would run that file in isolation too.
 
-The saved result of the earlier key gives hints only when its `schema`, `base`, `testCommand`, `binaryVersion` and
-`packAssets` match this call. Otherwise every mutant runs in full. A resumed call with the same key keeps the hints saved
-on its mutants.
+The saved result of the earlier key gives hints only when these hold:
+
+- Its `schema`, `base`, `binaryVersion` and `packAssets` match this call.
+- The selected test command is its `testCommand`, or runs every command of it, as for carry-over.
+
+Otherwise every mutant runs in full. A resumed call with the same key keeps the hints saved on its mutants.
 
 The core matches each new mutant with the earlier mutants by these fields:
 
@@ -5164,9 +5269,22 @@ The core matches each new mutant with the earlier mutants by these fields:
 The line number is not part of the match, so a moved line still matches. A changed line has a new hash, so its mutants
 match nothing and run in full. A match must be unique in both results. The mutant records `matched: true`.
 
-A matched mutant gets a recheck plan only when the earlier mutant is `killed` and records `killingFile`. The plan is
-saved on the mutant as `recheck`. Earlier survivors and `pending`, `timeout`, `unviable` and `invalid` mutants never
-give a plan. Neither does a kill without a killing file, such as a Jest kill.
+A matched mutant gets a recheck plan of its killing file when the earlier mutant is `killed` and records
+`killingFile`. The plan is saved on the mutant as `recheck`.
+
+Otherwise it gets a recheck plan of its killing test when the earlier mutant is `killed` or `timeout` and records
+`killingTest`. The plan is saved on the mutant as `recheckTest`. Earlier survivors and `pending`, `unviable` and
+`invalid` mutants never give a plan. Neither does a kill without a killing file or a killing test, such as a Jest
+kill.
+
+**The killing test.** A mutant run of the classic path records `killingTest` when its runner printed the failed-test
+line of a test ("Mutation: stopping at the first failed test"). The record holds the `name` of the test and the
+`command` that ran it. The core keeps it only when that command can run the test alone.
+
+- In a chain, the command is the part of the chain that printed the line.
+- A kill by an early stop names the test of the stop line. Any other run names the test of its first failed-test
+  line.
+- A `killed` mutant and a `timeout` keep it. A timeout names a test that failed before the limit.
 
 Before mutants run, a plan is used only when all of these hold on the unmutated tree:
 
@@ -5180,11 +5298,21 @@ The core saves each recheck baseline in `recheckBaselines`, by command, with `ba
 also holds `key`, `command`, the `related` command and the killing `file`. Recheck baselines may use at most a quarter of
 the time left when they start. A plan without a passing recheck baseline runs in full.
 
+A plan of a killing test is used only when all of these hold on the unmutated tree:
+
+- The test's `command` is still the selected command, a command of the selected chain, or the related command of the
+  mutant's file.
+- The recheck command is that command with the pack's `stopAt.alone` words for the test, as for an early stop. The
+  Rust pack's command is `<command> -- --exact <test>`.
+- The recheck baseline passed: the recheck command alone exits 0 and prints the passed-test line of the test. Its
+  passing record holds `key`, `command` and the killing `test`.
+
 A mutant with a plan runs in two phases:
 
-1. The recheck command runs with `min(per-mutant limit, max(60000, 5 * recheck baselineMs))` milliseconds. Only a
-   complete vitest report whose `FAIL` headers all name the killing file is a kill. The mutant records
-   `tests: recheck`, the recheck command and the killing file. Its `syntaxCheck` is `not-run`.
+1. The recheck command runs with `min(per-mutant limit, max(60000, 5 * recheck baselineMs))` milliseconds. For a
+   killing file, only a complete vitest report whose `FAIL` headers all name the killing file is a kill. For a killing
+   test, only a run that exits with a failure and prints the failed-test line of that test is a kill. The mutant
+   records `tests: recheck`, the recheck command and the killing file or test. Its `syntaxCheck` is `not-run`.
 2. Anything else runs the full command, as without a plan, with `min(per-mutant limit, time left)`. This covers a pass,
    a timeout, a load or build error and a failure in another file.
 
@@ -5196,13 +5324,23 @@ alone, `related` or `selected` for a full run. A plan whose killing file no long
 related baseline no longer lists it.
 
 A saved recheck kill is reused only with its own evidence under the same key: the recheck baseline for its command and
-killing file, and a related baseline that lists that file. Otherwise the mutant runs again.
+killing file, and a related baseline that lists that file, or the recheck baseline for its command and killing test.
+Otherwise the mutant runs again.
 
 The TypeScript pack has a recheck form for `vitest run` only: `vitest run <file> --isolate`, with `--project <name>`
-when vitest names a project. Jest and Rust kills run in full.
+when vitest names a project. A Rust kill rechecks its killing test. A Jest kill runs in full.
+
+A timeout with a known killing test is rechecked once, in the call after the review fix. A recheck that kills makes
+the mutant `killed`. Anything else runs it in full, with the full per-mutant limit, so a timeout still needs that
+whole limit.
+
+Each telemetry line counts how the mutants of the result came to their outcomes (see "Mutation: telemetry").
 
 The scenarios in [`mutation_recheck_steps.rs`](../crates/adlc-packs/tests/support/mutation_recheck_steps.rs) and the
-tests in [`recheck_tests.rs`](../crates/adlc-packs/src/mutation/recheck_tests.rs) pin these rules.
+tests in [`recheck_tests.rs`](../crates/adlc-packs/src/mutation/recheck_tests.rs) pin these rules. The scenarios
+`after_a_test_edit_each_earlier_kill_runs_only_its_killing_test`,
+`a_kept_chain_saves_the_killing_test_with_its_own_command` and
+`a_one_line_test_edit_reruns_no_mutant_in_full_and_takes_less_time` pin the killing test.
 
 Packs are data. The TypeScript and Rust forms live in each pack's `pack.json`:
 
@@ -5238,7 +5376,7 @@ Packs are data. The TypeScript and Rust forms live in each pack's `pack.json`:
   - `fix` says how to get the programs.
 - `mutation.related[].switch`, for a form with `package` or `files`. See "Mutation: switched build".
   - `env` lists `name` and `value` pairs for every command on the switched copy. In a value, `{dir}` stands for the
-    `switched` folder of the mutation state.
+    switched folder (see "Mutation: switched build").
   - `list` holds the words that make the full command build and list the units, as for `coverage`.
   - `units` lists a `kind` and its `select` words. In `select`, `{name}` stands for the unit's name.
   - A form without `files` needs `env`, `list` and `units`.
@@ -5551,6 +5689,7 @@ A line holds counts, times and digests only. It holds no source text, no file na
 | `survivors` | The match digest of each surviving mutant that has a line digest |
 | `transitions` | What became of each survivor of the line before, by transition |
 | `shadow` | What a shadow selection would have run, or `null` when no mutant has `shadowKept` (see below) |
+| `reuse` | How the finished mutants of the result came to their outcomes (see below) |
 
 The `stages` fields come from the saved result:
 
@@ -5563,6 +5702,25 @@ The `stages` fields come from the saved result:
 | `switchedMs` | The stages of the switched build, or `null` without a switched record |
 | `coverageMs` | The coverage measurement, summed over its commands |
 | `mutantsMs` | The `ms` of each finished mutant that did not carry over |
+| `mutantsBuildMs` | The `buildMs` of those mutants, or `null` when none records it |
+| `mutantsTestMs` | The `testMs` of those mutants, or `null` when none records it |
+
+Each attempted mutant records `buildMs` and `testMs` when a run of its tests printed a line that starts the tests.
+`buildMs` is the time of its runs before that line, such as a rebuild, and `testMs` is the rest of its `ms`. The
+`ms` of a mutant leaves out each wait for a heavy-check slot, and so does the time that its runs have left. The
+times of the stages of the switched build hold such waits. The
+lines are Cargo's `Running` and `Doc-tests` lines, libtest's `running <n> tests`, Vitest's `RUN` banner, and Jest's
+first `PASS` or `FAIL` line ([`phases.rs`](../crates/adlc-packs/src/command/phases.rs)). A classic baseline before
+the mutant is no part of either. The step summary shows the total of each, when a mutant records them.
+
+The `reuse` fields count each finished mutant of the result once:
+
+| Field | Meaning |
+|---|---|
+| `carried` | The mutants that carried over |
+| `rechecked` | The mutants that a recheck killed |
+| `full` | The other finished mutants, which ran in full |
+| `fullReasons` | For the mutants that ran in full, the count of each reason: `new or changed line`, `no earlier kill with a known killing file or test` or `the recheck did not kill` |
 
 The `shadow` fields count the mutants with `shadowKept` ("Mutation: mutant selection"):
 
@@ -5592,8 +5750,13 @@ digest:
 - `last`, the `paths`, `tests`, `stages` and `outcomes` of the last line,
 - `transitions`, the sum of each transition over all lines.
 
-The checks are `each_earlier_survivor_gets_one_transition` in
-[`telemetry.rs`](../crates/adlc-packs/src/mutation/telemetry.rs), and
+The checks are `each_earlier_survivor_gets_one_transition`,
+`the_stages_and_the_summary_sum_the_build_and_test_time_of_the_mutants` and
+`reuse_counts_each_finished_mutant_once_and_names_why_it_ran_in_full` in
+[`telemetry.rs`](../crates/adlc-packs/src/mutation/telemetry.rs),
+`the_first_line_of_a_test_run_ends_the_build_phase` in [`phases.rs`](../crates/adlc-packs/src/command/phases.rs),
+`rust_mutant_that_does_not_compile_behind_a_switch_runs_the_classic_way` in
+[`mutation_switched.rs`](../crates/adlc-packs/tests/it/mutation_switched.rs), and
 `survivor_refused_blank_explanation_refused_nonblank_accepted_without_rerun` and
 `new_exact_test_kills_survivors_and_is_frozen` in [`mutation_step.rs`](../crates/adlc-core/tests/it/mutation_step.rs).
 
@@ -11141,7 +11304,7 @@ adapter"). Otherwise it reports an operation busy with an uncertain check state.
 | `since` | When the `done` call took the lock. |
 | `elapsedMs` | The time from `since` to this `status`. |
 | `command` | The command that the check runs now, or null between commands. |
-| `finished` | `{id, kind, ms, exit, key}` for each command that the check finished, at most 50, oldest first. `key` is the command's key (§13, "Timing in the log"). |
+| `finished` | `{id, kind, ms, exit, key}` for each command that the check finished, at most 50, oldest first. `key` is the command's key (§13, "Timing in the log"). `waitedMs` is added when the command waited for a heavy-check slot (§7.2, "Heavy checks: slots"). `ms` never includes that wait. |
 | `mutants` | `{completed, total}` while the `mutation` check runs mutants: how many mutants have an outcome, of how many. It adds `leftMs`, the time that the pending mutants have left at the pace of this check, when the pace is known. Absent otherwise. |
 | `estimate` | `{ms, leftMs, samples}` when earlier passing checks of the same step in this repository have a recorded time, with `sameCommands` when the chosen times share commands with this check. Absent otherwise. |
 
@@ -11154,6 +11317,9 @@ adapter"). Otherwise it reports an operation busy with an uncertain check state.
 - `earlier` is `{ms, exit}` of the last run of the same command text in this run, or null.
 - `progress` appears for a Cargo command. It holds `lastStarted`, the last test target that the command's log named
   as started, and the counts `started` and `finished`, and `failed`.
+- `waiting` appears while the command waits for a heavy-check slot (§7.2, "Heavy checks: slots"). It holds `since`,
+  when the wait began, `waitedMs`, and `slots`, the number of slots, which are all held. The command has not started,
+  so `startedAt` is the time of the `status`, `elapsedMs` is 0, and `leftMs` is the whole time limit.
 
 How the core keeps the record:
 
@@ -11247,6 +11413,47 @@ drops a late poll when `done` returns. The `done` reply sets the usual title aga
 When a child of the run polls, such as a builder that runs `done`, the reply carries the root session's checking
 title in `sessionTitle`, and the root session's id in `titleSession`. The adapter sets that title on `titleSession`.
 While the run waits for a person, a child's poll carries no title, so a waiting title stays.
+
+#### Heavy checks: slots
+
+The runs of one repository take turns for heavy commands. A slot is the right to run one heavy command. See
+[slots.rs](../crates/adlc-packs/src/command/slots.rs).
+
+- **Heavy commands.** The commands of kind `test`, `check`, `static`, `baseline` and `mutant` (§13, "Timing in the
+  log") are heavy. They include the test commands of `build`, `test-first` and `base-proof`, the repository checks,
+  the static checks, the mutation baselines, the switched build, coverage, and each mutant's tests. Format, syntax
+  and other commands are light and take no slot.
+- **The slots.** The slots are lock files in `adlc-next/slots/` of the shared git folder. A heavy command takes a free
+  slot with a non-blocking exclusive file lock just before it starts, and frees it when it ends. Each parallel
+  mutation worker takes its own slot. The system frees the lock of a process that ends, so a killed run never keeps a
+  slot.
+- **The number.** `ADLC_NEXT_HEAVY_SLOTS` sets the number of slots, from 1 to 256. Unset, empty, `auto` or any other
+  value gives half of the cores that the process may use, at least 1. This is also the automatic number of mutation
+  workers, so one run keeps its speed and two runs together use no more. `off` or `0` turns the limit off.
+- **A busy machine.** When `done` starts a check, the core reads the load of the machine for each CPU, as for its
+  host samples (§7.2, "Run conditions"). When that load is 1.0 or more, the automatic number is halved, to at least
+  1. An unknown load and a number that `ADLC_NEXT_HEAVY_SLOTS` sets do not change.
+- **Off for eval and CI.** The limit is off in eval mode and when `CI` is set to a value other than empty, `false` or
+  `0`.
+- **Waiting.** When every slot is held, the command waits and tries again every 200 ms. There is no queue, so a run
+  that frees a slot can take it again before a waiting run does. While it
+  waits, `status` shows `command.waiting` (§7.2, "`status`: a running check").
+- **Timing.** The command's time and its own time limit start after the wait. The time in the log, in `finished`, in
+  `check-command-times.json` and in mutation baselines leaves the wait out. The wait does not stop the step budget:
+  the step budget is wall time, so a long wait leaves less of it for the later commands of the check.
+- **No nested wait.** A chain (§11.1, "One selection per tree") takes one slot for all its commands. A thread that
+  holds a slot takes no other one. Each command in a slot gets `ADLC_NEXT_HEAVY_SLOT_HELD=1`. A core that starts with
+  this variable takes no slots, so a test suite that starts the core never waits for the slot of its own command.
+- **Per call.** Each `done` call keeps its own slot settings: for its own thread and for each thread that it starts,
+  such as a mutation worker. Two calls in one process, such as for two repositories in `adlc-next serve`, never
+  share them.
+- **A failed start.** A command that waited for a slot but cannot start removes its waiting entry, so `status` shows
+  no wait that is over.
+- **Best effort.** When the core cannot create the folder or lock a slot file, the command runs without a slot.
+
+The tests `the_limit_follows_the_setting_and_the_mode`, `heavy_checks_take_turns_for_slots` and
+`slot_settings_stay_with_their_call_and_a_failed_start_leaves_no_wait` in
+[slots.rs](../crates/adlc-packs/src/command/slots.rs) pin these rules with fake checks.
 
 #### Time limits for `start` and `done`
 
@@ -18219,6 +18426,10 @@ records, not the work that the person asks for in the chat that started it.
 
 - A part of the path that names `.git` denies the write, as written and at its real place on disk. So the `.git`
   folder of another repository stays closed ("The `.git` folder").
+- A path in the switched folder of this checkout's mutation runs is denied, as written and at its real place on disk.
+  That folder is in the system temporary folder, and its `owner.json` names this checkout (§6, "Mutation: switched
+  build"). The denial names the switched copy. The checks are in
+  [`switched_copy.rs`](../crates/adlc-paths/tests/it/switched_copy.rs).
 - A write whose real place on disk is inside the repository gets the repository's rules. So does a path that a link
   leads back into the repository.
 - A path that the guard cannot place on disk, such as one below an unreadable folder, passes when its text names no
@@ -24123,7 +24334,12 @@ own rules.
   snapshot that the commands passed on, and each command with its reason and listed tests.
 - The core keeps it only when the commands left the tree as they found it, as for `build-baseline.json` ("Mutation:
   the build's test run as the classic baseline"). Every `build` check removes the record first.
-- A record that cannot be read, is not a regular file, or has another schema, binary or run base gives no selection.
+- A record that cannot be read, is not a regular file, or has another schema or run base gives no selection.
+- A record of another binary, such as after a core update, still gives the selection. A selection does not depend
+  on the binary, because the step checks each command again with the rules of a fresh reply (see below). Mutation
+  saves the change in `selection.binaryChanged` of `result.json`: the binary that kept the record (`kept`) and the
+  running binary (`running`). Without a change, the field is `null`. So a core update never makes mutation run a
+  broader command.
 
 **Reuse.** A later step compares the change snapshot now with the kept one:
 
@@ -24142,12 +24358,13 @@ own rules.
 **Mutation.** With a kept selection, the selection is the selected test command of mutation:
 
 - One command is the selected command. Several commands run as one chain: in plan order, and the chain stops at the
-  first command that does not pass. A chain has no single command that runs a test alone, so its mutants never stop
-  early ("Mutation: stopping at the first failed test").
+  first command that does not pass. A mutant run of the chain stops at its first failed test, and the test runs
+  alone with its own command ("Mutation: stopping at the first failed test").
 - The classic baseline reuses build's passing run of the same commands on the same tree ("Mutation: the build's test
   run as the classic baseline"). A chain is reused when build kept each of its commands, and its time is their sum.
   Otherwise the baseline runs the same commands.
 - The selected command matches no related form of a pack, so the mutants run it, and no nearest-package command runs.
+  Its commands can still give the mutants a switched build ("Mutation: switched build", "A kept related selection").
 - When the baseline fails, the step refuses with the failed tests ("The failed tests of a step"). It never starts a
   broader command.
 - `result.json` saves `selection`: the tree that `build` selected for (`selectedAt`), the source, `selection`, the
@@ -24738,6 +24955,8 @@ The core refuses the result with a next action when:
 - The rules file may hold one `code` query that captures `@code`. Its captures are the executable code that mutation
   expects mutants on (§6). It follows the same text-predicate limits as a rule query. Without it, every token outside
   a grammar extra is code.
+- The `code` query may also capture `@noswitch`. A `wrap` node inside such a capture gets no switch (§6, "Mutation:
+  switched build"). Such a node is still code.
 - The rules file may hold `switch`, a set of named **switch templates**. A rule names one template in its own
   `switch`, and its query then also captures `@wrap`: the node that the switch replaces. The node holds the target.
   - A template is one line of text. It holds `{id}`, and `{mutated}` and `{original}` once each. It may hold `{name}`

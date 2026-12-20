@@ -125,6 +125,7 @@ fn a_form_with_files_runs_the_named_files_in_place_of_its_args() {
         keep: &keep,
         prefix: Some(&prefix),
         form: &form,
+        kept: None,
     };
     assert_eq!(
         full.select(&words("tests/a.test.ts tests/b c.test.ts"))

@@ -371,6 +371,7 @@ This table lists the common variables.
 | `ADLC_AI_GATEWAY_URL` | Optional. The HTTPS base URL of the AI Gateway. The default is `https://ai-gateway.vercel.sh/v1`. |
 | `ADLC_CURL` | The absolute path of curl, when the one on `PATH` is too old. The core sends the gateway key, the judge key and each model packet to this program. |
 | `ADLC_NEXT_BIN` | The absolute path of the binary, when OpenCode cannot find it on `PATH`. |
+| `ADLC_NEXT_HEAVY_SLOTS` | Optional. How many heavy check commands, such as tests, mutants and static checks, the runs of one repository run at the same time: a whole number from 1 to 256, or `off`. Unset or `auto` means half of the cores that the process may use, at least 1. The limit is always off in eval mode and in CI. See [heavy checks: slots](contract.md#heavy-checks-slots). |
 | `ADLC_NEXT_CARGO_TEST_WRAPPER` | Optional absolute path of an executable that runs configured Cargo test commands. The core passes the resolved Cargo path and its arguments to the wrapper without a shell. Set it before OpenCode starts. `adlc-next doctor` checks the value. |
 | `ADLC_NEXT_GH` | The absolute path of `gh`, when OpenCode cannot find it on `PATH` or the core does not trust its folder. The core uses it to read named issues and your `gh` login. |
 | `GH_TOKEN`, `GITHUB_TOKEN` | A GitHub token for the core. `GH_TOKEN` wins. Without either, the core uses your `gh` login. |

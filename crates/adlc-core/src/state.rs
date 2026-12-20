@@ -1527,6 +1527,11 @@ fn save_checked(dir: &Path, state: &RunState) -> io::Result<()> {
         object.insert(crate::writer::FIELD.into(), current.json());
     }
     save_json_atomic(dir, STATE_FILE, &value)?;
+    // A stopped or finished run runs no more mutants, so its switched copy goes once the
+    // state says so (contract §6, "Mutation: switched build").
+    if state.status != RunStatus::Open {
+        adlc_packs::mutation::switched_folder::remove(dir);
+    }
     if let Some(previous) = previous {
         let _ = append_log(
             dir,

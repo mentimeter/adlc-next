@@ -91,11 +91,12 @@ pub(crate) fn run(
         let handles = (0..workers)
             .map(|n| {
                 let (shared, alone, folder) = (&shared, &alone, &folder);
-                scope.spawn(move || {
+                // A worker runs for the same call, so it keeps the call's slots.
+                scope.spawn(crate::command::slots::carried(move || {
                     crate::trace::recording(|| {
                         worker(batch, build, n, threads, folder, shared, alone);
                     })
-                })
+                }))
             })
             .collect::<Vec<_>>();
         // Joining each handle turns a worker's panic into an error here, so the scope
@@ -195,6 +196,7 @@ fn worker(
             ..Default::default()
         },
         decided_by: None,
+        killing_test: None,
         stopped_at: None,
         classic: Classic::default(),
         passed_tests: BTreeMap::new(),

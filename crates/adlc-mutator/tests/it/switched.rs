@@ -12,7 +12,7 @@ const VARS: SwitchVars = SwitchVars {
 fn engine() -> Mutator {
     let rules = json!({
         "schema": "adlc.rules/1",
-        "code": "[ (block (let_declaration) @code) (block (expression_statement) @code) (block (_expression) @code .) ]",
+        "code": "[ (block (let_declaration) @code) (block (expression_statement) @code) (block (_expression) @code .) ] (let_declaration alternative: (block) @noswitch)",
         "switch": {
             "value": "pick({name}, {id}, { {mutated} }, { {original} })",
             "step": "if on(\"{dir}\", {id}) { {mutated} } else { {original} }"
@@ -118,6 +118,32 @@ fn a_switch_that_does_not_parse_is_left_out() {
     let (out, _) = switched("fn f(a: u32, b: u32) -> bool {\n    a\n        < b\n}\n");
     let lines = out.sites.iter().map(|site| site.lines).collect::<Vec<_>>();
     assert_eq!(lines, [(2, 5), (3, 5)]);
+    // Nothing inside a `@noswitch` node, such as the `else` block of a `let … else`, has a
+    // switch: there a switch could make the block end without diverging. The code after it
+    // keeps its switches.
+    let source = "fn f(a: Option<u32>) -> u32 {\n    let Some(b) = a else {\n        log(1);\n        return 2;\n    };\n    b + 3\n}\nfn log(_: u32) {}\n";
+    let (out, mutants) = switched(source);
+    assert_eq!(
+        out.left_out,
+        [
+            "src/lib.rs:3:13:number-to-zero",
+            "src/lib.rs:3:9:remove-statement",
+            "src/lib.rs:4:16:number-to-zero",
+        ]
+    );
+    let sites = out
+        .sites
+        .iter()
+        .map(|site| (site.id.as_str(), site.lines))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        sites,
+        [
+            ("src/lib.rs:6:7:add-to-subtract", (6, 6)),
+            ("src/lib.rs:6:9:number-to-zero", (6, 6)),
+        ]
+    );
+    assert_eq!(mutants.len(), 5);
     // A file without a grammar, or with other bytes than the mutant names, stays as it is.
     let mut engine = engine();
     let (_, mutants) = switched("fn f(a: u32) -> u32 {\n    a + 1\n}\n");

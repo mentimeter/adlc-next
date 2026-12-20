@@ -477,6 +477,8 @@ fn owner_terminal(repo: &Path, args: &[&str], word: &str) -> Option<Value> {
         }
         command.args(["-q", "-e", "-c", &line, "/dev/null"]);
     }
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let mut child = command
         .current_dir(repo)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -487,6 +489,10 @@ fn owner_terminal(repo: &Path, args: &[&str], word: &str) -> Option<Value> {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
+    let deadline = adlc_conformance::terminal::GroupDeadline::start(
+        child.id(),
+        adlc_conformance::terminal::TERMINAL_DEADLINE,
+    );
     let mut stdin = child.stdin.take();
     let mut stdout = BufReader::new(child.stdout.take().unwrap());
     let mut output = String::new();
@@ -513,6 +519,7 @@ fn owner_terminal(repo: &Path, args: &[&str], word: &str) -> Option<Value> {
     drop(stdin);
     child.wait().unwrap();
     let text = output.replace('\r', "");
+    assert!(!deadline.passed(), "the core did not end in time: {text}");
     Some(
         text.lines()
             .rev()

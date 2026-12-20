@@ -70,10 +70,43 @@ pub(super) struct Entry {
     kind: &'static str,
     command: String,
     started: Instant,
+    /// How long the command waited for a heavy-check slot before it started.
+    waited: Duration,
 }
 
-/// Writes the entry of `command`, which starts now with the time limit of `limits`.
-pub(super) fn begin(command: &str, limits: &Limits) -> Entry {
+/// Writes the entry of `command`, which waits for a heavy-check slot, one of `total`
+/// (contract §7.2, "Heavy checks: slots"). Its time limit has not started.
+pub(super) fn waiting(command: &str, limits: &Limits, total: usize) {
+    let Some(dir) = super::group::run_dir() else {
+        return;
+    };
+    let now = super::group::now_millis();
+    let timeout = u64::try_from(limits.timeout.as_millis()).unwrap_or(u64::MAX);
+    write(
+        &dir,
+        json!({
+            "id": limits.id,
+            "kind": limits.kind.as_str(),
+            "command": command,
+            "startedAt": now,
+            "deadlineAt": now.saturating_add(timeout),
+            "log": limits.log,
+            "waiting": {"since": now, "slots": total},
+        }),
+    );
+}
+
+/// Removes the entry of a command that waited for a slot but could not start, so `status`
+/// shows no wait that is over.
+pub(super) fn not_started() {
+    if let Some(dir) = super::group::run_dir() {
+        write(&dir, Value::Null);
+    }
+}
+
+/// Writes the entry of `command`, which starts now with the time limit of `limits`, after it
+/// waited `waited` for a heavy-check slot.
+pub(super) fn begin(command: &str, limits: &Limits, waited: Duration) -> Entry {
     let dir = super::group::run_dir();
     let entry = Entry {
         dir,
@@ -81,6 +114,7 @@ pub(super) fn begin(command: &str, limits: &Limits) -> Entry {
         kind: limits.kind.as_str(),
         command: command.to_owned(),
         started: Instant::now(),
+        waited,
     };
     if let Some(dir) = &entry.dir {
         let started_at = super::group::now_millis();
@@ -116,13 +150,18 @@ impl Entry {
             if finished.len() == FINISHED_LIMIT {
                 finished.remove(0);
             }
-            finished.push(json!({
+            let mut entry = json!({
                 "id": self.id,
                 "kind": self.kind,
                 "ms": ms,
                 "exit": exit,
                 "key": key(&self.command),
-            }));
+            });
+            if !self.waited.is_zero() {
+                entry["waitedMs"] =
+                    json!(u64::try_from(self.waited.as_millis()).unwrap_or(u64::MAX));
+            }
+            finished.push(entry);
         });
         write(dir, Value::Null);
         remember(dir, &self.command, ms, &exit);

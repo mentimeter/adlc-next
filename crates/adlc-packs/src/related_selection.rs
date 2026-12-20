@@ -78,6 +78,9 @@ pub struct Reuse {
     /// The other files that changed since build selected, which no command was selected for.
     /// Only a review rerun carries the selection over such files; the next build selects again.
     pub carried: Vec<String>,
+    /// The binary that kept the selection, when it is not the running core. The schema
+    /// matched and each command passed the checks of a fresh reply again.
+    pub binary_changed: Option<String>,
 }
 
 impl Reuse {
@@ -89,6 +92,14 @@ impl Reuse {
             "same tree"
         } else {
             "extended"
+        }
+    }
+
+    /// The binary change since build kept the selection, or `null`.
+    pub fn binary_changed_json(&self) -> Value {
+        match &self.binary_changed {
+            Some(kept) => json!({"kept": kept, "running": crate::binary_version()}),
+            None => Value::Null,
         }
     }
 
@@ -119,8 +130,10 @@ fn read(run_dir: &Path) -> Result<Value, &'static str> {
     let bytes = std::fs::read(&path).map_err(|_| "the kept selection cannot be read")?;
     let record: Value =
         serde_json::from_slice(&bytes).map_err(|_| "the kept selection cannot be read")?;
-    if record["schema"] != SCHEMA || record["binaryVersion"] != crate::binary_version() {
-        return Err("the kept selection is from another schema or binary");
+    // A selection does not depend on the binary: the step checks each command again with the
+    // rules of a fresh reply before it runs it. So only the schema must match.
+    if record["schema"] != SCHEMA || !record["binaryVersion"].is_string() {
+        return Err("the kept selection is from another schema");
     }
     Ok(record)
 }
@@ -153,7 +166,7 @@ fn parse_commands(value: &Value) -> Option<Vec<PlannedCommand>> {
 }
 
 /// The selection that a step on the change snapshot `snapshot` runs, or why there is none.
-/// The kept selection applies when its run base and binary are this run's, and every path
+/// The kept selection applies when its schema and run base are this run's, and every path
 /// that changed since it is a test or test data file that still exists and that the pack can
 /// narrow a configured command to. With `carry`, another changed file does not stop the reuse:
 /// it is listed in `carried` (a review rerun after a fix).
@@ -212,12 +225,17 @@ pub fn reuse(ctx: &Ctx, snapshot: &Value, carry: bool) -> Result<Reuse, String> 
     }
     crate::steps::recheck_saved_selection(ctx, &tree, &commands)
         .map_err(|error: PackError| error.message)?;
+    let binary_changed = record["binaryVersion"]
+        .as_str()
+        .filter(|kept| *kept != crate::binary_version())
+        .map(str::to_owned);
     Ok(Reuse {
         tree,
         source,
         commands,
         extended,
         carried,
+        binary_changed,
     })
 }
 
@@ -241,6 +259,8 @@ mod tests {
         EditCode,
         RemoveTest,
         OtherBase,
+        OtherBinary,
+        OtherSchema,
         NoRecord,
     }
 
@@ -318,6 +338,20 @@ mod tests {
                 Err("another run base"),
             ),
             (
+                "a kept record of another binary",
+                After::OtherBinary,
+                a,
+                false,
+                Ok("same tree"),
+            ),
+            (
+                "a kept record of another schema",
+                After::OtherSchema,
+                a,
+                false,
+                Err("another schema"),
+            ),
+            (
                 "no kept record",
                 After::NoRecord,
                 a,
@@ -391,6 +425,17 @@ mod tests {
             if !matches!(after, After::NoRecord) {
                 save(&run_dir, &saved_base, &snapshot, &plan, "agent");
             }
+            if matches!(after, After::OtherBinary | After::OtherSchema) {
+                let path = run_dir.join(FILE);
+                let mut record: Value =
+                    serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                if matches!(after, After::OtherBinary) {
+                    record["binaryVersion"] = json!("0.0.1+other");
+                } else {
+                    record["schema"] = json!("adlc.related-selection/0");
+                }
+                std::fs::write(&path, record.to_string()).unwrap();
+            }
             match after {
                 After::AddTest => put(&top, "tests/b.rs", "#[test] fn b() {}\n"),
                 After::EditCode => put(&top, "src/lib.rs", "pub fn one() -> u8 { 3 }\n"),
@@ -418,6 +463,20 @@ mod tests {
                         .any(|added| added.command.contains("--test b")
                             && added.tests.iter().any(|test| test.path == "tests/b.rs")),
                     "{reuse:?}"
+                );
+            }
+            // A core update keeps the selection and names the binary that kept it.
+            if let Ok(reuse) = &got {
+                let changed = matches!(after, After::OtherBinary);
+                assert_eq!(
+                    reuse.binary_changed.as_deref(),
+                    changed.then_some("0.0.1+other"),
+                    "{name}"
+                );
+                assert_eq!(
+                    reuse.binary_changed_json()["kept"].is_string(),
+                    changed,
+                    "{name}"
                 );
             }
             if let (After::EditCode, Ok(reuse)) = (after, &got) {

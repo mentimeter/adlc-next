@@ -2447,7 +2447,9 @@ fn check_held_protected(ctx: &StepContext, target: &Target, lexical: bool) -> Op
         {
             return None;
         }
-        Err(error) if outside_write(ctx, target, &error) => return None,
+        Err(error) if outside_write(ctx, target, &error) => {
+            return switched_copy_denial(ctx, target);
+        }
         Err(error) => return Some(resolution_denial(ctx, error)),
     };
     if lexical && paths.text.is_some() {
@@ -2498,13 +2500,26 @@ fn holds_protected(root: &str, pattern: &str, path: &str) -> bool {
 /// Whether `target` is a plain write inside the harness's scratchpad folder, or inside the
 /// system temp folder outside any checkout and the core's own files.
 fn scratchpad_write(ctx: &StepContext, target: &Target, directory: bool) -> bool {
-    crate::scratchpad::allows(
+    (crate::scratchpad::allows(
         &ctx.root,
         ctx.scratchpad.as_deref(),
         target.cwd.as_deref(),
         &target.raw,
         directory,
-    ) || crate::scratchpad::temp_allows(&ctx.root, target.cwd.as_deref(), &target.raw, directory)
+    ) || crate::scratchpad::temp_allows(&ctx.root, target.cwd.as_deref(), &target.raw, directory))
+        && !crate::switched_copy::denies(&ctx.root, target.cwd.as_deref(), &target.raw)
+}
+
+/// The denial of a write outside the worktree into the switched copy of this checkout's
+/// mutation runs (contract section 8, "Writes outside the worktree"). `None` for any other
+/// write outside the worktree, which passes.
+fn switched_copy_denial(ctx: &StepContext, target: &Target) -> Option<Decision> {
+    crate::switched_copy::denies(&ctx.root, target.cwd.as_deref(), &target.raw).then(|| {
+        deny(
+            crate::switched_copy::REASON.into(),
+            crate::switched_copy::NEXT.into(),
+        )
+    })
 }
 
 /// The check for a link's place and target. It never uses the scratchpad.
@@ -2550,7 +2565,9 @@ fn check_write_target_of(
         {
             return None;
         }
-        Err(error) if outside_write(ctx, target, &error) => return None,
+        Err(error) if outside_write(ctx, target, &error) => {
+            return switched_copy_denial(ctx, target);
+        }
         Err(error) => return Some(resolution_denial(ctx, error)),
     };
     let protected = protected_spellings(ctx, false);
@@ -2868,7 +2885,9 @@ fn check_subtree(ctx: &StepContext, target: &Target, action: SubtreeAction) -> O
         // The destination itself and all ordinary targets are still checked.
         #[cfg(unix)]
         Err(ResolveError::NotDirectory(_)) => return None,
-        Err(error) if outside_write(ctx, target, &error) => return None,
+        Err(error) if outside_write(ctx, target, &error) => {
+            return switched_copy_denial(ctx, target);
+        }
         Err(error) => return Some(resolution_denial(ctx, error)),
     };
     // Restores ignore metadata. Keep their declared-protected ancestor rules too:

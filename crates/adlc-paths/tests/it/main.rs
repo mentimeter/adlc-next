@@ -43,6 +43,7 @@ mod separate_repository_settings_scan;
 mod shell;
 mod shell_environment;
 mod subagent;
+mod switched_copy;
 mod table;
 mod tools;
 mod unlisted_programs;

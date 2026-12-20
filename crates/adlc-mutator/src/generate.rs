@@ -58,22 +58,30 @@ fn code_lines(
     out
 }
 
-/// The byte ranges of executable code: the `@code` captures. `None` without a `code` query,
-/// so every node counts.
-fn code_ranges(tree: &Tree, source: &[u8], code: Option<&Query>) -> Option<Vec<(usize, usize)>> {
+/// The byte ranges of executable code, the `@code` captures, and of the nodes that hold no
+/// switch, the `@noswitch` captures. `None` without a `code` query, so every node counts.
+type CodeRanges = (Vec<(usize, usize)>, Vec<(usize, usize)>);
+
+fn code_ranges(tree: &Tree, source: &[u8], code: Option<&Query>) -> Option<CodeRanges> {
     let query = code?;
     let capture = query
         .capture_index_for_name("code")
         .expect("validated capture");
-    let mut ranges = Vec::new();
+    let no_switch = query.capture_index_for_name("noswitch");
+    let (mut ranges, mut fixed) = (Vec::new(), Vec::new());
     let mut cursor = QueryCursor::new();
     let mut matches = cursor.matches(query, tree.root_node(), source);
     while let Some(found) = matches.next() {
-        for capture in found.captures().iter().filter(|c| c.index == capture) {
-            ranges.push((capture.node.start_byte(), capture.node.end_byte()));
+        for found in found.captures() {
+            let range = (found.node.start_byte(), found.node.end_byte());
+            if found.index == capture {
+                ranges.push(range);
+            } else if Some(found.index) == no_switch {
+                fixed.push(range);
+            }
         }
     }
-    Some(ranges)
+    Some((ranges, fixed))
 }
 impl Mutator {
     pub fn generate(&mut self, mut inputs: Vec<Input>) -> Result<Generated, MutatorError> {
@@ -132,7 +140,8 @@ impl Mutator {
                 let mut matches = cursor.matches(query, tree.root_node(), input.bytes.as_slice());
                 while let Some(found) = matches.next() {
                     // A switch replaces the `@wrap` node of the same match. It must hold the
-                    // target and lie inside executable code.
+                    // target and lie inside executable code, and outside each node where a
+                    // switch would change what the code means to the compiler.
                     let wrap = found
                         .captures()
                         .iter()
@@ -143,8 +152,11 @@ impl Mutator {
                         let wrap = wrap.filter(|(start, end)| {
                             *start <= node.start_byte()
                                 && node.end_byte() <= *end
-                                && code.as_ref().is_none_or(|ranges| {
+                                && code.as_ref().is_none_or(|(ranges, fixed)| {
                                     ranges.iter().any(|(from, to)| from <= start && end <= to)
+                                        && !fixed
+                                            .iter()
+                                            .any(|(from, to)| from <= start && end <= to)
                                 })
                         });
                         let text = &source[node.byte_range()];
@@ -213,12 +225,16 @@ impl Mutator {
                     replacement,
                     outcome: "pending".into(),
                     ms: 0,
+                    build_ms: None,
+                    test_ms: None,
                     timeout_ms: 0,
                     tests: None,
                     command: None,
                     carried: false,
                     killing_file: None,
                     recheck: None,
+                    killing_test: None,
+                    recheck_test: None,
                     subset: None,
                     path: None,
                     reach: None,

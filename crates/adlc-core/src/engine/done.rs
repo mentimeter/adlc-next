@@ -384,8 +384,18 @@ impl Engine {
             crate::run_usage::drain(&repo.common_dir, &dir, &st.run)?;
             adlc_packs::command::end_recorded_groups(&dir);
         }
-        adlc_packs::command::recording_groups_in(&dir, || {
-            self.done_recorded(st, repo, obj, announce, may_settle_express, marker)
+        // Heavy commands take turns with the other runs of the repository (contract §7.2,
+        // "Heavy checks: slots").
+        // A busy machine, by the host load that the core samples, gets fewer slots.
+        let slots = adlc_packs::command::slots::Slots::for_run(
+            &repo.common_dir,
+            st.eval,
+            crate::host_load::load_per_cpu_now(),
+        );
+        adlc_packs::command::slots::using(slots, || {
+            adlc_packs::command::recording_groups_in(&dir, || {
+                self.done_recorded(st, repo, obj, announce, may_settle_express, marker)
+            })
         })
     }
 

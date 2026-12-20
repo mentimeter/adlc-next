@@ -365,12 +365,16 @@ fn run_inner(
         }
         let mutant = &mut mutants[index];
         let start = Instant::now();
+        let waited = runner.waited();
         // The time that `before_classic` took, which is no part of the mutant's time.
         let mut gate = Duration::ZERO;
+        let mut gate_waited = Duration::ZERO;
         let mut limit = runner.limit(timeout);
         let mut allowed = limit.min(left);
         // A runner with a switched build decides the mutant without a change to the source.
         let mut ran = None;
+        // Runs before this mutant, such as a proof after the last one, are no part of it.
+        let _ = runner.take_build_time();
         if runner.switches(mutant) {
             let left = runner.time_left(deadline);
             if left.is_zero() {
@@ -387,20 +391,25 @@ fn run_inner(
             // The source holds its original bytes here. The runner may need a run on it before
             // the first mutant that it writes into the source.
             let started = Instant::now();
+            let waited_before = runner.waited();
             let go = runner.before_classic(deadline)?;
             gate = started.elapsed();
+            // The gate's own waits are in `gate` already.
+            gate_waited = runner.waited().saturating_sub(waited_before);
             if !go {
                 break;
             }
             limit = runner.limit(timeout);
         }
-        let (ran, killing_file, syntax_check, stopped_at, subset) = match ran {
+        let (ran, killing_file, syntax_check, stopped_at, subset, build, killing_test) = match ran {
             Some(ran) => (
                 ran,
                 runner.take_killing_file(),
                 None,
                 runner.take_stopped_at(),
                 None,
+                runner.take_build_time(),
+                runner.take_killing_test(),
             ),
             None => {
                 let file = path(top, &mutant.file)?;
@@ -442,10 +451,20 @@ fn run_inner(
                 let syntax_check = runner.take_syntax_check();
                 let stopped_at = runner.take_stopped_at();
                 let subset = runner.take_subset();
+                let build = runner.take_build_time();
+                let killing_test = runner.take_killing_test();
                 restore.restore()?;
                 let ran = ran?;
                 runner.after_restore(deadline)?;
-                (ran, killing_file, syntax_check, stopped_at, subset)
+                (
+                    ran,
+                    killing_file,
+                    syntax_check,
+                    stopped_at,
+                    subset,
+                    build,
+                    killing_test,
+                )
             }
         };
         let decided_by = runner.take_command();
@@ -458,6 +477,8 @@ fn run_inner(
             }
             mutant.killing_file = killing_file.filter(|_| ran == RunResult::Failed);
             mutant.stopped_at = stopped_at.filter(|_| ran == RunResult::Failed);
+            mutant.killing_test =
+                killing_test.filter(|_| matches!(ran, RunResult::Failed | RunResult::TimedOut));
             mutant.subset = subset;
             if let Some((decided, reach)) = path {
                 mutant.path = Some(decided);
@@ -473,7 +494,19 @@ fn run_inner(
             }
             .into();
         }
-        mutant.ms = start.elapsed().saturating_sub(gate).as_millis();
+        mutant.ms = start
+            .elapsed()
+            .saturating_sub(gate)
+            .saturating_sub(
+                runner
+                    .waited()
+                    .saturating_sub(waited)
+                    .saturating_sub(gate_waited),
+            )
+            .as_millis();
+        // The time before the runner started tests, such as a rebuild, and the rest.
+        mutant.build_ms = build.map(|build| build.as_millis().min(mutant.ms));
+        mutant.test_ms = mutant.build_ms.map(|build| mutant.ms - build);
         mutant.timeout_ms = allowed.as_millis();
         let mut result = match fs::read(state.join("result.json")) {
             Ok(bytes) => serde_json::from_slice::<Value>(&bytes).map_err(error)?,

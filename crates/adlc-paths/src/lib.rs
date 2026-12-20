@@ -40,5 +40,6 @@ pub mod run_files;
 pub mod scratchpad;
 pub mod shell;
 mod staged;
+pub mod switched_copy;
 pub mod tools;
 mod verbatim;

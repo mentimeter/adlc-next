@@ -16,7 +16,9 @@ use std::{
 mod group;
 #[cfg(windows)]
 mod job;
+pub(crate) mod phases;
 pub mod running;
+pub mod slots;
 pub use group::{
     GROUPS_DIR, TOKEN_ENV as GROUP_TOKEN_ENV, end_recorded as end_recorded_groups, process_lives,
     process_start, recording_in as recording_groups_in, stale_recorded as stale_recorded_groups,
@@ -176,6 +178,8 @@ struct Capture {
     /// The stream whose last pushed bytes did not end their line. A push of the other
     /// stream ends that line first.
     open: Option<usize>,
+    /// When the runner printed the first line that starts its tests.
+    first_test: Option<Instant>,
     /// What the run watches for in its standard output, and what it saw.
     watch: Option<Watch>,
     watched: Watched,
@@ -194,6 +198,13 @@ impl Capture {
             None => return Ok(()),
         };
         let lines: Vec<u8> = self.partial[stream].drain(..end).collect();
+        if self.first_test.is_none()
+            && String::from_utf8_lossy(&lines)
+                .split('\n')
+                .any(phases::starts_tests)
+        {
+            self.first_test = Some(Instant::now());
+        }
         if let Some(progress) = &mut self.progress {
             for line in String::from_utf8_lossy(&lines).split('\n') {
                 progress.line(line);
@@ -376,6 +387,29 @@ pub(crate) struct Watched {
     pub failed: bool,
     /// The names of the tests that passed.
     pub passed: std::collections::BTreeSet<String>,
+    /// The part of a chain that printed the line in `stopped`. A test runs alone with the
+    /// words of its own part.
+    pub stopped_in: Option<String>,
+    /// The part of a chain that did not pass, where the chain stopped.
+    pub failed_in: Option<String>,
+}
+
+impl Watched {
+    /// Adds what a later run of the same watch saw, such as the next part of a chain. The
+    /// first stop stays, and the names keep their bound.
+    fn add(&mut self, later: Watched) {
+        if self.stopped.is_none() {
+            self.stopped = later.stopped;
+        }
+        self.failed |= later.failed;
+        for name in later.passed {
+            if self.passed.len() >= WATCHED_NAMES {
+                self.failed = true;
+                break;
+            }
+            self.passed.insert(name);
+        }
+    }
 }
 
 thread_local! {
@@ -448,7 +482,7 @@ static CHAINS: std::sync::Mutex<Vec<(String, Vec<String>)>> = std::sync::Mutex::
 
 /// The separator in the text of a chain. A checked selection command has no shell words, so
 /// it never holds this separator unquoted.
-const CHAIN_SEPARATOR: &str = " && ";
+pub(crate) const CHAIN_SEPARATOR: &str = " && ";
 
 /// Name several checked test commands as one test command, which runs them in order and
 /// stops at the first one that does not pass (contract §11.1, "One selection per tree").
@@ -490,14 +524,29 @@ pub(crate) fn run_test_with_env(
     let Some(parts) = chain_parts(command) else {
         return run_with_env_inner(top, command, None, limits, env, remove_env, true);
     };
+    // The chain keeps one heavy-check slot for all its commands, and its time starts after it.
+    let _slot = slots::take(limits.kind, |total| {
+        running::waiting(command, limits, total)
+    });
     let started = std::time::Instant::now();
     let mut last = None;
     for part in parts {
         let mut part_limits = limits.clone();
         part_limits.timeout = limits.timeout.saturating_sub(started.elapsed());
+        // A part that cannot start leaves no waiting entry of the chain behind.
         let (mut ran, extra) =
-            run_with_env_inner(top, &part, None, &part_limits, env, remove_env, true)?;
+            run_with_env_inner(top, &part, None, &part_limits, env, remove_env, true)
+                .inspect_err(|_| running::not_started())?;
         ran.took = started.elapsed();
+        WATCHED.with(|cell| {
+            let mut watched = cell.borrow_mut();
+            if watched.stopped.is_some() && watched.stopped_in.is_none() {
+                watched.stopped_in = Some(part.clone());
+            }
+            if !ran.passed() {
+                watched.failed_in = Some(part.clone());
+            }
+        });
         let passed = ran.passed();
         last = Some((ran, extra));
         if !passed {
@@ -718,16 +767,29 @@ fn execute(
         limit: limits.tail_bytes,
         partial: [Vec::new(), Vec::new()],
         open: None,
+        first_test: None,
         watch: WATCH.with(|watch| watch.borrow().clone()),
         watched: Watched::default(),
         progress: PROGRESS.with(|progress| progress.borrow().clone()),
     }));
+    // A heavy command waits for a slot (contract §7.2, "Heavy checks: slots"). Its time and
+    // its time limit start after the wait.
+    let _slot = slots::take(limits.kind, |total| {
+        running::waiting(command, limits, total)
+    });
+    // The wait for this slot, or for the slot of the chain that runs this command.
+    let waited = slots::claim_wait();
+    if slots::holding() {
+        child.env(slots::HELD_ENV, "1");
+    }
     // Step setup can read certificate objects after the engine's boundary.
     // Reap those readers before the person's program starts.
     adlc_evidence::reset_request_reads();
     let started = Instant::now();
     // A fresh process group, so a kill reaches cargo and its children together.
     let (mut child, _group) = spawn_group(&mut child).map_err(|e| {
+        // A command that waited for a slot wrote a waiting entry. It does not run now.
+        running::not_started();
         let message = if wrapped {
             format!("Cannot start the Cargo test wrapper: {e}.")
         } else {
@@ -767,7 +829,7 @@ fn execute(
         started,
         exit: Exit::Signal,
         took: None,
-        running: Some(running::begin(command, limits)),
+        running: Some(running::begin(command, limits, waited)),
     };
     let stdout = reader(
         child.stdout.take().expect("piped stdout"),
@@ -910,7 +972,11 @@ fn execute(
     let whole_stderr = (capture.stderr_prefix.len() < LOG_BYTES).then(|| stderr.into_owned());
     let took = started.elapsed();
     record.took = Some(took);
-    WATCHED.with(|cell| *cell.borrow_mut() = std::mem::take(&mut capture.watched));
+    if let Some(at) = capture.first_test {
+        phases::add(at.saturating_duration_since(started));
+    }
+    // The parts of a chain run one after the other under one watch, so their names add up.
+    WATCHED.with(|cell| cell.borrow_mut().add(std::mem::take(&mut capture.watched)));
     if let Some(progress) = capture.progress.take() {
         PROGRESS.with(|cell| *cell.borrow_mut() = Some(progress));
     }
@@ -987,6 +1053,7 @@ mod capture_tests {
             limit: 1024,
             partial: [Vec::new(), Vec::new()],
             open: None,
+            first_test: None,
             watch: None,
             watched: Watched::default(),
             progress: None,
@@ -1090,6 +1157,16 @@ mod stop_tests {
         assert_eq!(
             watched.passed,
             BTreeSet::from(["a::one".to_owned(), "b".to_owned()])
+        );
+        // A chain keeps the names of each of its parts.
+        script(&top, "printf \"test $1 ... ok\\n\"");
+        let parts = vec!["./suite one".to_owned(), "./suite two".to_owned()];
+        let (ran, watched) =
+            run_test_watched(&top, &chain(&parts), &limits(60), watch.clone()).unwrap();
+        assert!(ran.passed());
+        assert_eq!(
+            watched.passed,
+            BTreeSet::from(["one".to_owned(), "two".to_owned()])
         );
         // A passing run that prints a failed-test line is noted, so its command never stops.
         script(&top, "printf 'test a ... ok\\ntest a ... FAILED\\n'");
