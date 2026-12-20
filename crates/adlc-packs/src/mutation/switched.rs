@@ -69,7 +69,11 @@ pub(crate) fn work_dir(state: &Path) -> PathBuf {
     let digest = Sha256::digest(state.as_os_str().as_encoded_bytes());
     let name = adlc_evidence::lower_hex(&digest);
     // scratch: allow: the step builds the switched copy here at run time, not a test folder; the passed step removes it.
-    std::env::temp_dir().join(format!("{TEMP_PREFIX}{}", &name[..16]))
+    let temp = std::env::temp_dir();
+    // The real place, such as `/private/var` for `/var` on macOS: the tests of the copy then
+    // see no link above their own folders, as in the checkout.
+    let temp = temp.canonicalize().unwrap_or(temp);
+    temp.join(format!("{TEMP_PREFIX}{}", &name[..16]))
 }
 
 /// Makes the folder of [`work_dir`] in the system temporary folder, which only the owner

@@ -1183,7 +1183,8 @@ fn the_copy_holds_the_tracked_settings_and_no_run_data() {
     let _ = fs::remove_dir_all(&dir);
     let record = world.ready();
     // scratch: allow: compares the path of the step's folder; the test removes it at its end.
-    assert!(dir.starts_with(std::env::temp_dir()), "{}", dir.display());
+    let temp = std::env::temp_dir().canonicalize().unwrap();
+    assert!(dir.starts_with(&temp), "{}", dir.display());
     assert!(
         !dir.components().any(|part| part.as_os_str() == ".git"),
         "{}",
