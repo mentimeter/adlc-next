@@ -575,9 +575,14 @@ fn jest_failed_files(output: &str) -> Option<BTreeSet<adlc_mutator::TestFile>> {
     (!files.is_empty()).then_some(files)
 }
 
+/// Whether a verified failed-test report names only the given file.
+pub(super) fn only_failed_file(output: &str, file: &adlc_mutator::TestFile) -> bool {
+    vitest_failed_files(output).is_some_and(|files| files.len() == 1 && files.contains(file))
+}
+
 /// The test files that a verified vitest failed-test report names in its `FAIL` headers.
 /// A header without a plain file label gives none.
-pub(super) fn vitest_failed_files(output: &str) -> Option<BTreeSet<adlc_mutator::TestFile>> {
+fn vitest_failed_files(output: &str) -> Option<BTreeSet<adlc_mutator::TestFile>> {
     let lines = output.lines().collect::<Vec<_>>();
     if !vitest_failed(&lines) {
         return None;
