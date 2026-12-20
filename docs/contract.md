@@ -379,6 +379,9 @@ The plan rules and the check runner find the program of a check with one lookup:
   starts the shell that `SHELL` names as `$SHELL -l -i -c`, from the home folder, and waits at most 5 seconds. When
   the core has a controlling terminal, the shell is not interactive (`$SHELL -l -c`), so that it cannot take the
   terminal.
+- The core starts that shell only when `SHELL` is an absolute path to an executable file, and `/etc/shells` lists
+  that path or its file name is `sh`, `bash`, `zsh`, `fish`, `dash`, `ksh`, `tcsh` or `csh`. Else it reads no login
+  `PATH`. The script that the shell runs is a constant.
 - `ADLC_NEXT_LOGIN_PATH`, when it is set, is that `PATH`, and the core starts no shell. An empty value adds no
   folder. The test setup sets it empty.
 - A program that only a folder of the login shell's `PATH` holds runs with the process `PATH` followed by those

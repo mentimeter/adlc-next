@@ -271,13 +271,51 @@ fn read_login_path() -> Option<OsString> {
     None
 }
 
+/// The file names of the shells that the core starts for the login `PATH` when `/etc/shells`
+/// does not list the shell.
+#[cfg(unix)]
+const LOGIN_SHELL_NAMES: [&str; 8] = ["sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh"];
+
+/// The file that lists the login shells of the system.
+#[cfg(unix)]
+const SHELLS_FILE: &str = "/etc/shells";
+
+/// The script that the login shell runs. It is a constant: no data from outside goes into it.
+#[cfg(unix)]
+const LOGIN_SCRIPT: &str = concat!(
+    "printf '\\n",
+    "__ADLC_NEXT_LOGIN_PATH__",
+    "%s",
+    "__ADLC_NEXT_LOGIN_PATH__",
+    "\\n' \"$PATH\""
+);
+
+/// Whether the core can start `shell` for the login `PATH`: an absolute path to an executable
+/// file that `listed` (the lines of `/etc/shells`) holds, or whose file name is in
+/// [`LOGIN_SHELL_NAMES`].
+#[cfg(unix)]
+fn allowed_login_shell(shell: &Path, listed: Option<&str>) -> bool {
+    if !shell.is_absolute() || !executable(shell) {
+        return false;
+    }
+    let in_list = listed.is_some_and(|text| {
+        text.lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .any(|line| Path::new(line) == shell)
+    });
+    in_list
+        || shell
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| LOGIN_SHELL_NAMES.contains(&name))
+}
+
 /// Starts the login shell that `SHELL` names and reads the `PATH` that it prints between two
 /// marks.
 #[cfg(unix)]
 fn read_login_path() -> Option<OsString> {
-    let shell = std::env::var_os("SHELL")
-        .map(PathBuf::from)
-        .filter(|shell| shell.is_absolute())?;
+    let shell = std::env::var_os("SHELL").map(PathBuf::from)?;
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .filter(|home| home.is_dir())
@@ -294,7 +332,11 @@ fn read_login_path_with(
     use std::io::Read;
     use std::os::unix::ffi::OsStringExt;
     use std::process::{Command, Stdio};
-    let script = format!("printf '\\n{LOGIN_MARK}%s{LOGIN_MARK}\\n' \"$PATH\"");
+    // Only an allowed shell runs, and its script is a constant.
+    let listed = std::fs::read_to_string(SHELLS_FILE).ok();
+    if !allowed_login_shell(shell, listed.as_deref()) {
+        return None;
+    }
     // An interactive shell reads the same startup files as a terminal. With a controlling
     // terminal, it would take the terminal's foreground, so the core then starts a login shell
     // that is not interactive.
@@ -306,7 +348,7 @@ fn read_login_path_with(
     };
     let mut child = Command::new(shell)
         .args(flags)
-        .arg(&script)
+        .arg(LOGIN_SCRIPT)
         .current_dir(home)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -383,24 +425,67 @@ mod tests {
     #[test]
     fn the_login_path_is_the_marked_line_within_the_time_limit() {
         let scratch = adlc_conformance::fixture::Scratch::temp("login-path");
-        // Name, the fake shell's script, the PATH that the core reads.
-        for (name, script, expected) in [
+        let runs = "echo 'Using Node'\nfor last; do :; done\nexec /bin/sh -c \"$last\"\n";
+        // Name, the fake shell's file name, its mode, whether SHELL is relative, its script,
+        // the PATH that the core reads.
+        for (name, file, mode, relative, script, expected) in [
             (
                 "startup noise",
-                "echo 'Using Node'\nfor last; do :; done\nexec /bin/sh -c \"$last\"\n",
+                "zsh",
+                0o755,
+                false,
+                runs,
                 Some("/opt/tools/bin:/usr/bin"),
             ),
-            ("no mark", "echo /opt/tools/bin\n", None),
-            ("a shell that hangs", "exec /bin/sleep 30\n", None),
+            (
+                "no mark",
+                "bash",
+                0o755,
+                false,
+                "echo /opt/tools/bin\n",
+                None,
+            ),
+            (
+                "a shell that hangs",
+                "sh",
+                0o755,
+                false,
+                "exec /bin/sleep 30\n",
+                None,
+            ),
+            ("a relative SHELL", "zsh", 0o755, true, runs, None),
+            (
+                "a file that is not executable",
+                "zsh",
+                0o644,
+                false,
+                runs,
+                None,
+            ),
+            (
+                "a name outside the allowlist",
+                "python3",
+                0o755,
+                false,
+                runs,
+                None,
+            ),
         ] {
-            let shell = scratch.join(name.replace(' ', "-"));
+            let folder = scratch.join(name.replace(' ', "-"));
+            std::fs::create_dir_all(&folder).unwrap();
+            let shell = folder.join(file);
             std::fs::write(
                 &shell,
                 format!("#!/bin/sh\nPATH=/opt/tools/bin:/usr/bin\n{script}"),
             )
             .unwrap();
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(mode)).unwrap();
+            let shell = if relative {
+                PathBuf::from(name.replace(' ', "-")).join(file)
+            } else {
+                shell
+            };
             let started = std::time::Instant::now();
             let got = read_login_path_with(&shell, &scratch, std::time::Duration::from_secs(2));
             assert_eq!(got.as_deref(), expected.map(std::ffi::OsStr::new), "{name}");
