@@ -1,0 +1,23 @@
+{
+  "complete": true,
+  "findings": [
+    {
+      "severity": "medium",
+      "path": "crates/adlc-core/tests/it/cli.rs",
+      "line": 1786,
+      "text": "The declared change to this file is to add update usage-error rows. This round adds an unrelated hook parent-lifecycle test that does not cover any of the update or stale-core requirements. Move it to the hook change it covers."
+    },
+    {
+      "severity": "medium",
+      "path": "crates/adlc-core/tests/it/cli.rs",
+      "line": 1790,
+      "text": "FIFO setup errors silently pass the test, including in CI. A missing mkfifo and a failed mkfifo invocation both bypass every assertion. Require successful setup on supported CI platforms and distinguish optional local tool absence from setup failures."
+    },
+    {
+      "severity": "medium",
+      "path": "crates/adlc-core/tests/it/cli.rs",
+      "line": 1832,
+      "text": "A vanished PID passes without proving that it was reparented before startup or that it ever ran the hook. The subshell discards exec errors and hook output, so a startup failure also passes. If the PID stays alive, a missing parent record or any parent other than PID 1 passes as well. Verify the orphaned startup preconditions and observe the hook's exit directly so the test distinguishes the expected stop from a launch failure or an inconclusive run."
+    }
+  ]
+}
