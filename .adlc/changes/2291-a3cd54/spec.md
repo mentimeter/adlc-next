@@ -62,7 +62,7 @@ The first message of a run is mostly instructions to the agent, so the owner's r
 - `crates/adlc-core/src/claude_mcp.rs`: the same `context` sentence. No check: description text only; Check 4 covers the schema still working.
 - `crates/adlc-core/src/worktree.rs`: one shared message builder: request, blank line, `---`, setup lines from `fresh_start_setup`, then `Call adlc_next with action start. The request is all the text above the last line ---, word for word.`. Agent-only texts end with `Message:`, a blank line and that message; their steps say "act on the message after the line `Message:`". `new_session_text` uses `Message:` in place of `Prompt for the new session:`. `HandOff::prompt` uses the shared message for a fresh start and `/adlc-next <request>` otherwise. The empty-request text stays "Ask the owner for the next request.". Check 5, Check 6, Check 9.
 - `crates/adlc-core/src/handoff_files.rs`: `note` says to add a pasted-content path "at the end of the request, above the line ---". Check 8.
-- `docs/contract.md`: §7.1 describes the message shape, the `---` boundary and the `Message:` line; §8 says the text is the request and one call line, and the `context` field description asks for context; §12 says the `overrides` field description lists the keys and values. Check 10.
+- `docs/contract.md`: §7.1 describes the message shape, the `---` boundary and the `Message:` line; §8 says the text is the request and one call line, and the `context` field description asks for context; §12 says the `overrides` field description lists the keys and values. No check: docs only; Check 10 records it in the pull request description.
 
 ### Implementation choices
 
@@ -86,7 +86,7 @@ The first message of a run is mostly instructions to the agent, so the owner's r
   - `crates/adlc-paths/tests/it/tools.rs`
   - `crates/adlc-core/tests/it/main.rs`
 - Unchanged: `crates/adlc-core/tests/it/retroactive.rs`: it compares the reply with `START_RETROACTIVE` itself, and still finds the start context hint in it.
-- `crates/adlc-core/tests/it/opencode_adapter.rs` gains the new test; its existing tests stay. They need Node, which CI installs.
+- Unchanged: `crates/adlc-core/tests/it/opencode_adapter.rs`: its existing tests compare the reply with `command_text` itself and check only that it holds the request and the start call. The new test is added beside them. They need Node, which CI installs.
 
 ### Checks
 
