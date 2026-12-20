@@ -8,6 +8,7 @@ use crate::{approve, git::Repo, refusal::Refusal, signals::LateCause, state};
 use adlc_signals::{FileChange, SignalId};
 use adlc_ticket::approval::{self, Covered};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// The most changed paths that a question lists. The changes file lists all of them.
@@ -106,18 +107,17 @@ fn first_question(repo: &Repo, st: &state::RunState, covered: &Covered, spec: &P
         );
     let mut parts = vec![title];
     parts.extend(plan_summary(&covered.intent, &covered.done_when));
-    let base = adlc_packs::changes::base(&state::run_dir(&repo.common_dir, &st.run)).ok();
     let is_test = crate::signals::test_path_matcher().ok();
-    let listed = what_changes(
-        &crate::human_gates::planned_paths(repo, st),
-        |entry| is_test.as_ref().is_some_and(|is_test| is_test(entry)) || support_file(entry),
-        |entry| {
-            base.as_deref()
-                .and_then(|base| crate::pull_request_step::view_url(&repo.top, base, entry))
-        },
-    );
-    if let Some(list) = listed {
-        parts.push(list);
+    let kind_of = |entry: &str| {
+        if is_test.as_ref().is_some_and(|is_test| is_test(entry)) {
+            Some(Kind::Test)
+        } else {
+            support_file(entry)
+        }
+    };
+    let listed = scope_line(&crate::human_gates::planned_paths(repo, st), kind_of);
+    if let Some(line) = listed {
+        parts.push(line);
     }
     if let Some(line) = planned_signals_line(&crate::signals::planned_approval_signals(repo, st)) {
         parts.push(line);
@@ -152,55 +152,233 @@ fn plan_summary(intent: &str, done_when: &str) -> Vec<String> {
     parts
 }
 
-/// Whether a scope entry names tests, stories, snapshots or fixtures by common naming. The
-/// change list leaves them out, so the owner sees the change itself.
-fn support_file(entry: &str) -> bool {
+/// A kind of non-critical file. The scope line counts these apart from the code that changes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Test,
+    Story,
+    Snapshot,
+    Mock,
+    Fixture,
+}
+
+impl Kind {
+    /// The order in which the line counts the kinds.
+    const ALL: [Kind; 5] = [
+        Kind::Test,
+        Kind::Story,
+        Kind::Snapshot,
+        Kind::Mock,
+        Kind::Fixture,
+    ];
+
+    /// The singular and the plural word.
+    fn words(self) -> (&'static str, &'static str) {
+        match self {
+            Kind::Test => ("test", "tests"),
+            Kind::Story => ("story", "stories"),
+            Kind::Snapshot => ("snapshot", "snapshots"),
+            Kind::Mock => ("mock", "mocks"),
+            Kind::Fixture => ("fixture", "fixtures"),
+        }
+    }
+}
+
+/// The kind of non-critical file that a scope entry names by common naming, or `None` for
+/// code that changes. The first kind that matches wins, so no entry counts twice. A
+/// `fixtures` folder alone does not make a test: its files are fixtures.
+fn support_file(entry: &str) -> Option<Kind> {
     let name = entry
         .rsplit('/')
         .next()
         .unwrap_or(entry)
         .to_ascii_lowercase();
-    adlc_signals::test_like(entry)
-        || [".stories.", ".story.", ".snap"]
-            .iter()
-            .any(|mark| name.contains(mark))
-        || entry
-            .split('/')
-            .any(|part| matches!(part, "__snapshots__" | "__mocks__" | "stories"))
+    let in_folder = |names: &[&str]| entry.split('/').any(|part| names.contains(&part));
+    let without_fixtures = entry
+        .split('/')
+        .filter(|part| !matches!(*part, "fixtures" | "__fixtures__"))
+        .collect::<Vec<_>>()
+        .join("/");
+    if adlc_signals::test_like(&without_fixtures) {
+        Some(Kind::Test)
+    } else if [".stories.", ".story."]
+        .iter()
+        .any(|mark| name.contains(mark))
+        || in_folder(&["stories"])
+    {
+        Some(Kind::Story)
+    } else if name.contains(".snap") || in_folder(&["__snapshots__"]) {
+        Some(Kind::Snapshot)
+    } else if in_folder(&["__mocks__"]) {
+        Some(Kind::Mock)
+    } else if in_folder(&["fixtures", "__fixtures__"]) {
+        Some(Kind::Fixture)
+    } else {
+        None
+    }
 }
 
-/// The plan's change list: each entry of the ticket's `scope` that is not a test or support
-/// file, so the owner sees which parts of the code the plan changes before they approve.
-/// An entry that `link` finds becomes a link to its remote view; a glob or a new file stays
-/// a code span. A last line counts the entries left out. `None` without entries.
-fn what_changes(
-    scope: &[String],
-    left_out: impl Fn(&str) -> bool,
-    link: impl Fn(&str) -> Option<String>,
-) -> Option<String> {
+const ROOT: &str = "the repository root";
+
+/// The most areas that the scope line names.
+const LISTED_AREAS: usize = 3;
+
+const GLOB_CHARS: [char; 3] = ['*', '?', '['];
+
+fn is_glob(entry: &str) -> bool {
+    entry.contains(GLOB_CHARS)
+}
+
+/// The folder before the first glob character of an entry.
+fn glob_folder(entry: &str) -> &str {
+    let end = entry.find(GLOB_CHARS).unwrap_or(entry.len());
+    entry[..end]
+        .rfind('/')
+        .map_or(ROOT, |slash| &entry[..slash])
+}
+
+/// The first two folders of a path, one folder when there is only one, or the root.
+fn area(entry: &str) -> String {
+    let folders: Vec<&str> = entry.trim_end_matches('/').split('/').collect();
+    let folders = &folders[..folders.len() - 1];
+    if folders.is_empty() {
+        ROOT.to_string()
+    } else {
+        folders[..folders.len().min(2)].join("/")
+    }
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn join_words(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [only] => only.clone(),
+        [init @ .., last] => format!("{} and {last}", init.join(", ")),
+    }
+}
+
+fn count_of(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// Names for areas, largest first and then by name. At most three, then `<n> more areas`.
+/// `with_counts` adds each area's entry count.
+fn area_names(counts: &BTreeMap<String, usize>, with_counts: bool) -> Vec<String> {
+    let mut sorted: Vec<(&String, &usize)> = counts.iter().collect();
+    sorted.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+    let mut names: Vec<String> = sorted
+        .iter()
+        .take(LISTED_AREAS)
+        .map(|(name, count)| {
+            if with_counts {
+                format!("`{name}` ({count})")
+            } else {
+                format!("`{name}`")
+            }
+        })
+        .collect();
+    if sorted.len() > LISTED_AREAS {
+        names.push(format!("{} more areas", sorted.len() - LISTED_AREAS));
+    }
+    names
+}
+
+/// The plan's scope as one line of a fixed shape, so the owner sees how big the change is and
+/// where it lands, and the prompt stays short for any scope. Tests and other non-critical
+/// files (see `kind_of`) are counted apart from the code. `None` without entries.
+fn scope_line(scope: &[String], kind_of: impl Fn(&str) -> Option<Kind>) -> Option<String> {
     if scope.is_empty() {
         return None;
     }
-    let (hidden, shown): (Vec<&String>, Vec<&String>) =
-        scope.iter().partition(|entry| left_out(entry));
-    let mut lines: Vec<String> = shown
-        .iter()
-        .map(|entry| match entry.as_str() {
-            "." => "- the whole repository".to_string(),
-            entry => match link(entry) {
-                Some(url) => format!("- [`{entry}`]({url})"),
-                None => format!("- `{entry}`"),
-            },
-        })
-        .collect();
-    match hidden.len() {
-        0 => {}
-        1 => lines.push("- and 1 test or support file entry, not listed".to_string()),
-        n => lines.push(format!(
-            "- and {n} test or support file entries, not listed"
-        )),
+    if scope.iter().any(|entry| entry == ".") {
+        return Some("Can change any file in the repository.".to_string());
     }
-    Some(format!("What changes:\n{}", lines.join("\n")))
+    let mut main_files: Vec<&str> = vec![];
+    let mut roots: BTreeMap<String, usize> = BTreeMap::new();
+    let mut counts = [0usize; Kind::ALL.len()];
+    let mut kind_globs: Vec<(Kind, &str)> = vec![];
+    for entry in scope {
+        match (kind_of(entry), is_glob(entry)) {
+            (None, false) => main_files.push(entry),
+            (None, true) => *roots.entry(glob_folder(entry).to_string()).or_default() += 1,
+            (Some(kind), false) => {
+                if let Some(at) = Kind::ALL.iter().position(|k| *k == kind) {
+                    counts[at] += 1;
+                }
+            }
+            (Some(kind), true) => kind_globs.push((kind, glob_folder(entry))),
+        }
+    }
+    let own_folder = if roots.len() == 1 {
+        roots.keys().next().cloned()
+    } else {
+        None
+    };
+    let mut tail: Vec<String> = vec![];
+    let mut its: Vec<String> = vec![];
+    for (at, kind) in Kind::ALL.iter().enumerate() {
+        let (one, many) = kind.words();
+        if counts[at] > 0 {
+            tail.push(count_of(counts[at], one, many));
+        }
+        let mut seen: Vec<&str> = vec![];
+        for (_, folder) in kind_globs.iter().filter(|(k, _)| k == kind) {
+            if seen.contains(folder) {
+                continue;
+            }
+            seen.push(folder);
+            if own_folder.as_deref() == Some(*folder) {
+                its.push(many.to_string());
+            } else {
+                tail.push(format!("any {one} under `{folder}`"));
+            }
+        }
+    }
+    if !its.is_empty() {
+        tail.insert(0, format!("its {}", join_words(&its)));
+    }
+    let plus = if tail.is_empty() {
+        String::new()
+    } else {
+        format!(", plus {}", join_words(&tail))
+    };
+    if !roots.is_empty() {
+        let mut places = area_names(&roots, false);
+        if !main_files.is_empty() {
+            places.push(count_of(main_files.len(), "other file", "other files"));
+        }
+        return Some(format!(
+            "Can change any file under {}{plus}.",
+            join_words(&places)
+        ));
+    }
+    match main_files.as_slice() {
+        [] => Some(format!("Changes {}, no product code.", join_words(&tail))),
+        [only] => {
+            let name = only
+                .trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .unwrap_or(only);
+            Some(format!("Changes `{name}` in `{}`{plus}.", area(only)))
+        }
+        files => {
+            let mut areas: BTreeMap<String, usize> = BTreeMap::new();
+            for file in files {
+                *areas.entry(area(file)).or_default() += 1;
+            }
+            let total = files.len();
+            if let (1, Some(name)) = (areas.len(), areas.keys().next()) {
+                Some(format!("Changes {total} files in `{name}`{plus}."))
+            } else {
+                Some(format!(
+                    "Changes {total} files in {} areas: {}{plus}.",
+                    areas.len(),
+                    join_words(&area_names(&areas, true))
+                ))
+            }
+        }
+    }
 }
 
 /// The most paths that one signal lists in the planned-signals line.

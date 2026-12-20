@@ -1060,9 +1060,10 @@ fn off_keeps_the_approval_packet() {
     let actual = actual
         .replace(&format!("<{path}>"), placeholder)
         .replace(&path, placeholder)
-        .replace(
+        .replacen(
             &format!("[See full spec]({placeholder})"),
             "[See full spec](<spec>)",
+            1,
         )
         .replace(&adlc_evidence::run_folder::name(run, None), "<folder>")
         .replace(run, "<run>");
