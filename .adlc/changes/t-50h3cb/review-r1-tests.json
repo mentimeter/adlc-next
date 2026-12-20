@@ -1,0 +1,41 @@
+{
+  "complete": true,
+  "findings": [
+    {
+      "severity": "medium",
+      "path": "crates/adlc-core/tests/it/cli.rs",
+      "line": 1612,
+      "text": "When the PTY helper returns None, this returns from the whole test before either non-terminal row runs. Those rows do not need the PTY helper and should still check that older main installs with the flag in either position."
+    },
+    {
+      "severity": "low",
+      "path": "crates/adlc-core/src/update.rs",
+      "line": 206,
+      "text": "The new successful release cases always use a newer release. None exercises an already-installed release with --yes on a terminal, so the tests would miss a regression that reinstalls it or stops reporting that nothing changed."
+    },
+    {
+      "severity": "low",
+      "path": "crates/adlc-core/src/update.rs",
+      "line": 206,
+      "text": "The no-target PTY row checks that the update succeeds and that [y/N] is absent, but it does not check for the release picker. A picker that prints and defaults to the newest release at EOF could satisfy those assertions. Assert that the picker output is absent as the test plan specifies."
+    },
+    {
+      "severity": "low",
+      "path": "crates/adlc-core/tests/it/cli.rs",
+      "line": 1576,
+      "text": "The declared changed-test reason covers only adding rows to the usage-error test, but this file also adds three PTY-based tests. The spec plans those additions; update the changed-test reason to account for them."
+    },
+    {
+      "severity": "low",
+      "path": "crates/adlc-core/src/cli.rs",
+      "line": 2230,
+      "text": "The exemption for crates/adlc-core/src/cli.rs:2230:28:integer-plus-one assumes PID 1 must discard the status. The branch only checks the parent PID. On Linux a test-controlled init in a PID namespace can launch the hook as its direct child and wait for it, distinguishing exit 1 from exit 2. The cited exit-only check does not distinguish them."
+    },
+    {
+      "severity": "low",
+      "path": "crates/adlc-core/src/cli.rs",
+      "line": 2230,
+      "text": "The exemption for crates/adlc-core/src/cli.rs:2230:28:integer-minus-one also assumes PID 1 must discard the status. A test-controlled PID 1 can launch and wait for the hook, distinguishing the intended error exit 1 from success exit 0."
+    }
+  ]
+}
