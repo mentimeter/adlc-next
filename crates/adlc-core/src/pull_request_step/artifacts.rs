@@ -89,6 +89,29 @@ fn reason_for(message: &str) -> String {
     }
 }
 
+/// `html` with a space after each `href` value that a `>` follows directly. GitHub refuses an
+/// artifact with a URL that has no space within 150 characters of its start, because Markdown
+/// could read it as a long link, also in HTML. A link's text and the text after it often
+/// continue the URL without a space (contract §6, "`pull-request`: artifacts").
+pub(crate) fn space_after_links(html: &str) -> String {
+    let mut out = String::with_capacity(html.len() + 64);
+    let mut rest = html;
+    while let Some(at) = rest.find("href=\"") {
+        let value = at + "href=\"".len();
+        let Some(len) = rest[value..].find('"') else {
+            break;
+        };
+        let end = value + len + 1;
+        out.push_str(&rest[..end]);
+        if rest[end..].starts_with('>') {
+            out.push(' ');
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Keep `html` in the run folder as `<name>.html`, then publish it as artifact `name` on
 /// pull request `number`, tied to `commit` when one is given. Returns the record of the
 /// attempt, which never fails the caller: `status` is `published` or `saved`.
@@ -101,6 +124,7 @@ pub(crate) fn publish(
     commit: Option<&str>,
 ) -> Value {
     let (number, url) = pull;
+    let html = &space_after_links(html);
     let folder = dir.join(DIR);
     let file: PathBuf = folder.join(format!("{name}.html"));
     let saved = std::fs::create_dir_all(&folder)
@@ -411,6 +435,34 @@ mod tests {
             ),
         ] {
             assert!(reason_for(message).contains(cause), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_link_ends_in_a_space_so_github_accepts_the_page() {
+        let url = format!("https://example.com/{}", "a".repeat(120));
+        for (html, expected) in [
+            (
+                format!("<a href=\"{url}\">label</a>text"),
+                format!("<a href=\"{url}\" >label</a>text"),
+            ),
+            (
+                format!("<a class=\"x\" href=\"{url}\" title=\"t\">l</a>"),
+                format!("<a class=\"x\" href=\"{url}\" title=\"t\">l</a>"),
+            ),
+            ("<p>no links</p>".into(), "<p>no links</p>".into()),
+            ("<a href=\"open".into(), "<a href=\"open".into()),
+        ] {
+            let spaced = space_after_links(&html);
+            assert_eq!(spaced, expected);
+            // Every URL has a space within 150 characters of its start.
+            for (at, _) in spaced.match_indices("https://") {
+                let window: String = spaced[at..].chars().take(150).collect();
+                assert!(
+                    window.contains(char::is_whitespace) || window.len() < 150,
+                    "{spaced}"
+                );
+            }
         }
     }
 

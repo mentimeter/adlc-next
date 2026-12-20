@@ -7297,6 +7297,9 @@ The core publishes each artifact with `PUT /repos/<repo>/pulls/<number>/artifact
   request is the one that team review opened or commented on, or the one of a retroactive run. The commit may not be on
   the host yet, so this version is tied to no commit.
 
+GitHub refuses a page with a URL that has no space within 150 characters of its start. A link's text often continues
+the URL without a space. So the core puts a space after each `href` value that `>` follows directly.
+
 Publishing is best effort, and a refused call never blocks a step:
 
 1. The core first keeps the page in the run folder, as `artifacts/<name>.html`.
