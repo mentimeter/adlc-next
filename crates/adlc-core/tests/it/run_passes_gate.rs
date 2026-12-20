@@ -14,6 +14,10 @@ use serde_json::{Value, json};
 use std::process::Output;
 
 struct Run {
+    /// The `serve` process that answers `start` and `done`. The core looks up the repository
+    /// and the run again for each request, so one process serves every call that has the same
+    /// folder and environment. It is the first field, so it stops before its folder goes.
+    serve: std::cell::RefCell<Option<Served>>,
     repo: Repo,
     remote: std::path::PathBuf,
     base: String,
@@ -22,6 +26,13 @@ struct Run {
     /// The harness judge subagent: `start` and `done` answer its dispatches from this queue.
     judge: std::cell::RefCell<HarnessJudge>,
     _source: Option<Repo>,
+}
+
+/// A running `serve` and the folder and environment that it started with.
+struct Served {
+    folder: std::path::PathBuf,
+    env: Vec<(String, String)>,
+    serve: Serve,
 }
 
 thread_local! {
@@ -378,6 +389,7 @@ impl Run {
         }));
         let models = Stub::start(replies);
         let mut run = Self {
+            serve: std::cell::RefCell::new(None),
             repo,
             remote,
             base,
@@ -620,12 +632,39 @@ impl Run {
             (adlc_models::ApiKey::ENV, key.as_str()),
         ];
         env.extend(extra.iter().map(|(name, value)| (*name, value.as_str())));
-        let mut serve =
-            Serve::start_with_env(std::path::Path::new(support::BIN), &self.repo.0, &env).unwrap();
-        let mut reply =
+        let mut reply = {
+            let mut served = self.serve.borrow_mut();
+            let same = served.as_ref().is_some_and(|served| {
+                served.folder == self.repo.0
+                    && served.env.len() == env.len()
+                    && served
+                        .env
+                        .iter()
+                        .zip(&env)
+                        .all(|((name, value), (other, text))| name == other && value == text)
+            });
+            if !same {
+                // Stop the earlier process before the next one starts.
+                *served = None;
+                *served = Some(Served {
+                    folder: self.repo.0.clone(),
+                    env: env
+                        .iter()
+                        .map(|(name, value)| (name.to_string(), value.to_string()))
+                        .collect(),
+                    serve: Serve::start_with_env(
+                        std::path::Path::new(support::BIN),
+                        &self.repo.0,
+                        &env,
+                    )
+                    .unwrap(),
+                });
+            }
+            let serve = &mut served.as_mut().unwrap().serve;
             self.judge
                 .borrow_mut()
-                .ask(&mut serve, request, std::time::Duration::from_secs(600));
+                .ask(serve, request, std::time::Duration::from_secs(600))
+        };
         // The CLI reply has no request id.
         if let Some(reply) = reply.as_object_mut() {
             reply.remove("id");
@@ -896,6 +935,8 @@ impl Snapshot {
     }
     /// Puts the run's repository back as it was when the copy was taken.
     fn restore(&self, run: &Run) {
+        // A process in the removed folder would keep working in the old folder.
+        run.serve.borrow_mut().take();
         remove_tree(&run.repo.0);
         copy_tree(&self.0, &run.repo.0);
     }
@@ -7145,11 +7186,16 @@ fn move_at_test_first() -> Run {
 /// A behaviour change at build with its build work committed, whose base gate enforces.
 fn move_at_build() -> Run {
     let run = move_at_test_first();
+    build_after_test_first(&run);
+    run
+}
+
+/// Proves the test of a run at test-first, then commits the build work at build.
+fn build_after_test_first(run: &Run) {
     run.repo.commit("tests/expected.rs", MINIMAL_TEST);
     assert_eq!(run.call(&["done"])["step"], "build");
     run.repo
         .commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
-    run
 }
 
 /// A run at build follows the config of origin's default branch, with no question and no
@@ -7360,6 +7406,13 @@ fn a_moved_run_proves_again_on_the_newer_base_and_passes_gate() {
     }
     // A scoped test command that only the newer base's config names.
     const NEWER: &str = "cargo test --offline --quiet";
+    // Each case starts from one of two run states, built once: test-first before its first
+    // pass, and build with the build work committed.
+    let mut run = move_at_test_first();
+    let at_test_first = Snapshot::take(&run);
+    build_after_test_first(&run);
+    let at_build = Snapshot::take(&run);
+    let base = run.base.clone();
     // (case, open step at the move, whether main changes the config)
     for (name, open, config) in [
         ("at build", "build", false),
@@ -7367,18 +7420,21 @@ fn a_moved_run_proves_again_on_the_newer_base_and_passes_gate() {
         ("at mutation", "mutation", false),
         ("at test-first, with no pass", "test-first", false),
     ] {
-        moved_run_case(name, open, config, NEWER);
+        if open == "test-first" {
+            at_test_first.restore(&run);
+        } else {
+            at_build.restore(&run);
+        }
+        run.base = base.clone();
+        moved_run_case(&mut run, name, open, config, NEWER);
     }
 }
 
-fn moved_run_case(name: &str, open: &str, config: bool, newer: &str) {
+/// Moves `run`, at test-first or build, from step `open`. The case ends with `run` back in its
+/// source checkout.
+fn moved_run_case(run: &mut Run, name: &str, open: &str, config: bool, newer: &str) {
     // Before the first test-first pass, the run has no build work to hold back.
     let holds = open != "test-first";
-    let mut run = if holds {
-        move_at_build()
-    } else {
-        move_at_test_first()
-    };
     if open == "mutation" {
         assert_eq!(run.call(&["done"])["step"], "static-checks", "{name}");
         assert_eq!(run.call(&["done"])["step"], "mutation", "{name}");
@@ -7404,7 +7460,7 @@ fn moved_run_case(name: &str, open: &str, config: bool, newer: &str) {
         .iter()
         .map(|(path, text)| (path.as_str(), text.as_str()))
         .collect();
-    let to = advance_main(&run, &files);
+    let to = advance_main(run, &files);
     // The agent's own rebase at an approved step defers to the owner's move on the core's page.
     let rebase = run.call(&["rebase"]);
     assert_eq!(
@@ -7581,8 +7637,9 @@ fn moved_run_case(name: &str, open: &str, config: bool, newer: &str) {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    drop(run);
-    drop(source);
+    // Stop the process that serves the new worktree before its folder goes.
+    run.serve.borrow_mut().take();
+    drop(std::mem::replace(&mut run.repo, source));
     let _ = std::fs::remove_dir_all(parent);
 }
 
@@ -7976,62 +8033,67 @@ const RESOLVED_MECHANICAL: &str = "pub fn answer() -> u32 { 42 }\n";
 #[cfg(unix)]
 fn conflict_resolution_rows(rows: &[(&str, &str, bool, &str)]) {
     const MECHANICAL: &str = RESOLVED_MECHANICAL;
+    let finish = |run: &Run, name: &str| {
+        let mut packet = run.call(&["done"]);
+        let mut seen = Vec::new();
+        while let Some(step) = packet["step"].as_str() {
+            assert!(seen.len() < 8, "{name}: {seen:?} {packet}");
+            assert_eq!(packet["ok"], true, "{name}: {packet}");
+            seen.push(step.to_owned());
+            packet = run.call(&["done"]);
+        }
+        (seen, packet)
+    };
+    // Each row starts from the same certified run, built once.
+    EXTRA_CONFIG.with(|extra| {
+        extra
+            .borrow_mut()
+            .insert("publication".into(), json!({"pushRunBranch": true}));
+    });
+    let mut run = scoped_review_open();
+    EXTRA_CONFIG.with(|extra| extra.borrow_mut().clear());
+    let (_, finished) = finish(&run, "certified");
+    assert_eq!(finished["ok"], true, "{finished}");
+    let certified = git(&run.repo.0, &["rev-parse", "HEAD"]);
+    std::fs::write(
+        run.dir().join("pull-request.json"),
+        json!({"schema":"adlc.pull-request/1","number":7,"url":"https://github.com/example/project/pull/7","headRef":"change","headSha":certified}).to_string(),
+    )
+    .unwrap();
+    // A person changes the same line on origin's default branch.
+    let clone = run.repo.0.join(".git/person");
+    git(
+        &run.repo.0,
+        &[
+            "clone",
+            "--quiet",
+            run.remote.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+    );
+    let person = |args: &[&str]| {
+        let mut all = vec![
+            "-c",
+            "user.name=Person",
+            "-c",
+            "user.email=person@example.org",
+            "-c",
+            "commit.gpgsign=false",
+        ];
+        all.extend_from_slice(args);
+        git(&clone, &all)
+    };
+    std::fs::write(clone.join("src/lib.rs"), "pub fn answer() -> u32 { 7 }\n").unwrap();
+    person(&["commit", "--quiet", "-am", "Change the default branch"]);
+    person(&["push", "--quiet", "origin", "main"]);
+    let main = person(&["rev-parse", "HEAD"]);
+    git(&run.repo.0, &["fetch", "--quiet", "origin", "main"]);
+    let changed = Snapshot::take(&run);
     for &(name, resolved, outside, then) in rows {
-        EXTRA_CONFIG.with(|extra| {
-            extra
-                .borrow_mut()
-                .insert("publication".into(), json!({"pushRunBranch": true}));
-        });
-        let mut run = scoped_review_open();
-        EXTRA_CONFIG.with(|extra| extra.borrow_mut().clear());
-        let finish = |run: &Run| {
-            let mut packet = run.call(&["done"]);
-            let mut seen = Vec::new();
-            while let Some(step) = packet["step"].as_str() {
-                assert!(seen.len() < 8, "{name}: {seen:?} {packet}");
-                assert_eq!(packet["ok"], true, "{name}: {packet}");
-                seen.push(step.to_owned());
-                packet = run.call(&["done"]);
-            }
-            (seen, packet)
-        };
-        let (_, finished) = finish(&run);
-        assert_eq!(finished["ok"], true, "{name}: {finished}");
-        let certified = git(&run.repo.0, &["rev-parse", "HEAD"]);
-        std::fs::write(
-            run.dir().join("pull-request.json"),
-            json!({"schema":"adlc.pull-request/1","number":7,"url":"https://github.com/example/project/pull/7","headRef":"change","headSha":certified}).to_string(),
-        )
-        .unwrap();
-        // A person changes the same line on origin's default branch.
-        let clone = run.repo.0.join(".git/person");
-        git(
-            &run.repo.0,
-            &[
-                "clone",
-                "--quiet",
-                run.remote.to_str().unwrap(),
-                clone.to_str().unwrap(),
-            ],
-        );
-        let person = |args: &[&str]| {
-            let mut all = vec![
-                "-c",
-                "user.name=Person",
-                "-c",
-                "user.email=person@example.org",
-                "-c",
-                "commit.gpgsign=false",
-            ];
-            all.extend_from_slice(args);
-            git(&clone, &all)
-        };
-        std::fs::write(clone.join("src/lib.rs"), "pub fn answer() -> u32 { 7 }\n").unwrap();
-        person(&["commit", "--quiet", "-am", "Change the default branch"]);
-        person(&["push", "--quiet", "origin", "main"]);
-        let main = person(&["rev-parse", "HEAD"]);
+        changed.restore(&run);
+        // The certified run used all the replies of its stub.
+        run.models = Stub::start(vec![]);
         // The author merges it and resolves the conflict.
-        git(&run.repo.0, &["fetch", "--quiet", "origin", "main"]);
         let started = fixture::output(
             &run.repo.0,
             &[
@@ -8083,7 +8145,7 @@ fn conflict_resolution_rows(rows: &[(&str, &str, bool, &str)]) {
                     "const EXPECTED: u32 = 42;\npub fn answer() -> u32 { EXPECTED }\n",
                 );
                 run.models = Stub::start((0..8).map(|_| review_reply(json!([]))).collect());
-                let (seen, packet) = finish(&run);
+                let (seen, packet) = finish(&run, name);
                 assert_eq!(packet["ok"], true, "{name}: {seen:?} {packet}");
                 // The round's review starts at the merge: it checks only the round's change.
                 let review: Value =
@@ -8180,7 +8242,7 @@ fn conflict_resolution_rows(rows: &[(&str, &str, bool, &str)]) {
             assert!(asked["dispatch"].is_null(), "{name}: {asked}");
             continue;
         }
-        let (seen, packet) = finish(&run);
+        let (seen, packet) = finish(&run, name);
         assert_eq!(packet["ok"], true, "{name}: {seen:?} {packet}");
         assert_eq!(seen, ["static-checks", "mutation", "review"], "{name}");
         // One reviewer read the resolution, and no new plan approval ran.
