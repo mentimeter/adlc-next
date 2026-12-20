@@ -471,3 +471,70 @@ fn a_merged_branch_fetch_failure_uses_the_local_ref() {
         );
     }
 }
+
+const DETACHED: &str = "If HEAD is detached";
+const FETCH: &str = "Run `git fetch origin` in the new worktree";
+
+#[test]
+fn a_merged_branch_hand_off_fetches_only_when_the_tracking_ref_is_stale() {
+    if !git_available() {
+        return;
+    }
+    for fetched in [false, true] {
+        let f = Fixture::new();
+        let tip = f.merged(fetched);
+        let reply = f.start(&f.main, "reuse", &[]);
+        f.assert_handoff(&reply, &tip);
+        let text = reply["text"].as_str().unwrap();
+        let open = reply["worktree"]["command"].as_str().expect("a command");
+        for (name, words) in [("text", text), ("command", open)] {
+            assert!(
+                words.contains(DETACHED),
+                "fetched={fetched} {name}: {reply}"
+            );
+            assert_eq!(
+                words.contains(FETCH),
+                !fetched,
+                "fetched={fetched} {name}: {reply}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_merged_branch_hand_off_without_a_request_has_no_message_line() {
+    if !git_available() {
+        return;
+    }
+    for fetched in [false, true] {
+        let f = Fixture::new();
+        let tip = f.merged(fetched);
+        let reply = f.ask(&f.main, "reuse", &[], json!({"op":"start"}));
+        f.assert_handoff(&reply, &tip);
+        let text = reply["text"].as_str().unwrap();
+        assert!(!text.contains("Message:"), "fetched={fetched}: {reply}");
+        assert!(text.contains(DETACHED), "fetched={fetched}: {reply}");
+        assert_eq!(text.contains(FETCH), !fetched, "fetched={fetched}: {reply}");
+    }
+}
+
+#[test]
+fn a_merged_branch_in_openchamber_fetches_only_when_the_tracking_ref_is_stale() {
+    if !git_available() {
+        return;
+    }
+    for fetched in [false, true] {
+        let f = Fixture::new();
+        f.merged(fetched);
+        let linked = f.linked_topic();
+        let reply = f.start(&linked, "reuse", &[("OPENCHAMBER_RUNTIME", "desktop")]);
+        assert_eq!(reply["ok"], true, "{reply}");
+        let text = reply["text"].as_str().unwrap();
+        assert!(
+            text.contains("\nMessage:\n\n"),
+            "fetched={fetched}: {reply}"
+        );
+        assert_eq!(text.contains(FETCH), !fetched, "fetched={fetched}: {reply}");
+        assert!(!text.contains(DETACHED), "fetched={fetched}: {reply}");
+    }
+}
