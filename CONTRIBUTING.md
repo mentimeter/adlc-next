@@ -89,8 +89,9 @@ The scope is one of: `core`, `gate`, `evidence`, `lint`, `review`, `paths`, `sig
 [CI](.github/workflows/ci.yml) runs only the jobs that a pull request needs.
 [ci-changes.ts](.github/scripts/ci-changes.ts) decides from the changed paths.
 
-- A pull request skips the Rust jobs when it changes only Markdown files under `docs/`, Markdown files at the root, or
-  files under `apps/`. A path that a Rust file under `crates/` names still runs them.
+- A pull request skips the Rust jobs when it changes only Markdown files under `docs/`, Markdown files at the root,
+  files under `apps/`, or run data under `.adlc/changes/` other than a `spec.md`. A path that a Rust file under
+  `crates/` names still runs them.
 - A pull request runs only the Rust tests that its changes can affect:
   - A change to a crate's library runs every test of that crate and of each crate that depends on it. A crate that
     lists it only as a dev dependency runs its tests too, but the crates that depend on that crate do not. A dev
@@ -100,6 +101,9 @@ The scope is one of: `core`, `gate`, `evidence`, `lint`, `review`, `paths`, `sig
     outside its modules runs every test of each crate that uses the library.
   - A change to test code, or to a file that only test code names, runs those tests: one test module when the file is
     a standalone module of an integration test target, else the whole target or crate.
+  - A change to a `spec.md` under `.adlc/changes/` runs only the `spec` tests of
+    [adlc-ticket](crates/adlc-ticket/tests/it/spec.rs), which check every committed spec. `READERS` in
+    [ci-changes.ts](.github/scripts/ci-changes.ts) lists such files that a test reads through a path that it builds.
   - A path that no crate owns or names, such as `Cargo.lock`, the toolchain or the nextest config, runs every test.
   - The build job builds only those crates and uses fewer shards for fewer tests. The run's summary names the
     selection.

@@ -12,7 +12,8 @@ const crate = (name: string, deps: string[], library = "", tests: Record<string,
 });
 
 // A synthetic workspace with the shape of this one: a hub on top that builds the binary, a shared
-// middle crate, a leaf, an unrelated crate, and test support that every crate uses as a dev dependency.
+// middle crate, a leaf, an unrelated crate, test support that every crate uses as a dev dependency, and a crate
+// whose spec test module reads the committed run folders.
 const workspace: Workspace = new Map([
   ["adlc-core", crate("adlc-core", ["middle", "leaf", "adlc-conformance"], "", {
     "tests/it/main.rs": "mod alpha;\nmod beta;\n#[path = \"../../../leaf/tests/support/repo.rs\"]\nmod fixture;\n",
@@ -23,11 +24,14 @@ const workspace: Workspace = new Map([
   ["leaf", crate("leaf", ["adlc-conformance"], 'include_str!("../../../packs/rust/pack.json")')],
   ["other", crate("other", ["adlc-conformance"])],
   ["adlc-conformance", crate("adlc-conformance", [], 'vectors::load("adapter/serve.jsonl")')],
+  ["adlc-ticket", crate("adlc-ticket", ["adlc-conformance"], "", {
+    "tests/it/main.rs": "mod spec;\n", "tests/it/spec.rs": 'root.join("../../.adlc/changes")',
+  }, { it: ["spec"] })],
 ]);
 const pr = (files: string[]) => plan("pull_request", files, workspace);
 
-test("a docs-only pull request skips the Rust jobs", () => {
-  assert.deepEqual(pr(["docs/how-it-works.md", "docs/decisions/worktrees.md"]), {
+test("a pull request of docs and run data skips the Rust jobs", () => {
+  assert.deepEqual(pr(["docs/how-it-works.md", "docs/decisions/worktrees.md", ".adlc/changes/T-sample/ticket.json"]), {
     rust: false, site: true, packages: [], filter: null, reason: "No changed path is Rust work.",
   });
 });
@@ -73,6 +77,9 @@ const cases: [string, string[], string[] | null, string | null][] = [
     "package(=adlc-core) | package(=leaf) | package(=middle)"],
   ["a library change covers the tests that the other changes need", ["crates/middle/src/lib.rs", "docs/contract.md"],
     ["adlc-core", "middle"], "package(=adlc-core) | package(=middle)"],
+  ["a run folder's spec and other run data: only the spec test module",
+    [".adlc/changes/T-sample/spec.md", ".adlc/changes/T-sample/ticket.json", ".adlc/changes/T-sample/review-verdicts.json"],
+    ["adlc-ticket"], "(binary_id(=adlc-ticket::it) & test(/^spec::/))"],
   ["the conformance library: every crate", ["crates/adlc-conformance/src/core.rs"], null, null],
   ["Cargo.lock: every crate", ["crates/adlc-core/src/lib.rs", "Cargo.lock"], null, null],
   ["the toolchain: every crate", ["rust-toolchain.toml"], null, null],
@@ -185,6 +192,13 @@ test("this repository's workspace reads, and a change to adlc-core's library tes
   // adlc-lint's tests do not use the conformance library, so a change to it does not test adlc-lint.
   const conformance = plan("pull_request", ["crates/adlc-conformance/src/core.rs"], real).packages;
   assert.ok(conformance?.includes("adlc-core") && !conformance.includes("adlc-lint"), String(conformance));
+  // A committed spec runs only the test module that reads it. Other run data is no Rust work.
+  const spec = ".adlc/changes/T-sample/spec.md";
+  assert.equal(plan("pull_request", [spec], real).filter, "(binary_id(=adlc-ticket::it) & test(/^spec::/))");
+  assert.equal(plan("pull_request", [".adlc/changes/T-sample/ticket.json"], real).rust, false);
+  // When that module no longer reads the run folders, the script cannot tell who does.
+  const moved = new Map(real).set("adlc-ticket", { ...real.get("adlc-ticket")!, tests: new Map() });
+  assert.equal(plan("pull_request", [spec], moved).packages, null);
 });
 
 // A workspace on disk with test support that other crates use as a dev dependency:
