@@ -119,8 +119,8 @@ fn missing_session_is_refused() {
 
 /// Serve stops when its harness session ends: when its input closes, and when the process
 /// that started it ends while another process keeps the input open. It also stops when an
-/// install replaced its executable file: it refuses the next request unhandled with
-/// `core-replaced`, then exits 0. Each row starts serve, waits for one reply, ends the
+/// install replaced its executable file, or when its working folder was removed and made again:
+/// it refuses the next request unhandled with `core-replaced`, then exits 0. Each row starts serve, waits for one reply, ends the
 /// session, and waits for serve to close its output.
 #[test]
 fn serve_exits_when_its_harness_session_ends() {
@@ -132,12 +132,14 @@ fn serve_exits_when_its_harness_session_ends() {
         InputCloses,
         ParentEnds,
         ExeReplaced,
+        FolderRecreated,
     }
     let repo = scratch_repo("serve-session-ends");
     let rows = [
         ("input closes", End::InputCloses),
         ("parent ends", End::ParentEnds),
         ("executable replaced", End::ExeReplaced),
+        ("working folder made again", End::FolderRecreated),
     ];
     for (name, end) in rows {
         if end != End::InputCloses && cfg!(not(unix)) {
@@ -179,14 +181,19 @@ fn serve_exits_when_its_harness_session_ends() {
                 linked.arg("serve");
                 linked
             }
-            End::InputCloses => {
+            End::InputCloses | End::FolderRecreated => {
                 let mut serve = serve;
                 serve.arg("serve");
                 serve
             }
         };
+        // The recreated row removes its folder, so it runs in a repository of its own.
+        let own = (end == End::FolderRecreated).then(|| scratch_repo("serve-folder-recreated"));
+        let cwd: &Path = own
+            .as_ref()
+            .map_or(repo.path.as_path(), |own| own.path.as_path());
         let mut child = command
-            .current_dir(&repo)
+            .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -228,6 +235,15 @@ fn serve_exits_when_its_harness_session_ends() {
                 let _ = writeln!(input, r#"{{"id":"later","session":"s-1","op":"status"}}"#);
                 Some(input)
             }
+            End::FolderRecreated => {
+                // A harness that sets a worktree up again removes the folder and makes it at the same path.
+                std::fs::remove_dir_all(cwd).unwrap();
+                std::fs::create_dir(cwd).unwrap();
+                support::init_repo(cwd);
+                writeln!(input, r#"{{"id":"after","session":"s-1","op":"status"}}"#).unwrap();
+                let _ = writeln!(input, r#"{{"id":"later","session":"s-1","op":"status"}}"#);
+                Some(input)
+            }
         };
         let (done, closed) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -245,7 +261,7 @@ fn serve_exits_when_its_harness_session_ends() {
             panic!("{name}: serve {serve_pid} still ran {TIMEOUT:?} after its session ended")
         });
         let rest = String::from_utf8_lossy(&rest);
-        if end == End::ExeReplaced {
+        if matches!(end, End::ExeReplaced | End::FolderRecreated) {
             let replies: Vec<Value> = rest
                 .lines()
                 .map(|line| serde_json::from_str(line).unwrap())
