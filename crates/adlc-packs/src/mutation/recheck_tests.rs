@@ -16,12 +16,16 @@ fn mutant(id: &str, line: usize, hash: &str, outcome: &str) -> Mutant {
         replacement: "/".into(),
         outcome: outcome.into(),
         ms: 0,
+        build_ms: None,
+        test_ms: None,
         timeout_ms: 0,
         tests: None,
         command: None,
         carried: false,
         killing_file: None,
         recheck: None,
+        killing_test: None,
+        recheck_test: None,
         matched: false,
         syntax_check: None,
         stopped_at: None,
@@ -90,6 +94,7 @@ fn unclear_or_changed_matches_run_in_full() {
         for mutant in &mutants {
             assert!(!mutant.matched, "{name}");
             assert_eq!(mutant.recheck, None, "{name}");
+            assert_eq!(mutant.recheck_test, None, "{name}");
         }
     }
     // Any other field of the match key that differs gives no match.
@@ -122,6 +127,32 @@ fn only_an_earlier_kill_with_a_killing_file_gives_a_plan() {
     plan(&earlier(vec![old]), &mut mutants);
     assert!(mutants[0].matched);
     assert_eq!(mutants[0].recheck, None);
+    // A kill or a timeout with a named killing test, and no killing file, plans a recheck of
+    // that test. A changed line has no match, so it never does (see above).
+    let test = adlc_mutator::KillingTest {
+        name: "fees::doubles".into(),
+        command: "cargo test -p fees --test it -- fees::".into(),
+    };
+    for (outcome, planned) in [
+        ("killed", true),
+        ("timeout", true),
+        ("survived", false),
+        ("unviable", false),
+        ("pending", false),
+    ] {
+        let mut old = killed(6, "aa");
+        old.as_object_mut().unwrap().remove("killingFile");
+        old["outcome"] = json!(outcome);
+        old["killingTest"] = json!(test);
+        let mut mutants = vec![mutant("n", 6, "aa", "pending")];
+        plan(&earlier(vec![old]), &mut mutants);
+        assert_eq!(mutants[0].recheck, None, "{outcome}");
+        assert_eq!(
+            mutants[0].recheck_test,
+            planned.then(|| test.clone()),
+            "{outcome}"
+        );
+    }
     // A mutant that already has an outcome, such as a carried kill, needs no recheck.
     let mut mutants = vec![mutant("n", 6, "aa", "killed")];
     plan(&earlier(vec![killed(6, "aa")]), &mut mutants);
@@ -178,6 +209,7 @@ fn run_with_recheck(
                     command: "./check recheck".into(),
                     file: killer(),
                     limit: Duration::from_secs(1),
+                    test: None,
                 },
             )]
             .into_iter()
@@ -187,6 +219,7 @@ fn run_with_recheck(
             ..Default::default()
         },
         decided_by: None,
+        killing_test: None,
         stopped_at: None,
         classic: Classic::default(),
         passed_tests: BTreeMap::new(),
@@ -272,4 +305,126 @@ fn a_full_run_without_its_full_limit_stays_pending() {
         fs::read_to_string(top.join("source.rs")).unwrap(),
         "fn main() { let _ = 1; }\n"
     );
+}
+
+/// Each row: the saved command, the selected command now, and whether a kill of the saved
+/// command is a kill of the selected one.
+#[test]
+fn hints_need_a_selected_command_that_runs_every_saved_test() {
+    let one = "cargo test -p fees --test it -- fees::".to_owned();
+    let two = "cargo test -p fees --lib rates::".to_owned();
+    let extended = command::chain(&[one.clone(), two.clone()]);
+    let other = command::chain(&[two.clone(), "cargo test -p fees --test more".to_owned()]);
+    for (row, saved, now, same) in [
+        ("the same command", one.as_str(), one.as_str(), true),
+        (
+            "a selection extended after a test edit",
+            one.as_str(),
+            extended.as_str(),
+            true,
+        ),
+        ("the same chain", extended.as_str(), extended.as_str(), true),
+        (
+            "a chain without a saved part",
+            extended.as_str(),
+            other.as_str(),
+            false,
+        ),
+        ("another command", one.as_str(), two.as_str(), false),
+        (
+            "a chain that the core did not build",
+            one.as_str(),
+            "cargo test && true",
+            false,
+        ),
+    ] {
+        assert_eq!(same_tests(saved, now), same, "{row}");
+    }
+}
+
+/// Each row: what the killing test does alone with the mutant, and how the mutant is decided.
+#[cfg(unix)]
+#[test]
+fn a_recheck_of_a_killing_test_kills_only_when_that_test_fails_alone() {
+    for (index, (alone, decided)) in [
+        ("echo 'test fees::doubles ... FAILED'; exit 101", "recheck"),
+        // The killing test now passes, so the full command decides.
+        ("echo 'test fees::doubles ... ok'; exit 0", "selected"),
+        // Another failed test proves nothing about this one.
+        ("echo 'test fees::other ... FAILED'; exit 101", "selected"),
+        ("exit 101", "selected"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> calls\nif [ \"$*\" = full ]; then echo 'test fees::doubles ... FAILED'; echo 'test result: FAILED. 0 passed; 1 failed;'; exit 101; fi\n{alone}\n"
+        );
+        let (scratch, mut mutants) = runner_fixture(&format!("recheck-test-{index}"), &script);
+        let top = &scratch.path;
+        let test = adlc_mutator::KillingTest {
+            name: "fees::doubles".into(),
+            command: "./check full".into(),
+        };
+        let packs = manifest::builtin().unwrap();
+        let mut pack = packs.iter().find(|p| p.id == "rust").unwrap().clone();
+        pack.syntax_check = Some("true".into());
+        let limit = Duration::from_secs(60);
+        let mut runner = CommandRunner {
+            switched: None,
+            top,
+            command: "./check full",
+            related: BTreeMap::new(),
+            packs: std::slice::from_ref(&pack),
+            log: None,
+            setup_error: None,
+            killing_file: None,
+            syntax_check: None,
+            rechecks: Rechecks {
+                by_id: [(
+                    mutants[0].id.clone(),
+                    Recheck {
+                        command: "./check full -- --exact fees::doubles".into(),
+                        file: TestFile {
+                            file: String::new(),
+                            project: None,
+                        },
+                        limit,
+                        test: Some((test.clone(), "test fees::doubles ... FAILED".into())),
+                    },
+                )]
+                .into_iter()
+                .collect(),
+                limit,
+                deadline: Some(Instant::now() + Duration::from_secs(120)),
+                ..Default::default()
+            },
+            decided_by: None,
+            killing_test: None,
+            stopped_at: None,
+            classic: Classic::default(),
+            passed_tests: BTreeMap::new(),
+        };
+        adlc_mutator::run(
+            top,
+            &top.join("state"),
+            &mut mutants,
+            Instant::now() + Duration::from_secs(120),
+            limit,
+            &mut runner,
+        )
+        .unwrap();
+        let mutant = &mutants[0];
+        assert_eq!(mutant.outcome, "killed", "{index}");
+        // Either way the mutant names the test that killed it, for the next review fix.
+        assert_eq!(mutant.killing_test, Some(test.clone()), "{index}");
+        let calls = fs::read_to_string(top.join("calls")).unwrap();
+        if decided == "recheck" {
+            assert_eq!(mutant.tests, Some(TestSelection::Recheck), "{index}");
+            assert_eq!(calls, "full -- --exact fees::doubles\n", "{index}");
+        } else {
+            assert_eq!(mutant.tests, Some(TestSelection::Selected), "{index}");
+            assert_eq!(calls, "full -- --exact fees::doubles\nfull\n", "{index}");
+        }
+    }
 }

@@ -384,8 +384,18 @@ impl Engine {
             crate::run_usage::drain(&repo.common_dir, &dir, &st.run)?;
             adlc_packs::command::end_recorded_groups(&dir);
         }
-        adlc_packs::command::recording_groups_in(&dir, || {
-            self.done_recorded(st, repo, obj, announce, may_settle_express, marker)
+        // Heavy commands take turns with the other runs of the repository (contract §7.2,
+        // "Heavy checks: slots").
+        // A busy machine, by the host load that the core samples, gets fewer slots.
+        let slots = adlc_packs::command::slots::Slots::for_run(
+            &repo.common_dir,
+            st.eval,
+            crate::host_load::load_per_cpu_now(),
+        );
+        adlc_packs::command::slots::using(slots, || {
+            adlc_packs::command::recording_groups_in(&dir, || {
+                self.done_recorded(st, repo, obj, announce, may_settle_express, marker)
+            })
         })
     }
 
@@ -1040,11 +1050,14 @@ impl Engine {
                 // A passing check's time is the reference for the estimate in `status`.
                 if matches!(outcome, Outcome::Pass | Outcome::MutationPassed { .. }) {
                     let ms = checked_at.elapsed().as_millis();
-                    crate::check_times::record(
+                    crate::check_times::record_time(
                         &dir,
                         open.id,
-                        u64::try_from(ms).unwrap_or(u64::MAX),
-                        crate::host_load::busy_before_check(),
+                        &crate::check_times::Time {
+                            ms: u64::try_from(ms).unwrap_or(u64::MAX),
+                            busy: crate::host_load::busy_before_check(),
+                            commands: adlc_packs::trace::command_keys(),
+                        },
                     );
                 }
                 outcome

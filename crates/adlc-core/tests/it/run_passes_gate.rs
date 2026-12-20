@@ -472,7 +472,18 @@ impl Run {
             )
             .unwrap();
         }
-        let mut packet = run.call(&["done"]);
+        // The owner of this run answers the planner question before the plan approval.
+        let mut packet = if start == Start::Answered {
+            let asking = run.repo.0.join(".git/asking-first.json");
+            std::fs::write(
+                &asking,
+                support::planning::asking_first(json!({"pullRequest":{"hold":true}})),
+            )
+            .unwrap();
+            run.call_with_env(&["done"], Some(("ADLC_NEXT_SETTINGS", asking.as_os_str())))
+        } else {
+            run.call(&["done"])
+        };
         if !minimal {
             assert_eq!(packet["step"], "questions");
             if start == Start::Answered {
@@ -1341,6 +1352,8 @@ fn test_first_after_minimal_hands_over_when_the_delayed_proof_starts_red() {
         packet["questions"][0]["id"], "handover-test-first",
         "{packet}"
     );
+    // A red base waits for an owner decision, so the core does not retry it itself.
+    assert_eq!(support::auto_retries(&run.repo.0, &run.id, "test-first"), 0);
     assert!(
         packet["questions"][0]["text"]
             .as_str()
@@ -5838,6 +5851,56 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
     // A pull request head that is neither the certified commit nor HEAD is not adopted.
     let other = reopen(&run, &"e".repeat(40), &["review-comment-61"], true).unwrap_err();
     assert_eq!(other.code, "head-moved", "{other:?}");
+    // The core retried some steps itself before the certificate. A round gives each step that
+    // it queues again its own automatic retry, and keeps the mark of the other steps.
+    let mut state = run.state();
+    state["auto_retried"] = json!(["build", "review", "test-first"]);
+    std::fs::write(run.dir().join("state.json"), state.to_string()).unwrap();
+    // An approved check changed after the approval: the run log names a plan commit whose spec
+    // holds another Check 1. The round keeps the check with the key of its current state.
+    let folder = adlc_core::state::folder_in_dir(&run.dir(), &run.id);
+    let spec_path = format!(".adlc/changes/{folder}/spec.md");
+    let side = run.repo.0.with_extension("approved-side");
+    git(
+        &run.repo.0,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            side.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    let spec_text = std::fs::read_to_string(side.join(&spec_path)).unwrap();
+    let approved_spec: String = spec_text
+        .lines()
+        .map(|line| {
+            if line.starts_with("Check 1:") {
+                "Check 1: `printf approved`\n".to_string()
+            } else {
+                format!("{line}\n")
+            }
+        })
+        .collect();
+    assert_ne!(approved_spec, spec_text, "the spec has a Check 1");
+    std::fs::write(side.join(&spec_path), approved_spec).unwrap();
+    git(&side, &["commit", "-qam", "Synthetic approved plan"]);
+    let plan_commit = git(&side, &["rev-parse", "HEAD"]);
+    git(
+        &run.repo.0,
+        &["worktree", "remove", "--force", side.to_str().unwrap()],
+    );
+    let log_path = run.dir().join("log.jsonl");
+    let log_before = std::fs::read_to_string(&log_path).unwrap();
+    std::fs::write(
+        &log_path,
+        format!(
+            "{log_before}{}\n",
+            json!({"event": "plan-approved", "planCommit": plan_commit.trim()})
+        ),
+    )
+    .unwrap();
     let reply = reopen(
         &run,
         &adopted,
@@ -5845,6 +5908,39 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
         true,
     )
     .unwrap();
+    let held = crate::pull_request_step::checks_since(&run.repo.0, &run.dir(), &run.id, &folder);
+    let checks_at_reopen: Vec<Value> = held
+        .changed
+        .iter()
+        .map(|check| json!({"line": check.owner, "key": check.key}))
+        .collect();
+    assert_eq!(checks_at_reopen.len(), 1, "{held:?}");
+    // The rest of the round runs against the run's own approval.
+    let log_after = std::fs::read_to_string(&log_path).unwrap();
+    let kept: String = log_after
+        .lines()
+        .filter(|line| !line.contains(plan_commit.trim()))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    std::fs::write(&log_path, kept).unwrap();
+    let queued: Vec<&str> = reply["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|step| step.as_str().unwrap())
+        .collect();
+    let retried = run.state()["auto_retried"].clone();
+    for step in ["build", "review", "test-first"] {
+        assert_eq!(
+            retried
+                .as_array()
+                .is_some_and(|steps| steps.contains(&json!(step))),
+            !queued.contains(&step),
+            "{step}: {queued:?} {retried}"
+        );
+    }
+    assert!(queued.contains(&"build"), "{queued:?}");
+    assert!(!queued.contains(&"test-first"), "{queued:?}");
     assert_eq!(reply["adopted"][0]["sha"], adopted.as_str(), "{reply}");
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(reply["round"], 1);
@@ -5869,6 +5965,11 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
     // The record keeps the host's draft state and the open design changes at the reopen.
     assert_eq!(record["draftAtReopen"], false, "{record}");
     assert_eq!(record["decisionsAtReopen"], json!([]), "{record}");
+    assert_eq!(
+        record["checksAtReopen"],
+        json!(checks_at_reopen),
+        "{record}"
+    );
 
     // The build packet dispatches the builder; item text stays out of the instruction.
     let packet = run.call(&["next"]);
@@ -7316,8 +7417,14 @@ fn moved_run_case(name: &str, open: &str, config: bool, newer: &str) {
         "{name}: {rebase}"
     );
     assert_eq!(run.repo.head(), head);
+    // A move clears the automatic retries with the try counts: each step runs again on the
+    // newer base with its own automatic retry.
+    let mut state = run.state();
+    state["auto_retried"] = json!([open]);
+    std::fs::write(run.dir().join("state.json"), state.to_string()).unwrap();
     let moved = move_run(&run.repo.0);
     assert_eq!(moved["moved"], true, "{name}: {moved}");
+    assert!(run.state().get("auto_retried").is_none(), "{name}");
     assert_eq!(moved["to"], to.as_str(), "{moved}");
     let worktree = std::path::PathBuf::from(moved["worktree"].as_str().unwrap());
     let boundary = moved["boundary"].as_str().unwrap().to_owned();

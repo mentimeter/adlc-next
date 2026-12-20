@@ -147,8 +147,9 @@ published JSON Schema.
   - `confirms` without `specSection`, or with `noChange`, is refused.
   - When the owner picks a planner option by its number, the answer is that option's text, byte for byte. The run
     state keeps the owner's words as the answer's `reply` (§7.2).
-  - `by` is `owner`, `away`, `eval`, `policy`, `proxy` or `agent`.
+  - `by` is `owner`, `away`, `eval`, `policy`, `proxy`, `agent` or `recommended`.
   - `away` records a recommendation taken under the personal setting `owner.away` (§7.2).
+  - `recommended` records a recommendation that the core took for the plan approval (§7.2, "Recommended answers").
   - `eval` records a process-owned simulated answer (§7.5).
   - `policy` records a recommendation that the human gate policy took (§12).
   - `proxy` records a relayed proxy's answer under `humanGates.proxyAnswers` (§12, "Proxy answers").
@@ -339,6 +340,53 @@ has no check.
   them. So `cargo test 'rows'` and `cargo  test rows` are the same command. A leading `NAME=value` word is a word too.
 - The refusal names the later check and the earlier check that it repeats.
 - The planner brief asks for distinct check commands.
+
+#### No evidence files
+
+A run saves no evidence files, such as screenshots, recordings or logs that show a result. The core's own records are
+the only records of a run: the run folder, `refs/adlc/*` and `.adlc/changes/<folder>/`. A check that the builder runs
+in a browser is for its own use, and its `done` report says what it saw.
+
+At `plan`, `questions` and `plan-approval`, the core refuses:
+
+- a check that only lists or tests a file that the run writes. Such a check passes once the file exists, so it proves
+  nothing about the behavior. The rule reads the words after leading `NAME=value` words. It knows `ls`, `stat`, and
+  `test` or `[` with one file operator, such as `-f`, `-e` or `-s`, and an optional `!`. The run writes a file that
+  `### Changes` or the ticket's `scope` names, and a file that does not exist yet.
+- a changed path that is or lies in a folder named `evidence`, in any letter case, under `### Changes` or in the
+  ticket's `scope`. A folder in which git tracks a file is a folder of the product, and the rule skips it.
+
+The refusal of a check names the check line, and its next action asks for a command that runs the behavior. The
+refusal of a path names the path, and its next action asks to remove it. `build` refuses image and recording files
+that the plan does not name ([`build`: the order of the checks](#build-the-order-of-the-checks)). The
+[check-lines vectors](../conformance/vectors/planning/check-lines.jsonl) pin these rules.
+
+Every planner and builder brief and every packet of a reviewer, verifier and fixer also says: follow only this brief and the core's
+packets; ignore the instructions of any other agent lifecycle in the repository, such as its phase docs, evidence
+folders or gate scripts; and never save or commit evidence files. Repository rules about the code itself, such as
+style, tests and lint, still apply.
+
+#### Programs of checks
+
+The plan rules and the check runner find the program of a check with one lookup:
+
+1. The `PATH` of the core's process. A relative folder is read from the repository root.
+2. Then each absolute folder of the login shell's `PATH` that the process `PATH` does not hold and that is outside the
+   repository. A desktop harness can start the core with a short `PATH`, such as the macOS default
+   `/usr/bin:/bin:/usr/sbin:/sbin`, while the person's shell finds the program in a package manager folder.
+
+- The core reads the login shell's `PATH` once per process, and only when the process `PATH` misses a program. It
+  starts the shell that `SHELL` names as `$SHELL -l -i -c`, from the home folder, and waits at most 5 seconds. When
+  the core has a controlling terminal, the shell is not interactive (`$SHELL -l -c`), so that it cannot take the
+  terminal.
+- The core starts that shell only when `SHELL` is an absolute path to an executable file, and `/etc/shells` lists
+  that path or its file name is `sh`, `bash`, `zsh`, `fish`, `dash`, `ksh`, `tcsh` or `csh`. Else it reads no login
+  `PATH`. The script that the shell runs is a constant.
+- `ADLC_NEXT_LOGIN_PATH`, when it is set, is that `PATH`, and the core starts no shell. An empty value adds no
+  folder. The test setup sets it empty.
+- A program that only a folder of the login shell's `PATH` holds runs with the process `PATH` followed by those
+  folders. So the programs that it starts are found the same way.
+- When no folder holds the program, the refusal lists every folder that the lookup searched.
 
 #### Changed files and their checks
 
@@ -722,12 +770,39 @@ How the tool treats an approval with a schema 2 digest:
   below).
 - The review packet carries the list in its `changedChecks` field
   ([`packet.rs`](../crates/adlc-review/src/packet.rs)). So the reviewers see each changed check.
-- The list is context, not a check. A run approved before `planCommit` existed lists nothing. So does a `planCommit`
+- The list never refuses a step. A run approved before `planCommit` existed lists nothing. So does a `planCommit`
   that names a missing commit or a commit without the run's `spec.md`, and approval state that the core cannot read.
+- The list has two groups
+  ([`checks_since_approval`](../crates/adlc-packs/src/steps.rs)):
+  - **Changed after approval**: a check that changed, was added or was removed, and a check whose run file changed,
+    was added or was removed.
+  - **Cannot verify**: a check whose files the core cannot name, and a check that runs a file through more links than
+    the core follows. These do not depend on a change since the approval. They go to the review packet only and do
+    not hold the pull request a draft.
+- While the first group is not empty, `pull-request` keeps the pull request a draft. Each check of the group is an
+  open decision for the owner, the same as a design change. The draft hold, the way it ends and the round field
+  `checksAtReopen` are in "Review: design changes" (§6). The core never asks the owner a question about it.
+- At `pull-request`, a run log with a `planCommit` that the core cannot compare holds the pull request a draft too.
+  Examples are a commit that the repository does not hold, a `spec.md` that does not parse and a check file that git
+  cannot read. One line says that the core could not compare the checks with the approved plan. A run log with no
+  `planCommit` holds nothing.
+- The footer block lists each held check in the section `ADLC: needs your decision`, after the design changes, as
+  one short sentence (see "`pull-request`: the follow-up sections").
+- Each held check has a key for its current state: a digest of the current command, or the current blob of its run
+  file. A feedback round keeps the line and the key. So a check that the owner kept and that changed again holds the
+  pull request a draft again.
 - Each approval statement also binds the approved checks as `approved-checks` evidence (§9.3). The pull request gate
   compares it with the checks in the head `spec.md` and notes a difference in its status comment (§10).
 - The `approved-checks` digest covers each command check, by number and command. A spec with evidence checks adds
   each one, by number and record. So a later swap between a command check and an evidence check changes it.
+
+The owner decides on the pull request, after the run:
+
+| The owner wants | The owner does |
+| --- | --- |
+| The check as it is now | Marks the pull request ready. When a feedback round reopens the run, the check passes as kept as built. |
+| The changed check in the plan | Approves a revised plan. Its `planCommit` holds the check, so the list is empty. |
+| The approved check | Starts a new run. |
 
 A check **runs a file** when its program word is a path, such as `./scripts/check.sh`. It also runs the script operand
 of a known interpreter, such as `sh scripts/check.sh`, and a file that an interpreter option loads. The scan is in
@@ -741,8 +816,8 @@ of a known interpreter, such as `sh scripts/check.sh`, and a file that an interp
   that `test-first` wrote after approval, such as `node --test test/fee.test.mjs`.
 - A path that git ignores is a build output, such as `./target/debug/tool`. The core does not compare it while no
   `.gitignore` file changed since approval.
-- A check whose files the core cannot name is listed. An example is `sh -s`, which reads its script from standard
-  input.
+- A check whose files the core cannot name is listed in the Cannot verify group. An example is `sh -s`, which reads
+  its script from standard input.
 - Limits: the core does not follow a file that a script runs in turn. It does not read a file that a program loads
   by itself, such as a test runner's config.
 - The conformance checks are `owner_approval_records_the_checks_contract` in
@@ -2155,14 +2230,14 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | Step | The agent does | The core checks | When |
 |---|---|---|---|
 | `minimal` | Makes the change and commits it | The signals of the diff; new ones add steps; done requires a clean tree | No signal, or only signals that add no step other than `advisory-check`, and `review` for `existing-test-change` |
-| `plan` | Writes and commits the ticket and the spec | Rule checks: fields present, each done-when line has a check, checks can run and none repeats the test command; run folder clean after core updates | Any signal |
+| `plan` | Writes and commits the ticket and the spec | Rule checks: fields present, each done-when line has a check, checks can run and none repeats the test command or only lists a file that the run writes; no changed path in an evidence folder; run folder clean after core updates | Any signal |
 | `questions` | Relays the core's questions, each option's effect, the recommended answer and reason; submits the answers; commits plan files | Each planner question has exactly one recommended answer and a one-line reason; every answer is linked to a spec change or marked no change; run folder clean after core updates | `unclear-request`, or the planner needs a decision |
 | `plan-approval` | Shows the approval request; relays the owner's approval or requested changes; commits any changed plan files | A person's `plan-approval` statement, from the terminal or chat, whose digest matches the covered text; run folder clean after core updates | Approval signals; technical ones go to an engineer when the owner is not one |
 | `premortem` | Calls `done`; dispatches the premortem subagent when the core names one and commits its answer | A typed answer of at most 3 items, each an ambiguity or a failure cause; the core keeps the items for the `test-first` builder | `behavior-change`, `sensitive-code`, `wide-change` |
 | `design-loop` | Builds, shows a preview, takes tweaks, repeats | The owner says it looks right | Not built yet. `ui-change` |
 | `test-first` | Writes the failing test | The test command fails, no output line says a fixture did not run, format checks pass on changed tests, and opted-in static checks report no errors on them except those the pack allows; then the core locks the ticket | `behavior-change` |
 | `base-proof` | Calls `done`; repairs tests only if proof is refused | The base passes, then fails with the branch's changed tests, or the approved config-only exception applies; then the core locks the ticket | `retroactive`; replaces `test-first` |
-| `build` | Changes the code; records how it covered each premortem item | The premortem cover record is valid; the test command and every done-when check pass; the core checks that the tests of test-first ran (§11.1) | Any signal |
+| `build` | Changes the code; records how it covered each premortem item | No changed image or recording file that the plan does not name; the premortem cover record is valid; the test command and every done-when check pass; the core checks that the tests of test-first ran (§11.1) | Any signal |
 | `static-checks` | Nothing | The language packs' static checks, the repository checks (§11.1), adlc-lint and the checks of the active `storybook` pack (§11.2); a marked shipped check that passed beside build's tests on the same files is reused (§11.1); after a pass, the active `visual-check` pack records its statement | Always |
 | `removal-check` | Deletes or rewrites new tests of removed behavior | No added test line uses a removed name or file, unless its test asserts the absence | `removal` |
 | `advisory-check` | Nothing | Known advisories of the dependency versions that the change adds (§5); critical and high ones refuse | `dependency-change` |
@@ -3395,6 +3470,14 @@ The pinning tests are `repository_checks_run_for_matching_paths_and_base_failure
 The same order holds for the build checks that `static-checks` runs on a moved tree. The static commands that overlap
 with `build` run beside this list and are not part of it.
 
+Before step 1, at `done`, `build` refuses a changed image or recording file that the plan does not name ("No evidence
+files" in §4). An image or recording file ends in `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.bmp`, `.tif`, `.tiff`,
+`.avif`, `.heic`, `.mp4`, `.mov`, `.webm`, `.mkv` or `.avi`, in any letter case. The plan names a file under
+`### Changes`, or with a path, folder or glob in the ticket's `scope`. A test file of a language pack, such as a
+visual snapshot, counts as named. The refusal names the files, and its next action removes them with
+`git rm -- <paths>`. A review fix runs `build` again, so the rule holds for every later commit too. A retroactive run
+checks commits that it did not write, so the rule does not apply to it.
+
 With `"related"`, the core selects the tests before step 1. When it needs an agent's plan, no done-when check and no
 test command runs until the plan is accepted. The done-when checks are the same with either selection.
 
@@ -3969,7 +4052,8 @@ the step does not run the selected test command again on the same tree.
   it as `baselineMs` under the key with `"baselineFromBuild": true`, so later calls of the key reuse it.
 - A record that cannot be read, is not a regular file or has another `schema` gives nothing.
 - With `test.selection: "related"`, the selected test command is the kept related selection ("One selection per
-  tree"). A chain of several commands is kept when each of its commands is, and its time is their sum.
+  tree"). A chain of several commands is kept when each of its commands is, and its time is their sum. Its passed
+  tests are those of all its commands, when each command kept its own.
 
 `the_first_mutation_call_uses_the_build_test_run_only_on_the_same_tree` in
 [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs) pins this.
@@ -4162,13 +4246,21 @@ The text between the prefix and the suffix is the test's name. These rules keep 
 - Otherwise the full test command runs again without the stop, with the rest of the mutant's limit, and decides the
   outcome as usual.
 - A survivor prints no failed-test line, so it always runs every selected test.
-- A command with a `--` word can pass options such as `--nocapture` to the test binary, so it never stops early.
-- A chain of kept related commands ("One selection per tree") has no one command to run a test alone, so it never
-  stops early.
+- A command with a `--` word passes its later words to the test program. Such a command stops early only when the
+  pack's `alone` words start with `--`. The test then runs alone with every word of the command and the `alone` words
+  after them, without their own `--`. So `cargo test -p shop --test it -- cart::` runs a test alone as `cargo test -p
+  shop --test it -- cart:: --exact <test>`. With `--exact`, each earlier filter matches only a test of that whole
+  name, so the run holds the named test and at most such a test. The kill needs the same failed-test line as before.
+- A chain of kept related commands ("One selection per tree") runs each command in plan order under one watch. The
+  baseline keeps the passed tests of every command of the chain. A mutant run stops at the first failed-test line of
+  any command, and the test runs alone with the words of the command that printed the line. Each command of the
+  chain must be able to run a test alone, or the chain never stops early.
 
 The checks are `a_run_stops_at_the_first_failed_line_of_a_test_that_passed_in_the_baseline`,
 `a_failed_line_of_an_unknown_test_or_off_standard_output_runs_to_the_end` and
 `a_collecting_run_keeps_passed_names_and_notes_a_failed_line` in [`command.rs`](../crates/adlc-packs/src/command.rs),
+`a_kept_chain_stops_in_the_part_that_printed_the_line_and_runs_the_test_alone_there` in
+[`command_runner_tests.rs`](../crates/adlc-packs/src/mutation/command_runner_tests.rs),
 and `a_test_that_prints_a_fake_failed_line_cannot_kill_a_mutant` in
 [`mutation_related.rs`](../crates/adlc-packs/tests/it/mutation_related.rs).
 
@@ -4531,8 +4623,34 @@ switched build cannot decide runs the classic path. The full command of a mutant
 tests". When no related command applies, the full command is the selected command, and the reach map narrows it in the
 same way.
 
-**The copy.** The core makes a private copy of the source in the `switched/src` folder of the mutation state. The run's
-state is in the Git folder (§13), so the copy is no part of the checkout.
+**The copy.** The core makes a private copy of the source in the `src` folder of the **switched folder**. The copy is
+no part of the checkout. The switched folder also holds the build and the folder of each switch name.
+
+- The switched folder is the `switched` folder of the mutation state, unless a part of the state's path names a Git
+  folder, such as `.git` or `repo.git`. A run's state is in the Git folder (§13). The write guard and some test runners
+  treat every path under a Git folder as Git's own, so a test of the copy that writes in the temporary folder of its
+  build would be refused there.
+- In that case, the switched folder is in the system temporary folder. Its name is `adlc-next-switched-` and 16
+  hexadecimal characters from the path of the mutation state folder, at the real place of the system temporary
+  folder. Only the owner can enter it. The core refuses, and never uses, a folder that is a link or that another user
+  owns. Then the switched build is not used.
+- The folder holds `owner.json`, with the checkout (`top`) and the mutation state folder (`state`) of its run. The run
+  folder records the folder in `switched-folder.json`. When the core cannot write either file, the switched build is
+  not used.
+- Before a build uses the folder, the core checks that it is its own: `owner.json` and the record name it, and only
+  the owner can enter it. Otherwise the core removes the folder and makes it again, empty. So nothing that another
+  program put there first, such as a planted build, is used. When the saved stages had a copy there, the switched
+  build is not used under that cache key.
+- The write guard denies an agent's write into a switched folder whose `owner.json` names the checkout that it guards
+  ("Writes outside the worktree"). So no agent changes the copy or its build between two `done` calls. A switched
+  folder of another checkout keeps the rules of any path outside the worktree. So the guard's own tests pass in a copy.
+- The core removes the switched folder when the mutation step passes, and after it saves the run as stopped or
+  finished. At the start of each mutation call, it removes each switched folder in the system temporary folder whose
+  run folder is gone, such as after the run folder was removed. A folder without a readable `owner.json`, or whose run
+  folder the core cannot check, stays.
+- The pinning rows are in `the_copy_holds_the_tracked_settings_and_no_run_data` in
+  [`switched_tests.rs`](../crates/adlc-packs/src/mutation/switched_tests.rs), and
+  `stops_preserves_progress_and_waiting_clears_questions_and_logs` in [`stop.rs`](../crates/adlc-core/tests/it/stop.rs).
 
 - The copy holds every file that Git lists in the checkout, tracked or not, without ignored files. In `.adlc/` it holds
   only the files that Git tracks, such as the repository settings, because tests can read them. The untracked run data
@@ -4540,8 +4658,15 @@ state is in the Git folder (§13), so the copy is no part of the checkout.
 - The core replaces each mutated file with its switched text. The mutator puts the text together from the rule data
   (§11.1, "Grammars and mutation rules"). The mutator holds no language-specific form.
 - A mutant gets a switch only when its rule has a template, and its `wrap` node lies inside executable code, as the
-  `code` query names it. A switch that makes the file fail to parse is left out. A mutant without a switch runs the
-  classic path.
+  `code` query names it. The node must also lie outside each `@noswitch` capture of that query (§11.1). A switch that
+  makes the file fail to parse is left out. A mutant without a switch runs the classic path.
+- The Rust rules capture the `else` block of a `let … else` as `@noswitch`. That block must diverge. A switch of a
+  statement there, such as `return;`, makes the block end without diverging, so the copy does not compile. The
+  compiler names the line of `else`, not the line of the switch, so the syntax check cannot drop that switch. The
+  mutants in that block run the classic path. The pinning checks are `a_switch_that_does_not_parse_is_left_out` in
+  [`switched.rs`](../crates/adlc-mutator/tests/it/switched.rs) and
+  `rust_mutant_in_a_let_else_block_has_no_switch_and_the_copy_builds` in
+  [`mutation_switched.rs`](../crates/adlc-packs/tests/it/mutation_switched.rs).
 - Each mutant has a number in the build. Nested nodes give nested switches, so only one mutant is ever active.
 - The copy is a Git repository of its own, so its tests run inside a clone, as on the builder's tree. After the files
   are written, the core runs `git init` in the copy with the isolated Git of the core: without the person's config,
@@ -4606,8 +4731,8 @@ over:
 | Baseline | The full command with the record `0`, only when a part of the reach map did not pass and no unit failed twice | `baseline`, with `passedTests` and `reached` |
 | Test map | Nothing. The core reads the records of the units again, line by line | `testMap` |
 
-- Every command on the copy runs with the form's `env`. The Rust `env` builds into `switched/build`, so the switched
-  build never replaces the build of the builder's tree.
+- Every command on the copy runs with the form's `env`. The Rust `env` builds into the `build` folder of the switched
+  folder, so the switched build never replaces the build of the builder's tree.
 - The build keeps what it finished. A call that the budget cuts in the build, the baseline or the reach map replies
   `not-ready` and asks for `done` again. It adds no try when it finished a part. This rule also applies to the first
   call of a cache key. The core does not use a build or a baseline that the budget cuts in more than 2 calls. That
@@ -4615,7 +4740,21 @@ over:
 - When the core stops the switched build at its cut limit, the classic baseline runs in the same call. If the budget
   cuts that baseline, the call adds no try. The next call runs the baseline with the whole step budget.
 - A new cache key gets a new name and a new copy, and keeps the build folder. So a call after new tests builds only
-  what changed. The core removes the `switched` folder when the mutation step passes.
+  what changed. The core removes the switched folder when the mutation step passes.
+
+**The cost of the stages.** The record shows how long the stages took, and the stages of one key have a limit:
+
+- `ms` holds the time of the stages over all calls of the key. `stageMs` holds the part of each stage: `copy`, `build`
+  (with the syntax checks), `reach`, `baseline` and `testMap`, each over all calls.
+- The stages of one key use at most one step budget over all calls. A call gives them only the part of the budget that
+  is left. When they reach that limit before they finish, the switched build is not used. Its `note` names the time
+  of the stages and the limit, and it is `tried`.
+- So a switched build that is not used costs at most one step budget, and the mutants run the classic path. In that
+  call, the classic baseline runs next, as at the cut limit.
+- The one-off mutation reply sets no such limit, because its caller asks for the switched build.
+- The pinning rows are in `the_stages_copy_build_measure_and_save_each_part` and
+  `a_build_that_is_cut_too_often_runs_the_classic_way` in
+  [`switched_tests.rs`](../crates/adlc-packs/src/mutation/switched_tests.rs).
 
 **Reuse.** A later call reuses the saved stages only when nothing that they read has changed. Otherwise every stage
 runs again.
@@ -4788,6 +4927,35 @@ stages and, when the switched build is not used, the reason from `note`.
 The mutants of a switched build never run in worker copies. Workers of the switched build share its copy and its
 build instead (see "Mutation: parallel workers").
 
+**A kept related selection.** A kept related selection ("One selection per tree") matches no related form of a pack.
+Its commands can still give the mutants of a file a switched build. The core joins the commands into one full command
+for the file ([`kept_switch.rs`](../crates/adlc-packs/src/mutation/kept_switch.rs)). Every rule comes from the
+pack's data: the related form with a `package` and a `switch` form without `files`, its `options`, the units of its
+switch form, and the `--` that starts the pack's `stopAt.alone`.
+
+- Each command of the selection starts with the runner of that form (`endsWith`) and sets no variable.
+- Each command selects exactly the package of the mutated file, with a word of `options.select`.
+- The other words before `--` are `options.keep` words, the words of a unit of the switch form, such as `--lib` or
+  `--test <name>`, and at most one name filter. After `--` come only name filters: no word there starts with `-`.
+- The full command is the runner, the form's `args` with the package, the kept words, then `--` and every name
+  filter of the commands. When a command has no name filter, the full command has none.
+- The build lists only the units that the commands select. When a command selects no unit, it lists every unit, and
+  the `rest` run runs too. Otherwise no test is outside the units, so there is no `rest` run, and the units alone are
+  the baseline.
+- The full command runs at least every test that the commands run. So a survivor of the full command also survives
+  the selection, and a kill is a failed test of the package. The mutant keeps the selection as its full command on
+  the classic path.
+- A file without a full command runs the classic path. When no mutated file gets one, and the pack of a mutated
+  file has a switch form, `result.json` saves `switched` as `unavailable` with the `note` `no mutated file has a
+  switch form: <reason>`. The reason is the first one that the core found, such as a command that tests another
+  package. The step summary shows the note.
+
+So a call whose switched build of a kept selection decides every mutant runs no classic baseline.
+`a_call_whose_switched_build_decides_every_mutant_runs_no_classic_baseline` in
+[`mutation_switched_steps.rs`](../crates/adlc-packs/tests/support/mutation_switched_steps.rs) and
+`mutation_runs_the_kept_related_selection_and_never_a_broader_command` in
+[`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs) pin these rules.
+
 **A form with test files.** A runner that loads the source when a test runs needs no build. The TypeScript forms of
 Vitest and Jest name their test files with `files`, and these rules replace the build and the failed-test line:
 
@@ -4821,12 +4989,14 @@ The verdict cases are in [`switch-verdict.jsonl`](../conformance/vectors/mutator
   `rust_child_with_a_cleared_environment_keeps_the_reach_of_its_unit_and_the_unit_decides`,
   `rust_tests_that_need_a_git_clone_pass_on_the_copy`,
   `rust_thread_that_a_test_starts_keeps_its_reach_and_the_unit_runs`, `rust_test_that_panics_in_setup_keeps_its_reach`,
-  `rust_test_whose_name_starts_another_name_runs_alone` and `rust_switched_path_never_writes_the_source` in
+  `rust_test_whose_name_starts_another_name_runs_alone`,
+  `rust_mutant_in_a_let_else_block_has_no_switch_and_the_copy_builds` and
+  `rust_switched_path_never_writes_the_source` in
   [`mutation_switched.rs`](../crates/adlc-packs/tests/it/mutation_switched.rs). They use the real toolchain. One
   mutation run of the full workspace takes minutes, so the test
-  `rust_switched_build_of_the_full_workspace_decides_each_kind_of_mutant` makes it once and gives it to the ten checks
-  from `rust_mutants_are_built_once_and_decided_by_the_tests_that_reach_them` to
-  `rust_test_whose_name_starts_another_name_runs_alone`.
+  `rust_switched_build_of_the_full_workspace_decides_each_kind_of_mutant` makes it once and gives it to the eleven
+  checks from `rust_mutants_are_built_once_and_decided_by_the_tests_that_reach_them` to
+  `rust_mutant_in_a_let_else_block_has_no_switch_and_the_copy_builds`.
 - `the_stages_copy_build_measure_and_save_each_part`, `a_call_cut_in_the_build_goes_on_from_the_saved_stage`,
   `a_build_that_is_cut_too_often_runs_the_classic_way`, `mutants_on_the_lines_of_a_build_error_lose_their_switch`,
   `a_copy_that_still_does_not_build_runs_the_classic_way`, `a_baseline_that_fails_on_the_copy_runs_the_classic_way`,
@@ -5041,11 +5211,14 @@ These tests pin this behaviour:
 
 When the cache key changes, a `killed` outcome from the saved result carries over only when all of these hold:
 
-- The build identity, the selected test command and the pack assets are the same.
+- The build identity and the pack assets are the same. The selected test command is the same, or it runs every
+  command of the saved one: a kept related selection that build's selection extended for changed test files ("One
+  selection per tree").
 - The snapshot of every Git-visible file is the same, with the run base and file modes. The snapshot leaves out pack
   test files and the run's `mutation.json`. So the mutated file is unchanged too.
-- Every test file in the saved snapshot still exists, with the same bytes. New test files may be added.
-- At least one test file was added.
+- Every test file in the saved snapshot still exists. New test files may be added, and earlier test files may be
+  edited.
+- At least one test file was added or edited.
 - No test file is a symbolic link or resolves outside the repository.
 - Each added file is named like a test. For a pack with `mutation.addedTestNames`, the name matches those globs, such as
   the TypeScript pack's `*.test.*` and `*.spec.*`, and the Ruby pack's `*_spec.rb` and `*_test.rb`. For other packs, the
@@ -5055,12 +5228,24 @@ When the cache key changes, a `killed` outcome from the saved result carries ove
 - No added file shares its path without the extension, ignoring ASCII case, with another file. A runner may load it in
   that file's place.
 
-Text appended to an earlier test file can disable the test that made the kill. So any edit to an earlier test file runs
-every mutant.
+Text appended to an earlier test file can disable the test that made the kill. So after an edit, a kill carries over
+only when it records its killing file (`killingFile`) and that file is not an edited one. A file that the test globs
+match but that is not named like a test, such as a helper that tests import, can change the tests of other files.
+So each edited file must match its pack's `mutation.addedTestNames`. Otherwise no kill carries over. A pack without
+those names, such as the Rust pack, never carries a kill over an edit. `result.json` lists the
+edited files in `carry.edited`. Any other kill, such as a kill by a test in an edited file or a kill that names only
+its killing test, does not carry over. It gets a recheck when it has a plan (see "Mutation: rechecking earlier
+kills"), and else runs in full. Without an edited file, every kill carries over.
 
 A carried mutant keeps its saved outcome, command and time, and records `carried: true`. Survivors and `pending`,
-`invalid`, `unviable` and `timeout` mutants run again. When any condition fails, every mutant runs. A new key with a
-carried mutant always runs the classic baseline again.
+`invalid`, `unviable` and `timeout` mutants run again. When any condition fails, no mutant carries over. A new key with
+a carried mutant always runs the classic baseline again.
+
+The checks are `after_an_edit_only_a_kill_by_an_unedited_test_file_carries_over` and
+`appended_mock_spy_or_exit_keeps_the_kills_of_that_file_from_carrying` in
+[`mutation_carry_unit.rs`](../crates/adlc-packs/tests/support/mutation_carry_unit.rs), and
+`carry_requires_unchanged_inputs_and_an_added_test_file` in
+[`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs).
 
 The saved result is run state under the path rules, not a signed record.
 A limit follows: the tests and scripts of the run work as the same user as the core, so they can write this file. The
@@ -5072,9 +5257,12 @@ A review fix gives a new cache key, so mutation runs again on the final head. A 
 first run only the test file that killed it before. This is a recheck. A recheck kill is as strong as a related kill,
 because the related run would run that file in isolation too.
 
-The saved result of the earlier key gives hints only when its `schema`, `base`, `testCommand`, `binaryVersion` and
-`packAssets` match this call. Otherwise every mutant runs in full. A resumed call with the same key keeps the hints saved
-on its mutants.
+The saved result of the earlier key gives hints only when these hold:
+
+- Its `schema`, `base`, `binaryVersion` and `packAssets` match this call.
+- The selected test command is its `testCommand`, or runs every command of it, as for carry-over.
+
+Otherwise every mutant runs in full. A resumed call with the same key keeps the hints saved on its mutants.
 
 The core matches each new mutant with the earlier mutants by these fields:
 
@@ -5084,9 +5272,22 @@ The core matches each new mutant with the earlier mutants by these fields:
 The line number is not part of the match, so a moved line still matches. A changed line has a new hash, so its mutants
 match nothing and run in full. A match must be unique in both results. The mutant records `matched: true`.
 
-A matched mutant gets a recheck plan only when the earlier mutant is `killed` and records `killingFile`. The plan is
-saved on the mutant as `recheck`. Earlier survivors and `pending`, `timeout`, `unviable` and `invalid` mutants never
-give a plan. Neither does a kill without a killing file, such as a Jest kill.
+A matched mutant gets a recheck plan of its killing file when the earlier mutant is `killed` and records
+`killingFile`. The plan is saved on the mutant as `recheck`.
+
+Otherwise it gets a recheck plan of its killing test when the earlier mutant is `killed` or `timeout` and records
+`killingTest`. The plan is saved on the mutant as `recheckTest`. Earlier survivors and `pending`, `unviable` and
+`invalid` mutants never give a plan. Neither does a kill without a killing file or a killing test, such as a Jest
+kill.
+
+**The killing test.** A mutant run of the classic path records `killingTest` when its runner printed the failed-test
+line of a test ("Mutation: stopping at the first failed test"). The record holds the `name` of the test and the
+`command` that ran it. The core keeps it only when that command can run the test alone.
+
+- In a chain, the command is the part of the chain that printed the line.
+- A kill by an early stop names the test of the stop line. Any other run names the test of its first failed-test
+  line.
+- A `killed` mutant and a `timeout` keep it. A timeout names a test that failed before the limit.
 
 Before mutants run, a plan is used only when all of these hold on the unmutated tree:
 
@@ -5100,11 +5301,21 @@ The core saves each recheck baseline in `recheckBaselines`, by command, with `ba
 also holds `key`, `command`, the `related` command and the killing `file`. Recheck baselines may use at most a quarter of
 the time left when they start. A plan without a passing recheck baseline runs in full.
 
+A plan of a killing test is used only when all of these hold on the unmutated tree:
+
+- The test's `command` is still the selected command, a command of the selected chain, or the related command of the
+  mutant's file.
+- The recheck command is that command with the pack's `stopAt.alone` words for the test, as for an early stop. The
+  Rust pack's command is `<command> -- --exact <test>`.
+- The recheck baseline passed: the recheck command alone exits 0 and prints the passed-test line of the test. Its
+  passing record holds `key`, `command` and the killing `test`.
+
 A mutant with a plan runs in two phases:
 
-1. The recheck command runs with `min(per-mutant limit, max(60000, 5 * recheck baselineMs))` milliseconds. Only a
-   complete vitest report whose `FAIL` headers all name the killing file is a kill. The mutant records
-   `tests: recheck`, the recheck command and the killing file. Its `syntaxCheck` is `not-run`.
+1. The recheck command runs with `min(per-mutant limit, max(60000, 5 * recheck baselineMs))` milliseconds. For a
+   killing file, only a complete vitest report whose `FAIL` headers all name the killing file is a kill. For a killing
+   test, only a run that exits with a failure and prints the failed-test line of that test is a kill. The mutant
+   records `tests: recheck`, the recheck command and the killing file or test. Its `syntaxCheck` is `not-run`.
 2. Anything else runs the full command, as without a plan, with `min(per-mutant limit, time left)`. This covers a pass,
    a timeout, a load or build error and a failure in another file.
 
@@ -5116,13 +5327,23 @@ alone, `related` or `selected` for a full run. A plan whose killing file no long
 related baseline no longer lists it.
 
 A saved recheck kill is reused only with its own evidence under the same key: the recheck baseline for its command and
-killing file, and a related baseline that lists that file. Otherwise the mutant runs again.
+killing file, and a related baseline that lists that file, or the recheck baseline for its command and killing test.
+Otherwise the mutant runs again.
 
 The TypeScript pack has a recheck form for `vitest run` only: `vitest run <file> --isolate`, with `--project <name>`
-when vitest names a project. Jest and Rust kills run in full.
+when vitest names a project. A Rust kill rechecks its killing test. A Jest kill runs in full.
+
+A timeout with a known killing test is rechecked once, in the call after the review fix. A recheck that kills makes
+the mutant `killed`. Anything else runs it in full, with the full per-mutant limit, so a timeout still needs that
+whole limit.
+
+Each telemetry line counts how the mutants of the result came to their outcomes (see "Mutation: telemetry").
 
 The scenarios in [`mutation_recheck_steps.rs`](../crates/adlc-packs/tests/support/mutation_recheck_steps.rs) and the
-tests in [`recheck_tests.rs`](../crates/adlc-packs/src/mutation/recheck_tests.rs) pin these rules.
+tests in [`recheck_tests.rs`](../crates/adlc-packs/src/mutation/recheck_tests.rs) pin these rules. The scenarios
+`after_a_test_edit_each_earlier_kill_runs_only_its_killing_test`,
+`a_kept_chain_saves_the_killing_test_with_its_own_command` and
+`a_one_line_test_edit_reruns_no_mutant_in_full_and_takes_less_time` pin the killing test.
 
 Packs are data. The TypeScript and Rust forms live in each pack's `pack.json`:
 
@@ -5158,7 +5379,7 @@ Packs are data. The TypeScript and Rust forms live in each pack's `pack.json`:
   - `fix` says how to get the programs.
 - `mutation.related[].switch`, for a form with `package` or `files`. See "Mutation: switched build".
   - `env` lists `name` and `value` pairs for every command on the switched copy. In a value, `{dir}` stands for the
-    `switched` folder of the mutation state.
+    switched folder (see "Mutation: switched build").
   - `list` holds the words that make the full command build and list the units, as for `coverage`.
   - `units` lists a `kind` and its `select` words. In `select`, `{name}` stands for the unit's name.
   - A form without `files` needs `env`, `list` and `units`.
@@ -5471,6 +5692,7 @@ A line holds counts, times and digests only. It holds no source text, no file na
 | `survivors` | The match digest of each surviving mutant that has a line digest |
 | `transitions` | What became of each survivor of the line before, by transition |
 | `shadow` | What a shadow selection would have run, or `null` when no mutant has `shadowKept` (see below) |
+| `reuse` | How the finished mutants of the result came to their outcomes (see below) |
 
 The `stages` fields come from the saved result:
 
@@ -5483,6 +5705,25 @@ The `stages` fields come from the saved result:
 | `switchedMs` | The stages of the switched build, or `null` without a switched record |
 | `coverageMs` | The coverage measurement, summed over its commands |
 | `mutantsMs` | The `ms` of each finished mutant that did not carry over |
+| `mutantsBuildMs` | The `buildMs` of those mutants, or `null` when none records it |
+| `mutantsTestMs` | The `testMs` of those mutants, or `null` when none records it |
+
+Each attempted mutant records `buildMs` and `testMs` when a run of its tests printed a line that starts the tests.
+`buildMs` is the time of its runs before that line, such as a rebuild, and `testMs` is the rest of its `ms`. The
+`ms` of a mutant leaves out each wait for a heavy-check slot, and so does the time that its runs have left. The
+times of the stages of the switched build hold such waits. The
+lines are Cargo's `Running` and `Doc-tests` lines, libtest's `running <n> tests`, Vitest's `RUN` banner, and Jest's
+first `PASS` or `FAIL` line ([`phases.rs`](../crates/adlc-packs/src/command/phases.rs)). A classic baseline before
+the mutant is no part of either. The step summary shows the total of each, when a mutant records them.
+
+The `reuse` fields count each finished mutant of the result once:
+
+| Field | Meaning |
+|---|---|
+| `carried` | The mutants that carried over |
+| `rechecked` | The mutants that a recheck killed |
+| `full` | The other finished mutants, which ran in full |
+| `fullReasons` | For the mutants that ran in full, the count of each reason: `new or changed line`, `no earlier kill with a known killing file or test` or `the recheck did not kill` |
 
 The `shadow` fields count the mutants with `shadowKept` ("Mutation: mutant selection"):
 
@@ -5512,8 +5753,13 @@ digest:
 - `last`, the `paths`, `tests`, `stages` and `outcomes` of the last line,
 - `transitions`, the sum of each transition over all lines.
 
-The checks are `each_earlier_survivor_gets_one_transition` in
-[`telemetry.rs`](../crates/adlc-packs/src/mutation/telemetry.rs), and
+The checks are `each_earlier_survivor_gets_one_transition`,
+`the_stages_and_the_summary_sum_the_build_and_test_time_of_the_mutants` and
+`reuse_counts_each_finished_mutant_once_and_names_why_it_ran_in_full` in
+[`telemetry.rs`](../crates/adlc-packs/src/mutation/telemetry.rs),
+`the_first_line_of_a_test_run_ends_the_build_phase` in [`phases.rs`](../crates/adlc-packs/src/command/phases.rs),
+`rust_mutant_that_does_not_compile_behind_a_switch_runs_the_classic_way` in
+[`mutation_switched.rs`](../crates/adlc-packs/tests/it/mutation_switched.rs), and
 `survivor_refused_blank_explanation_refused_nonblank_accepted_without_rerun` and
 `new_exact_test_kills_survivors_and_is_frozen` in [`mutation_step.rs`](../crates/adlc-core/tests/it/mutation_step.rs).
 
@@ -5813,18 +6059,20 @@ changes passes with no fix.
 
 A not-fixed finding with `decision` is **open**. A feedback round never closes it, also when the round changes its
 code: it stays in its group until the owner marks the pull request ready, approves a revised plan or starts a new
-run. While one is open:
+run. An Appendix check that changed after the plan approval is also an open decision, by its line and the key of its
+current state (§4, "Appendix checks at build"). While one is open:
 
 - The `pull-request` instruction tells the agent to keep the pull request a draft, whatever the personal
   `pullRequest.draft`. It never tells the agent to mark the pull request ready. Without an open pull request, it names
   `gh pr create --draft`.
 - The `pull-request` check refuses an open pull request that is not a draft, and names `gh pr ready <number> --undo`.
   It passes a pull request that is not a draft only when the round record of the latest feedback round has
-  `draftAtReopen: false` and its `decisionsAtReopen` holds the id of each open design change. Then the owner marked
-  the pull request ready before that round, with these design changes in view, to keep them as built. A round record
-  without these fields does not pass. In that case the instruction does not ask for a draft. It tells the agent not to
-  change the draft state of the pull request.
-- The footer block shows the design changes first, in the section `ADLC: needs your decision` (see "`pull-request`:
+  `draftAtReopen: false`, its `decisionsAtReopen` holds the id of each open design change, and its `checksAtReopen`
+  holds the line and the key of each held check. Then the owner marked the pull request ready before that round,
+  with these decisions in view, to keep them as built. So "kept as built" applies after a feedback round reopens the
+  run. A round record without these fields does not pass. In that case the instruction does not ask for a draft. It
+  tells the agent not to change the draft state of the pull request.
+- The footer block shows the open decisions first, in the section `ADLC: needs your decision` (see "`pull-request`:
   the follow-up sections").
 
 The owner decides on the pull request, after the run:
@@ -6597,7 +6845,7 @@ their own section, and leave the Not fixed section.
 
 | Group | Section title |
 |---|---|
-| Design changes (Not fixed, with `decision`) | `ADLC: needs your decision` |
+| Design changes (Not fixed, with `decision`), then the changed Appendix checks | `ADLC: needs your decision` |
 | Not fixed | `ADLC: not fixed` |
 | Disputed | `ADLC: disputed` |
 | Follow-ups | `ADLC follow-ups` |
@@ -6634,6 +6882,16 @@ finding list, shows the severity counts in the summary, and keeps the hint outsi
   field of its `decision`. A compact footer never omits a design change.
 - The hint of the design changes is exactly `<small>To keep the change as built, mark the pull request ready. To fix it
   inside the approved plan, ask your agent to "fix <id>". To change the approved plan, start a new run.</small>`.
+- A held Appendix check has the entry `- **Changed check:** <sentence>`, as plain text (§4, "Appendix checks at
+  build"). The sentence names the check and what changed. It quotes at most 200 characters of a command or a path,
+  then an ellipsis. It never shows the key. The summary counts the checks as `N changed check` or
+  `N changed checks`, after the severity counts. The section exists also without a design change. A compact footer
+  never omits a held check.
+- When the description fits without the held checks and does not fit with them, the size refusal says that the
+  changed Appendix checks make it too long.
+- With changed checks, the hint of the section ends with `To keep a changed check as it is now, mark the pull request
+  ready. To make it part of the plan, approve a revised plan. To build with the approved checks, start a new run.`
+  Without a design change, the hint holds only these sentences.
 - Without a certified commit or a host, an entry has no link.
 
 A finding's line is the line in the tree that the reviewers read. Fix rounds can move it. The core finds the finding's
@@ -7234,8 +7492,9 @@ After the person types `reopen`, the core:
 
 1. Writes the round record (`adlc.feedback-round/1`) to the evidence ref. It holds the run, the round number, the
    pull request, the certified commit as `base`, `untrusted: true` and the picked items. It also holds
-   `decisionsAtReopen`, the ids of the open design changes, and `draftAtReopen`, the draft state of the pull request
-   when the host gives it (§6, "Review: design changes"). Each item keeps `id`,
+   `decisionsAtReopen`, the ids of the open design changes, and `checksAtReopen`, a `{line, key}` object for each held
+   Appendix check (§4, "Appendix checks at build"). It also holds `draftAtReopen`, the draft state of the pull
+   request when the host gives it (§6, "Review: design changes"). Each item keeps `id`,
    `group`, `kind`, `author`, `name`, `conclusion`, `state`, `path`, `line`, `step`, `severity`, `url`, `text`,
    `truncated` and `designChange`, with `untrusted: true`. It drops `replyDraft` and `postWith`.
 2. Appends a `feedback-round` statement after the certificate, signed by the person (§9.2). Its subject is HEAD: the
@@ -9764,11 +10023,12 @@ of the `question` arguments that it issued. The binding is hidden: the prompt sh
 - The session holds the run or is an ancestor of the holder, within the same depth limit as the tool guard. A sibling
   or an unrelated session signs nothing.
 - The run's approval question for the current covered plan is open.
-- The `question` arguments are exactly the `approvalPrompt` arguments that the core issued last: one question, the
-  header `Plan approval`, the question text and the two options. The core compares a hash of the arguments with the
-  hash stored with the nonce. It does not build the question again, because the text of a repeat approval depends on
-  the run's diff. A changed question, header or option, or a second question, signs nothing, and so does an answer to a
-  prompt that a later `next` replaced. Its text asks the agent to call the `question` tool with the `approvalPrompt`
+- The `question` arguments are exactly the `approvalPrompt` arguments that the core issued last. The first question is
+  the approval question: the header `Plan approval`, the question text and the two options. The fields of the
+  recommended answers can follow it, at most 3 (§7.2, "Recommended answers"). The core compares a hash of the arguments
+  with the hash stored with the nonce. It does not build the questions again, because the text of a repeat approval
+  depends on the run's diff. A changed question, header or option, or a question that the core did not issue, signs
+  nothing, and so does an answer to a prompt that a later `next` replaced. Its text asks the agent to call the `question` tool with the `approvalPrompt`
   arguments unchanged, and says that this overrides harness advice to draw a page.
 - The owner picks `Approve` or gives a typed approval inside that prompt.
 - A forwarded nonce matches the stored hash for the current prompt.
@@ -11047,9 +11307,9 @@ adapter"). Otherwise it reports an operation busy with an uncertain check state.
 | `since` | When the `done` call took the lock. |
 | `elapsedMs` | The time from `since` to this `status`. |
 | `command` | The command that the check runs now, or null between commands. |
-| `finished` | `{id, kind, ms, exit}` for each command that the check finished, at most 50, oldest first. |
+| `finished` | `{id, kind, ms, exit, key}` for each command that the check finished, at most 50, oldest first. `key` is the command's key (§13, "Timing in the log"). `waitedMs` is added when the command waited for a heavy-check slot (§7.2, "Heavy checks: slots"). `ms` never includes that wait. |
 | `mutants` | `{completed, total}` while the `mutation` check runs mutants: how many mutants have an outcome, of how many. It adds `leftMs`, the time that the pending mutants have left at the pace of this check, when the pace is known. Absent otherwise. |
-| `estimate` | `{ms, leftMs, samples}` when earlier passing checks of the same step in this repository have a recorded time. Absent otherwise. |
+| `estimate` | `{ms, leftMs, samples}` when earlier passing checks of the same step in this repository have a recorded time, with `sameCommands` when the chosen times share commands with this check. Absent otherwise. |
 
 `command` holds these fields:
 
@@ -11060,27 +11320,37 @@ adapter"). Otherwise it reports an operation busy with an uncertain check state.
 - `earlier` is `{ms, exit}` of the last run of the same command text in this run, or null.
 - `progress` appears for a Cargo command. It holds `lastStarted`, the last test target that the command's log named
   as started, and the counts `started` and `finished`, and `failed`.
+- `waiting` appears while the command waits for a heavy-check slot (§7.2, "Heavy checks: slots"). It holds `since`,
+  when the wait began, `waitedMs`, and `slots`, the number of slots, which are all held. The command has not started,
+  so `startedAt` is the time of the `status`, `elapsedMs` is 0, and `leftMs` is the whole time limit.
 
 How the core keeps the record:
 
 - Each command that a check starts writes `check-command.json` in the run folder, and clears its entry when it ends.
   The file goes when the check ends. See [running.rs](../crates/adlc-packs/src/command/running.rs).
 - `check-command-times.json` keeps the time of the last run of each command text, at most 100 texts.
-- `adlc-next/check-times.json` in the shared git folder keeps the check time of the last 5 passing `done` calls of each
+- `adlc-next/check-times.json` in the shared git folder keeps the check time of the last 15 passing `done` calls of each
   step, at most 50 steps. Every run of the repository adds to it. The time runs from the start of the check to its
   result, as `elapsedMs` does. A check that does not pass adds nothing. See
   [check_times.rs](../crates/adlc-core/src/check_times.rs).
 - A time of a check that started on a busy machine is marked `busy`: the sample before the check (§7.2, "Run
-  conditions") shows a load of 1.0 or more for each CPU, or another live check of the repository. A
-  busy time is `{"ms": <ms>, "busy": true}`; any other time is a number.
-- A new file starts with the check times of earlier runs. They are the passing `done` lines of the newest 20 run
-  logs: an accepted `done` whose reply opens another step or finishes the run. The time is the `check` phase of the
-  line. A line without that phase adds nothing. `status` never writes the file. See
+  conditions") shows a load of 1.0 or more for each CPU, or another live check of the repository.
+- A time keeps the keys of the commands that its check ran, at most 12, oldest first (§13, "Timing in the log").
+- A time is a number, or `{"ms": <ms>, "busy": true, "commands": [<key>, …]}` with `busy` and `commands` each present
+  only when they apply.
+- A new file starts with the check times of earlier runs. They are the passing `done` lines of the newest 20 run logs:
+  an accepted `done` whose reply opens another step or finishes the run. The time is the `check` phase of the line, and
+  the keys are those of its `commands`. A line without that phase adds nothing. `status` never writes the file. See
   [check_times.rs](../crates/adlc-core/src/check_times.rs).
-- `estimate.ms` is the median of the kept times of the running step. The busy times count only when the step has no
-  other kept time. With an even count, it is the mean of the two middle times, rounded down. `leftMs` is `ms` minus
-  `elapsedMs`, and 0 when the check runs longer. `samples` is the count of the times that count. A missing,
-  unreadable or larger-than-64-KiB file gives no estimate. The core never guesses a time without a recorded one.
+- `estimate` chooses from the kept times of the running step. The keys of the running check are those of its finished
+  commands and of its running command.
+  - The chosen times share the most keys with the running check. A key counts once.
+  - Without a shared key, all kept times count. `sameCommands` gives the count of shared keys when it is above zero.
+  - Of the chosen times, the busy times count only when no other time is left.
+- `estimate.ms` is the median of the chosen times. With an even count, it is the mean of the two middle times, rounded
+  down. `leftMs` is `ms` minus `elapsedMs`, and 0 when the check runs longer. `samples` is the count of the times that
+  count. A missing, unreadable or larger-than-256-KiB file gives no estimate. The core never guesses a time without a
+  recorded one.
 - Two runs that record at the same time can lose one of the two times. The file is a measurement, never evidence.
 - `mutants.leftMs` starts from the first mutant that the check decides. The record `check-command.json` keeps it as
   `paceFrom: {at, completed}`: the time and the count of decided mutants then. `leftMs` is
@@ -11121,8 +11391,14 @@ How the core keeps the record:
 While a `done` runs, the MCP server's still-running reply and the Claude Code turn-end nudge (§8) say that `status`
 answers what runs and how long it takes.
 
+When OpenChamber runs the core (`OPENCHAMBER_RUNTIME` is set), the instruction of such a `next` wait reply with a
+`runningCheck` also names the wait to use: OpenChamber's `openchamber` tool with action `wait.start` and a `timer`
+of `mutants.leftMs` in whole minutes, rounded up, from 1 to 1440, else 5. The agent then ends its turn and does not
+poll. The guard allows the wait in every step (§8, "Harness read tools").
+
 The `sessionTitle` of such a `status` names the step and the known command kind after the phase, such as
-`#242 · P4 Build · Mutation 4/14 · Mutant · 1h 05m · Export rows`. It includes mutant counts when available. For Cargo
+`#242 · P4 Build · Mutation 4/14 · Mutant · 1h 05m · Export rows`. When the step name repeats the phase name, the
+title names it once: `#242 · P4 Build · Test · Export rows`. It includes mutant counts when available. For Cargo
 test targets it can also show the finished count out of the started count. From the first full minute of `elapsedMs`,
 the check is followed by that time in whole minutes, such as `3m` or `4h 12m`. It never puts command text or target
 names in the title. It has no `⏳`: that mark is only for a wait for a person. The test
@@ -11140,6 +11416,47 @@ drops a late poll when `done` returns. The `done` reply sets the usual title aga
 When a child of the run polls, such as a builder that runs `done`, the reply carries the root session's checking
 title in `sessionTitle`, and the root session's id in `titleSession`. The adapter sets that title on `titleSession`.
 While the run waits for a person, a child's poll carries no title, so a waiting title stays.
+
+#### Heavy checks: slots
+
+The runs of one repository take turns for heavy commands. A slot is the right to run one heavy command. See
+[slots.rs](../crates/adlc-packs/src/command/slots.rs).
+
+- **Heavy commands.** The commands of kind `test`, `check`, `static`, `baseline` and `mutant` (§13, "Timing in the
+  log") are heavy. They include the test commands of `build`, `test-first` and `base-proof`, the repository checks,
+  the static checks, the mutation baselines, the switched build, coverage, and each mutant's tests. Format, syntax
+  and other commands are light and take no slot.
+- **The slots.** The slots are lock files in `adlc-next/slots/` of the shared git folder. A heavy command takes a free
+  slot with a non-blocking exclusive file lock just before it starts, and frees it when it ends. Each parallel
+  mutation worker takes its own slot. The system frees the lock of a process that ends, so a killed run never keeps a
+  slot.
+- **The number.** `ADLC_NEXT_HEAVY_SLOTS` sets the number of slots, from 1 to 256. Unset, empty, `auto` or any other
+  value gives half of the cores that the process may use, at least 1. This is also the automatic number of mutation
+  workers, so one run keeps its speed and two runs together use no more. `off` or `0` turns the limit off.
+- **A busy machine.** When `done` starts a check, the core reads the load of the machine for each CPU, as for its
+  host samples (§7.2, "Run conditions"). When that load is 1.0 or more, the automatic number is halved, to at least
+  1. An unknown load and a number that `ADLC_NEXT_HEAVY_SLOTS` sets do not change.
+- **Off for eval and CI.** The limit is off in eval mode and when `CI` is set to a value other than empty, `false` or
+  `0`.
+- **Waiting.** When every slot is held, the command waits and tries again every 200 ms. There is no queue, so a run
+  that frees a slot can take it again before a waiting run does. While it
+  waits, `status` shows `command.waiting` (§7.2, "`status`: a running check").
+- **Timing.** The command's time and its own time limit start after the wait. The time in the log, in `finished`, in
+  `check-command-times.json` and in mutation baselines leaves the wait out. The wait does not stop the step budget:
+  the step budget is wall time, so a long wait leaves less of it for the later commands of the check.
+- **No nested wait.** A chain (§11.1, "One selection per tree") takes one slot for all its commands. A thread that
+  holds a slot takes no other one. Each command in a slot gets `ADLC_NEXT_HEAVY_SLOT_HELD=1`. A core that starts with
+  this variable takes no slots, so a test suite that starts the core never waits for the slot of its own command.
+- **Per call.** Each `done` call keeps its own slot settings: for its own thread and for each thread that it starts,
+  such as a mutation worker. Two calls in one process, such as for two repositories in `adlc-next serve`, never
+  share them.
+- **A failed start.** A command that waited for a slot but cannot start removes its waiting entry, so `status` shows
+  no wait that is over.
+- **Best effort.** When the core cannot create the folder or lock a slot file, the command runs without a slot.
+
+The tests `the_limit_follows_the_setting_and_the_mode`, `heavy_checks_take_turns_for_slots` and
+`slot_settings_stay_with_their_call_and_a_failed_start_leaves_no_wait` in
+[slots.rs](../crates/adlc-packs/src/command/slots.rs) pin these rules with fake checks.
 
 #### Time limits for `start` and `done`
 
@@ -12465,9 +12782,66 @@ A failed take keeps the answers it already saved.
 - `next`, `done`, `answer` and `status` return the failure and keep the saved answers.
 - An older run that is missing the original question refuses replacement and asks for a new run.
 
+#### Recommended answers
+
+In a run with a `plan-approval` step, the owner sees the plan and its open choices together, in one request. This
+holds when the run's question level is `default` (§12, `questions.level`).
+
+- At `questions`, the core takes the recommendation of each open planner question that qualifies, with
+  `by: recommended`. The owner does not see these questions at `questions`. The core does this on `next`, `done` and
+  `answer`, never on `status` or `why`.
+- A question qualifies as for away answers. The planner's checked `questions.json` lists it with a recommendation. It
+  is not marked `askedByAgent`.
+- The core takes no recommendation when one of these holds. Then the questions wait for the owner, or for the rule
+  that answers them, as before:
+  - the run is an eval run;
+  - no `plan-approval` step comes after `questions`;
+  - the run base has a `humanGates` section, or it allows proxy answers;
+  - the run is retroactive, so a GitHub approval can settle its plan approval (§6, "Who settles `plan-approval`");
+  - the personal setting `owner.away` is not `off`, or the personal settings cannot be read;
+  - the run's question level is `close-calls` or `every-choice`. The owner sets it in the personal settings, or for
+    one run in their own words (§12, "Settings for one run");
+  - the personal setting `approval.express` is on, or team review is on for the run.
+- A question that does not qualify waits for the owner at `questions`, as before. A run without `plan-approval` keeps
+  one batch of questions.
+- The run log gets `recommended-answer` with `question` and `answer`. If the log cannot be written, the question stays
+  open for the owner.
+- The planner links the answers as for other answers. The covered plan holds the decisions with their answers, so the
+  approval covers them. The approval digest does not change.
+- The approval request lists the answers under `Recommended answers`. Each line names the question id, the selected
+  option and the other options. The text tells the owner how to choose another option.
+- The approval prompt (§7.2, "Packet field: `approvalPrompt`") shows each choice as a field after the approval
+  question. The field has the question id as `header`, and the selected option comes first. Only a choice with 2 to 4
+  options and one answer gets a field, and at most 3 choices get one. The approval text lists the others.
+- When the owner approves the plan, the approval accepts these answers. No other step is necessary. A field without an
+  answer, or with the selected option, accepts that option.
+- When the owner chooses another option, the agent sends it with `answer`. From the approval prompt, the core signs
+  nothing and tells the agent which answers to send. The core replaces the answer, as for an away answer: see
+  "Replacing an away answer" below. The planner changes the plan, and the next approval request shows the difference.
+- The first other option opens a change round and dispatches the planner. Each later other option in the same round
+  adds its line to the change request.
+- When the approval opens again after the change round, the other recommended answers are final. The approval shows
+  no fields for them and no way to change them. An `answer` for one of them refuses with code
+  `recommended-answer-final`, also in a batch. So planning wakes the owner at most twice for its questions and its
+  approval.
+- The planner's revision in the change round can add a planner question. The core takes its recommendation at once,
+  with `by: recommended`, as at `questions`. The next approval shows it with the other answers, and it is final too.
+  The owner can still choose `change` at that approval.
+- A changed answer has `by: owner`. A later change goes through `change`.
+- The rules of "Questions the agent asked" do not change.
+
+These can wake the owner one more time in planning:
+
+- a question that the agent asked, when the owner must confirm the agent's earlier answer;
+- the core's own planning questions: `pr-description`, `link-*`, `named-issue` and `test-command`;
+- the owner's own `change` at an approval.
+
+The `the_plan_approval_carries_the_recommended_answers_and_the_owner_wakes_at_most_twice` table in
+[`planning.rs`](../crates/adlc-core/tests/it/planning.rs) pins these rules.
+
 #### Replacing an away answer
 
-Before the owner approves the plan, a late `answer <id> <text>` replaces an away answer.
+Before the owner approves the plan, a late `answer <id> <text>` replaces an away answer or a recommended answer.
 
 - It sets `by: owner` and resets the answer's spec link.
 - It must match the original options, by the normal answer check.
@@ -12475,6 +12849,10 @@ Before the owner approves the plan, a late `answer <id> <text>` replaces an away
 - In `questions`, the planner links the answer again.
 - In `plan-approval`, it opens the normal change path with `The owner answered ` followed by the quoted id and
   answer. The planner revises, and the next approval request shows the difference.
+- For a recommended answer, the first replacement opens one change round. A later replacement in the same round adds
+  its line to the change request of that round. The planner reads all of them in one revision.
+- When the plan approval opens again after that round, each recommended answer that is left is final. The core then
+  refuses its replacement with code `recommended-answer-final` (§7.2, "Recommended answers").
 - After approval, the core refuses replacement.
 
 #### Several answers in one call
@@ -12490,8 +12868,8 @@ The owner can answer several planner questions in one form or one chat reply. Th
   - `answers` is not a non-empty list of such entries (`bad-request`);
   - an entry names a question twice (`bad-request`);
   - an entry names a question that is not a planner question (`bad-request`);
-  - an entry names a question that has an away answer (`bad-request`). The agent sends that answer in its own
-    `answer` call, because a replaced away answer changes the sealed ticket files;
+  - an entry names a question that has an away answer or a recommended answer (`bad-request`). The agent sends that
+    answer in its own `answer` call, because a replaced answer changes the sealed ticket files;
   - an entry names a question that is not open (`unknown-question`);
   - an entry names a question asked by the agent (`bad-request`);
   - one answer is refused by its own rules. The refusal keeps its code and names the question. The run record keeps
@@ -12583,7 +12961,7 @@ has these fields:
 |---|---|
 | `id` | The question id, or `stop` for the stop entry |
 | `kind` | `planning` for a planner question, `approval` for plan approval, `handover` for a handover, `stop` for the stop entry, `rebase` for a move onto a newer base, `repin` for an owner re-pin of the routes, else `core` |
-| `source` | `owner`, `away`, `express`, `policy`, `proxy` or `agent`: who gave the answer (`by` in run state). `agent` for a `rebase` entry, or `owner` for one that an owner's `adlc-next move` made (§7.1). Always `owner` for a `repin` entry |
+| `source` | `owner`, `away`, `express`, `policy`, `proxy`, `agent` or `recommended`: who gave the answer (`by` in run state). `agent` for a `rebase` entry, or `owner` for one that an owner's `adlc-next move` made (§7.1). Always `owner` for a `repin` entry |
 | `proxy` | The proxy's name. Only for `source: proxy` |
 | `proxyNote` | The proxy's own note on its answer, in its words. Only for `source: proxy` with a note |
 | `question` | The planner's question text. Only for `planning` |
@@ -14305,6 +14683,9 @@ approval through the prompt.
 Its shape is `{"tool": "question", "id": "<prompt id>", "args": {"questions": [{"question", "header", "options"}]}}`.
 
 - The header is `Plan approval`.
+- The approval question comes first. A field for each recommended answer that the owner can still change can follow
+  it, with `header`, `options` and `multiple: false` (§7.2, "Recommended answers"). The core builds the fields. The
+  adapter shows them as they are.
 - The question explains itself. The core writes it, so the owner can decide when the agent did not post the reply
   text. It has blank lines between its parts, and its bullets start with `- `, so it reads well as plain text and as
   Markdown. The `question` tool accepts a multi-line text with no length limit.
@@ -14546,7 +14927,8 @@ A **refusal** always names the next action and its audience:
   owner for a decision or action. A handover refusal tells the agent to show the separate owner question.
 - After plan approval, the agent asks the owner no question of its own about an `audience: agent` refusal. A failed
   check stays with the agent until the tries run out. The core then asks the owner with the handover question ("Rules
-  for `done`: tries and handover").
+  for `done`: tries and handover"). The first time at a step, the core retries it itself ("Rules for `done`: the
+  automatic retry").
 - `audience: owner` means the refusal is for the owner. The agent relays it when it receives it.
 - Refusals from the settings command are for the owner. The terminal's cancelled plan approval and terminal or
   dashboard stop refusals are also for the owner.
@@ -14564,7 +14946,8 @@ A **refusal** always names the next action and its audience:
 #### Rules for `done`: tries and handover
 
 A refusal that counts as a flail adds one to the open step's try count. At 3, the run hands over with question
-`handover-<step>` and options `retry` and `stop`.
+`handover-<step>` and options `retry` and `stop`. After planning, the core retries the first such handover at a step
+itself ("the automatic retry" below).
 
 - The question text keeps the last refusal's message, as "the handover text" below says. It never holds the
   refusal's next action. The next action is for the agent.
@@ -14634,6 +15017,81 @@ Some refusals add no try and open `handover-<step>` at once. `retry` gives the a
 | `base-proof` | `base-proof-base-red` | "`base-proof`: outcomes" |
 | `build` | `test-failed-before-change` | "Tests that failed before the change" |
 | `static-checks` | `static-check-failed-on-base` | "Static checks that failed on the base" |
+
+#### Rules for `done`: the automatic retry
+
+After planning, the first try handover at a step does not wait for the owner. The core retries the step itself.
+**After planning** means at a step other than `plan`, `questions` and `plan-approval`. The rule uses the step name, so
+it applies to every run, also to a run without a `plan-approval` step.
+
+- The rule applies only to the handover that a counted refusal opens at the try limit.
+- At that handover, the core clears the try count and gives the agent 3 more tries, as the owner's `retry` does. It
+  opens no question and keeps the run with the agent.
+- The refusal's next action ends with a sentence that tells the agent about the new tries.
+- The run log gets `auto-retry` with `by: "core"`, `step`, `code`, `cause` and `tries`. It is an action of the core,
+  not of a person. The core writes no answer and no statement for it. If the log cannot be written, the core refuses
+  with code `state-io`.
+- The core keeps the saved counted refusal. So a `done` on an unchanged checkout still hands over at once ("an
+  unchanged repeat" below).
+- The core retries once for each step in a run. Run state lists the step in `auto_retried`. The next try handover at
+  the step waits for the owner as usual. `retry` gives 3 more tries, and no new plan approval is necessary.
+- A feedback round clears `auto_retried` for each step that it queues again (§6, "`pull-request`: a feedback round").
+  A move onto a newer base clears all of it, together with the try counts. So each new round of a step gets its own
+  automatic retry.
+- An eval run gets the automatic retry too (§7.5).
+
+These handovers always wait for the owner:
+
+- a handover that the core opens at once, such as a test command stopped at its time limit, a red base at
+  `base-proof`, or tests that failed before the change;
+- a handover for a time-out that the same checks would repeat: `test-command-timed-out`, `test-timed-out`,
+  `environment-timed-out` or `budget-exhausted`;
+- a handover for a cause that waits for an owner decision (§8, "Turn ended and nudges"): `rebase-too-late`,
+  `rebase-approved`, `base-proof-base-red`, `move-step` or `rebase-rules-changed`. For example, a red base at
+  `test-first` after a `minimal` start;
+- an unchanged repeat;
+- a `done` with the builder's report that a test outside the change fails (`--test-report`);
+- a handover after 3 `setup` refusals;
+- a handover after spent reminders;
+- a counted refusal with an owner fix, such as a failed evidence push, a missing test command or changes outside the
+  commit scope;
+- every handover in `plan`, `questions` and `plan-approval`.
+
+`the_core_retries_only_the_first_try_handover_after_planning` in [`engine.rs`](../crates/adlc-core/src/engine.rs)
+pins these rows. It checks run state `auto_retried` and the `auto-retry` log event.
+
+#### Owner waits after planning
+
+After planning, the core may ask only the owner questions and save only the wait states in this list. The list is
+[`owner_waits.rs`](../crates/adlc-core/src/owner_waits.rs). A run is after planning in each of these cases, in every
+run:
+
+- the open step is not `plan`, `questions` or `plan-approval`;
+- the open step comes after the first `plan-approval` step, such as a `plan-approval` step that a late signal adds
+  (§5). This is a reopened approval;
+- the open step is past the run's last step.
+
+| Question id | When |
+| --- | --- |
+| `handover-<step>` | A handover at the open step: after the tries, for an immediate cause, after setup refusals or after spent reminders. When the open step is past the last step, it can be any step of the run |
+| `not-run-<step>` | A step that could not run, such as review without a provider key. The step is one of `test-first`, `base-proof`, `build`, `static-checks`, `removal-check`, `advisory-check`, `mutation`, `review`, `second-opinion` and `visual-check`. It can also be a step that the signals want and the run's step table does not have (§5), but not `premortem`: the core never asks about it |
+| `advisory-<id>` | An advisory that blocks the run |
+| `approval-<digest>` | A plan approval that a lapsed policy decision or a late signal opens again |
+| `settle-first` | The settle question before an approval that opens again |
+| `D<n>` | A planner question that a new plan adds after the owner chose `change` |
+| `pull-request-merged` | The pull request was merged before the run finished |
+| `link-<id>`, `named-issue`, `pr-description`, `test-command` | Only at a reopened approval: after the owner chose `change` there, the planner can ask its planning questions again |
+
+- A run waits for the agent or for the owner. It never waits for CI or an engineer after planning.
+- A stopped run has no limit.
+- A debug build checks each question when the core asks it, at a handover and when a step asks questions. It also
+  checks what each save of the core adds to the state: a new question id or a changed wait state. If `state.json` is
+  not a regular file, all of the state counts as added. Any other question or wait state after planning fails. So a
+  test of a new owner question after planning fails until the list names it. A release build does not check.
+- The [post-plan owner-wait vectors](../conformance/vectors/run-state/post-plan-owner-waits.jsonl) name each entry of
+  the list, and ids that it refuses. `post_plan_owner_wait_vectors` in
+  [`owner_waits.rs`](../crates/adlc-core/src/owner_waits.rs) checks that the vectors and the list agree.
+  `a_save_fails_only_for_what_it_adds_after_planning` checks the save.
 
 #### Rules for `done`: an unchanged repeat
 
@@ -14849,7 +15307,8 @@ the subagent works. A turn end of that kind is not a reminder.
 
 The core keeps a wait record apart from run state, in `dispatch-wait.json` in the run folder. It covers every role:
 
-- Each packet with a `dispatch` records the offer: the step, the role and the holder. The same offer keeps its record.
+- Each packet with a `dispatch` records the offer: the step, the role and the holder. A related-test selection refusal
+  with a `dispatch` also records its judge offer. The same offer keeps its record.
 - The holder's first allowed `task` or `subagent` call after the offer issues the dispatch and starts the wait.
 - While a saved counted refusal is open at the step, the holder's allowed `task` or `subagent` call also starts a wait
   for the open step, with no offer. It starts a new wait unless the holder's wait for the step is still outstanding.
@@ -14864,7 +15323,8 @@ The dispatch is outstanding at a turn end of the holder when all of these hold:
   [`dispatch_wait.rs`](../crates/adlc-core/src/dispatch_wait.rs));
 - the step's output file is not there yet, when the step names one (see the table below);
 - no session that the holder started reported a turn end since the dispatch call (see below);
-- no planner or builder dispatch record exists. While one exists, the rules for a running planner or builder apply.
+- no planner or builder dispatch record exists, unless the wait record is for a related-test selection judge. An
+  outstanding selection judge takes precedence over the planner or builder record.
 
 How each step with a dispatch sees the return:
 
@@ -14892,6 +15352,9 @@ While the dispatch is outstanding, a turn end of the holder adds no try and spen
 The dispatch returns when its output file appears, or when a session that the holder started reports a turn end. The
 holder's next turn end then clears the record and starts a new reminder count for the step.
 
+- A related-test selection reply for the current request also marks the judge returned, even when the reply is invalid.
+  A turn end of the builder or its child is not the return of the main agent's selection judge. A later judge call after
+  a return or after the limit starts a new wait.
 - A session counts as started by the holder when the holder is on its parent chain. The chain is the parents that
   `tool-before` and `usage` recorded, or the `parentSession` that the `turn-ended` request names and that parent's
   recorded chain.
@@ -15886,6 +16349,7 @@ reaching that limit stops the run terminally.
 | `questions` (`D<n>`) | `recommended` takes the single recommended answer. A missing or invalid recommendation stops. `script` searches exact question ids first, then case-insensitive `contains` matches on the question text. The first match within each kind wins. A missing match or an answer outside the options uses `otherwise`. Its recommendation must also be valid, or the run stops. Free-text questions accept a string. `stop` ends the run. |
 | `plan-approval` (`approval-…`) | `approve` runs the same plan and decision checks as owner approval, only when the process and the run are eval. `stop` ends the run. |
 | `handover` (`handover-<step>`) | `retry` answers `retry`, up to `retries` times per step. Saved eval answers count across process restarts. These end the run: an exhausted budget (reason `retry-budget-exhausted`), a stop-only handover (reason `stop-only-handover`), policy `stop`. The policy never answers the owner-only review decisions `accept` and `restart`. |
+| Automatic retry (no question) | An eval run gets the automatic retry of a real run (§7.2, "Rules for `done`: the automatic retry"). The first try handover at a step after planning opens no question, so the `handover` policy does not see it and spends no `retries`. The policy sees only the second one, a normal `handover`. So a step can get the core's retry and the policy's `retries` before the run stops. `full_lifecycle` in [`full_lifecycle.rs`](../crates/adlc-core/tests/it/full_lifecycle.rs) pins this for an eval run. |
 | `design-loop` | `accept` maps to `accept`. `stop` ends the run. |
 | `not-run` (`not-run-<step>`) | `continue` takes the offered continuation and writes an eval-marked `not-run-waiver` of the step's latest `not-run` statement, if it has one. `stop` ends the run. |
 | `pull-request-merged`, unknown questions | Always stop, with reason `no-policy`. |
@@ -17965,6 +18429,10 @@ records, not the work that the person asks for in the chat that started it.
 
 - A part of the path that names `.git` denies the write, as written and at its real place on disk. So the `.git`
   folder of another repository stays closed ("The `.git` folder").
+- A path in the switched folder of this checkout's mutation runs is denied, as written and at its real place on disk.
+  That folder is in the system temporary folder, and its `owner.json` names this checkout (§6, "Mutation: switched
+  build"). The denial names the switched copy. The checks are in
+  [`switched_copy.rs`](../crates/adlc-paths/tests/it/switched_copy.rs).
 - A write whose real place on disk is inside the repository gets the repository's rules. So does a path that a link
   leads back into the repository.
 - A path that the guard cannot place on disk, such as one below an unreadable folder, passes when its text names no
@@ -18716,6 +19184,44 @@ These are known gaps:
   the step can write.
 - `.gitattributes` chooses which filter applies.
 
+#### Commit hooks
+
+A commit never skips the repository's commit hooks. In every step, the guard refuses a shell line with `git commit`
+and `--no-verify`, a unique prefix of it such as `--no-ver`, or `-n` alone or in a group of short options such as
+`-nm`. The words of a value option, such as the message of `-m -n`, do not count. Other `git commit` forms keep the
+decisions of the other rules.
+
+- The refusal names the rule. Its next action is to commit without the option and fix what the hook reports, or to
+  put the folder of a program that the hook needs before the command ("A `PATH` prefix").
+- A line that the reader cannot split is not judged by this rule; the other rules read it.
+- The `a_commit_never_skips_the_hooks` table in
+  [shell_environment.rs](../crates/adlc-paths/tests/it/shell_environment.rs) and the
+  `tool-before.*-no-verify-denied` vectors pin this rule.
+
+#### A `PATH` prefix
+
+A commit hook or a check can need a program that the agent's shell does not find first, such as a newer Bash in a
+package manager folder. So a shell command may start with a `PATH` prefix that adds folders for that one command:
+
+- `PATH=/folder:$PATH <command>`, also with `${PATH}` or with the value in double quotes;
+- `env PATH=/folder:$PATH <command>`.
+
+Each added folder is written as plain absolute text, without a variable, `~`, a glob, `.` or `..`. It exists, and it
+is outside the worktree, any `.git` folder, which holds the run folder, the harness's notes folder and the temporary
+folders (the system temporary folder, `/tmp` and `/var/tmp`). The agent can write in those folders. Then the guard
+judges `<command>` on its own, with every rule of the step. Folders are separated by `:`.
+
+- Any other `PATH` assignment at the start of a command keeps the decision of the other rules, such as the rule for
+  runners. When they deny it, the refusal names this rule and their reason, and its next action gives the allowed
+  form with a package manager folder.
+- The guard reads a prefix only at the start of the line, not in a later part of a command list.
+- `export PATH=…` and an assignment that sets `PATH` for the rest of the shell, such as `PATH=/folder:$PATH;`, are
+  not a prefix.
+- A prefix changes no step rule. `git commit --no-verify` stays refused in every step ("Commit hooks").
+- On Windows the guard reads no prefix.
+- The `a_path_prefix_adds_only_outside_folders` table in
+  [shell_environment.rs](../crates/adlc-paths/tests/it/shell_environment.rs) pins this rule.
+
 #### Read-only substitutions and loops
 
 The shell reader cannot read some lines, such as a line with `$(…)`. The guard then tries to prove that the line only
@@ -19232,10 +19738,15 @@ and its queue of notifications. The guard knows these tools from an exact list f
 | `claude-code` | `ToolSearch` | `query` (text) and, optionally, `max_results` (a whole number), and nothing else |
 | `claude-code` | `ReadNotifications` | None |
 | `claude-code` | `Monitor` | `ws` (an object with a `url` text and, optionally, `protocols`, a list of text) and, optionally, `description` (text) and `timeout_ms` (a number), and nothing else |
-| `opencode` | None | |
+| `opencode` | `openchamber` | `action` `wait.list` or `wait.stop` and, optionally, `parameters` (an object); or `action` `wait.start` and `parameters` with `source` `timer` and `args` `{"minutes": <whole number>}`, or `source` `pr` and `args` `{"url": <text>}`; and nothing else |
+| `opencode` | `openchamber_notify` | Optionally, `action` `notify.send`, and `parameters` (an object with only `title` and `body` texts and a `showWhenFocused` true or false), and nothing else |
 
 - A name matches only under its own harness, exactly, in the same letter case.
 - The arguments must have the listed shape. A call with any other shape is an unmapped tool.
+- A timer or pull request wait only wakes this session later, and a notification only shows text to the person. So
+  the agent can wait for a long check in any step without polling. A `script` wait or a wait of an extension runs
+  code later, so it is an unmapped tool. Other actions of the `openchamber` tool, such as
+  `session.send`, keep the rule of "Tools that run what the guard cannot read".
 - A harness read tool is a read in every step.
 - Other harness tools are not on the list. Examples are Claude Code's `ListAgents`, `TaskList` and `CronCreate`.
   They are unlisted tools ("Unlisted tools").
@@ -22342,6 +22853,8 @@ Plan approval records the Appendix checks (§4, "Appendix checks at build"). The
 - Known gap: an approval made by an older tool before the cutoff has no entry and counts as older.
 - A `time` that is not `YYYY-MM-DDTHH:MM:SSZ` is never before the cutoff.
 - The same rules apply to the plan approval that a config-only exception reads (§6).
+- The run keeps such a pull request a draft until the owner decides (§4, "Appendix checks at build"). The gate does
+  not read the draft state for this.
 
 #### Approval schema
 
@@ -23639,14 +24152,18 @@ only`.
 - The agent calls `done` again with the reply under the packet id in `judgeReplies`. On the command line,
   `done --judge-reply <id>=<file>` reads the reply from a file.
 - While the request waits, the step packet dispatches no builder. Its instruction says that a selection is pending.
-- A builder or planner subagent that holds the run cannot start a subagent. When its `done` gets a `judge-dispatch`
-  refusal with a `dispatch` for the open step, and the refusal leaves the run as it was, the core keeps the dispatch
+  A refused `done` does not offer a builder. A builder whose packet says to return gets no turn-end reminder.
+- A builder or planner subagent that holds the run cannot start a subagent. This includes a subagent that adopts the run
+  with the `done` call. When its `done` gets a `judge-dispatch` refusal with a `dispatch` for the open step, and the
+  refusal leaves the run as it was, the core keeps the dispatch and the subagent's session
   in `judge-handback.json` in the run folder. The refusal then has no `dispatch`, and its next action tells the
   subagent to return to the main agent. The subagent's packet tells it to return too. The main agent's next packet,
   while the run waits for the agent with no open question, holds the kept `dispatch`. Its instruction names the
   dispatch's role, tells the agent to dispatch the packet's `dispatch`, repeats the refusal's next action, and tells
-  the agent not to dispatch a builder or ask the owner. A `done` of the main agent removes the kept dispatch. This
-  holds for each such refusal of a subagent holder, the diff judge's too. A dispatch that comes after the step passed,
+  the agent not to dispatch a builder or ask the owner. A `done` of the main agent removes the kept dispatch. While
+  selection waits, the file keeps the subagent's session so a late turn end does not look like the judge's return. An
+  accepted selection removes the file. The hand-back holds for each such refusal of a subagent holder, the diff
+  judge's too. A dispatch that comes after the step passed,
   such as the model approver's, stays in the reply. When the core cannot save the kept dispatch, the refusal keeps it.
 
 **Narrowed commands.** `narrowedCommands` in the request lists, for each selected scope command, the command that
@@ -23820,7 +24337,12 @@ own rules.
   snapshot that the commands passed on, and each command with its reason and listed tests.
 - The core keeps it only when the commands left the tree as they found it, as for `build-baseline.json` ("Mutation:
   the build's test run as the classic baseline"). Every `build` check removes the record first.
-- A record that cannot be read, is not a regular file, or has another schema, binary or run base gives no selection.
+- A record that cannot be read, is not a regular file, or has another schema or run base gives no selection.
+- A record of another binary, such as after a core update, still gives the selection. A selection does not depend
+  on the binary, because the step checks each command again with the rules of a fresh reply (see below). Mutation
+  saves the change in `selection.binaryChanged` of `result.json`: the binary that kept the record (`kept`) and the
+  running binary (`running`). Without a change, the field is `null`. So a core update never makes mutation run a
+  broader command.
 
 **Reuse.** A later step compares the change snapshot now with the kept one:
 
@@ -23839,12 +24361,13 @@ own rules.
 **Mutation.** With a kept selection, the selection is the selected test command of mutation:
 
 - One command is the selected command. Several commands run as one chain: in plan order, and the chain stops at the
-  first command that does not pass. A chain has no single command that runs a test alone, so its mutants never stop
-  early ("Mutation: stopping at the first failed test").
+  first command that does not pass. A mutant run of the chain stops at its first failed test, and the test runs
+  alone with its own command ("Mutation: stopping at the first failed test").
 - The classic baseline reuses build's passing run of the same commands on the same tree ("Mutation: the build's test
   run as the classic baseline"). A chain is reused when build kept each of its commands, and its time is their sum.
   Otherwise the baseline runs the same commands.
 - The selected command matches no related form of a pack, so the mutants run it, and no nearest-package command runs.
+  Its commands can still give the mutants a switched build ("Mutation: switched build", "A kept related selection").
 - When the baseline fails, the step refuses with the failed tests ("The failed tests of a step"). It never starts a
   broader command.
 - `result.json` saves `selection`: the tree that `build` selected for (`selectedAt`), the source, `selection`, the
@@ -24435,6 +24958,8 @@ The core refuses the result with a next action when:
 - The rules file may hold one `code` query that captures `@code`. Its captures are the executable code that mutation
   expects mutants on (§6). It follows the same text-predicate limits as a rule query. Without it, every token outside
   a grammar extra is code.
+- The `code` query may also capture `@noswitch`. A `wrap` node inside such a capture gets no switch (§6, "Mutation:
+  switched build"). Such a node is still code.
 - The rules file may hold `switch`, a set of named **switch templates**. A rule names one template in its own
   `switch`, and its query then also captures `@wrap`: the node that the switch replaces. The node holds the target.
   - A template is one line of text. It holds `{id}`, and `{mutated}` and `{original}` once each. It may hold `{name}`
@@ -25674,7 +26199,7 @@ The human gates, in the order of the table, with the value of each level preset:
 |---|---|---|---|---|
 | `questions` | Planning questions | `person` | `policy` | `policy` |
 | `planApproval.unclear-request` | Plan approval for `unclear-request` | `person` | `policy` | `policy` |
-| `handover` | A handover to a person | `person` | `policy` | `policy` |
+| `handover` | A handover to a person. After planning, the core first retries a step itself, so this gate sees only the second try handover at a step (§7.2, "Rules for `done`: the automatic retry"). At `standard`, a step can thus get the core's retry and the policy's retry before a person decides | `person` | `policy` | `policy` |
 | `planApproval.sensitive-code` | Plan approval for `sensitive-code` | `person` | `person` | `grant` |
 | `planApproval.retroactive` | Plan approval for `retroactive` | `person` | `person` | `grant` |
 | `planApproval.existing-test-change` | None: `existing-test-change` asks for no plan approval. The key stays valid so older files parse | `person` | `person` | `grant` |
@@ -26188,6 +26713,9 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
   - `close-calls`: the planner asks only questions without a clear recommended answer. It records the other choices
     in the spec.
   - `every-choice`: the planner asks about each choice that the spec makes.
+  - The level also sets when the owner answers the planner questions in a run with `plan-approval`. With `default`,
+    the plan approval shows them with the recommended answers selected (§7.2, "Recommended answers"). With
+    `close-calls` or `every-choice`, the owner answers them at the `questions` step, before the plan approval.
 - `questions.agentAnswers`: `true` records the earlier answer of a question that the agent asked as the agent's answer,
   without the owner's confirmation. `false` asks the owner to confirm it (§4, "Questions the agent asked").
 - `notify.waiting`: turns on notifications, below.
@@ -26750,8 +27278,14 @@ place up to the open step differs.
 
 - `asked` in `state.json` maps each planning question id to the Unix milliseconds when the core first asked it.
 - Each answer holds `by` and `at`.
-  - `by` is `owner`, `away`, `eval`, `express`, `policy`, `proxy` or `agent`. Older state without `by` defaults to `owner`.
+  - `by` is `owner`, `away`, `eval`, `express`, `policy`, `proxy`, `agent` or `recommended`. Older state without `by`
+    defaults to `owner`.
   - `at` is in Unix milliseconds.
+- `auto_retried` lists the steps after planning where the core retried the first handover itself (§7.2, "Rules for
+  `done`: the automatic retry"). Older state without it stays readable.
+- `recommended_changes` lists the owner's other options for recommended answers in the change round, one line each.
+  `recommended_frozen` is `true` when the plan approval opened again after that round. Then the recommended answers
+  are final (§7.2, "Recommended answers"). Older state without them stays readable.
 - An answer may also have `reply`: the owner's own words, when they differ from the recorded answer. A number that
   picked an option keeps the submitted words when the agent sent no `reply`. Older state without `reply` stays
   readable.
@@ -26768,6 +27302,8 @@ The log records these answer events:
 |---|---|
 | `away-answer` | `ts`, `question`, `answer` and `setting` |
 | `away-answer-replaced` | The time, the question and the replacement answer |
+| `recommended-answer` | `ts`, `question` and `answer`: the recommended option that the core recorded (§7.2, "Recommended answers") |
+| `recommended-answer-replaced` | `ts`, `question` and `answer`: the owner's other option, which replaced a recommended answer |
 | `eval-answer` | `ts`, `moment`, `policy`, `question` and `answer`. An eval approval adds `commit` and `planCommit`. An eval waiver adds `waiver`, its commit |
 | `not-run-waived` | `ts`, `by` (`person`), `source` (`terminal`), `step`, `waived` (the digest of the waived statement) and `commit` |
 | `eval-stop` | `ts` and the terminal `stopped` record (§7.5) |
@@ -26777,6 +27313,8 @@ The log records these answer events:
   - For answers and stops, `interventions` is keyed by moment and policy.
   - For tool denials, it is keyed by `harness-question` and `deny`.
 - `owner-model` answers also record `cause`. `cause` is null on success.
+- The log also records `auto-retry` when the core retries a step itself: `ts`, `by` (`core`), `step`, `code`, `cause`
+  and `tries` (§7.2, "Rules for `done`: the automatic retry"). It is not an answer: no question is open.
 - A fallback stop names the cause in `stopped.reason`.
 
 #### Retroactive mode in the state
@@ -26982,6 +27520,8 @@ A `done` line has these fields:
   - Only older cores wrote `machine-wait`: their wait before a heavy step (§13). The current core writes no such
     phase. In those logs, no other phase counts that wait.
 - `commands`: one `{step, id, kind, ms, exit}` for each command that its check started or refused.
+  - A command that ran also has `key`: the first 12 hex digits of the 64-bit FNV-1a hash of its text after the secret
+    scrub. [`key`](../crates/adlc-packs/src/command/running.rs) computes it. It tells texts apart and holds no text.
   - `commands` holds at most 1000 entries. Above that, the line has `commandsDropped`.
   - `kind` is `test`, `check`, `static`, `format`, `baseline`, `mutant`, `syntax` or `other`.
   - `exit` is a code, `"signal"`, `"timeout"` or `"not-run"`.

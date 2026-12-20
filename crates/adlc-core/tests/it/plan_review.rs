@@ -560,7 +560,9 @@ fn team_review_refuses_default_and_divergent_branches_before_contacting_github()
 
 #[cfg(unix)]
 fn terminal(model: &Model, host: &pull_server::Server, args: &[&str], input: &str) -> String {
+    use adlc_conformance::terminal::{GroupDeadline, TERMINAL_DEADLINE};
     use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::process::CommandExt;
     use std::process::Stdio;
     let cli = cli(model, host);
     let mut tty = std::process::Command::new("script");
@@ -582,10 +584,12 @@ fn terminal(model: &Model, host: &pull_server::Server, args: &[&str], input: &st
         ]);
     }
     let mut child = tty
+        .process_group(0)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
+    let deadline = GroupDeadline::start(child.id(), TERMINAL_DEADLINE);
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = BufReader::new(child.stdout.take().unwrap());
     let mut output = Vec::new();
@@ -599,7 +603,9 @@ fn terminal(model: &Model, host: &pull_server::Server, args: &[&str], input: &st
         output.append(&mut line);
     }
     child.wait().unwrap();
-    String::from_utf8_lossy(&output).into()
+    let output: String = String::from_utf8_lossy(&output).into();
+    assert!(!deadline.passed(), "the core did not end in time: {output}");
+    output
 }
 
 #[cfg(unix)]

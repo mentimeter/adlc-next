@@ -41,6 +41,26 @@ struct Immediate {
     owner_fix: &'static str,
     retry: &'static str,
 }
+/// What a counted refusal did to the step's tries.
+enum Counted {
+    /// The tries are not used up: the refusal is saved for the agent.
+    Saved,
+    /// The tries ran out for the first time at a step after planning: the core gave the agent
+    /// new tries itself.
+    AutoRetried,
+    /// The tries ran out: the owner decides on the handover question with this id and text.
+    Handover(String, String),
+}
+
+/// The causes that get no automatic retry: a time-out that the same checks would repeat. More
+/// tries do not give the checks more time.
+const NO_AUTO_RETRY: [&str; 4] = [
+    adlc_packs::steps::TIMED_OUT_CAUSE,
+    "test-timed-out",
+    "environment-timed-out",
+    "budget-exhausted",
+];
+
 /// How many consecutive `done` calls may wait for dispatched output without spending a try.
 const WAIT_LIMIT: u32 = 10;
 /// How many plan-rules refusals with only new problems may add no try at one step.
@@ -725,7 +745,13 @@ impl Engine {
         if reply["decision"] == "allow" && matches!(tool, "task" | "subagent") {
             for run in runs.governing_runs() {
                 let dir = state::run_dir(&repo.common_dir, &run.run);
-                let _ = crate::dispatch_state::record_holder_start(&dir, session, tool);
+                let selecting = self.open_step(run, repo).is_some_and(|step| {
+                    crate::related_handoff::pending(&dir, step.id, run.open).unwrap_or(false)
+                        && crate::dispatch_wait::has_role(&dir, run.open, step.id, "judge")
+                });
+                if !selecting {
+                    let _ = crate::dispatch_state::record_holder_start(&dir, session, tool);
+                }
                 // A pre-review reviewer call counts while mutation runs (contract §6,
                 // "`mutation`: pre-review").
                 let _ = adlc_review::pre_review::record_call(&dir, &args.to_string());
@@ -974,6 +1000,9 @@ impl Engine {
         let Some(step) = self.open_step(st, repo) else {
             return;
         };
+        if crate::related_handoff::pending(dir, step.id, st.open).unwrap_or(false) {
+            return;
+        }
         let Some(hook) = step.dispatch else {
             return;
         };
@@ -1119,11 +1148,59 @@ impl Engine {
                 now_millis(),
             )),
         };
-        let handover = Self::count_refusal_unless(st, failure, free, || {
+        // Only a cause that the agent can fix may get an automatic retry. A refusal with an
+        // owner fix waits for the owner. So do a time-out that the same checks would repeat and
+        // a cause that waits for an owner decision, such as a red base (contract §7.2, "Rules for
+        // `done`: the automatic retry").
+        let cause = failure.facts.as_ref().and_then(|f| f.cause.clone());
+        let auto = failure.facts.as_ref().is_none_or(|f| f.owner_fix.is_none())
+            && cause.as_deref().is_none_or(|cause| {
+                !NO_AUTO_RETRY.contains(&cause) && !handover::OWNER_DECISIONS.contains(&cause)
+            })
+            && crate::owner_waits::after_planning(step);
+        // The state before this try, so a retry that the log does not record is not saved.
+        let before = auto.then(|| st.clone());
+        let counted = Self::count_refusal_unless(st, failure, free, auto, || {
             adlc_packs::changes::checkout_fingerprint_in(&repo.top, Some(&run_dir))
         });
-        let next = handover.map_or(next, |(id, text)| Self::handover_next(st, &id, &text));
+        let next = match counted {
+            Counted::Saved => next,
+            Counted::AutoRetried => {
+                if let Err(error) = Self::log_auto_retry(&run_dir, step, code, cause.as_deref()) {
+                    if let Some(before) = before {
+                        *st = before;
+                    }
+                    return Refusal::new(
+                        "state-io",
+                        format!("Cannot record the automatic retry in the run log: {error}."),
+                        "Make the run folder writable, then call done again.",
+                    );
+                }
+                format!("{next} {}", Self::auto_retry_note(step))
+            }
+            Counted::Handover(id, text) => Self::handover_next(st, &id, &text),
+        };
         Refusal::new(code, message, next)
+    }
+
+    /// What the agent reads after the core retried the step itself.
+    fn auto_retry_note(step: &str) -> String {
+        format!(
+            "The core gave you {FLAIL_LIMIT} more tries at step `{step}`. It did not ask the owner. If these tries also fail, the core asks the owner."
+        )
+    }
+
+    /// Records the automatic retry as an action of the core in the run log.
+    fn log_auto_retry(
+        run_dir: &Path,
+        step: &str,
+        code: &str,
+        cause: Option<&str>,
+    ) -> std::io::Result<()> {
+        state::append_log(
+            run_dir,
+            &json!({"ts":now_millis(),"event":"auto-retry","by":"core","step":step,"code":code,"cause":cause,"tries":FLAIL_LIMIT}),
+        )
     }
 
     /// The refusal after the core reverted a review fix, or the owner question when it could
@@ -1312,13 +1389,16 @@ impl Engine {
         new
     }
 
-    /// With `free`, the refusal is saved and starts new nudges, but adds no try.
+    /// With `free`, the refusal is saved and starts new nudges, but adds no try. With `auto`,
+    /// the first time that the tries at the step run out, the core gives the agent new tries
+    /// itself and opens no handover.
     fn count_refusal_unless(
         st: &mut RunState,
         mut failure: state::CountedRefusal,
         free: bool,
+        auto: bool,
         fingerprint: impl FnOnce() -> Option<String>,
-    ) -> Option<(String, String)> {
+    ) -> Counted {
         let state::CountedRefusal {
             step,
             message,
@@ -1344,7 +1424,19 @@ impl Engine {
                 failure.fingerprint = fingerprint();
             }
             st.counted_refusal = Some(failure);
-            return None;
+            return Counted::Saved;
+        }
+        if auto && st.auto_retried.insert(step.clone()) {
+            // The same reset as the owner's `retry`. The refusal stays saved, so a `done` on an
+            // unchanged checkout still hands over at once.
+            st.flail.remove(step);
+            st.waits.remove(step);
+            st.plan_problems.remove(step);
+            if failure.fingerprint.is_none() {
+                failure.fingerprint = fingerprint();
+            }
+            st.counted_refusal = Some(failure);
+            return Counted::AutoRetried;
         }
         let paths = next
             .ends_with(crate::statements::OUT_OF_SCOPE_NEXT)
@@ -1371,7 +1463,8 @@ impl Engine {
         if step == "test-first" && crate::test_command::missing(message) {
             st.test_command_recovery = true;
         }
-        Some(Self::open_handover(st, step, text))
+        let (id, text) = Self::open_handover(st, step, text);
+        Counted::Handover(id, text)
     }
 
     /// `done build` with the builder's report that a test outside the change fails. The core
@@ -1453,6 +1546,20 @@ impl Engine {
         if let Some(waits) = raised(&st.waits, &counted.waits) {
             st.waits.insert(step.to_string(), waits);
         }
+        // An automatic retry in the request stays: the run log already records it.
+        if counted.auto_retried.contains(step) && st.auto_retried.insert(step.to_string()) {
+            st.flail.remove(step);
+            st.waits.remove(step);
+            st.plan_problems.remove(step);
+            st.nudges.remove(step);
+            if let Some(refusal) = counted
+                .counted_refusal
+                .filter(|refusal| refusal.step == step)
+            {
+                st.counted_refusal = Some(refusal);
+            }
+            return;
+        }
         let Some(tries) = raised(&st.flail, &counted.flail) else {
             return;
         };
@@ -1480,14 +1587,17 @@ impl Engine {
         let id = format!("{HANDOVER_PREFIX}{step}");
         st.waiting_for = WaitingFor::Owner;
         st.questions.retain(|q| q.id != id);
-        st.questions.push(Question {
+        let question = Question {
             id: id.clone(),
             text: text.clone(),
             options: vec!["retry".into(), "stop".into()],
             recommended: None,
             reason: None,
             ..Default::default()
-        });
+        };
+        // The save checks the question again against the run's whole step list.
+        crate::owner_waits::check_handover(step, st, &question);
+        st.questions.push(question);
         (id, text)
     }
 
@@ -1553,14 +1663,23 @@ impl Engine {
                 crate::second_opinion_step::owner_only_next(step),
             ));
         }
+        let frozen = st.recommended_frozen;
         if st
             .answers
             .iter()
-            .any(|a| a.question == id && a.by == AnswerBy::Away)
+            .any(|a| a.question == id && a.by.replaceable(frozen))
         {
             let packet = self.replace_away_answer(st, repo, id, text, owner_words)?;
             st.counted_refusal = None;
             return Ok(packet);
+        }
+        if st
+            .answers
+            .iter()
+            .any(|a| a.question == id && a.by == AnswerBy::Recommended)
+            && !st.questions.iter().any(|q| q.id == id)
+        {
+            return Err(crate::recommended::final_refusal(id));
         }
         let Some(index) = st.questions.iter().position(|q| q.id == id) else {
             return Err(Refusal::new(
@@ -1672,14 +1791,24 @@ impl Engine {
             if st
                 .answers
                 .iter()
-                .any(|a| a.question == id && a.by == AnswerBy::Away)
+                .any(|a| a.question == id && a.by.replaceable(st.recommended_frozen))
             {
                 return Err(bad_request(
-                    &format!("Question `{id}` already has an away answer. Nothing was recorded."),
+                    &format!(
+                        "Question `{id}` already has an answer that the owner did not give. Nothing was recorded."
+                    ),
                     "Send that answer in its own answer call, then send the others as a batch.",
                 ));
             }
             let Some(question) = st.questions.iter().find(|q| q.id == id) else {
+                // A final recommended answer gets the same refusal as in a single answer.
+                if st
+                    .answers
+                    .iter()
+                    .any(|a| a.question == id && a.by == AnswerBy::Recommended)
+                {
+                    return Err(crate::recommended::final_refusal(id));
+                }
                 return Err(Refusal::new(
                     "unknown-question",
                     format!("There is no open question `{id}`. Nothing was recorded."),
@@ -1960,8 +2089,10 @@ impl Engine {
         // The ticket names who answered. The core's later sync writes `owner` only where
         // no decision exists yet.
         if (by == AnswerBy::Proxy
-            || matches!(by, AnswerBy::Away | AnswerBy::Eval | AnswerBy::Policy)
-                && question.recommended.is_some())
+            || matches!(
+                by,
+                AnswerBy::Away | AnswerBy::Eval | AnswerBy::Policy | AnswerBy::Recommended
+            ) && question.recommended.is_some())
             && self
                 .open_step(st, repo)
                 .is_some_and(|s| s.id == "questions")
@@ -2084,6 +2215,13 @@ impl Engine {
     }
 
     fn apply_questions(&self, st: &mut RunState, repo: &Repo, mut questions: Vec<Question>) {
+        // The plan approval opens again after the owner replaced a recommended answer: the
+        // other recommended answers are final (contract §7.2, "Recommended answers").
+        if !st.recommended_changes.is_empty()
+            && questions.iter().any(|q| q.id.starts_with("approval-"))
+        {
+            st.recommended_frozen = true;
+        }
         if questions.iter().any(|q| q.id.starts_with("approval-")) {
             questions.extend(crate::signals::not_run_at_approval(
                 repo,
@@ -2092,6 +2230,7 @@ impl Engine {
                 self.eval.is_some(),
             ));
         }
+        crate::owner_waits::check(&state::run_dir(&repo.common_dir, &st.run), st, &questions);
         for question in questions {
             if question.recommended.is_some()
                 && question.id != crate::test_command::QUESTION
@@ -2609,8 +2748,10 @@ fn asks_for_approval(args: &Value) -> bool {
 }
 
 /// The denial of a `question` call that asks for plan approval but is not the core's exact
-/// `approvalPrompt` call: a reworded question, other options or a second question (contract
-/// §8, "The approval prompt guard"). Such a prompt would sign nothing after the click.
+/// `approvalPrompt` call: a reworded question, other options, or a question that the core did
+/// not issue. The core's call has the approval question first, and the fields of the
+/// recommended answers can follow it (contract §8, "The approval prompt guard"). Such a prompt
+/// would sign nothing after the click.
 fn approval_question_denial<'a>(
     runs: &'a [RunState],
     repo: &Repo,
@@ -3206,7 +3347,8 @@ mod tests {
     #[test]
     fn a_failed_answer_leaves_no_half_applied_state_and_a_retry_succeeds() {
         let top = temp_repo("answer-rollback");
-        let engine = Engine::new(top.to_path_buf(), stubs());
+        // A link question belongs to planning.
+        let engine = Engine::new(top.to_path_buf(), crate::planning::table());
         let started =
             engine.handle(&json!({"op":"start","session":"s","request":"Synthetic change"}));
         assert_eq!(started["ok"], true, "{started}");
@@ -3418,6 +3560,204 @@ mod tests {
         )
     }
 
+    /// A run whose open step is `id`, after planning. With `approval`, the step table has
+    /// `plan-approval` before `id`. Without it, the table has a stub step before `id`.
+    fn after_plan(
+        repo: &Path,
+        approval: bool,
+        id: &'static str,
+        check: fn(&CheckCtx) -> Outcome,
+    ) -> (Engine, String) {
+        let step = |id, check| Step {
+            id,
+            instruction: "Answer, then call done.",
+            may_write: &[],
+            why: "Test hooks",
+            check,
+            dispatch: None,
+        };
+        crate::testutil::git(
+            repo,
+            &[
+                "commit",
+                "--quiet",
+                "--allow-empty",
+                "--no-gpg-sign",
+                "-m",
+                "Base",
+            ],
+        )
+        .unwrap();
+        let first = if approval {
+            "plan-approval"
+        } else {
+            "stub-one"
+        };
+        let engine = Engine::new(
+            repo.to_path_buf(),
+            StepTable::new(vec![step(first, passes_any), step(id, check)]).unwrap(),
+        );
+        let started = ask(&engine, "start", json!({"request":"Synthetic request"}));
+        let run = started["run"].as_str().unwrap();
+        let common = git::discover(repo).unwrap().common_dir;
+        let mut st = state::load(&common, run).unwrap();
+        st.open = 1;
+        state::save_atomic(&state::run_dir(&common, run), &st).unwrap();
+        (engine, run.to_string())
+    }
+
+    /// Uses up the open step's tries once, so the core gives the automatic retry. The next
+    /// tries that run out open the handover (contract §7.2, "Rules for `done`: the automatic
+    /// retry").
+    fn spend_the_automatic_retry(engine: &Engine) {
+        for _ in 0..FLAIL_LIMIT {
+            let reply = ask(engine, "done", json!({}));
+            assert_eq!(reply["ok"], false, "{reply}");
+        }
+        let packet = ask(engine, "next", json!({}));
+        assert_eq!(packet["waitingFor"], "agent", "{packet}");
+        assert!(packet["questions"].is_null(), "{packet}");
+        assert_eq!(ask(engine, "status", json!({}))["flail"]["count"], 0);
+    }
+
+    fn passes_any(_: &CheckCtx) -> Outcome {
+        Outcome::Pass
+    }
+
+    fn fails(_: &CheckCtx) -> Outcome {
+        Outcome::NotReady {
+            message: "Synthetic check failed.".into(),
+            next: "Fix the synthetic check, then call done.".into(),
+        }
+    }
+
+    fn needs_setup(_: &CheckCtx) -> Outcome {
+        Outcome::Setup {
+            message: "Tool `compiler` is missing.".into(),
+            next: "Install compiler, then call done.".into(),
+        }
+    }
+
+    fn push_fails(_: &CheckCtx) -> Outcome {
+        Outcome::Refused(Refusal::new(
+            "evidence",
+            "The core could not push the evidence refs.",
+            "Fix the remote, then call done.",
+        ))
+    }
+
+    fn budget_runs_out(_: &CheckCtx) -> Outcome {
+        adlc_packs::trace::cause("budget-exhausted");
+        Outcome::NotReady {
+            message: "The step time limit ran out before the checks finished.".into(),
+            next: "Call done again.".into(),
+        }
+    }
+
+    fn tests_time_out(_: &CheckCtx) -> Outcome {
+        adlc_packs::trace::cause("test-timed-out");
+        Outcome::NotReady {
+            message: "A test of this run ran until its own time limit.".into(),
+            next: "Fix the slow test, then call done.".into(),
+        }
+    }
+
+    /// Contract §7.2, "Rules for `done`: the automatic retry". Each row: the step, whether the
+    /// table has `plan-approval`, its check, and the replies in order. `d` is a `done` that
+    /// leaves the run with the agent, `H` a `done` that opens the handover, `t` and `T` the
+    /// same for a turn end, and `r` the owner's `retry`. Only the first handover that the
+    /// tries open at a step after planning is retried by the core, with or without
+    /// `plan-approval`.
+    #[test]
+    fn the_core_retries_only_the_first_try_handover_after_planning() {
+        type Row = (
+            &'static str,
+            &'static str,
+            bool,
+            fn(&CheckCtx) -> Outcome,
+            &'static str,
+            bool,
+        );
+        // (name, step, plan-approval, check, replies, retried by the core)
+        let rows: [Row; 9] = [
+            ("tries", "custom", true, fails, "dddddHrddH", true),
+            ("no-approval", "custom", false, fails, "dddddHrddH", true),
+            ("spent-reminders", "custom", true, fails, "tttTrtttT", false),
+            (
+                "unchanged-repeat",
+                "build",
+                true,
+                build_fails_and_counts,
+                "dHrdH",
+                false,
+            ),
+            ("setup", "custom", true, needs_setup, "ddHrddH", false),
+            ("owner-fix", "custom", true, push_fails, "ddHrddH", false),
+            ("immediate", "build", true, build_times_out, "HrH", false),
+            ("budget", "custom", true, budget_runs_out, "dHrdH", false),
+            (
+                "test-timeout",
+                "custom",
+                true,
+                tests_time_out,
+                "ddHrddH",
+                false,
+            ),
+        ];
+        for (name, id, approval, check, replies, retried) in rows {
+            let repo = temp_repo(&format!("auto-retry-{name}"));
+            let (engine, run) = after_plan(&repo, approval, id, check);
+            let common = git::discover(&repo).unwrap().common_dir;
+            let handover = format!("handover-{id}");
+            for (index, reply) in replies.chars().enumerate() {
+                let at = format!("{name} #{index} {reply}");
+                if reply == 'r' {
+                    let answered = ask(
+                        &engine,
+                        "answer",
+                        json!({"question":handover,"text":"retry"}),
+                    );
+                    assert_eq!(answered["waitingFor"], "agent", "{at}: {answered}");
+                    continue;
+                }
+                if reply.eq_ignore_ascii_case(&'t') {
+                    let ended = ask(
+                        &engine,
+                        "turn-ended",
+                        json!({"turnId":format!("turn-{index}")}),
+                    );
+                    assert_ne!(ended["ok"], false, "{at}: {ended}");
+                } else {
+                    let done = ask(&engine, "done", json!({}));
+                    assert_eq!(done["ok"], false, "{at}: {done}");
+                }
+                let packet = ask(&engine, "next", json!({}));
+                if matches!(reply, 'H' | 'T') {
+                    assert_eq!(packet["waitingFor"], "owner", "{at}: {packet}");
+                    assert_eq!(packet["questions"][0]["id"], handover, "{at}: {packet}");
+                } else {
+                    assert_eq!(packet["waitingFor"], "agent", "{at}: {packet}");
+                    assert!(packet["questions"].is_null(), "{at}: {packet}");
+                }
+            }
+            let st = state::load(&common, &run).unwrap();
+            assert_eq!(st.auto_retried.contains(id), retried, "{name}");
+            let log =
+                std::fs::read_to_string(state::run_dir(&common, &run).join("log.jsonl")).unwrap();
+            let logged: Vec<Value> = log
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .filter(|event| event["event"] == "auto-retry")
+                .collect();
+            assert_eq!(logged.len(), usize::from(retried), "{name}: {log}");
+            if let Some(event) = logged.first() {
+                assert_eq!(event["by"], "core", "{name}: {event}");
+                assert_eq!(event["step"], id, "{name}: {event}");
+                assert_eq!(event["tries"], FLAIL_LIMIT, "{name}: {event}");
+            }
+        }
+    }
+
     fn refuses_config(_: &CheckCtx) -> Outcome {
         Outcome::Refused(Refusal::new(
             "config",
@@ -3433,6 +3773,7 @@ mod tests {
         let started = ask(&engine, "start", json!({"request":"Synthetic request"}));
         let run = started["run"].as_str().unwrap().to_string();
         let repo = git::discover(&top).unwrap();
+        spend_the_automatic_retry(&engine);
         for count in 1..=FLAIL_LIMIT {
             let reply = ask(&engine, "done", json!({}));
             assert_eq!(reply["refusal"]["code"], "config", "{reply}");
@@ -4041,6 +4382,8 @@ mod tests {
         let repo = temp_repo("engine-mutation-keeps-count");
         let engine = custom(&repo, progressing);
         ask(&engine, "start", json!({"request":"x"}));
+        std::fs::write(repo.join("count-try"), "yes").unwrap();
+        spend_the_automatic_retry(&engine);
         for (counted, count) in [(true, 1), (false, 1), (true, 2), (true, 3)] {
             if counted {
                 std::fs::write(repo.join("count-try"), "yes").unwrap();
@@ -4132,6 +4475,7 @@ mod tests {
         let repo = temp_repo("engine-fresh-tries");
         let engine = engine(&repo);
         ask(&engine, "start", json!({"request":"x"}));
+        spend_the_automatic_retry(&engine);
         for round in 0..2 {
             for count in 1..=FLAIL_LIMIT {
                 let reply = ask(&engine, "done", json!({}));

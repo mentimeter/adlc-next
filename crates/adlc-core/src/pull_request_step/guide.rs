@@ -424,6 +424,8 @@ fn join_footer(sections: &str, stats: &str) -> String {
 }
 
 /// Add the core's footer without changing the author's text or exceeding the host's limit.
+/// `checks` are the Appendix checks that the owner decides on (contract §4, "Appendix checks at
+/// build").
 pub(crate) fn body_with_footer(
     top: &Path,
     dir: &Path,
@@ -431,6 +433,7 @@ pub(crate) fn body_with_footer(
     certified: Option<&str>,
     author: &str,
     kept: bool,
+    checks: &[crate::build_steps::HeldCheck],
 ) -> Result<String, Refusal> {
     use super::{follow_ups, footer_summary};
     use adlc_review::findings::Severity;
@@ -439,7 +442,7 @@ pub(crate) fn body_with_footer(
     let groups = crate::review_findings::grouped(dir);
     let stats = run_stats_block(top, dir, run);
     let with_footer = |sections: &str| follow_ups::apply(author, &join_footer(sections, &stats));
-    let full = with_footer(&follow_ups::sections(top, &groups, certified, None));
+    let full = with_footer(&follow_ups::sections(top, &groups, checks, certified, None));
     if full.len() <= MAX_DESCRIPTION_BYTES {
         return Ok(full);
     }
@@ -451,18 +454,25 @@ pub(crate) fn body_with_footer(
             || "the run's review records".into(),
             |url| format!("[the run record]({url})"),
         );
-    let compact = |summaries: &BTreeMap<String, footer_summary::Shortened>| {
+    let compact_with = |checks, summaries: &BTreeMap<String, footer_summary::Shortened>| {
         with_footer(&follow_ups::sections(
             top,
             &groups,
+            checks,
             certified,
             Some((&record, summaries)),
         ))
     };
+    let compact =
+        |summaries: &BTreeMap<String, footer_summary::Shortened>| compact_with(checks, summaries);
     let without_low = compact(&BTreeMap::new());
     if without_low.len() <= MAX_DESCRIPTION_BYTES {
         return Ok(without_low);
     }
+    // The changed checks are never shortened. When the body fits without them, they make it
+    // too long, and shorter findings do not help.
+    let checks_too_long =
+        !checks.is_empty() && compact_with(&[], &BTreeMap::new()).len() <= MAX_DESCRIPTION_BYTES;
 
     let entries: Vec<_> = groups
         .iter()
@@ -480,10 +490,15 @@ pub(crate) fn body_with_footer(
                 body.len()
             )
         };
+        let cause = if checks_too_long {
+            " The Appendix checks that changed after the plan approval make it too long."
+        } else {
+            ""
+        };
         Refusal::new(
             code,
             format!(
-                "`description-size`: {detail} The limit is {MAX_DESCRIPTION_BYTES} bytes. The full findings remain in the run's review records."
+                "`description-size`: {detail} The limit is {MAX_DESCRIPTION_BYTES} bytes.{cause} The full findings remain in the run's review records."
             ),
             if kept || footer_bytes > MAX_DESCRIPTION_BYTES {
                 "Ask the owner how to proceed."
@@ -492,6 +507,9 @@ pub(crate) fn body_with_footer(
             },
         )
     };
+    if checks_too_long {
+        return Err(refusal("pull-request-description", &without_low));
+    }
     if let Some(summaries) = footer_summary::read(dir, &entries) {
         let shortened = compact(&summaries);
         return if shortened.len() <= MAX_DESCRIPTION_BYTES {
@@ -536,7 +554,16 @@ pub(crate) fn save_description(
     // An agent that starts from the open description may copy the core's footer block. The
     // core drops it and writes its own.
     let text = &super::follow_ups::strip(text);
-    let full = body_with_footer(top, dir, run, facts.certified.as_deref(), text, false)?;
+    let checks = crate::build_steps::held_checks_in(top, dir, run);
+    let full = body_with_footer(
+        top,
+        dir,
+        run,
+        facts.certified.as_deref(),
+        text,
+        false,
+        &checks,
+    )?;
     let mut report = body::check(&full, &facts.rules());
     if let Some(problem) = body::core_sections_problem(text) {
         report.refusals.insert(0, problem);

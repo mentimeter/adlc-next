@@ -125,7 +125,24 @@ fn builder_handover_refusal_tells_the_builder_to_return_to_the_main_agent() {
     register_builder_child(&s, &engine);
     let child = builder_request(&engine, "child-builder", "next");
     assert_eq!(child["step"], "test-first", "{child}");
-    // Tries 1 and 2 refuse without opening a handover; the builder keeps working.
+    // The first set of tries ends in the automatic retry. It opens no handover, so the
+    // builder keeps working.
+    for attempt in 1..=3 {
+        let refused = builder_request(&engine, "child-builder", "done");
+        assert_eq!(refused["ok"], false, "try {attempt}: {refused}");
+        assert!(
+            !refused["refusal"]["next"]
+                .as_str()
+                .unwrap()
+                .starts_with("Return to the main agent now"),
+            "try {attempt} should not hand back early: {refused}"
+        );
+    }
+    assert_eq!(
+        crate::support::auto_retries(&s.top, &s.run, "test-first"),
+        1
+    );
+    // Tries 1 and 2 of the next set refuse without opening a handover; the builder keeps working.
     for attempt in 1..=2 {
         let refused = builder_request(&engine, "child-builder", "done");
         assert_eq!(refused["ok"], false, "try {attempt}: {refused}");

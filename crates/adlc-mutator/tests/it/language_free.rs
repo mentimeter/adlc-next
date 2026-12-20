@@ -55,6 +55,7 @@ fn engine_and_pack_loader_have_no_language_specific_code() {
         support::root().join("crates/adlc-packs/src/mutation/incremental.rs"),
         support::root().join("crates/adlc-packs/src/mutation/coverage.rs"),
         support::root().join("crates/adlc-packs/src/mutation/switched.rs"),
+        support::root().join("crates/adlc-packs/src/mutation/kept_switch.rs"),
         support::root().join("crates/adlc-packs/build.rs"),
     ]);
     for file in files {

@@ -337,13 +337,19 @@ fn decision_lines(entry: &Unfixed) -> String {
     .collect()
 }
 
+/// The hint for the Appendix checks that changed after the plan approval: the owner's three
+/// choices (contract §4, "Appendix checks at build").
+const CHECK_HINT: &str = "To keep a changed check as it is now, mark the pull request ready. To make it part of the plan, approve a revised plan. To build with the approved checks, start a new run.";
+
 /// The sections for the run's findings, each as `## title`, its entries and a hint line, with a
-/// blank line between sections. Empty when the run has no such finding. `certified` is the
-/// certified commit that the links point at. The design changes for the owner come first, in
-/// their own section, then each group.
+/// blank line between sections. Empty when the run has no such finding and no changed check.
+/// `certified` is the certified commit that the links point at. The design changes and the
+/// Appendix checks that changed after the plan approval (`checks`) come first, in their own
+/// section, then each group.
 pub(crate) fn sections(
     top: &Path,
     groups: &[(Group, Vec<(&'static str, Unfixed)>)],
+    checks: &[crate::build_steps::HeldCheck],
     certified: Option<&str>,
     compact: Option<(&str, &BTreeMap<String, Shortened>)>,
 ) -> String {
@@ -367,11 +373,13 @@ pub(crate) fn sections(
         .collect();
     let mut sections = Vec::new();
     for (part, entries) in &parts {
-        let Some((_, first)) = entries.first() else {
+        // Only the section for the owner lists the changed checks.
+        let checks = if part.is_none() { checks } else { &[] };
+        if entries.is_empty() && checks.is_empty() {
             continue;
-        };
+        }
         let group = part.unwrap_or(Group::NotFixed);
-        let counts = SUMMARY_ORDER
+        let mut counts = SUMMARY_ORDER
             .into_iter()
             .filter_map(|severity| {
                 let count = entries
@@ -385,8 +393,13 @@ pub(crate) fn sections(
                 let (emoji, name) = label.split_once(' ')?;
                 Some(format!("{emoji} {count} {name}"))
             })
-            .collect::<Vec<_>>()
-            .join(", ");
+            .collect::<Vec<_>>();
+        match checks.len() {
+            0 => {}
+            1 => counts.push("1 changed check".into()),
+            count => counts.push(format!("{count} changed checks")),
+        }
+        let counts = counts.join(", ");
         let prefix = if sections.is_empty() { "🧭 " } else { "" };
         let heading = part.map_or(DECISION_TITLE, title);
         let mut section =
@@ -406,6 +419,13 @@ pub(crate) fn sections(
             section.push('\n');
             section.push_str(&decision_lines(entry));
         }
+        // A changed check always keeps its line: the owner decides on it.
+        for check in checks {
+            section.push_str(&format!(
+                "- **Changed check:** {}\n",
+                plain(&full_line(&check.line))
+            ));
+        }
         if let Some((record, _)) = compact {
             let notice = match (omitted, shortened) {
                 (true, true) => "Low finding text is omitted. Other findings are shortened.",
@@ -417,14 +437,23 @@ pub(crate) fn sections(
                 section.push_str(&format!("\n{notice} See {record} for the full text.\n"));
             }
         }
-        let hint = match part {
-            None => format!(
-                "To keep the change as built, mark the pull request ready. To fix it inside the approved plan, ask your agent to \"fix {}\". To change the approved plan, start a new run.",
-                first.id
-            ),
-            Some(_) => format!(
+        let first = entries.first().map(|(_, entry)| entry.id.as_str());
+        let hint = match (part, first) {
+            (None, first) => {
+                let mut hints = Vec::new();
+                if let Some(first) = first {
+                    hints.push(format!(
+                        "To keep the change as built, mark the pull request ready. To fix it inside the approved plan, ask your agent to \"fix {first}\". To change the approved plan, start a new run."
+                    ));
+                }
+                if !checks.is_empty() {
+                    hints.push(CHECK_HINT.to_owned());
+                }
+                hints.join(" ")
+            }
+            (Some(_), first) => format!(
                 "To act on a follow-up, ask your agent to \"fix {}\".",
-                first.id
+                first.unwrap_or_default()
             ),
         };
         section.push_str(&format!("\n</details>\n\n<small>{hint}</small>\n"));
@@ -434,23 +463,33 @@ pub(crate) fn sections(
 }
 
 /// The sentence of the `pull-request` instruction about the core's sections, or `None` when the
-/// run has no finding that it does not fix.
-pub(crate) fn instruction(dir: &Path) -> Option<String> {
+/// run has no finding that it does not fix and no held Appendix check (`checks`).
+pub(crate) fn instruction(dir: &Path, checks: bool) -> Option<String> {
     let ids = crate::review_findings::ids(dir);
-    let decision = if crate::review_findings::decision_ids(dir).is_empty() {
+    if ids.is_empty() {
+        return checks.then(|| {
+            format!(
+                " The core lists the Appendix checks that changed after the plan approval in the description, in the section \"{DECISION_TITLE}\". Do not write that section or list the checks yourself. The length rules skip it."
+            )
+        });
+    }
+    let decision = if crate::review_findings::decision_ids(dir).is_empty() && !checks {
         String::new()
     } else {
         format!("\"{DECISION_TITLE}\", ")
     };
-    (!ids.is_empty()).then(|| {
-        format!(
-            " The core adds the review findings that the run did not fix ({}) to the description, in the sections {decision}\"{}\", \"{}\" and \"{}\". Do not write those sections or list the findings yourself. The length rules skip them.",
-            ids.join(", "),
-            title(Group::NotFixed),
-            title(Group::Disputed),
-            title(Group::FollowUp)
-        )
-    })
+    let what = if checks {
+        " and the Appendix checks that changed after the plan approval"
+    } else {
+        ""
+    };
+    Some(format!(
+        " The core adds the review findings that the run did not fix ({}){what} to the description, in the sections {decision}\"{}\", \"{}\" and \"{}\". Do not write those sections or list the findings yourself. The length rules skip them.",
+        ids.join(", "),
+        title(Group::NotFixed),
+        title(Group::Disputed),
+        title(Group::FollowUp)
+    ))
 }
 
 /// The hidden line that opens the core's footer block.
@@ -745,7 +784,7 @@ mod tests {
             hint("R1"),
         );
         let groups = crate::review_findings::grouped(&dir);
-        assert_eq!(sections(top, &groups, Some(&certified), None), want);
+        assert_eq!(sections(top, &groups, &[], Some(&certified), None), want);
 
         // The sections pass the description check and add nothing to its word budgets.
         let text = "A reader asked for retries.\n\n- Retry three times.\n";
@@ -768,12 +807,60 @@ mod tests {
         );
         assert_eq!(apply(text, ""), text);
         // Without a certified commit, an entry is plain text.
-        let plain_text = sections(top, &groups, None, None);
+        let plain_text = sections(top, &groups, &[], None, None);
         assert!(
             plain_text.contains("- **R1** (🟡 low) src/a.rs:8: Name the \\*limit\\*.\n"),
             "{plain_text}"
         );
         assert!(!plain_text.contains("https://"), "{plain_text}");
+
+        // An Appendix check that changed after the plan approval joins the section for the
+        // owner, after the design changes, with its own hint. Its text is plain.
+        let check = crate::build_steps::HeldCheck {
+            line:
+                "Check 1 changed after the owner approved the plan. The approved check is `true`."
+                    .into(),
+            key: "check 1: a".into(),
+        };
+        let line = "- **Changed check:** Check 1 changed after the owner approved the plan. The approved check is \\`true\\`.\n";
+        let check_hint = format!("<small>{CHECK_HINT}</small>");
+        let both = sections(
+            top,
+            &groups,
+            std::slice::from_ref(&check),
+            Some(&certified),
+            None,
+        );
+        let (owner, rest) = both.split_once("\n## ADLC: not fixed").unwrap();
+        assert!(
+            owner.starts_with("## 🧭 ADLC: needs your decision\n\n<details><summary>ADLC: needs your decision (🔴 1 high, 1 changed check)</summary>\n\n- **R8** "),
+            "{owner}"
+        );
+        assert!(
+            owner.contains(&format!(
+                "Consequence: A &lt;queue&gt; and a migration.\n{line}\n</details>"
+            )),
+            "{owner}"
+        );
+        assert!(
+            owner.ends_with(&format!("start a new run. {CHECK_HINT}</small>\n")),
+            "{owner}"
+        );
+        assert_eq!(want.split_once("\n## ADLC: not fixed").unwrap().1, rest);
+        // Without findings, the changed checks still get the section.
+        let only = sections(top, &[], &[check.clone(), check], Some(&certified), None);
+        assert_eq!(
+            only,
+            format!(
+                "## 🧭 ADLC: needs your decision\n\n<details><summary>ADLC: needs your decision (2 changed checks)</summary>\n\n{line}{line}\n</details>\n\n{check_hint}\n"
+            )
+        );
+        let report = super::super::body::check(&apply(text, &only), &Default::default());
+        assert_eq!(
+            (report.refusals, report.notices),
+            (vec![], vec![]),
+            "{only}"
+        );
     }
 
     #[test]
@@ -822,6 +909,7 @@ mod tests {
         let footer = sections(
             Path::new("."),
             &crate::review_findings::grouped(&dir),
+            &[],
             None,
             None,
         );

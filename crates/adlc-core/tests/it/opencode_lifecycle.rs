@@ -374,7 +374,6 @@ fn uninstall_with_a_different_opencode_config_does_not_prompt_on_a_terminal() {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn interactive_npm_uninstall_only_removes_a_matching_nested_package() {
-    use std::io::Write;
     use std::os::unix::fs::symlink;
 
     let node = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
@@ -476,23 +475,19 @@ esac
             );
             command.args(["-q", "-e", "-c", &quoted, "/dev/null"]);
         }
-        let mut child = command
+        command
             .env_clear()
             .env("HOME", &bed.root)
             .env("XDG_CONFIG_HOME", bed.root.join("config"))
             .env("PATH", bed.root.join("bin"))
             .env("NPM_LOG", &log)
             .env("NPM_ROOT", &global)
-            .current_dir(&bed.root)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut stdin = child.stdin.take().unwrap();
-        stdin.write_all(b"y\n").unwrap();
-        let output = child.wait_with_output().unwrap();
-        drop(stdin);
+            .current_dir(&bed.root);
+        let output = adlc_conformance::terminal::output_with_open_stdin(
+            &mut command,
+            b"y\n",
+            adlc_conformance::terminal::TERMINAL_DEADLINE,
+        );
         let text = format!(
             "{} {}",
             String::from_utf8_lossy(&output.stdout),
@@ -726,20 +721,14 @@ esac
         .env("SHELL", "/bin/sh")
         .env("ASSET", &asset)
         .env("ASSETS", &assets)
-        .env("REAL_BINARY", &bed.binary)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = command.spawn().unwrap();
-    {
-        use std::io::Write;
-        let mut stdin = child.stdin.take().unwrap();
-        stdin.write_all(b"y\n").unwrap();
-        // Keep stdin open until the child ends, so script does not see EOF early.
-        let output = child.wait_with_output().unwrap();
-        drop(stdin);
-        check_disabled_update(&bed, &installed, shim, output);
-    }
+        .env("REAL_BINARY", &bed.binary);
+    // Keep stdin open until the child ends, so script does not see EOF early.
+    let output = adlc_conformance::terminal::output_with_open_stdin(
+        &mut command,
+        b"y\n",
+        adlc_conformance::terminal::TERMINAL_DEADLINE,
+    );
+    check_disabled_update(&bed, &installed, shim, output);
 }
 
 #[cfg(unix)]

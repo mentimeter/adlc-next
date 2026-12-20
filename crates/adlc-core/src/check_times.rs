@@ -10,11 +10,65 @@ use std::path::{Path, PathBuf};
 pub(crate) const FILE: &str = "check-times.json";
 const SCHEMA: &str = "adlc.check-times/1";
 /// The most check times kept for one step. Older ones drop first.
-const PER_STEP: usize = 5;
+const PER_STEP: usize = 15;
 /// The most steps that the record keeps. A new step beyond this limit is not recorded.
 const STEPS: usize = 50;
 /// The most bytes that a reader loads. A larger record counts as unreadable.
-const READ_LIMIT: u64 = 64 * 1024;
+const READ_LIMIT: u64 = 256 * 1024;
+/// The most command keys that one check time keeps. Later ones drop.
+const COMMANDS: usize = 12;
+
+/// One kept check time.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Time {
+    pub ms: u64,
+    /// The check started on a busy machine (see [`crate::host_load::busy_before_check`]).
+    pub busy: bool,
+    /// The keys of the commands that the check ran, oldest first (see
+    /// [`adlc_packs::command::running::key`]).
+    pub commands: Vec<String>,
+}
+
+impl Time {
+    /// A kept time: a plain number, or an object with `ms` and optional `busy` and `commands`.
+    fn parse(value: &Value) -> Option<Self> {
+        match value {
+            Value::Object(time) => Some(Self {
+                ms: time.get("ms")?.as_u64()?,
+                busy: time.get("busy") == Some(&Value::Bool(true)),
+                commands: time
+                    .get("commands")
+                    .and_then(Value::as_array)
+                    .map(|keys| {
+                        keys.iter()
+                            .filter_map(|key| key.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            }),
+            value => Some(Self {
+                ms: value.as_u64()?,
+                ..Self::default()
+            }),
+        }
+    }
+
+    /// A plain time is a number, so an older core still reads it.
+    fn to_json(&self) -> Value {
+        if !self.busy && self.commands.is_empty() {
+            return json!(self.ms);
+        }
+        let mut time = json!({"ms": self.ms});
+        if self.busy {
+            time["busy"] = json!(true);
+        }
+        if !self.commands.is_empty() {
+            let keys = &self.commands[..self.commands.len().min(COMMANDS)];
+            time["commands"] = json!(keys);
+        }
+        time
+    }
+}
 /// The most run logs, newest first, that a new record takes its first times from.
 const SEED_LOGS: usize = 20;
 
@@ -51,7 +105,7 @@ fn read(path: &Path) -> Option<Map<String, Value>> {
 /// [`SEED_LOGS`] run logs of the repository, the newest last. A `done` passes when its accepted
 /// reply opens another step or finishes the run. Its check time is the `check` phase of its line.
 fn seed(common_dir: &Path) -> Map<String, Value> {
-    let mut found: Vec<(u64, String, u64)> = Vec::new();
+    let mut found: Vec<(u64, String, Time)> = Vec::new();
     for entries in crate::stats::newest_logs(common_dir).take(SEED_LOGS) {
         let mut current: Option<String> = None;
         for entry in &entries {
@@ -69,7 +123,21 @@ fn seed(common_dir: &Path) -> Map<String, Value> {
                 && let (Some(ts), Some(ms)) =
                     (entry["ts"].as_u64(), entry["phases"]["check"].as_u64())
             {
-                found.push((ts, step.to_owned(), ms));
+                let commands = entry["commands"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|command| command["key"].as_str().map(str::to_owned))
+                    .collect();
+                found.push((
+                    ts,
+                    step.to_owned(),
+                    Time {
+                        ms,
+                        busy: false,
+                        commands,
+                    },
+                ));
             }
             if let Some(next) = next {
                 current = Some(next.to_owned());
@@ -78,7 +146,7 @@ fn seed(common_dir: &Path) -> Map<String, Value> {
     }
     found.sort_by_key(|(ts, _, _)| *ts);
     let mut steps = Map::new();
-    for (_, step, ms) in found {
+    for (_, step, time) in found {
         if !steps.contains_key(&step) && steps.len() >= STEPS {
             continue;
         }
@@ -87,7 +155,7 @@ fn seed(common_dir: &Path) -> Map<String, Value> {
             .or_insert_with(|| json!([]))
             .as_array_mut()
         {
-            list.push(json!(ms));
+            list.push(time.to_json());
             let extra = list.len().saturating_sub(PER_STEP);
             list.drain(..extra);
         }
@@ -99,7 +167,21 @@ fn seed(common_dir: &Path) -> Map<String, Value> {
 /// the check took while the machine was busy (see [`crate::host_load::busy_before_check`]). A new
 /// record starts with the times of earlier runs (see [`seed`]). Best effort: two runs that
 /// record at the same time can lose one of the two times.
+#[cfg(test)]
 pub(crate) fn record(run_dir: &Path, step: &str, ms: u64, busy: bool) {
+    record_time(
+        run_dir,
+        step,
+        &Time {
+            ms,
+            busy,
+            commands: Vec::new(),
+        },
+    );
+}
+
+/// Adds `time`, a passing check of `step`, to the record, as [`record`] does.
+pub(crate) fn record_time(run_dir: &Path, step: &str, time: &Time) {
     let Some(path) = path(run_dir) else {
         return;
     };
@@ -125,39 +207,54 @@ pub(crate) fn record(run_dir: &Path, step: &str, ms: u64, busy: bool) {
     let Some(list) = times.as_array_mut() else {
         return;
     };
-    list.push(if busy {
-        json!({"ms": ms, "busy": true})
-    } else {
-        json!(ms)
-    });
+    list.push(time.to_json());
     let extra = list.len().saturating_sub(PER_STEP);
     list.drain(..extra);
     let record = json!({"schema": SCHEMA, "steps": steps});
     let _ = adlc_evidence::write_atomic(&path, record.to_string().as_bytes());
 }
 
-/// The estimate for a running check of `step` that has run for `elapsed_ms`: the median of the
-/// recorded times of that step, and the time left until it. The times of a busy machine count
-/// only when the step has no other time. `None` without a recorded time.
+#[cfg(test)]
 pub(crate) fn estimate(run_dir: &Path, step: &str, elapsed_ms: u64) -> Option<Value> {
+    estimate_for(run_dir, step, elapsed_ms, &[])
+}
+
+/// The estimate for a running check of `step` that has run for `elapsed_ms` and has run or
+/// runs the commands with the keys `running`: the median of the chosen recorded times of that
+/// step, and the time left until it. `None` without a recorded time.
+///
+/// - The chosen times share the most commands with `running`. Without a shared command, all
+///   times count. `sameCommands` gives the count of shared commands when it is above zero.
+/// - Of those, the times of a busy machine count only when no other time is left.
+pub(crate) fn estimate_for(
+    run_dir: &Path,
+    step: &str,
+    elapsed_ms: u64,
+    running: &[String],
+) -> Option<Value> {
     let steps = read(&path(run_dir)?)?;
-    let kept: Vec<(u64, bool)> = steps
+    let mut kept: Vec<(Time, usize)> = steps
         .get(step)?
         .as_array()?
         .iter()
-        .filter_map(|time| match time {
-            Value::Object(time) if time.get("busy") == Some(&Value::Bool(true)) => {
-                Some((time.get("ms")?.as_u64()?, true))
-            }
-            Value::Object(time) => Some((time.get("ms")?.as_u64()?, false)),
-            time => Some((time.as_u64()?, false)),
+        .filter_map(Time::parse)
+        .map(|time| {
+            let shared = running
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .filter(|key| time.commands.contains(key))
+                .count();
+            (time, shared)
         })
         .collect();
-    let quiet = kept.iter().any(|(_, busy)| !busy);
+    let same = kept.iter().map(|(_, shared)| *shared).max().unwrap_or(0);
+    kept.retain(|(_, shared)| *shared == same);
+    let quiet = kept.iter().any(|(time, _)| !time.busy);
     let mut times: Vec<u64> = kept
         .into_iter()
-        .filter(|(_, busy)| !quiet || !busy)
-        .map(|(ms, _)| ms)
+        .filter(|(time, _)| !quiet || !time.busy)
+        .map(|(time, _)| time.ms)
         .collect();
     if times.is_empty() {
         return None;
@@ -170,11 +267,15 @@ pub(crate) fn estimate(run_dir: &Path, step: &str, elapsed_ms: u64) -> Option<Va
     } else {
         times[middle]
     };
-    Some(json!({
+    let mut estimate = json!({
         "ms": ms,
         "leftMs": ms.saturating_sub(elapsed_ms),
         "samples": times.len(),
-    }))
+    });
+    if same > 0 {
+        estimate["sameCommands"] = json!(same);
+    }
+    Some(estimate)
 }
 
 #[cfg(test)]
@@ -224,11 +325,14 @@ mod tests {
                 0,
                 json!({"ms":u64::MAX,"leftMs":u64::MAX,"samples":2}),
             ),
-            // Only the last five times count.
+            // Only the last fifteen times count.
             (
-                vec![9_000, 9_000, 9_000, 10, 20, 30, 40, 50],
+                [9_000; 3]
+                    .into_iter()
+                    .chain((1..=15).map(|n| n * 10))
+                    .collect(),
                 0,
-                json!({"ms":30,"leftMs":30,"samples":5}),
+                json!({"ms":80,"leftMs":80,"samples":15}),
             ),
         ] {
             let (_scratch, dir) = run_dir("median");
@@ -324,7 +428,11 @@ mod tests {
                 Some(9),
             ),
             line(3, "done", json!({"ok": true, "step": "build"}), Some(8)),
-            line(4, "done", json!({"ok": true, "step": "review"}), Some(70)),
+            {
+                let mut pass = line(4, "done", json!({"ok": true, "step": "review"}), Some(70));
+                pass["commands"] = json!([{"id": "t", "key": "abc"}, {"id": "s"}]);
+                pass
+            },
             // A pass without a check time adds nothing.
             line(5, "done", json!({"ok": true, "step": "build"}), None),
             line(6, "done", json!({"ok": true, "step": "review"}), Some(90)),
@@ -344,10 +452,72 @@ mod tests {
         record(&dir, "review", 10, false);
         assert_eq!(estimate(&dir, "build", 0).unwrap()["samples"], 2);
         assert_eq!(estimate(&dir, "build", 0).unwrap()["ms"], 80);
+        // The keys of the log lines carry over.
+        let keyed = estimate_for(&dir, "build", 0, &["abc".to_string()]).unwrap();
+        assert_eq!(
+            (keyed["ms"].as_u64(), keyed["sameCommands"].as_u64()),
+            (Some(70), Some(1))
+        );
         assert_eq!(estimate(&dir, "review", 0).unwrap()["samples"], 2);
         assert_eq!(estimate(&dir, "review", 0).unwrap()["ms"], 25);
         // A record that exists takes no more times from the logs.
         record(&dir, "review", 10, false);
         assert_eq!(estimate(&dir, "review", 0).unwrap()["samples"], 3);
+    }
+
+    #[test]
+    fn the_estimate_prefers_earlier_checks_that_ran_the_same_commands() {
+        let keys =
+            |names: &[&str]| -> Vec<String> { names.iter().map(|n| n.to_string()).collect() };
+        // Earlier builds: a small test selection twice, a large one twice, one busy large one,
+        // and one time from before keys.
+        let kept = [
+            (100, false, keys(&["fmt", "small"])),
+            (120, false, keys(&["fmt", "small"])),
+            (900, false, keys(&["fmt", "large"])),
+            (1100, false, keys(&["fmt", "large"])),
+            (5000, true, keys(&["fmt", "large"])),
+            (500, false, keys(&[])),
+        ];
+        // (name, commands of the running check, expected ms, expected sameCommands)
+        for (name, running, ms, same) in [
+            ("no command yet", keys(&[]), 500, None),
+            ("a command no check ran", keys(&["other"]), 500, None),
+            (
+                "a command that all keyed checks ran",
+                keys(&["fmt"]),
+                510,
+                Some(1),
+            ),
+            ("the small selection", keys(&["fmt", "small"]), 110, Some(2)),
+            (
+                "the large selection, busy time left out",
+                keys(&["fmt", "large"]),
+                1000,
+                Some(2),
+            ),
+            (
+                "a repeated key counts once",
+                keys(&["small", "small"]),
+                110,
+                Some(1),
+            ),
+        ] {
+            let (_scratch, dir) = run_dir("same");
+            for (ms, busy, commands) in &kept {
+                record_time(
+                    &dir,
+                    "build",
+                    &Time {
+                        ms: *ms,
+                        busy: *busy,
+                        commands: commands.clone(),
+                    },
+                );
+            }
+            let got = estimate_for(&dir, "build", 0, &running).unwrap();
+            assert_eq!(got["ms"], ms, "{name}");
+            assert_eq!(got["sameCommands"].as_u64(), same, "{name}");
+        }
     }
 }

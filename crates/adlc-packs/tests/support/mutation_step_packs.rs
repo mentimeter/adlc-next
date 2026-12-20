@@ -27,6 +27,13 @@ struct Scenario {
     scratch: Scratch,
     state: PathBuf,
 }
+/// A run's switched copy is in the system temp folder, outside the scratch folder, so the
+/// scenario removes it as a stopped run does.
+impl Drop for Scenario {
+    fn drop(&mut self) {
+        crate::mutation::switched_folder::remove(&self.state);
+    }
+}
 impl Scenario {
     fn new(mixed: bool) -> Self {
         Self::with_test(mixed, None)
@@ -1515,7 +1522,7 @@ fn mutation_runs_the_kept_related_selection_and_never_a_broader_command() {
     // Each row: the case, the selected commands, the change after build, whether mutation
     // passes, whether its baseline is build's run, and the `selection` that it records.
     type Case<'a> = (&'a str, &'a [&'a str], Change, bool, bool, Option<&'a str>);
-    let cases: [Case; 5] = [
+    let cases: [Case; 6] = [
         (
             "one command on the same tree",
             &["one"],
@@ -1548,6 +1555,21 @@ fn mutation_runs_the_kept_related_selection_and_never_a_broader_command() {
                 fs::write(top.join(".git/red"), "fail").unwrap();
             },
             false,
+            false,
+            Some("same tree"),
+        ),
+        (
+            "a core update after build",
+            &["one", "two"],
+            |_, state| {
+                let path = state.join(crate::related_selection::FILE);
+                let mut kept: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                kept["binaryVersion"] = json!("0.0.1+older");
+                fs::write(&path, kept.to_string()).unwrap();
+                // Build's run was of the older core, so the step runs the baseline itself.
+                fs::remove_file(state.join("build-baseline.json")).unwrap();
+            },
+            true,
             false,
             Some("same tree"),
         ),
@@ -1704,6 +1726,24 @@ fn main() {
                     "{case}"
                 );
                 assert!(report["selectionUnavailable"].is_null(), "{case}: {report}");
+                // A core update keeps the selection and names both binaries.
+                assert_eq!(
+                    report["selection"]["binaryChanged"]["kept"].as_str(),
+                    (case == "a core update after build").then_some("0.0.1+older"),
+                    "{case}: {report}"
+                );
+                // The commands are no Cargo commands, so no mutant has a switch form, and the
+                // result says why.
+                assert_eq!(
+                    report["switched"]["status"], "unavailable",
+                    "{case}: {report}"
+                );
+                assert!(
+                    report["switched"]["note"].as_str().is_some_and(|note| note
+                        .starts_with("no mutated file has a switch form: ")
+                        && note.contains("does not start with the runner of the pack")),
+                    "{case}: {report}"
+                );
                 let record = crate::steps::take_step_tests(&scenario.state, "mutation").unwrap();
                 assert_eq!(
                     record["baseline"],
@@ -1937,6 +1977,8 @@ fn carry_requires_unchanged_inputs_and_an_added_test_file() {
         "append",
         "unchanged",
         "no addition",
+        "edit, kill by another file",
+        "edit, kill by the edited file",
     ] {
         let fixture = DeadlineScenario::new();
         let top = &fixture.scenario.scratch.path;
@@ -1958,6 +2000,17 @@ fn carry_requires_unchanged_inputs_and_an_added_test_file() {
             "append" => fs::write(earlier_path, format!("{earlier}\n// a comment\n")).unwrap(),
             "unchanged" => {}
             "no addition" => cached["key"] = json!("stale-key"),
+            // A Rust test file has no test-name globs, so it can be a helper that the tests of
+            // other files use. After its edit, no kill carries over, whatever its killing file.
+            "edit, kill by another file" | "edit, kill by the edited file" => {
+                fs::write(earlier_path, format!("{earlier}\n// a comment\n")).unwrap();
+                let killer = if change.ends_with("another file") {
+                    "tests/added.rs"
+                } else {
+                    "tests/passing.rs"
+                };
+                cached["mutants"][0]["killingFile"] = json!({"file": killer});
+            }
             _ => unreachable!(),
         }
         if change != "no addition" {
@@ -1985,16 +2038,9 @@ fn carry_requires_unchanged_inputs_and_an_added_test_file() {
         );
         let mutant = &result["mutants"][0];
         assert_eq!(mutant["outcome"], "killed", "{change}");
-        assert_eq!(
-            mutant["carried"] == true,
-            change == "unchanged",
-            "{change}: {mutant}"
-        );
-        assert_eq!(
-            mutant["ms"] == 543_210,
-            change == "unchanged",
-            "{change}: {mutant}"
-        );
+        let carried = change == "unchanged";
+        assert_eq!(mutant["carried"] == true, carried, "{change}: {mutant}");
+        assert_eq!(mutant["ms"] == 543_210, carried, "{change}: {mutant}");
     }
 }
 

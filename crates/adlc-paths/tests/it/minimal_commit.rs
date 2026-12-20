@@ -80,6 +80,9 @@ fn minimal_refuses_protected_paths_and_unreadable_commit_forms() {
         "git commit -m x -- tests",
         "git add .git/config",
         "git commit -m x -- .git/config",
+        // A commit never skips the repository's hooks.
+        "git commit --no-verify -m x",
+        "git commit -n -m x",
     ] {
         assert!(
             matches!(check(&ctx, command), Decision::Deny { .. }),
@@ -90,7 +93,6 @@ fn minimal_refuses_protected_paths_and_unreadable_commit_forms() {
     for command in [
         "git add a.md || git commit -m x",
         "git commit --amend -m x",
-        "git commit --no-verify -m x",
         "git add -A",
         "git -C . commit -m x",
         r"git add a\.md",

@@ -147,6 +147,79 @@ impl Switched {
         }
     }
 
+    /// The fixture with build's kept related selection of `parts`, each the runner and
+    /// `run` with the words of one part. The selection is a chain when it has several parts.
+    /// Build keeps no test run, so a classic baseline would run in the step.
+    fn kept(parts: &[&str]) -> Self {
+        let mut fixture = Self::new();
+        let top = fixture.scenario.scratch.path.clone();
+        let program = fixture
+            .home
+            .path
+            .canonicalize()
+            .unwrap()
+            .join(format!("helper{}", std::env::consts::EXE_SUFFIX));
+        let configured = format!("{} run", program.display());
+        fs::write(
+            top.join(".adlc/config.json"),
+            json!({"test":{"command":configured,"selection":"related"}}).to_string(),
+        )
+        .unwrap();
+        for args in [
+            vec!["add", ".adlc/config.json"],
+            vec![
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--quiet",
+                "-m",
+                "Related selection",
+            ],
+        ] {
+            assert!(
+                adlc_conformance::test_env::git()
+                    .args(args)
+                    .current_dir(&top)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        changes::record_base(&top, &fixture.scenario.state).unwrap();
+        let plan = crate::related_plan::Plan {
+            tree: adlc_evidence::subject(&top, "HEAD", None).unwrap().git_tree,
+            commands: parts
+                .iter()
+                .map(|words| crate::related_plan::PlannedCommand {
+                    command: format!("{configured} {words}"),
+                    reason: "Covers the changed rule".into(),
+                    tests: vec![crate::related_plan::PlannedTest {
+                        path: "tests/new.rs".into(),
+                        name: None,
+                    }],
+                })
+                .collect(),
+            uncertainty: None,
+        };
+        assert_eq!(
+            crate::steps::build_selected(&fixture.scenario.ctx(), &plan),
+            Verdict::Pass
+        );
+        let _ = fs::remove_file(fixture.scenario.state.join("build-baseline.json"));
+        let _ = fs::remove_file(fixture.home.path.join("calls"));
+        // The parts select the package with `--scoped`, as Cargo does with `-p`.
+        fixture.pack.mutation.related[0].options = Some(manifest::RelatedOptions {
+            keep: vec![],
+            select: vec!["--scoped".into()],
+            select_all: vec![],
+        });
+        fixture
+    }
+
     fn check(&self) -> Verdict {
         check_with_packs(
             &self.scenario.ctx(),
@@ -317,24 +390,78 @@ fn classic_baselines(calls: &[String]) -> usize {
         .count()
 }
 
+/// Each row: the case, and the fixture. The kept selections are chains of parts that test
+/// the package of the mutated file, so their switched build joins the parts.
 #[test]
 fn a_call_whose_switched_build_decides_every_mutant_runs_no_classic_baseline() {
-    let fixture = Switched::new();
-    assert_eq!(fixture.check(), Verdict::Pass);
+    // Each row also names how many runs on the builder's tree it has: the related baseline
+    // of a related form, and none for a kept selection.
+    type Row = (&'static str, fn() -> Switched, usize);
+    let rows: [Row; 2] = [
+        ("a related form", Switched::new, 1),
+        (
+            "a kept related selection of two parts",
+            || {
+                Switched::kept(&[
+                    "--scoped shipping --unit checks -- checks",
+                    "--scoped shipping --unit checks -- other",
+                ])
+            },
+            0,
+        ),
+    ];
+    for (case, fixture, tree_runs) in rows {
+        let fixture = fixture();
+        decides_every_mutant_without_a_classic_baseline(case, &fixture, tree_runs);
+    }
+}
+
+fn decides_every_mutant_without_a_classic_baseline(
+    case: &str,
+    fixture: &Switched,
+    tree_runs: usize,
+) {
+    assert_eq!(fixture.check(), Verdict::Pass, "{case}");
     let report = fixture.scenario.report();
     let mutants = report["mutants"].as_array().unwrap();
     assert!(!mutants.is_empty());
     for mutant in mutants {
-        assert_eq!(mutant["outcome"], "killed", "{mutant}");
-        assert_eq!(mutant["path"], "switch", "{mutant}");
+        assert_eq!(mutant["outcome"], "killed", "{case}: {mutant}");
+        assert_eq!(mutant["path"], "switch", "{case}: {mutant}");
     }
     // No classic baseline and no mutant in the source. The mutants had the provisional
     // limit of the baseline on the switched copy.
     let calls = fixture.calls();
-    assert_eq!(classic_baselines(&calls), 0, "{calls:?}");
+    assert_eq!(classic_baselines(&calls), 0, "{case}: {calls:?}");
     assert!(!calls.iter().any(|call| call.starts_with("tree-mutant|")));
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| call.starts_with("tree|"))
+            .count(),
+        tree_runs,
+        "{case}: {calls:?}"
+    );
     assert!(report["baselineMs"].is_null(), "{report}");
     assert!(report["passedTests"].is_null(), "{report}");
+    if report["selection"].is_object() {
+        // The switched build joins the parts: the package, then every name filter.
+        let full = report["switched"]["commands"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>();
+        assert_eq!(full.len(), 1, "{case}: {full:?}");
+        assert!(
+            full[0].ends_with(" run --scoped shipping -- checks other"),
+            "{case}: {full:?}"
+        );
+        // Each mutant keeps the selected chain as its full command.
+        for mutant in mutants {
+            assert_eq!(mutant["command"], report["testCommand"], "{case}: {mutant}");
+        }
+    }
     let switched = report["switchedBaselineMs"].as_u64().unwrap();
     for mutant in mutants {
         assert_eq!(

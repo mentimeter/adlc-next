@@ -588,19 +588,9 @@ fn run_selector_resolves_handle_code_folder_and_refuses_ambiguous() {
 
 #[cfg(unix)]
 fn terminal_output(mut command: std::process::Command) -> std::process::Output {
-    use std::process::Stdio;
-
-    let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    use adlc_conformance::terminal::{TERMINAL_DEADLINE, output_with_open_stdin};
     // Keep stdin open so script does not echo EOF into the terminal output.
-    let stdin = child.stdin.take().unwrap();
-    let output = child.wait_with_output().unwrap();
-    drop(stdin);
-    output
+    output_with_open_stdin(&mut command, b"", TERMINAL_DEADLINE)
 }
 
 #[cfg(unix)]
@@ -1191,7 +1181,6 @@ esac
             args: &[&str],
             input: &str,
         ) -> Option<Output> {
-            use std::io::Write;
             if adlc_conformance::test_env::skip_without_program(
                 "terminal check",
                 "script",
@@ -1215,17 +1204,11 @@ esac
                 }
             }
             command.env("TERM", "dumb");
-            let mut child = command
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap();
-            let mut stdin = child.stdin.take().unwrap();
-            stdin.write_all(input.as_bytes()).unwrap();
-            let output = child.wait_with_output().unwrap();
-            drop(stdin);
-            Some(output)
+            Some(adlc_conformance::terminal::output_with_open_stdin(
+                &mut command,
+                input.as_bytes(),
+                adlc_conformance::terminal::TERMINAL_DEADLINE,
+            ))
         }
 
         fn log(&self) -> String {
@@ -1613,7 +1596,7 @@ esac
             );
             let output = if on_terminal {
                 let Some(output) = bed.run_on_terminal(&args, "") else {
-                    continue;
+                    return;
                 };
                 output
             } else {

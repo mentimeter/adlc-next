@@ -218,8 +218,6 @@ fn mutation_rebuild_contract(
         for step in ["static-checks", "mutation"] {
             let mut packet = ask("done", json!({}));
             if not_run_second_opinion && packet["step"] == "plan-approval" {
-                use std::io::Write;
-                use std::process::Stdio;
                 let mut command = core::isolated_command("script");
                 command
                     .current_dir(&repo.0)
@@ -242,18 +240,11 @@ fn mutation_rebuild_contract(
                         .env("ADLC_TEST_BIN", &bin)
                         .env("ADLC_TEST_RUN", run);
                 }
-                let mut child = command
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .spawn()
-                    .unwrap();
-                let mut stdin = child.stdin.take().unwrap();
-                stdin.write_all(b"approve\n").unwrap();
-                stdin.flush().unwrap();
-                child.wait().unwrap();
-                drop(stdin);
-                let output = child.wait_with_output().unwrap();
+                let output = adlc_conformance::terminal::output_with_open_stdin(
+                    &mut command,
+                    b"approve\n",
+                    adlc_conformance::terminal::TERMINAL_DEADLINE,
+                );
                 assert!(output.status.success(), "{output:?}");
                 packet = ask("done", json!({}));
                 if packet["step"] == "build" {

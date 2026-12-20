@@ -163,6 +163,38 @@ pub(crate) fn failed_run(command: &str, limits: &Limits, took: Duration, exit: E
 }
 
 pub(crate) fn command(limits: &Limits, took: Duration, exit: Option<Exit>) {
+    record_command(limits, None, took, exit);
+}
+
+/// Records a command that ran, with the key of its text (see
+/// [`crate::command::running::key`]). The trace never holds the text itself.
+pub(crate) fn command_ran(limits: &Limits, text: &str, took: Duration, exit: Exit) {
+    record_command(
+        limits,
+        Some(crate::command::running::key(text)),
+        took,
+        Some(exit),
+    );
+}
+
+/// The keys of the commands that this request has run so far, oldest first.
+pub fn command_keys() -> Vec<String> {
+    ACTIVE.with(|active| {
+        active
+            .borrow()
+            .as_ref()
+            .map(|trace| {
+                trace
+                    .commands
+                    .iter()
+                    .filter_map(|command| command["key"].as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+}
+
+fn record_command(limits: &Limits, key: Option<String>, took: Duration, exit: Option<Exit>) {
     ACTIVE.with(|active| {
         let mut active = active.borrow_mut();
         let Some(trace) = active.as_mut() else { return };
@@ -176,9 +208,13 @@ pub(crate) fn command(limits: &Limits, took: Duration, exit: Option<Exit>) {
             Some(Exit::TimedOut) => json!("timeout"),
             None => json!("not-run"),
         };
-        trace.commands.push(json!({
+        let mut command = json!({
             "id": limits.id, "kind": limits.kind.as_str(),
             "ms": took.as_millis().min(u64::MAX as u128) as u64, "exit": exit
-        }));
+        });
+        if let Some(key) = key {
+            command["key"] = json!(key);
+        }
+        trace.commands.push(command);
     });
 }

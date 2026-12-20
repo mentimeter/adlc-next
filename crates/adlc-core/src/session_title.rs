@@ -281,8 +281,11 @@ pub(crate) fn root_title(label: &str, open: Open, end: Option<End>) -> String {
                 state.push_str(SEP);
                 state.push_str(wait.text());
             } else if let Some(check) = open.check {
-                state.push_str(SEP);
-                state.push_str(check);
+                let check = without_phase_name(&state, check);
+                if !check.is_empty() {
+                    state.push_str(SEP);
+                    state.push_str(check);
+                }
             } else if open.step == Some("pull-request") {
                 state.push_str(SEP);
                 state.push_str("Opening the PR");
@@ -301,6 +304,19 @@ pub(crate) fn root_title(label: &str, open: Open, end: Option<End>) -> String {
         prefix
     } else {
         with_label(&format!("{prefix}{SEP}"), detail, "")
+    }
+}
+
+/// The check without a first part that repeats the phase name: `P4 Build` with `Build · Test`
+/// shows as `P4 Build · Test`.
+fn without_phase_name<'a>(phase: &str, check: &'a str) -> &'a str {
+    let Some((_, name)) = phase.split_once(' ') else {
+        return check;
+    };
+    match check.strip_prefix(name) {
+        Some("") => "",
+        Some(rest) => rest.strip_prefix(SEP).unwrap_or(check),
+        None => check,
     }
 }
 
@@ -538,6 +554,30 @@ mod tests {
                 checking("mutation", "Mutation 4/14"),
                 None,
                 "#242 · P4 Build · Mutation 4/14 · Export rows",
+            ),
+            (
+                issue,
+                checking("build", "Build · Test · 0/1 targets finished"),
+                None,
+                "#242 · P4 Build · Test · 0/1 targets finished · Export rows",
+            ),
+            (
+                issue,
+                checking("build", "Build"),
+                None,
+                "#242 · P4 Build · Export rows",
+            ),
+            (
+                issue,
+                checking("build", "Builder · Test"),
+                None,
+                "#242 · P4 Build · Builder · Test · Export rows",
+            ),
+            (
+                issue,
+                checking("stub-one", "Stub one · Test"),
+                None,
+                "#242 · stub-one · Stub one · Test · Export rows",
             ),
             (
                 "Export rows",

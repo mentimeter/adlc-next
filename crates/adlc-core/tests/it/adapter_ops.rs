@@ -899,7 +899,12 @@ fn spent_away_binding_error_names_the_owner_repair_step() {
     let (mut model, run, _) = support::planning::waiting_away("spent-away-binding", "5m");
     let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
     let path = dir.join("state.json");
-    std::fs::write(dir.join("step-table.json"), r#"{"steps":["build"]}"#).unwrap();
+    // A table without a name is no known table. Its steps keep the open step `questions`.
+    std::fs::write(
+        dir.join("step-table.json"),
+        r#"{"steps":["plan","questions","plan-approval"]}"#,
+    )
+    .unwrap();
     for count in 1..=adlc_core::engine::adapter::NUDGE_LIMIT {
         let reply = model.one(Call::send("turn-ended"));
         assert!(
@@ -1009,7 +1014,12 @@ fn away_error_on_scheduled_wake_is_silent_and_preserves_nudge_budget() {
     let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     state["nudges"]["questions"] = json!(1);
     std::fs::write(&path, state.to_string()).unwrap();
-    std::fs::write(dir.join("step-table.json"), r#"{"steps":["build"]}"#).unwrap();
+    // A table without a name is no known table. Its steps keep the open step `questions`.
+    std::fs::write(
+        dir.join("step-table.json"),
+        r#"{"steps":["plan","questions","plan-approval"]}"#,
+    )
+    .unwrap();
     let reply = model.one(Call::send_with("turn-ended", json!({"wake":true})));
     assert!(reply["nudge"].is_null(), "{reply}");
     let state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -1379,11 +1389,16 @@ fn turn_ended_keeps_old_behaviour_when_away_is_off_or_irrelevant() {
             if setting == "broken" {
                 "{".to_string()
             } else {
-                json!({"owner":{"away":setting}}).to_string()
+                support::planning::asking_first(json!({"owner":{"away":setting}}))
             },
         )]);
         // A mismatched table used to be irrelevant to a silent owner wait.
-        std::fs::write(dir.join("step-table.json"), r#"{"steps":["build"]}"#).unwrap();
+        // A table without a name is no known table. Its steps keep the open step `questions`.
+        std::fs::write(
+            dir.join("step-table.json"),
+            r#"{"steps":["plan","questions","plan-approval"]}"#,
+        )
+        .unwrap();
         for wake in [false, true] {
             let reply = model.one(Call::send_with("turn-ended", json!({"wake":wake})));
             assert_eq!(reply["ok"], true, "{reply}");

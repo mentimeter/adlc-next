@@ -410,6 +410,12 @@ fn check_line_vectors_run_at_planning_stages() {
                 .collect();
             fs::write(path, ticket.to_string()).unwrap();
         }
+        if let Some(scope) = case.value.get("scope") {
+            let path = dir.join("ticket.json");
+            let mut ticket: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            ticket["scope"] = scope.clone();
+            fs::write(path, ticket.to_string()).unwrap();
+        }
         if let Some(ignore) = case.value.get("ignore").and_then(Value::as_str) {
             fs::write(repo.0.join(".gitignore"), ignore).unwrap();
             if let Some(path) = case.value.get("tracked").and_then(Value::as_str) {
@@ -425,6 +431,11 @@ fn check_line_vectors_run_at_planning_stages() {
             "repeated" => format!("Check {k} runs the same command as Check "),
             "ignored" => format!("### Changes names `{}`, but git ignores", case.str("path")),
             "evidence-only" => "Every check is a pull-request evidence check.".into(),
+            "file-only" => format!("Check {k} only lists or tests "),
+            "evidence-path" => format!(
+                "The plan names `{}`, a path in a folder for evidence files.",
+                case.str("path")
+            ),
             _ => format!("### Changes names `{}`,", case.str("path")),
         };
         // The reason that the refusal names for a near-miss check line.
@@ -457,6 +468,22 @@ fn check_line_vectors_run_at_planning_stages() {
                 }
                 ("ignored", _, Err(CheckError::Problems(problems))) => {
                     problems.iter().any(|p| p.message.starts_with(&expected(0)))
+                }
+                // The refusal names the check line and the next action.
+                ("file-only", Some(n), Err(CheckError::Problems(problems))) => {
+                    problems.iter().any(|p| {
+                        p.message.starts_with(&expected(n))
+                            && p.line.is_some()
+                            && p.next.starts_with(&format!("Replace Check {n}: `"))
+                    })
+                }
+                // The refusal names the place of the path and the next action.
+                ("evidence-path", _, Err(CheckError::Problems(problems))) => {
+                    problems.iter().any(|p| {
+                        p.message.starts_with(&expected(0))
+                            && p.next.contains(case.str("path"))
+                            && (p.file == "ticket.json" || p.line.is_some())
+                    })
                 }
                 ("uncovered", _, Err(CheckError::Problems(problems))) => {
                     let named = problems

@@ -126,10 +126,13 @@ impl Scenario {
         scenario
     }
     pub fn ask(&mut self, op: &str, extra: Value) -> Value {
+        self.ask_as("builder-scenario", op, extra)
+    }
+    pub fn ask_as(&mut self, session: &str, op: &str, extra: Value) -> Value {
         self.sent += 1;
         let mut request = extra;
         request["id"] = json!(self.sent.to_string());
-        request["session"] = json!("builder-scenario");
+        request["session"] = json!(session);
         request["op"] = json!(op);
         self.serve
             .ask(&request.to_string(), Duration::from_secs(90))

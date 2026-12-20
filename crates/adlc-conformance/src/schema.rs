@@ -414,6 +414,8 @@ pub const SPECS: &[Spec] = &[
             opt("tracked", Ty::NonEmptyStr),
             // The ticket's signal ids. Without it, the ticket names `behavior-change`.
             opt("signals", Ty::StrList),
+            // The ticket's scope. Without it, the fixture's scope stays.
+            opt("scope", Ty::StrList),
             req(
                 "expect",
                 Ty::OneOf(&[
@@ -423,11 +425,14 @@ pub const SPECS: &[Spec] = &[
                     "uncovered",
                     "ignored",
                     "evidence-only",
+                    "file-only",
+                    "evidence-path",
                 ]),
             ),
             // The outcome that has no usable check line, or the check that repeats a command.
             opt("outcome", Ty::Count),
-            // The file under `### Changes` that no check covers, or that git ignores.
+            // The file under `### Changes` that no check covers, or that git ignores, or the
+            // evidence path that the plan names.
             opt("path", Ty::NonEmptyStr),
             // Why the line that starts like the missing outcome's check line is prose.
             opt(
@@ -452,10 +457,10 @@ pub const SPECS: &[Spec] = &[
                 return Err("only a missing check names a near miss".into());
             }
             match (expect, outcome, path) {
-                ("missing" | "repeated", Some(1 | 2), false)
-                | ("uncovered" | "ignored", None, true)
+                ("missing" | "repeated" | "file-only", Some(1 | 2), false)
+                | ("uncovered" | "ignored" | "evidence-path", None, true)
                 | ("accept" | "evidence-only", None, false) => Ok(()),
-                _ => Err("a missing or repeated check names outcome 1 or 2; an uncovered or ignored file names its path; an acceptance or an evidence-only refusal names neither".into()),
+                _ => Err("a missing, repeated or file-only check names outcome 1 or 2; an uncovered, ignored or evidence file names its path; an acceptance or an evidence-only refusal names neither".into()),
             }
         },
     },
@@ -528,6 +533,52 @@ pub const SPECS: &[Spec] = &[
                 ],
                 "expect",
             )
+        },
+    },
+    Spec {
+        file: "run-state/post-plan-owner-waits.jsonl",
+        id_prefix: "post-plan-owner-waits.",
+        fields: &[
+            // `question` checks one question id; `state` checks one saved run state.
+            req("kind", Ty::OneOf(&["question", "state"])),
+            // `question` only: the list entry that the sample matches. Only allowed rows have
+            // one, and together they name every entry of the list.
+            opt("pattern", Ty::NonEmptyStr),
+            // `question` only: the question id.
+            opt("sample", Ty::Str),
+            // The run's step list.
+            req("steps", Ty::StrList),
+            // The open step's index. A `question` row without it is at a step after planning
+            // that the row does not name.
+            opt("open", Ty::Count),
+            // `state` only: the run status, the wait state and the ids of the open questions.
+            opt("status", Ty::OneOf(&["open", "finished", "stopped"])),
+            opt(
+                "waitingFor",
+                Ty::OneOf(&["agent", "owner", "ci", "engineer"]),
+            ),
+            opt("questions", Ty::StrList),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            let question = v["kind"] == "question";
+            for (field, wanted) in [
+                ("sample", question),
+                ("status", !question),
+                ("waitingFor", !question),
+                ("questions", !question),
+            ] {
+                if v.get(field).is_some() != wanted {
+                    return Err(format!("{field} does not fit kind {}", v["kind"]));
+                }
+            }
+            if !question && v.get("open").is_none() {
+                return Err("a state row needs open".into());
+            }
+            if v.get("pattern").is_some() && !(question && v["expect"]["allowed"] == true) {
+                return Err("pattern is only for an allowed question".into());
+            }
+            check_fields(&v["expect"], &[req("allowed", Ty::Bool)], "expect")
         },
     },
     Spec {
@@ -992,7 +1043,14 @@ pub const SPECS: &[Spec] = &[
                         opt("reply", Ty::Str),
                         req(
                             "by",
-                            Ty::OneOf(&["owner", "away", "eval", "express", "policy"]),
+                            Ty::OneOf(&[
+                                "owner",
+                                "away",
+                                "eval",
+                                "express",
+                                "policy",
+                                "recommended",
+                            ]),
                         ),
                         req("at", Ty::Count),
                     ],
@@ -1029,7 +1087,14 @@ pub const SPECS: &[Spec] = &[
                         ),
                         req(
                             "source",
-                            Ty::OneOf(&["owner", "away", "express", "policy", "agent"]),
+                            Ty::OneOf(&[
+                                "owner",
+                                "away",
+                                "express",
+                                "policy",
+                                "agent",
+                                "recommended",
+                            ]),
                         ),
                         opt("question", Ty::Str),
                         opt("options", Ty::StrList),

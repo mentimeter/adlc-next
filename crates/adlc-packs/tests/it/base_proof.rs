@@ -923,7 +923,7 @@ fn test_first_base_tree_missing_ignored_tool_is_a_counted_failure() {
         write(&s.top, ".git/info/exclude", "/node_modules/\n");
         write(&s.top, tool, "installed only in the checkout");
         s.change();
-        let error = steps::test_first_on_base(&s.ctx(), &s.base, false).unwrap_err();
+        let error = steps::test_first_on_base(&s.ctx(), &s.base, &s.base, false).unwrap_err();
         assert_eq!(error.code(), "not-ready", "{name}: {error}");
         assert_eq!(error.cause, Some(cause), "{name}: {error}");
         if cause == "base-proof-no-test-ran" {
@@ -933,6 +933,58 @@ fn test_first_base_tree_missing_ignored_tool_is_a_counted_failure() {
                 "{error}"
             );
             assert!(!error.next.contains("ebase"), "{error}");
+        }
+    }
+}
+
+#[test]
+fn late_test_first_checks_inline_tests_after_the_build_boundary() {
+    for (name, boundary_has_code, after_code, refused) in [
+        ("build code before boundary", true, false, false),
+        ("code after boundary", true, true, true),
+    ] {
+        let s = Scenario::new(CARGO, true);
+        write(
+            &s.top,
+            "src/lib.rs",
+            "pub fn answer() -> u32 { 1 }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn old() {}\n}\n",
+        );
+        support::commit(&s.top);
+        let base = support::git(&s.top, &["rev-parse", "HEAD"]);
+        changes::record_base_at(&s.top, &s.state, &base).unwrap();
+        if boundary_has_code {
+            write(
+                &s.top,
+                "src/lib.rs",
+                "pub fn answer() -> u32 { 2 }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn old() {}\n}\n",
+            );
+            support::commit(&s.top);
+        }
+        let boundary = support::git(&s.top, &["rev-parse", "HEAD"]);
+        let code = if after_code { 3 } else { 2 };
+        write(
+            &s.top,
+            "src/lib.rs",
+            &format!(
+                "pub fn answer() -> u32 {{ {code} }}\n#[cfg(test)]\nmod tests {{\n    #[test]\n    fn added() {{ assert_eq!(super::answer(), 2); }}\n}}\n"
+            ),
+        );
+        write(
+            &s.top,
+            "tests/new.rs",
+            "#[test]\nfn added() { assert_eq!(synthetic_proof::answer(), 2); }\n",
+        );
+        support::commit(&s.top);
+        let result = steps::test_first_on_base(&s.ctx(), &base, &boundary, false);
+        if refused {
+            let error = result.unwrap_err();
+            assert_eq!(error.cause, Some("code-changed"), "{name}: {error}");
+        } else {
+            assert!(
+                result.is_ok(),
+                "{name}: {:?}",
+                result.err().map(|error| error.message)
+            );
         }
     }
 }

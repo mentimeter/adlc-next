@@ -25,20 +25,34 @@ enum Entry {
     Folder,
 }
 
-/// The problems with the files that `checks` run, compared with `commit`.
+/// One problem with the files that a check runs.
+pub(crate) enum RunFile {
+    /// A file that the check runs changed, was added or was removed after the approval.
+    /// `owner` is the short sentence for the owner. `key` names the file's current state.
+    Changed {
+        problem: Problem,
+        owner: String,
+        key: String,
+    },
+    /// The core cannot compare the files that the check runs. This does not depend on a
+    /// change since the approval.
+    Unverified(Problem),
+}
+
+/// The problems with the files that `checks` run, compared with `commit`, in check order.
 /// The paths in `frozen` are in the run's freeze record and are not compared.
 pub(crate) fn changed_run_files(
     top: &Path,
     commit: &str,
     checks: &[Check],
     frozen: &[String],
-) -> Result<Vec<Problem>, PackError> {
+) -> Result<Vec<RunFile>, PackError> {
     let mut problems = Vec::new();
     let root = top.canonicalize().unwrap_or_else(|_| top.to_path_buf());
     for check in checks {
         let found = adlc_paths::run_files::run_files(&root, &check.command);
         if let Some(why) = found.unknown {
-            problems.push(problem(
+            problems.push(RunFile::Unverified(problem(
                 check,
                 format!(
                     "Check {} runs a file that the core cannot name: {why}. The review sees each repository file that a check runs and that changed after the approval.",
@@ -48,7 +62,7 @@ pub(crate) fn changed_run_files(
                     "Ask the owner to approve the plan again with Check {} rewritten to name each file it runs, such as `sh scripts/check.sh`.",
                     check.number
                 ),
-            ));
+            )));
             continue;
         }
         let mut queue: Vec<String> = found
@@ -65,12 +79,12 @@ pub(crate) fn changed_run_files(
             if frozen.contains(&path) {
                 continue;
             }
-            if let Some(problem) = compare(top, &root, commit, check, &path, &mut queue)? {
-                problems.push(problem);
+            if let Some(changed) = compare(top, &root, commit, check, &path, &mut queue)? {
+                problems.push(changed);
                 break;
             }
             if seen.len() > found.paths.len() + MAX_LINKS {
-                problems.push(problem(
+                problems.push(RunFile::Unverified(problem(
                     check,
                     format!(
                         "Check {} runs `{path}` through more links than the core follows.",
@@ -80,7 +94,7 @@ pub(crate) fn changed_run_files(
                         "Ask the owner to approve the plan again with Check {} naming the file it runs, not a chain of links.",
                         check.number
                     ),
-                ));
+                )));
                 break;
             }
         }
@@ -104,7 +118,7 @@ fn compare(
     check: &Check,
     path: &str,
     queue: &mut Vec<String>,
-) -> Result<Option<Problem>, PackError> {
+) -> Result<Option<RunFile>, PackError> {
     let approved = approved_entry(top, commit, path)?;
     let current = current_entry(top, path)?;
     if let Entry::Link(_) = current
@@ -139,14 +153,29 @@ fn compare(
             ),
         ),
     };
-    Ok(Some(problem(
-        check,
-        format!(
-            "Check {} runs `{path}`, which {what}. The review sees each repository file that a check runs and that changed after the approval.",
-            check.number
+    let owner = format!(
+        "Check {} runs `{}`, which {what}.",
+        check.number,
+        crate::steps::capped(path)
+    );
+    let state = match &current {
+        Entry::Missing => "missing".to_string(),
+        Entry::File(id) => format!("file {id}"),
+        Entry::Link(target) => format!("link {}", String::from_utf8_lossy(target)),
+        Entry::Folder => "folder".to_string(),
+    };
+    Ok(Some(RunFile::Changed {
+        problem: problem(
+            check,
+            format!(
+                "Check {} runs `{path}`, which {what}. The review sees each repository file that a check runs and that changed after the approval.",
+                check.number
+            ),
+            next,
         ),
-        next,
-    )))
+        owner,
+        key: format!("{path}: {state}"),
+    }))
 }
 
 fn problem(check: &Check, message: String, next: String) -> Problem {

@@ -201,3 +201,229 @@ fn git_output_file_option_is_read_by_its_name() {
         assert_eq!(run("review", command), Decision::Allow, "{command}");
     }
 }
+
+/// A `PATH` prefix may add only absolute folders that exist outside the worktree, the `.git`
+/// folder, the notes folder and the temporary folders. The guard then decides the command after
+/// it (contract section 8, "A `PATH` prefix").
+#[cfg(unix)]
+#[test]
+fn a_path_prefix_adds_only_outside_folders() {
+    // Outside the temporary folders, so that only the rule under test refuses a row.
+    let scratch = adlc_conformance::target_scratch!("path-prefix");
+    let base = scratch.path.canonicalize().unwrap();
+    let root = base.join("repo");
+    let notes = base.join("notes");
+    for folder in [
+        root.join("bin"),
+        root.join(".git/adlc-next/runs/T-x"),
+        notes.clone(),
+    ] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let (root, notes) = (
+        root.to_str().unwrap().to_owned(),
+        notes.to_str().unwrap().to_owned(),
+    );
+    let ctx = StepContext {
+        harness: "opencode".into(),
+        root: root.clone(),
+        step: "test-first".into(),
+        may_write: vec!["**/*.test.ts".into()],
+        protected: vec![],
+        harness_owned: vec![],
+        scratchpad: Some(notes.clone()),
+    };
+    let commit = "git commit -m x -- a.test.ts";
+    // A program folder outside the repository and the temporary folders.
+    let tools = "/usr/bin";
+    // scratch: allow: the row names the temporary folder; it makes no test folder.
+    let temp = std::env::temp_dir().canonicalize().unwrap();
+    let temp = temp.display();
+    // Name, command, allowed, whether a refusal names the `PATH` rule.
+    for (name, command, allowed, rule) in [
+        (
+            "outside folder",
+            format!("PATH={tools}:$PATH {commit}"),
+            true,
+            false,
+        ),
+        (
+            "env form",
+            format!("env PATH={tools}:$PATH {commit}"),
+            true,
+            false,
+        ),
+        (
+            "quoted braces",
+            format!("PATH=\"{tools}:${{PATH}}\" {commit}"),
+            true,
+            false,
+        ),
+        (
+            "two folders",
+            format!("PATH={tools}:/usr/sbin:$PATH {commit}"),
+            true,
+            false,
+        ),
+        (
+            "relative",
+            format!("PATH=./bin:$PATH {commit}"),
+            false,
+            true,
+        ),
+        (
+            "env relative",
+            format!("env PATH=./bin:$PATH {commit}"),
+            false,
+            true,
+        ),
+        (
+            "temporary folder",
+            format!("PATH={temp}:$PATH {commit}"),
+            false,
+            true,
+        ),
+        (
+            "in the worktree",
+            format!("PATH={root}/bin:$PATH {commit}"),
+            false,
+            true,
+        ),
+        (
+            "in the run folder",
+            format!("PATH={root}/.git/adlc-next/runs/T-x:$PATH {commit}"),
+            false,
+            true,
+        ),
+        (
+            "in the notes folder",
+            format!("PATH={notes}:$PATH {commit}"),
+            false,
+            true,
+        ),
+        (
+            "missing folder",
+            format!("PATH={tools}/missing:$PATH {commit}"),
+            false,
+            true,
+        ),
+        (
+            "home folder",
+            format!("PATH=~/bin:$PATH {commit}"),
+            false,
+            true,
+        ),
+        (
+            "parent part",
+            format!("PATH={tools}/..:$PATH {commit}"),
+            false,
+            true,
+        ),
+        (
+            "not a prefix",
+            format!("PATH={tools} {commit}"),
+            false,
+            true,
+        ),
+        (
+            "for the whole shell",
+            format!("PATH={tools}:$PATH; {commit}"),
+            false,
+            true,
+        ),
+        (
+            "no-verify after a prefix",
+            format!("PATH={tools}:$PATH git commit --no-verify -m x -- a.test.ts"),
+            false,
+            false,
+        ),
+        (
+            "no-verify",
+            "git commit --no-verify -m x -- a.test.ts".into(),
+            false,
+            false,
+        ),
+        (
+            "outside the step",
+            format!("PATH={tools}:$PATH git commit -m x -- src/a.ts"),
+            false,
+            false,
+        ),
+    ] {
+        let decision = decide(&ctx, "bash", &json!({"command": command, "workdir": root}));
+        match decision {
+            Decision::Allow => assert!(allowed, "{name}: {command} must be refused"),
+            Decision::Deny { reason, next } => {
+                assert!(!allowed, "{name}: {command} must pass: {reason}");
+                assert_eq!(
+                    reason.contains("A `PATH` prefix may only add"),
+                    rule,
+                    "{name}: {reason}"
+                );
+                if rule {
+                    assert!(
+                        next.contains("PATH=/opt/homebrew/bin:$PATH"),
+                        "{name}: {next}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A commit never skips the repository's hooks, in any step (contract section 8, "Commit
+/// hooks").
+#[test]
+fn a_commit_never_skips_the_hooks() {
+    // Command, whether it skips the hooks.
+    for (command, skips) in [
+        ("git commit --no-verify -m x -- src/a.rs", true),
+        ("git commit -n -m x -- src/a.rs", true),
+        ("git commit -nm x -- src/a.rs", true),
+        ("git commit -anm x", true),
+        ("git commit --no-ver -m x -- src/a.rs", true),
+        ("git -C . commit --no-verify -m x", true),
+        (
+            "git add -- src/a.rs && git commit --no-verify -m x -- src/a.rs",
+            true,
+        ),
+        (
+            "PATH=/usr/bin:$PATH git commit --no-verify -m x -- src/a.rs",
+            true,
+        ),
+        ("git commit -m x -- src/a.rs", false),
+        ("git commit -m -n -- src/a.rs", false),
+        ("git commit -m x --no-edit -- src/a.rs", false),
+        ("git log -n 3", false),
+    ] {
+        for step in ["build", "minimal", "mutation"] {
+            let mut ctx = context(step);
+            ctx.may_write = vec!["**".into()];
+            ctx.protected = vec![];
+            let decision = decide(
+                &ctx,
+                "bash",
+                &json!({"command": command, "workdir": ctx.root}),
+            );
+            match decision {
+                Decision::Deny { reason, next } if skips => {
+                    assert!(
+                        reason.contains("commit hooks"),
+                        "{step}: {command}: {reason}"
+                    );
+                    assert!(
+                        next.contains("PATH=/opt/homebrew/bin:$PATH"),
+                        "{step}: {next}"
+                    );
+                }
+                Decision::Deny { reason, .. } => {
+                    assert!(
+                        !reason.contains("commit hooks"),
+                        "{step}: {command}: {reason}"
+                    )
+                }
+                Decision::Allow => assert!(!skips, "{step}: {command} must be refused"),
+            }
+        }
+    }
+}

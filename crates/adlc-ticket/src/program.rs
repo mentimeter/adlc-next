@@ -92,18 +92,39 @@ pub struct Lookup<'a> {
     pub top: &'a Path,
     pub path: Option<OsString>,
     pub pathext: Option<OsString>,
+    /// The `PATH` of the person's login shell. `None` reads it with [`login_path`] the first
+    /// time `path` misses a program; an empty value adds no folder.
+    pub login: Option<OsString>,
 }
+
+/// A program that a lookup found.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Found {
+    pub program: PathBuf,
+    /// The `PATH` to run the program with, when only a folder of the login shell's `PATH`
+    /// holds it: the process `PATH` and then those folders. `None` keeps the process `PATH`.
+    pub path: Option<OsString>,
+}
+
 impl<'a> Lookup<'a> {
     pub fn from_env(top: &'a Path) -> Self {
         Self {
             top,
             path: std::env::var_os("PATH"),
             pathext: std::env::var_os("PATHEXT"),
+            login: None,
         }
     }
 
     /// Only resolves the program. Check commands are never executed during planning.
     pub fn find(&self, command: &str) -> Result<PathBuf, String> {
+        self.resolve(command).map(|found| found.program)
+    }
+
+    /// Resolves the program of `command` on the process `PATH`, then on the folders that only
+    /// the login shell's `PATH` holds (contract §4, "Programs of checks"). The check runner
+    /// and the plan rules use this one lookup.
+    pub fn resolve(&self, command: &str) -> Result<Found, String> {
         let words = words(command)?;
         let program = words
             .iter()
@@ -115,22 +136,66 @@ impl<'a> Lookup<'a> {
             #[cfg(windows)]
             let program = program.replace('/', "\\");
             let candidate = self.top.join(program);
-            return self.candidate(&candidate).ok_or_else(|| format!("Program `{}` does not exist or is not executable. Fix the path from the repository root.", candidate.display()));
+            return self
+                .candidate(&candidate)
+                .map(|program| Found {
+                    program,
+                    path: None,
+                })
+                .ok_or_else(|| format!("Program `{}` does not exist or is not executable. Fix the path from the repository root.", candidate.display()));
         }
-        if let Some(path) = &self.path {
-            for dir in std::env::split_paths(path) {
-                let dir = if dir.is_absolute() {
+        let folders: Vec<PathBuf> = self
+            .path
+            .iter()
+            .flat_map(std::env::split_paths)
+            .map(|dir| {
+                if dir.is_absolute() {
                     dir
                 } else {
                     self.top.join(dir)
-                };
-                if let Some(candidate) = self.candidate(&dir.join(program)) {
-                    return Ok(candidate);
                 }
-            }
+            })
+            .collect();
+        if let Some(program) = folders
+            .iter()
+            .find_map(|dir| self.candidate(&dir.join(program)))
+        {
+            return Ok(Found {
+                program,
+                path: None,
+            });
         }
+        let login = self.login.clone().or_else(login_path).unwrap_or_default();
+        let top = std::fs::canonicalize(self.top).unwrap_or_else(|_| self.top.into());
+        let extra: Vec<PathBuf> = std::env::split_paths(&login)
+            .filter(|dir| {
+                dir.is_absolute()
+                    && !folders.contains(dir)
+                    && !std::fs::canonicalize(dir).is_ok_and(|dir| dir.starts_with(&top))
+            })
+            .collect();
+        if let Some(found) = extra
+            .iter()
+            .find_map(|dir| self.candidate(&dir.join(program)))
+        {
+            let path = std::env::join_paths(folders.iter().chain(&extra)).ok();
+            return Ok(Found {
+                program: found,
+                path,
+            });
+        }
+        let searched = folders
+            .iter()
+            .chain(&extra)
+            .map(|dir| dir.display().to_string())
+            .collect::<Vec<_>>();
+        let searched = if searched.is_empty() {
+            "no folder: PATH is empty".to_string()
+        } else {
+            searched.join(", ")
+        };
         Err(format!(
-            "Program `{program}` was not found on PATH. Install it or change the check command."
+            "Program `{program}` was not found on PATH or the login shell's PATH. Searched: {searched}. Install it or change the check command."
         ))
     }
 
@@ -176,6 +241,155 @@ impl<'a> Lookup<'a> {
     }
 }
 
+/// The variable that holds the login shell's `PATH` for the core. When it is set, the core
+/// does not start the login shell; an empty value adds no folder.
+pub const LOGIN_PATH_VARIABLE: &str = "ADLC_NEXT_LOGIN_PATH";
+
+/// The longest time the core waits for the login shell to print its `PATH`.
+const LOGIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The mark around the `PATH` that the login shell prints, so that text from its startup files
+/// does not count.
+const LOGIN_MARK: &str = "__ADLC_NEXT_LOGIN_PATH__";
+
+/// The `PATH` of the person's login shell, read once per process: [`LOGIN_PATH_VARIABLE`] when
+/// it is set, else what `$SHELL -l -i -c` prints from the home folder within five seconds. With
+/// a controlling terminal, the shell is not interactive (`-l -c`).
+/// `None` when neither gives one, and on Windows.
+pub fn login_path() -> Option<OsString> {
+    static LOGIN: std::sync::OnceLock<Option<OsString>> = std::sync::OnceLock::new();
+    LOGIN
+        .get_or_init(|| match std::env::var_os(LOGIN_PATH_VARIABLE) {
+            Some(path) => Some(path),
+            None => read_login_path(),
+        })
+        .clone()
+}
+
+#[cfg(not(unix))]
+fn read_login_path() -> Option<OsString> {
+    None
+}
+
+/// The file names of the shells that the core starts for the login `PATH` when `/etc/shells`
+/// does not list the shell.
+#[cfg(unix)]
+const LOGIN_SHELL_NAMES: [&str; 8] = ["sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh"];
+
+/// The file that lists the login shells of the system.
+#[cfg(unix)]
+const SHELLS_FILE: &str = "/etc/shells";
+
+/// The script that the login shell runs. It is a constant: no data from outside goes into it.
+#[cfg(unix)]
+const LOGIN_SCRIPT: &str = concat!(
+    "printf '\\n",
+    "__ADLC_NEXT_LOGIN_PATH__",
+    "%s",
+    "__ADLC_NEXT_LOGIN_PATH__",
+    "\\n' \"$PATH\""
+);
+
+/// Whether the core can start `shell` for the login `PATH`: an absolute path to an executable
+/// file that `listed` (the lines of `/etc/shells`) holds, or whose file name is in
+/// [`LOGIN_SHELL_NAMES`].
+#[cfg(unix)]
+fn allowed_login_shell(shell: &Path, listed: Option<&str>) -> bool {
+    if !shell.is_absolute() || !executable(shell) {
+        return false;
+    }
+    let in_list = listed.is_some_and(|text| {
+        text.lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .any(|line| Path::new(line) == shell)
+    });
+    in_list
+        || shell
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| LOGIN_SHELL_NAMES.contains(&name))
+}
+
+/// Starts the login shell that `SHELL` names and reads the `PATH` that it prints between two
+/// marks.
+#[cfg(unix)]
+fn read_login_path() -> Option<OsString> {
+    let shell = std::env::var_os("SHELL").map(PathBuf::from)?;
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_dir())
+        .unwrap_or_else(|| PathBuf::from("/"));
+    read_login_path_with(&shell, &home, LOGIN_TIMEOUT)
+}
+
+#[cfg(unix)]
+fn read_login_path_with(
+    shell: &Path,
+    home: &Path,
+    timeout: std::time::Duration,
+) -> Option<OsString> {
+    use std::io::Read;
+    use std::os::unix::ffi::OsStringExt;
+    use std::process::{Command, Stdio};
+    // Only an allowed shell runs, and its script is a constant.
+    let listed = std::fs::read_to_string(SHELLS_FILE).ok();
+    if !allowed_login_shell(shell, listed.as_deref()) {
+        return None;
+    }
+    // An interactive shell reads the same startup files as a terminal. With a controlling
+    // terminal, it would take the terminal's foreground, so the core then starts a login shell
+    // that is not interactive.
+    let interactive = std::fs::File::open("/dev/tty").is_err();
+    let flags: &[&str] = if interactive {
+        &["-l", "-i", "-c"]
+    } else {
+        &["-l", "-c"]
+    };
+    let mut child = Command::new(shell)
+        .args(flags)
+        .arg(LOGIN_SCRIPT)
+        .current_dir(home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let (send, receive) = std::sync::mpsc::channel();
+    // A startup file can leave a process that holds the output open, so the reader stops at
+    // the closing mark and the wait has a limit.
+    std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let mut chunk = [0u8; 4096];
+        while let Ok(read) = stdout.read(&mut chunk) {
+            if read == 0 || out.len() > 1 << 20 {
+                break;
+            }
+            out.extend_from_slice(&chunk[..read]);
+            if out
+                .windows(LOGIN_MARK.len())
+                .filter(|window| *window == LOGIN_MARK.as_bytes())
+                .count()
+                >= 2
+            {
+                break;
+            }
+        }
+        let _ = send.send(out);
+    });
+    let out = receive.recv_timeout(timeout).ok();
+    let _ = child.kill();
+    let _ = child.wait();
+    let out = out?;
+    let text = out.split(|byte| *byte == b'\n').find_map(|line| {
+        line.strip_prefix(LOGIN_MARK.as_bytes())?
+            .strip_suffix(LOGIN_MARK.as_bytes())
+            .map(<[u8]>::to_vec)
+    })?;
+    Some(OsString::from_vec(text))
+}
+
 fn assignment(word: &str) -> bool {
     word.split_once('=').is_some_and(|(name, _)| {
         !name.is_empty()
@@ -201,5 +415,84 @@ fn executable(path: &Path) -> bool {
     #[cfg(not(unix))]
     {
         true
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_login_path_is_the_marked_line_within_the_time_limit() {
+        let scratch = adlc_conformance::fixture::Scratch::temp("login-path");
+        let runs = "echo 'Using Node'\nfor last; do :; done\nexec /bin/sh -c \"$last\"\n";
+        // Name, the fake shell's file name, its mode, whether SHELL is relative, its script,
+        // the PATH that the core reads.
+        for (name, file, mode, relative, script, expected) in [
+            (
+                "startup noise",
+                "zsh",
+                0o755,
+                false,
+                runs,
+                Some("/opt/tools/bin:/usr/bin"),
+            ),
+            (
+                "no mark",
+                "bash",
+                0o755,
+                false,
+                "echo /opt/tools/bin\n",
+                None,
+            ),
+            (
+                "a shell that hangs",
+                "sh",
+                0o755,
+                false,
+                "exec /bin/sleep 30\n",
+                None,
+            ),
+            ("a relative SHELL", "zsh", 0o755, true, runs, None),
+            (
+                "a file that is not executable",
+                "zsh",
+                0o644,
+                false,
+                runs,
+                None,
+            ),
+            (
+                "a name outside the allowlist",
+                "python3",
+                0o755,
+                false,
+                runs,
+                None,
+            ),
+        ] {
+            let folder = scratch.join(name.replace(' ', "-"));
+            std::fs::create_dir_all(&folder).unwrap();
+            let shell = folder.join(file);
+            std::fs::write(
+                &shell,
+                format!("#!/bin/sh\nPATH=/opt/tools/bin:/usr/bin\n{script}"),
+            )
+            .unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(mode)).unwrap();
+            let shell = if relative {
+                PathBuf::from(name.replace(' ', "-")).join(file)
+            } else {
+                shell
+            };
+            let started = std::time::Instant::now();
+            let got = read_login_path_with(&shell, &scratch, std::time::Duration::from_secs(2));
+            assert_eq!(got.as_deref(), expected.map(std::ffi::OsStr::new), "{name}");
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(20),
+                "{name}"
+            );
+        }
     }
 }

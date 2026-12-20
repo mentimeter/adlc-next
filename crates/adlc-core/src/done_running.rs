@@ -547,8 +547,18 @@ pub(crate) fn running_check(dir: &Path, now: u64) -> Option<Value> {
     if let Some(position) = marker.get("stepIndex").and_then(Value::as_u64) {
         check["stepIndex"] = json!(position);
     }
+    // The commands that the check has run or runs now, by key.
+    let keys: Vec<String> = finished
+        .iter()
+        .filter_map(|command| command["key"].as_str().map(str::to_owned))
+        .chain(
+            record["running"]["command"]
+                .as_str()
+                .map(adlc_packs::command::running::key),
+        )
+        .collect();
     if let (Some(step), Some(elapsed)) = (marker["step"].as_str(), check["elapsedMs"].as_u64())
-        && let Some(estimate) = crate::check_times::estimate(dir, step, elapsed)
+        && let Some(estimate) = crate::check_times::estimate_for(dir, step, elapsed, &keys)
     {
         check["estimate"] = estimate;
     }
@@ -604,6 +614,15 @@ fn running_command(
     let text = running.get("command")?.as_str()?;
     let started = running.get("startedAt")?.as_u64()?;
     let deadline = running.get("deadlineAt")?.as_u64()?;
+    // A command that waits for a heavy-check slot has not started, and its time limit has not
+    // either (contract §7.2, "Heavy checks: slots").
+    let waiting = running
+        .get("waiting")
+        .and_then(|waiting| Some((waiting["since"].as_u64()?, waiting["slots"].as_u64()?)));
+    let (started, deadline) = match waiting {
+        Some(_) => (now, now.saturating_add(deadline.saturating_sub(started))),
+        None => (started, deadline),
+    };
     let known = adlc_evidence::known_from_env();
     let known: Vec<_> = known.iter().map(|value| value.trim()).collect();
     let mut command = json!({
@@ -617,6 +636,13 @@ fn running_command(
         "earlier": earlier_command(dir, text)
             .map(|(ms, exit)| json!({"ms": ms, "exit": exit})),
     });
+    if let Some((since, slots)) = waiting {
+        command["waiting"] = json!({
+            "since": since,
+            "waitedMs": now.saturating_sub(since),
+            "slots": slots,
+        });
+    }
     if adlc_packs::command::is_cargo_command(text)
         && let Some(progress) = running
             .get("log")
@@ -738,6 +764,17 @@ pub(crate) fn applied_mutant(dir: &Path) -> Option<String> {
         .as_str()
         .filter(|file| !file.trim().is_empty())
         .map(str::to_owned)
+}
+
+/// The OpenChamber wait of a `next` reply while a `done` call runs (contract §8, "Harness read
+/// tools"): a timer for the mutants left, else for 5 minutes. A wait only wakes this session.
+pub(crate) fn openchamber_wait(check: &Value) -> String {
+    let minutes = check["mutants"]["leftMs"]
+        .as_u64()
+        .map_or(5, |ms| ms.div_ceil(60_000).clamp(1, 1440));
+    format!(
+        " In OpenChamber, to wake this session when it ends, call the openchamber tool with action wait.start and parameters {{\"source\":\"timer\",\"args\":{{\"minutes\":{minutes}}}}}, then end your turn; do not poll."
+    )
 }
 
 /// The nudge of a turn end while a `done` call for `step` runs. It never asks for `done` or a
@@ -2467,6 +2504,75 @@ mod tests {
                 json!({"ms": 300 * 60_000, "leftMs": 48 * 60_000, "samples": 1})
             );
         }
+        // The estimate takes the earlier checks that ran the commands of this one: the finished
+        // commands by their key, and the running command by its text.
+        let key = adlc_packs::command::running::key;
+        // (name, finished keys, running text, expected ms)
+        for (name, finished, running, ms) in [
+            ("nothing run yet", vec![], None, 50),
+            ("a finished command", vec![key("cargo test -p a")], None, 10),
+            ("the running command", vec![], Some("cargo test -p b"), 90),
+        ] {
+            let scratch = dir("keys");
+            let dir = scratch.join("adlc-next/runs/T-1");
+            std::fs::create_dir_all(&dir).unwrap();
+            for (ms, text) in [(10, "cargo test -p a"), (90, "cargo test -p b"), (50, "")] {
+                let commands = if text.is_empty() {
+                    vec![]
+                } else {
+                    vec![key(text)]
+                };
+                crate::check_times::record_time(
+                    &dir,
+                    "build",
+                    &crate::check_times::Time {
+                        ms,
+                        busy: false,
+                        commands,
+                    },
+                );
+            }
+            let _marker = Marker::begin(&dir, "s-1", Some("build"));
+            let finished: Vec<Value> = finished.iter().map(|k| json!({"key": k})).collect();
+            let running =
+                running.map(|text| json!({"command": text, "startedAt": 1, "deadlineAt": 2}));
+            std::fs::write(
+                dir.join(adlc_packs::command::running::FILE),
+                json!({"running": running, "finished": finished}).to_string(),
+            )
+            .unwrap();
+            let check = running_check(&dir, marker_started(&dir)).unwrap();
+            assert_eq!(check["estimate"]["ms"], ms, "{name}");
+        }
+        // A command that waits for a heavy-check slot shows the wait, and its time limit has
+        // not started. Each record began 4 s ago with a 600 ms limit.
+        // (name, waits, expected startedAt before now, elapsedMs, leftMs)
+        for (name, waits, started_before, elapsed, left) in [
+            ("waiting for a slot", true, 0, 0, 600),
+            ("running", false, 4_000, 4_000, 0),
+        ] {
+            let scratch = dir("slot-wait");
+            let dir = scratch.join("adlc-next/runs/T-1");
+            std::fs::create_dir_all(&dir).unwrap();
+            let _marker = Marker::begin(&dir, "s-1", Some("build"));
+            let now = marker_started(&dir) + 10_000;
+            let mut running = json!({"command": "cargo test", "kind": "test", "startedAt": now - 4_000, "deadlineAt": now - 3_400});
+            if waits {
+                running["waiting"] = json!({"since": now - 4_000, "slots": 3});
+            }
+            std::fs::write(
+                dir.join(adlc_packs::command::running::FILE),
+                json!({"running": running, "finished": []}).to_string(),
+            )
+            .unwrap();
+            let command = running_check(&dir, now).unwrap()["command"].clone();
+            assert_eq!(command["startedAt"], now - started_before, "{name}");
+            assert_eq!(command["elapsedMs"], elapsed, "{name}");
+            assert_eq!(command["leftMs"], left, "{name}");
+            let waiting =
+                waits.then(|| json!({"since": now - 4_000, "waitedMs": 4_000, "slots": 3}));
+            assert_eq!(command.get("waiting"), waiting.as_ref(), "{name}");
+        }
     }
 
     #[test]
@@ -2491,5 +2597,42 @@ mod tests {
         assert!(without.starts_with("A done call for step `mutation` is still running."));
         assert!(!without.contains("commit"), "{without}");
         assert!(!without.contains("Call adlc_next with action done when"));
+    }
+
+    #[test]
+    fn the_openchamber_wait_lasts_for_the_mutants_left() {
+        // The running check, and the minutes of the wait.
+        for (check, minutes) in [
+            (json!({"step":"build"}), 5),
+            (
+                json!({"step":"mutation","mutants":{"completed":1,"total":9,"leftMs":61_000}}),
+                2,
+            ),
+            (
+                json!({"step":"mutation","mutants":{"completed":8,"total":9,"leftMs":1}}),
+                1,
+            ),
+            (
+                json!({"step":"mutation","mutants":{"leftMs":u64::MAX}}),
+                1440,
+            ),
+        ] {
+            let text = openchamber_wait(&check);
+            assert!(text.contains("action wait.start"), "{text}");
+            let args: Value = serde_json::from_str(
+                text.split("parameters ")
+                    .nth(1)
+                    .unwrap()
+                    .split(", then")
+                    .next()
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                args,
+                json!({"source":"timer","args":{"minutes":minutes}}),
+                "{check}"
+            );
+        }
     }
 }

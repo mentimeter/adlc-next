@@ -606,7 +606,7 @@ pub(crate) fn minimal_test_base(
     top: &Path,
     run: &str,
     dir: &Path,
-) -> Result<Option<(String, bool)>, Refusal> {
+) -> Result<Option<(String, String, bool)>, Refusal> {
     // Fixed step tables used by pack checks have no signal state.
     if load(dir)?.is_none() {
         return Ok(None);
@@ -647,7 +647,11 @@ pub(crate) fn minimal_test_base(
             ),
         ));
     }
-    Ok(Some((start.into(), st.minimal_head_advanced)))
+    Ok(Some((
+        start.into(),
+        minimal.into(),
+        st.minimal_head_advanced,
+    )))
 }
 
 /// Whether `before` is an ancestor of `after`. Inside a request, the answer for two commit

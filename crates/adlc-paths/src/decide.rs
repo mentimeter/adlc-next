@@ -391,6 +391,67 @@ pub(crate) fn decide_guarded(
     args: &Value,
     test_config_repair: TestConfigRepair,
 ) -> Decision {
+    // A `PATH` prefix of allowed folders leaves the command to decide on its own (contract
+    // section 8, "A `PATH` prefix").
+    if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+        && let Some(command) = args.get("command").and_then(Value::as_str)
+    {
+        // Another `PATH` assignment keeps the decision of the other rules, such as a runner's,
+        // and a refusal names this rule.
+        let refused = match crate::path_prefix::read(command) {
+            crate::path_prefix::Prefix::None => None,
+            crate::path_prefix::Prefix::Other => Some(None),
+            crate::path_prefix::Prefix::Form { folders, rest } => {
+                match crate::path_prefix::refused_folder(
+                    &folders,
+                    &ctx.root,
+                    ctx.scratchpad.as_deref(),
+                ) {
+                    Some(folder) => Some(Some(folder)),
+                    None => {
+                        let mut rest_args = args.clone();
+                        rest_args["command"] = Value::String(rest.to_owned());
+                        return decide_guarded(ctx, listed, tool, &rest_args, test_config_repair);
+                    }
+                }
+            }
+        };
+        if let Some(folder) = refused {
+            return match decide_unprefixed(ctx, listed, tool, args, test_config_repair) {
+                Decision::Allow => Decision::Allow,
+                Decision::Deny { reason, .. } => deny(
+                    format!(
+                        "{} The other rules also say: {reason}",
+                        crate::path_prefix::reason(folder)
+                    ),
+                    crate::path_prefix::NEXT.into(),
+                ),
+            };
+        }
+    }
+    decide_unprefixed(ctx, listed, tool, args, test_config_repair)
+}
+
+fn decide_unprefixed(
+    ctx: &StepContext,
+    listed: &[Listed],
+    tool: &str,
+    args: &Value,
+    test_config_repair: TestConfigRepair,
+) -> Decision {
+    // A commit never skips the repository's hooks, in any step (contract section 8, "Commit
+    // hooks").
+    if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+        && args
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(crate::shell::skips_commit_hooks)
+    {
+        return deny(
+            "Skipping the repository's commit hooks with `git commit --no-verify` or `-n` is refused in every step.".into(),
+            "Commit without it and fix what the hook reports. When the hook needs a program that your shell does not find first, such as a newer Bash, put its folder before the command: `PATH=/opt/homebrew/bin:$PATH git commit -m \"<message>\" -- <paths>`.".into(),
+        );
+    }
     let decision = decide_line(ctx, listed, tool, args, test_config_repair);
     if decision == Decision::Allow
         || !matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
@@ -2386,7 +2447,9 @@ fn check_held_protected(ctx: &StepContext, target: &Target, lexical: bool) -> Op
         {
             return None;
         }
-        Err(error) if outside_write(ctx, target, &error) => return None,
+        Err(error) if outside_write(ctx, target, &error) => {
+            return switched_copy_denial(ctx, target);
+        }
         Err(error) => return Some(resolution_denial(ctx, error)),
     };
     if lexical && paths.text.is_some() {
@@ -2437,13 +2500,26 @@ fn holds_protected(root: &str, pattern: &str, path: &str) -> bool {
 /// Whether `target` is a plain write inside the harness's scratchpad folder, or inside the
 /// system temp folder outside any checkout and the core's own files.
 fn scratchpad_write(ctx: &StepContext, target: &Target, directory: bool) -> bool {
-    crate::scratchpad::allows(
+    (crate::scratchpad::allows(
         &ctx.root,
         ctx.scratchpad.as_deref(),
         target.cwd.as_deref(),
         &target.raw,
         directory,
-    ) || crate::scratchpad::temp_allows(&ctx.root, target.cwd.as_deref(), &target.raw, directory)
+    ) || crate::scratchpad::temp_allows(&ctx.root, target.cwd.as_deref(), &target.raw, directory))
+        && !crate::switched_copy::denies(&ctx.root, target.cwd.as_deref(), &target.raw)
+}
+
+/// The denial of a write outside the worktree into the switched copy of this checkout's
+/// mutation runs (contract section 8, "Writes outside the worktree"). `None` for any other
+/// write outside the worktree, which passes.
+fn switched_copy_denial(ctx: &StepContext, target: &Target) -> Option<Decision> {
+    crate::switched_copy::denies(&ctx.root, target.cwd.as_deref(), &target.raw).then(|| {
+        deny(
+            crate::switched_copy::REASON.into(),
+            crate::switched_copy::NEXT.into(),
+        )
+    })
 }
 
 /// The check for a link's place and target. It never uses the scratchpad.
@@ -2489,7 +2565,9 @@ fn check_write_target_of(
         {
             return None;
         }
-        Err(error) if outside_write(ctx, target, &error) => return None,
+        Err(error) if outside_write(ctx, target, &error) => {
+            return switched_copy_denial(ctx, target);
+        }
         Err(error) => return Some(resolution_denial(ctx, error)),
     };
     let protected = protected_spellings(ctx, false);
@@ -2807,7 +2885,9 @@ fn check_subtree(ctx: &StepContext, target: &Target, action: SubtreeAction) -> O
         // The destination itself and all ordinary targets are still checked.
         #[cfg(unix)]
         Err(ResolveError::NotDirectory(_)) => return None,
-        Err(error) if outside_write(ctx, target, &error) => return None,
+        Err(error) if outside_write(ctx, target, &error) => {
+            return switched_copy_denial(ctx, target);
+        }
         Err(error) => return Some(resolution_denial(ctx, error)),
     };
     // Restores ignore metadata. Keep their declared-protected ancestor rules too:
