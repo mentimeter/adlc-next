@@ -104,6 +104,40 @@ fn a_step_decides_what_the_session_and_its_subagents_may_write() {
     let reply = tool_before(&mut model, "grandchild", Some("child"), "src/lib.rs");
     assert_eq!(reply["decision"], "deny", "{reply}");
 
+    // A named target is checked against this run, including known descendants that
+    // have not adopted it. Long session IDs have hashed parent-record filenames.
+    let long_child = "child".repeat(30);
+    let reply = tool_before(&mut model, &long_child, Some("child"), &inside);
+    assert_eq!(reply["decision"], "allow", "{reply}");
+    adlc_core::state::record_parent(&model.repo.join(".git"), "loop-a", "loop-b").unwrap();
+    adlc_core::state::record_parent(&model.repo.join(".git"), "loop-b", "loop-a").unwrap();
+    for (target, expected) in [
+        ("s-1", "allow"),
+        ("child", "allow"),
+        ("grandchild", "allow"),
+        (long_child.as_str(), "allow"),
+        ("unrelated", "deny"),
+        ("loop-a", "deny"),
+    ] {
+        let args =
+            json!({"action":"session.send", "parameters":{"sessionId":target, "prompt":"Check"}});
+        for (tool, args) in [
+            ("openchamber", args.clone()),
+            (
+                "execute",
+                json!({"code":format!("return await tools.openchamber({args})")}),
+            ),
+        ] {
+            let reply = model.one(Call::send_with(
+                "tool-before",
+                json!({
+                    "session":"s-1", "tool":tool, "args":args
+                }),
+            ));
+            assert_eq!(reply["decision"], expected, "{target} {tool}: {reply}");
+        }
+    }
+
     // An absolute path is read against the root of the repository.
     let root = repository_root(&model);
     let absolute = |path: &str| format!("{root}/{path}");

@@ -4678,6 +4678,8 @@ fn check_tool_before(v: &Value) -> Result<(), String> {
             req("protected", Ty::StrList),
             req("harnessOwned", Ty::StrList),
             opt("scratchpad", Ty::NonEmptyStr),
+            opt("session", Ty::NonEmptyStr),
+            opt("runSessions", Ty::StrList),
         ],
         "context",
     )?;

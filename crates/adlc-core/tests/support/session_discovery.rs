@@ -1,25 +1,27 @@
 //! Engine-level checks for planning session discovery.
 use serde_json::{Value, json};
 
-/// Send only guard checks; no session action is executed. Code Mode and every session action
-/// pass in every step (contract section 8, "Tools that run what the guard cannot read").
+/// Send only guard checks; no session action is executed. Session writes must stay
+/// in the run's tree (contract section 8, "OpenChamber sessions").
 pub fn check_session_calls_pass(mut ask: impl FnMut(&str, Value) -> Value) {
-    for (tool, args) in [
-        ("execute", json!({"code":"1 + 1"})),
-        ("execute", json!({"code":"fetch('/x')"})),
-        ("openchamber", json!({"action":"session.create"})),
-        ("openchamber", json!({"action":"session.send"})),
+    for (tool, args, expected) in [
+        ("execute", json!({"code":"1 + 1"}), "allow"),
+        ("execute", json!({"code":"fetch('/x')"}), "allow"),
+        ("openchamber", json!({"action":"session.create"}), "deny"),
+        ("openchamber", json!({"action":"session.send"}), "deny"),
         (
             "execute",
             json!({"code":r#"return tools.openchamber({"action":"session.fork"})"#}),
+            "deny",
         ),
         (
             "execute",
             json!({"code":r#"return tools.openchamber({"action":"pr.watch"})"#}),
+            "deny",
         ),
     ] {
         let reply = ask(tool, args.clone());
-        assert_eq!(reply["decision"], "allow", "{tool}: {args}: {reply}");
+        assert_eq!(reply["decision"], expected, "{tool}: {args}: {reply}");
     }
 }
 
@@ -41,25 +43,55 @@ pub fn check(mut ask: impl FnMut(&str, Option<&str>, &str, Value) -> Value) {
         let search = json!({"code":r#"return search({"namespace":"openchamber"})"#});
         let reply = ask(session, parent, "execute", search);
         assert_eq!(reply["decision"], "allow", "{session}: {reply}");
-        for args in [
-            json!({"action":"session.list", "parameters":{"query":"approval.express", "command":"adlc-next approve"}}),
-            json!({"action":"session.create", "parameters":{"query":"approval.express"}}),
-            json!({"action":"session.send", "parameters":{"query":"approval.express"}}),
-            json!({"action":"session.fork", "parameters":{"query":"approval.express"}}),
-            json!({"action":"pr.watch", "parameters":{"query":"approval.express"}}),
-            json!({"action":"session.list", "parameters":{"query":"approval.express"}, "extra":true}),
+        for (args, expected) in [
+            (
+                json!({"action":"session.list", "parameters":{"query":"approval.express", "command":"adlc-next approve"}}),
+                "allow",
+            ),
+            (
+                json!({"action":"session.create", "parameters":{"query":"approval.express"}}),
+                "deny",
+            ),
+            (
+                json!({"action":"session.send", "parameters":{"query":"approval.express"}}),
+                "deny",
+            ),
+            (
+                json!({"action":"session.fork", "parameters":{"query":"approval.express"}}),
+                "deny",
+            ),
+            (
+                json!({"action":"pr.watch", "parameters":{"query":"approval.express"}}),
+                "deny",
+            ),
+            (
+                json!({"action":"session.list", "parameters":{"query":"approval.express"}, "extra":true}),
+                "deny",
+            ),
         ] {
             let reply = ask(session, parent, "openchamber", args.clone());
-            assert_eq!(reply["decision"], "allow", "{session}: {args}: {reply}");
+            assert_eq!(reply["decision"], expected, "{session}: {args}: {reply}");
         }
-        for code in [
-            r#"return search({"namespace":"openchamber"}); fetch("/x")"#,
-            r#"return await tools.openchamber({"action":"session.create","parameters":{"query":"approval.express"}})"#,
-            r#"return await tools.openchamber({"action":"session.list","parameters":{"query":"approval.express adlc-next approve"}})"#,
-            r#"return await tools.openchamber({"action":"session.list","parameters":{"query":"approval.express"}}); fetch("/x")"#,
+        for (code, expected) in [
+            (
+                r#"return search({"namespace":"openchamber"}); fetch("/x")"#,
+                "allow",
+            ),
+            (
+                r#"return await tools.openchamber({"action":"session.create","parameters":{"query":"approval.express"}})"#,
+                "deny",
+            ),
+            (
+                r#"return await tools.openchamber({"action":"session.list","parameters":{"query":"approval.express adlc-next approve"}})"#,
+                "allow",
+            ),
+            (
+                r#"return await tools.openchamber({"action":"session.list","parameters":{"query":"approval.express"}}); fetch("/x")"#,
+                "allow",
+            ),
         ] {
             let reply = ask(session, parent, "execute", json!({"code":code}));
-            assert_eq!(reply["decision"], "allow", "{session}: {code}: {reply}");
+            assert_eq!(reply["decision"], expected, "{session}: {code}: {reply}");
         }
         // The eval boundary still reads Code Mode code.
         let code = r#"return await tools.openchamber({"action":"session.list","parameters":{"query":"approval.express ADLC_NEXT_EVAL"}})"#;

@@ -16759,7 +16759,8 @@ At `start`, the adapter reports the harness's **capabilities**: `toolHook`, `sub
 
 - A run on a harness that lacks a capability still runs. The certificate lists what was missing.
 - A policy can require capabilities where the gate enforces.
-- The adapter does not report `innerToolHooks`. The guard does not see the tool calls inside Code Mode code.
+- The adapter does not report `innerToolHooks`. The guard does not see the tool calls inside Code Mode as they run. It
+  reads visible OpenChamber calls in the code before execution ("OpenChamber sessions" below).
 
 Some capabilities need more detail:
 
@@ -19867,16 +19868,41 @@ and its queue of notifications. The guard knows these tools from an exact list f
 | `opencode` | `openchamber` | `action` `wait.list` or `wait.stop` and, optionally, `parameters` (an object); or `action` `wait.start` and `parameters` with `source` `timer` and `args` `{"minutes": <whole number>}`, or `source` `pr` and `args` `{"url": <text>}`; and nothing else |
 | `opencode` | `openchamber_notify` | Optionally, `action` `notify.send`, and `parameters` (an object with only `title` and `body` texts and a `showWhenFocused` true or false), and nothing else |
 
-- A name matches only under its own harness, exactly, in the same letter case.
-- The arguments must have the listed shape. A call with any other shape is an unmapped tool.
+- A name matches only under its own harness, exactly, in the same letter case. `openchamber` also matches with a
+  client prefix, as in "OpenChamber sessions" below.
+- The arguments must have the listed shape. Other tools with another shape are unmapped; OpenChamber waits get the
+  check of "OpenChamber sessions" below.
 - A timer or pull request wait only wakes this session later, and a notification only shows text to the person. So
   the agent can wait for a long check in any step without polling. A `script` wait or a wait of an extension runs
-  code later, so it is an unmapped tool. Other actions of the `openchamber` tool, such as
-  `session.send`, keep the rule of "Tools that run what the guard cannot read".
+  code later, so the OpenChamber session check refuses it.
 - A harness read tool is a read in every step.
 - Other harness tools are not on the list. Examples are Claude Code's `ListAgents`, `TaskList` and `CronCreate`.
   They are unlisted tools ("Unlisted tools").
 - The `tool-before.*-harness-read-*` vectors pin these rules.
+
+#### OpenChamber sessions
+
+An open run guards its session tree ("Guarded sessions"). An OpenChamber session write must target the calling session
+or a known session in that tree. The guard checks each governing run separately. It follows the target's recorded parent
+chain and applies the run's adoption policy; an unknown, unreadable, looping or overlong chain does not prove membership.
+
+- `session.send`, `session.fork` and `session.archive` must name a session in the tree. `session.link`,
+  `session.unlink`, `session.markDone`, `session.track` and `work.name` may omit the session id to target the caller.
+- `session.create` passes only with `ownWork: true`, which makes a child of the caller. It cannot select another
+  project, machine or worktree. A named `directory` must equal the run's root folder exactly. Other session writes use
+  the same scope rule. The guard refuses an unknown action or an unknown parameter of a write.
+- A new child's id is not enough to prove its parent. The harness must report the parent before the guard allows a
+  later send to that child. A creation can carry its first prompt, so the child can start and report its parent.
+- Session reads, the supported wait actions, notifications and `file.open` keep their other guard checks. A write that
+  the guard cannot place in the run's tree is refused; the refusal names the session rule.
+- The guard reads direct `openchamber` calls and visible `tools.openchamber` calls in `execute` code. The tool name may
+  have a client prefix and `_`, such as `client_openchamber`, without regard to letter case. The prefix holds only
+  letters, digits, `_` and `-`.
+- It reads literal JavaScript objects, including single-quoted strings and unquoted keys, and checks each visible call. A visible call
+  whose arguments it cannot read is refused. Calls that do not name OpenChamber as a visible tool, dynamically built
+  code and calls outside the adapter's hook are not covered. This check is not a sandbox.
+- The [tool-before vectors](../conformance/vectors/path-rules/tool-before.jsonl) carry the calling session as `session`
+  and known target sessions as `runSessions`. The core uses recorded ancestry instead of this vector list.
 
 #### Unlisted tools
 
@@ -19909,7 +19935,8 @@ these tools from an exact list for each harness, `OPAQUE_TOOLS` in [tools.rs](..
   written, without the PowerShell `` ` `` and cmd `^` escapes, and with the escapes `\x2e`, `\u002e`, `\056` and `%2e`
   of a `.` decoded. A word that names `.git` or its Windows short name `git~1`, in any letter case and with trailing
   dots or spaces, denies the call.
-- OpenCode's `execute` (Code Mode) and `openchamber` tools pass without this check.
+- OpenCode's `execute` (Code Mode) and `openchamber` tools pass without this `.git` command-text check. Visible
+  OpenChamber session actions still get the check of "OpenChamber sessions".
 - The [claude-code-tools vectors](../conformance/vectors/adapter/claude-code-tools.jsonl) pin these rules.
 
 #### Not a security boundary

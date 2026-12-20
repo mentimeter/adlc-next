@@ -161,7 +161,7 @@ pub fn is_harness_read_tool(harness: &str, tool: &str, args: &Value) -> bool {
 
 /// The parameters of an OpenChamber `wait.start` that only wakes this session: a `timer` with
 /// whole `minutes`, or a `pr` wait with a `url`.
-fn wait_source(parameters: &Value) -> bool {
+pub(crate) fn wait_source(parameters: &Value) -> bool {
     let Some(parameters) = parameters.as_object() else {
         return false;
     };
@@ -259,6 +259,19 @@ pub const LSP_TOOLS: &[&str] = &["lsp", "lsp_hover", "lsp_diagnostics"];
 /// Whether `tool` is a language-server tool of the harness.
 pub fn is_lsp_tool(tool: &str) -> bool {
     LSP_TOOLS.iter().any(|lsp| lsp.eq_ignore_ascii_case(tool))
+}
+
+/// Whether `tool` names OpenChamber's action tool, with an optional client prefix.
+pub fn is_openchamber_tool(tool: &str) -> bool {
+    let name = tool.to_ascii_lowercase();
+    name == "openchamber"
+        || name.strip_suffix("openchamber").is_some_and(|namespace| {
+            namespace.len() > 1
+                && namespace.ends_with('_')
+                && namespace
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        })
 }
 
 /// Whether `tool` is the OpenChamber page renderer: [`RENDER_TOOL`] alone, or after one MCP
@@ -527,7 +540,12 @@ pub(crate) fn classify_for_step(
             why: format!("the harness `{harness}` is not supported"),
         };
     }
-    if is_message_tool(harness, tool) || is_harness_read_tool(harness, tool, args) {
+    if is_message_tool(harness, tool)
+        || is_harness_read_tool(harness, tool, args)
+        || (harness == "opencode"
+            && is_openchamber_tool(tool)
+            && crate::session_actions::read_action(args))
+    {
         // Its arguments are a message and an address, or a query of the harness, not paths.
         return Access::Read;
     }

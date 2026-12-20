@@ -38,6 +38,7 @@ mod resolve;
 pub mod restore;
 pub mod run_files;
 pub mod scratchpad;
+mod session_actions;
 pub mod shell;
 mod staged;
 pub mod switched_copy;

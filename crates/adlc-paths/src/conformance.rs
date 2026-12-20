@@ -110,6 +110,8 @@ pub fn tool_before_reply(input: &Value) -> Value {
         TestConfigRepair,
         Option<PendingRestore>,
         String,
+        Vec<String>,
+        String,
         Value,
     );
     let read = || -> Result<Read, String> {
@@ -140,10 +142,20 @@ pub fn tool_before_reply(input: &Value) -> Value {
             .get("args")
             .cloned()
             .ok_or_else(|| "missing field `request.args`".to_string())?;
-        Ok((step, repair, restore, tool, args))
+        let session = match context.get("session") {
+            None => "current".to_string(),
+            Some(Value::String(session)) if !session.is_empty() => session.clone(),
+            Some(_) => return Err("field `context.session` must be a nonempty string".into()),
+        };
+        let sessions = if context.contains_key("runSessions") {
+            list_field(context, "runSessions", place)?
+        } else {
+            Vec::new()
+        };
+        Ok((step, repair, restore, session, sessions, tool, args))
     };
     match read() {
-        Ok((step, repair, restore, tool, args)) => {
+        Ok((step, repair, restore, session, sessions, tool, args)) => {
             let folders: Vec<std::path::PathBuf> = input["evalFolders"]
                 .as_array()
                 .into_iter()
@@ -162,8 +174,21 @@ pub fn tool_before_reply(input: &Value) -> Value {
                     })
                     .unwrap_or_else(|| {
                         // The same order as the session guard.
-                        crate::restore::check(&step, restore.as_ref(), &tool, &args)
-                            .unwrap_or_else(|| decide_guarded(&step, &[], &tool, &args, repair))
+                        let session_check = crate::session_actions::check(
+                            &step.harness,
+                            Some(&session),
+                            &|target| sessions.iter().any(|member| member == target),
+                            &step.root,
+                            &tool,
+                            &args,
+                        );
+                        match session_check {
+                            Some(denial @ crate::decide::Decision::Deny { .. }) => denial,
+                            _ => crate::restore::check(&step, restore.as_ref(), &tool, &args)
+                                .unwrap_or_else(|| {
+                                    decide_guarded(&step, &[], &tool, &args, repair)
+                                }),
+                        }
                     })
                     .to_json();
             reply["id"] = id;

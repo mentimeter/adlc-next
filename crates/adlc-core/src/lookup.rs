@@ -299,6 +299,62 @@ impl RunLookup for StoreLookup<'_> {
             .collect()
     }
 
+    fn session_in_run(&self, run: &str, target: &str) -> bool {
+        let Some(run) = self.governing_runs().iter().find(|state| state.run == run) else {
+            return false;
+        };
+        // A known target can be a child that has never adopted the run. Follow its
+        // recorded parents instead of enumerating session files, whose names can be hashes.
+        let mut failed = false;
+        let mut parents = BTreeMap::new();
+        let mut parent_of = |session: &str| {
+            parents
+                .entry(session.to_string())
+                .or_insert_with(
+                    || match state::parent_checked(&self.repo.common_dir, session) {
+                        Ok(parent) => parent,
+                        Err(_) => {
+                            failed = true;
+                            None
+                        }
+                    },
+                )
+                .clone()
+        };
+        let Ok(chain) = adlc_paths::decide::session_chain(target, &mut parent_of) else {
+            return false;
+        };
+        let members = run.session_members(&mut parent_of);
+        let dir = state::run_dir(&self.repo.common_dir, &run.run);
+        let Ok(policy) = crate::adoption::Policy::load(&dir) else {
+            return false;
+        };
+        let mut prior: Option<BTreeSet<String>> = None;
+        let mut current = target.to_string();
+        while chain.contains(&current) {
+            if current == run.session {
+                break;
+            }
+            if let Some(block) = policy.blocked.get(&current) {
+                prior = Some(match prior {
+                    Some(existing) => existing
+                        .intersection(&block.prior_members)
+                        .cloned()
+                        .collect(),
+                    None => block.prior_members.clone(),
+                });
+            } else if run.sessions.contains(&current) || policy.granted.contains(&current) {
+                break;
+            }
+            let Some(parent) = parent_of(&current) else {
+                break;
+            };
+            current = parent;
+        }
+        let effective = prior.map_or(members, |seeds| expand_members(seeds, &mut parent_of));
+        !failed && !chain.is_disjoint(&effective)
+    }
+
     fn listed_commands(&self, run: &str) -> Vec<Listed> {
         let open = self
             .governing_runs()

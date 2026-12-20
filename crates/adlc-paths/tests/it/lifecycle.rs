@@ -170,6 +170,10 @@ fn repair_calls_still_require_every_governing_run_to_allow_them() {
             }
             Ok(runs)
         }
+
+        fn session_in_run(&self, run: &str, target: &str) -> bool {
+            run == "repair" && target == "known-child"
+        }
     }
     let read = json!({"command":"git -C . status --short"});
     let staged_test = json!({"command":"git add -- new.test.js"});
@@ -184,6 +188,15 @@ fn repair_calls_still_require_every_governing_run_to_allow_them() {
         );
         assert!(matches!(
             decide_for_session(&Runs(true, repair), "child", "bash", &staged_test),
+            Decision::Deny { reason, .. } if reason.contains("approval")
+        ));
+        let send = json!({"action":"session.send", "parameters":{"sessionId":"known-child", "prompt":"Check"}});
+        assert_eq!(
+            decide_for_session(&Runs(false, repair), "child", "openchamber", &send),
+            Decision::Allow
+        );
+        assert!(matches!(
+            decide_for_session(&Runs(true, repair), "child", "openchamber", &send),
             Decision::Deny { reason, .. } if reason.contains("approval")
         ));
     }

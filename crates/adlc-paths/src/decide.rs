@@ -3022,6 +3022,11 @@ pub trait RunLookup {
         })
     }
 
+    /// Whether a named target belongs to this run's session tree.
+    fn session_in_run(&self, _run: &str, _session: &str) -> bool {
+        false
+    }
+
     /// Commands that this run's open step may list for shell calls.
     fn listed_commands(&self, _run: &str) -> Vec<Listed> {
         Vec::new()
@@ -3082,8 +3087,21 @@ pub fn decide_for_session(
             Vec::new()
         };
         // The pending review restore is an exact line.
-        let decision = crate::restore::check(&context, restore.as_ref(), tool, args)
-            .unwrap_or_else(|| decide_guarded(&context, &listed, tool, args, test_config_repair));
+        let session_check = crate::session_actions::check(
+            &context.harness,
+            Some(session),
+            &|target| runs.session_in_run(&run, target),
+            &context.root,
+            tool,
+            args,
+        );
+        let decision =
+            match session_check {
+                Some(denial @ Decision::Deny { .. }) => denial,
+                _ => crate::restore::check(&context, restore.as_ref(), tool, args).unwrap_or_else(
+                    || decide_guarded(&context, &listed, tool, args, test_config_repair),
+                ),
+            };
         if let Decision::Deny { reason, mut next } = decision {
             if test_config_repair != TestConfigRepair::Inactive {
                 next.push_str(" For repair, set `test.command` in a regular `.adlc/config.json` and commit it separately.");
