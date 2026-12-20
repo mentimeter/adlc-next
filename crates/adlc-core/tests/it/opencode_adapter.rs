@@ -768,59 +768,64 @@ fn opencode_confirmation_survives_a_question_guard_refusal() {
         ),
         (true, json!({"then":"none"}), "open", false),
     ];
-    for (guard, mut owner, expected, native) in rows {
-        let repo = scratch_repo("shim-guarded-confirm");
-        owner["kind"] = json!("guarded-confirm");
-        owner["guard"] = json!(guard);
-        owner["reason"] = json!(reason);
-        let Some(replies) = drive(
-            "guarded-confirm",
-            Path::new(BIN),
-            &repo,
-            &[
-                json!({"judge":"add","args":{"action":"start","request":"Synthetic retroactive change"}}),
-                owner.clone(),
-            ],
-        ) else {
-            return;
-        };
-        let run = replies[0]["result"]["run"].as_str().unwrap();
-        let reply = &replies[1];
-        let prompt = &reply["pending"]["result"]["confirmPrompt"]["args"]["questions"][0];
-        assert!(
-            prompt["question"].as_str().unwrap().contains(reason),
-            "{owner}: {reply}"
-        );
-        assert!(
-            prompt["question"]
-                .as_str()
-                .unwrap()
-                .contains("Stopping clears pending questions"),
-            "{owner}: {reply}"
-        );
-        assert_eq!(reply["asked"]["ok"], native, "{owner}: {reply}");
-        if !native {
-            assert!(
-                reply["asked"]["error"]
-                    .as_str()
-                    .unwrap()
-                    .starts_with("RETRO_QUESTION:"),
-                "{owner}: {reply}"
-            );
-            let refused = &reply["refused"]["result"];
-            assert_eq!(refused["ok"], true, "{owner}: {reply}");
-            let text = refused["ownerText"].as_str().unwrap();
-            assert!(text.contains("Another installed plugin blocked"), "{text}");
-            assert!(text.contains("\"Yes, stop this run\""), "{text}");
-            assert!(!text.contains("RETRO_QUESTION"), "{text}");
-            assert!(refused.get("confirmPage").is_none(), "{refused}");
+    // Each row has its own repository and processes, so the rows run at the same time.
+    std::thread::scope(|s| {
+        for (guard, mut owner, expected, native) in rows {
+            s.spawn(move || {
+                let repo = scratch_repo("shim-guarded-confirm");
+                owner["kind"] = json!("guarded-confirm");
+                owner["guard"] = json!(guard);
+                owner["reason"] = json!(reason);
+                let Some(replies) = drive(
+                    "guarded-confirm",
+                    Path::new(BIN),
+                    &repo,
+                    &[
+                        json!({"judge":"add","args":{"action":"start","request":"Synthetic retroactive change"}}),
+                        owner.clone(),
+                    ],
+                ) else {
+                    return;
+                };
+                let run = replies[0]["result"]["run"].as_str().unwrap();
+                let reply = &replies[1];
+                let prompt = &reply["pending"]["result"]["confirmPrompt"]["args"]["questions"][0];
+                assert!(
+                    prompt["question"].as_str().unwrap().contains(reason),
+                    "{owner}: {reply}"
+                );
+                assert!(
+                    prompt["question"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Stopping clears pending questions"),
+                    "{owner}: {reply}"
+                );
+                assert_eq!(reply["asked"]["ok"], native, "{owner}: {reply}");
+                if !native {
+                    assert!(
+                        reply["asked"]["error"]
+                            .as_str()
+                            .unwrap()
+                            .starts_with("RETRO_QUESTION:"),
+                        "{owner}: {reply}"
+                    );
+                    let refused = &reply["refused"]["result"];
+                    assert_eq!(refused["ok"], true, "{owner}: {reply}");
+                    let text = refused["ownerText"].as_str().unwrap();
+                    assert!(text.contains("Another installed plugin blocked"), "{text}");
+                    assert!(text.contains("\"Yes, stop this run\""), "{text}");
+                    assert!(!text.contains("RETRO_QUESTION"), "{text}");
+                    assert!(refused.get("confirmPage").is_none(), "{refused}");
+                }
+                let state: Value = serde_json::from_slice(
+                    &std::fs::read(repo.join(format!(".git/adlc-next/runs/{run}/state.json"))).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(state["status"], expected, "{owner}: {replies:?}");
+            });
         }
-        let state: Value = serde_json::from_slice(
-            &std::fs::read(repo.join(format!(".git/adlc-next/runs/{run}/state.json"))).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(state["status"], expected, "{owner}: {replies:?}");
-    }
+    });
 }
 
 #[test]
