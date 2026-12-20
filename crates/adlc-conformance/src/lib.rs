@@ -14,6 +14,7 @@ pub mod glob;
 pub mod mutator;
 pub mod schema;
 pub mod shim;
+pub mod terminal;
 pub mod test_env;
 pub mod test_paths;
 pub mod vectors;
