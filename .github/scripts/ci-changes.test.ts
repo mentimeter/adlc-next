@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
-  changedFiles, code, packageArgs, plan, readersOf, scriptsIn, withDependents, workspaceIn, type Crate, type Scripts, type Workspace,
+  changedFiles, code, dataIn, packageArgs, plan, readersOf, scriptsIn, withDependents, workspaceIn, type Crate, type Scripts, type Workspace,
 } from "./ci-changes.ts";
 
 const crate = (name: string, deps: string[], library = "", tests: Record<string, string> = {}, modules: Record<string, string[]> = {}): Crate => ({
@@ -19,7 +19,7 @@ const crate = (name: string, deps: string[], library = "", tests: Record<string,
 // conformance library runs a Node driver. leaf's support file includes a sibling file. pair has three targets:
 // one includes a module of `it` by a relative path, and one includes another module of `it` from an inline module.
 const workspace: Workspace = new Map([
-  ["adlc-core", crate("adlc-core", ["middle", "leaf", "adlc-conformance"], "", {
+  ["adlc-core", crate("adlc-core", ["middle", "leaf", "adlc-conformance"], 'check("adapters/opencode/entry.ts")', {
     "tests/it/main.rs": "mod alpha;\nmod beta;\n#[path = \"../../../leaf/tests/support/repo.rs\"]\nmod fixture;\n",
     "tests/it/alpha.rs": 'read("docs/contract.md")',
     "tests/it/beta.rs": 'run("adapters/opencode/test/plugin.test.mjs")',
@@ -28,7 +28,7 @@ const workspace: Workspace = new Map([
   ["leaf", crate("leaf", ["adlc-conformance"], 'include_str!("../../../packs/rust/pack.json")', {
     "tests/support/repo.rs": '#[path = "command.rs"]\nmod command;\n',
   })],
-  ["other", crate("other", ["adlc-conformance"])],
+  ["other", crate("other", ["adlc-conformance"], "", { "tests/runner.rs": 'read("config/runner.toml")' })],
   ["adlc-conformance", crate("adlc-conformance", [], 'vectors::load("adapter/serve.jsonl");\nnode("adapters/opencode/test/drive.mjs")')],
   ["adlc-ticket", crate("adlc-ticket", ["adlc-conformance"], "", {
     "tests/it/main.rs": "mod spec;\n", "tests/it/spec.rs": 'root.join("../../.adlc/changes")',
@@ -42,19 +42,36 @@ const workspace: Workspace = new Map([
 ]);
 // The scripts of that workspace. The Node test reads three helpers; the driver reads one. A test that no crate runs
 // reads one more helper, two helpers read each other, and a path that the Node test builds names no file.
+// The Node test also names six more helpers, which the driver reads in other ways: without an extension, as .js
+// for a .ts file, with a ?query, from a list of names, and by listing a folder with readdir or a glob.
 const scripts: Scripts = new Map([
   ["adapters/opencode/test/plugin.test.mjs", [
     'import { fakeContext } from "./fake-context.mjs";', "import { loadPlugin } from './load-plugin.mjs';",
     'const core = new URL("./fake-core.mjs", import.meta.url);', "const other = new URL(`./${name}.mjs`, import.meta.url);",
+    'import "./bare.mjs";', 'import "./typed.ts";', 'import "./queried.mjs";', 'import "./listed.mjs";',
+    'read(new URL("./listed/case.json", import.meta.url));', 'read(new URL("./globbed/case.json", import.meta.url));',
+    'import "./runner.mjs";',
   ].join("\n")],
-  ["adapters/opencode/test/drive.mjs", 'import { loadPlugin } from "./load-plugin.mjs";'],
+  ["adapters/opencode/test/drive.mjs", [
+    'import { loadPlugin } from "./load-plugin.mjs";', 'import "./bare";', 'import "./typed.js";', 'import "./queried.mjs?fresh=1";',
+    'for (const name of ["listed.mjs"]) copyFileSync(new URL(`./${name}`, import.meta.url), dir);',
+    'const cases = new URL("./listed/", import.meta.url);', "for (const name of readdirSync(cases)) run(name);",
+    'globSync("*.json", { cwd: new URL("./globbed/", import.meta.url) });', "readdirSync(mkdtempSync(tmp));",
+  ].join("\n")],
   ["adapters/opencode/test/fake-context.mjs", 'process.env.ADLC_NEXT_BIN ||= new URL("./fake-core.mjs", import.meta.url);'],
-  ["adapters/opencode/test/load-plugin.mjs", 'copyFileSync(new URL("../undo.mjs", import.meta.url), dir);'],
+  ["adapters/opencode/test/load-plugin.mjs", 'copyFileSync(new URL("../undo.mjs", import.meta.url), dir);\ncopyFileSync(new URL("../entry.ts", import.meta.url), dir);'],
   ["adapters/opencode/test/unrun.test.mjs", 'import "./only-unrun.mjs";'],
   ["adapters/opencode/test/loop-a.mjs", 'import "./loop-b.mjs";'],
   ["adapters/opencode/test/loop-b.mjs", 'import "./loop-a.mjs";'],
 ]);
-const pr = (files: string[]) => plan("pull_request", files, workspace, scripts);
+// The data files of that workspace. A config runs a helper by its full path. A workflow and a Markdown file name
+// helpers too, but they run no test.
+const data: Scripts = new Map([
+  ["config/runner.toml", 'command = "node adapters/opencode/test/runner.mjs"'],
+  [".github/workflows/node.yml", "run: node adapters/opencode/test/fake-core.mjs"],
+  ["notes/helpers.md", "See adapters/opencode/test/fake-context.mjs."],
+]);
+const pr = (files: string[]) => plan("pull_request", files, workspace, scripts, data);
 
 test("a pull request of docs and run data skips the Rust jobs", () => {
   assert.deepEqual(pr(["docs/how-it-works.md", "docs/decisions/worktrees.md", ".adlc/changes/T-sample/ticket.json"]), {
@@ -120,6 +137,22 @@ const cases: [string, string[], string[] | null, string | null][] = [
     "(binary_id(=adlc-core::it) & test(/^beta::/))"],
   ["a test helper that a named test and the conformance driver read: both", ["adapters/opencode/test/load-plugin.mjs"],
     ["adlc-conformance", "adlc-core"], "package(=adlc-conformance) | package(=adlc-core)"],
+  ["an adapter file that a crate's library and a helper of the conformance driver name: the crate and the driver's tests",
+    ["adapters/opencode/entry.ts"], ["adlc-conformance", "adlc-core"], "package(=adlc-core) | package(=adlc-conformance)"],
+  ["a helper that the driver imports without an extension: the driver's tests too", ["adapters/opencode/test/bare.mjs"],
+    ["adlc-conformance", "adlc-core"], "package(=adlc-conformance) | package(=adlc-core)"],
+  ["a TypeScript helper that the driver imports as .js: the driver's tests too", ["adapters/opencode/test/typed.ts"],
+    ["adlc-conformance", "adlc-core"], "package(=adlc-conformance) | package(=adlc-core)"],
+  ["a helper that the driver imports with a query: the driver's tests too", ["adapters/opencode/test/queried.mjs"],
+    ["adlc-conformance", "adlc-core"], "package(=adlc-conformance) | package(=adlc-core)"],
+  ["a helper that the driver reads from a list of names: the driver's tests too", ["adapters/opencode/test/listed.mjs"],
+    ["adlc-conformance", "adlc-core"], "package(=adlc-conformance) | package(=adlc-core)"],
+  ["a file of a folder that the driver lists with readdir: the driver's tests too", ["adapters/opencode/test/listed/case.json"],
+    ["adlc-conformance", "adlc-core"], "package(=adlc-conformance) | package(=adlc-core)"],
+  ["a file of a folder that the driver lists with a glob: the driver's tests too", ["adapters/opencode/test/globbed/case.json"],
+    ["adlc-conformance", "adlc-core"], "package(=adlc-conformance) | package(=adlc-core)"],
+  ["a helper that a config names by its full path: the config's tests too", ["adapters/opencode/test/runner.mjs"],
+    ["adlc-core", "other"], "(binary_id(=adlc-core::it) & test(/^beta::/)) | binary_id(=other::runner)"],
   ["the conformance library: every crate", ["crates/adlc-conformance/src/core.rs"], null, null],
   ["Cargo.lock: every crate", ["crates/adlc-core/src/lib.rs", "Cargo.lock"], null, null],
   ["the toolchain: every crate", ["rust-toolchain.toml"], null, null],
@@ -264,6 +297,8 @@ test("in this repository, a change to an OpenCode test helper tests every test t
   const scripts = scriptsIn(root);
   const named = readersOf(scripts);
   const filterOf = (file: string) => plan("pull_request", [file], real, scripts).filter;
+  // The adapter's entry is named by adlc-core's library, and the conformance driver runs it through a helper.
+  assert.match(plan("pull_request", ["adapters/opencode/index.ts"], real, scripts, dataIn(root)).filter ?? "", /package\(=adlc-conformance\)/);
   const folder = "adapters/opencode/test";
   const helpers = [...scripts.keys()].filter((path) => path.startsWith(`${folder}/`) && !path.endsWith(".test.mjs"));
   const tests = [...scripts.keys()].filter((path) => path.startsWith(`${folder}/`) && path.endsWith(".test.mjs"));
