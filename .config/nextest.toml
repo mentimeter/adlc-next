@@ -1,6 +1,7 @@
 # Test runner settings. Run with `cargo nextest run`, and with `--profile ci` in CI.
 # nextest runs each test in its own process, so one test cannot slow or break
-# another through shared process state, and a hung test is killed by name.
+# another through shared process state. Both profiles kill a hung test after five minutes
+# and name it in the report, so a local run stops on a hang as CI does.
 
 # Setup scripts are an experimental nextest feature. Every CI job installs the exact nextest version
 # and checksum in .github/actions/rust-setup/action.yml (NEXTEST_VERSION).
@@ -24,6 +25,17 @@ setup = "git-isolation"
 platform = "cfg(windows)"
 filter = "all()"
 setup = "git-isolation-windows"
+
+[profile.default]
+# Mark a test slow after one minute and kill it after five minutes, as the ci profile does.
+# A hang then fails with the test's name instead of waiting for the caller's own time limit.
+# Retries and fail-fast keep their defaults, so a local run behaves as before.
+slow-timeout = { period = "60s", terminate-after = 5 }
+
+# The two full mutation runs below get ten periods here too, as in the ci profile.
+[[profile.default.overrides]]
+filter = "package(adlc-packs) & (test(=mutation_switched::rust_switched_build_of_the_full_workspace_decides_each_kind_of_mutant) | test(=mutation_coverage::rust_coverage_run_of_the_workspace_decides_each_kind_of_mutant))"
+slow-timeout = { period = "60s", terminate-after = 10 }
 
 [profile.ci]
 # A flaky test must be fixed, not retried into a pass.
