@@ -177,6 +177,13 @@ fn frozen_path_rows() {
         let validate = |reply: &str| adlc_packs::related_plan::parse(reply, &tree, Some(&paths));
         let first = select(dir, &request, &empty, None, validate).unwrap_err();
         assert_eq!(first.code, "judge-dispatch", "{label}");
+        // The task names the tree to copy and each path that the plan must list.
+        assert!(first.next.contains(&tree), "{label}: {first:?}");
+        assert_eq!(
+            first.next.contains("[\"tests/frozen.rs\"]"),
+            required,
+            "{label}: {first:?}"
+        );
         let id = packet_id(dir);
         // The reply deliberately names another test, not the frozen path.
         let reply = json!({"schema":"adlc.related-tests/1", "tree":tree,

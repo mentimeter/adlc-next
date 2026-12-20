@@ -24146,6 +24146,8 @@ only`.
   their hashes, the narrowed commands, the configured test commands and scopes, the scope selection, the spec and its
   hash, and the Appendix checks ([`related_preflight.rs`](../crates/adlc-packs/src/related_preflight.rs)).
 - The brief tells the agent to read files only: no edit and no test run.
+- The brief gives the exact shape of the plan (see "The plan" below), with the checked tree filled in. It names each
+  file of test-first that the plan must list.
 - The brief tells the agent to use each narrowed command for its files. For Cargo, it tells the agent to name only
   the packages and test targets that hold the selected tests. A test name filter alone limits which tests run, not
   which targets Cargo builds.
@@ -24214,7 +24216,8 @@ the test-first proof and all the inputs above ([`related_handoff.rs`](../crates/
 }
 ```
 
-- `tree` is the checked tree. `uncertainty` is optional.
+- `tree` is the checked tree. `uncertainty` is optional. The core also takes two close shapes of it: a list of
+  strings, joined with spaces, and `null` or an empty list, which count as no uncertainty.
 - Each command has a `command`, a nonempty `reason` and a `tests` list. The list can be empty. `name` is optional.
 - The plan lists each file of test-first in some command's `tests`, test data files included. Only a file that the
   test-first record marks as deleted is left out. A file that is missing from the tree but not marked deleted stays
