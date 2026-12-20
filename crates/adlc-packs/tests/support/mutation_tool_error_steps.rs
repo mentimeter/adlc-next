@@ -206,12 +206,12 @@ fn no_tests_required() -> Scenario {
     scenario
 }
 
-/// A run whose saved result is the ordinary not-run: changed code without a mutant.
-fn not_run_without_mutants() -> Scenario {
+/// A run whose saved result passed with changed code without a mutant.
+fn passed_without_mutants() -> Scenario {
     let added = format!("{SIGNATURE}    let _trusted = trusted;\n");
     let scenario =
         Scenario::with_lib_change(true, None, None, None, Some((SIGNATURE, added.as_str())));
-    assert!(scenario.check_totals(true).unwrap()["notRun"].is_string());
+    assert!(scenario.check_totals(true).unwrap()["nothingToMutate"].is_string());
     scenario
 }
 
@@ -548,9 +548,10 @@ pub(super) fn rows() {
             ..base()
         },
         Row {
-            name: "the saved result did not run for lack of mutants",
-            scenario: Some(not_run_without_mutants),
+            name: "the saved result passed without mutants",
+            scenario: Some(passed_without_mutants),
             mixed: true,
+            expect: tool_error(ASSET),
             ..base()
         },
         Row {

@@ -324,6 +324,14 @@ fn survivor_refused_blank_explanation_refused_nonblank_accepted_without_rerun() 
     std::fs::write(&notes, accepted.to_string()).unwrap();
     let done = s.done();
     assert!(done["step"].is_null(), "{done}");
+    assert!(done["mutationExplanations"].is_array(), "{done}");
+    assert!(
+        !done["instruction"]
+            .as_str()
+            .unwrap()
+            .contains("Any fee below 100"),
+        "{done}"
+    );
     let mut after: Value = serde_json::from_slice(&std::fs::read(result).unwrap()).unwrap();
     assert!(after["ms"].as_u64().unwrap() >= before["ms"].as_u64().unwrap());
     after["ms"] = before["ms"].clone();
@@ -603,7 +611,7 @@ fn next_names_a_leftover_mutant_and_done_restores_it_in_the_mutation_step() {
 }
 
 #[test]
-fn changed_code_without_mutants_asks_before_mutation_continues_as_not_run() {
+fn changed_code_without_mutants_continues_without_asking() {
     let mut s = building("mutation-no-mutants");
     let file = s.top.join("src/lib.rs");
     // The new lines change behavior but hold no operator, literal, condition or statement.
@@ -618,17 +626,13 @@ fn changed_code_without_mutants_asks_before_mutation_continues_as_not_run() {
     assert_eq!(reply["step"], "mutation", "{reply}");
     let reply = s.done();
     assert_eq!(reply["ok"], true, "{reply}");
-    assert_eq!(reply["step"], "mutation", "{reply}");
-    assert_eq!(reply["waitingFor"], "owner", "{reply}");
-    let question = &reply["questions"][0];
-    assert_eq!(question["id"], "not-run-mutation", "{reply}");
-    assert_eq!(question["options"], json!(["continue", "stop"]));
-    let text = question["text"].as_str().unwrap();
-    assert!(
-        text.starts_with("No mutants on changed lines:")
-            && text.contains("src/lib.rs:13, src/lib.rs:14, src/lib.rs:15."),
-        "{text}"
-    );
+    assert!(reply["step"].is_null(), "{reply}");
+    assert!(reply["questions"].is_null(), "{reply}");
+    assert!(reply["notice"].is_string(), "{reply}");
+    let result: Value =
+        serde_json::from_slice(&std::fs::read(s.state().join("mutation/result.json")).unwrap())
+            .unwrap();
+    assert_eq!(result["noMutantLines"]["src/lib.rs"], json!([13, 14, 15]));
     let summary: Value =
         serde_json::from_slice(&std::fs::read(s.state().join("mutation/summary.json")).unwrap())
             .unwrap();
@@ -636,17 +640,9 @@ fn changed_code_without_mutants_asks_before_mutation_continues_as_not_run() {
         summary["message"]
             .as_str()
             .unwrap()
-            .starts_with("Mutation not run: no mutants on changed lines."),
+            .starts_with("Mutation passed: nothing to mutate on changed lines."),
         "{summary}"
     );
-    let reply = s.ask(
-        "answer",
-        json!({"question":"not-run-mutation","text":"continue"}),
-    );
-    assert_eq!(reply["ok"], true, "{reply}");
-    let done = s.done();
-    assert_eq!(done["ok"], true, "{done}");
-    assert!(done["step"].is_null(), "{done}");
 
     // A confirmed tool error is distinct from both a no-mutant result and a failed check.
     for (name, advances) in [

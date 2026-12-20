@@ -1516,6 +1516,12 @@ impl Engine {
         Self::is_builder_session(st) || Self::is_planner_session(st)
     }
 
+    /// A recorded descendant of the run's main session, not the main session itself.
+    fn is_run_subagent(st: &RunState, repo: &Repo, session: &str) -> bool {
+        let root = st.root_session.as_deref().unwrap_or(&st.session);
+        session != root && state::is_self_or_ancestor(&repo.common_dir, session, root)
+    }
+
     /// The `next` action after opening a handover question. A builder or planner subagent
     /// cannot talk to the owner, so it returns to the main agent immediately instead of
     /// seeing the owner handover prompt.
@@ -3489,8 +3495,14 @@ mod tests {
                     "Overflow.",
                     Some("The value is capped."),
                 ),
+                ("R3", "follow-up", "low", "Already fixed.", None),
             ],
         );
+        let review_file = dir.join("review.json");
+        let mut review: Value =
+            serde_json::from_slice(&std::fs::read(&review_file).unwrap()).unwrap();
+        review["unfixed"][2]["fixed_in"] = json!("c".repeat(40));
+        std::fs::write(review_file, review.to_string()).unwrap();
         let groups = json!({
             "disputed":[{"id":"R2","step":"review","severity":"high","reviewer":"review","path":"src/lib.rs","line":3,"text":"Overflow.","reason":"The value is capped."}],
             "followUps":[{"id":"R1","step":"review","severity":"low","reviewer":"review","path":"src/lib.rs","line":3,"text":"Name the case."}],

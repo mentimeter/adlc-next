@@ -2793,7 +2793,7 @@ not one of these, then call done. Or rebase onto a green base and start a new ru
 with the `confirm` action, kind `stop`." A Run B timeout or signal refuses as in the table above.
 
 The evidence records the base failures under `baseFailures` (§9.2). Run C, when it applies, decides as it does after a
-green base. Mutation counts this kind as a failing-test proof.
+green base.
 
 #### `base-proof`: no recognized test run
 
@@ -4323,7 +4323,7 @@ The core shows the explained survivors of the last passing check to the owner:
 | --- | --- |
 | `status` | `mutationExplanations`, the list of entries. Absent when the run has none. |
 | The `pull-request` instruction | Each entry, with an instruction to list them in a section of the description. |
-| The finished packet | `mutationExplanations`, and an instruction to list each entry for the owner. |
+| The finished packet | `mutationExplanations`, for reference. The instruction does not list the explained survivors in the final summary. |
 
 The core scrubs each text field that it shows, like other packet text. An agent wrote the text. So in every place
 where the owner reads it, control, zero-width and bidirectional characters show as escapes, as in a terminal approval
@@ -5616,13 +5616,14 @@ of the switched build are pinned by `switched_workers_decide_the_same_verdicts_a
   mutate that file either, so no mutant checks its code. `result.json` lists it under `skipped` with reason `test file
   that code uses` and with `usedBy`, the first code file that uses it, in path order.
 
-Mutation does not pass when code uses a changed test file. It finishes its other work and reports `not-run`, as in
-[changed code without mutants](#mutation-changed-code-without-mutants). This holds also when other files have mutants.
+Mutation does not pass when code uses a changed test file. It finishes its other work and reports `not-run`.
+This holds also when other files have mutants.
 
 - The reason names each such file with the code file that uses it, at most 20, then the count of the rest. It tells the
   builder to move the code to a file outside the test paths, or to remove the import.
 - The summary starts with `Mutation not run: code uses a changed test file.`
-- The statement and the `not-run-mutation` question are those of "Mutation: changed code without mutants".
+- The core records a `not-run` mutation statement, then asks `not-run-mutation` with options `continue` and `stop`.
+  On `continue`, the gate reports mutation as not run until the owner or the eval `notRun` policy waives it (§7.5).
 
 The core finds a use with text rules, not with a compiler. A **code file** is a file that a pack's `files` match and
 that is no test file. The core searches the tracked and the untracked files of the checkout. A code file uses a changed
@@ -5661,50 +5662,37 @@ and other grammar extras never count. The Rust and TypeScript packs capture stat
 function bodies. The Ruby pack captures statements inside method and block bodies. So changes only to comments, blank
 lines, attributes, imports, declarations or signatures hold no code.
 
-When changed code lines in mutated files give no mutant at all, the outcome depends on the run's failing-test proof. A
-**failing-test proof** is the last passing `test-first` or `base-proof` when it showed that the run's tests fail without
-the change. These passes give no such proof: a pass with `no-test-proof.json`, a `base-proof` of kind
-`no-tests-required` or `config-only-no-test`, and a run that needs no tests.
-
-With a failing-test proof, mutation passes:
+When changed code lines in mutated files give no mutant at all, mutation passes whether or not the run has a
+failing-test proof. The core asks no question and needs no waiver.
 
 - `result.json` saves the reason under `noMutants` and the changed code lines under `noMutantLines`, by file.
 - `totals.json` saves a notice under `nothingToMutate`. The summary starts with `Mutation passed: nothing to mutate on
   changed lines.`
-- The core records a passing mutation statement and returns the notice as the packet's `notice`. It asks no question
-  and needs no waiver.
-- The notice starts with `Mutation testing had nothing to test in these changes, so the run goes on:`. One line follows
-  for each file, at most 5, then the count of the rest. Each line names the file and its lines, such as
-  `- View.tsx: lines 12, 40–42`. It names the full path only when two files have the same name.
+- The core records a passing mutation statement and returns the notice as the packet's `notice`. The notice is one
+  sentence, such as ``Mutation testing had nothing to test in `View.tsx`, so the run goes on.`` It names at most three
+  files, then the count of the rest, and no line numbers. It names the full path only when two files have the same name.
+- The run report shows the same notice once, in its caveats when it has detail, in place of the generic no-mutants
+  caveat.
 
-Without a failing-test proof, mutation does not pass. It finishes its other work and reports `not-run`:
-
-- `result.json` saves the reason under `noMutants`. The reason names each such line as `file:line`, at most 20, then
-  the count of the rest.
-- The summary starts with `Mutation not run: no mutants on changed lines.`
-- In a run that writes statements, the core records a `not-run` mutation statement with that reason first. Then it
-  asks the owner `not-run-mutation`, with options `continue` and `stop`.
-- `continue` ends the step without a second statement. The gate reports mutation as not run until the owner waives it
-  with `adlc-next approve --waive mutation`, or until the eval `notRun` policy writes its waiver (§7.5).
-
-In both cases, test files, generated files and files that no grammar matches give no reason (see [files that are not
-mutated](#mutation-files-that-are-not-mutated)). A test file that code uses gives its own reason there, and a failing-test
-proof does not change it.
+Test files, generated files and files that no grammar matches give no reason (see [files that are not
+mutated](#mutation-files-that-are-not-mutated)). A test file that code uses gives its own reason there.
 
 The pinning tests are:
 
 - `code_lines_name_changed_code_but_not_comments_or_blank_lines` and
   `code_lines_leave_out_attributes_declarations_and_signatures` in
   [`statements.rs`](../crates/adlc-mutator/tests/it/statements.rs),
-- `mutation_with_changed_code_but_no_mutant_reports_not_run`,
-  `mutation_without_mutants_passes_only_after_a_failing_test_proof`,
-  `nothing_to_mutate_notice_lists_file_names_with_line_ranges` and
+- `mutation_with_changed_code_but_no_mutant_passes`,
+  `mutation_without_mutants_passes_with_or_without_failing_test_proof`,
+  `nothing_to_mutate_notice_lists_at_most_three_files_without_lines` and
   `mutation_with_only_a_changed_comment_passes_without_not_run` in
   [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs),
-- `changed_code_without_mutants_asks_before_mutation_continues_as_not_run` in
+- `changed_code_without_mutants_continues_without_asking` in
   [`mutation_step.rs`](../crates/adlc-core/tests/it/mutation_step.rs),
 - `mutation_without_mutants_passes_with_a_notice_after_a_failing_test` in
-  [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
+  [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs), and
+- `the_guide_holds_the_recorded_caveats_the_template_and_the_rules` in
+  [`guide.rs`](../crates/adlc-core/src/pull_request_step/guide.rs).
 
 The Rust pack also deletes a changed expression statement that ends in `;`, so a changed assignment or call has a
 mutant. The [`statement-deletion-is-killed` vector](../conformance/vectors/mutator/rust-test-repo.jsonl) pins that the
@@ -6427,7 +6415,7 @@ makes no model call for a review role. Each reviewer is a fresh-context `reviewe
 | Answers on disk | `done` |
 | --- | --- |
 | Every waiting reviewer, each valid | Takes them all and goes on. |
-| Some reviewers missing, every answer on disk valid | A wait: refuses with `not-ready` and takes none. The refusal names each reviewer that has not answered. |
+| Some reviewers missing, every answer on disk valid | A wait: refuses with `not-ready` and takes none. The refusal names each reviewer that has not answered. Its logged cause is `reviewer-not-answered`. |
 | An answer that is invalid, that does not state that the review finished, or that has no subagent call | Refuses and takes none. The refusal names each such reviewer and its answer path. |
 | An answer of a reviewer that the round does not wait for | Refuses as a file outside the reviewer answers (below). |
 
@@ -6474,6 +6462,8 @@ Rules for the packet:
 
 - Only the main agent gets the entries. A builder that continues in its own session gets none.
 - An eval run gets none, and neither does a harness that does not report `subagents`.
+- A `mutation` step after `review` or `second-opinion` starts no pre-review, even when another `review` is queued.
+  The checks of a review fix do not open a new reviewer round.
 - A later `mutation` packet for the same change writes nothing new. It lists only the reviewers with no subagent call
   and no answer yet.
 
@@ -6852,7 +6842,7 @@ The guide holds these parts, in this order:
 | A step did not run, with its reason | A `not-run` statement. A mutation tool error is listed only when it is the latest mutation after the base boundary. |
 | An incomplete mutation after a review fix | A latest `not-run` mutation keeps the `fix-review` caveat from saying mutation checked the fix |
 | A missing capability, as a plain line; an unknown value by its name, with secrets redacted | Each `missingCapabilities` value of the chain |
-| The mutation step ran no mutants | `mutation/totals.json` with no mutant run or carried over |
+| The mutation step ran no mutants | `mutation/totals.json` with no mutant run or carried over; its `nothingToMutate` notice when present |
 | The advisory check checked no package | A passing `advisories.json` with no checked package |
 | The review findings that the run did not fix, by group and id; the explained mutants; the decisions without the owner | The run's records of each |
 | A screenshot is asked for, and no tool takes it | "`pull-request`: screenshots" |
@@ -7393,6 +7383,10 @@ GitHub's content filter reads each page as Markdown, also when it is HTML. It re
 
 So the core writes pages that the filter takes:
 
+- It shortens the commit segment of each source link to 12 characters and leaves its path unchanged. If a link's URL
+  still breaks the URL rule, it replaces the link with its text in `<code>`.
+- It escapes any remaining long URL, including one in page text. Escapes in a script or style use that language's
+  rules; a JavaScript raw template can observe the escape. A URL's length never causes the core to keep a page back.
 - It puts a space after each `href` value that `>` follows directly, because a link's text often continues the URL.
 - It writes `[` and `]` in page text as `&#91;` and `&#93;`.
 - It leaves out `&`, `<`, `>`, quotes and brackets from the `alt` text of an image.
@@ -14710,6 +14704,9 @@ no started, live dispatch record exists:
 - the dispatch stays available if the builder ended without finishing;
 - a stale record's recovery warning comes first.
 
+A successful `done` from a recorded subagent other than the continuing planner or builder returns to the main agent.
+Its reply has no dispatch or dispatch list. The main agent calls `next` to get the next dispatch.
+
 A direct child of the holder that calls `next`, `done` or `answer` at `plan`, `questions` or `plan-approval` is the
 run's planner. The main agent's next request ends that role.
 
@@ -14793,7 +14790,8 @@ A packet has it when all of these hold:
 | Move | Line |
 | --- | --- |
 | The run starts in P1 | `**P1 Plan:** writing the plan and how we'll know it's done.` |
-| Back to P1 from a later phase | `**P1 Plan again:** a new signal needs your approval of the plan.` |
+| Back to P1 at `plan-approval` | `**P1 Plan again:** a new signal needs your approval of the plan.` |
+| Back to P1 at another step | `**P1 Plan again:** checking the plan after a new signal.` |
 | Into P3 | `**P3 Test:** writing the tests that will prove the change, failing for now.` |
 | Into P4 from P1 or P3, or a start in P4 | `**P4 Build:** implementing the plan, then running automated checks.` |
 | Back to P4 from P5, in a resolution round | `**P4 Build again:** re-checking the merge resolution.` |
@@ -15709,9 +15707,9 @@ For every step, a turn end of a session that the holder started and a change of 
 
 While the dispatch is outstanding, a turn end of the holder adds no try and spends no reminder:
 
-- The first such turn end nudges with `A subagent you dispatched is still working. To wait for it, end your turn now:
-  this hook lets the next turn end pass, and the subagent's return wakes you. Do not poll it with a shell loop. When it
-  returns, call done.`
+- The first such turn end nudges with `A subagent you dispatched is still working. To wait for it, end your turn now
+  and write nothing: this hook lets the next turn end pass, and the subagent's return wakes you. Do not poll it with a
+  shell loop. When it returns, call done.`
 - Later turn ends stay silent. So a harness that answers a nudge with a new turn does not loop, and ending the turn is
   the agent's way to wait. The guard does not need to allow a polling loop for it.
 - The reply carries `wakeAfterMs`: the time left until the 30-minute limit, plus one second. A scheduled wake before
@@ -22800,9 +22798,10 @@ once, even when several statements record the value.
 - Reviewer ids, models and values are untrusted text. The gate removes secrets from them and shows each one as a code
   span.
 
-When the latest `mutation` statement passes and its `mutation` evidence records `selected` 0, the comment adds:
-"Mutation passed with 0 mutants, so it checked no test against a changed line." Evidence that is missing or not
-readable adds no line. A passing `advisory-check` writes no statement, so the gate cannot tell that it checked nothing.
+When the latest `mutation` statement passes and its `mutation` evidence records `selected` 0, the comment adds its
+`nothingToMutate` notice. Without that notice it says: "Mutation passed with 0 mutants, so it checked no test against a
+changed line." Evidence that is missing or not readable adds no line. A passing `advisory-check` writes no statement,
+so the gate cannot tell that it checked nothing.
 
 The check is `gate_comment_names_reviews_and_missing_capabilities_contract` in
 [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs).
@@ -24726,7 +24725,7 @@ tested packages that depend on them`.
   A refused `done` does not offer a builder. A builder whose packet says to return gets no turn-end reminder.
 - When the main agent calls `done` while a subagent holds the run and receives the selection dispatch, it takes the run
   back. The rest of the refused `done` rolls back. The main agent's judge wait then has its normal expiry and wake.
-- A builder or planner subagent that holds the run cannot start a subagent. This includes a subagent that adopts the run
+- A recorded subagent that holds the run cannot start a subagent. This includes a subagent that adopts the run
   with the `done` call. When its `done` gets a `judge-dispatch` refusal with a `dispatch` for the open step, and the
   refusal leaves the run as it was, the core keeps the dispatch and the subagent's session
   in `judge-handback.json` in the run folder. The refusal then has no `dispatch`, and its next action tells the

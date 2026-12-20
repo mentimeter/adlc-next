@@ -1153,6 +1153,7 @@ impl Engine {
             .flatten();
         crate::next_step::prune_shown(&mut st, &[]);
         let original = st.clone();
+        let subagent_caller = Self::is_run_subagent(&st, &repo, &session);
         // The answers before this call, to find the questions it closed.
         let answers_before = original.answers.clone();
         let was_open = original.status == RunStatus::Open;
@@ -1215,6 +1216,7 @@ impl Engine {
             st.include_session(&repo.common_dir, &session);
             st.session.clone_from(&session);
         }
+        let continuing_work_subagent = Self::is_subagent_holder(&st);
         // Do not build a normal packet while an interrupted check left a mutant. Packet
         // construction can itself prepare reviewer dispatches before adding the warning.
         let interrupted_mutant = (op == "next" && interrupted.is_some())
@@ -1278,7 +1280,7 @@ impl Engine {
         }
         // The main agent's `done` asks the judge itself, so a dispatch that a subagent handed
         // back is used up (contract §6, "Related test selection").
-        if op == "done" && !Self::is_subagent_holder(&st) {
+        if op == "done" && !Self::is_subagent_holder(&st) && !subagent_caller {
             let selecting = self.open_step(&st, &repo).is_some_and(|step| {
                 crate::related_handoff::pending(&dir, step.id, st.open).unwrap_or(false)
             });
@@ -1509,10 +1511,10 @@ impl Engine {
             && result.as_ref().is_err_and(|refusal| {
                 matches!(refusal.code, "config" | "judge-timeout" | "judge-dispatch")
             });
-        // A builder or planner subagent cannot start a judge. It returns, and the main agent's
-        // next packet holds the judge dispatch (contract §6, "Related test selection"). Only a
-        // refusal of the open step that rolls back is kept: a dispatch after the step passed,
-        // such as the approver's, stays in the reply.
+        // A subagent cannot start a judge. It returns, and the main agent's next packet holds
+        // the judge dispatch (contract §6, "Related test selection"). Only a refusal of the
+        // open step that rolls back is kept: a dispatch after the step passed, such as the
+        // approver's, stays in the reply.
         let result = match result {
             Err(mut refusal)
                 if op == "done"
@@ -1520,7 +1522,7 @@ impl Engine {
                     && st.open == original.open
                     && refusal.code == "judge-dispatch"
                     && refusal.dispatch.is_some()
-                    && Self::is_subagent_holder(&st) =>
+                    && (Self::is_subagent_holder(&st) || subagent_caller) =>
             {
                 if let Some(step) = self.open_step(&original, &repo) {
                     crate::related_handoff::hand_back(
@@ -1662,6 +1664,15 @@ impl Engine {
         }
         if matches!(op, "next" | "done" | "status") {
             crate::approve::tell_approval(&dir, &mut reply);
+        }
+        // A reviewer or verifier reports the result to its parent, not the next dispatch.
+        // A planner or builder may continue its assigned work in the same session.
+        if op == "done" && reply["ok"] == true && !continuing_work_subagent && subagent_caller {
+            reply["dispatch"] = Value::Null;
+            if let Some(object) = reply.as_object_mut() {
+                object.remove("dispatches");
+            }
+            reply["instruction"] = json!(crate::build_steps::HAND_BACK);
         }
         // Each question reaches the owner once per session (contract §7.2, "Packet field:
         // `shown`").

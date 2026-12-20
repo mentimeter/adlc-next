@@ -2544,10 +2544,12 @@ fn mutation_with_no_mutants_runs_no_test_command() {
             "{report}"
         );
         if mixed {
-            let reason = report["noMutants"]
-                .as_str()
-                .unwrap_or_else(|| panic!("{report}"));
-            assert!(reason.contains("src/lib.rs:23"), "{reason}");
+            assert!(report["noMutants"].is_string(), "{report}");
+            assert_eq!(
+                report["noMutantLines"]["src/lib.rs"],
+                json!([23]),
+                "{report}"
+            );
         } else {
             assert_eq!(report["noMutants"], Value::Null, "{report}");
         }
@@ -2591,39 +2593,41 @@ fn mutation_skips_stories_and_test_support_files() {
 }
 
 #[test]
-fn mutation_with_changed_code_but_no_mutant_reports_not_run() {
+fn mutation_with_changed_code_but_no_mutant_passes() {
     let added = format!("{SIGNATURE}    let _trusted = trusted;\n");
     let scenario =
         Scenario::with_lib_change(true, None, None, None, Some((SIGNATURE, added.as_str())));
-    let totals = scenario.check_totals(true).unwrap();
-    let reason = totals["notRun"]
-        .as_str()
-        .unwrap_or_else(|| panic!("{totals} {}", scenario.report()));
-    assert!(
-        reason.starts_with("No mutants on changed lines:") && reason.contains("src/lib.rs:23"),
-        "{reason}"
-    );
-    assert_eq!(totals["selected"], 0, "{totals}");
-    assert!(totals.get("nothingToMutate").is_none(), "{totals}");
-    assert_eq!(scenario.report()["noMutants"], reason);
-    let summary: Value =
-        serde_json::from_slice(&fs::read(scenario.state.join("mutation/summary.json")).unwrap())
-            .unwrap();
-    assert!(
-        summary["message"]
-            .as_str()
-            .unwrap()
-            .starts_with("Mutation not run: no mutants on changed lines."),
-        "{summary}"
-    );
-    // A cached complete result keeps the not-run reason.
-    assert_eq!(scenario.check_totals(true).unwrap()["notRun"], reason);
+    for _ in 0..2 {
+        let totals = scenario.check_totals(true).unwrap();
+        assert!(totals.get("notRun").is_none(), "{totals}");
+        assert_eq!(totals["selected"], 0, "{totals}");
+        assert!(totals["nothingToMutate"].is_string(), "{totals}");
+        let saved_totals = crate::mutation::totals(&scenario.state).unwrap();
+        assert_eq!(saved_totals["nothingToMutate"], totals["nothingToMutate"]);
+        let report = scenario.report();
+        assert!(report["noMutants"].is_string(), "{report}");
+        assert_eq!(
+            report["noMutantLines"]["src/lib.rs"],
+            json!([23]),
+            "{report}"
+        );
+        let summary: Value = serde_json::from_slice(
+            &fs::read(scenario.state.join("mutation/summary.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            summary["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("Mutation passed: nothing to mutate on changed lines."),
+            "{summary}"
+        );
+    }
 }
 
-/// A test proof that showed failing tests lets changed code without mutants pass with a
-/// notice. A proof without a failing test keeps the not-run reason.
+/// The result passes for every kind of test proof, including no failing-test proof.
 #[test]
-fn mutation_without_mutants_passes_only_after_a_failing_test_proof() {
+fn mutation_without_mutants_passes_with_or_without_failing_test_proof() {
     let added = format!("{SIGNATURE}    let _trusted = trusted;\n");
     let proof = |kind: &str| {
         Some((
@@ -2635,90 +2639,68 @@ fn mutation_without_mutants_passes_only_after_a_failing_test_proof() {
         "no-test-proof.json",
         json!({"schema":"adlc.no-test-proof/1"}),
     ));
-    for (kind, record, tests, passes) in [
-        ("test-report", proof("test-report"), true, true),
-        ("no-test-report", proof("no-test-report"), true, true),
+    for (kind, record, tests) in [
+        ("test-report", proof("test-report"), true),
+        ("no-test-report", proof("no-test-report"), true),
         (
             "new-failure-on-red-base",
             proof("new-failure-on-red-base"),
             true,
-            true,
         ),
-        (
-            "config-only-no-test",
-            proof("config-only-no-test"),
-            true,
-            false,
-        ),
-        ("no-tests-required", proof("no-tests-required"), true, false),
-        // An ordinary `test-first` proves the tests fail at HEAD and writes neither file.
-        ("test-first at HEAD", None, true, true),
-        (
-            "test-first at HEAD, tests from the ticket",
-            None,
-            false,
-            true,
-        ),
-        ("test-first without a failing test", no_test, true, false),
+        ("config-only-no-test", proof("config-only-no-test"), true),
+        ("no-tests-required", proof("no-tests-required"), true),
+        ("test-first at HEAD", None, true),
+        ("test-first at HEAD, tests from the ticket", None, false),
+        ("test-first without a failing test", no_test, true),
     ] {
         let scenario =
             Scenario::with_lib_change(true, None, None, None, Some((SIGNATURE, added.as_str())));
         let totals = scenario.check_totals_proven(true, record, tests).unwrap();
-        if !passes {
-            assert!(totals["notRun"].is_string(), "{kind}: {totals}");
-            assert!(totals.get("nothingToMutate").is_none(), "{kind}: {totals}");
-            continue;
-        }
         assert!(totals.get("notRun").is_none(), "{kind}: {totals}");
         assert_eq!(
             totals["nothingToMutate"],
-            "Mutation testing had nothing to test in these changes, so the run goes on:\n- lib.rs: line 23",
+            "Mutation testing had nothing to test in `lib.rs`, so the run goes on.",
             "{kind}"
-        );
-        let summary: Value = serde_json::from_slice(
-            &fs::read(scenario.state.join("mutation/summary.json")).unwrap(),
-        )
-        .unwrap();
-        assert!(
-            summary["message"]
-                .as_str()
-                .unwrap()
-                .starts_with("Mutation passed: nothing to mutate on changed lines."),
-            "{kind}: {summary}"
         );
     }
 }
 
 #[test]
-fn nothing_to_mutate_notice_lists_file_names_with_line_ranges() {
-    let head = "Mutation testing had nothing to test in these changes, so the run goes on:";
+fn nothing_to_mutate_notice_lists_at_most_three_files_without_lines() {
     for (lines, expected) in [
         (
-            json!({
-                "web/src/badge/Badge.tsx": [75, 80, 85, 138, 139, 140, 141],
-                "web/src/toolbar/Toolbar.tsx": [119, 105, 113],
-            }),
-            Some(format!(
-                "{head}\n- Badge.tsx: lines 75, 80, 85, 138\u{2013}141\n- Toolbar.tsx: lines 105, 113, 119"
-            )),
+            json!({"src/View.tsx": [12, 40, 41, 42]}),
+            Some("Mutation testing had nothing to test in `View.tsx`, so the run goes on."),
+        ),
+        (
+            json!({"f1.ts":[1],"f2.ts":[1],"f3.ts":[1],"f4.ts":[1]}),
+            Some(
+                "Mutation testing had nothing to test in `f1.ts`, `f2.ts`, `f3.ts` and 1 more, so the run goes on.",
+            ),
+        ),
+        (
+            json!({"web/src/Badge.tsx": [75, 80, 85], "web/src/Toolbar.tsx": [119, 105]}),
+            Some(
+                "Mutation testing had nothing to test in `Badge.tsx` and `Toolbar.tsx`, so the run goes on.",
+            ),
         ),
         (
             json!({"a/View.tsx": [3], "b/View.tsx": [4, 5], "c/Other.tsx": [9]}),
-            Some(format!(
-                "{head}\n- a/View.tsx: line 3\n- b/View.tsx: lines 4\u{2013}5\n- Other.tsx: line 9"
-            )),
+            Some(
+                "Mutation testing had nothing to test in `a/View.tsx`, `b/View.tsx` and `Other.tsx`, so the run goes on.",
+            ),
         ),
         (
-            json!({"f1.ts":[1],"f2.ts":[1],"f3.ts":[1],"f4.ts":[1],"f5.ts":[1],"f6.ts":[1],"f7.ts":[1]}),
-            Some(format!(
-                "{head}\n- f1.ts: line 1\n- f2.ts: line 1\n- f3.ts: line 1\n- f4.ts: line 1\n- f5.ts: line 1\n- and 2 more files"
-            )),
+            json!({"f1.ts":[1],"f2.ts":[1],"f3.ts":[1],"f4.ts":[1],"f5.ts":[1]}),
+            Some(
+                "Mutation testing had nothing to test in `f1.ts`, `f2.ts`, `f3.ts` and 2 more, so the run goes on.",
+            ),
         ),
         (json!({"a.ts": []}), None),
         (Value::Null, None),
     ] {
         assert_eq!(
-            crate::mutation::nothing_to_mutate_notice(&lines),
+            crate::mutation::nothing_to_mutate_notice(&lines).as_deref(),
             expected,
             "{lines}"
         );

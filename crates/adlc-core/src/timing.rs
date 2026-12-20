@@ -4,7 +4,7 @@
 // test-command-timed-out,
 // check-failed, spec-invalid, static-check-failed, lint-failed, code-changed,
 // tests-changed, ticket-changed, budget-exhausted, baseline-failed, mutants-pending,
-// mutants-survived, mutation-runaway, unclassified. Other refusal codes are their own causes.
+// mutants-survived, mutation-runaway, reviewer-not-answered, unclassified. Other refusal codes are their own causes.
 use adlc_packs::trace;
 use serde_json::{Map, Value, json};
 use std::{cell::RefCell, collections::BTreeMap, time::Instant};

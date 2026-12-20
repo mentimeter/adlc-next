@@ -211,7 +211,7 @@ pub(super) fn failed(
     if let Some(saved) = saved_result(held.state)? {
         if !well_formed(&saved)
             || !unexplained(ctx, &saved)?.is_empty()
-            || ordinary_not_run(ctx, &saved).is_some()
+            || ordinary_not_run(&saved).is_some()
         {
             return Err(refusal);
         }

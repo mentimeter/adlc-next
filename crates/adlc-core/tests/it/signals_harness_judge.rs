@@ -676,9 +676,8 @@ fn without_any_judge_a_path_through_a_linked_folder_outside_the_worktree_fails_c
     assert!(signals.get("outsideFacts").is_none(), "{signals}");
 }
 
-/// A builder subagent cannot start the diff judge. Its `done` returns it to the main agent, and
-/// the main agent's next packet holds the judge dispatch (contract §11.1, "Related test
-/// selection").
+/// A subagent cannot start the diff judge. Its `done` returns it to the main agent, and the main
+/// agent's next packet holds the judge dispatch (contract §11.1, "Related test selection").
 #[test]
 fn a_builder_hands_the_diff_judge_back_to_the_main_agent() {
     if signing_fixture::isolated(
@@ -686,56 +685,64 @@ fn a_builder_hands_the_diff_judge_back_to_the_main_agent() {
     ) {
         return;
     }
-    let (repo, mut serve, stub) = minimal_run("harness-judge-hand-back");
-    let git = adlc_core::git::discover(&repo).unwrap();
-    let run = std::fs::read_dir(repo.join(".git/adlc-next/runs"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .file_name()
-        .into_string()
-        .unwrap();
-    let dir = adlc_core::state::run_dir(&git.common_dir, &run);
-    adlc_core::state::record_parent(&git.common_dir, "harness-judge", "main-agent").unwrap();
-    let set = |builder: bool| {
-        let mut st = adlc_core::state::load(&git.common_dir, &run).unwrap();
-        st.capabilities.insert("subagents".into(), true);
-        st.root_session = Some("main-agent".into());
-        st.builder = builder.then(|| st.session.clone());
-        adlc_core::state::save_atomic(&dir, &st).unwrap();
-    };
-    set(true);
-    let returned = done(&mut serve, json!({}));
-    assert_eq!(returned["refusal"]["code"], "judge-dispatch", "{returned}");
-    assert!(returned["refusal"]["dispatch"].is_null(), "{returned}");
-    assert!(
-        returned["refusal"]["next"]
-            .as_str()
+    for (case, builder) in [("builder", true), ("other-subagent", false)] {
+        let (repo, mut serve, stub) = minimal_run(&format!("harness-judge-hand-back-{case}"));
+        let git = adlc_core::git::discover(&repo).unwrap();
+        let run = std::fs::read_dir(repo.join(".git/adlc-next/runs"))
             .unwrap()
-            .starts_with("Return to the main agent now"),
-        "{returned}"
-    );
-    set(false);
-    let packet = serve
-        .ask(
-            &json!({"id": "next", "op": "next", "session": "harness-judge"}).to_string(),
-            Duration::from_secs(30),
-        )
-        .unwrap();
-    assert_eq!(packet["dispatch"]["role"], "judge", "{packet}");
-    let instruction = packet["instruction"].as_str().unwrap();
-    assert!(instruction.starts_with("A judge for this step"), "{packet}");
-    let brief = packet["dispatch"]["brief"].as_str().unwrap();
-    let path = brief
-        .split_once("Read the file ")
-        .and_then(|(_, rest)| rest.split_once(" and follow it."))
-        .map(|(path, _)| std::path::PathBuf::from(path))
-        .expect("the brief names the packet file");
-    let id = path.file_stem().unwrap().to_str().unwrap().to_string();
-    let reply = verdicts(&[("behavior-change", "none")]);
-    let passed = done(&mut serve, json!({"judgeReplies": {id: reply}}));
-    assert_eq!(passed["ok"], true, "{passed}");
-    assert!(!dir.join("judge-handback.json").exists());
-    assert!(stub.requests().is_empty());
+            .next()
+            .unwrap()
+            .unwrap()
+            .file_name()
+            .into_string()
+            .unwrap();
+        let dir = adlc_core::state::run_dir(&git.common_dir, &run);
+        adlc_core::state::record_parent(&git.common_dir, "harness-judge", "main-agent").unwrap();
+        let set = |builder: bool| {
+            let mut st = adlc_core::state::load(&git.common_dir, &run).unwrap();
+            st.capabilities.insert("subagents".into(), true);
+            st.root_session = Some("main-agent".into());
+            st.builder = builder.then(|| st.session.clone());
+            adlc_core::state::save_atomic(&dir, &st).unwrap();
+        };
+        set(builder);
+        let returned = done(&mut serve, json!({}));
+        assert_eq!(returned["refusal"]["code"], "judge-dispatch", "{returned}");
+        assert!(returned["refusal"]["dispatch"].is_null(), "{returned}");
+        assert!(
+            returned["refusal"]["next"]
+                .as_str()
+                .unwrap()
+                .starts_with("Return to the main agent now"),
+            "{returned}"
+        );
+        set(false);
+        let packet = serve
+            .ask(
+                &json!({"id": "next", "op": "next", "session": "main-agent"}).to_string(),
+                Duration::from_secs(30),
+            )
+            .unwrap();
+        assert_eq!(packet["dispatch"]["role"], "judge", "{packet}");
+        let instruction = packet["instruction"].as_str().unwrap();
+        assert!(instruction.starts_with("A judge for this step"), "{packet}");
+        let brief = packet["dispatch"]["brief"].as_str().unwrap();
+        let path = brief
+            .split_once("Read the file ")
+            .and_then(|(_, rest)| rest.split_once(" and follow it."))
+            .map(|(path, _)| std::path::PathBuf::from(path))
+            .expect("the brief names the packet file");
+        let id = path.file_stem().unwrap().to_str().unwrap().to_string();
+        let reply = verdicts(&[("behavior-change", "none")]);
+        let passed = serve
+            .ask(
+                &json!({"id":"done", "op":"done", "session":"main-agent", "judgeReplies":{id:reply}})
+                    .to_string(),
+                Duration::from_secs(30),
+            )
+            .unwrap();
+        assert_eq!(passed["ok"], true, "{passed}");
+        assert!(!dir.join("judge-handback.json").exists());
+        assert!(stub.requests().is_empty());
+    }
 }

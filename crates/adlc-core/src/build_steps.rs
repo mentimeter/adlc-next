@@ -767,7 +767,7 @@ fn mutation(ctx: &CheckCtx) -> Outcome {
         },
     )
 }
-/// The question a mutation without mutants on changed code asks (§6).
+/// The question mutation asks when code uses a changed test file (§6).
 pub(crate) const MUTATION_NOT_RUN: &str = "not-run-mutation";
 pub(crate) fn mutation_not_run_continued(answers: &[crate::state::Answer]) -> bool {
     answers.iter().any(|answer| {

@@ -988,7 +988,7 @@ fn not_run_mutation(model: &Model, run: &str) {
         repo: &model.repo,
         ticket: run,
         step: "mutation",
-        reason: "No mutants on changed lines: synthetic",
+        reason: "Code uses a changed test file: synthetic",
         signals: &["sensitive-code".into()],
         signer: &adlc_evidence::Signer::Unsigned,
     })
@@ -996,7 +996,7 @@ fn not_run_mutation(model: &Model, run: &str) {
     open_question(
         model,
         run,
-        json!({"id":"not-run-mutation","text":"No mutants on changed lines: synthetic. Continue without it, or stop the run?","options":["continue","stop"]}),
+        json!({"id":"not-run-mutation","text":"Code uses a changed test file: synthetic. Continue without it, or stop the run?","options":["continue","stop"]}),
     );
 }
 
@@ -1035,7 +1035,7 @@ fn rules_then_model_waive_a_step_under_a_grant_that_opens_waiver() {
     assert_eq!(packets.len(), 1);
     assert!(packets[0].contains("not-run-mutation"), "{}", packets[0]);
     assert!(
-        packets[0].contains("No mutants on changed lines"),
+        packets[0].contains("Code uses a changed test file"),
         "{}",
         packets[0]
     );
@@ -1057,7 +1057,7 @@ fn rules_then_model_waive_a_step_under_a_grant_that_opens_waiver() {
     assert_eq!(decision["approver"], "model", "{status}");
     assert_eq!(decision["grant"], waived["grant"], "{status}");
     assert_eq!(
-        decision["reason"], "No mutants on changed lines: synthetic",
+        decision["reason"], "Code uses a changed test file: synthetic",
         "{status}"
     );
 }

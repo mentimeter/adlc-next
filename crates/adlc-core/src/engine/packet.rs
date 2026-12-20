@@ -171,14 +171,6 @@ impl Engine {
             instruction.push_str(&findings);
         }
         if finished
-            && let Some(explained) = crate::mutation_explanations::sentence(
-                &state_dir,
-                " Then list these surviving mutants for the owner. The run explained them and did not kill them with a test:",
-            )
-        {
-            instruction.push_str(&explained);
-        }
-        if finished
             && let Some(notice) = crate::pull_request_step::artifacts::notice(
                 &crate::pull_request_step::artifacts::recorded(&state_dir),
             )
@@ -932,11 +924,16 @@ impl Engine {
             && !st.eval
             && st.capabilities.get("subagents") == Some(&true)
             && st.builder.as_deref() != Some(st.session.as_str())
+            && !Self::is_run_subagent(st, repo, &st.session)
+            && crate::related_handoff::handed_back(&state_dir, "mutation", st.open).is_none()
             && st.questions.is_empty()
             && st.waiting_for == WaitingFor::Agent
-            && crate::signals::ids(&state_dir, &self.table)
-                .is_ok_and(|ids| ids.iter().skip(st.open + 1).any(|id| id == "review"))
-        {
+            && crate::signals::ids(&state_dir, &self.table).is_ok_and(|ids| {
+                !ids.iter()
+                    .take(st.open)
+                    .any(|id| crate::second_opinion_step::review_like(id))
+                    && ids.iter().skip(st.open + 1).any(|id| id == "review")
+            }) {
             crate::core_scratch::folder(
                 &format!("pre-review-{}", st.run),
                 &[&repo.top, &repo.common_dir],
@@ -1072,17 +1069,21 @@ impl Engine {
         if !test_modules.is_empty() {
             packet["mayWriteTestModules"] = json!(test_modules);
         }
-        // A judge dispatch that the builder could not start goes to the main agent (contract §6,
+        // A judge dispatch that a subagent could not start goes to the main agent (contract §6,
         // "Related test selection").
         if st.status == RunStatus::Open
             && st.waiting_for == WaitingFor::Agent
             && st.questions.is_empty()
             && !Self::is_subagent_holder(st)
+            && !Self::is_run_subagent(st, repo, &st.session)
             && let Some(step) = step.as_str()
             && let Some((dispatch, text)) =
                 crate::related_handoff::handed_back(&state_dir, step, st.open)
         {
             packet["dispatch"] = dispatch;
+            if let Some(object) = packet.as_object_mut() {
+                object.remove("dispatches");
+            }
             packet["instruction"] = json!(text);
         }
         if let Some(flight) = &in_flight {

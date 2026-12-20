@@ -348,7 +348,14 @@ pub(crate) fn check_caveats(top: &Path, dir: &Path, run: &str) -> Vec<String> {
         && totals["run"] == 0
         && totals["carriedOver"] == 0
     {
-        lines.push("The mutation step ran no mutants, so no mutant tested the tests.".into());
+        lines.push(
+            totals["nothingToMutate"]
+                .as_str()
+                .map(adlc_review::scrub::scrub)
+                .unwrap_or_else(|| {
+                    "The mutation step ran no mutants, so no mutant tested the tests.".into()
+                }),
+        );
     }
     let advisories: Option<Value> = std::fs::read(dir.join(crate::advisory_step::RECORD_FILE))
         .ok()
@@ -1204,6 +1211,23 @@ mod tests {
         let repo = crate::testutil::temp_repo("pull-request-guide");
         let dir = repo.join(".git/run");
         std::fs::create_dir_all(dir.join("mutation")).unwrap();
+        std::fs::write(
+            dir.join("mutation/totals.json"),
+            r#"{"selected":0,"run":0,"carriedOver":0,"skipped":{},"ms":1}"#,
+        )
+        .unwrap();
+        let notice = "Mutation testing had nothing to test in `View.tsx`, so the run goes on.";
+        std::fs::write(
+            dir.join("mutation/totals.json"),
+            serde_json::json!({"selected":0,"run":0,"carriedOver":0,"skipped":{},"ms":1,"nothingToMutate":notice}).to_string(),
+        ).unwrap();
+        let mut report = super::super::run_report::Report::read(&repo, &dir, "T-1", "HEAD");
+        for detail in [false, true] {
+            report.detail = detail;
+            let page = report.render();
+            assert_eq!(page.matches(notice).count(), 1, "detail={detail}: {page}");
+            assert!(!page.contains("ran no mutants"), "detail={detail}: {page}");
+        }
         std::fs::write(
             dir.join("mutation/totals.json"),
             r#"{"selected":0,"run":0,"carriedOver":0,"skipped":{},"ms":1}"#,
