@@ -50,8 +50,19 @@ pub(crate) struct Report {
     pub added_packages: Option<Vec<crate::advisories::lockfiles::Package>>,
     /// `(id, from, reason)`.
     pub signals: Vec<(String, String, String)>,
-    /// `(id, question, answer, by)`.
-    pub decisions: Vec<(String, String, String, String)>,
+    /// The questions that the run asked and their answers, in the order of the answers.
+    pub questions: Vec<QuestionRow>,
+    /// The review findings that the run keeps as follow-ups.
+    pub follow_ups: Vec<FollowUpRow>,
+    /// The "Run time" and "Review" sections from the run record's stats (see
+    /// [`crate::run_stats::block`]), or empty without stats.
+    pub stats: String,
+    /// The line that ends the page, from the run record's stats.
+    pub version: Option<super::version_line::VersionLine>,
+    /// Whether the page holds the detail sections after the summary: the change statistics,
+    /// what is unusual, the evidence, the files, the signals and the other records. The
+    /// artifacts level decides (see [`super::artifacts::wants_run_report`]).
+    pub detail: bool,
     /// The run's own values of settings and models, from run state (contract §7.2, "Models for
     /// one run", and §12, "Settings for one run").
     pub overrides: Vec<crate::state::RunOverride>,
@@ -66,6 +77,122 @@ pub(crate) struct Report {
     /// The machine was under heavy load at the start of a step: a load of at least 1.0 for
     /// each CPU (contract §7.2, "Run conditions"). A note, not an exception.
     pub heavy_load: bool,
+}
+
+/// How a question got its answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AnswerKind {
+    /// The recommended option.
+    Recommended,
+    /// Another option.
+    Option,
+    /// Words that are not an option.
+    TextInput,
+}
+
+/// One answered question of the run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct QuestionRow {
+    /// The phase that asked it, such as `P1 Plan`.
+    pub phase: String,
+    pub id: String,
+    pub text: String,
+    pub answer: String,
+    /// The owner answered. Any other answer, such as the agent's or a recommended answer
+    /// that the core recorded, is the agent's.
+    pub by_user: bool,
+    pub kind: AnswerKind,
+}
+
+/// One follow-up: a review finding that the run keeps for later.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FollowUpRow {
+    pub id: String,
+    /// The severity with its emoji, such as `🟡 low`.
+    pub severity: String,
+    /// `path:line`, and the link to it at the commit when the host has one.
+    pub at: String,
+    pub url: Option<String>,
+    /// Text after the place, such as ` (not in the certified commit)`.
+    pub note: String,
+    pub text: String,
+}
+
+/// The phase label of `step`, such as `P1 Plan`.
+fn phase_label(step: &str) -> String {
+    adlc_signals::steps::phase(step)
+        .and_then(|number| adlc_signals::steps::phase_name(number).map(|name| (number, name)))
+        .map_or_else(
+            || step.to_owned(),
+            |(number, name)| format!("P{number} {name}"),
+        )
+}
+
+/// The answered questions of `state`, each with the question as the run asked it: the
+/// planner's questions, the core's planning questions and the settle question. Approval
+/// requests are not questions. The last answer to a question counts.
+pub(crate) fn questions(state: &crate::state::RunState) -> Vec<QuestionRow> {
+    use crate::settle_question as settle;
+    let mut rows: Vec<QuestionRow> = Vec::new();
+    for answer in &state.answers {
+        let id = answer.question.as_str();
+        let known = state
+            .planning_questions
+            .get(id)
+            .or_else(|| state.questions.iter().find(|q| q.id == id))
+            .map(|q| {
+                (
+                    q.text.clone(),
+                    q.options.clone(),
+                    q.recommended.clone(),
+                    "plan",
+                )
+            });
+        let settle_question = (id == settle::QUESTION).then(|| {
+            (
+                "Settle what is still undecided before the approval request, or go on?".to_owned(),
+                vec![settle::SETTLE.to_owned(), settle::GO_ON.to_owned()],
+                Some(settle::SETTLE.to_owned()),
+                "plan-approval",
+            )
+        });
+        let Some((text, options, recommended, step)) = known.or(settle_question) else {
+            continue;
+        };
+        let kind = if recommended.as_deref() == Some(answer.text.as_str()) {
+            AnswerKind::Recommended
+        } else if options.contains(&answer.text) {
+            AnswerKind::Option
+        } else {
+            AnswerKind::TextInput
+        };
+        let row = QuestionRow {
+            phase: phase_label(step),
+            id: id.to_owned(),
+            text,
+            answer: answer.text.clone(),
+            by_user: answer.by == crate::state::AnswerBy::Owner,
+            kind,
+        };
+        match rows.iter_mut().find(|known| known.id == row.id) {
+            Some(known) => *known = row,
+            None => rows.push(row),
+        }
+    }
+    rows
+}
+
+/// Keep in `stats` only the settings that added work to the run: `pullRequest.artifacts` when
+/// the run made a code tour (`tour`), and `planReview.diagram` only at `every`. Below `every`
+/// the planner decides whether to draw a diagram, and the core cannot tell.
+pub(crate) fn keep_settings_that_added_work(stats: &mut Value, tour: bool) {
+    if let Some(settings) = stats["slowSettings"].as_array_mut() {
+        settings.retain(|setting| match setting["key"].as_str() {
+            Some("pullRequest.artifacts") => tour,
+            Some("planReview.diagram") => setting["level"] == "every",
+            _ => true,
+        });
+    }
 }
 
 /// The note on the page when the machine was under heavy load during the run.
@@ -195,6 +322,7 @@ impl Report {
                 .as_ref()
                 .and_then(|state| state.named_issue.clone())
                 .map(|issue| (issue.reference, issue.url)),
+            questions: state.as_ref().map(questions).unwrap_or_default(),
             overrides: state.map(|state| state.overrides).unwrap_or_default(),
             ..Self::default()
         };
@@ -215,15 +343,6 @@ impl Report {
                 .flatten()
                 .filter_map(Value::as_str)
                 .map(str::to_owned)
-                .collect();
-            report.decisions = ticket["decisions"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|d| {
-                    let text = |key: &str| d[key].as_str().unwrap_or_default().to_owned();
-                    (text("id"), text("question"), text("answer"), text("by"))
-                })
                 .collect();
             report.signals = ticket["signals"]
                 .as_array()
@@ -320,6 +439,29 @@ impl Report {
             }
         }
         report.findings = crate::review_findings::groups(dir);
+        let certified = super::valid_commit(commit).then_some(commit);
+        report.follow_ups = crate::review_findings::grouped(dir)
+            .into_iter()
+            .filter(|(group, _)| *group == adlc_review::state::Group::FollowUp)
+            .flat_map(|(_, entries)| entries)
+            .map(|(_, entry)| {
+                let at = super::follow_ups::located(top, certified, &entry);
+                FollowUpRow {
+                    severity: crate::review_findings::severity_label(entry.finding.severity),
+                    at: at.label,
+                    url: at.url,
+                    note: at.note,
+                    text: entry.finding.text.clone(),
+                    id: entry.id,
+                }
+            })
+            .collect();
+        if let Some(mut stats) = crate::run_record::committed_stats(top, &folder) {
+            report.version = super::version_line::VersionLine::read(&stats);
+            let tour = super::tour::render_for(top, dir, commit).is_some();
+            keep_settings_that_added_work(&mut stats, tour);
+            report.stats = crate::run_stats::block(&stats);
+        }
         report.mutants = crate::mutation_explanations::list(dir);
         let entries: Vec<Value> = std::fs::read_to_string(dir.join("log.jsonl"))
             .unwrap_or_default()
@@ -433,6 +575,86 @@ impl Report {
         }
         out.push_str("</p><p class=\"note\">The core wrote this page from the run's records. No model wrote it.</p></header>");
 
+        if self.heavy_load {
+            let _ = write!(out, "<p class=\"note\">{}</p>", e(HEAVY_LOAD));
+        }
+        self.render_summary(&mut out, &e);
+        if self.detail {
+            self.render_detail(&mut out, &e);
+        }
+        if let Some(version) = &self.version {
+            out.push_str(&version.html());
+        }
+        out.push_str("</main></body></html>\n");
+        out
+    }
+
+    /// The sections that every page holds: the follow-ups, the questions and the stats.
+    fn render_summary(&self, out: &mut String, e: &dyn Fn(&str) -> String) {
+        if !self.follow_ups.is_empty() {
+            let first = &self.follow_ups[0].id;
+            let _ = write!(
+                out,
+                "<section><h2>Follow-ups ({})</h2><p class=\"muted\">To act on a follow-up, ask your agent to \"fix {}\".</p><div class=\"table\"><table><thead><tr><th>ID</th><th>Severity</th><th>Where</th><th>Follow-up</th></tr></thead><tbody>",
+                number(self.follow_ups.len() as u64),
+                e(first)
+            );
+            for row in &self.follow_ups {
+                let at = match row.url.as_deref().filter(|url| web_url(url)) {
+                    Some(url) => format!("<a href=\"{}\">{}</a>", e(url), e(&row.at)),
+                    None => format!("<code>{}</code>", e(&row.at)),
+                };
+                let _ = write!(
+                    out,
+                    "<tr><td><strong>{}</strong></td><td>{}</td><td>{at}{}</td><td>{}</td></tr>",
+                    e(&row.id),
+                    e(&row.severity),
+                    e(&row.note),
+                    e(&row.text)
+                );
+            }
+            out.push_str("</tbody></table></div></section>");
+        }
+        if !self.questions.is_empty() {
+            let _ = write!(
+                out,
+                "<section><h2>❓ Questions ({})</h2>",
+                number(self.questions.len() as u64)
+            );
+            // A phase heading only when the questions came from more than one phase.
+            let phases = self
+                .questions
+                .iter()
+                .map(|q| q.phase.as_str())
+                .collect::<std::collections::BTreeSet<_>>()
+                .len();
+            let mut phase = None;
+            for q in &self.questions {
+                if phases > 1 && phase != Some(q.phase.as_str()) {
+                    let _ = write!(out, "<h3>{}</h3>", e(&q.phase));
+                    phase = Some(q.phase.as_str());
+                }
+                let who = if q.by_user { "User" } else { "Agent" };
+                let suffix = match q.kind {
+                    AnswerKind::Recommended => " (recommended)",
+                    AnswerKind::Option => "",
+                    AnswerKind::TextInput => " (text input)",
+                };
+                let _ = write!(
+                    out,
+                    "<details><summary><b>{}.</b> {}</summary><ul><li><strong>{who}:</strong> {}{suffix}</li></ul></details>",
+                    e(&q.id),
+                    e(&q.text),
+                    e(&q.answer)
+                );
+            }
+            out.push_str("</section>");
+        }
+        out.push_str(&self.stats);
+    }
+
+    /// The detail sections, after the summary.
+    fn render_detail(&self, out: &mut String, e: &dyn Fn(&str) -> String) {
         // The size of the change first, so scope growth shows at a glance.
         let unplanned = self.files.iter().filter(|f| !f.planned).count();
         let (added, deleted) = self.files.iter().fold((0, 0), |(a, d), f| {
@@ -483,9 +705,6 @@ impl Report {
         }
         out.push_str("</section>");
 
-        if self.heavy_load {
-            let _ = write!(out, "<p class=\"note\">{}</p>", e(HEAVY_LOAD));
-        }
         out.push_str("<section class=\"exceptions-panel\"><h2>What is unusual</h2>");
         let exceptions = self.exceptions();
         if exceptions.is_empty() {
@@ -689,21 +908,6 @@ impl Report {
         }
         out.push_str("</section>");
 
-        if !self.decisions.is_empty() {
-            out.push_str("<section><h2>Decisions</h2><div class=\"table\"><table><thead><tr><th>Id</th><th>Question</th><th>Answer</th><th>By</th></tr></thead><tbody>");
-            for (id, question, answer, by) in &self.decisions {
-                let _ = write!(
-                    out,
-                    "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
-                    e(id),
-                    e(question),
-                    e(answer),
-                    e(by)
-                );
-            }
-            out.push_str("</tbody></table></div></section>");
-        }
-
         if !self.overrides.is_empty() {
             out.push_str("<section><h2>Settings for this run</h2><div class=\"table\"><table><thead><tr><th>Setting</th><th>Value</th><th>Asked as</th><th>Step</th></tr></thead><tbody>");
             for o in &self.overrides {
@@ -807,9 +1011,6 @@ impl Report {
             }
             out.push_str("</ul></section>");
         }
-
-        out.push_str("</main></body></html>\n");
-        out
     }
 }
 
@@ -894,6 +1095,104 @@ mod tests {
     }
 
     #[test]
+    fn a_setting_shows_only_when_it_added_work() {
+        let setting = |key: &str, level: &str| serde_json::json!({"key": key, "level": level});
+        // (key, level, tour made, shown)
+        for (key, level, tour, shown) in [
+            ("pullRequest.artifacts", "complex", true, true),
+            ("pullRequest.artifacts", "every", false, false),
+            ("planReview.diagram", "every", false, true),
+            ("planReview.diagram", "most", true, false),
+        ] {
+            let mut stats = serde_json::json!({"slowSettings": [setting(key, level)]});
+            keep_settings_that_added_work(&mut stats, tour);
+            assert_eq!(
+                stats["slowSettings"].as_array().unwrap().len(),
+                usize::from(shown),
+                "{key} {level} tour {tour}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_answer_names_who_gave_it_and_how() {
+        use crate::state::{Answer, AnswerBy, Question, RunState};
+        let question = |id: &str| Question {
+            id: id.into(),
+            text: format!("Question {id}?"),
+            options: vec!["Keep".into(), "Drop".into()],
+            recommended: Some("Keep".into()),
+            ..Question::default()
+        };
+        let answer = |id: &str, text: &str, by: AnswerBy| Answer {
+            question: id.into(),
+            text: text.into(),
+            reply: None,
+            by,
+            at: 1,
+        };
+        let mut state: RunState = serde_json::from_value(serde_json::json!({
+            "run": "T-1", "request": "Synthetic request", "session": "s-1", "open": 0,
+            "status": "open", "flail": {}, "waiting_for": "agent", "questions": [], "answers": []
+        }))
+        .unwrap();
+        for id in ["D1", "D2", "D3", "D4"] {
+            state.planning_questions.insert(id.into(), question(id));
+        }
+        state.questions = vec![question("test-command")];
+        state.answers = vec![
+            answer("D1", "Keep", AnswerBy::Owner),
+            answer("D2", "Drop", AnswerBy::Owner),
+            answer("D3", "Only on main.", AnswerBy::Owner),
+            answer("D4", "Keep", AnswerBy::Away),
+            answer("approval-1", "approve", AnswerBy::Owner),
+            answer("test-command", "Keep", AnswerBy::Proxy),
+            answer("settle-first", "Go on", AnswerBy::Owner),
+            // A later answer to the same question replaces the earlier one in place.
+            answer("D2", "Keep", AnswerBy::Agent),
+        ];
+        let rows: Vec<(String, String, bool, AnswerKind)> = questions(&state)
+            .into_iter()
+            .map(|row| (row.id, row.phase, row.by_user, row.kind))
+            .collect();
+        let plan = phase_label("plan");
+        let approval = phase_label("plan-approval");
+        let row = |id: &str, phase: &str, user, kind| (id.to_owned(), phase.to_owned(), user, kind);
+        assert_eq!(
+            rows,
+            [
+                row("D1", &plan, true, AnswerKind::Recommended),
+                row("D2", &plan, false, AnswerKind::Recommended),
+                row("D3", &plan, true, AnswerKind::TextInput),
+                row("D4", &plan, false, AnswerKind::Recommended),
+                row("test-command", &plan, false, AnswerKind::Recommended),
+                row("settle-first", &approval, true, AnswerKind::Option),
+            ]
+        );
+        // Questions from one phase show no phase heading; from two, each phase gets one.
+        let mut rows = questions(&state);
+        let page = |rows: &[QuestionRow]| {
+            Report {
+                questions: rows.to_vec(),
+                ..Report::default()
+            }
+            .render()
+        };
+        let one = page(&rows);
+        assert!(one.contains("<h2>❓ Questions (6)</h2>"), "{one}");
+        assert!(!one.contains("<h3>"), "{one}");
+        rows[5].phase = "P5 Review".into();
+        let two = page(&rows);
+        for heading in [plan.as_str(), "P5 Review"] {
+            assert_eq!(
+                two.matches(&format!("<h3>{heading}</h3>")).count(),
+                1,
+                "{two}"
+            );
+        }
+    }
+
+    #[test]
     fn the_page_escapes_every_value_and_marks_unplanned_files() {
         let hostile = "<script>alert(1)</script>\"'&";
         let secret = ["ghp", "_", &"a".repeat(36)].concat();
@@ -924,7 +1223,35 @@ mod tests {
                 },
             ],
             signals: vec![("behavior-change".into(), "request".into(), hostile.into())],
-            decisions: vec![("D1".into(), hostile.into(), hostile.into(), "owner".into())],
+            detail: true,
+            questions: vec![
+                QuestionRow {
+                    phase: "P1 Plan".into(),
+                    id: "D1".into(),
+                    text: hostile.into(),
+                    answer: hostile.into(),
+                    by_user: true,
+                    kind: AnswerKind::TextInput,
+                },
+                QuestionRow {
+                    phase: "P1 Plan".into(),
+                    id: "D2".into(),
+                    text: "Keep it?".into(),
+                    answer: "Keep".into(),
+                    by_user: false,
+                    kind: AnswerKind::Recommended,
+                },
+            ],
+            follow_ups: vec![FollowUpRow {
+                id: "R2".into(),
+                severity: "🟡 low".into(),
+                at: format!("{hostile}:3"),
+                url: Some(format!(
+                    "https://github.com/example/project/blob/c/{hostile}"
+                )),
+                note: String::new(),
+                text: hostile.into(),
+            }],
             overrides: vec![
                 crate::state::RunOverride {
                     key: "questions.level".into(),
@@ -965,6 +1292,17 @@ mod tests {
         };
         let html = report.render();
         assert!(html.contains("<title>ABC-12 · "), "missing handle in title");
+        // Each answer names who gave it, then how. One phase shows no phase heading.
+        assert!(
+            html.contains("<li><strong>User:</strong> &lt;script&gt;alert(1)&lt;/script&gt;&quot;&#39;&amp; (text input)</li>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<li><strong>Agent:</strong> Keep (recommended)</li>"),
+            "{html}"
+        );
+        assert!(!html.contains("<h3>P1 Plan</h3>"), "{html}");
+        assert!(html.contains("ask your agent to \"fix R2\"."), "{html}");
         assert!(html.contains("<h1>ABC-12 · "), "missing handle in heading");
         assert!(!html.contains("<script"), "raw markup leaked");
         assert!(!html.contains(&secret), "a credential-shaped value leaked");
@@ -1020,7 +1358,13 @@ mod tests {
         ] {
             assert_eq!(number(value), expected);
         }
-        let empty = Report::default().render();
+        // Below the level's detail, the page holds the summary only.
+        assert!(!Report::default().render().contains("What is unusual"));
+        let empty = Report {
+            detail: true,
+            ..Report::default()
+        }
+        .render();
         assert!(empty.contains("Changed files unavailable"));
         assert!(empty.contains("Validation unavailable"));
         assert!(empty.contains("Visual evidence unavailable"));
@@ -1029,6 +1373,7 @@ mod tests {
         assert!(!empty.contains("No changed files."));
         let empty_diff = Report {
             diff_available: true,
+            detail: true,
             ..Report::default()
         }
         .render();
@@ -1166,7 +1511,11 @@ mod tests {
                 "relatedTests":{"2":{"commands":commands}}
             });
             std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
-            let page = Report::read(&repo, &dir, run, "HEAD").render();
+            let page = Report {
+                detail: true,
+                ..Report::read(&repo, &dir, run, "HEAD")
+            }
+            .render();
             match expected {
                 Some(line) => assert!(page.contains(line), "{page}"),
                 None => assert!(!page.contains("Related tests:"), "{page}"),
@@ -1236,7 +1585,7 @@ mod tests {
                 heavy,
                 "{name}"
             );
-            // The note is not an exception, so it alone publishes nothing below `every`.
+            // The note is not an exception, so it alone adds no detail below `every`.
             assert!(report.exceptions().is_empty(), "{name}");
             for (level, publish) in [
                 (ArtifactsLevel::Complex, false),

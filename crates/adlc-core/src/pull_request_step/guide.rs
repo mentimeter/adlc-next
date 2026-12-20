@@ -78,8 +78,21 @@ impl Facts {
             Ok(screenshot) => facts.screenshot = Some(screenshot),
             Err(error) => facts.notices.push(error.message),
         }
-        facts.finding_ids = crate::review_findings::ids(dir);
         facts.certified = super::certified_commit(top, run);
+        // The published run report holds the follow-ups, so the description only links them
+        // (contract §6, "`pull-request`: the ADLC block").
+        let linked = facts
+            .certified
+            .as_deref()
+            .and_then(|commit| {
+                super::artifacts::published_url(dir, super::run_report::NAME, commit)
+            })
+            .is_some();
+        facts.finding_ids = crate::review_findings::grouped(dir)
+            .into_iter()
+            .filter(|(group, _)| !linked || *group != adlc_review::state::Group::FollowUp)
+            .flat_map(|(_, entries)| entries.into_iter().map(|(_, entry)| entry.id))
+            .collect();
         if let Some(certified) = &facts.certified {
             let spec = spec_path(&crate::state::folder_in_dir(dir, run));
             if super::commit_has(top, certified, &spec) {
@@ -407,25 +420,46 @@ pub(crate) fn write(
     Ok(path)
 }
 
-/// The folded run stats block from the committed record, or empty when it has no `stats`.
-fn run_stats_block(top: &Path, dir: &Path, run: &str) -> String {
-    crate::run_record::committed_stats(top, &crate::state::folder_in_dir(dir, run))
-        .map(|stats| crate::run_stats::block(&stats))
-        .unwrap_or_default()
+/// The ADLC block, the last part of the footer (contract §6, "`pull-request`: the ADLC
+/// block"): its heading, then the follow-ups part, the duration line and the version line,
+/// each when it has one. Empty when it has none. `first` marks the first section of the footer,
+/// whose heading starts with the compass.
+fn adlc_block(stats: Option<&serde_json::Value>, follow_ups: &str, first: bool) -> String {
+    let lines: Vec<String> = [
+        Some(follow_ups.to_owned()).filter(|part| !part.is_empty()),
+        stats.and_then(crate::run_stats::duration_line),
+        stats
+            .and_then(super::version_line::VersionLine::read)
+            .map(|line| line.markdown()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    let prefix = if first { "🧭 " } else { "" };
+    format!(
+        "## {prefix}{}\n\n{}\n",
+        super::follow_ups::ADLC_TITLE,
+        lines.join("\n\n")
+    )
 }
 
-/// The follow-up sections, then the run stats block.
-fn join_footer(sections: &str, stats: &str) -> String {
-    match (sections.is_empty(), stats.is_empty()) {
-        (false, false) => format!("{sections}\n{stats}"),
-        (true, _) => stats.to_owned(),
+/// The other sections, then the ADLC block.
+fn join_footer(sections: &str, block: &str) -> String {
+    match (sections.is_empty(), block.is_empty()) {
+        (false, false) => format!("{sections}\n{block}"),
+        (true, _) => block.to_owned(),
         (_, true) => sections.to_owned(),
     }
 }
 
 /// Add the core's footer without changing the author's text or exceeding the host's limit.
 /// `checks` are the Appendix checks that the owner decides on (contract §4, "Appendix checks at
-/// build").
+/// build"). `report` is the URL of the published run report for `certified`: with it, the ADLC
+/// block links the report in place of the folded follow-ups.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn body_with_footer(
     top: &Path,
     dir: &Path,
@@ -434,15 +468,22 @@ pub(crate) fn body_with_footer(
     author: &str,
     kept: bool,
     checks: &[crate::build_steps::HeldCheck],
+    report: Option<&str>,
 ) -> Result<String, Refusal> {
     use super::{follow_ups, footer_summary};
     use adlc_review::findings::Severity;
     use std::collections::BTreeMap;
 
     let groups = crate::review_findings::grouped(dir);
-    let stats = run_stats_block(top, dir, run);
-    let with_footer = |sections: &str| follow_ups::apply(author, &join_footer(sections, &stats));
-    let full = with_footer(&follow_ups::sections(top, &groups, checks, certified, None));
+    let stats = crate::run_record::committed_stats(top, &crate::state::folder_in_dir(dir, run));
+    let with_footer = |compact: Option<(&str, &BTreeMap<String, footer_summary::Shortened>)>,
+                       checks: &[crate::build_steps::HeldCheck]| {
+        let sections = follow_ups::sections(top, &groups, checks, certified, compact);
+        let part = follow_ups::follow_ups_part(top, &groups, certified, compact, report);
+        let block = adlc_block(stats.as_ref(), &part, sections.is_empty());
+        follow_ups::apply(author, &join_footer(&sections, &block))
+    };
+    let full = with_footer(None, checks);
     if full.len() <= MAX_DESCRIPTION_BYTES {
         return Ok(full);
     }
@@ -455,13 +496,7 @@ pub(crate) fn body_with_footer(
             |url| format!("[the run record]({url})"),
         );
     let compact_with = |checks, summaries: &BTreeMap<String, footer_summary::Shortened>| {
-        with_footer(&follow_ups::sections(
-            top,
-            &groups,
-            checks,
-            certified,
-            Some((&record, summaries)),
-        ))
+        with_footer(Some((&record, summaries)), checks)
     };
     let compact =
         |summaries: &BTreeMap<String, footer_summary::Shortened>| compact_with(checks, summaries);
@@ -555,6 +590,10 @@ pub(crate) fn save_description(
     // core drops it and writes its own.
     let text = &super::follow_ups::strip(text);
     let checks = crate::build_steps::held_checks_in(top, dir, run);
+    let report = facts
+        .certified
+        .as_deref()
+        .and_then(|commit| super::artifacts::published_url(dir, super::run_report::NAME, commit));
     let full = body_with_footer(
         top,
         dir,
@@ -563,6 +602,7 @@ pub(crate) fn save_description(
         text,
         false,
         &checks,
+        report.as_deref(),
     )?;
     let mut report = body::check(&full, &facts.rules());
     if let Some(problem) = body::core_sections_problem(text) {
@@ -598,8 +638,8 @@ pub(crate) fn save_description(
             " The core added the sections for the review findings that the run did not fix.",
         );
     }
-    if !run_stats_block(top, dir, run).is_empty() {
-        notices.push_str(" The core added the folded block \"ADLC run stats\".");
+    if crate::run_record::committed_stats(top, &crate::state::folder_in_dir(dir, run)).is_some() {
+        notices.push_str(" The core added the ADLC block.");
     }
     let branch = saved_state(dir)["branch"]
         .as_str()

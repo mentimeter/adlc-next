@@ -26,6 +26,7 @@ pub(crate) mod run_report;
 pub(crate) mod screenshots;
 mod team_host;
 pub(crate) mod tour;
+pub(crate) mod version_line;
 pub(crate) mod visual_report;
 pub(crate) use team_host::{PlanPull, team_host_error};
 
@@ -1259,6 +1260,7 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
         // The core owns the footer block at the end of the description. It replaces only that
         // block, and never asks, also when the run keeps the authors' text (contract §6,
         // "`pull-request`: the footer block").
+        let report = artifacts::published_url(ctx.state_dir, run_report::NAME, certified);
         let wanted = match guide::body_with_footer(
             ctx.top,
             ctx.state_dir,
@@ -1267,6 +1269,7 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
             &pr.body,
             kept,
             &checks,
+            report.as_deref(),
         ) {
             Ok(body) => body,
             Err(refusal) => return Ok(Outcome::Refused(refusal)),
@@ -1340,8 +1343,10 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
                 settings.pull_request_artifacts,
                 ctx.eval.is_some(),
             )?;
-            if level != crate::settings::ArtifactsLevel::Off {
-                record["artifacts"] = json!(artifacts::publish_all(
+            // The run report goes out on every run but an eval run. The level decides its
+            // detail and the other artifacts.
+            if ctx.eval.is_none() {
+                let mut records = artifacts::publish_all(
                     ctx.top,
                     ctx.state_dir,
                     ctx.run,
@@ -1349,7 +1354,40 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
                     host,
                     (pr.number, &pr.url),
                     certified,
-                ));
+                );
+                // The ADLC block now links the report in place of the folded follow-ups.
+                // Best effort: a failed write leaves the folded form, which the next `done`
+                // asks the agent to replace.
+                let link = records
+                    .iter()
+                    .position(|r| r["name"] == run_report::NAME && r["url"].is_string());
+                if let Some(at) = link {
+                    let url = records[at]["url"].as_str().unwrap_or_default().to_owned();
+                    let linked = host.description(pr.number).and_then(|body| {
+                        let wanted = guide::body_with_footer(
+                            ctx.top,
+                            ctx.state_dir,
+                            ctx.run,
+                            Some(certified),
+                            &body,
+                            kept,
+                            &checks,
+                            Some(&url),
+                        )?;
+                        if follow_ups::same_body(&wanted, &body) {
+                            return Ok("present");
+                        }
+                        host.set_description(pr.number, &wanted).map(|()| "written")
+                    });
+                    match linked {
+                        Ok(status) => records[at]["descriptionLink"] = json!(status),
+                        Err(error) => {
+                            records[at]["descriptionLink"] = json!("failed");
+                            records[at]["descriptionReason"] = json!(error.message);
+                        }
+                    }
+                }
+                record["artifacts"] = json!(records);
             }
         }
         // The log line comes first: a record on disk always has its log line.
@@ -1855,7 +1893,7 @@ mod tests {
         );
         assert_eq!(
             instruction(&dir, "Open it.".into(), false, &[], &[]),
-            "Open it. The core adds the review findings that the run did not fix (R2, R1) to the description, in the sections \"ADLC: not fixed\", \"ADLC: disputed\" and \"ADLC follow-ups\". Do not write those sections or list the findings yourself. The length rules skip them."
+            "Open it. The core adds the review findings that the run did not fix (R2, R1) to the description, in the sections \"ADLC: not fixed\", \"ADLC: disputed\" and \"ADLC\". Do not write those sections or list the findings yourself. The length rules skip them."
         );
         // A design change for the owner keeps the pull request a draft, whatever the setting.
         crate::review_findings::tests::write_state(
@@ -1871,7 +1909,7 @@ mod tests {
         );
         assert_eq!(
             instruction(&dir, "Run `gh pr create --head x`.".into(), false, &[], &[]),
-            "Run `gh pr create --draft --head x`. The core adds the review findings that the run did not fix (R1) to the description, in the sections \"ADLC: needs your decision\", \"ADLC: not fixed\", \"ADLC: disputed\" and \"ADLC follow-ups\". Do not write those sections or list the findings yourself. The length rules skip them. Keep the pull request a draft, whatever the owner's pullRequest.draft setting: the run leaves design changes (R1) for the owner to decide. Never run `gh pr ready`; the owner marks it ready."
+            "Run `gh pr create --draft --head x`. The core adds the review findings that the run did not fix (R1) to the description, in the sections \"ADLC: needs your decision\", \"ADLC: not fixed\", \"ADLC: disputed\" and \"ADLC\". Do not write those sections or list the findings yourself. The length rules skip them. Keep the pull request a draft, whatever the owner's pullRequest.draft setting: the run leaves design changes (R1) for the owner to decide. Never run `gh pr ready`; the owner marks it ready."
         );
         // The owner kept the design change as built: the pull request was ready at the last
         // feedback round, which knew R1. The instruction leaves the draft state alone, also for
@@ -2118,7 +2156,7 @@ mod tests {
                 assert!(saved.len() <= guide::MAX_DESCRIPTION_BYTES, "{name}");
                 assert_eq!(follow_ups::strip(&saved).trim_end(), author, "{name}");
                 assert!(
-                    saved.contains("- **R1** (🟡 low)\n") && !saved.contains("Finding detail"),
+                    saved.contains("| **R1** | 🟡 low | ") && !saved.contains("Finding detail"),
                     "{name}"
                 );
                 assert!(
@@ -2245,17 +2283,18 @@ mod tests {
         const PUT: &str = "PUT /repos/example/project/pulls/7/artifacts/adlc-run-report";
         const PULL: &str = "GET /repos/example/project/pulls/7";
         const EDIT: &str = "PATCH /repos/example/project/pulls/7";
-        // (name, base config, personal, put status, puts, published)
+        // The report goes out at every level, so each row publishes it. The level decides only
+        // its detail. (name, base config, personal, put status, puts, published)
         for (name, base, personal, status, puts, published) in [
-            ("off by default", "{}", None, 201, false, false),
-            ("GitHub default complex", "{}", None, 201, false, false),
+            ("off by default", "{}", None, 201, true, true),
+            ("GitHub default complex", "{}", None, 201, true, true),
             (
                 "GitHub base off",
                 r#"{"pullRequest":{"artifacts":"off"}}"#,
                 None,
                 201,
-                false,
-                false,
+                true,
+                true,
             ),
             (
                 "personal every",
@@ -2278,25 +2317,25 @@ mod tests {
                 r#"{"pullRequest":{"artifacts":"every"}}"#,
                 Some(ArtifactsLevel::Off),
                 201,
-                false,
-                false,
+                true,
+                true,
             ),
-            // Nothing in this run is unusual, so below `every` the report waits.
+            // Nothing in this run is unusual, so below `every` the report holds no detail.
             (
                 "repository complex",
                 r#"{"pullRequest":{"artifacts":"complex"}}"#,
                 None,
                 201,
-                false,
-                false,
+                true,
+                true,
             ),
             (
                 "personal most",
                 "{}",
                 Some(ArtifactsLevel::Most),
                 201,
-                false,
-                false,
+                true,
+                true,
             ),
             (
                 "preview off",
@@ -2408,18 +2447,26 @@ mod tests {
                     "{name}: {record}"
                 );
             }
-            // A second done on the same head publishes again only after a refusal.
-            assert_eq!(check(), Outcome::Pass, "{name}");
+            // A second done on the same head publishes again only after a refusal. After a
+            // publish whose description edit was refused, it asks for the linked ADLC block.
+            match check() {
+                Outcome::NotReady { message, .. } if published => assert!(
+                    message.contains("current footer block"),
+                    "{name}: {message}"
+                ),
+                outcome => assert_eq!(outcome, Outcome::Pass, "{name}"),
+            }
             assert_eq!(put_count(), if published { 1 } else { 2 }, "{name}");
         }
 
-        // A published artifact gets one link line in the description, after the lead.
+        // A published tour or visual diff gets one link line in the description, after the
+        // lead. The run report has none: the ADLC block links it.
         const REPORT: &str =
-            "- 📋 [Run report](https://github.com/example/project/pull/7/artifacts/3).";
+            "- 🗺️ [Visual code tour](https://github.com/example/project/pull/7/artifacts/3).";
         const OLD: &str =
-            "- 📋 [Run report](https://github.com/example/project/pull/7/artifacts/2).";
+            "- 🗺️ [Visual code tour](https://github.com/example/project/pull/7/artifacts/2).";
         const TOUR: &str =
-            "- 🗺️ [Visual code tour](https://github.com/example/project/pull/7/artifacts/4).";
+            "- 🖼️ [Visual diff](https://github.com/example/project/pull/7/artifacts/4).";
         const SPEC: &str = "- See [spec](https://github.com/example/project/blob/abc/spec.md).";
         let lead = "## Summary\n\nSynthetic lead.\nSecond line.\n\n";
         // (name, description, PATCH status, recorded link, description after)
@@ -2497,14 +2544,18 @@ mod tests {
         ] {
             let server = host_fixture::Server::new();
             let dir = crate::testutil::temp_repo("artifact-link");
-            server.respond_path(PUT, 201, json!({"number": 3}));
+            server.respond_path(
+                &PUT.replace(run_report::NAME, tour::NAME),
+                201,
+                json!({"number": 3}),
+            );
             server.respond_path(PULL, 200, json!({"body": before}));
             server.respond_path(EDIT, edit, json!({}));
             let record = artifacts::publish(
                 &dir,
                 &host(&server),
                 (7, "https://github.com/example/project/pull/7"),
-                run_report::NAME,
+                tour::NAME,
                 "<!doctype html>",
                 Some("abc"),
             );
@@ -2530,7 +2581,7 @@ mod tests {
     fn each_level_publishes_only_the_artifacts_that_add_something() {
         use ArtifactsLevel::{Complex, Every, Most};
         const REPORT: &str = "PUT /repos/example/project/pulls/7/artifacts/adlc-run-report";
-        const TOUR: &str = "PUT /repos/example/project/pulls/7/artifacts/adlc-architecture-tour";
+        const TOUR: &str = "PUT /repos/example/project/pulls/7/artifacts/adlc-code-tour";
         const INTENT: &str = "Synthetic intent that the report never copies.";
         type Files = &'static [(&'static str, &'static str)];
         // (name, base files, changed files, planned scope)
@@ -2685,11 +2736,17 @@ mod tests {
                 &head,
             );
             let names: Vec<&str> = records.iter().filter_map(|r| r["name"].as_str()).collect();
-            let wanted: Vec<&str> = [(report, run_report::NAME), (tour, tour::NAME)]
+            // The report goes out at every level. `report` says whether it holds the detail.
+            let wanted: Vec<&str> = [(true, run_report::NAME), (tour, tour::NAME)]
                 .into_iter()
                 .filter_map(|(on, name)| on.then_some(name))
                 .collect();
             assert_eq!(names, wanted, "{name}");
+            let page = server.bodies.lock().unwrap()[0]["body"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            assert_eq!(page.contains("What is unusual"), report, "{name}");
             // The report links the spec and copies none of it.
             for body in server.bodies.lock().unwrap().iter() {
                 assert!(!body["body"].as_str().unwrap().contains(INTENT), "{name}");
@@ -2699,7 +2756,7 @@ mod tests {
 
     #[test]
     fn a_checked_tour_is_kept_by_tree_and_published_with_the_pull_request() {
-        const TOUR: &str = "PUT /repos/example/project/pulls/7/artifacts/adlc-architecture-tour";
+        const TOUR: &str = "PUT /repos/example/project/pulls/7/artifacts/adlc-code-tour";
         let graph = |path: &str| {
             json!({"schema": tour::SCHEMA, "summary": "Config only.",
                 "modules": [{"id": "config", "label": "Config", "paths": [path], "change": "modified"}],
@@ -2747,7 +2804,7 @@ mod tests {
             .iter()
             .map(|r| r["name"].as_str().unwrap().to_owned())
             .collect();
-        assert_eq!(names, ["adlc-run-report", "adlc-architecture-tour"]);
+        assert_eq!(names, ["adlc-run-report", "adlc-code-tour"]);
         let body = pull
             .server
             .bodies
@@ -2824,7 +2881,16 @@ mod tests {
             pull.server
                 .respond_path(&format!("POST {COMMENTS}"), status, json!({}));
             let outcome = pull.check();
-            let posted: Vec<Value> = pull.server.bodies.lock().unwrap().clone();
+            // The run report's artifact goes out too; only comments count here.
+            let posted: Vec<Value> = pull
+                .server
+                .bodies
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|body| body.get("type").is_none())
+                .cloned()
+                .collect();
             // Only the run base's comment is posted, never the working tree's.
             assert_eq!(
                 posted,

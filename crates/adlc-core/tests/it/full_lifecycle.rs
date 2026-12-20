@@ -597,8 +597,14 @@ fn scenario_with_usage(
         let passed = ask(&mut serve, &mut judge, "done");
         assert_eq!(passed["ok"], true, "{passed}");
         assert!(passed["step"].is_null(), "{passed}");
+        // The run report is the only write: an artifact, not a pull request.
         assert!(
-            server.bodies.lock().unwrap().is_empty(),
+            server
+                .bodies
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|body| body["type"] == "embedded_html"),
             "no pull request was created"
         );
     } else if !held {
@@ -848,9 +854,11 @@ fn scenario_with_usage(
     }
     let requests = server.requests.lock().unwrap();
     // Before review, the core looks for the branch's open pull request and opens a draft
-    // (contract §6, "`pull-request`: the early draft"). Every other request reads.
+    // (contract §6, "`pull-request`: the early draft"). The run report goes out on every run
+    // (contract §6, "`pull-request`: artifacts"). Every other request reads.
     let (early, checks): (Vec<_>, Vec<_>) = requests
         .iter()
+        .filter(|r| !r.starts_with("PUT /repos/example/project/pulls/7/artifacts/adlc-run-report "))
         .partition(|r| r.contains("/pulls?state=open&head=") || r.starts_with("POST "));
     assert!(
         checks

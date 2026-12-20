@@ -6813,8 +6813,8 @@ The agent calls `done` with `text` set to the whole description, at most 65536 b
 
 Before the check, the core removes a footer block that the text holds, so an agent can start from the open description.
 The core checks the text with its footer block added, so the check reads the whole body file. A text
-that holds a section of the core, or a folded block titled `ADLC run stats`, refuses `pull-request-description` with the
-rule `core-sections`. The core fits the footer to the 65536-byte body limit before it saves. If it cannot fit the
+that holds a section of the core, such as `ADLC`, or a folded block titled `ADLC run stats` from an earlier footer, refuses
+`pull-request-description` with the rule `core-sections`. The core fits the footer to the 65536-byte body limit before it saves. If it cannot fit the
 body, it refuses with `description-size` and leaves the previous body file unchanged.
 
 This `done` adds no try and does not read the host. The agent then runs
@@ -6847,8 +6847,8 @@ in the reply of `done` with `text`; the check of the open pull request does not 
 | `test-command` | A visible code span or fence line runs tests: `pnpm`, `npm`, `npx`, `yarn`, `bun`, `node`, `vitest`, `jest` or `pytest` with an argument, or `go test`, `cargo test`, `cargo nextest` or `make test`. Environment assignments and a `cd … &&` before it do not count. |
 | `test-file-list` | More than two distinct test file names are under a Testing or Evidence heading. A line that names a review finding id does not count. |
 | `evidence` | The spec at the certified commit has an evidence check (§4, "Evidence checks"), and no visible heading whose whole text is its record has content under it. Headings match as above. Content is a line with a letter or a digit outside tags and a `<summary>` label. A folded block counts; a comment, a rule or a fence line does not. The refusal names each missing record. |
-| `review-findings` | The run has a review finding that it did not fix, and no visible line or entry in a core follow-up section names its id as a whole word. A run with no such finding needs no group. |
-| `core-sections` | The agent's `text` holds a section that has the title of one of the core's follow-up sections, or a `<summary>` titled `ADLC run stats` outside a code fence. Only `done` with `text` runs this rule. |
+| `review-findings` | The run has a review finding that it did not fix, and no visible line, entry in a core follow-up section or row of the folded follow-ups table names its id as a whole word. A run with no such finding needs no group. When the run report is published for the certified commit, a follow-up needs no line: the ADLC block links the report that lists it. |
+| `core-sections` | The agent's `text` holds a section that has the title of one of the core's sections, `ADLC` included, or a `<summary>` titled `ADLC run stats` outside a code fence. Only `done` with `text` runs this rule. |
 
 | Length notice | It reports |
 |---|---|
@@ -6868,24 +6868,24 @@ The core, not the agent, writes the review findings that the run does not fix in
 findings the run does not fix"). They go in the core's footer block (see "`pull-request`: the footer block").
 
 Each group that is not empty gets one `##` section, in this order. The design changes with a decision come first, in
-their own section, and leave the Not fixed section.
+their own section, and leave the Not fixed section. The follow-ups have no section of their own: they go in the ADLC
+block (see "`pull-request`: the ADLC block").
 
 | Group | Section title |
 |---|---|
 | Design changes (Not fixed, with `decision`), then the changed Appendix checks | `ADLC: needs your decision` |
 | Not fixed | `ADLC: not fixed` |
 | Disputed | `ADLC: disputed` |
-| Follow-ups | `ADLC follow-ups` |
 
 The first section title starts with 🧭. The core does not put a rule between its own sections. Each section folds its
 finding list, shows the severity counts in the summary, and keeps the hint outside the folded block:
 
 ```markdown
-## 🧭 ADLC follow-ups
+## 🧭 ADLC: not fixed
 
-<details><summary>ADLC follow-ups (🟡 1 low)</summary>
+<details><summary>ADLC: not fixed (🟠 1 medium)</summary>
 
-- **R1** (🟡 low) [src/a.rs:120](https://github.com/example/project/blob/<commit>/src/a.rs#L120): The text of the finding.
+- **R1** (🟠 medium) [src/a.rs:120](https://github.com/example/project/blob/<commit>/src/a.rs#L120): The text of the finding.
 
 </details>
 
@@ -6946,7 +6946,7 @@ that the author wrote is never taken for the block:
 
 ---
 
-{the follow-up sections, then the run stats block}
+{the follow-up sections, then the ADLC block}
 
 <!-- /adlc-next:footer -->
 ```
@@ -6955,7 +6955,7 @@ that the author wrote is never taken for the block:
   text above it and below it does not change.
 - A body that the core wrote before it marked its block has a `---` line followed by one of its section headings or
   its run stats block. The core takes that part as the block.
-- With no follow-up section and no run stats block, the description has no block. The core removes an earlier one.
+- With no follow-up section and no ADLC block, the description has no block. The core removes an earlier one.
 - Line ends and white space at the end of the body do not count when the core compares it.
 
 The core writes the block when `done` saves the body file. At each check of the open pull request, the core also
@@ -6967,6 +6967,7 @@ The same size check applies when the core saves a new description or checks an o
 
 1. Keep all finding text and reasons if the body fits.
 2. Otherwise omit the text and reasons of low findings. Keep their IDs and counts, and say where to read the full text.
+   A low follow-up keeps its table row with an empty text cell.
 3. If the body still does not fit, ask a cheap harness subagent once for shorter versions of the other findings and reasons.
    The core accepts only a reply for the current findings, with the same IDs and reasons where it expects them. The core
    escapes and measures the result. It reuses the checked reply while those findings stay the same and labels shortened text.
@@ -6976,49 +6977,50 @@ The same size check applies when the core saves a new description or checks an o
 `the_footer_block_is_appended_or_replaced_and_the_author_text_stays` in
 [follow_ups.rs](../crates/adlc-core/src/pull_request_step/follow_ups.rs) pins the cases.
 
-#### `pull-request`: the run stats block
+#### `pull-request`: the ADLC block
 
-The core also writes the run's stats (§7.2, "Run stats") into the description. It reads `stats` from the run record
-at `HEAD` and adds a folded block after the follow-up sections, in the footer block. A run whose record
-has no `stats` gets no block.
+The ADLC block is the last part of the footer block. It gives a reader of the pull request the run in three lines, and
+links the run report for the rest (see "`pull-request`: artifacts"):
 
 ```markdown
-<details><summary>ADLC run stats</summary>
+## 🧭 ADLC
 
-| Phase | Wall | Owner wait | Core | Models | Tokens in / out | Cost |
-|---|---|---|---|---|---|---|
-| P1 Plan | 7m 17s | 5s | <1s | team/frontier | 2.6M / 12.5k | $1.51 |
+🟡 [ADLC follow-ups (5 low)](https://github.com/example/project/pull/7/artifacts/2)
 
-The phase table covers the steps up to the first finish of the run. …
-</details>
+⏱️ Duration: 4h 09m (2h 41m machine, 1h 28m waiting for you)
+
+<sub>ADLC 0.1.0-alpha.6 · [03ca49e](https://github.com/mentimeter/adlc-next/commit/<commit>) · Dec 20, 2026</sub>
 ```
 
-- The table has one row for each phase of P1 to P5 that the section lists, in phase order, and no row for the total.
-  There is no total of the cost.
-- A row sums the steps of its phase. The wall time includes the owner wait and the core time.
-- The core finds the phase of each step from its step id in the one phase table (§12, "Phases in titles"), so
-  records saved under an earlier phase table also show the phases of the current table.
-- `In` counts the input, cache-read and cache-write tokens. `Out` counts the output and reasoning tokens.
-- `Models` lists the aliases of the entries, sorted, and `other` when an entry has no alias.
-- A time is `<1s` under a second, `Ns`, `Nm SSs` or `Nh MMm`. A count is a plain number below 1000, then `12.5k` or
-  `2.7M`.
-- `+` after a value marks a partial value: a part of it is unknown, so the real value is at least this much. This is
-  the lower-bound form of §7.2, "`status`: usage". `–` marks a phase with no usage entry. With `usageStatus` other than `recorded`, every usage cell of a phase is partial, and a
-  phase with no entry shows `–`.
-- Under the table and the settings line, the block shows the other parts of the section, each only when the section
-  holds it:
-  - `cores`: the line "adlc-next build: `<build>`.", or with more than one build, each build with the step, the
-    feedback round and the refusal or stop that came before it;
-  - `retroactive`: the line "Retroactive run: N commits, intent from `<source>`.";
-  - `scope`: the line "Changed files: N, outside the planned scope: N.";
-  - `findings`: a table with one row for each reviewer of each step, with the columns `Raised`, `Confirmed`,
-    `Dismissed`, `Not fixed` and `Follow-ups`;
-  - `feedbackRounds`: a table with one row for each round, with its source, its item counts by kind, its adopted
-    commits, the sums of its steps' wall, owner wait and core times, and its cost. `+` after the cost marks a partial cost and `–`
-    a round without `costUsd`.
-- The note at the end says that the phase table covers the steps up to the first finish, without the pull-request
-  step, and that each later feedback round has its own row.
-- A block is a closed `<details>` block, so the description check does not count it against a length rule.
+- The heading is `ADLC`. It starts with 🧭 when no follow-up section comes before it.
+- The core reads the run record at `HEAD` for the `stats` section (§7.2, "Run stats").
+- Each line shows only when it has a source. A block with no line is left out.
+
+The first line is the follow-ups part. Its form depends on whether the run report is published for the certified commit:
+
+| Run report | Follow-ups | The line |
+|---|---|---|
+| Published | Yes | The emoji of the highest severity, then a link to the report: `[ADLC follow-ups (1 medium, 4 low)](<url>)`. |
+| Published | No | `📋 [ADLC run report](<url>)`. |
+| Not published | Yes | A folded block. Its summary is `ADLC follow-ups (🟡 5 low)`. It holds the hint of "`pull-request`: the follow-up sections", then a table with one row for each follow-up: `ID`, `Severity`, `Where` and `Follow-up`. `Where` and the text follow the entry rules of the follow-up sections. |
+| Not published | No | No line. |
+
+The duration line sums the wall time and the owner wait of every step of the section, the feedback rounds included.
+Machine time is the wall time less the owner wait. The times have the form of §7.2, "Run stats", and `+` marks a
+partial value.
+
+The version line comes from the `stats` section only, so the same record always gives the same line:
+
+- the version and the build commit of the last entry of `cores`, with the commit as a link of its first 7 digits to
+  this project's repository. A build without a commit shows the version only.
+- the day in UTC that the last step of the section ended: the start of its last round plus its wall time.
+
+The core publishes the run report after the check of the open pull request passes. Then it writes the description again
+with the linked line, best effort: a failed write is the artifact record's `descriptionLink` `failed`. A later check
+reads the published URL from `pull-request.json` and expects the linked line. So after a failed write, the next check
+asks the agent to run `gh pr edit` with the body file. `follow_ups_part` in
+[follow_ups.rs](../crates/adlc-core/src/pull_request_step/follow_ups.rs) and
+[version_line.rs](../crates/adlc-core/src/pull_request_step/version_line.rs) pin the forms.
 
 #### `pull-request`: the title and commit subjects
 
@@ -7170,9 +7172,10 @@ A **pull request artifact** is a Markdown or HTML page that GitHub shows on the 
 commit ([GitHub docs](https://docs.github.com/en/pull-requests/reference/pull-request-artifacts)). GitHub keeps them in a
 preview that each reader turns on.
 
-`pullRequest.artifacts` (§12) is an ordered **artifacts level**. It says how often a run publishes artifacts:
+`pullRequest.artifacts` (§12) is an ordered **artifacts level**. Every run but an eval run publishes the run report.
+The level says how much detail the report holds, and how often a run publishes the other artifacts:
 
-| Meter | Label | Value | Run report | Architecture tour |
+| Meter | Label | Value | Run report detail | Code tour |
 |---|---|---|---|---|
 | ○○○ | Off | `off` | never | never |
 | ●○○ | Complex changes | `complex` | only on an exception | only when the judge rates the change complex |
@@ -7190,7 +7193,45 @@ Without a value, the default is `complex` when origin has a GitHub destination a
 same origin and API binding rules as the pull request host, without looking up credentials. A local origin is not a
 GitHub remote, even with an explicit API binding. An eval run is always `off`, even when a value is set.
 
-The core publishes `adlc-run-report`. Below `every`, it publishes the report only when the run has an **exception**:
+The core publishes `adlc-run-report` on every run but an eval run. Each page starts with its **summary**, which the
+ADLC block of the description links (see "`pull-request`: the ADLC block"):
+
+| Summary part | Source |
+|---|---|
+| Follow-ups: the hint, then one row for each follow-up with its id, severity, place and text | The review records, as the follow-up sections show them |
+| Questions (n): each answered question, folded under its id and text | Run state. See the rules below |
+| Run time: the duration line, one row for each phase, the settings that added work, the feedback rounds and a retroactive run | The `stats` section of the run record (§7.2, "Run stats") |
+| Review: the findings by reviewer and the planned scope | The `stats` section of the run record |
+| The version line of the ADLC block, at the end of the page | The `stats` section of the run record |
+
+The questions are the planner's questions, the core's planning questions and the settle question that the run
+answered. An approval request is not a question. The last answer to a question counts. Each answer is one item:
+
+- `User:` when the owner answered, else `Agent:`. A recommended answer that the core recorded, a proxy answer and an
+  away answer are the agent's: the planner recommended them.
+- Then the answer, and `(recommended)` when it is the recommended option, or `(text input)` when it is no option.
+- With questions from more than one phase, each phase has its own heading, such as `P1 Plan`.
+
+The run time and review rules:
+
+- The phase table has one row for each phase of P1 to P5 that the section lists, in phase order, and no total row.
+  A row sums the steps of its phase. The core finds the phase of each step from its step id in the one phase table
+  (§12, "Phases in titles").
+- The wall time includes the owner wait and the core time. `Waiting for you` is the owner wait.
+- `Model` is the model with the most input and output tokens in the phase, without its path: the part after the last
+  `/`. A tie goes to the first name. `other` marks usage with no model name, and `–` a phase with no usage entry.
+- `Tokens in` counts the input, cache-read and cache-write tokens. `Out` counts the output and reasoning tokens.
+- A time is `<1s` under a second, `Ns`, `Nm SSs` or `Nh MMm`. A count is a plain number below 1000, then `12.5k` or
+  `2.7M`. `+` marks a partial value (§7.2, "`status`: usage"). With `usageStatus` other than `recorded`, every usage
+  cell of a phase is partial.
+- A setting of `slowSettings` shows only when it added work to the run: `pullRequest.artifacts` when the run made a
+  code tour, and `planReview.diagram` only at `every`. Below `every` the planner decides whether to draw a diagram.
+- The page does not list the core builds. The run record keeps them.
+
+[run-stats-block.jsonl](../conformance/vectors/run-state/run-stats-block.jsonl) pins the run time and review sections.
+
+After the summary, the page holds its **detail** when the level wants it: always at `every`, and at `complex` and
+`most` only when the run has an **exception**:
 
 - a changed file outside the planned scope;
 - a step whose statement is not a pass;
@@ -7199,24 +7240,26 @@ The core publishes `adlc-run-report`. Below `every`, it publishes the report onl
 - a mutant that survived;
 - a large source file that the change makes longer (§6, "Review: large files that grow").
 
-A skipped report logs a `pull-request-artifact` event with `status: skipped` and the level. The core renders the
-report from run data only, and no model writes any of it:
+The core renders the report from run data only, and no model writes any of it. The detail parts:
 
 | Part | Source |
 |---|---|
 | What is unusual: each exception, and the spec link | The parts below, and `spec.md` at the commit |
 | Files changed, with added and deleted lines | `git diff --numstat` from the run base to the commit |
 | Planned or unplanned, for each file | The ticket's `scope`. A path, a folder, a glob or `.` plans a file. The run's own folder is always planned |
-| Signals and decisions | `ticket.json` at the commit, and the signals that the run found later |
+| Signals | `ticket.json` at the commit, and the signals that the run found later |
 | Settings for this run: each key, its value, the owner's words or `--set`, and the step | `overrides` in run state (§7.2, "Models for one run", and §12, "Settings for one run"). A run without overrides has no section |
 | Steps | The statements of the certificate chain, with their results |
 | Caveats | The check caveats of the guide file (see "`pull-request`: the guide file"). When `relatedTests` in run state has an unverified command or a command that ran zero tests, one more line: `Related tests: <n> commands unverified, <m> ran zero tests.` (§11.1, "Related test selection") |
 | Review findings and explained mutants | The records that the description lists |
 | Large files that grew, with the limit and the note | The diff from the run base to the commit (§6, "Review: large files that grow") |
-| Links to the commit, the run base, the pull request and the named issue | The origin of the repository, the open pull request and run state. A reference without a known web address stays plain text |
 | Validation overview: statements by result | The statements of the certificate chain. It counts statements, not single tests or checks |
 | Visual evidence: each shot and its changed pixels | The `visual-check` statement's record. The images stay in `adlc-visual-diff` |
 | Added registry package versions | The changed lockfiles at the run base and the commit (§5, "`advisory-check`"). Other dependency kinds are not listed |
+
+The page header, with or without the detail, links the commit, the run base, the pull request, the named issue and
+the spec. It reads the origin of the repository, the open pull request and run state. A reference without a known web
+address stays plain text.
 
 A part whose source the core cannot read shows that it is unavailable. It never shows as a pass or as no change. Counts
 use thousands separators.
@@ -7226,8 +7269,8 @@ there are. So growth beyond the plan shows at a glance.
 
 When the unrounded load for each CPU is 1.0 or more at the start of any step that `stats` covers (§7.2, "Run
 conditions"), the page shows "⚠️ Your machine was under heavy load during this run. Timings may be slower than usual."
-The core reads it with the helper that builds `conditions`. The note is not an exception, so it never makes the core
-publish the page at `complex` or `most`.
+The core reads it with the helper that builds `conditions`. The note is not an exception, so it never adds the detail
+at `complex` or `most`.
 
 The page is one self-contained HTML document. The core scrubs and escapes every value. The page loads nothing from
 outside: it has no `src` attribute, no stylesheet link and no `url(`.
@@ -7242,13 +7285,14 @@ The core reads the record and the images only from the run's evidence ref, and c
 images as `data:` URIs. A page inlines at most 3 MiB of PNG files. Over that budget, the page leaves out the images of
 the later shots and names their evidence links instead. A run where every shot is `same` publishes no visual diff.
 
-A run can also publish `adlc-architecture-tour` (see "`pull-request`: architecture tour").
+A run can also publish `adlc-code-tour` (see "`pull-request`: architecture tour").
 
 The core publishes each artifact with `PUT /repos/<repo>/pulls/<number>/artifacts/<name>`, type `embedded_html`:
 
 - At `pull-request`, after the pull request check passes, tied to the certified commit. Each certified head publishes
   once. A feedback round has a new head, so it updates the artifacts.
-- At `plan-approval`, when team review opens or comments on its pull request: the run report, tied to the plan commit.
+- At `plan-approval`, when team review opens or comments on its pull request and the level is not `off`: the run
+  report, tied to the plan commit.
 - Right after the visual check, when a pull request is already open on the run's branch: the visual diff. That pull
   request is the one that team review opened or commented on, or the one of a retroactive run. The commit may not be on
   the host yet, so this version is tied to no commit.
@@ -7267,12 +7311,12 @@ attempt. The finished reply tells the owner each URL, or each reason and command
 
 After each publish that GitHub accepts with an artifact number, the core links the artifact from the pull request
 description. It reads the description with `GET /repos/<repo>/pulls/<number>` and writes it with
-`PATCH /repos/<repo>/pulls/<number>`. Each artifact has one **link line**:
+`PATCH /repos/<repo>/pulls/<number>`. The ADLC block links the run report (see "`pull-request`: the ADLC block").
+Each other artifact has one **link line**:
 
 | Artifact | Link line |
 |---|---|
-| `adlc-architecture-tour` | `- 🗺️ [Visual code tour](<url>).` |
-| `adlc-run-report` | `- 📋 [Run report](<url>).` |
+| `adlc-code-tour` | `- 🗺️ [Visual code tour](<url>).` |
 | `adlc-visual-diff` | `- 🖼️ [Visual diff](<url>).` |
 
 The core puts the line in the first place that applies, and changes no other line:
@@ -7297,7 +7341,7 @@ The link is best effort too. A failed read or write never blocks a step. The art
 
 #### `pull-request`: architecture tour
 
-A run whose artifacts level is not `off` can also publish `adlc-architecture-tour`: a picture of how the change alters
+A run whose artifacts level is not `off` can also publish `adlc-code-tour`: a picture of how the change alters
 the structure of the code, and a short code tour. A model writes the explanation. The core checks it and draws the
 page.
 
@@ -11376,7 +11420,7 @@ Model time follows these rules:
 
 **The lower-bound form.** A value with an unknown part shows as the known part, then `+`. An example is `$2.41+`: the
 real cost is at least $2.41. All surfaces use this one form: `costText`, the dashboard's Cost column, `stats`, and the
-run stats block of the pull request description. `costText` and the dashboard show US dollars with a comma between
+run report's run time section (§6, "`pull-request`: artifacts"). `costText` and the dashboard show US dollars with a comma between
 thousands and with cents. The core makes the text; an adapter shows it as it is.
 
 - While a dispatch of the run has `no-usage-reported`, the harness part is not complete. So `costUsd` is not complete,
@@ -13281,8 +13325,9 @@ round. Both forms give the same totals. `stats_over_two_commits_groups_by_step_m
 - `slowSettings` lists each setting that can add time to the run and was on for it, with `key` and `level`:
   `planReview.diagram` (§7.2, "Packet field: `planDiagram`") and `pullRequest.artifacts` (§6, "`pull-request`:
   artifacts"), each when its level is not `off`. Before it takes the section, the finishing `done` logs one
-  `slow-settings` line with the levels of the run. The section reads the last such line. The description block names
-  them under the table, with the meter of each level.
+  `slow-settings` line with the levels of the run. The section reads the last such line. The run report names a
+  setting under its phase table, with the meter of its level, only when it added work to the run (§6,
+  "`pull-request`: artifacts").
 - `retroactive` marks a retroactive run (§7.2, "Retroactive mode"). It
   holds `commits`, the ticket's `retroactive.commitCount`, `intent`, the intent source, and `owner`, the owner kind.
   A field that run state does not hold yet is left out.
@@ -26965,7 +27010,7 @@ Titles name the [ADLC](glossary.md) phase of a step, as `P<n> <Phase>`. A phase 
 no step, check or decision. P0 (triage) and P2 (routing) have no step, because the core does both itself.
 
 This is the one step-to-phase table, [`PHASES`](../crates/adlc-signals/src/steps.rs). Session titles, the dashboard
-(§7.1), the run stats block (§6) and the `stepPhase` field of step packets and `status` (§7.2) all read it.
+(§7.1), the run report's run time section (§6) and the `stepPhase` field of step packets and `status` (§7.2) all read it.
 
 | Phase | Steps |
 |---|---|

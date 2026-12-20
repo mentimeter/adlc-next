@@ -1,4 +1,4 @@
-//! The `adlc-architecture-tour` pull request artifact (contract §6, "`pull-request`:
+//! The `adlc-code-tour` pull request artifact (contract §6, "`pull-request`:
 //! architecture tour").
 //!
 //! At `pull-request`, the main agent reads the spec and the certified diff and returns a small
@@ -16,7 +16,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 /// The artifact name.
-pub(crate) const NAME: &str = "adlc-architecture-tour";
+pub(crate) const NAME: &str = "adlc-code-tour";
 /// The schema of the graph.
 pub(crate) const SCHEMA: &str = "adlc.architecture-tour/1";
 /// The accepted graph, with the tree it describes, in the run folder.

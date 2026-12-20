@@ -40,14 +40,29 @@ pub(crate) fn title(group: Group) -> &'static str {
 /// every group's section (contract §6, "Review: design changes").
 pub(crate) const DECISION_TITLE: &str = "ADLC: needs your decision";
 
-/// The titles of the core's sections, in the order that the footer shows them.
-pub(crate) fn titles() -> [&'static str; 4] {
+/// The heading title of the ADLC block, the last part of the footer (contract §6,
+/// "`pull-request`: the ADLC block").
+pub(crate) const ADLC_TITLE: &str = "ADLC";
+
+/// The titles of the core's sections, in the order that the footer shows them. The follow-ups
+/// title is the title of an earlier footer's section and of the folded follow-ups.
+pub(crate) fn titles() -> [&'static str; 5] {
     [
         DECISION_TITLE,
         title(Group::NotFixed),
         title(Group::Disputed),
         title(Group::FollowUp),
+        ADLC_TITLE,
     ]
+}
+
+/// The summary title of the folded group under the core's heading `heading`.
+pub(crate) fn folded_title(heading: &'static str) -> &'static str {
+    if heading == ADLC_TITLE {
+        title(Group::FollowUp)
+    } else {
+        heading
+    }
 }
 
 /// Whether a heading title is the title of one of the core's sections.
@@ -262,6 +277,59 @@ fn permalink(top: &Path, commit: &str, path: &str, line: Option<u32>) -> Option<
     })
 }
 
+/// Where a finding points at the certified commit: the text to show, its permalink when the
+/// host has one, and a note when the line could not follow the code.
+pub(crate) struct Located {
+    /// `path:line`, or `path` when the link names the file only. Not escaped.
+    pub(crate) label: String,
+    pub(crate) url: Option<String>,
+    /// Text after the label, such as ` (not in the certified commit)`. Not escaped.
+    pub(crate) note: String,
+}
+
+/// Where `entry` points at `certified`.
+pub(crate) fn located(top: &Path, certified: Option<&str>, entry: &Unfixed) -> Located {
+    let finding = &entry.finding;
+    let shown = one_line(&finding.path, MAX_PATH_CHARS);
+    let place = certified.map(|commit| locate(top, commit, entry));
+    let target = |line: Option<u32>| {
+        certified.and_then(|commit| permalink(top, commit, &finding.path, line))
+    };
+    let at_line = |note: &str| Located {
+        label: format!("{shown}:{}", finding.line),
+        url: None,
+        note: note.to_owned(),
+    };
+    match place {
+        Some(Place::Line(line)) => Located {
+            label: format!("{shown}:{line}"),
+            url: target(Some(line)),
+            note: String::new(),
+        },
+        Some(Place::File) => match target(None) {
+            Some(url) => Located {
+                label: shown.clone(),
+                url: Some(url),
+                note: format!(
+                    " (line {} when reviewed; the code changed since)",
+                    finding.line
+                ),
+            },
+            None => at_line(""),
+        },
+        Some(Place::Missing) => at_line(" (not in the certified commit)"),
+        None => at_line(""),
+    }
+}
+
+/// `located` as Markdown: a link when it has one, else plain text.
+fn located_markdown(located: &Located) -> String {
+    match &located.url {
+        Some(url) => format!("[{}]({url}){}", label(&located.label), plain(&located.note)),
+        None => format!("{}{}", plain(&located.label), plain(&located.note)),
+    }
+}
+
 /// One entry: `- **R1** (🟡 low) [path:line](permalink): text`.
 fn entry_line(
     top: &Path,
@@ -272,31 +340,7 @@ fn entry_line(
 ) -> String {
     let finding = &entry.finding;
     let severity = crate::review_findings::severity_label(finding.severity);
-    let shown = one_line(&finding.path, MAX_PATH_CHARS);
-    let place = certified.map(|commit| locate(top, commit, entry));
-    let target = |line: Option<u32>| {
-        certified.and_then(|commit| permalink(top, commit, &finding.path, line))
-    };
-    let at = match place {
-        Some(Place::Line(line)) => match target(Some(line)) {
-            Some(url) => format!("[{}:{line}]({url})", label(&shown)),
-            None => format!("{}:{line}", plain(&shown)),
-        },
-        Some(Place::File) => match target(None) {
-            Some(url) => format!(
-                "[{}]({url}) (line {} when reviewed; the code changed since)",
-                label(&shown),
-                finding.line
-            ),
-            None => format!("{}:{}", plain(&shown), finding.line),
-        },
-        Some(Place::Missing) => format!(
-            "{}:{} (not in the certified commit)",
-            plain(&shown),
-            finding.line
-        ),
-        None => format!("{}:{}", plain(&shown), finding.line),
-    };
+    let at = located_markdown(&located(top, certified, entry));
     let (text, reason) = summary.map_or(
         (finding.text.as_str(), entry.reason.as_deref()),
         |summary| (summary.text.as_str(), summary.reason.as_deref()),
@@ -373,26 +417,19 @@ pub(crate) fn sections(
         .collect();
     let mut sections = Vec::new();
     for (part, entries) in &parts {
+        // The follow-ups go in the ADLC block (see [`follow_ups_part`]).
+        if *part == Some(Group::FollowUp) {
+            continue;
+        }
         // Only the section for the owner lists the changed checks.
         let checks = if part.is_none() { checks } else { &[] };
         if entries.is_empty() && checks.is_empty() {
             continue;
         }
         let group = part.unwrap_or(Group::NotFixed);
-        let mut counts = SUMMARY_ORDER
+        let mut counts = severity_counts(entries)
             .into_iter()
-            .filter_map(|severity| {
-                let count = entries
-                    .iter()
-                    .filter(|(_, entry)| entry.finding.severity == severity)
-                    .count();
-                if count == 0 {
-                    return None;
-                }
-                let label = crate::review_findings::severity_label(severity);
-                let (emoji, name) = label.split_once(' ')?;
-                Some(format!("{emoji} {count} {name}"))
-            })
+            .map(|(emoji, count, name)| format!("{emoji} {count} {name}"))
             .collect::<Vec<_>>();
         match checks.len() {
             0 => {}
@@ -462,6 +499,116 @@ pub(crate) fn sections(
     sections.join("\n")
 }
 
+/// The count of each severity of `entries`, highest first, as `(emoji, count, name)`, such as
+/// `("🟡", 5, "low")`. Severities with no entry are left out.
+fn severity_counts(entries: &Entries) -> Vec<(String, usize, String)> {
+    SUMMARY_ORDER
+        .into_iter()
+        .filter_map(|severity| {
+            let count = entries
+                .iter()
+                .filter(|(_, entry)| entry.finding.severity == severity)
+                .count();
+            if count == 0 {
+                return None;
+            }
+            let label = crate::review_findings::severity_label(severity);
+            let (emoji, name) = label.split_once(' ')?;
+            Some((emoji.to_owned(), count, name.to_owned()))
+        })
+        .collect()
+}
+
+/// The label of the link to the run report when the run has no follow-up.
+pub(crate) const REPORT_LINK: &str = "ADLC run report";
+
+/// The follow-ups part of the ADLC block (contract §6, "`pull-request`: the ADLC block"):
+///
+/// - With the published run report at `report`: one line that links it, such as
+///   `🟡 [ADLC follow-ups (5 low)](url)`, or `📋 [ADLC run report](url)` without follow-ups.
+/// - Without it: the follow-ups folded under their title, with the hint and one table row
+///   each. `compact` leaves out the text of low findings and uses the shortened texts, as in
+///   [`sections`].
+///
+/// Empty when the run has no follow-up and no published report.
+pub(crate) fn follow_ups_part(
+    top: &Path,
+    groups: &[(Group, Vec<(&'static str, Unfixed)>)],
+    certified: Option<&str>,
+    compact: Option<(&str, &BTreeMap<String, Shortened>)>,
+    report: Option<&str>,
+) -> String {
+    let entries: Entries = groups
+        .iter()
+        .filter(|(group, _)| *group == Group::FollowUp)
+        .flat_map(|(_, entries)| entries.iter().cloned())
+        .collect();
+    let counts = severity_counts(&entries);
+    let title = title(Group::FollowUp);
+    match (report, counts.first()) {
+        (Some(url), Some((emoji, _, _))) => {
+            let plain_counts: Vec<String> = counts
+                .iter()
+                .map(|(_, count, name)| format!("{count} {name}"))
+                .collect();
+            return format!("{emoji} [{title} ({})]({url})", plain_counts.join(", "));
+        }
+        (Some(url), None) => return format!("📋 [{REPORT_LINK}]({url})"),
+        (None, None) => return String::new(),
+        (None, Some(_)) => {}
+    }
+    let summary: Vec<String> = counts
+        .iter()
+        .map(|(emoji, count, name)| format!("{emoji} {count} {name}"))
+        .collect();
+    let first = entries
+        .first()
+        .map(|(_, entry)| entry.id.as_str())
+        .unwrap_or_default();
+    let mut part = format!(
+        "<details><summary>{title} ({})</summary>\n\n<small>To act on a follow-up, ask your agent to \"fix {first}\".</small>\n\n| ID | Severity | Where | Follow-up |\n|---|---|---|---|\n",
+        summary.join(", ")
+    );
+    let mut omitted = false;
+    let mut shortened = false;
+    for (_, entry) in &entries {
+        let severity = crate::review_findings::severity_label(entry.finding.severity);
+        let at = located_markdown(&located(top, certified, entry));
+        let text = if compact.is_some() && entry.finding.severity == Severity::Low {
+            omitted = true;
+            String::new()
+        } else {
+            let summary = compact.and_then(|(_, summaries)| summaries.get(&entry.id));
+            shortened |= summary.is_some();
+            let (text, reason) = summary.map_or(
+                (entry.finding.text.as_str(), entry.reason.as_deref()),
+                |summary| (summary.text.as_str(), summary.reason.as_deref()),
+            );
+            let reason = reason.map_or_else(String::new, |reason| {
+                format!(" Reason: {}", plain(&full_line(reason)))
+            });
+            format!("{}{reason}", plain(&full_line(text)))
+        };
+        part.push_str(&format!(
+            "| **{}** | {severity} | {at} | {text} |\n",
+            entry.id
+        ));
+    }
+    if let Some((record, _)) = compact {
+        let notice = match (omitted, shortened) {
+            (true, true) => "Low finding text is omitted. Other findings are shortened.",
+            (true, false) => "Low finding text is omitted.",
+            (false, true) => "Findings are shortened.",
+            (false, false) => "",
+        };
+        if !notice.is_empty() {
+            part.push_str(&format!("\n{notice} See {record} for the full text.\n"));
+        }
+    }
+    part.push_str("\n</details>");
+    part
+}
+
 /// The sentence of the `pull-request` instruction about the core's sections, or `None` when the
 /// run has no finding that it does not fix and no held Appendix check (`checks`).
 pub(crate) fn instruction(dir: &Path, checks: bool) -> Option<String> {
@@ -488,7 +635,7 @@ pub(crate) fn instruction(dir: &Path, checks: bool) -> Option<String> {
         ids.join(", "),
         title(Group::NotFixed),
         title(Group::Disputed),
-        title(Group::FollowUp)
+        ADLC_TITLE
     ))
 }
 
@@ -778,17 +925,45 @@ mod tests {
             format!("<small>To act on a follow-up, ask your agent to \"fix {first}\".</small>")
         };
         let want = format!(
-            "## 🧭 ADLC: needs your decision\n\n<details><summary>ADLC: needs your decision (🔴 1 high)</summary>\n\n- **R8** (🔴 high) [src/a.rs:3]({base}/src/a.rs#L3): The export times out. Reason: design-change: The export runs in the request.\n  - Approved: The export keeps no stored state.\n  - Observed: A large export fails.\n  - Remedy: Queue the \\*export\\*.\n  - Consequence: A &lt;queue&gt; and a migration.\n\n</details>\n\n<small>To keep the change as built, mark the pull request ready. To fix it inside the approved plan, ask your agent to \"fix R8\". To change the approved plan, start a new run.</small>\n\n## ADLC: not fixed\n\n<details><summary>ADLC: not fixed (🔴 1 high, 🟠 1 medium)</summary>\n\n- **R3** (🟠 medium) [src/b.rs]({base}/src/b.rs) (line 3 when reviewed; the code changed since): Leak. Reason: The tests failed.\n- **R7** (🔴 high) src/gone.rs:4 (not in the certified commit): Retry the call. Reason: needs-owner: The fix needs a retry setting that the plan does not cover.\n\n</details>\n\n{}\n\n## ADLC: disputed\n\n<details><summary>ADLC: disputed (🔴 1 high)</summary>\n\n- **R2** (🔴 high) [docs/Read me.md:2]({base}/docs/Read%20me.md?plain=1#L2): A &lt;b&gt;race&lt;/b&gt;. Verifier reason: Locked.\n\n</details>\n\n{}\n\n## ADLC follow-ups\n\n<details><summary>ADLC follow-ups (🟡 4 low)</summary>\n\n- **R1** (🟡 low) [src/a.rs:10]({base}/src/a.rs#L10): Name the \\*limit\\*.\n- **R4** (🟡 low) src/gone.rs:1 (not in the certified commit): Gone.\n- **R5** (🟡 low) ../etc/passwd:1 (not in the certified commit): Unsafe.\n- **R6** (🟡 low) [src/a.rs]({base}/src/a.rs) (line 2 when reviewed; the code changed since): No tree.\n\n</details>\n\n{}\n",
+            "## 🧭 ADLC: needs your decision\n\n<details><summary>ADLC: needs your decision (🔴 1 high)</summary>\n\n- **R8** (🔴 high) [src/a.rs:3]({base}/src/a.rs#L3): The export times out. Reason: design-change: The export runs in the request.\n  - Approved: The export keeps no stored state.\n  - Observed: A large export fails.\n  - Remedy: Queue the \\*export\\*.\n  - Consequence: A &lt;queue&gt; and a migration.\n\n</details>\n\n<small>To keep the change as built, mark the pull request ready. To fix it inside the approved plan, ask your agent to \"fix R8\". To change the approved plan, start a new run.</small>\n\n## ADLC: not fixed\n\n<details><summary>ADLC: not fixed (🔴 1 high, 🟠 1 medium)</summary>\n\n- **R3** (🟠 medium) [src/b.rs]({base}/src/b.rs) (line 3 when reviewed; the code changed since): Leak. Reason: The tests failed.\n- **R7** (🔴 high) src/gone.rs:4 (not in the certified commit): Retry the call. Reason: needs-owner: The fix needs a retry setting that the plan does not cover.\n\n</details>\n\n{}\n\n## ADLC: disputed\n\n<details><summary>ADLC: disputed (🔴 1 high)</summary>\n\n- **R2** (🔴 high) [docs/Read me.md:2]({base}/docs/Read%20me.md?plain=1#L2): A &lt;b&gt;race&lt;/b&gt;. Verifier reason: Locked.\n\n</details>\n\n{}\n",
             hint("R3"),
             hint("R2"),
-            hint("R1"),
         );
         let groups = crate::review_findings::grouped(&dir);
         assert_eq!(sections(top, &groups, &[], Some(&certified), None), want);
+        // The follow-ups go in the ADLC block: folded in a table until the run report is
+        // published, then one line that links it.
+        let part = format!(
+            "<details><summary>ADLC follow-ups (🟡 4 low)</summary>\n\n{}\n\n| ID | Severity | Where | Follow-up |\n|---|---|---|---|\n| **R1** | 🟡 low | [src/a.rs:10]({base}/src/a.rs#L10) | Name the \\*limit\\*. |\n| **R4** | 🟡 low | src/gone.rs:1 (not in the certified commit) | Gone. |\n| **R5** | 🟡 low | ../etc/passwd:1 (not in the certified commit) | Unsafe. |\n| **R6** | 🟡 low | [src/a.rs]({base}/src/a.rs) (line 2 when reviewed; the code changed since) | No tree. |\n\n</details>",
+            hint("R1")
+        );
+        let report = "https://github.com/example/project/pull/7/artifacts/2";
+        for (url, expected) in [
+            (None, part.clone()),
+            (
+                Some(report),
+                format!("🟡 [ADLC follow-ups (4 low)]({report})"),
+            ),
+        ] {
+            assert_eq!(
+                follow_ups_part(top, &groups, Some(&certified), None, url),
+                expected
+            );
+        }
+        // Without follow-ups, only a published report gets a line.
+        for (url, expected) in [
+            (None, String::new()),
+            (Some(report), format!("📋 [ADLC run report]({report})")),
+        ] {
+            assert_eq!(
+                follow_ups_part(top, &[], Some(&certified), None, url),
+                expected
+            );
+        }
 
         // The sections pass the description check and add nothing to its word budgets.
         let text = "A reader asked for retries.\n\n- Retry three times.\n";
-        let full = apply(text, &want);
+        let full = apply(text, &format!("{want}\n## ADLC\n\n{part}\n"));
         assert!(full.starts_with(
             "A reader asked for retries.\n\n- Retry three times.\n\n<!-- adlc-next:footer -->\n\n---\n\n## 🧭 ADLC: needs your decision\n"
         ));
@@ -807,9 +982,10 @@ mod tests {
         );
         assert_eq!(apply(text, ""), text);
         // Without a certified commit, an entry is plain text.
-        let plain_text = sections(top, &groups, &[], None, None);
+        let plain_text = sections(top, &groups, &[], None, None)
+            + &follow_ups_part(top, &groups, None, None, None);
         assert!(
-            plain_text.contains("- **R1** (🟡 low) src/a.rs:8: Name the \\*limit\\*.\n"),
+            plain_text.contains("| **R1** | 🟡 low | src/a.rs:8 | Name the \\*limit\\*. |\n"),
             "{plain_text}"
         );
         assert!(!plain_text.contains("https://"), "{plain_text}");

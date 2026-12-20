@@ -55,8 +55,9 @@ pub(crate) fn enabled(
     Ok(level(top, dir, personal, eval)? != ArtifactsLevel::Off)
 }
 
-/// Whether a run at `level` publishes `report`: `every` always does, `complex` and `most`
-/// only when the report shows an exception.
+/// Whether the run report of a run at `level` holds its detail sections: `every` always does,
+/// `complex` and `most` only when the report shows an exception. The report itself goes out on
+/// every run (contract §6, "`pull-request`: artifacts").
 pub(crate) fn wants_run_report(level: ArtifactsLevel, report: &super::run_report::Report) -> bool {
     match level {
         ArtifactsLevel::Off => false,
@@ -151,13 +152,24 @@ pub(crate) fn publish(
 }
 
 /// The start of the description line that links artifact `name`: its emoji and its label.
+/// The run report has none: the ADLC block links it.
 fn link_start(name: &str) -> Option<&'static str> {
     match name {
         super::tour::NAME => Some("- 🗺️ [Visual code tour]("),
-        super::run_report::NAME => Some("- 📋 [Run report]("),
         super::visual_report::NAME => Some("- 🖼️ [Visual diff]("),
         _ => None,
     }
+}
+
+/// The URL of artifact `name` that the run's `pull-request.json` records as published for
+/// `commit`.
+pub(crate) fn published_url(dir: &Path, name: &str, commit: &str) -> Option<String> {
+    recorded(dir)
+        .into_iter()
+        .find(|record| {
+            record["name"] == name && record["commit"] == commit && record["status"] == "published"
+        })
+        .and_then(|record| record["url"].as_str().map(str::to_owned))
 }
 
 /// Make the description of pull request `number` link artifact `name` at `url`. `Ok(None)`
@@ -190,12 +202,10 @@ pub(crate) fn with_link(body: &str, start: &str, line: &str) -> String {
         lines[at] = line;
         return lines.join(newline);
     }
-    let starts = [
-        super::tour::NAME,
-        super::run_report::NAME,
-        super::visual_report::NAME,
-    ]
-    .map(|name| link_start(name).unwrap_or_default());
+    let starts: Vec<&str> = [super::tour::NAME, super::visual_report::NAME]
+        .into_iter()
+        .filter_map(link_start)
+        .collect();
     let other = lines
         .iter()
         .rposition(|text| starts.iter().any(|start| text.starts_with(start)));
@@ -238,9 +248,9 @@ pub(crate) fn with_link(body: &str, start: &str, line: &str) -> String {
 }
 
 /// Publish each artifact of the run in `dir` at `commit` on pull request `pull`, at `level`:
-/// the run report when the level wants it, the visual diff when the run's visual check found a
-/// shot that is not `same`, and the tour that the run keeps for the commit. Returns the record
-/// of each attempt.
+/// the run report always, with its detail sections when the level wants them, then, when the
+/// level is not `off`, the visual diff when the run's visual check found a shot that is not
+/// `same`, and the tour that the run keeps for the commit. Returns the record of each attempt.
 pub(crate) fn publish_all(
     top: &Path,
     dir: &Path,
@@ -250,9 +260,10 @@ pub(crate) fn publish_all(
     pull: (u64, &str),
     commit: &str,
 ) -> Vec<Value> {
-    let mut records: Vec<Value> = publish_run_report(top, dir, run, level, host, pull, commit)
-        .into_iter()
-        .collect();
+    let mut records = vec![publish_run_report(top, dir, run, level, host, pull, commit)];
+    if level == ArtifactsLevel::Off {
+        return records;
+    }
     if let Some(page) = super::visual_report::VisualPage::read(top, dir, run) {
         records.push(publish(
             dir,
@@ -276,8 +287,8 @@ pub(crate) fn publish_all(
     records
 }
 
-/// Publish the run report of the run in `dir` at `commit` on pull request `pull`, when `level`
-/// wants it. `None` when it does not: the run had no exception and the level is not `every`.
+/// Publish the run report of the run in `dir` at `commit` on pull request `pull`. `level`
+/// decides whether it holds the detail sections (see [`wants_run_report`]).
 pub(crate) fn publish_run_report(
     top: &Path,
     dir: &Path,
@@ -286,24 +297,18 @@ pub(crate) fn publish_run_report(
     host: &dyn PullRequests,
     pull: (u64, &str),
     commit: &str,
-) -> Option<Value> {
+) -> Value {
     let mut report = super::run_report::Report::read(top, dir, run, commit);
     report.pull_url = Some(pull.1.to_owned());
-    if !wants_run_report(level, &report) {
-        let _ = crate::state::append_log(
-            dir,
-            &json!({"event": "pull-request-artifact", "name": super::run_report::NAME, "status": "skipped", "level": level.as_str()}),
-        );
-        return None;
-    }
-    Some(publish(
+    report.detail = wants_run_report(level, &report);
+    publish(
         dir,
         host,
         pull,
         super::run_report::NAME,
         &report.render(),
         Some(commit),
-    ))
+    )
 }
 
 /// The pull request that is already open on the run's branch before `pull-request`: the
