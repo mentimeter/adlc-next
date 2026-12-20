@@ -72,9 +72,13 @@ pub fn commit_config(top: &Path) {
     );
 }
 
+/// The Rust pack's test repository, which [`fixture`] copies from.
+pub fn rust_repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/packs/rust/test-repo")
+}
+
 pub fn fixture(top: &Path) {
-    let source =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/packs/rust/test-repo");
+    let source = rust_repo();
     for path in [
         "Cargo.toml",
         "Cargo.lock",

@@ -56,6 +56,8 @@ nextest runs each test in its own process. A test costs its setup every time, so
 - A fix adds one regression test or one row for the bug.
 - Checks that need the same slow setup share one test. A `OnceLock` does not share a result between tests, because
   each test runs in a new process.
+- Tests that need the same slow fixture copy one template.
+  [`template::prepared`](crates/adlc-evidence/tests/support/template.rs) builds it once for each test binary.
 - Check the wording of a message in one test. Other tests check its code.
 
 ### Pull request titles

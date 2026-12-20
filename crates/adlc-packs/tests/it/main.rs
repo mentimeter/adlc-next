@@ -6,6 +6,8 @@
 mod evidence_repo;
 #[path = "../support/mod.rs"]
 mod support;
+#[path = "../../../adlc-evidence/tests/support/template.rs"]
+mod template;
 
 mod autocrlf_config;
 mod base_proof;

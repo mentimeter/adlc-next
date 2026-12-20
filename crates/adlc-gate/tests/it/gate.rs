@@ -5,7 +5,7 @@ use adlc_gate::*;
 use repo::{Repo, git, git_bytes};
 use serde_json::json;
 use std::cell::RefCell;
-use support::{Host, ID, repo, subject};
+use support::{Host, ID, repo, subject, template};
 
 #[path = "../../../adlc-evidence/tests/support/run_data.rs"]
 mod run_data_vectors;
@@ -607,6 +607,14 @@ impl FakeComments {
         }
     }
 }
+/// A digest of `text` for a template name.
+fn text_hash(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
 struct Fixture {
     repo: Repo,
     base: String,
@@ -615,7 +623,39 @@ struct Fixture {
     comments: FakeComments,
 }
 impl Fixture {
+    /// A fixture with `config` at the base. A test binary builds the repository once for each
+    /// config and copies it for each test, with no git start.
     fn new(config: &str) -> Self {
+        let template = Self::template(config);
+        let [base, first, head] = template
+            .note
+            .split(' ')
+            .map(String::from)
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+        // `Repo` removes its folder in Drop, so the template folder gets no `Repo` of its own.
+        let repo = std::mem::ManuallyDrop::new(Repo(template.path)).copy();
+        Self {
+            repo,
+            base,
+            head,
+            first,
+            comments: FakeComments::default(),
+        }
+    }
+    /// The template of [`Self::new`] for `config`. Its note holds the base, first and head ids.
+    fn template(config: &str) -> template::Template {
+        template::prepared(
+            &format!("gate-fixture-{:016x}", text_hash(config)),
+            |tree| {
+                let built = Self::build(config);
+                template::copy(&built.repo.0, tree);
+                [built.base, built.first, built.head].join(" ")
+            },
+        )
+    }
+    fn build(config: &str) -> Self {
         let repo = Repo::new();
         std::fs::create_dir_all(repo.0.join(".adlc/changes").join(ID)).unwrap();
         std::fs::create_dir_all(repo.0.join("tests")).unwrap();
@@ -639,7 +679,7 @@ impl Fixture {
         }
     }
     fn standard() -> Self {
-        Self::new(r#"{"signing":{"mode":"git","emailDomain":"example.org"}}"#)
+        Self::new(STANDARD)
     }
     /// A fixture in a copy of this fixture's repository. A test that checks many cases
     /// builds the setup commits once and copies them for each case, with no git start.
@@ -1094,10 +1134,14 @@ fn invalid_ticket_finding_names_its_next_action() {
 #[test]
 fn complete_chain_passes() {
     let f = Fixture::standard();
+    // The chain and the gate write refs and objects into the copy, never into its template.
+    let template = Fixture::template(STANDARD).path;
+    let before = template::digest(&template);
     f.chain(None, None, true);
     let r = f.report(Mode::Enforce);
     assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
     assert!(r.text.contains("not-checked"));
+    assert_eq!(template::digest(&template), before);
 }
 
 /// The gate does not read the endpoint evidence of review and second-opinion. A chain from

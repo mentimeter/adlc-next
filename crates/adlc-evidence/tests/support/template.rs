@@ -1,0 +1,150 @@
+//! Fixture folders that a test binary builds once and that each test copies.
+//!
+//! nextest runs each test in its own process, so a template lives on disk. It is in a folder
+//! under Cargo's temporary target folder, named after the test binary and its build time, so a
+//! rebuilt binary builds its templates again. A process that finds no template takes a lock file
+//! for it, so other processes wait instead of building it too. It builds the template in a
+//! private folder and renames the folder into place, so a reader never sees half a template.
+//!
+//! A test never writes into a template. It copies the template with [`copy`] and works in the
+//! copy. [`digest`] proves that a test left a template unchanged.
+#![allow(dead_code)]
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// A prepared fixture folder. Read it or copy it, never write to it.
+pub struct Template {
+    /// The fixture folder.
+    pub path: PathBuf,
+    /// The text that the build returned, such as the commit ids that the fixture made.
+    pub note: String,
+}
+
+/// The template `name` of this test binary, built by `build` on first use.
+///
+/// `name` must be one plain folder name, and it must name everything that the build depends
+/// on, also the files that the build reads at run time: a change to such a file does not
+/// rebuild the test binary, so a name without it would give the old template. [`digest`] of
+/// a source folder can go into the name. `build` gets an empty folder and fills it. It must not write the folder's own path
+/// into a file, because the folder moves after the build. A git repository qualifies: git
+/// keeps no absolute path for its own work tree. `build` returns a note that the template
+/// keeps.
+pub fn prepared(name: &str, build: impl FnOnce(&Path) -> String) -> Template {
+    let exe = std::env::current_exe().unwrap();
+    let built = std::fs::metadata(&exe)
+        .and_then(|meta| meta.modified())
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let binary = exe.file_stem().unwrap().to_string_lossy();
+    // scratch: allow; one folder of templates for each test binary build, reused by its test processes.
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("templates-{binary}-{built}"));
+    let folder = root.join(name);
+    let note = folder.join("note");
+    if !note.is_file() {
+        std::fs::create_dir_all(&root).unwrap();
+        // The lock ends when the file closes, also when the build panics or the process ends.
+        // No truncation: Windows can refuse to truncate a file that another process locked.
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(root.join(format!(".{name}.lock")))
+            .unwrap();
+        lock.lock().unwrap();
+        if note.is_file() {
+            // Another process built the template while this one waited.
+            return read(&folder);
+        }
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let staged = Staged(root.join(format!(
+            ".{name}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        )));
+        // A build that was killed can leave this folder behind, and a later process can get the
+        // same id.
+        let _ = std::fs::remove_dir_all(&staged.0);
+        std::fs::create_dir_all(staged.0.join("tree")).unwrap();
+        let text = build(&staged.0.join("tree"));
+        std::fs::write(staged.0.join("note"), text).unwrap();
+        std::fs::rename(&staged.0, &folder).unwrap();
+        std::mem::forget(staged);
+    }
+    read(&folder)
+}
+
+/// The template in `folder`.
+fn read(folder: &Path) -> Template {
+    let note = std::fs::read_to_string(folder.join("note")).unwrap_or_else(|error| {
+        panic!(
+            "Cannot read the note of the test template {}: {error}. Remove the folder and run the tests again.",
+            folder.display()
+        )
+    });
+    Template {
+        path: folder.join("tree"),
+        note,
+    }
+}
+
+/// Removes a private build folder when the build panics.
+struct Staged(PathBuf);
+impl Drop for Staged {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Copies the folder `from` into the existing empty folder `to`, with a plain copy of each file,
+/// so no file of the copy shares storage with `from`. Only regular files and folders are copied;
+/// a symbolic link panics.
+///
+/// A copy keeps the mode of each file, so a copied program can run. On Linux, a program that
+/// this process copies while another thread of it starts a process can fail to start for a
+/// moment (`ETXTBSY`). nextest runs each test in its own process, so this does not happen there.
+pub fn copy(from: &Path, to: &Path) {
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let kind = entry.file_type().unwrap();
+        let target = to.join(entry.file_name());
+        if kind.is_dir() {
+            std::fs::create_dir(&target).unwrap();
+            copy(&entry.path(), &target);
+        } else {
+            assert!(kind.is_file(), "cannot copy {:?}", entry.path());
+            std::fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+/// A digest of the names, modes and contents of every entry under `path`. Two calls in one test
+/// process give the same value only when nothing under `path` changed between them.
+pub fn digest(path: &Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    fn walk(path: &Path, relative: &Path, hasher: &mut impl Hasher) {
+        let mut entries = std::fs::read_dir(path)
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        entries.sort_by_key(std::fs::DirEntry::file_name);
+        for entry in entries {
+            let name = relative.join(entry.file_name());
+            let meta = std::fs::symlink_metadata(entry.path()).unwrap();
+            name.hash(hasher);
+            #[cfg(unix)]
+            std::os::unix::fs::PermissionsExt::mode(&meta.permissions()).hash(hasher);
+            if meta.is_dir() {
+                walk(&entry.path(), &name, hasher);
+            } else if meta.is_symlink() {
+                std::fs::read_link(entry.path()).unwrap().hash(hasher);
+            } else {
+                std::fs::read(entry.path()).unwrap().hash(hasher);
+            }
+        }
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    walk(path, Path::new(""), &mut hasher);
+    hasher.finish()
+}
