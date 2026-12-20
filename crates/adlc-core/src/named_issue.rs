@@ -230,9 +230,12 @@ pub(crate) fn linear(request: &str) -> Option<NamedIssue> {
 }
 
 /// The GitHub issue number that names a run, session title or worktree: a bare `#N`,
-/// `owner/repo#N`, or a GitHub issue URL. Used for naming (not issue fetching).
+/// `owner/repo#N`, or a GitHub issue URL. Used for naming (not issue fetching). A number after
+/// a word for a pull request, such as `PR #12`, and a number in the request's out-of-scope text
+/// name nothing.
 pub(crate) fn github_number(request: &str) -> Option<u64> {
-    crate::session_title::issue_number(request).or_else(|| first(request).map(|r| r.number))
+    let request = adlc_signals::in_scope_text(request);
+    crate::session_title::issue_number(&request).or_else(|| first(&request).map(|r| r.number))
 }
 
 /// The folder name of a new run (contract §2, "Run folders"). A named Linear issue comes

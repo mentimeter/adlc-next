@@ -200,6 +200,7 @@ pub(crate) fn issue_number(request: &str) -> Option<u64> {
             let (number, tail) =
                 digits.split_at(digits.bytes().take_while(u8::is_ascii_digit).count());
             if !tail.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+                && !names_a_pull_request(&request[..index])
                 && let Ok(number) = number.parse::<u64>()
                 && number > 0
             {
@@ -209,6 +210,29 @@ pub(crate) fn issue_number(request: &str) -> Option<u64> {
         boundary = !ch.is_alphanumeric() && !matches!(ch, '_' | '/' | '.' | '#');
     }
     None
+}
+
+/// Whether the text before a `#N` ends with a word for a pull request, such as `PR` or
+/// `pull request`. Such a number names no issue of the run.
+fn names_a_pull_request(before: &str) -> bool {
+    let words = before
+        .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '(' | '[' | ':'))
+        .to_ascii_lowercase();
+    [
+        "pr",
+        "prs",
+        "pull request",
+        "pull requests",
+        "pull",
+        "merge request",
+        "mr",
+    ]
+    .iter()
+    .any(|word| {
+        words
+            .strip_suffix(word)
+            .is_some_and(|start| !start.ends_with(|c: char| c.is_alphanumeric() || c == '_'))
+    })
 }
 
 fn issue_url_digits(text: &str) -> Option<&str> {
@@ -488,6 +512,21 @@ mod tests {
                 "ABC-12",
             ),
             ("Fix example/widgets#17", Ok(None), "#17"),
+            (
+                "Show the focus ring. The cards (PR #12) are out of scope.",
+                Ok(Some("Show the focus ring")),
+                "Show the focus ring",
+            ),
+            (
+                "Show the focus ring, as pull request #12 did.",
+                Ok(Some("Show the focus ring")),
+                "Show the focus ring",
+            ),
+            (
+                "Show the focus ring for #9.\n\nOut of scope:\n\n- #12",
+                Ok(Some("Show the focus ring")),
+                "#9 · Show the focus ring",
+            ),
             (
                 "Start the export for #123.",
                 Err(()),

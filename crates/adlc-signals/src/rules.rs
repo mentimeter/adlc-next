@@ -310,8 +310,10 @@ fn text_path_signals<'a>(
     ignore: impl Fn(&str) -> bool,
 ) -> Vec<Signal> {
     let mut raised = vec![];
-    let mut add = |path| {
-        if !ignore(path) {
+    // An absolute path names a file on a machine, not a path of this repository. The diff
+    // check still raises the signal when the build changes such a file.
+    let mut add = |path: &str| {
+        if !ignore(path) && !path.starts_with('/') {
             raised.extend(path_rules(path, repo, true, false));
         }
     };
@@ -433,9 +435,90 @@ fn scope_entry_files<'a>(entry: &str, tracked: &'a [String]) -> Option<Vec<&'a s
 const REQUEST_BEHAVIOR_QUESTION: &str = "Does the request change behavior rather than only docs, formatting, copy, styling, tests or dependency versions? Styling is CSS classes or values, such as colors, sizes, spacing and layering. A test change that skips or deletes a test changes behavior. Adding a feature flag that no code reads yet, and adding or editing a literal property value of an existing analytics call, do not change behavior. A request to bump, pin or override a dependency version only changes versions.";
 /// The diff judgment for `behavior-change`.
 const DIFF_BEHAVIOR_QUESTION: &str = "Do these changes alter behavior rather than only copy, formatting or styling? Styling is CSS classes or values, such as colors, sizes, spacing and layering; a class that hides, shows or disables an element alters behavior. A new feature flag entry that no changed code reads, and an added or edited literal property value of an existing analytics call, do not alter behavior. A change to an analytics schema, or a new value that code computes, does.";
+/// The request text without the parts that it puts out of scope (contract §5, "Rules for the
+/// request scan"):
+///
+/// - A Markdown heading that starts with `out of scope`, in any letter case, and every line up
+///   to the next heading.
+/// - Any other line that starts with `out of scope`, after list and emphasis marks, and the
+///   lines below it up to a blank line. When that line ends with `:`, a blank line before its
+///   list does not end the part.
+/// - In the other lines, each sentence that holds `out of scope`. A sentence ends at `.`, `!` or
+///   `?` before a space, or at the end of the line.
+pub fn in_scope_text(text: &str) -> String {
+    fn starts_out_of_scope(line: &str) -> bool {
+        line.trim_start_matches(|c: char| {
+            c.is_whitespace() || matches!(c, '#' | '*' | '_' | '-' | '+' | '>')
+        })
+        .get(..12)
+        .is_some_and(|start| start.eq_ignore_ascii_case("out of scope"))
+    }
+    fn holds_out_of_scope(sentence: &str) -> bool {
+        sentence.to_ascii_lowercase().contains("out of scope")
+    }
+    enum Skip {
+        No,
+        Heading,
+        /// `colon`: the line ended with `:`. `body`: a line below it was skipped.
+        Block {
+            colon: bool,
+            body: bool,
+        },
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut skip = Skip::No;
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim();
+        let heading = trimmed.starts_with('#');
+        match skip {
+            Skip::Heading if !heading => continue,
+            Skip::Block { colon, .. } if !trimmed.is_empty() => {
+                skip = Skip::Block { colon, body: true };
+                continue;
+            }
+            Skip::Block {
+                colon: true,
+                body: false,
+            } => continue,
+            _ => skip = Skip::No,
+        }
+        if starts_out_of_scope(trimmed) {
+            skip = if heading {
+                Skip::Heading
+            } else {
+                Skip::Block {
+                    colon: trimmed.ends_with(':'),
+                    body: false,
+                }
+            };
+            out.push('\n');
+            continue;
+        }
+        let mut rest = line;
+        while !rest.is_empty() {
+            let end = rest
+                .char_indices()
+                .find(|&(at, c)| {
+                    matches!(c, '.' | '!' | '?') && rest[at + 1..].starts_with(char::is_whitespace)
+                })
+                .map_or(rest.len(), |(at, _)| at + 1);
+            let (sentence, tail) = rest.split_at(end);
+            if !holds_out_of_scope(sentence) {
+                out.push_str(sentence);
+            }
+            rest = tail;
+        }
+        if line.ends_with('\n') && !out.ends_with('\n') {
+            out.push('\n');
+        }
+    }
+    out
+}
+
 pub fn request_rules(text: &str, repo: &RepoRules) -> RuleOutcome {
+    let in_scope = in_scope_text(text);
     let mut outcome = RuleOutcome {
-        raised: text_path_signals(text.split_whitespace(), repo, |_| false),
+        raised: text_path_signals(in_scope.split_whitespace(), repo, |_| false),
         undecided: vec![
             Undecided {
                 id: SignalId::BehaviorChange,
@@ -755,6 +838,62 @@ fn without_string_lines(masked: &str) -> String {
         })
         .collect()
 }
+/// The functions that join class names into one class string.
+const CLASS_JOINERS: &[&str] = &["clsx", "cn", "classnames", "classNames", "cx"];
+/// Masked text where each attribute value `={<joiner>(<strings>)}`, whose arguments are only
+/// masked strings, reads as one string `=""`. A call with any other argument stays.
+fn without_class_calls(masked: &str) -> String {
+    let mut out = String::with_capacity(masked.len());
+    let mut rest = masked;
+    while let Some(at) = rest.find("={") {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 2..];
+        match class_call_len(after) {
+            Some(len) => {
+                out.push_str("=\"\"");
+                rest = &after[len..];
+            }
+            None => {
+                out.push_str("={");
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+/// The length of `<joiner>(<strings>)}` at the start of `text`, or `None`. The arguments are
+/// at least one masked string, with commas and white space between them.
+fn class_call_len(text: &str) -> Option<usize> {
+    let name = CLASS_JOINERS.iter().find(|name| {
+        text.strip_prefix(**name)
+            .is_some_and(|r| r.starts_with('('))
+    })?;
+    let bytes = text.as_bytes();
+    let mut at = name.len() + 1;
+    let mut strings = 0;
+    loop {
+        match *bytes.get(at)? {
+            b' ' | b'\t' | b'\r' | b'\n' | b',' => at += 1,
+            quote @ (b'"' | b'\'' | b'`') => {
+                if bytes.get(at + 1) != Some(&quote) {
+                    return None;
+                }
+                at += 2;
+                strings += 1;
+            }
+            b')' => {
+                at += 1;
+                break;
+            }
+            _ => return None,
+        }
+    }
+    while matches!(bytes.get(at), Some(b' ' | b'\t' | b'\r' | b'\n')) {
+        at += 1;
+    }
+    (strings > 0 && bytes.get(at) == Some(&b'}')).then_some(at + 1)
+}
 /// File types where `'` opens a string. Elsewhere `'` is a digit separator, a
 /// lifetime, a prime or a quote with no closing mark, so it masks only a
 /// character literal such as `'x'` or `'\n'`.
@@ -1039,8 +1178,11 @@ fn behavior(file: &FileChange, repo: &RepoRules) -> Behavior {
     }
     // In a component file, an added or removed line that holds only a string, such as a class
     // name in a `clsx` list, is for the judge too (contract §5, "Paths that change no behavior").
+    // A class string that becomes a class-joining call of string literals only, such as
+    // `className="a"` to `className={clsx("a", "b")}`, counts as a string too.
     if component_file(&file.path)
-        && without_string_lines(&mask(old, strings)) == without_string_lines(&mask(new, strings))
+        && without_string_lines(&without_class_calls(&mask(old, strings)))
+            == without_string_lines(&without_class_calls(&mask(new, strings)))
     {
         return Behavior::Judge;
     }
