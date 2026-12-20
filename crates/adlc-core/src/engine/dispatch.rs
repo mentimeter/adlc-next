@@ -1504,9 +1504,20 @@ impl Engine {
             }
             result => result,
         };
+        let selection_handoff = rolls_back
+            && op == "done"
+            && st.open == original.open
+            && original.root_session.as_deref() == Some(session.as_str())
+            && result.as_ref().is_err_and(|refusal| {
+                refusal.code == "judge-dispatch" && refusal.dispatch.is_some()
+            })
+            && self.open_step(&original, &repo).is_some_and(|step| {
+                crate::related_handoff::pending(&dir, step.id, original.open).unwrap_or(false)
+            });
         if rolls_back {
             // A missing dispatch packet must not consume the verb or session adoption.
-            // Persist the original state, but still log the request and its refusal.
+            // A selection judge offered to the main agent is the exception: that agent must
+            // hold the run while it waits, so an abandoned judge can reach the owner.
             let close = st.close.take();
             let counted = std::mem::replace(&mut st, original);
             // A refused close must not revive the previous pass on rollback.
@@ -1530,7 +1541,12 @@ impl Engine {
                 st.questions = saved.questions;
                 st.waiting_for = saved.waiting_for;
             }
-            adopted = None;
+            if selection_handoff {
+                st.include_session(&repo.common_dir, &session);
+                st.session.clone_from(&session);
+            } else {
+                adopted = None;
+            }
         }
         let uncertain_io = result
             .as_ref()
