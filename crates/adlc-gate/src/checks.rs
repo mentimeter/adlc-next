@@ -752,12 +752,17 @@ pub(crate) fn check(
         && let [change] = certificate.subject.as_slice()
         && change.digest.patch_id.is_some()
         && change.digest.patch_id != expected.patch_id
-        && carried.is_none()
     {
-        let found = adlc_evidence::resolution::find(top, &change.digest.git_commit, head, base)
-            .ok()
-            .flatten()
-            .filter(|found| found.commit == head);
+        let found =
+            match adlc_evidence::resolution::find(top, &change.digest.git_commit, head, base) {
+                Ok(found) => found.filter(|found| found.commit == head),
+                Err(error) => {
+                    findings.push(format!(
+                        "Cannot check a conflict resolution at the head: {error}"
+                    ));
+                    None
+                }
+            };
         match found.as_ref().map(|found| found.tier) {
             Some(adlc_evidence::resolution::Tier::Mechanical) => {
                 let found = found.expect("a found resolution");
@@ -782,7 +787,7 @@ pub(crate) fn check(
                 report_name(head)
             )),
             Some(adlc_evidence::resolution::Tier::Outside) => findings.push(format!(
-                "The conflict resolution at {} also changes files that are neither conflicted nor part of the certified change; ask the owner for a feedback round or start a new run.",
+                "The conflict resolution at {} also changes files without a conflict, so it is not only a resolution; redo the merge with only the conflict resolution, and make other changes in a new run.",
                 report_name(head)
             )),
             None => {}
@@ -1168,10 +1173,15 @@ fn resolution_rounds(
             );
             continue;
         }
-        let closed = statements[at + 1..]
+        // Only the round that the last certificate closes carries the head.
+        let closes = statements[at + 1..]
             .iter()
-            .any(|statement| statement.predicate.step == "certificate");
-        carried = closed.then(|| {
+            .position(|statement| statement.predicate.step == "certificate")
+            .map(|offset| at + 1 + offset);
+        let last = statements
+            .iter()
+            .rposition(|statement| statement.predicate.step == "certificate");
+        carried = (closes.is_some() && closes == last).then(|| {
             let commit = record.as_ref().expect("a checked record")["commit"]
                 .as_str()
                 .unwrap_or_default()

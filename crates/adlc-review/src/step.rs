@@ -497,6 +497,17 @@ pub fn move_passed_tree(
     state::save_kind(run_dir, &state, kind)?;
     Ok(true)
 }
+/// The ids of the findings that a certified feedback round fixed: the `ids` of the core's
+/// `fixed-findings.json` in the run folder (contract §6, "Review: findings the run does not
+/// fix"). Empty when the file is absent or unreadable.
+fn round_fixed(run_dir: &Path) -> Vec<String> {
+    std::fs::read(run_dir.join("fixed-findings.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .filter(|record| record["schema"] == "adlc.fixed-findings/1")
+        .and_then(|record| serde_json::from_value(record["ids"].clone()).ok())
+        .unwrap_or_default()
+}
 /// The one reviewer of a resolution round.
 pub const RESOLUTION_REVIEWER: &str = "correctness";
 /// Marks the next reopened round of a passed step as a resolution round, or not: one reviewer
@@ -1633,8 +1644,11 @@ fn conclude(ctx: &StepContext, state: &mut State) -> Result<Action> {
         // A claim that an earlier round left as a follow-up keeps that entry and its id. The
         // entry takes this round's finding, so its line and tree point at the current text.
         let tree = state.to.clone();
+        // A finding that a certified feedback round fixed keeps its record: its id stays fixed.
+        let fixed = round_fixed(ctx.run_dir);
         if let Some(entry) = state.unfixed.iter_mut().find(|entry| {
             entry.group == state::Group::FollowUp
+                && !fixed.contains(&entry.id)
                 && entry.finding.id != finding.id
                 && crate::findings::same_claim(&finding, &entry.finding)
         }) {
@@ -1965,7 +1979,7 @@ fn settle(
             ctx,
             state,
             &format!(
-                "The resolution review confirmed {count} finding(s) in the conflict resolution. Answer accept to keep the resolution and list the findings as not fixed on the pull request, or restart to review again after the author fixes the resolution."
+                "The resolution review confirmed {count} finding(s) in the conflict resolution. The author can fix the resolution in a new merge. Answer accept to keep this resolution and list the findings as not fixed on the pull request."
             ),
         );
     }
@@ -2204,7 +2218,7 @@ pub(crate) fn clear_rerun_failure(dir: &Path, kind: Kind) -> Result<()> {
 }
 fn reopen_round(state: &mut State, kind: Kind, tree: String) {
     // A resolution round has one reviewer, which reads only the resolution.
-    let reviewers = if state.resolution {
+    let reviewers = if state.resolution && kind == Kind::Review {
         vec![RESOLUTION_REVIEWER.to_owned()]
     } else if kind == Kind::Review && !state.chosen.is_empty() {
         state.chosen.iter().map(|c| c.reviewer.clone()).collect()

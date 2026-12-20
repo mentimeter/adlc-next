@@ -7624,8 +7624,8 @@ checks only the resolution.
 | Tier | The resolution | What happens |
 |---|---|---|
 | `mechanical` | Each conflicted hunk takes one side verbatim, or both sides in either order. Every other file equals git's merge | The gate carries the certificate with plain git. No local step runs |
-| `edited` | It writes new lines in a conflicted file, or edits a file of the certified change that has no conflict | A merge takes a resolution round, which checks only the resolution. A rebase does not: it rewrote the run's own commits, which the run's evidence names. The author puts the branch back at the certified commit and merges the default branch instead |
-| `outside` | It also changes a file that is neither conflicted nor part of the certified change | It is not a resolution. The owner asks for a feedback round, which refuses `head-moved` for the merge, or starts a new run |
+| `edited` | It writes new lines in a conflicted file | A merge takes a resolution round, which checks only the resolution. A rebase does not: it rewrote the run's own commits, which the run's evidence names. The author puts the branch back at the certified commit and merges the default branch instead |
+| `outside` | It also changes a file without a conflict, also a file of the certified change | It is not only a resolution: no owner approved that change. The author redoes the merge with only the resolution, and other changes go to a new run |
 
 A **resolution round** starts when the agent calls `next` for the finished run on its branch, and HEAD is a merge
 that holds an `edited` resolution of the certified commit. The gate's finding names that command. The round needs the run's
@@ -7638,9 +7638,9 @@ that holds an `edited` resolution of the certified commit. The gate's finding na
 2. Writes the round record as a feedback round does, with no items, `base` the certified commit, `head` HEAD,
    `replay` git's merged tree with its conflict markers, `defaultTip` and `resolution`. It moves the local
    `refs/remotes/origin/<default branch>` forward to `defaultTip`, as an update-merge round does.
-3. Queues `build`, then `static-checks`, `mutation` and `review` when the run's schedule held them, then the
-   `pull-request` tail when the schedule held it. It queues no `test-first`, no `second-opinion` and no
-   `plan-approval`: the plan approval stands.
+3. Queues `build`, then `static-checks`, `mutation`, `review` and `second-opinion` when the run's schedule held
+   them, then the `pull-request` tail when the schedule held it. It queues no `test-first` and no `plan-approval`:
+   the plan approval stands.
 4. Logs a `resolution-round` event with `by: run`, the resolution commit and its `kind`.
 
 The round's checks look only at the resolution:
@@ -7648,15 +7648,18 @@ The round's checks look only at the resolution:
 - `build` only reruns the scoped test commands and the Appendix checks. It dispatches no builder. When a check fails,
   the agent dispatches the builder to fix it, as after review.
 - `review` starts its reopened round at `replay`, so its diff is the resolution diff. It has one reviewer,
-  `correctness`. A finding that the verifier confirms goes to the owner as the `handover-review` question,
-  never to a fixer. An accept keeps the resolution and lists the findings as not fixed.
+  `correctness`. A run that held `second-opinion` reruns it on the same diff. A finding that the verifier confirms
+  goes to the owner as the step's handover question, never to a fixer. An accept keeps the resolution and lists the
+  findings as not fixed. The author can also fix the resolution in a new merge.
 - `mutation` keeps only the changed lines that also differ from `replay`: the lines that the resolution added.
   The run folder file `mutation-line-base` names that tree for the round.
 - After the last checked step, the core writes a new certificate and pushes the branch to the same pull request.
   The round does not count against `pullRequest.feedbackRounds`.
 
-A resolution round that stops after its statement is signed completes at the next `next`, `done` or `status`, as a
-feedback round does. The end-to-end check is
+A resolution round that stops after its statement is written completes at the next `next`, `done` or `status`, as a
+feedback round does. The core completes it only when the run wrote the statement, its record holds the round, and
+the resolution in the record's commit still has the recorded tier `edited` and diff hash. Otherwise the request
+refuses `evidence`. The end-to-end check is
 `an_edited_conflict_resolution_takes_a_resolution_round_and_passes_gate` in
 [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
 
@@ -20885,9 +20888,13 @@ The tier of the resolution:
 - `mechanical`: each conflicted file takes, in each conflicted hunk, the first side, the second side, or both sides
   in either order, and keeps git's text around the hunks. A conflict without markers, such as a modify and delete,
   takes one side's version. Every file without a conflict equals the merged tree.
-- `edited`: a conflicted file is not mechanical, or a file of the certified change without a conflict differs from
-  the merged tree. The certified change's files are the paths that differ between `C` and its merge base with `T`.
-- `outside`: any other file differs from the merged tree.
+- `edited`: every file without a conflict equals the merged tree, and a conflicted file is not mechanical.
+- `outside`: a file without a conflict differs from the merged tree.
+
+A conflicted file compares as a tree entry: its mode and object must match. A text conflict with markers keeps the
+merged tree's mode. A conflict without markers takes one side's entry as it is, or leaves out the path that one side
+deleted; so a submodule conflict takes one side's commit. Markers of another size than seven, or a side that holds a
+line like a marker, make the file not mechanical.
 
 The gate carries the certificate through a `mechanical` resolution at the head (§10, "Conflict resolutions"). An
 `edited` merge takes a resolution round (§6, "Conflict resolutions after the certificate"). The
@@ -22359,12 +22366,14 @@ When the last certificate's patch id differs from the head's, the gate looks for
   conflict resolution at <sha> (mechanical).`
 - `edited`: a finding says that the resolution writes new lines and names `adlc-next next` on the run's branch. For a
   rebase, the finding names a merge of the default branch instead.
-- `outside`: a finding says that the resolution changes other files and names a feedback round or a new run.
+- `outside`: a finding says that the resolution changes files without a conflict. It names a merge with only the
+  resolution, and a new run for other changes.
+- A failed check, such as an old git, adds a finding with git's error.
 
 The gate checks each `resolution` statement: its record names the certified commit of the certificate before it,
 its resolution commit is in the head's history, and the resolution that the commit holds against the record's
 `defaultTip` is not `outside` and has the recorded diff hash. Otherwise a finding says that the resolution round does
-not hold. When the round's certificate closes the chain, the comment says `Certificate carried through conflict
+not hold. When the round's certificate is the last certificate, the comment says `Certificate carried through conflict
 resolution at <sha> (resolution round).` A rebase whose certified commit the clone no longer holds cannot be checked,
 so its certificate does not carry. The check is
 `a_conflict_resolution_carries_the_certificate_only_when_it_is_mechanical` in

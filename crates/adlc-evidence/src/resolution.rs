@@ -34,11 +34,11 @@ pub enum Tier {
     /// Each conflicted hunk takes one side verbatim, or both sides in either order, and every
     /// other file equals git's merge. The certificate carries with no new check.
     Mechanical,
-    /// The resolution wrote new lines in a conflicted file or in a file of the certified
-    /// change. A resolution round checks only those lines.
+    /// The resolution wrote new lines in a conflicted file. A resolution round checks only
+    /// those lines.
     Edited,
-    /// The resolution changed a file that is neither conflicted nor part of the certified
-    /// change. That is new work, not a resolution: it needs a feedback round.
+    /// The resolution also changed a file without a conflict. That is new work, not a
+    /// resolution: it is not carried and takes no resolution round.
     Outside,
 }
 
@@ -63,8 +63,7 @@ pub struct Resolution {
     pub merged: String,
     /// The conflicted paths, sorted.
     pub conflicted: Vec<String>,
-    /// The paths that differ from git's merge and are neither conflicted nor in the certified
-    /// change, sorted.
+    /// The paths without a conflict that differ from git's merge, sorted.
     pub outside: Vec<String>,
     /// `sha256:<hex>` of the resolution diff: `git diff` from [`Resolution::merged`] to the
     /// commit's tree, with full object ids and binary data.
@@ -124,17 +123,7 @@ pub fn find(
             ours: &first,
             theirs: &second,
         };
-        classify(
-            repo,
-            &head,
-            Kind::Merge,
-            merged,
-            conflicted,
-            sides,
-            &old_base,
-            &certified,
-        )
-        .map(Some)
+        classify(repo, &head, Kind::Merge, merged, conflicted, sides).map(Some)
     } else {
         let new_base = merge_base(repo, &head, &tip)?;
         if new_base == old_base
@@ -157,17 +146,7 @@ pub fn find(
             ours: &new_base,
             theirs: &certified,
         };
-        classify(
-            repo,
-            &head,
-            Kind::Rebase,
-            merged,
-            conflicted,
-            sides,
-            &old_base,
-            &certified,
-        )
-        .map(Some)
+        classify(repo, &head, Kind::Rebase, merged, conflicted, sides).map(Some)
     }
 }
 
@@ -258,7 +237,6 @@ fn conflicted_merge(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn classify(
     repo: &Path,
     head: &str,
@@ -266,8 +244,6 @@ fn classify(
     merged: String,
     conflicted: Vec<String>,
     sides: Sides<'_>,
-    old_base: &str,
-    certified: &str,
 ) -> Result<Resolution, Error> {
     let tree = git::text(
         repo,
@@ -275,19 +251,14 @@ fn classify(
         &[],
     )?;
     let changed = names(repo, &merged, &tree)?;
-    let certified_files: BTreeSet<String> = names(repo, old_base, certified)?.into_iter().collect();
     let mut tier = Tier::Mechanical;
-    let mut outside = Vec::new();
-    for path in &changed {
-        if conflicted.contains(path) {
-            continue;
-        }
-        if certified_files.contains(path) {
-            tier = tier.max(Tier::Edited);
-        } else {
-            outside.push(path.clone());
-        }
-    }
+    // A file without a conflict must equal git's merge. Any other change there is new work,
+    // also in a file of the certified change: no owner approved it.
+    let outside: Vec<String> = changed
+        .iter()
+        .filter(|path| !conflicted.contains(path))
+        .cloned()
+        .collect();
     for path in &conflicted {
         if !mechanical(repo, path, &merged, &tree, &sides)? {
             tier = tier.max(Tier::Edited);
@@ -347,18 +318,38 @@ fn names(repo: &Path, from: &str, to: &str) -> Result<Vec<String>, Error> {
     Ok(set.into_iter().collect())
 }
 
-/// The bytes of `path` in `treeish`, or `None` when it holds no such blob.
+/// The tree entry of `path` in `treeish`: its mode and object id, or `None` when it has none.
+fn entry(repo: &Path, treeish: &str, path: &str) -> Result<Option<(String, String)>, Error> {
+    let bytes = git::run(
+        repo,
+        &["ls-tree", "-z", "--full-tree", treeish, "--", path],
+        &[],
+    )?;
+    let line = String::from_utf8_lossy(&bytes);
+    let Some(line) = line.split('\0').find(|line| !line.is_empty()) else {
+        return Ok(None);
+    };
+    let Some((header, name)) = line.split_once('\t') else {
+        return Ok(None);
+    };
+    if name != path {
+        return Ok(None);
+    }
+    let fields: Vec<&str> = header.split(' ').collect();
+    Ok(match fields.as_slice() {
+        [mode, _, oid] => Some(((*mode).to_owned(), (*oid).to_owned())),
+        _ => None,
+    })
+}
+
+/// The bytes of the regular file `path` in `treeish`, or `None` when it holds no such file.
 fn blob(repo: &Path, treeish: &str, path: &str) -> Result<Option<Vec<u8>>, Error> {
-    let spec = format!("{treeish}:{path}");
-    let out = git::output(repo, &["cat-file", "-e", &spec], &[])?;
-    if !out.status.success() {
-        return Ok(None);
+    match entry(repo, treeish, path)? {
+        Some((mode, oid)) if mode == "100644" || mode == "100755" => {
+            git::run(repo, &["cat-file", "blob", &oid], &[]).map(Some)
+        }
+        _ => Ok(None),
     }
-    let kind = git::text(repo, &["cat-file", "-t", &spec], &[])?;
-    if kind != "blob" {
-        return Ok(None);
-    }
-    git::run(repo, &["cat-file", "blob", &spec], &[]).map(Some)
 }
 
 /// Whether the committed `path` takes, in each conflicted hunk of git's merge, one side
@@ -372,13 +363,28 @@ fn mechanical(
     tree: &str,
     sides: &Sides<'_>,
 ) -> Result<bool, Error> {
-    let committed = blob(repo, tree, path)?;
-    let marked = blob(repo, merged, path)?;
-    // A text conflict: the hunks that git merged on its own must stay as they are.
-    if let Some(parts) = marked.as_deref().and_then(parse_markers) {
-        return Ok(committed.is_some_and(|committed| takes_sides(&parts, &committed)));
+    let committed = entry(repo, tree, path)?;
+    let marked = entry(repo, merged, path)?;
+    let marked_text = blob(repo, merged, path)?;
+    // A text conflict: the hunks that git merged on its own must stay as they are, and so
+    // must the file's mode.
+    if let Some(text) = &marked_text
+        && text.windows(7).any(|window| window == b"<<<<<<<")
+    {
+        let Some(parts) = parse_markers(text) else {
+            return Ok(false);
+        };
+        let same_mode =
+            committed.as_ref().map(|(mode, _)| mode) == marked.as_ref().map(|(mode, _)| mode);
+        return Ok(same_mode
+            && blob(repo, tree, path)?.is_some_and(|committed| takes_sides(&parts, &committed)));
     }
-    Ok(committed == blob(repo, sides.ours, path)? || committed == blob(repo, sides.theirs, path)?)
+    // A conflict without markers: the commit holds one side's entry, mode and object, or
+    // leaves out the path that one side deleted.
+    Ok(
+        committed == entry(repo, sides.ours, path)?
+            || committed == entry(repo, sides.theirs, path)?,
+    )
 }
 
 /// One piece of a file with conflict markers: text that git merged, or a conflicted hunk with
@@ -448,6 +454,20 @@ fn parse_markers(text: &[u8]) -> Option<Vec<Part<'_>>> {
         let (Some(ours_to), Some(theirs_from), Some(close)) = (ours_to, theirs_from, close) else {
             return None;
         };
+        // A side that holds a line like a marker makes the split ambiguous.
+        let marker_like = |from: usize, to: usize| {
+            lines
+                .iter()
+                .filter(|(start, end)| *start >= from && *end <= to)
+                .any(|line| {
+                    [&b"<<<<<<<"[..], b"=======", b">>>>>>>", b"|||||||"]
+                        .iter()
+                        .any(|marker| is(*line, marker, false))
+                })
+        };
+        if marker_like(ours_from, ours_to) || marker_like(theirs_from, close.0) {
+            return None;
+        }
         parts.push(Part::Conflict {
             ours: &text[ours_from..ours_to],
             theirs: &text[theirs_from..close.0],
@@ -499,6 +519,8 @@ fn added_lines(repo: &Path, from: &str, to: &str) -> Result<BTreeMap<String, Vec
     let bytes = git::run(
         repo,
         &[
+            "-c",
+            "core.quotePath=false",
             "diff",
             "-U0",
             "--no-ext-diff",
@@ -514,9 +536,13 @@ fn added_lines(repo: &Path, from: &str, to: &str) -> Result<BTreeMap<String, Vec
     let text = String::from_utf8_lossy(&bytes);
     let mut added: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     let mut path = None;
+    let mut header = false;
     for line in text.lines() {
-        if let Some(name) = line.strip_prefix("+++ ") {
+        if line.starts_with("diff --git ") {
+            header = true;
+        } else if header && let Some(name) = line.strip_prefix("+++ ") {
             path = name.strip_prefix("b/").map(str::to_owned);
+            header = false;
         } else if let Some(rest) = line.strip_prefix("@@ ")
             && let Some(path) = &path
             && let Some(new) = rest.split_whitespace().find(|part| part.starts_with('+'))
@@ -570,6 +596,7 @@ mod tests {
             }
         );
         for broken in [
+            &b"<<<<<<< a\nx\n=======\n=======\ny\n>>>>>>> b\n"[..],
             &b"plain\n"[..],
             b"<<<<<<< ours\nB2\n",
             b"<<<<<<< a\n<<<<<<< b\n",

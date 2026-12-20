@@ -3109,13 +3109,14 @@ fn a_conflict_resolution_carries_the_certificate_only_when_it_is_mechanical() {
     const CHANGE: &str = "fn answer() -> u8 { 42 }\n";
     const MAIN: &str = "fn answer() -> u8 { 41 }\n";
     let standard = Fixture::standard();
-    for (name, rebase, resolved, verdict, says) in [
+    for (name, rebase, resolved, verdict, says, extra) in [
         (
             "merge takes the change",
             false,
             CHANGE,
             Verdict::Pass,
             "Certificate carried through conflict resolution at",
+            None,
         ),
         (
             "merge takes both sides",
@@ -3123,6 +3124,7 @@ fn a_conflict_resolution_carries_the_certificate_only_when_it_is_mechanical() {
             "fn answer() -> u8 { 41 }\nfn answer() -> u8 { 42 }\n",
             Verdict::Pass,
             "(mechanical)",
+            None,
         ),
         (
             "merge writes a new line",
@@ -3130,6 +3132,7 @@ fn a_conflict_resolution_carries_the_certificate_only_when_it_is_mechanical() {
             "fn answer() -> u8 { 43 }\n",
             Verdict::Fail,
             "writes new lines, so the certificate does not carry; run adlc-next next",
+            None,
         ),
         (
             "rebase takes the change",
@@ -3137,6 +3140,7 @@ fn a_conflict_resolution_carries_the_certificate_only_when_it_is_mechanical() {
             CHANGE,
             Verdict::Pass,
             "Certificate carried through conflict resolution at",
+            None,
         ),
         (
             "rebase writes a new line",
@@ -3144,6 +3148,18 @@ fn a_conflict_resolution_carries_the_certificate_only_when_it_is_mechanical() {
             "fn answer() -> u8 { 43 }\n",
             Verdict::Fail,
             "merge the default branch instead, then run adlc-next next",
+            None,
+        ),
+        (
+            "merge also edits a certified file without a conflict",
+            false,
+            CHANGE,
+            Verdict::Fail,
+            "redo the merge with only the conflict resolution",
+            Some((
+                "tests/behavior.rs",
+                "#[test] fn behavior() { assert!(true); }\n",
+            )),
         ),
     ] {
         let mut f = standard.copy();
@@ -3171,6 +3187,10 @@ fn a_conflict_resolution_carries_the_certificate_only_when_it_is_mechanical() {
         assert!(!started.status.success(), "{name}: the two conflict");
         std::fs::write(f.repo.0.join("src.rs"), resolved).unwrap();
         git(&f.repo.0, &["add", "--", "src.rs"]);
+        if let Some((path, text)) = extra {
+            std::fs::write(f.repo.0.join(path), text).unwrap();
+            git(&f.repo.0, &["add", "--", path]);
+        }
         if rebase {
             git(
                 &f.repo.0,

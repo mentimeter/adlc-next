@@ -892,7 +892,7 @@ pub(crate) fn finish(
     let build = st.open;
     let resolution = round.get("resolution").is_some();
     let queued = if resume {
-        crate::signals::resume_feedback_round(repo, st, table)?
+        crate::signals::resume_feedback_round(repo, st, table, resolution)?
     } else if resolution {
         crate::signals::schedule_resolution_round(repo, st, table)?
     } else {
@@ -974,8 +974,12 @@ fn resolution_checks(dir: &Path, round: &Value, resolution: bool) -> Result<(), 
             "Make the run folder writable, then call next.",
         )
     };
-    adlc_review::step::set_resolution(dir, adlc_review::step::Kind::Review, resolution)
-        .map_err(failed)?;
+    for kind in [
+        adlc_review::step::Kind::Review,
+        adlc_review::step::Kind::SecondOpinion,
+    ] {
+        adlc_review::step::set_resolution(dir, kind, resolution).map_err(failed)?;
+    }
     let lines = dir.join(adlc_packs::mutation::LINE_BASE_FILE);
     match round["replay"].as_str().filter(|_| resolution) {
         Some(merged) => std::fs::write(&lines, format!("{merged}\n"))
@@ -1092,8 +1096,9 @@ pub(crate) fn recover(repo: &git::Repo, run: &str, table: &StepTable) -> Result<
         let (commit, bytes) = entries.last()?;
         let statement = serde_json::from_slice::<Statement>(bytes).ok()?;
         ((statement.predicate.step == FEEDBACK_ROUND_STEP && person_signed(&repo.top, commit))
-            || statement.predicate.step == adlc_evidence::RESOLUTION_STEP)
-            .then(|| (commit.clone(), statement))
+            || (statement.predicate.step == adlc_evidence::RESOLUTION_STEP
+                && adlc_evidence::actor(&repo.top, commit).is_ok_and(|actor| actor == "run")))
+        .then(|| (commit.clone(), statement))
     };
     // Most finished runs end with a certificate: they take no lock here.
     if tip().is_none() {
@@ -1134,9 +1139,25 @@ pub(crate) fn recover(repo: &git::Repo, run: &str, table: &StepTable) -> Result<
         .map_err(signing::evidence_error)?
         .ok_or_else(unreadable)?;
     let mut round: Value = serde_json::from_slice(&record).map_err(|_| unreadable())?;
-    // A resolution record holds its round record.
+    // A resolution record holds its round record. The core recovers it only when the
+    // resolution in its commit is still the one that the record names.
     if resolution {
+        let text = |key: &str| round[key].as_str().unwrap_or_default().to_owned();
+        let holds = adlc_evidence::resolution::find(
+            &repo.top,
+            &text("certified"),
+            &text("commit"),
+            &text("defaultTip"),
+        )
+        .ok()
+        .flatten()
+        .is_some_and(|found| {
+            found.tier == adlc_evidence::resolution::Tier::Edited && found.diff == text("diff")
+        });
         round = round["round"].take();
+        if !holds || round.get("resolution").is_none() {
+            return Err(unreadable());
+        }
     }
     if round["run"] != run {
         return Err(unreadable());

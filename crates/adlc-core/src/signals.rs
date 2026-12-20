@@ -2667,10 +2667,16 @@ pub(crate) fn schedule_feedback_round(
     schedule_round(repo, st, table, |_| true)
 }
 
-/// The checks of a resolution round: `build` and the run's `static-checks`, `mutation` and
-/// `review`, then the `pull-request` tail when the schedule held it (contract §6, "Conflict
-/// resolutions after the certificate").
-pub(crate) const RESOLUTION_STEPS: [&str; 4] = ["build", "static-checks", "mutation", "review"];
+/// The checks of a resolution round: `build` and the run's `static-checks`, `mutation`,
+/// `review` and `second-opinion`, then the `pull-request` tail when the schedule held it
+/// (contract §6, "Conflict resolutions after the certificate").
+pub(crate) const RESOLUTION_STEPS: [&str; 5] = [
+    "build",
+    "static-checks",
+    "mutation",
+    "review",
+    "second-opinion",
+];
 
 /// Schedules a resolution round after a finished run, as [`schedule_feedback_round`] does, with
 /// only the steps of [`RESOLUTION_STEPS`] and the tail.
@@ -2750,11 +2756,16 @@ pub(crate) fn resume_feedback_round(
     repo: &Repo,
     st: &mut RunState,
     table: &StepTable,
+    resolution: bool,
 ) -> Result<Vec<String>, Refusal> {
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let run = verified(&repo.top, &dir, st, &table.ids())?;
     if run.derived.steps.len() <= st.open {
-        return schedule_feedback_round(repo, st, table);
+        return if resolution {
+            schedule_resolution_round(repo, st, table)
+        } else {
+            schedule_feedback_round(repo, st, table)
+        };
     }
     if run.derived.steps.get(st.open).map(String::as_str) != Some("build") {
         return Err(failure(

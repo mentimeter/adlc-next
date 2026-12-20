@@ -27,14 +27,15 @@ fn edited(repo: &git::Repo, run: &str) -> Option<(Resolution, String, u64, Strin
     if head == certified {
         return None;
     }
-    // Plain commits after the certificate are a feedback round's to adopt. Only a merge, or a
-    // head that no longer holds the certified commit, can be a resolution.
-    let merge =
+    // Only a merge can take a resolution round: a rebase rewrote the run's own commits, which
+    // the run's evidence names. Plain commits are a feedback round's to adopt.
+    let parents =
         crate::retroactive::local::read(&repo.top, &["rev-list", "--parents", "-n", "1", &head])
-            .is_ok_and(|line| line.split_whitespace().count() == 3);
-    if !merge && crate::signals::is_ancestor(&repo.top, &certified, &head).unwrap_or(true) {
+            .ok()?;
+    let [_, _, second] = parents.split_whitespace().collect::<Vec<_>>()[..] else {
         return None;
-    }
+    };
+    let second = second.to_owned();
     let find = |tip: String| {
         adlc_evidence::resolution::find(&repo.top, &certified, &head, &tip)
             .ok()
@@ -43,11 +44,12 @@ fn edited(repo: &git::Repo, run: &str) -> Option<(Resolution, String, u64, Strin
     };
     // The local tip of origin's default branch usually holds the merged commit. Origin is
     // asked only when it does not.
-    let (found, tip) = reopen::local_default(&repo.top)
-        .and_then(find)
-        .or_else(|| reopen::default_tip(&repo.top).and_then(find))?;
-    // A rebase rewrote the run's own commits, which the run's evidence names: only a merge can
-    // take a resolution round.
+    let local = reopen::local_default(&repo.top)
+        .filter(|tip| crate::signals::is_ancestor(&repo.top, &second, tip).unwrap_or(false));
+    let (found, tip) = match local {
+        Some(tip) => find(tip),
+        None => reopen::default_tip(&repo.top).and_then(find),
+    }?;
     (found.tier == Tier::Edited && found.kind == Kind::Merge && found.commit == head)
         .then_some((found, certified, rounds, tip))
 }

@@ -183,11 +183,11 @@ after the certificate join the round, and its checks cover them. A round never a
 docs, or a test for code that already exists, needs none. See [amend a certified run](contract.md#amend-a-certified-run).
 
 A merge conflict with the default branch does not cost a new run. When the author's resolution only takes one side of
-each conflict, or both sides, the gate checks this with git and the certificate carries. When a merge's resolution writes new
-lines, `adlc-next next` on the branch runs a short **resolution round**: build and the static checks rerun, one reviewer
-reads only the resolution, mutation checks only the new lines, and the owner is asked only when the reviewer confirms a
-finding. A resolution that also changes other files needs a feedback round. See
-[conflict resolutions after the certificate](contract.md#conflict-resolutions-after-the-certificate).
+each conflict, or both sides, the gate checks this with git and the certificate carries. When a merge's resolution
+writes new lines, `adlc-next next` on the branch runs a short **resolution round**: build and the static checks rerun,
+one reviewer reads only the resolution, mutation checks only the new lines, and the owner is asked only when the
+reviewer confirms a finding. A merge that also changes files without a conflict is not carried: redo it with only the
+resolution. See [conflict resolutions after the certificate](contract.md#conflict-resolutions-after-the-certificate).
 
 From a chat, the owner can also ask the agent for the core's confirmation page for a reopen. The page shows the pull
 request head, the round and the picked items, and the owner's click opens the round. See
