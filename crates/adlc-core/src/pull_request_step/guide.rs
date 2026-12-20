@@ -437,9 +437,12 @@ pub(crate) fn body_with_footer(
     use std::collections::BTreeMap;
 
     let groups = crate::review_findings::grouped(dir);
+    let checks = crate::build_steps::checks_changed_in(top, dir, run);
     let stats = run_stats_block(top, dir, run);
     let with_footer = |sections: &str| follow_ups::apply(author, &join_footer(sections, &stats));
-    let full = with_footer(&follow_ups::sections(top, &groups, certified, None));
+    let full = with_footer(&follow_ups::sections(
+        top, &groups, &checks, certified, None,
+    ));
     if full.len() <= MAX_DESCRIPTION_BYTES {
         return Ok(full);
     }
@@ -455,6 +458,7 @@ pub(crate) fn body_with_footer(
         with_footer(&follow_ups::sections(
             top,
             &groups,
+            &checks,
             certified,
             Some((&record, summaries)),
         ))

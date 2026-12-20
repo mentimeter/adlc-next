@@ -149,6 +149,11 @@ itself: it signs the final record and pushes the branch. Then `pull-request` wri
 marks it ready, unless the owner's `pullRequest.draft` keeps it a draft. See
 [the early draft](contract.md#pull-request-the-early-draft).
 
+The pull request also stays a draft while the run leaves a decision for the owner: a design change, or an Appendix
+check that changed after the plan approval. `build` runs the current checks and never refuses for a changed check. The
+owner keeps the change by marking the pull request ready. See
+[Appendix checks at build](contract.md#appendix-checks-at-build).
+
 Titles and commit subjects follow the repository's rules first, then the owner's: `pullRequest.titlePattern` and
 `pullRequest.titleRule` for the title, and `commit.subjectPattern` and the personal `commit.subjectRule` for commits.
 The core refuses a commit that breaks the repository's pattern before it leaves the machine.

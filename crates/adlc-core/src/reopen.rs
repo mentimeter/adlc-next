@@ -756,11 +756,14 @@ pub(crate) fn reopen_from(
     );
     adopt(&mut round, &checked_head, &adopted);
     // A pull request that was ready at the reopen keeps the owner's choice for these design
-    // changes (contract §6, "Review: design changes").
+    // changes and changed checks (contract §6, "Review: design changes").
     if let Some(draft) = draft {
         round["draftAtReopen"] = json!(draft);
     }
-    round["decisionsAtReopen"] = json!(crate::review_findings::decision_ids(&dir));
+    round["decisionsAtReopen"] = json!(crate::pull_request_step::open_decisions(
+        &dir,
+        &crate::build_steps::checks_changed_in(&repo.top, &dir, &st.run),
+    ));
     if let Some((replay, tip)) = &replay {
         round["replay"] = json!(replay);
         round["defaultTip"] = json!(tip);

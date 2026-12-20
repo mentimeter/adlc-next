@@ -2175,6 +2175,7 @@ impl Engine {
                 instruction,
                 personal.is_some_and(|s| s.pull_request_draft),
                 &crate::pull_request_step::evidence_records(&repo.top, st.folder()),
+                &crate::build_steps::checks_changed_in(&repo.top, dir, &st.run),
             );
         }
         // #569: an expired record does not prove the child stopped.
