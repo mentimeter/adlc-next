@@ -414,6 +414,8 @@ pub const SPECS: &[Spec] = &[
             opt("tracked", Ty::NonEmptyStr),
             // The ticket's signal ids. Without it, the ticket names `behavior-change`.
             opt("signals", Ty::StrList),
+            // The ticket's scope. Without it, the fixture's scope stays.
+            opt("scope", Ty::StrList),
             req(
                 "expect",
                 Ty::OneOf(&[
@@ -423,11 +425,14 @@ pub const SPECS: &[Spec] = &[
                     "uncovered",
                     "ignored",
                     "evidence-only",
+                    "file-only",
+                    "evidence-path",
                 ]),
             ),
             // The outcome that has no usable check line, or the check that repeats a command.
             opt("outcome", Ty::Count),
-            // The file under `### Changes` that no check covers, or that git ignores.
+            // The file under `### Changes` that no check covers, or that git ignores, or the
+            // evidence path that the plan names.
             opt("path", Ty::NonEmptyStr),
             // Why the line that starts like the missing outcome's check line is prose.
             opt(
@@ -452,10 +457,10 @@ pub const SPECS: &[Spec] = &[
                 return Err("only a missing check names a near miss".into());
             }
             match (expect, outcome, path) {
-                ("missing" | "repeated", Some(1 | 2), false)
-                | ("uncovered" | "ignored", None, true)
+                ("missing" | "repeated" | "file-only", Some(1 | 2), false)
+                | ("uncovered" | "ignored" | "evidence-path", None, true)
                 | ("accept" | "evidence-only", None, false) => Ok(()),
-                _ => Err("a missing or repeated check names outcome 1 or 2; an uncovered or ignored file names its path; an acceptance or an evidence-only refusal names neither".into()),
+                _ => Err("a missing, repeated or file-only check names outcome 1 or 2; an uncovered, ignored or evidence file names its path; an acceptance or an evidence-only refusal names neither".into()),
             }
         },
     },

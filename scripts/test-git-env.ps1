@@ -12,7 +12,9 @@ $lines = @(
     "GIT_CONFIG_GLOBAL=$(Join-Path $absent 'gitconfig')",
     # Git reads its default global ignore and attributes files, git/ignore and git/attributes, from here.
     "XDG_CONFIG_HOME=$absent",
-    'GIT_CONFIG_NOSYSTEM=1'
+    'GIT_CONFIG_NOSYSTEM=1',
+    # The core reads no folder from the login shell of the computer.
+    'ADLC_NEXT_LOGIN_PATH='
 )
 # LF line ends and UTF-8 without a byte order mark, as nextest reads the file.
 [System.IO.File]::AppendAllText($env:NEXTEST_ENV, (($lines -join "`n") + "`n"))

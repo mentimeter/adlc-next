@@ -134,6 +134,7 @@ pub mod test_report;
 mod timing;
 pub mod typical_times;
 mod uninstall_binary;
+mod unplanned_media;
 pub mod update;
 pub mod verbs;
 pub mod verify_release;

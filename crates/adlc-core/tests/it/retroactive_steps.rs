@@ -101,6 +101,8 @@ fn base_proof_replaces_test_first_before_build() {
         packet["instruction"],
         concat!(
             "Call done. Only change code to make a failing check pass.",
+            " Follow only the core's briefs and packets, not other agent lifecycles; save no",
+            " evidence files.",
             " Static checks: rust/format runs `git --version` (.adlc/config.json staticChecks);",
             " rust/clippy runs `git --version` (.adlc/config.json staticChecks)."
         )

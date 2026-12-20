@@ -3554,6 +3554,77 @@ pub(crate) fn printf_format_stores_a_count(format: &str) -> bool {
     false
 }
 
+/// Whether a command runs `git commit` without the repository's hooks: `--no-verify`, a unique
+/// prefix of it such as `--no-ver`, or `-n` alone or in a group of short options (contract section
+/// 8, "Commit hooks"). The words of a value option, such as `-m -n`, do not count. A command
+/// that this reader cannot split is not judged here; the path rules read it.
+pub fn skips_commit_hooks(command: &str) -> bool {
+    let Ok(commands) = tokenise(command).and_then(split_commands) else {
+        return false;
+    };
+    commands.iter().any(|cmd| {
+        let words = skip_assignments(&cmd.words);
+        let Some((program, args)) = words.split_first() else {
+            return false;
+        };
+        if program_name(program) != Ok("git") {
+            return false;
+        }
+        let Some(at) = args.iter().position(|word| word.text == "commit") else {
+            return false;
+        };
+        let mut words = args[at + 1..].iter().map(|word| word.text.as_str());
+        while let Some(word) = words.next() {
+            if word == "--" {
+                break;
+            }
+            if let Some(long) = word.strip_prefix("--") {
+                let key = long.split_once('=').map_or(long, |(key, _)| key);
+                if key.len() > "no-".len() && "no-verify".starts_with(key) {
+                    return true;
+                }
+                // A long value option without `=` takes the next word.
+                if !long.contains('=')
+                    && matches!(
+                        key,
+                        "message"
+                            | "file"
+                            | "reuse-message"
+                            | "reedit-message"
+                            | "template"
+                            | "author"
+                            | "date"
+                            | "fixup"
+                            | "squash"
+                            | "trailer"
+                            | "cleanup"
+                            | "pathspec-from-file"
+                    )
+                {
+                    words.next();
+                }
+            } else if let Some(group) = word.strip_prefix('-').filter(|group| !group.is_empty()) {
+                for (index, flag) in group.char_indices() {
+                    if flag == 'n' {
+                        return true;
+                    }
+                    // A value option takes the rest of the group, or the next word.
+                    if "mFcCt".contains(flag) {
+                        if index + 1 == group.len() {
+                            words.next();
+                        }
+                        break;
+                    }
+                    if "uS".contains(flag) {
+                        break;
+                    }
+                }
+            }
+        }
+        false
+    })
+}
+
 /// Whether a command force-creates a branch or makes an orphan branch: `git checkout`
 /// with `-B` or `--orphan`, or `git switch` with `-C`, `--force-create` or `--orphan`.
 /// Git reads a long option by any unique prefix of its name. A command that this

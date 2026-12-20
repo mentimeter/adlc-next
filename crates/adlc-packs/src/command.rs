@@ -640,7 +640,10 @@ fn execute(
     did_start: &mut bool,
 ) -> Result<(Ran, Option<String>), PackError> {
     let parsed = parse(command)?;
-    let program = Lookup::from_env(top).find(command).map_err(unavailable)?;
+    let found = Lookup::from_env(top)
+        .resolve(command)
+        .map_err(unavailable)?;
+    let program = found.program;
     let wrapper = if wrap_cargo && is_cargo_command(command) {
         cargo_test_wrapper()?
     } else {
@@ -655,6 +658,11 @@ fn execute(
     } else {
         Command::new(program)
     };
+    // A program that only the login shell's `PATH` holds runs with that `PATH` too, so the
+    // programs that it starts are found the same way (contract §4, "Programs of checks").
+    if let Some(path) = found.path {
+        child.env("PATH", path);
+    }
     while let Some(word) = words.peek().filter(|word| word.assignment_ok) {
         let (name, value) = word.text.split_once('=').expect("assignment has =");
         child.env(name, value);

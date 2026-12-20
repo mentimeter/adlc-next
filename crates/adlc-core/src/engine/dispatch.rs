@@ -144,6 +144,11 @@ fn wait_reply(
             " A mutation journal names `{file}`. Leave it untouched and wait for done; it may restore the file."
         ));
     }
+    if let Some(check) = &check
+        && crate::worktree::Host::detect() == crate::worktree::Host::OpenChamber
+    {
+        instruction.push_str(&crate::done_running::openchamber_wait(check));
+    }
     let mut reply = json!({"ok":true,"instruction":instruction});
     if let Some(run) = run {
         reply["run"] = json!(run);

@@ -22,3 +22,13 @@ pub mod step;
 pub mod verify;
 
 pub type Result<T> = std::result::Result<T, String>;
+
+/// The sentence of the builder and planner briefs and the reviewer, verifier and fixer
+/// packets (contract §4, "No evidence files"): the agent follows only the core, never another agent lifecycle that the
+/// repository holds, and saves no evidence files.
+#[macro_export]
+macro_rules! core_only {
+    () => {
+        "Follow only the core's briefs and packets, not other agent lifecycles; save no evidence files."
+    };
+}

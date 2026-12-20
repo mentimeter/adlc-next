@@ -88,7 +88,13 @@ pub const HARNESS_READ_TOOLS: &[(&str, &str)] = &[
     ("claude-code", "ToolSearch"),
     ("claude-code", "ReadNotifications"),
     ("claude-code", "Monitor"),
+    ("opencode", "openchamber"),
+    ("opencode", "openchamber_notify"),
 ];
+
+/// The actions of OpenChamber's `openchamber` tool that only schedule a wake-up of this
+/// session or read its waits.
+const OPENCHAMBER_WAIT_ACTIONS: &[&str] = &["wait.start", "wait.list", "wait.stop"];
 
 /// Whether `tool` is a read-only harness tool of `harness`, called with arguments of its
 /// exact shape. Any other shape is read as an unmapped tool.
@@ -124,8 +130,53 @@ pub fn is_harness_read_tool(harness: &str, tool: &str, args: &Value) -> bool {
                     _ => false,
                 })
         }
+        // A wait wakes only this session. A `script` or extension wait runs code later, so only
+        // a timer or a pull request wait is a read. Every other action keeps the unlisted-tool
+        // rule.
+        "openchamber" => {
+            let action = object.get("action").and_then(Value::as_str);
+            action.is_some_and(|action| OPENCHAMBER_WAIT_ACTIONS.contains(&action))
+                && object.iter().all(|(key, value)| match key.as_str() {
+                    "action" => true,
+                    "parameters" if action == Some("wait.start") => wait_source(value),
+                    "parameters" => value.is_object(),
+                    _ => false,
+                })
+        }
+        // A notification shows a title and a body to the person.
+        "openchamber_notify" => object.iter().all(|(key, value)| match key.as_str() {
+            "action" => value.as_str() == Some("notify.send"),
+            "parameters" => value.as_object().is_some_and(|parameters| {
+                parameters.iter().all(|(key, value)| match key.as_str() {
+                    "title" | "body" => value.is_string(),
+                    "showWhenFocused" => value.is_boolean(),
+                    _ => false,
+                })
+            }),
+            _ => false,
+        }),
         _ => false,
     }
+}
+
+/// The parameters of an OpenChamber `wait.start` that only wakes this session: a `timer` with
+/// whole `minutes`, or a `pr` wait with a `url`.
+fn wait_source(parameters: &Value) -> bool {
+    let Some(parameters) = parameters.as_object() else {
+        return false;
+    };
+    let args = parameters.get("args").and_then(Value::as_object);
+    let only = |key: &str, ok: fn(&Value) -> bool| {
+        args.is_some_and(|args| args.len() == 1 && args.get(key).is_some_and(ok))
+    };
+    parameters
+        .keys()
+        .all(|key| matches!(key.as_str(), "source" | "args"))
+        && match parameters.get("source").and_then(Value::as_str) {
+            Some("timer") => only("minutes", Value::is_u64),
+            Some("pr") => only("url", Value::is_string),
+            _ => false,
+        }
 }
 
 /// A Monitor `ws` value: a URL and an optional list of subprotocol names.
