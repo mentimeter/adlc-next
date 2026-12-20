@@ -1,5 +1,14 @@
 {
-  "decisions": [],
+  "decisions": [
+    {
+      "answer": "Ship every listed case",
+      "by": "owner",
+      "id": "D1",
+      "question": "The issue lists many cases and rules. Which of them must this run ship, and which can wait?",
+      "specSection": null,
+      "noChange": true
+    }
+  ],
   "id": "T-01MAAJZKBVXQF6K078PTK181PS",
   "links": {
     "issue": "https://github.com/mentimeter/adlc-next/issues/2292",
