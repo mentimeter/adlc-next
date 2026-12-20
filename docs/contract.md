@@ -3990,9 +3990,15 @@ file is left in the tree. The message names:
   `rustup component add llvm-tools` for missing coverage tools, and why related tests were unavailable,
 - the estimate of the time left, as "Mutation: progress and tries" gives it.
 
-The refusal adds no try and opens `handover-mutation` with `retry` and `stop` at once. `retry` continues the saved run
-without repeating the passing classic baseline. The next pause comes only at the new `runawayAllowedMs`. A new cache
-key, such as one from changed files, a different selected test command or a new binary, checks the estimate again.
+Mutation never ends a run. The refusal adds no try and opens `handover-mutation` with `retry` and `continue` at once.
+The owner can still stop the run with `confirm`, kind `stop`. The core saves the estimate of the pause in
+`mutation/runaway-pause.json` of the run folder, and the owner's answer in `mutation/runaway-answer.json`. The answer
+holds for every cache key of the run.
+
+| Answer | Effect |
+|---|---|
+| `retry` | Continues the saved run without repeating the passing classic baseline. The next pause comes only at the new `runawayAllowedMs`. The answer accepts the estimate of the pause, or a larger one that an earlier `retry` accepted. The first check of a new cache key, such as one from changed files, a different selected test command or a new binary, pauses only when its estimate exceeds the accepted estimate plus one limit. |
+| `continue` | Continues the saved run. No check pauses again in this run. |
 
 The pinning tests are `mutation_pauses_before_the_first_mutant_when_the_estimate_is_too_long` in
 [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs),

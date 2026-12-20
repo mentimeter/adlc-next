@@ -35,11 +35,27 @@ use start::lock_start;
 pub const FLAIL_LIMIT: u32 = 3;
 
 /// A refusal that goes to the owner at once, with no try: its cause sentence, what only the
-/// owner can do about it, and what `retry` does.
+/// owner can do about it, and what `retry` does. With `continue_text`, the second option is
+/// `continue`, which this text describes, in place of `stop`.
 struct Immediate {
     cause: &'static str,
     owner_fix: &'static str,
     retry: &'static str,
+    continue_text: Option<&'static str>,
+}
+
+impl Immediate {
+    /// The owner's text of the handover, with its options.
+    fn text(&self, message: &str, facts: &state::RefusalFacts) -> (String, Vec<String>) {
+        let text = handover::question(self.cause, message, facts, self.retry);
+        match self.continue_text {
+            Some(continue_text) => (
+                handover::with_continue(text, continue_text),
+                vec!["retry".into(), "continue".into()],
+            ),
+            None => (text, vec!["retry".into(), "stop".into()]),
+        }
+    }
 }
 /// What a counted refusal did to the step's tries.
 enum Counted {
@@ -1113,8 +1129,8 @@ impl Engine {
                 Some(immediate.owner_fix.into()),
                 now_millis(),
             );
-            let text = handover::question(immediate.cause, &message, &facts, immediate.retry);
-            let (id, text) = Self::open_handover(st, step, text);
+            let (text, options) = immediate.text(&message, &facts);
+            let (id, text) = Self::open_handover_with(st, step, text, options);
             return Refusal::new(code, message, Self::handover_next(st, &id, &text));
         }
         let plan_step = matches!(step, "plan" | "questions" | "plan-approval");
@@ -1265,6 +1281,7 @@ impl Engine {
             cause,
             owner_fix,
             retry,
+            continue_text: None,
         };
         match step {
             "test-first" if noted(adlc_packs::steps::TIMED_OUT_CAUSE) => Some(immediate(
@@ -1292,11 +1309,16 @@ impl Engine {
                 "- If this branch fixes these tests, no green base exists. Then the core accepts a branch test that fails on the base and is not one of them. Reply `retry` so the agent commits one, or reply `stop`, then check the branch without a retroactive run.\n- If not:\n  1. Fix the tests on the base branch.\n  2. Rebase this branch onto it.\n  3. Start a new run.",
                 "the agent calls done again, and the core runs the base tests again. Choose it only when a fix reaches this run, such as a fixed machine or a new failing test.",
             )),
-            "mutation" if noted(adlc_packs::mutation::RUNAWAY_CAUSE) => Some(immediate(
-                "Mutation paused so you can decide whether the time that it still needs is acceptable. The run is saved, and no mutated file is left in the tree.",
-                "Decide if the time that mutation still needs is acceptable.",
-                "the agent calls done again, and the core continues the saved mutation run if the inputs are unchanged. The next pause comes when the run takes one more limit beyond the estimate.",
-            )),
+            "mutation" if noted(adlc_packs::mutation::RUNAWAY_CAUSE) => Some(Immediate {
+                continue_text: Some(
+                    "the agent calls done again, and mutation runs to the end with no more pauses in this run.",
+                ),
+                ..immediate(
+                    "Mutation paused so you can decide whether the time that it still needs is acceptable. The run is saved, and no mutated file is left in the tree.",
+                    "Decide if the time that mutation still needs is acceptable.",
+                    "the agent calls done again, and the core continues the saved mutation run. The next pause comes when the run takes one more limit beyond the estimate, also after a new binary or a changed tree.",
+                )
+            }),
             _ => None,
         }
     }
@@ -1523,7 +1545,12 @@ impl Engine {
         if Self::is_subagent_holder(st) {
             crate::build_steps::HAND_BACK.into()
         } else {
-            handover::agent_next(id, text)
+            match st.questions.iter().find(|q| q.id == id) {
+                Some(q) if q.options.len() > 1 => {
+                    handover::agent_next_with(id, text, &q.options.join(" or "))
+                }
+                _ => handover::agent_next(id, text),
+            }
         }
     }
 
@@ -1584,13 +1611,23 @@ impl Engine {
     }
 
     fn open_handover(st: &mut RunState, step: &str, text: String) -> (String, String) {
+        Self::open_handover_with(st, step, text, vec!["retry".into(), "stop".into()])
+    }
+
+    /// [`Self::open_handover`] with other options than `retry` and `stop`.
+    fn open_handover_with(
+        st: &mut RunState,
+        step: &str,
+        text: String,
+        options: Vec<String>,
+    ) -> (String, String) {
         let id = format!("{HANDOVER_PREFIX}{step}");
         st.waiting_for = WaitingFor::Owner;
         st.questions.retain(|q| q.id != id);
         let question = Question {
             id: id.clone(),
             text: text.clone(),
-            options: vec!["retry".into(), "stop".into()],
+            options,
             recommended: None,
             reason: None,
             ..Default::default()
@@ -2006,8 +2043,16 @@ impl Engine {
             at: now_millis(),
         });
         if let Some(step) = id.strip_prefix(HANDOVER_PREFIX) {
+            // The owner's answer to the runaway pause of mutation holds for the whole run.
+            if step == "mutation" && matches!(choice.as_str(), "retry" | "continue") {
+                adlc_packs::mutation::record_owner_answer(
+                    &state::run_dir(&repo.common_dir, &st.run),
+                    &choice,
+                )
+                .map_err(|e| Refusal::new("state-io", e.message, e.next))?;
+            }
             match choice.as_str() {
-                "retry" | crate::tool_ignore::ACCEPT => {
+                "retry" | "continue" | crate::tool_ignore::ACCEPT => {
                     st.flail.remove(step);
                     st.nudges.remove(step);
                     if st
@@ -3935,7 +3980,7 @@ mod tests {
             let text = match &immediate {
                 Some(immediate) => {
                     facts.owner_fix = Some(immediate.owner_fix.into());
-                    handover::question(immediate.cause, message, &facts, immediate.retry)
+                    immediate.text(message, &facts).0
                 }
                 None => {
                     let mut intro = handover::tries_sentence(step, cause, FLAIL_LIMIT);

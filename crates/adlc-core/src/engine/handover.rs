@@ -529,6 +529,18 @@ fn longest_backtick_run(text: &str) -> usize {
     text.split(|c| c != '`').map(str::len).max().unwrap_or(0)
 }
 
+/// The last choice of a handover text.
+const STOP_CHOICE: &str = "\n- `stop`: end the run.";
+
+/// The handover `text` with `continue` in place of `stop` as its last choice. `continue_text`
+/// says what `continue` does.
+pub(crate) fn with_continue(text: String, continue_text: &str) -> String {
+    match text.strip_suffix(STOP_CHOICE) {
+        Some(rest) => format!("{rest}\n- `continue`: {continue_text}"),
+        None => text,
+    }
+}
+
 /// The agent's next action for an open handover. It holds the owner's text
 /// unchanged, apart from the agent's own instruction.
 pub(crate) fn agent_next(id: &str, owner_text: &str) -> String {

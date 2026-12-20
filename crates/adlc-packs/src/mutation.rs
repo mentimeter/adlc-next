@@ -2330,6 +2330,88 @@ struct Runaway {
     spent_ms: u64,
     /// The baseline time of each pending mutant, added up.
     estimate_ms: u64,
+    /// The owner's answer to an earlier pause of the run, for every key of the run.
+    owner: Owner,
+}
+
+/// The owner's answer to the runaway pause. It holds for the whole run, also for a new cache
+/// key, such as one that a new binary gives (contract, "Mutation: runaway pause").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Owner {
+    /// The owner has not answered a pause of this run.
+    #[default]
+    Unanswered,
+    /// `retry`: the owner accepted an estimate of `accepted_ms`. The first check of a new key
+    /// pauses only when its estimate is more than one limit beyond it.
+    Retry { accepted_ms: u64 },
+    /// `continue`: no check pauses again in this run.
+    Continue,
+}
+
+/// The estimate of the last pause, which a `retry` accepts. In the `mutation` folder of the
+/// run.
+const PAUSE_FILE: &str = "runaway-pause.json";
+/// The owner's answer to the runaway pause. In the `mutation` folder of the run.
+const ANSWER_FILE: &str = "runaway-answer.json";
+
+impl Owner {
+    /// The saved answer in the `mutation` folder `state`. A missing or unreadable file is no
+    /// answer.
+    fn read(state: &Path) -> Owner {
+        let Some(saved) = fs::read(state.join(ANSWER_FILE))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        else {
+            return Owner::Unanswered;
+        };
+        match (saved["choice"].as_str(), saved["acceptedMs"].as_u64()) {
+            (Some("continue"), _) => Owner::Continue,
+            (Some("retry"), Some(accepted_ms)) => Owner::Retry { accepted_ms },
+            _ => Owner::Unanswered,
+        }
+    }
+}
+
+/// Saves the estimate of a runaway pause, so that the owner's `retry` can accept it.
+fn save_pause(state: &Path, estimate_ms: u64) -> Result<(), PackError> {
+    fs::create_dir_all(state).map_err(|e| error(e.to_string()))?;
+    adlc_evidence::write_atomic(
+        &state.join(PAUSE_FILE),
+        json!({"estimateMs": estimate_ms}).to_string().as_bytes(),
+    )
+    .map_err(|e| error(format!("Cannot save the runaway pause: {e}.")))
+}
+
+/// Records the owner's `choice`, `retry` or `continue`, at the runaway pause of the run in
+/// `run_dir`. A `retry` accepts the estimate of the last pause. Without an unanswered pause,
+/// such as at a handover for another cause, nothing changes.
+pub fn record_owner_answer(run_dir: &Path, choice: &str) -> Result<(), PackError> {
+    let state = run_dir.join("mutation");
+    let pause = state.join(PAUSE_FILE);
+    let Some(estimate_ms) = fs::read(&pause)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|saved| saved["estimateMs"].as_u64())
+    else {
+        return Ok(());
+    };
+    let answer = match (choice, Owner::read(&state)) {
+        (_, Owner::Continue) | ("continue", _) => json!({"choice": "continue"}),
+        ("retry", Owner::Retry { accepted_ms }) => {
+            json!({"choice": "retry", "acceptedMs": accepted_ms.max(estimate_ms)})
+        }
+        ("retry", Owner::Unanswered) => json!({"choice": "retry", "acceptedMs": estimate_ms}),
+        _ => return Ok(()),
+    };
+    adlc_evidence::write_atomic(&state.join(ANSWER_FILE), answer.to_string().as_bytes()).map_err(
+        |e| {
+            error(format!(
+                "Cannot save the owner's answer to the runaway pause: {e}."
+            ))
+        },
+    )?;
+    fs::remove_file(&pause)
+        .map_err(|e| error(format!("Cannot clear the answered runaway pause: {e}.")))
 }
 
 impl Runaway {
@@ -2351,6 +2433,16 @@ impl Runaway {
             // mutant, and asks no more.
             Some(allowed) => (self.limit_ms > 0 && self.spent_ms >= allowed, left_ms),
         };
+        // The owner's answer to an earlier pause of the run holds for a new key too.
+        let pause = pause
+            && match self.owner {
+                Owner::Unanswered => true,
+                Owner::Continue => false,
+                Owner::Retry { accepted_ms } => {
+                    self.allowed_ms.is_some()
+                        || self.estimate_ms > accepted_ms.saturating_add(self.limit_ms)
+                }
+            };
         result["runawayAllowedMs"] = json!(
             self.spent_ms
                 .saturating_add(projected_ms.max(left_ms))
@@ -3807,11 +3899,18 @@ fn mutation_checked(
                 allowed_ms: value["runawayAllowedMs"].as_u64(),
                 spent_ms: elapsed_ms(),
                 estimate_ms,
+                owner: Owner::read(&state),
             };
             let paused = runaway.check(&mut value, budget);
             value["ms"] = json!(elapsed_ms());
             adlc_mutator::save(&state, &value).map_err(engine_error)?;
             if let Some(paused) = paused {
+                let pending = generated
+                    .mutants
+                    .iter()
+                    .filter(|mutant| mutant.outcome == "pending")
+                    .count();
+                save_pause(&state, estimate_ms.max(remaining_ms(&value, pending).0))?;
                 return Err(paused);
             }
         }
