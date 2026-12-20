@@ -164,10 +164,16 @@ pub fn scan(top: &Path, packs: &[Pack], changed: &[String]) -> Found {
         .chain(LOADERS)
         .map(|sign| (*sign).to_string())
         .collect();
+    // A source file that a pack compiles into a program is reached only by its file name.
+    let compiled = |path: &str| {
+        packs
+            .iter()
+            .any(|pack| pack.compiled && pack.owns(path) && !pack.is_test(path))
+    };
     for path in &changed {
         let file = path.rsplit('/').next().unwrap_or(path);
         patterns.push(file.to_string());
-        if let Some(stem) = stem_of(file) {
+        if let Some(stem) = stem_of(file).filter(|_| !compiled(path)) {
             patterns.push(stem.to_string());
         }
     }
@@ -220,7 +226,10 @@ pub fn scan(top: &Path, packs: &[Pack], changed: &[String]) -> Found {
         if !is_test && !has_modules() {
             continue;
         }
-        if let Some(path) = changed.iter().find(|path| reaches(test, &text, path)) {
+        if let Some(path) = changed
+            .iter()
+            .find(|path| reaches(test, &text, path, compiled(path)))
+        {
             found.reaches.push(Reach {
                 test: test.to_string(),
                 changed: (*path).to_string(),
@@ -297,29 +306,37 @@ fn stem_of(file: &str) -> Option<&str> {
 }
 
 /// Whether the test file `test`, with the text `text`, may reach the file `changed` through a
-/// path that it builds at run time.
+/// path that it builds at run time. A `compiled` file is a source file that a pack compiles
+/// into a program: no test loads it at run time, so only the first rule below applies.
 ///
 /// - A quoted text names the file name of `changed` as one part of a path.
-/// - A quoted text names the file name without its extensions as one part of a path, when the
-///   text looks like a path (it holds `/` or `.`) or the test builds paths at run time. Common
-///   entry names, such as `index` or `mod`, do not count alone.
+/// - A quoted text that looks like a path (it holds `/` or `.`) names the file name without its
+///   extensions as one part. Common entry names, such as `index` or `mod`, do not count alone.
 /// - The test builds paths at run time (see [`SIGNS`] and [`LOADERS`]), and the folder of the
-///   test holds `changed`, or a quoted text names a folder that holds `changed`: by one of its
-///   folder names, or as a relative path from the folder of the test.
-pub fn reaches(test: &str, text: &str, changed: &str) -> bool {
+///   test holds `changed`, or a quoted text names a folder that holds `changed`:
+///   - a quoted path with `/` names one of its folder names as a part;
+///   - a quoted single name is a folder that holds `changed` in the folder of the test or in a
+///     folder above it, up to the repository root;
+///   - a relative path from the folder of the test resolves to a folder that holds it.
+pub fn reaches(test: &str, text: &str, changed: &str, compiled: bool) -> bool {
     if test == changed {
         return false;
     }
     let file = changed.rsplit('/').next().unwrap_or(changed);
-    let stem = stem_of(file);
     let quoted = quoted(text);
+    if compiled {
+        return quoted
+            .iter()
+            .any(|text| text.split(['/', '\\']).any(|part| part == file));
+    }
+    let stem = stem_of(file);
     let builds = builds_paths(text);
     let names_file = quoted.iter().any(|text| {
         let path_like = text.contains(['/', '\\', '.']);
         text.split(['/', '\\']).any(|part| {
             part == file
                 || stem.is_some_and(|stem| {
-                    (builds || path_like)
+                    path_like
                         && (part == stem || part.split_once('.').map(|(s, _)| s) == Some(stem))
                 })
         })
@@ -343,10 +360,31 @@ pub fn reaches(test: &str, text: &str, changed: &str) -> bool {
         let text = text.replace('\\', "/");
         let relative =
             text == "." || text == ".." || text.starts_with("./") || text.starts_with("../");
-        (relative && resolve(test_dir, &text).is_some_and(|named| holds(&named, changed_dir)))
-            || text
+        if relative {
+            return resolve(test_dir, &text).is_some_and(|named| holds(&named, changed_dir));
+        }
+        if text.contains('/') {
+            return text
                 .split('/')
-                .any(|part| !part.is_empty() && folders.contains(&part))
+                .any(|part| !part.is_empty() && folders.contains(&part));
+        }
+        // A single name, such as a harness or command name, counts only as a folder next to
+        // the test or above it.
+        let mut dir = test_dir;
+        loop {
+            let named = if dir.is_empty() {
+                text.clone()
+            } else {
+                format!("{dir}/{text}")
+            };
+            if holds(&named, changed_dir) {
+                return true;
+            }
+            if dir.is_empty() {
+                return false;
+            }
+            dir = dir.rsplit_once('/').map_or("", |(parent, _)| parent);
+        }
     })
 }
 
@@ -570,6 +608,27 @@ mod tests {
                 false,
             ),
             (
+                "rust: a single name that is no folder next to the test or above it",
+                "crates/core/tests/it/doctor.rs",
+                "std::fs::write(&path, text);\nlet harness = \"opencode\";",
+                "adapters/opencode/undo.mjs",
+                false,
+            ),
+            (
+                "rust: a plain word that is the name without its extension",
+                "crates/core/tests/it/doctor.rs",
+                "std::fs::write(&path, text);\nrun(&[\"undo\"]);",
+                "adapters/opencode/undo.mjs",
+                false,
+            ),
+            (
+                "rust: a quoted path that names the folder of the file",
+                "crates/core/tests/it/doctor.rs",
+                "let dir = root.join(\"adapters/opencode\");\nstd::fs::read_dir(dir);",
+                "adapters/opencode/undo.mjs",
+                true,
+            ),
+            (
                 "the changed file itself",
                 "tests/data.rs",
                 "std::fs::read(\"tests/data.rs\");",
@@ -578,7 +637,48 @@ mod tests {
             ),
         ];
         for (name, test, text, changed, expected) in rows {
-            assert_eq!(reaches(test, text, changed), *expected, "{name}");
+            assert_eq!(reaches(test, text, changed, false), *expected, "{name}");
+        }
+        // A source file that a pack compiles into a program: only its file name reaches it.
+        let compiled: &[(&str, &str, &str, &str, bool)] = &[
+            (
+                "rust source: a bare word that is the file name without its extension",
+                "crates/core/tests/it/cli.rs",
+                "std::fs::write(&path, text);\ngit(&[\"worktree\", \"add\"]);",
+                "crates/core/src/worktree.rs",
+                false,
+            ),
+            (
+                "rust source: a quoted path in a folder of the same name",
+                "crates/core/tests/it/cli.rs",
+                "std::fs::write(dir.join(\"src/lib.rs\"), text);",
+                "crates/core/src/worktree.rs",
+                false,
+            ),
+            (
+                "rust source: a test in the folder that holds the file",
+                "crates/core/src/engine/tests.rs",
+                "let text = std::fs::read_to_string(name);",
+                "crates/core/src/engine/adapter.rs",
+                false,
+            ),
+            (
+                "rust source: a read of the file by its path",
+                "crates/core/tests/it/docs.rs",
+                "let text = std::fs::read_to_string(\"../src/worktree.rs\");",
+                "crates/core/src/worktree.rs",
+                true,
+            ),
+            (
+                "rust source: include_str! of the file",
+                "crates/core/tests/it/docs.rs",
+                "const SOURCE: &str = include_str!(\"../../src/worktree.rs\");",
+                "crates/core/src/worktree.rs",
+                true,
+            ),
+        ];
+        for (name, test, text, changed, expected) in compiled {
+            assert_eq!(reaches(test, text, changed, true), *expected, "{name}");
         }
     }
 

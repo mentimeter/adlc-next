@@ -2,6 +2,7 @@
   "schema": "adlc.pack/1",
   "id": "rust",
   "files": ["**/*.rs"],
+  "compiled": true,
   "testFiles": ["tests/**/*.rs", "**/tests/**/*.rs", "**/tests.rs"],
   "testModules": {
     "files": ["**/*.rs"],
