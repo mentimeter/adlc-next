@@ -110,8 +110,8 @@ fn evidence_folder(path: &str) -> Option<&str> {
 /// lifecycle commits such files as evidence, so they do not make a folder a product folder.
 const EVIDENCE_KINDS: &[&str] = &[
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".avif", ".heic", ".svg",
-    ".mp4", ".mov", ".webm", ".mkv", ".avi", ".md", ".markdown", ".txt", ".log", ".pdf", ".html",
-    ".htm", ".rst", ".adoc",
+    ".mp4", ".mov", ".webm", ".mkv", ".avi", ".md", ".txt", ".log", ".pdf", ".html", ".htm", ".rst",
+    ".adoc",
 ];
 
 /// Whether `path` names an image, a recording or a document.
