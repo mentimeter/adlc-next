@@ -1613,7 +1613,7 @@ esac
             );
             let output = if on_terminal {
                 let Some(output) = bed.run_on_terminal(&args, "") else {
-                    return;
+                    continue;
                 };
                 output
             } else {
