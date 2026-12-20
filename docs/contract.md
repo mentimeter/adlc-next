@@ -14647,6 +14647,33 @@ is `a_second_fixer_waits_while_the_first_is_outstanding` in
   the owner asked something.
 - A scheduled wake whose `turn-ended` reply has no nudge also asks for no owner text (§8, "Turn ended and nudges").
 
+#### Packet field: `phaseIntro`
+
+`phaseIntro` is one fixed line that explains the phase that the run just entered (§12, "Phases in titles"). The main
+agent tells it to the owner word for word, once, before its other text. The tool descriptions say so (§8, "The
+`adlc_next` MCP tool").
+
+A packet has it when all of these hold:
+
+- the run is open and outside eval mode;
+- the open step is the run's first step, or its phase differs from the phase of the step before it in the run's
+  schedule;
+- the packet is not `quiet`;
+- the session that asks is not the run's planner or builder.
+
+| Move | Line |
+| --- | --- |
+| The run starts in P1 | `**P1 Plan:** writing the plan and how we'll know it's done.` |
+| Back to P1 from a later phase | `**P1 Plan again:** a new signal needs your approval of the plan.` |
+| Into P3 | `**P3 Test:** writing the tests that will prove the change, failing for now.` |
+| Into P4 from P1 or P3, or a start in P4 | `**P4 Build:** implementing the plan, then running automated checks.` |
+| Back to P4 from P5, in a resolution round | `**P4 Build again:** re-checking the merge resolution.` |
+| Back to P4 from P5, any other reason | `**P4 Build again:** fixing the flagged findings, then re-checking.` |
+| Into P5 | `**P5 Review:** reviewers check the diff before the pull request.` |
+
+A step inside the same phase has no `phaseIntro`, and neither has a subagent's own dispatch. The lines are
+`line` in [`phase_intro.rs`](../crates/adlc-core/src/phase_intro.rs).
+
 #### Packet field: `nextStep`
 
 `nextStep` is the core's one-line question to the owner. A packet has it when all of these hold:
@@ -18253,7 +18280,9 @@ The tool takes these fields, and no others. Each is text, except `judgeReplies` 
   come from `OWNER_TEXT_RULE` and `PROGRESS_RULE` in [`next_step.rs`](../crates/adlc-core/src/next_step.rs):
   - Every line that the agent writes in the chat reaches the owner. It writes only what the packet asks it to tell
     them.
-  - To tell the owner where the run is, the agent names the packet's `stepPhase.label`, never a step count.
+  - To tell the owner where the run is, the agent names the packet's `stepPhase.label`, never a step count. When a
+    packet has `phaseIntro`, the agent first tells the owner that line, word for word, once (§7.2, "Packet field:
+    `phaseIntro`").
 - The tool result holds the core's reply as JSON text.
 
 Claude Code gives up on a tool call after 60 s. So the server runs each call in its own thread, with a reply window

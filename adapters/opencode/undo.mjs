@@ -666,7 +666,7 @@ function agentTool(ctx, { ask, checking, cancelled, look, calls, undo, titles, t
     // The two rules after the first sentence are the core's OWNER_TEXT_RULE and PROGRESS_RULE, word for word.
     description: "Use only for owner /adlc-next requests or runs already open in this session. "
       + "Every line you write in the chat reaches the owner. Write only what the packet asks you to tell them. "
-      + "To tell the owner where the run is, name the packet's stepPhase.label, never a step count. "
+      + "To tell the owner where the run is, name the packet's stepPhase.label, never a step count. When a packet has phaseIntro, first tell the owner that line, word for word, once. "
       + "Follow the core's step packet. Relay owner questions/refusals verbatim; fix agent ones privately. "
       + "After plan approval, ask the owner no question of your own; the core asks when it needs them. To stop a run, call confirm with kind stop; ask nothing first. "
       + "End a turn that waits on the owner with one concrete next step they can answer in a word.",

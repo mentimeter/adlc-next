@@ -1434,6 +1434,17 @@ impl Engine {
             };
             packet["instruction"] = json!(format!("{lead}{rest}"));
         }
+        // The main agent explains a new phase to the owner in one fixed line (contract §7.2,
+        // "Packet field: `phaseIntro`"). The tool description's progress rule says to tell it,
+        // so the instruction stays as it is. A subagent never talks to the owner.
+        if !st.eval
+            && st.status == RunStatus::Open
+            && packet["quiet"] != true
+            && !Self::is_subagent_holder(st)
+            && let Some(intro) = crate::phase_intro::for_step(&state_dir, st.open)
+        {
+            packet["phaseIntro"] = json!(intro);
+        }
         // A packet that waits on a person ends with the core's one-line next step (contract
         // §7.2, "Packet field: `nextStep`"). It goes last, so the instruction ends with it.
         if !st.eval

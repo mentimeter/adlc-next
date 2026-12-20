@@ -9,9 +9,9 @@ use serde_json::{Value, json};
 pub const OWNER_TEXT_RULE: &str = "Every line you write in the chat reaches the owner. Write only what the packet asks you to tell them.";
 
 /// The progress rule of both tool descriptions: the owner sees the phase, never a step count
-/// whose total can grow (contract §7.2, "Step packet").
-pub const PROGRESS_RULE: &str =
-    "To tell the owner where the run is, name the packet's stepPhase.label, never a step count.";
+/// whose total can grow, and gets the fixed line of each new phase (contract §7.2, "Step
+/// packet" and "Packet field: `phaseIntro`").
+pub const PROGRESS_RULE: &str = "To tell the owner where the run is, name the packet's stepPhase.label, never a step count. When a packet has phaseIntro, first tell the owner that line, word for word, once.";
 
 /// The instruction sentence of a `quiet` packet.
 pub(crate) const QUIET: &str = "Nothing changed for the owner, so write no message to the owner about it, unless they asked you something.";

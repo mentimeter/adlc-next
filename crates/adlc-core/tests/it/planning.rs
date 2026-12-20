@@ -4188,6 +4188,10 @@ fn start_dispatches_the_planner() {
     let (mut model, run) = start("planning-dispatch");
     let reply = model.one(Call::send("next"));
     assert_packet(&reply, "plan", [1, 7]);
+    assert_eq!(
+        reply["phaseIntro"],
+        "**P1 Plan:** writing the plan and how we'll know it's done."
+    );
     assert_eq!(reply["dispatch"]["role"], "planner");
     assert!(reply["dispatch"]["model"].is_null());
     assert!(reply["dispatch"]["effort"].is_null());

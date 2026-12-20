@@ -512,6 +512,14 @@ pub(crate) fn round_at(dir: &Path, open: usize) -> Option<Value> {
     .then_some(round)
 }
 
+/// Whether the build at `open` belongs to a resolution round: a merge whose resolution wrote
+/// new lines.
+pub(crate) fn resolution_at(dir: &Path, open: usize) -> bool {
+    latest_round(dir).is_some_and(|round| {
+        round["build"].as_u64() == Some(open as u64) && round.get("resolution").is_some()
+    })
+}
+
 /// The number of the feedback round that the step at `open` belongs to, if any: the last
 /// round that queued its build at or before `open`.
 pub(crate) fn round_number(dir: &Path, open: usize) -> Option<u64> {
