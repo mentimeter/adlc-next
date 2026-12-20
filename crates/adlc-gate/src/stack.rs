@@ -79,3 +79,152 @@ pub fn select(candidates: &[Candidate]) -> Result<Stacked, Refusal> {
         merged: chain,
     })
 }
+
+/// Facts about a run that started on a parent branch that was not merged yet. The ticket
+/// records the parent branch and its tip in `links.stack` (contract §3, "The stack base").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParentFacts {
+    /// The parent is a run (`links.stack.parent` names it), not a plain branch.
+    pub run: bool,
+    /// The parent run's ticket is on the base. Always false for a plain branch.
+    pub ticket_on_base: bool,
+    /// The parent's tip is an ancestor of the base: the parent merged with a merge commit.
+    pub tip_on_base: bool,
+    /// The base already holds the parent's changes, also after a squash merge.
+    pub changes_on_base: bool,
+    /// The parent's tip is an ancestor of the head: the branch still carries its commits.
+    pub tip_on_head: bool,
+    /// A `restack` rebase of the child's own commits stops on a conflict.
+    pub conflict: bool,
+}
+
+impl ParentFacts {
+    /// The parent's change is on the base.
+    pub fn merged(&self) -> bool {
+        self.tip_on_base || self.changes_on_base || (self.run && self.ticket_on_base)
+    }
+}
+
+/// What the gate does with a pull request of a run that started on a parent branch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GateOutcome {
+    /// The run's own commits are judged as for any pull request.
+    Pass,
+    /// The parent run's ticket is not on the base: the parent is not merged.
+    ParentOpen,
+    /// The branch still carries the parent's commits, and the base does not hold that tip.
+    Restack,
+}
+
+impl GateOutcome {
+    /// The vector name of the outcome.
+    pub fn name(self) -> &'static str {
+        match self {
+            GateOutcome::Pass => "pass",
+            GateOutcome::ParentOpen => "parent-open",
+            GateOutcome::Restack => "restack",
+        }
+    }
+}
+
+/// The gate's rule for a run that started on a parent branch. The patch id check still runs:
+/// a child whose diff holds more than its own commits has a different patch id.
+pub fn gate_outcome(facts: &ParentFacts) -> GateOutcome {
+    if facts.run && !facts.ticket_on_base {
+        GateOutcome::ParentOpen
+    } else if facts.tip_on_head && !facts.tip_on_base {
+        GateOutcome::Restack
+    } else {
+        GateOutcome::Pass
+    }
+}
+
+/// What `restack` does with a run that started on a parent branch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestackOutcome {
+    /// The branch no longer carries the parent's commits: nothing to move.
+    UpToDate,
+    /// The parent's change is not on the default branch yet.
+    ParentOpen,
+    /// The rebase of the child's own commits conflicts: the certificate cannot carry.
+    NewRound,
+    /// The child's own commits now start at the tip of the default branch.
+    Restacked,
+}
+
+impl RestackOutcome {
+    /// The vector name of the outcome.
+    pub fn name(self) -> &'static str {
+        match self {
+            RestackOutcome::UpToDate => "up-to-date",
+            RestackOutcome::ParentOpen => "parent-open",
+            RestackOutcome::NewRound => "new-round",
+            RestackOutcome::Restacked => "restacked",
+        }
+    }
+}
+
+/// The rule of `restack`, where the base is the newest tip of origin's default branch.
+pub fn restack_outcome(facts: &ParentFacts) -> RestackOutcome {
+    if !facts.tip_on_head {
+        RestackOutcome::UpToDate
+    } else if !facts.merged() {
+        RestackOutcome::ParentOpen
+    } else if facts.conflict {
+        RestackOutcome::NewRound
+    } else {
+        RestackOutcome::Restacked
+    }
+}
+
+/// The finding for a run that started on a parent branch, or `None` when the gate judges it as
+/// any other run. A ticket without `links.stack.base` started on the default branch.
+pub(crate) fn parent_finding(
+    top: &std::path::Path,
+    base: &str,
+    head: &str,
+    ticket: &serde_json::Value,
+) -> Result<Option<String>, adlc_evidence::Error> {
+    let stack = &ticket["links"]["stack"];
+    let Some(tip) = stack["base"].as_str() else {
+        return Ok(None);
+    };
+    let branch = stack["branch"].as_str().unwrap_or("the parent branch");
+    let parent = stack["parent"].as_str();
+    // A tip that this clone does not hold cannot be on the base or the head.
+    let Ok(tip) = crate::git::resolve(top, tip) else {
+        return Ok(None);
+    };
+    let ticket_on_base = match parent {
+        Some(parent) => {
+            let listed = crate::git::text(
+                top,
+                &["ls-tree", "--name-only", base, "--", ".adlc/changes/"],
+            )?;
+            let names: Vec<&str> = listed
+                .lines()
+                .filter_map(|line| line.strip_prefix(".adlc/changes/"))
+                .collect();
+            !adlc_evidence::run_folder::matches(parent, names).is_empty()
+        }
+        None => false,
+    };
+    let facts = ParentFacts {
+        run: parent.is_some(),
+        ticket_on_base,
+        tip_on_base: crate::git::is_ancestor(top, &tip, base)?,
+        changes_on_base: false,
+        tip_on_head: crate::git::is_ancestor(top, &tip, head)?,
+        conflict: false,
+    };
+    Ok(match gate_outcome(&facts) {
+        GateOutcome::Pass => None,
+        GateOutcome::ParentOpen => Some(format!(
+            "The run started on the parent run {} of branch `{branch}`, and that run's ticket is not on the base; merge the parent pull request first, then run adlc-next restack on this branch.",
+            crate::report::name(parent.unwrap_or_default())
+        )),
+        GateOutcome::Restack => Some(format!(
+            "The pull request still carries the commits of its parent branch `{branch}`; merge the parent pull request first, then run adlc-next restack on this branch."
+        )),
+    })
+}

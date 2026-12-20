@@ -45,6 +45,141 @@ pub struct RunSignals {
     /// The run whose ticket the branch carried at `start` (§3, "The stack parent").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stack_parent: Option<String>,
+    /// The unmerged parent branch that the run started on, with its tip (§3, "The stack base").
+    /// The tip is then the run base.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack_base: Option<StackBase>,
+}
+
+/// The unmerged parent branch of a run and the tip that the run started from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StackBase {
+    /// The parent branch name, without `refs/heads/`.
+    pub branch: String,
+    /// The parent's tip at `start`.
+    pub tip: String,
+}
+
+/// The stack base of the run in `dir` while the branch at `head` still carries the parent's
+/// commits. After `restack`, the tip is no longer in the head's history, and the run is judged
+/// from origin's default branch again.
+pub(crate) fn active_stack(top: &Path, dir: &Path, head: &str) -> Option<StackBase> {
+    let stack = load(dir).ok()??.stack_base?;
+    let out = adlc_evidence::git_output(
+        reader(top)
+            .ok()?
+            .args(["merge-base", "--is-ancestor", &stack.tip, head]),
+        &[],
+    )
+    .ok()?;
+    out.status.success().then_some(stack)
+}
+
+/// The tip of `branch`: the local branch, else origin's branch of that name.
+pub(crate) fn branch_tip(top: &Path, branch: &str) -> Result<Option<String>, Refusal> {
+    for reference in [
+        format!("refs/heads/{branch}"),
+        format!("refs/remotes/origin/{branch}"),
+    ] {
+        let out = adlc_evidence::git_output(
+            reader(top)?.args([
+                "rev-parse",
+                "--verify",
+                "-q",
+                "--end-of-options",
+                &format!("{reference}^{{commit}}"),
+            ]),
+            &[],
+        )
+        .map_err(start_read_failure)?;
+        let oid = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        if out.status.success() && !oid.is_empty() {
+            return Ok(Some(oid));
+        }
+    }
+    Ok(None)
+}
+
+fn is_ancestor(top: &Path, ancestor: &str, descendant: &str) -> Result<bool, Refusal> {
+    let out = adlc_evidence::git_output(
+        reader(top)?.args(["merge-base", "--is-ancestor", ancestor, descendant]),
+        &[],
+    )
+    .map_err(start_read_failure)?;
+    match out.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(start_read_failure(git_stderr("merge-base", &out.stderr))),
+    }
+}
+
+/// The stack base of a new run (§3, "The stack base"). `parent` is the branch that the owner
+/// named with `start --parent`. Without it, a branch that carries a parent run's ticket stacks
+/// on that run's branch when this clone knows the branch. `merge` is the merge base with
+/// origin's default branch.
+fn stack_base(
+    repo: &Repo,
+    run: &str,
+    parent: Option<&str>,
+    merge: &str,
+    head: &str,
+) -> Result<Option<StackBase>, Refusal> {
+    let top = &repo.top;
+    if let Some(branch) = parent {
+        let valid = adlc_evidence::git_output(
+            reader(top)?.args(["check-ref-format", "--branch", branch]),
+            &[],
+        )
+        .map_err(start_read_failure)?;
+        let Some(tip) = branch_tip(top, branch)?.filter(|_| valid.status.success()) else {
+            return Err(Refusal::new(
+                "stack-parent-unknown",
+                format!(
+                    "start --parent names `{branch}`, but no local or origin branch has that name."
+                ),
+                "Fetch the parent branch or check its name, then call start --parent again.",
+            ));
+        };
+        if !is_ancestor(top, &tip, head)? {
+            return Err(Refusal::new(
+                "stack-parent-not-ancestor",
+                format!("The tip of `{branch}` is not in the history of HEAD."),
+                format!(
+                    "Create the run branch from `{branch}`, for example with `git switch -c <new branch> {branch}`, then call start --parent {branch} again."
+                ),
+            ));
+        }
+        if is_ancestor(top, &tip, merge)? {
+            return Err(Refusal::new(
+                "stack-parent-merged",
+                format!("The tip of `{branch}` is already on origin's default branch."),
+                "Call start without --parent.",
+            ));
+        }
+        return Ok(Some(StackBase {
+            branch: branch.to_owned(),
+            tip,
+        }));
+    }
+    let Some(parent_run) = stack_parent(top, merge, head, run)? else {
+        return Ok(None);
+    };
+    // Only a parent run that this clone holds names its branch.
+    let Some(branch) =
+        state::load_from_dir(&state::run_dir(&repo.common_dir, &parent_run), &parent_run)
+            .ok()
+            .and_then(|parent| parent.branch)
+    else {
+        return Ok(None);
+    };
+    let Some(tip) = branch_tip(top, &branch)? else {
+        return Ok(None);
+    };
+    if !is_ancestor(top, &tip, head)? || is_ancestor(top, &tip, merge)? {
+        return Ok(None);
+    }
+    Ok(Some(StackBase { branch, tip }))
 }
 fn failure(error: impl std::fmt::Display) -> Refusal {
     Refusal::new(
@@ -1953,6 +2088,7 @@ pub(crate) fn start(
     announce: &mut dyn FnMut(ReplyBudget),
     harness: Option<&harness_judge::HarnessJudge>,
     before_publish: impl FnOnce(&mut dyn FnMut(ReplyBudget)) -> Result<(), Refusal>,
+    parent: Option<&str>,
 ) -> Result<Option<String>, Refusal> {
     // Custom and stub tables remain fixed lifecycle fixtures.
     if !table.signal_driven() {
@@ -1961,18 +2097,33 @@ pub(crate) fn start(
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let text = config(&repo.top).map_err(config_error)?;
     let start_head = head(&repo.top)?;
-    let (base, base_ref) = if let Some(work) = &st.retroactive {
+    let (base, base_ref, merge, stack) = if let Some(work) = &st.retroactive {
+        let base = work["base"].as_str().map(str::to_string);
         (
-            work["base"].as_str().map(str::to_string),
+            base.clone(),
             Some(crate::retroactive::local::BASE_REF.into()),
+            base,
+            None,
         )
     } else {
         match start_head.as_deref() {
             Some(head) => {
-                let (base, reference) = run_base(&repo.top, head)?;
-                (Some(base), Some(reference))
+                let (merge, reference) = run_base(&repo.top, head)?;
+                // A run on an unmerged parent branch starts from the parent's tip.
+                let stack = stack_base(repo, &st.run, parent, &merge, head)?;
+                let base = stack
+                    .as_ref()
+                    .map_or_else(|| merge.clone(), |s| s.tip.clone());
+                (Some(base), Some(reference), Some(merge), stack)
             }
-            None => (None, None),
+            None if parent.is_some() => {
+                return Err(Refusal::new(
+                    "stack-parent-unknown",
+                    "start --parent needs a branch with a first commit.",
+                    "Create the run branch from the parent branch, then call start --parent again.",
+                ));
+            }
+            None => (None, None, None, None),
         }
     };
     let base_text = base_config(&repo.top, base.as_deref())?;
@@ -2098,8 +2249,8 @@ pub(crate) fn start(
             "Give the eval request a change that adds a plan step, such as a behavior change, or run it as a real run.",
         ));
     }
-    let stack_parent = match (&st.retroactive, &base, &start_head) {
-        (None, Some(base), Some(head)) => stack_parent(&repo.top, base, head, &st.run)?,
+    let stack_parent = match (&st.retroactive, &merge, &start_head) {
+        (None, Some(merge), Some(head)) => stack_parent(&repo.top, merge, head, &st.run)?,
         _ => None,
     };
     st.signal_base = Some(SignalBase {
@@ -2118,6 +2269,7 @@ pub(crate) fn start(
         retracted: vec![],
         outside_facts,
         stack_parent,
+        stack_base: stack,
     };
     crate::engine::check_start_git_deadline(adlc_evidence::git_deadline().is_some())?;
     save(&dir, &run, st)?;
@@ -3615,6 +3767,9 @@ pub(crate) fn after_with_eval(
         }
         if st.retroactive.is_none() {
             baseline["stackParent"] = json!(run.stack_parent);
+            if let Some(stack) = &run.stack_base {
+                baseline["stackBase"] = json!({"branch": stack.branch, "tip": stack.tip});
+            }
         }
         let fields = run_fields(&run, st, Some(&baseline));
         let steps: Vec<String> =

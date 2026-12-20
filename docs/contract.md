@@ -191,6 +191,28 @@ A stacked run starts on a branch that already carries another run's committed ti
   replaced.
 - A retroactive run keeps `links.stack.parent: null`.
 
+#### The stack base
+
+A **parent branch** is a branch that is not merged into origin's default branch yet, and that a run starts on. The
+run's **stack base** is that branch and its tip at `start`. The tip is then the run base, so the run certifies only
+its own commits.
+
+- `start --parent <branch>` names the parent branch. Naming it is the owner's confirmation, also for a branch that no
+  run made (§7.2, "Start on an unmerged parent branch").
+- Without `--parent`, a run whose stack parent's run state is in this clone stacks on that run's branch.
+  - The branch tip must be in the history of HEAD, and not in the history of origin's default branch.
+  - Otherwise the run starts from origin's default branch, as before.
+- The core writes the stack base into `links.stack` with the stack parent: `branch` is the branch name, and `base` is
+  the tip. A run without a stack base has neither field.
+
+| Run part | Range while the branch carries the parent's commits | Range after `restack` |
+|---|---|---|
+| Statements and their patch ids | Parent tip to HEAD | Merge base with origin's default branch to HEAD |
+| Signals, review and mutation | Run base (the parent tip) to HEAD | Run base (the parent tip) to HEAD |
+| Pull request base | The parent branch | Origin's default branch |
+
+The run reads its config from the run base, the parent's tip.
+
 #### Retroactive mode in the ticket
 
 A retroactive run uses `request.source.kind: "retroactive"`.
@@ -6742,7 +6764,9 @@ After a `done` that leaves `review` open, or `second-opinion` when the run has n
 
 1. pushes `refs/heads/<run branch>` to HEAD, fast-forward only, by the publication rules of §9.3;
 2. reuses the open pull request of the branch, when the host has one;
-3. else opens a draft pull request against origin's default branch, with an interim title and description.
+3. else opens a draft pull request against origin's default branch, with an interim title and description. A run
+   with a stack base (§3, "The stack base") opens it against the parent branch while HEAD still carries the parent's
+   tip. The `pull-request` instruction then names `gh pr create --base <parent branch>` the same way.
 
 The interim title is the plan title. The interim description says that review still runs, and links the spec at the
 pushed commit. No model writes either one.
@@ -11828,6 +11852,49 @@ The core deletes a ref only if both hold:
 
 The core never deletes refs on origin. If origin is configured, the refusal names the refs that a push may have left
 there.
+
+#### Start on an unmerged parent branch
+
+`start --parent <branch> <request>` starts a run on a parent branch that is not merged yet (§3, "The stack base").
+
+- The core does not check the parent branch's commits as unchecked commits. They are the parent's work.
+- The parent's tip becomes the run base. Statements, review, signals, mutation and patch ids cover only the commits
+  after it.
+- `--parent` needs a request.
+
+The core refuses `start --parent` in these cases:
+
+| Refusal | Cause |
+|---|---|
+| `stack-parent-unknown` | No local branch and no origin branch has the name, or the name is not a valid branch name |
+| `stack-parent-not-ancestor` | The tip of the parent branch is not in the history of HEAD |
+| `stack-parent-merged` | The tip of the parent branch is already in the history of origin's default branch |
+
+#### Restack after the parent merged: `restack`
+
+`adlc-next restack` moves the run's own commits onto origin's default branch after the parent merged. A person runs
+it in the checkout of the run's branch. The run can be open or closed.
+
+1. The core fetches origin's default branch, as `rebase` does.
+2. The core decides by the rule in the table below.
+3. On `restacked`, the core runs `git rebase --onto <default tip> <parent tip> <branch>`.
+4. The core pushes the branch with a lease on the old head, and points the open pull request at the default branch.
+   A failed push or retarget is a note in the reply with the command to run.
+
+The parent's change is on the default branch when one of these holds:
+
+- the parent's tip is in the history of the default branch;
+- a merge of the parent's tip into the default branch leaves its tree as it is, as after a squash merge;
+- the parent is a run, and the default branch holds that run's folder.
+
+| Outcome | Cause | Result |
+|---|---|---|
+| `up-to-date` | HEAD no longer carries the parent's tip | Nothing moves |
+| `parent-open` | The parent's change is not on the default branch | Refusal `restack-parent-open` |
+| `new-round` | The rebase stops on a conflict | The core aborts the rebase. Refusal `restack-conflict`: the patch changes, so the certificate cannot carry |
+| `restacked` | The rebase has no conflict | The patch id stays the same, so the certificate still matches |
+
+[Stacked-base vectors](../conformance/vectors/gate/stacked-base.jsonl) pin the outcomes.
 
 #### Move a run onto a newer base: `rebase`
 
@@ -23570,6 +23637,20 @@ judges that run as before and adds no line.
 
 [Stack vectors](../conformance/vectors/gate/stack.jsonl) pin the choice. [Gate scenarios](../crates/adlc-gate/tests/it/stack.rs)
 pin the report.
+
+#### Runs on a parent branch
+
+A run with `links.stack.base` started on an unmerged parent branch (§3, "The stack base"). Its statements certify the
+commits after the parent's tip. The gate passes such a run only after its parent merged.
+
+| Case | Finding |
+|---|---|
+| `links.stack.parent` names a run, and the base has no run folder of that run | The parent is not merged: merge it first, then run `adlc-next restack` |
+| The head carries the parent's tip, and the base does not | The pull request still carries the parent's commits: merge the parent first, then run `adlc-next restack` |
+
+The patch id check still runs. A pull request whose diff holds more than the run's own commits has a different patch
+id. A tip that the clone does not hold adds no finding.
+[Stacked-base vectors](../conformance/vectors/gate/stacked-base.jsonl) pin the rule.
 ## 11. Packs
 
 ### 11.1 Language pack

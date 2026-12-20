@@ -909,6 +909,26 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             print_reply(&verb, &reply, force_json);
             return Ok(if reply["ok"] == true { 0 } else { 1 });
         }
+        "restack" => {
+            if explicit_session || run_id.is_some() || !rest.is_empty() {
+                return Err(usage(
+                    "restack takes no arguments. Run adlc-next restack in the checkout of the run's branch.",
+                ));
+            }
+            let result = (|| {
+                if eval.is_some() {
+                    return Err(crate::refusal::Refusal::new(
+                        "restack-eval",
+                        "An eval run cannot restack.",
+                        "Stop the eval run and start a new one on the current default branch.",
+                    ));
+                }
+                crate::restack::run(&cwd)
+            })();
+            let reply = result.unwrap_or_else(|refusal| refusal.to_json());
+            println!("{reply}");
+            return Ok(if reply["ok"] == true { 0 } else { 1 });
+        }
         "move" => {
             if explicit_session {
                 return Err(usage(
@@ -1248,6 +1268,17 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                         return Err(usage(
                             "start --context-file needs the path of a file that holds the context.",
                         ));
+                    }
+                    // The unmerged parent branch to stack the run on (contract §7.2, "Start on
+                    // an unmerged parent branch"). Naming it is the owner's confirmation.
+                    [flag, branch, more @ ..]
+                        if flag == "--parent" && request.get("parent").is_none() =>
+                    {
+                        request["parent"] = json!(branch);
+                        more
+                    }
+                    [flag] if flag == "--parent" => {
+                        return Err(usage("start --parent needs the name of the parent branch."));
                     }
                     text => break text,
                 };

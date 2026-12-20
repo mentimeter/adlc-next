@@ -1650,6 +1650,20 @@ pub const SPECS: &[Spec] = &[
         check: stack,
     },
     Spec {
+        file: "gate/stacked-base.jsonl",
+        id_prefix: "stacked-base.",
+        fields: &[
+            req("parent", Ty::OneOf(&["run", "plain"])),
+            req("ticketOnBase", Ty::Bool),
+            req("tipOnBase", Ty::Bool),
+            req("changesOnBase", Ty::Bool),
+            req("tipOnHead", Ty::Bool),
+            req("conflict", Ty::Bool),
+            req("expect", Ty::Obj),
+        ],
+        check: stacked_base,
+    },
+    Spec {
         file: "gate/publication.jsonl",
         id_prefix: "publication.",
         fields: &[
@@ -4321,6 +4335,23 @@ fn base_move(v: &Value) -> Result<(), String> {
         )?;
     }
     Ok(())
+}
+
+fn stacked_base(v: &Value) -> Result<(), String> {
+    if v["parent"] == "plain" && v["ticketOnBase"] == true {
+        return Err("a plain parent branch has no ticket on the base".into());
+    }
+    check_fields(
+        &v["expect"],
+        &[
+            req("gate", Ty::OneOf(&["pass", "parent-open", "restack"])),
+            req(
+                "restack",
+                Ty::OneOf(&["up-to-date", "parent-open", "new-round", "restacked"]),
+            ),
+        ],
+        "expect",
+    )
 }
 
 fn stack(v: &Value) -> Result<(), String> {

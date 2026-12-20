@@ -303,6 +303,15 @@ fn new_run_dir(common_dir: &Path, top: &Path) -> Result<(String, PathBuf), Refus
     ))
 }
 
+/// The stand-in for "no unchecked commits" on a start with `--parent`.
+fn no_retroactive_with_parent() -> Refusal {
+    Refusal::new(
+        "no-retroactive",
+        "The run starts on a parent branch, so the core does not check the branch's earlier commits.",
+        "Call start --parent <branch> <request>.",
+    )
+}
+
 impl Engine {
     /// `start`, where a config key that this core does not know says that the core is older than
     /// the repository (contract §7.1, "A core older than the repository").
@@ -493,6 +502,28 @@ impl Engine {
                 ));
             }
         };
+        // The unmerged parent branch that the owner named with `start --parent` (contract §7.2,
+        // "Start on an unmerged parent branch"). Naming it confirms that the run stacks on it.
+        let parent = match obj.get("parent") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(branch))
+                if !branch.trim().is_empty() && !branch.starts_with('-') =>
+            {
+                Some(branch.trim().to_owned())
+            }
+            Some(_) => {
+                return Err(bad_request(
+                    "`parent` must be the name of a branch.",
+                    "Pass the parent branch name, or omit it.",
+                ));
+            }
+        };
+        if parent.is_some() && request.is_none() {
+            return Err(bad_request(
+                "start --parent needs a request.",
+                "Call start --parent <branch> <request>.",
+            ));
+        }
         // The agent's summary of the chat, kept apart from the owner's words (contract §7.2,
         // "The start context").
         let context = crate::start_context::parse(obj.get(crate::start_context::FIELD))?;
@@ -870,7 +901,12 @@ impl Engine {
                 Err(refusal) => worktree_notice = Some(refusal.message),
             }
         }
-        let work = crate::retroactive::local::gather(repo);
+        // The parent branch's commits are the parent's work, not unchecked commits of this run.
+        let work = if parent.is_some() {
+            Err(no_retroactive_with_parent())
+        } else {
+            crate::retroactive::local::gather(repo)
+        };
         if pr_head.is_none()
             && approved_work.is_none()
             && let Ok(work) = &work
@@ -1063,7 +1099,7 @@ impl Engine {
         // baseline, later checks use the strict rule (#509).
         let ignore_baseline =
             ignore_baseline.or_else(|| crate::ignore_baseline::current(repo).ok());
-        let mut retroactive = if merged_here {
+        let mut retroactive = if merged_here || parent.is_some() {
             None
         } else {
             match crate::retroactive::local::gather(repo) {
@@ -1394,6 +1430,7 @@ impl Engine {
                     announce(ReplyBudget::Publication(HOST_REPLY_LIMIT));
                     Ok(())
                 },
+                parent.as_deref(),
             )?;
             check_start_git_deadline(phased)?;
             self.probe(&mut st, repo);
