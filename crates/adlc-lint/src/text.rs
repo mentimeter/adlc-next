@@ -1,5 +1,36 @@
 use crate::{Input, LintError, report::Hit, rules::Rule};
 use regex::bytes::{Regex, RegexBuilder};
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
+/// The most regexes that [`compiled`] keeps. The rules of a repository hold far fewer.
+const KEPT_MAX: usize = 4096;
+
+/// `source` compiled as a rule regex. A process keeps each regex that it compiled, because
+/// every request loads the same rules again. A regex is the same for the same source and mode.
+fn compiled(source: &str, multiline: bool) -> Result<Regex, regex::Error> {
+    type Kept = HashMap<(String, bool), Regex>;
+    static KEPT: OnceLock<Mutex<Kept>> = OnceLock::new();
+    let kept = || {
+        KEPT.get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    if let Some(regex) = kept().get(&(source.to_owned(), multiline)) {
+        return Ok(regex.clone());
+    }
+    let regex = RegexBuilder::new(source)
+        .multi_line(multiline)
+        .crlf(multiline)
+        .size_limit(1 << 20)
+        .build()?;
+    let mut kept = kept();
+    if kept.len() >= KEPT_MAX {
+        kept.clear();
+    }
+    kept.insert((source.to_owned(), multiline), regex.clone());
+    Ok(regex)
+}
 
 pub(crate) struct Compiled {
     patterns: Vec<Regex>,
@@ -13,12 +44,7 @@ pub(crate) struct Compiled {
 impl Compiled {
     pub fn new(rule: &Rule) -> Result<Self, LintError> {
         let compile = |source: &str, multiline: bool| {
-            RegexBuilder::new(source)
-                .multi_line(multiline)
-                .crlf(multiline)
-                .size_limit(1 << 20)
-                .build()
-                .map_err(|e| rule.error(format!("invalid regex: {e}")))
+            compiled(source, multiline).map_err(|e| rule.error(format!("invalid regex: {e}")))
         };
         let optional =
             |source: &Option<String>| source.as_ref().map(|s| compile(s, false)).transpose();
