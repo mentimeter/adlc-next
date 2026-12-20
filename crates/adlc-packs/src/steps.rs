@@ -3433,6 +3433,22 @@ fn narrow_for_ci(
     if config::ci_checks(ctx.top, config::At::Run(ctx.run_dir))?.is_none() {
         return Ok(selected);
     }
+    // Rule 8 ran test.command only for files that change no test result by themselves.
+    // CI runs the broad tests, so `build` runs the entries of the other files.
+    let selected = if selected.paths.is_none() && !selected.partial.is_empty() {
+        let mut partial = selected.partial.into_iter();
+        let first = partial.next().expect("one kept entry");
+        config::SelectedTest {
+            command: first.command,
+            paths: Some(first.paths),
+            more: partial.collect(),
+            uncovered: Vec::new(),
+            partial: Vec::new(),
+            derived: first.derived,
+        }
+    } else {
+        selected
+    };
     let packs = manifest::builtin()?;
     let data = test_data_at_run_base(ctx)?;
     let mut tests: Vec<String> = changed
@@ -3982,6 +3998,7 @@ fn selected_from_plan(
             })
             .collect(),
         uncovered: Vec::new(),
+        partial: Vec::new(),
         derived: deterministic,
     })
 }
