@@ -65,10 +65,13 @@ pub(crate) fn for_step(dir: &Path, open: usize) -> Option<&'static str> {
 mod tests {
     use super::{Return, line};
 
+    /// The previous phase, the current phase, the step, why the run returned, and the line.
+    type Row<'a> = (Option<u8>, u8, &'a str, Return, Option<&'a str>);
+
     #[test]
     fn each_phase_move_has_its_line() {
         use Return::{Findings, MergeResolution};
-        let rows: &[(Option<u8>, u8, &str, Return, Option<&str>)] = &[
+        let rows: &[Row<'_>] = &[
             (
                 None,
                 1,
