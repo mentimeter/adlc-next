@@ -88,7 +88,13 @@ pub const HARNESS_READ_TOOLS: &[(&str, &str)] = &[
     ("claude-code", "ToolSearch"),
     ("claude-code", "ReadNotifications"),
     ("claude-code", "Monitor"),
+    ("opencode", "openchamber"),
+    ("opencode", "openchamber_notify"),
 ];
+
+/// The actions of OpenChamber's `openchamber` tool that only schedule a wake-up of this
+/// session or read its waits.
+const OPENCHAMBER_WAIT_ACTIONS: &[&str] = &["wait.start", "wait.list", "wait.stop"];
 
 /// Whether `tool` is a read-only harness tool of `harness`, called with arguments of its
 /// exact shape. Any other shape is read as an unmapped tool.
@@ -124,6 +130,30 @@ pub fn is_harness_read_tool(harness: &str, tool: &str, args: &Value) -> bool {
                     _ => false,
                 })
         }
+        // A wait wakes only this session. Every other action keeps the unlisted-tool rule.
+        "openchamber" => {
+            object
+                .get("action")
+                .and_then(Value::as_str)
+                .is_some_and(|action| OPENCHAMBER_WAIT_ACTIONS.contains(&action))
+                && object.iter().all(|(key, value)| match key.as_str() {
+                    "action" => true,
+                    "parameters" => value.is_object(),
+                    _ => false,
+                })
+        }
+        // A notification shows a title and a body to the person.
+        "openchamber_notify" => object.iter().all(|(key, value)| match key.as_str() {
+            "action" => value.as_str() == Some("notify.send"),
+            "parameters" => value.as_object().is_some_and(|parameters| {
+                parameters.iter().all(|(key, value)| match key.as_str() {
+                    "title" | "body" => value.is_string(),
+                    "showWhenFocused" => value.is_boolean(),
+                    _ => false,
+                })
+            }),
+            _ => false,
+        }),
         _ => false,
     }
 }

@@ -750,6 +750,17 @@ pub(crate) fn applied_mutant(dir: &Path) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// The OpenChamber wait of a `next` reply while a `done` call runs (contract §8, "Harness read
+/// tools"): a timer for the mutants left, else for 5 minutes. A wait only wakes this session.
+pub(crate) fn openchamber_wait(check: &Value) -> String {
+    let minutes = check["mutants"]["leftMs"]
+        .as_u64()
+        .map_or(5, |ms| ms.div_ceil(60_000).clamp(1, 1440));
+    format!(
+        " In OpenChamber, to wake this session when it ends, call the openchamber tool with action wait.start and parameters {{\"source\":\"timer\",\"args\":{{\"minutes\":{minutes}}}}}, then end your turn; do not poll."
+    )
+}
+
 /// The nudge of a turn end while a `done` call for `step` runs. It never asks for `done` or a
 /// commit. While a mutant is applied, it names the file and says that the core restores it.
 pub(crate) fn nudge(step: &str, mutant: Option<&str>) -> String {
@@ -2541,5 +2552,42 @@ mod tests {
         assert!(without.starts_with("A done call for step `mutation` is still running."));
         assert!(!without.contains("commit"), "{without}");
         assert!(!without.contains("Call adlc_next with action done when"));
+    }
+
+    #[test]
+    fn the_openchamber_wait_lasts_for_the_mutants_left() {
+        // The running check, and the minutes of the wait.
+        for (check, minutes) in [
+            (json!({"step":"build"}), 5),
+            (
+                json!({"step":"mutation","mutants":{"completed":1,"total":9,"leftMs":61_000}}),
+                2,
+            ),
+            (
+                json!({"step":"mutation","mutants":{"completed":8,"total":9,"leftMs":1}}),
+                1,
+            ),
+            (
+                json!({"step":"mutation","mutants":{"leftMs":u64::MAX}}),
+                1440,
+            ),
+        ] {
+            let text = openchamber_wait(&check);
+            assert!(text.contains("action wait.start"), "{text}");
+            let args: Value = serde_json::from_str(
+                text.split("parameters ")
+                    .nth(1)
+                    .unwrap()
+                    .split(", then")
+                    .next()
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                args,
+                json!({"source":"timer","args":{"minutes":minutes}}),
+                "{check}"
+            );
+        }
     }
 }
