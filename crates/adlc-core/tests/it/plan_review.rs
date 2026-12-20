@@ -1078,7 +1078,7 @@ fn off_keeps_the_approval_packet() {
               "label": "Change"
             }
           ],
-          "question": "Approve this plan? Export rows\n\nKeep exported rows readable.\n\nDone when:\n- Rows are exported.\n- Empty input works.\n\nWhat changes:\n- `src/**`\n\n[See full spec](<repo>/.adlc/changes/<folder>/spec.md)"
+          "question": "Approve this plan? Export rows\n\nKeep exported rows readable.\n\nDone when:\n- Rows are exported.\n- Empty input works.\n\nCan change any file under `src`.\n\n[See full spec](<repo>/.adlc/changes/<folder>/spec.md)"
         }
       ]
     },

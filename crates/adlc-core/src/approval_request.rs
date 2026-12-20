@@ -712,51 +712,145 @@ mod tests {
     }
 
     #[test]
-    fn what_changes_lists_and_links_the_change_itself() {
-        let entry = |text: &str| text.to_string();
-        let left_out = |entry: &str| support_file(entry);
-        let link = |entry: &str| {
-            (!entry.contains('*') && entry != "src/new.rs")
-                .then(|| format!("https://example.test/{entry}"))
+    fn scope_line_reads_each_case() {
+        let numbered = |prefix: &str, n: usize, suffix: &str| -> Vec<String> {
+            (0..n).map(|i| format!("{prefix}{i}{suffix}")).collect()
         };
-        let many: Vec<String> = (0..30).map(|n| format!("src/file{n}.rs")).collect();
-        let many_text = std::iter::once("What changes:".to_string())
-            .chain(
-                many.iter()
-                    .map(|path| format!("- [`{path}`](https://example.test/{path})")),
-            )
-            .collect::<Vec<_>>()
-            .join("\n");
-        let cases = [
+        let named = |list: &[&str]| -> Vec<String> { list.iter().map(|e| e.to_string()).collect() };
+        let dash = "applications/dashboard/src/";
+        let cases: Vec<(Vec<String>, Option<&str>)> = vec![
             (vec![], None),
             (
-                vec![entry("src/export.rs"), entry("docs/**"), entry("src/new.rs")],
-                Some(
-                    "What changes:\n- [`src/export.rs`](https://example.test/src/export.rs)\n- `docs/**`\n- `src/new.rs`"
-                        .to_string(),
-                ),
+                named(&["applications/dashboard/src/components/ViewModeSwitcher.tsx"]),
+                Some("Changes `ViewModeSwitcher.tsx` in `applications/dashboard`."),
             ),
-            (vec![entry(".")], Some("What changes:\n- the whole repository".to_string())),
             (
-                vec![
-                    entry("src/export.rs"),
-                    entry("src/export.test.ts"),
-                    entry("src/Button.stories.tsx"),
-                    entry("src/__snapshots__/a.snap"),
-                ],
+                named(&[
+                    "applications/dashboard/src/ViewModeSwitcher.tsx",
+                    "applications/dashboard/src/ViewModeSwitcher.test.tsx",
+                    "applications/dashboard/src/ViewModeSwitcher.stories.tsx",
+                ]),
                 Some(
-                    "What changes:\n- [`src/export.rs`](https://example.test/src/export.rs)\n- and 3 test or support file entries, not listed"
-                        .to_string(),
+                    "Changes `ViewModeSwitcher.tsx` in `applications/dashboard`, plus 1 test and 1 story.",
                 ),
             ),
             (
-                vec![entry("tests/rows.rs")],
-                Some("What changes:\n- and 1 test or support file entry, not listed".to_string()),
+                [
+                    numbered(dash, 3, ".tsx"),
+                    numbered(dash, 5, ".test.tsx"),
+                    numbered(dash, 2, ".stories.tsx"),
+                    numbered(dash, 1, ".snap"),
+                ]
+                .concat(),
+                Some(
+                    "Changes 3 files in `applications/dashboard`, plus 5 tests, 2 stories and 1 snapshot.",
+                ),
             ),
-            (many, Some(many_text)),
+            (
+                [
+                    numbered(dash, 8, ".tsx"),
+                    numbered("packages/ui/Button", 3, ".tsx"),
+                    numbered("docs/guide", 1, ".md"),
+                    numbered(dash, 6, ".test.tsx"),
+                    numbered(dash, 4, ".stories.tsx"),
+                    numbered("applications/dashboard/src/__mocks__/m", 2, ".ts"),
+                    numbered("applications/dashboard/src/__fixtures__/f", 1, ".json"),
+                ]
+                .concat(),
+                Some(
+                    "Changes 12 files in 3 areas: `applications/dashboard` (8), `packages/ui` (3) and `docs` (1), plus 6 tests, 4 stories, 2 mocks and 1 fixture.",
+                ),
+            ),
+            (
+                [
+                    numbered(dash, 8, ".tsx"),
+                    numbered("packages/ui/Button", 5, ".tsx"),
+                    numbered("applications/editor/src/a", 3, ".tsx"),
+                    numbered("docs/guide", 2, ".md"),
+                    numbered("tools/run", 1, ".sh"),
+                    numbered(dash, 9, ".test.tsx"),
+                ]
+                .concat(),
+                Some(
+                    "Changes 19 files in 5 areas: `applications/dashboard` (8), `packages/ui` (5), `applications/editor` (3) and 2 more areas, plus 9 tests.",
+                ),
+            ),
+            (
+                [
+                    numbered(dash, 4, ".test.tsx"),
+                    numbered(dash, 2, ".stories.tsx"),
+                ]
+                .concat(),
+                Some("Changes 4 tests and 2 stories, no product code."),
+            ),
+            (
+                named(&[
+                    "applications/dashboard/src/**",
+                    "applications/dashboard/src/**/*.test.tsx",
+                    "applications/dashboard/src/**/*.stories.tsx",
+                ]),
+                Some(
+                    "Can change any file under `applications/dashboard/src`, plus its tests and stories.",
+                ),
+            ),
+            (
+                named(&["src/**", "ui/**/*.stories.tsx"]),
+                Some("Can change any file under `src`, plus any story under `ui`."),
+            ),
+            (
+                named(&["src/**", "src/**/*.test.ts", "ui/**/*.stories.tsx"]),
+                Some("Can change any file under `src`, plus its tests and any story under `ui`."),
+            ),
+            (
+                named(&["tools/*.sh", "src/**", "docs/**"]),
+                Some("Can change any file under `docs`, `src` and `tools`."),
+            ),
+            (
+                named(&["src/**", "Cargo.toml", "docs/a.md"]),
+                Some("Can change any file under `src` and 2 other files."),
+            ),
+            (
+                named(&["**/*.rs"]),
+                Some("Can change any file under `the repository root`."),
+            ),
+            (
+                named(&[".", "src/a.rs", "docs/**", "src/a.test.ts"]),
+                Some("Can change any file in the repository."),
+            ),
+            (
+                named(&["src/engine/run.rs", "src/__tests__/__snapshots__/a.snap"]),
+                Some("Changes `run.rs` in `src/engine`, plus 1 test."),
+            ),
+            (
+                named(&["src/engine/run.rs", "src/__fixtures__/rows.json"]),
+                Some("Changes `run.rs` in `src/engine`, plus 1 fixture."),
+            ),
+            (
+                named(&["Cargo.toml"]),
+                Some("Changes `Cargo.toml` in `the repository root`."),
+            ),
+            (named(&["src/main.rs"]), Some("Changes `main.rs` in `src`.")),
+            (
+                named(&["src/a.rs", "src/b.rs", "docs/a.md", "docs/b.md"]),
+                Some("Changes 4 files in 2 areas: `docs` (2) and `src` (2)."),
+            ),
+            (
+                numbered("src/file", 200, ".rs"),
+                Some("Changes 200 files in `src`."),
+            ),
+            (
+                (0..200).map(|n| format!("area{n}/x/f.rs")).collect(),
+                Some(
+                    "Changes 200 files in 200 areas: `area0/x` (1), `area1/x` (1), `area10/x` (1) and 197 more areas.",
+                ),
+            ),
         ];
         for (scope, expected) in cases {
-            assert_eq!(what_changes(&scope, left_out, link), expected, "{scope:?}");
+            let line = scope_line(&scope, support_file);
+            assert_eq!(line.as_deref(), expected, "{scope:?}");
+            if let Some(line) = line {
+                assert!(!line.contains('\n') && line.len() < 240, "{line}");
+            }
         }
     }
 
