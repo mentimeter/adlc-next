@@ -16,7 +16,8 @@ const crate = (name: string, deps: string[], library = "", tests: Record<string,
 // A synthetic workspace with the shape of this one: a hub on top that builds the binary, a shared
 // middle crate, a leaf, an unrelated crate, test support that every crate uses as a dev dependency, and a crate
 // whose spec test module reads the committed run folders. adlc-core's beta module runs a Node test, and the
-// conformance library runs a Node driver.
+// conformance library runs a Node driver. leaf's support file includes a sibling file. pair has three targets:
+// one includes a module of `it` by a relative path, and one includes another module of `it` from an inline module.
 const workspace: Workspace = new Map([
   ["adlc-core", crate("adlc-core", ["middle", "leaf", "adlc-conformance"], "", {
     "tests/it/main.rs": "mod alpha;\nmod beta;\n#[path = \"../../../leaf/tests/support/repo.rs\"]\nmod fixture;\n",
@@ -24,12 +25,20 @@ const workspace: Workspace = new Map([
     "tests/it/beta.rs": 'run("adapters/opencode/test/plugin.test.mjs")',
   }, { it: ["alpha", "beta"] })],
   ["middle", crate("middle", ["leaf", "adlc-conformance"], "", { "tests/it/main.rs": "mod gamma;\n", "tests/it/gamma.rs": 'load("lint/rust.jsonl")' }, { it: ["gamma"] })],
-  ["leaf", crate("leaf", ["adlc-conformance"], 'include_str!("../../../packs/rust/pack.json")')],
+  ["leaf", crate("leaf", ["adlc-conformance"], 'include_str!("../../../packs/rust/pack.json")', {
+    "tests/support/repo.rs": '#[path = "command.rs"]\nmod command;\n',
+  })],
   ["other", crate("other", ["adlc-conformance"])],
   ["adlc-conformance", crate("adlc-conformance", [], 'vectors::load("adapter/serve.jsonl");\nnode("adapters/opencode/test/drive.mjs")')],
   ["adlc-ticket", crate("adlc-ticket", ["adlc-conformance"], "", {
     "tests/it/main.rs": "mod spec;\n", "tests/it/spec.rs": 'root.join("../../.adlc/changes")',
   }, { it: ["spec"] })],
+  ["pair", crate("pair", ["adlc-conformance"], "", {
+    "tests/it/main.rs": "mod delta;\nmod epsilon;\n",
+    "tests/it/delta.rs": 'read("docs/delta.md")',
+    "tests/more/main.rs": '#[path = "../it/delta.rs"]\nmod delta;\n',
+    "tests/nested/main.rs": 'mod inline {\n    #[path = "../../it/epsilon.rs"]\n    mod epsilon;\n}\n',
+  }, { it: ["delta", "epsilon"], more: [], nested: [] })],
 ]);
 // The scripts of that workspace. The Node test reads three helpers; the driver reads one. A test that no crate runs
 // reads one more helper, two helpers read each other, and a path that the Node test builds names no file.
@@ -85,6 +94,14 @@ const cases: [string, string[], string[] | null, string | null][] = [
   ["test support: every test of the crate", ["crates/middle/tests/support/mod.rs"], ["middle"], "package(=middle)"],
   ["a support file another crate includes: that crate's target too", ["crates/leaf/tests/support/repo.rs"], ["adlc-core", "leaf"],
     "binary_id(=adlc-core::it) | package(=leaf)"],
+  ["a test module that another target includes by a relative path: that target too", ["crates/pair/tests/it/delta.rs"], ["pair"],
+    "(binary_id(=pair::it) & test(/^delta::/)) | binary_id(=pair::more)"],
+  ["a doc that an included test module reads: each target that compiles the module", ["docs/delta.md"], ["pair"],
+    "(binary_id(=pair::it) & test(/^delta::/)) | binary_id(=pair::more)"],
+  ["a test module that a path in an inline module may name: the whole crate", ["crates/pair/tests/it/epsilon.rs"], ["pair"],
+    "package(=pair)"],
+  ["a file that a support file includes, which another crate includes: that crate's target too",
+    ["crates/leaf/tests/support/command.rs"], ["adlc-core", "leaf"], "binary_id(=adlc-core::it) | package(=leaf)"],
   ["a doc that one test module reads: that module", ["docs/contract.md"], ["adlc-core"], "(binary_id(=adlc-core::it) & test(/^alpha::/))"],
   ["a vector that one module names: it and the conformance tests", ["conformance/vectors/lint/rust.jsonl"], ["adlc-conformance", "middle"],
     "package(=adlc-conformance) | (binary_id(=middle::it) & test(/^gamma::/))"],
@@ -190,6 +207,7 @@ test("the workspace comes from each crate's manifest and Rust files", () => {
     write("crates/a/tests/it/two.rs", "use crate::helper::build;\n#[test]\nfn builds() { build(); }\n");
     write("crates/a/tests/it/helper.rs", "pub fn build() {}\n");
     write("crates/b/Cargo.toml", '[package]\nname = "pkg-b"\nautotests = false\n\n[[test]]\nname = "it"\npath = "tests/it/main.rs"\n');
+    write("crates/b/src/lib.rs", '#[cfg(all(test, unix))]\n#[path = "../tests/support/unit.rs"]\nmod unit;\n#[path = "../tests/support/shipped.rs"]\nmod shipped;\n');
     write("crates/c/Cargo.toml", '[package]\nname = "pkg-c"\n');
     mkdirSync(join(root, "crates", "not-a-crate"));
     const found = workspaceIn(root);
@@ -210,6 +228,9 @@ test("the workspace comes from each crate's manifest and Rust files", () => {
     assert.equal(plan("pull_request", ["docs/moved.md"], found).filter, "package(=pkg-a)");
     assert.equal(plan("pull_request", ["docs/loose.md"], found).filter, "package(=pkg-a)");
     assert.equal(plan("pull_request", ["docs/glossary.md"], found).rust, false);
+    // A library file that includes a test file under #[cfg(test)] runs its crate's tests; without it, the library changes.
+    assert.equal(plan("pull_request", ["crates/b/tests/support/unit.rs"], found).filter, "package(=pkg-b)");
+    assert.equal(plan("pull_request", ["crates/b/tests/support/shipped.rs"], found).filter, "package(=pkg-a) | package(=pkg-b)");
 
     write("crates/d/Cargo.toml", '[package]\nname = "pkg-d"\n\n[dependencies]\nx = { path = "../missing" }\n');
     assert.throws(() => workspaceIn(root), /no workspace crate/);
