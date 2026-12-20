@@ -78,6 +78,17 @@ pub struct BaseRun {
     /// The paths of `--scope`, when they selected a `test.scopes` command and not
     /// `test.command`. Such a run tested only that scope.
     pub paths: Option<Vec<String>>,
+    /// The failed tests by name, as the failed-test lines of the log name them. Empty for a
+    /// passed run. `None` when the core read no name, or the record is older than this field.
+    pub tests: Option<Vec<String>>,
+}
+
+/// The most failed test names that a record keeps.
+const TESTS_LIMIT: usize = 200;
+
+/// Whether `name` can stand in a record and inside backticks in a notice.
+fn test_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 512 && !name.chars().any(|ch| ch == '`' || ch.is_control())
 }
 
 /// Whether `path` can stand in a record and inside backticks in a notice.
@@ -103,6 +114,7 @@ impl BaseRun {
                 .collect::<Vec<_>>(),
             "needs_node": self.needs_node,
             "paths": self.paths,
+            "tests": self.tests,
         })
     }
 
@@ -162,6 +174,21 @@ impl BaseRun {
             ),
             _ => return None,
         };
+        // Older records have no `tests`: the core cannot say which tests failed.
+        let tests = match &value["tests"] {
+            Value::Null => None,
+            Value::Array(items) if items.len() <= TESTS_LIMIT => Some(
+                items
+                    .iter()
+                    .map(|item| {
+                        item.as_str()
+                            .filter(|name| test_name(name))
+                            .map(str::to_string)
+                    })
+                    .collect::<Option<Vec<_>>>()?,
+            ),
+            _ => return None,
+        };
         let command = value["command"].as_str()?;
         if command.is_empty() || command.len() > 1000 || command.chars().any(char::is_control) {
             return None;
@@ -180,6 +207,7 @@ impl BaseRun {
             packages,
             needs_node,
             paths,
+            tests,
         })
     }
 
@@ -189,6 +217,23 @@ impl BaseRun {
             (Outcome::Failed, Some(failed)) if !failed.is_empty() => Some(failed),
             _ => None,
         }
+    }
+
+    /// `, in tests `a`, `b`` for the failed tests that the record names, at most ten of them,
+    /// or nothing.
+    fn tests_text(&self) -> String {
+        const SHOWN: usize = 10;
+        let Some(tests) = self.tests.as_ref().filter(|tests| !tests.is_empty()) else {
+            return String::new();
+        };
+        let more = match tests.len().saturating_sub(SHOWN) {
+            0 => String::new(),
+            n => format!(" and {n} more"),
+        };
+        format!(
+            ", in tests {}{more}",
+            backticked(&tests[..tests.len().min(SHOWN)])
+        )
     }
 
     fn short_commit(&self) -> &str {
@@ -556,15 +601,28 @@ fn doctor_with_limit(
                 .is_some_and(|failed| failed.contains(target))
         })
         .collect();
-    // The message of a test that checks the Node version can stand far before the tail.
-    let needs_node = (outcome == Outcome::Failed)
-        .then(|| {
-            std::fs::read(&log).map_or_else(
-                |_| node_requirement(&ran.tail),
-                |bytes| node_requirement(&String::from_utf8_lossy(&bytes)),
-            )
-        })
-        .flatten();
+    // The message of a test that checks the Node version, and the failed-test lines, can
+    // stand far before the tail.
+    let full_log = (outcome == Outcome::Failed).then(|| {
+        std::fs::read(&log).map_or_else(
+            |_| ran.tail.clone(),
+            |bytes| String::from_utf8_lossy(&bytes).into_owned(),
+        )
+    });
+    let needs_node = full_log.as_deref().and_then(node_requirement);
+    let tests = match outcome {
+        Outcome::Passed => Some(Vec::new()),
+        Outcome::Failed => {
+            let names: Vec<String> =
+                adlc_packs::failed_tests::names(full_log.as_deref().unwrap_or(""))
+                    .into_iter()
+                    .filter(|name| test_name(name))
+                    .take(TESTS_LIMIT)
+                    .collect();
+            (!names.is_empty()).then_some(names)
+        }
+        Outcome::Stopped => None,
+    };
     let run = BaseRun {
         commit: head.git_commit,
         tree: head.git_tree,
@@ -576,6 +634,7 @@ fn doctor_with_limit(
         packages,
         needs_node,
         paths,
+        tests,
     };
     if let Err(error) = std::fs::create_dir_all(&dir)
         .and_then(|()| std::fs::write(&record, run.to_json().to_string()))
@@ -618,13 +677,15 @@ fn start_notice(run: &BaseRun) -> Option<String> {
         (Outcome::Passed, _) => return None,
         (Outcome::Failed, Some(failed)) => {
             format!(
-                "and test targets {} already failed",
-                run.targets_text(failed)
+                "and test targets {} already failed{}",
+                run.targets_text(failed),
+                run.tests_text()
             )
         }
         (Outcome::Failed, None) => format!(
-            "and it failed with exit code {}",
-            run.exit.unwrap_or_default()
+            "and it failed with exit code {}{}",
+            run.exit.unwrap_or_default(),
+            run.tests_text()
         ),
         (Outcome::Stopped, _) => {
             "and it stopped at its time limit or by a signal, so a build step can stop the same way"
@@ -641,33 +702,73 @@ fn start_notice(run: &BaseRun) -> Option<String> {
     ))
 }
 
-/// The handover's sentence for failed tests that the run did not write or change: whether
-/// the base test run of this run's base failed in the same tests.
-pub(crate) fn handover_text(run_dir: &Path, untouched: &[String]) -> String {
-    let Some(run) = for_run(run_dir) else {
-        return format!(
+/// What the base test run says about the failed tests of a `build` handover.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BaseEvidence {
+    /// The handover's sentences about the base test run.
+    pub(crate) text: String,
+    /// Whether the base test run of this run's exact base failed in each failed test, by
+    /// name and, when the build check named them, in the same test targets.
+    pub(crate) same_tests: bool,
+}
+
+impl BaseEvidence {
+    fn unknown(text: String) -> Self {
+        Self {
+            text,
+            same_tests: false,
+        }
+    }
+}
+
+/// The base test run of the run in `run_dir`: the run folder's copy, else the shared record
+/// when it ran on the run base's commit, such as one recorded after `start`. Otherwise the
+/// sentence that says why the core has none.
+fn evidence_run(run_dir: &Path) -> Result<BaseRun, String> {
+    if let Some(run) = for_run(run_dir) {
+        return Ok(run);
+    }
+    let base = adlc_packs::changes::base(run_dir).ok();
+    // The run folder is `<git common dir>/adlc-next/runs/<run>`.
+    let shared = run_dir
+        .parent()
+        .and_then(Path::parent)
+        .and_then(|dir| read(&dir.join(FILE)));
+    match (shared, base) {
+        (Some(run), Some(base)) if run.commit == base => Ok(run),
+        (Some(run), base) => {
+            let base = base.map_or_else(String::new, |base| {
+                format!(" ({})", base.get(..12).unwrap_or(&base))
+            });
+            Err(format!(
+                "The recorded base test run ran on {}, not on this run's base{base}, so the core cannot say whether these tests failed before the change. `adlc-next doctor {FLAG}` on the base branch records one for the next run.",
+                run.short_commit()
+            ))
+        }
+        (None, _) => Err(format!(
             "No base test run is recorded for this run's base, so the core cannot say whether these tests failed before the change. `adlc-next doctor {FLAG}` records one before the next run starts."
-        );
+        )),
+    }
+}
+
+/// The handover's evidence for failed tests that the run did not write or change: whether
+/// the base test run of this run's base failed in the same tests. `targets` are their
+/// integration test targets, and `tests` their names. A match of targets alone never counts
+/// as the same tests.
+pub(crate) fn handover_evidence(
+    run_dir: &Path,
+    targets: &[String],
+    tests: &[String],
+) -> BaseEvidence {
+    let run = match evidence_run(run_dir) {
+        Ok(run) => run,
+        Err(text) => return BaseEvidence::unknown(text),
     };
     let ran = format!(
         "The base test run before this run (`adlc-next doctor {FLAG}`, on {}, {})",
         run.short_commit(),
         took(run.seconds)
     );
-    let failed: &[String] = match (run.outcome, &run.failed) {
-        (Outcome::Stopped, _) => {
-            return format!(
-                "{ran} stopped before it ended, so the core cannot say whether these tests failed there."
-            );
-        }
-        (Outcome::Failed, None) => {
-            return format!(
-                "{ran} failed but named no failed test target, so the core cannot say whether these tests failed there."
-            );
-        }
-        (Outcome::Passed, _) => &[],
-        (Outcome::Failed, Some(failed)) => failed,
-    };
     // A run of one scope cannot say that a test did not fail: it may not have run it.
     let only_scope = run.paths.as_ref().map(|paths| {
         format!(
@@ -676,24 +777,100 @@ pub(crate) fn handover_text(run_dir: &Path, untouched: &[String]) -> String {
             backticked(paths)
         )
     });
-    // A failed unit test has no integration test target that the record can name.
-    if untouched.is_empty() {
-        if let Some(only_scope) = &only_scope
-            && run.outcome == Outcome::Passed
-        {
-            return format!("{ran} passed. {only_scope} these tests failed there.");
+    let not_there = "Something since the base, such as the change, can cause the failure.";
+    match run.outcome {
+        Outcome::Stopped => {
+            return BaseEvidence::unknown(format!(
+                "{ran} stopped before it ended, so the core cannot say whether these tests failed there."
+            ));
         }
-        return if run.outcome == Outcome::Passed {
-            format!(
-                "{ran} passed, so these tests did not fail there. Something since the base, such as the change, can cause the failure."
-            )
-        } else {
-            format!(
-                "{ran} failed, but its record names only failed integration test targets, so the core cannot say whether these tests failed there."
-            )
+        // A passed run names no failed test. With integration test targets, the text names
+        // them; a failed unit test has none.
+        Outcome::Passed => {
+            return BaseEvidence::unknown(match (&only_scope, targets.is_empty()) {
+                (Some(only_scope), true) => {
+                    format!("{ran} passed. {only_scope} these tests failed there.")
+                }
+                (Some(only_scope), false) => format!(
+                    "{ran} did not name {} as failed. {only_scope} they failed there.",
+                    backticked(targets)
+                ),
+                (None, true) => {
+                    format!("{ran} passed, so these tests did not fail there. {not_there}")
+                }
+                (None, false) => {
+                    format!("{ran} did not fail in {}. {not_there}", backticked(targets))
+                }
+            });
+        }
+        Outcome::Failed => {}
+    }
+    // Compare by name when both sides name their failed tests.
+    if let Some(base_tests) = run.tests.as_ref().filter(|_| !tests.is_empty()) {
+        let (before, new): (Vec<String>, Vec<String>) = tests
+            .iter()
+            .cloned()
+            .partition(|name| base_tests.contains(name));
+        if let Some(only_scope) = &only_scope
+            && !new.is_empty()
+        {
+            let failed_too = if before.is_empty() {
+                String::new()
+            } else {
+                format!(" It failed in {} too.", backticked(&before))
+            };
+            return BaseEvidence::unknown(format!(
+                "{ran} did not name {} as failed.{failed_too} {only_scope} they failed there.",
+                backticked(&new)
+            ));
+        }
+        // A test of the same name in another target is another test.
+        let other_targets: Vec<String> = targets
+            .iter()
+            .filter(|target| {
+                !run.failed
+                    .as_ref()
+                    .is_some_and(|failed| failed.contains(target))
+            })
+            .cloned()
+            .collect();
+        return match (before.is_empty(), new.is_empty()) {
+            (false, true) if other_targets.is_empty() => BaseEvidence {
+                text: format!(
+                    "{ran} failed in the same tests: {}. They failed before the change.",
+                    backticked(&before)
+                ),
+                same_tests: true,
+            },
+            (false, true) => BaseEvidence::unknown(format!(
+                "{ran} failed in tests of the same names, {}, but not in the test targets {}, so the core cannot say whether the same tests failed there.",
+                backticked(&before),
+                backticked(&other_targets)
+            )),
+            (false, false) => BaseEvidence::unknown(format!(
+                "{ran} failed in {} too, but not in {}. {not_there}",
+                backticked(&before),
+                backticked(&new)
+            )),
+            _ => BaseEvidence::unknown(format!(
+                "{ran} did not fail in {}. {not_there}",
+                backticked(&new)
+            )),
         };
     }
-    let (before, new): (Vec<String>, Vec<String>) = untouched
+    // Without names on both sides, only the targets can match, and they say less.
+    let Some(failed) = run.named_failures() else {
+        return BaseEvidence::unknown(format!(
+            "{ran} failed but named no failed test target, so the core cannot say whether these tests failed there."
+        ));
+    };
+    // A failed unit test has no integration test target that the record can name.
+    if targets.is_empty() {
+        return BaseEvidence::unknown(format!(
+            "{ran} failed, but its record names only failed integration test targets, so the core cannot say whether these tests failed there."
+        ));
+    }
+    let (before, new): (Vec<String>, Vec<String>) = targets
         .iter()
         .cloned()
         .partition(|target| failed.contains(target));
@@ -705,26 +882,24 @@ pub(crate) fn handover_text(run_dir: &Path, untouched: &[String]) -> String {
         } else {
             format!(" It failed in {} too.", backticked(&before))
         };
-        return format!(
+        return BaseEvidence::unknown(format!(
             "{ran} did not name {} as failed.{failed_too} {only_scope} they failed there.",
             backticked(&new)
-        );
+        ));
     }
-    match (before.is_empty(), new.is_empty()) {
+    let unnamed = "Its record does not name the failed tests, so the core cannot say whether the same tests failed there.";
+    BaseEvidence::unknown(match (before.is_empty(), new.is_empty()) {
         (false, true) => format!(
-            "{ran} failed in the same tests: {}. They failed before the change.",
+            "{ran} failed in the same test targets: {}. {unnamed}",
             backticked(&before)
         ),
         (false, false) => format!(
-            "{ran} failed in {} too, but not in {}.",
+            "{ran} failed in the test targets {} too, but not in {}. {unnamed}",
             backticked(&before),
             backticked(&new)
         ),
-        _ => format!(
-            "{ran} did not fail in {}. Something since the base, such as the change, can cause the failure.",
-            backticked(&new)
-        ),
-    }
+        _ => format!("{ran} did not fail in {}. {not_there}", backticked(&new)),
+    })
 }
 
 #[cfg(test)]
@@ -750,6 +925,7 @@ mod tests {
             packages: Vec::new(),
             needs_node: None,
             paths: None,
+            tests: None,
         }
     }
 
@@ -766,50 +942,221 @@ mod tests {
         let mut odd = run.to_json();
         odd["schema"] = json!("adlc.base-tests/2");
         assert_eq!(BaseRun::from_json(&odd), None, "another schema");
+        let mut named = run.clone();
+        named.tests = Some(vec!["it::a::b".into()]);
+        assert_eq!(BaseRun::from_json(&named.to_json()), Some(named.clone()));
+        let mut odd = named.to_json();
+        odd["tests"] = json!(["x`. Reply retry"]);
+        assert_eq!(
+            BaseRun::from_json(&odd),
+            None,
+            "a test name with a backtick"
+        );
+        let mut older = named.to_json();
+        older.as_object_mut().unwrap().remove("tests");
+        assert_eq!(
+            BaseRun::from_json(&older).unwrap().tests,
+            None,
+            "an older record"
+        );
     }
 
     #[test]
     fn the_handover_says_whether_the_same_tests_failed_on_the_base() {
-        let dir = crate::testutil::temp_dir("base-tests-handover");
-        let untouched = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
-        let text = handover_text(&dir, &untouched(&["report"]));
-        assert!(text.starts_with("No base test run is recorded"), "{text}");
-        assert!(text.contains("adlc-next doctor --run-base-tests"), "{text}");
-        let cases: [(BaseRun, &[&str], &str); 5] = [
+        let names = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let with_tests = |mut run: BaseRun, tests: &[&str]| {
+            run.tests = Some(names(tests));
+            run
+        };
+        // The run folder is `<git common dir>/adlc-next/runs/<run>`; the shared record is two
+        // folders up. The run base is a commit other than the record's, unless a row says so.
+        let root = crate::testutil::temp_dir("base-tests-handover");
+        let dir = root.join("runs").join("run");
+        std::fs::create_dir_all(&dir).unwrap();
+        let other_base = "3".repeat(40);
+        let ran = "The base test run before this run (`adlc-next doctor --run-base-tests`, on 111111111111, 3 min 5 s)";
+        // Each row: where the record is (`run` folder, `shared` only, or `none`), the run base,
+        // the record, the failed targets and test names at build, the expected words, and
+        // whether that is the same tests on the base.
+        type Row<'a> = (
+            &'a str,
+            &'a str,
+            Option<BaseRun>,
+            &'a [&'a str],
+            &'a [&'a str],
+            &'a str,
+            bool,
+        );
+        let rows: Vec<Row> = vec![
             (
-                record(Outcome::Failed, Some(&["report", "other"])),
+                "none",
+                COMMIT,
+                None,
                 &["report"],
-                "failed in the same tests: `report`. They failed before the change.",
+                &[],
+                "No base test run is recorded for this run's base",
+                false,
             ),
             (
-                record(Outcome::Failed, Some(&["report"])),
+                "shared",
+                &other_base,
+                Some(record(Outcome::Failed, Some(&["report"]))),
+                &["report"],
+                &["a::b"],
+                "The recorded base test run ran on 111111111111, not on this run's base (333333333333), so the core cannot say",
+                false,
+            ),
+            // A record that doctor wrote after start, on the run base's commit, still counts.
+            (
+                "shared",
+                COMMIT,
+                Some(with_tests(
+                    record(Outcome::Failed, Some(&["report"])),
+                    &["a::b"],
+                )),
+                &["report"],
+                &["a::b"],
+                "failed in the same tests: `a::b`. They failed before the change.",
+                true,
+            ),
+            (
+                "run",
+                &other_base,
+                Some(with_tests(
+                    record(Outcome::Failed, Some(&["report", "other"])),
+                    &["a::b", "c::d"],
+                )),
+                &["report"],
+                &["a::b"],
+                "failed in the same tests: `a::b`. They failed before the change.",
+                true,
+            ),
+            // Unit tests have no target: the names alone decide.
+            (
+                "run",
+                COMMIT,
+                Some(with_tests(
+                    record(Outcome::Failed, Some(&["report"])),
+                    &["lock::tests::free"],
+                )),
+                &[],
+                &["lock::tests::free"],
+                "failed in the same tests: `lock::tests::free`.",
+                true,
+            ),
+            (
+                "run",
+                COMMIT,
+                Some(with_tests(
+                    record(Outcome::Failed, Some(&["report"])),
+                    &["a::b"],
+                )),
+                &["lock"],
+                &["a::b"],
+                "failed in tests of the same names, `a::b`, but not in the test targets `lock`, so the core cannot say",
+                false,
+            ),
+            (
+                "run",
+                COMMIT,
+                Some(with_tests(
+                    record(Outcome::Failed, Some(&["report"])),
+                    &["a::b"],
+                )),
+                &["report"],
+                &["a::b", "a::c"],
+                "failed in `a::b` too, but not in `a::c`. Something since the base, such as the change, can cause the failure.",
+                false,
+            ),
+            // The same target failed, but another test in it: the change can cause this one.
+            (
+                "run",
+                COMMIT,
+                Some(with_tests(
+                    record(Outcome::Failed, Some(&["report"])),
+                    &["a::other"],
+                )),
+                &["report"],
+                &["a::b"],
+                "did not fail in `a::b`. Something since the base, such as the change, can cause the failure.",
+                false,
+            ),
+            // An older record names only targets: a target match is not the same test.
+            (
+                "run",
+                COMMIT,
+                Some(record(Outcome::Failed, Some(&["report", "other"]))),
+                &["report"],
+                &["a::b"],
+                "failed in the same test targets: `report`. Its record does not name the failed tests, so the core cannot say whether the same tests failed there.",
+                false,
+            ),
+            (
+                "run",
+                COMMIT,
+                Some(record(Outcome::Failed, Some(&["report"]))),
                 &["report", "lock"],
-                "failed in `report` too, but not in `lock`.",
+                &[],
+                "failed in the test targets `report` too, but not in `lock`.",
+                false,
             ),
             (
-                record(Outcome::Passed, Some(&[])),
+                "run",
+                COMMIT,
+                Some(record(Outcome::Passed, Some(&[]))),
                 &["report"],
+                &["a::b"],
                 "did not fail in `report`.",
+                false,
             ),
             (
-                record(Outcome::Failed, None),
+                "run",
+                COMMIT,
+                Some(record(Outcome::Failed, None)),
                 &["report"],
+                &[],
                 "named no failed test target, so the core cannot say",
+                false,
             ),
             (
-                record(Outcome::Stopped, None),
+                "run",
+                COMMIT,
+                Some(record(Outcome::Stopped, None)),
                 &["report"],
+                &["a::b"],
                 "stopped before it ended, so the core cannot say",
+                false,
             ),
         ];
-        for (run, failed, expected) in cases {
-            std::fs::write(dir.join(FILE), run.to_json().to_string()).unwrap();
-            let text = handover_text(&dir, &untouched(failed));
+        for (at, base, run, targets, tests, expected, same) in rows {
+            let _ = std::fs::remove_file(dir.join(FILE));
+            let _ = std::fs::remove_file(root.join(FILE));
+            std::fs::write(dir.join("base"), base).unwrap();
+            if let Some(run) = &run {
+                let path = if at == "run" {
+                    dir.join(FILE)
+                } else {
+                    root.join(FILE)
+                };
+                std::fs::write(path, run.to_json().to_string()).unwrap();
+            }
+            let evidence = handover_evidence(&dir, &names(targets), &names(tests));
             assert!(
-                text.starts_with("The base test run before this run (`adlc-next doctor --run-base-tests`, on 111111111111, 3 min 5 s)"),
-                "{text}"
+                evidence.text.contains(expected),
+                "{expected}: {}",
+                evidence.text
             );
-            assert!(text.contains(expected), "{expected}: {text}");
+            assert_eq!(evidence.same_tests, same, "{expected}");
+            assert!(!evidence.text.contains("machine"), "{}", evidence.text);
+            if at == "run" || same {
+                assert!(evidence.text.starts_with(ran), "{}", evidence.text);
+            } else {
+                assert!(
+                    evidence.text.contains("adlc-next doctor --run-base-tests"),
+                    "{}",
+                    evidence.text
+                );
+            }
         }
     }
 
@@ -948,7 +1295,7 @@ mod tests {
         let (top, repo) = repo_with(
             "base-tests-doctor",
             "./cargo test --no-fail-fast",
-            "#!/bin/sh\necho ran >> runs.txt\necho 'test result: FAILED. 0 passed; 1 failed'\necho 'error: 1 target failed:'\necho '    `--test report`'\nexit 101\n",
+            "#!/bin/sh\necho ran >> runs.txt\necho 'test outside::fails ... FAILED'\necho 'test result: FAILED. 0 passed; 1 failed'\necho 'error: 1 target failed:'\necho '    `--test report`'\nexit 101\n",
         );
         let lines = doctor_lines(&repo, Duration::from_secs(60));
         assert_eq!(lines.len(), 2, "{lines:?}");
@@ -976,6 +1323,7 @@ mod tests {
         assert_eq!(run.outcome, Outcome::Failed);
         assert_eq!(run.exit, Some(101));
         assert_eq!(run.failed, Some(vec!["report".to_string()]));
+        assert_eq!(run.tests, Some(vec!["outside::fails".to_string()]));
         let head = adlc_evidence::subject(&repo.top, "HEAD", None).unwrap();
         assert_eq!((run.commit, run.tree), (head.git_commit, head.git_tree));
 
@@ -991,7 +1339,7 @@ mod tests {
         adlc_packs::changes::record_base(&repo.top, &run_dir).unwrap();
         let notice = adopt(&repo, &run_dir).unwrap();
         assert!(
-            notice.contains("test targets `report` already failed"),
+            notice.contains("test targets `report` already failed, in tests `outside::fails`"),
             "{notice}"
         );
         assert_eq!(
@@ -1158,14 +1506,14 @@ mod tests {
         let run_dir = crate::testutil::temp_dir("base-tests-scoped-run");
         adlc_packs::changes::record_base(&repo.top, &run_dir).unwrap();
         assert_eq!(adopt(&repo, &run_dir), None, "a pass adds no notice");
-        let text = handover_text(&run_dir, &["outside".into()]);
+        let text = handover_evidence(&run_dir, &["outside".into()], &[]).text;
         assert!(
             text.contains("did not name `outside` as failed.")
                 && text.contains("so the core cannot say whether they failed there."),
             "{text}"
         );
         assert!(!text.contains("did not fail"), "{text}");
-        let text = handover_text(&run_dir, &[]);
+        let text = handover_evidence(&run_dir, &[], &[]).text;
         assert!(
             text.contains("so the core cannot say whether these tests failed there."),
             "{text}"

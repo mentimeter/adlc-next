@@ -3263,13 +3263,11 @@ The question `handover-build`:
 
 - names the untouched targets and tests, says that they are tests that this run did not write or change and that they
   are outside the change, and shows the report;
-- says whether the base test run of the run base failed in the same targets ("The base test run"), or that no base
-  test run is recorded;
-- for failed unit tests only, says that a passed base test run did not fail in them, and that a failed one cannot
-  tell, because its record names only integration test targets;
-- recommends `retry`, with the reason that load or setup on this machine can cause such a failure and that a retry
-  skips no check. The core asks only after such tests failed again on their rerun alone, when the pack could name
-  them ("`build`: a failed test command");
+- says what the base test run shows about the same tests, by the table of "The base test run";
+- recommends `stop` only when that table says that the same tests failed before the change. The reason says that a
+  retry runs them again on the same base, so they fail the same way until a fix reaches the run. Otherwise it
+  recommends nothing and names no cause. The core asks only after such tests failed again on their rerun alone,
+  when the pack could name them ("`build`: a failed test command");
 - says that no answer skips a check: `build` passes only when its test command and every done-when check pass;
 - tells the owner to fix the test on the base branch in a separate pull request, or to fix the machine or its setup
   when that is the cause;
@@ -3345,13 +3343,31 @@ the change").
 - The record also holds `needs_node`: the Node major version from a `needs Node <n> or newer` line in the log of a
   failed run, or `null`. The notices then say that the cause can be the Node version on this machine and not the
   code, and name the version.
+- The record also holds `tests`: the failed tests by name, as the failed-test lines of the log name them ("The failed
+  tests of a step"), at most 200. It is `[]` for a passed run, and `null` when the core read no name or the run
+  stopped. A record without `tests` reads as one whose tests are not known.
 - `start` copies that record into the run folder when its tree is the tree of the run base. Any other record stays
   out of the run.
-- When the copied run did not pass, `start` adds a notice. It names the command, how long it took, and the failed
-  targets, or that the run stopped at its time limit. It tells the agent to tell the owner before build work.
-- The `build` handover of "A test outside the change fails" reads the run folder's copy. It says which failed targets
-  also failed in the base test run, and which did not. When the base test run named no target or stopped, it says
-  that the core cannot tell. With no copy, it says that no base test run is recorded and names the doctor flag.
+- When the copied run did not pass, `start` adds a notice. It names the command, how long it took, the failed
+  targets and at most ten failed tests, or that the run stopped at its time limit. It tells the agent to tell the
+  owner before build work.
+- The `build` handover of "A test outside the change fails" reads the run folder's copy. Without one, it reads the
+  shared record when that record ran on the run base's commit, such as one recorded after `start`. It says one of
+  these:
+
+  | Evidence | The handover says |
+  | --- | --- |
+  | Each failed test failed in the base test run by name, and each failed target is a failed target there | The same tests failed before the change. |
+  | The same names failed there, but in another target | The core cannot say whether the same tests failed. |
+  | Some or none of the failed tests failed there by name | Which ones did, and that something since the base, such as the change, can cause the failure. |
+  | One side names no tests: only the targets match | The same targets failed, and the record does not name the tests, so the core cannot say whether the same tests failed. |
+  | The base test run passed | The tests did not fail there, and the change can cause the failure. |
+  | The base test run named no target and no test, or stopped | The core cannot tell. |
+  | The shared record ran on another commit | It names that commit and the run base, and that the core cannot tell. |
+  | No record | No base test run is recorded, and the doctor flag. |
+
+- A failed unit test has no target. For such tests, the names alone decide.
+- The handover never names a cause, such as this machine, that the record does not show.
 - The record also holds `paths`: the `--scope` paths when they selected a `test.scopes` command, or `null` for a
   whole run. The handover of a run with `paths` never says that a test did not fail there: it names the command and
   says that the core cannot tell, because that command may not have run the test.
