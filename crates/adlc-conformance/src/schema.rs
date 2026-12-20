@@ -1772,6 +1772,30 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "evidence/resolution.jsonl",
+        id_prefix: "resolution.",
+        fields: &[
+            req("kind", Ty::OneOf(&["merge", "rebase"])),
+            req("file", Ty::NonEmptyStr),
+            req("base", Ty::Str),
+            req("change", Ty::Str),
+            req("main", Ty::Str),
+            opt("resolved", Ty::Str),
+            opt("changeFiles", Ty::Obj),
+            opt("edits", Ty::Obj),
+            req(
+                "expect",
+                Ty::OneOf(&["mechanical", "edited", "outside", "none"]),
+            ),
+        ],
+        check: |v| {
+            if (v["expect"] == "none") != v.get("resolved").is_none() {
+                return Err("only a clean case (expect none) leaves out resolved".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "lint/*.jsonl",
         id_prefix: "",
         fields: &[
@@ -2966,6 +2990,7 @@ pub const SPECS: &[Spec] = &[
                     "mixed-eval-chain",
                     "bad-waiver",
                     "bad-feedback-round",
+                    "bad-resolution",
                     "bad-base-move",
                 ]),
             ),

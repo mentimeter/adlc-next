@@ -26,6 +26,7 @@ mod planted;
 mod policy_actor;
 mod publication;
 mod publication_probe;
+mod resolution;
 mod sign;
 mod trusted_writes;
 mod usage_close;
