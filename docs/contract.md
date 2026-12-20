@@ -14992,7 +14992,8 @@ the subagent works. A turn end of that kind is not a reminder.
 
 The core keeps a wait record apart from run state, in `dispatch-wait.json` in the run folder. It covers every role:
 
-- Each packet with a `dispatch` records the offer: the step, the role and the holder. The same offer keeps its record.
+- Each packet with a `dispatch` records the offer: the step, the role and the holder. A related-test selection refusal
+  with a `dispatch` also records its judge offer. The same offer keeps its record.
 - The holder's first allowed `task` or `subagent` call after the offer issues the dispatch and starts the wait.
 - While a saved counted refusal is open at the step, the holder's allowed `task` or `subagent` call also starts a wait
   for the open step, with no offer. It starts a new wait unless the holder's wait for the step is still outstanding.
@@ -15007,7 +15008,8 @@ The dispatch is outstanding at a turn end of the holder when all of these hold:
   [`dispatch_wait.rs`](../crates/adlc-core/src/dispatch_wait.rs));
 - the step's output file is not there yet, when the step names one (see the table below);
 - no session that the holder started reported a turn end since the dispatch call (see below);
-- no planner or builder dispatch record exists. While one exists, the rules for a running planner or builder apply.
+- no planner or builder dispatch record exists, unless the wait record is for a related-test selection judge. An
+  outstanding selection judge takes precedence over the planner or builder record.
 
 How each step with a dispatch sees the return:
 
@@ -15035,6 +15037,9 @@ While the dispatch is outstanding, a turn end of the holder adds no try and spen
 The dispatch returns when its output file appears, or when a session that the holder started reports a turn end. The
 holder's next turn end then clears the record and starts a new reminder count for the step.
 
+- A related-test selection reply for the current request also marks the judge returned, even when the reply is invalid.
+  A turn end of the builder or its child is not the return of the main agent's selection judge. A later judge call after
+  a return or after the limit starts a new wait.
 - A session counts as started by the holder when the holder is on its parent chain. The chain is the parents that
   `tool-before` and `usage` recorded, or the `parentSession` that the `turn-ended` request names and that parent's
   recorded chain.
@@ -23783,14 +23788,18 @@ only`.
 - The agent calls `done` again with the reply under the packet id in `judgeReplies`. On the command line,
   `done --judge-reply <id>=<file>` reads the reply from a file.
 - While the request waits, the step packet dispatches no builder. Its instruction says that a selection is pending.
-- A builder or planner subagent that holds the run cannot start a subagent. When its `done` gets a `judge-dispatch`
-  refusal with a `dispatch` for the open step, and the refusal leaves the run as it was, the core keeps the dispatch
+  A refused `done` does not offer a builder. A builder whose packet says to return gets no turn-end reminder.
+- A builder or planner subagent that holds the run cannot start a subagent. This includes a subagent that adopts the run
+  with the `done` call. When its `done` gets a `judge-dispatch` refusal with a `dispatch` for the open step, and the
+  refusal leaves the run as it was, the core keeps the dispatch and the subagent's session
   in `judge-handback.json` in the run folder. The refusal then has no `dispatch`, and its next action tells the
   subagent to return to the main agent. The subagent's packet tells it to return too. The main agent's next packet,
   while the run waits for the agent with no open question, holds the kept `dispatch`. Its instruction names the
   dispatch's role, tells the agent to dispatch the packet's `dispatch`, repeats the refusal's next action, and tells
-  the agent not to dispatch a builder or ask the owner. A `done` of the main agent removes the kept dispatch. This
-  holds for each such refusal of a subagent holder, the diff judge's too. A dispatch that comes after the step passed,
+  the agent not to dispatch a builder or ask the owner. A `done` of the main agent removes the kept dispatch. While
+  selection waits, the file keeps the subagent's session so a late turn end does not look like the judge's return. An
+  accepted selection removes the file. The hand-back holds for each such refusal of a subagent holder, the diff
+  judge's too. A dispatch that comes after the step passed,
   such as the model approver's, stays in the reply. When the core cannot save the kept dispatch, the refusal keeps it.
 
 **Narrowed commands.** `narrowedCommands` in the request lists, for each selected scope command, the command that

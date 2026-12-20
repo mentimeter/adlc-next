@@ -135,10 +135,13 @@ pub fn select<T>(
         }
     };
     if let Some(reply) = replies.get(&pending.id) {
+        // A reply proves the judge returned, including on harnesses without child turn ends.
+        let _ = crate::dispatch_wait::mark_role_returned(run_dir, binding.position, "judge");
         if reply.len() <= REPLY_LIMIT && !reply.trim().is_empty() {
             match validate(reply) {
                 Ok(plan) => {
                     std::fs::remove_file(&path).map_err(io_error)?;
+                    clear_handback(run_dir, false);
                     return Ok(plan);
                 }
                 Err(reason) => return Err(request(&pending, &path, dispatch, Some(&reason))),
@@ -202,12 +205,20 @@ struct Handback {
     position: usize,
     dispatch: Value,
     next: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    holder: Option<String>,
 }
 
 /// Turns a `judge-dispatch` refusal for a subagent holder into a hand-back: the refusal keeps
 /// no dispatch and tells the subagent to return. The dispatch waits in the run folder for the
 /// main agent. It adds no try, as every `judge-dispatch` refusal.
-pub(crate) fn hand_back(run_dir: &Path, step: &str, position: usize, refusal: &mut Refusal) {
+pub(crate) fn hand_back(
+    run_dir: &Path,
+    step: &str,
+    position: usize,
+    holder: &str,
+    refusal: &mut Refusal,
+) {
     let Some(dispatch) = refusal.dispatch.take() else {
         return;
     };
@@ -216,6 +227,7 @@ pub(crate) fn hand_back(run_dir: &Path, step: &str, position: usize, refusal: &m
         position,
         dispatch: *dispatch,
         next: refusal.next.clone(),
+        holder: Some(holder.to_owned()),
     };
     if crate::state::save_json_atomic(run_dir, HANDBACK_FILE, &saved).is_err() {
         // Nothing keeps it for the main agent, so the refusal keeps it as it was.
@@ -229,11 +241,21 @@ pub(crate) fn hand_back(run_dir: &Path, step: &str, position: usize, refusal: &m
     );
 }
 
-/// The kept judge dispatch of the open step, and the instruction for the main agent.
-pub(crate) fn handed_back(run_dir: &Path, step: &str, position: usize) -> Option<(Value, String)> {
+fn read_handback(run_dir: &Path, step: &str, position: usize) -> Option<Handback> {
     let bytes = std::fs::read(run_dir.join(HANDBACK_FILE)).ok()?;
     let saved: Handback = serde_json::from_slice(&bytes).ok()?;
-    (saved.step == step && saved.position == position && saved.dispatch.is_object()).then(|| {
+    (saved.step == step && saved.position == position).then_some(saved)
+}
+
+/// The subagent that handed this dispatch back, including one whose adoption rolled back.
+pub(crate) fn handback_holder(run_dir: &Path, step: &str, position: usize) -> Option<String> {
+    read_handback(run_dir, step, position)?.holder
+}
+
+/// The kept judge dispatch of the open step, and the instruction for the main agent.
+pub(crate) fn handed_back(run_dir: &Path, step: &str, position: usize) -> Option<(Value, String)> {
+    let saved = read_handback(run_dir, step, position)?;
+    saved.dispatch.is_object().then(|| {
         let role = saved.dispatch["role"].as_str().unwrap_or("judge").to_owned();
         (
             saved.dispatch,
@@ -245,7 +267,17 @@ pub(crate) fn handed_back(run_dir: &Path, step: &str, position: usize) -> Option
     })
 }
 
-/// Removes the kept judge dispatch. The main agent's `done` asks the judge again itself.
-pub(crate) fn clear_handback(run_dir: &Path) {
-    let _ = std::fs::remove_file(run_dir.join(HANDBACK_FILE));
+/// Removes the kept dispatch. While selection waits, keep its holder to identify late turn ends.
+pub(crate) fn clear_handback(run_dir: &Path, keep_holder: bool) {
+    let path = run_dir.join(HANDBACK_FILE);
+    if keep_holder
+        && let Ok(bytes) = std::fs::read(&path)
+        && let Ok(mut saved) = serde_json::from_slice::<Handback>(&bytes)
+        && saved.holder.is_some()
+    {
+        saved.dispatch = Value::Null;
+        let _ = crate::state::save_json_atomic(run_dir, HANDBACK_FILE, &saved);
+        return;
+    }
+    let _ = std::fs::remove_file(path);
 }

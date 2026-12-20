@@ -745,7 +745,13 @@ impl Engine {
         if reply["decision"] == "allow" && matches!(tool, "task" | "subagent") {
             for run in runs.governing_runs() {
                 let dir = state::run_dir(&repo.common_dir, &run.run);
-                let _ = crate::dispatch_state::record_holder_start(&dir, session, tool);
+                let selecting = self.open_step(run, repo).is_some_and(|step| {
+                    crate::related_handoff::pending(&dir, step.id, run.open).unwrap_or(false)
+                        && crate::dispatch_wait::has_role(&dir, run.open, step.id, "judge")
+                });
+                if !selecting {
+                    let _ = crate::dispatch_state::record_holder_start(&dir, session, tool);
+                }
                 // A pre-review reviewer call counts while mutation runs (contract §6,
                 // "`mutation`: pre-review").
                 let _ = adlc_review::pre_review::record_call(&dir, &args.to_string());
@@ -994,6 +1000,9 @@ impl Engine {
         let Some(step) = self.open_step(st, repo) else {
             return;
         };
+        if crate::related_handoff::pending(dir, step.id, st.open).unwrap_or(false) {
+            return;
+        }
         let Some(hook) = step.dispatch else {
             return;
         };

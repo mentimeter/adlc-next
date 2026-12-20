@@ -138,7 +138,7 @@ pub(crate) fn clear_for_open(dir: &Path, open: usize) -> io::Result<()> {
 }
 
 /// The holder's allowed subagent call issues the offered dispatch. Only the
-/// first call starts the wait window; for a `fixer`, a call after a return,
+/// first call starts the wait window; for a `fixer` or `judge`, a call after a return,
 /// past the wait limit, or after a future-dated call time starts a new window.
 /// Returns the step and the role of the holder's offer, for each such call.
 pub(crate) fn record_issue(
@@ -154,12 +154,12 @@ pub(crate) fn record_issue(
         return Ok(None);
     }
     let offer = (wait.step.clone(), wait.role.clone());
-    let rearm_fixer = wait.role == "fixer"
+    let rearm = matches!(wait.role.as_str(), "fixer" | "judge")
         && (wait.returned
             || wait
                 .issued_at
                 .is_some_and(|issued| !within_window(issued, now)));
-    if wait.issued_at.is_none() || rearm_fixer {
+    if wait.issued_at.is_none() || rearm {
         wait.issued_at = Some(now);
         wait.returned = false;
         wait.told = false;
@@ -242,13 +242,44 @@ pub(crate) fn record_turn_end(
             if wait.issued_at.is_some()
                 && wait.holder != session
                 && !wait.returned
-                && started_by(common_dir, session, parent, &wait.holder) =>
+                && started_by(common_dir, session, parent, &wait.holder)
+                && !related_builder_return(dir, common_dir, session, parent, &wait) =>
         {
             wait.returned = true;
             write(dir, &wait)
         }
         _ => Ok(()),
     }
+}
+
+/// A late builder turn end is not the return of the main agent's selection judge.
+fn related_builder_return(
+    dir: &Path,
+    common_dir: &Path,
+    session: &str,
+    parent: Option<&str>,
+    wait: &Wait,
+) -> bool {
+    if wait.role != "judge"
+        || !crate::related_handoff::pending(dir, &wait.step, wait.open).unwrap_or(false)
+    {
+        return false;
+    }
+    let handed_back_by = crate::related_handoff::handback_holder(dir, &wait.step, wait.open);
+    if handed_back_by.as_deref().is_some_and(|builder| {
+        builder != wait.holder && started_by(common_dir, session, parent, builder)
+    }) {
+        return true;
+    }
+    let Some(run) = dir.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let Ok(st) = crate::state::load(common_dir, run) else {
+        return false;
+    };
+    st.builder.as_deref().is_some_and(|builder| {
+        builder != wait.holder && started_by(common_dir, session, parent, builder)
+    })
 }
 
 /// Whether `holder` started `session`, directly or through its recorded ancestors.
@@ -284,6 +315,11 @@ pub(crate) fn outstanding(
                 .as_deref()
                 .is_some_and(|path| top.join(path).exists())
     })
+}
+
+/// Whether the record is for this role at the open step, including a returned or expired call.
+pub(crate) fn has_role(dir: &Path, open: usize, step: &str, role: &str) -> bool {
+    read(dir).is_some_and(|wait| wait.open == open && wait.step == step && wait.role == role)
 }
 
 /// Classifies the record for a turn end of `session` at the open step.
