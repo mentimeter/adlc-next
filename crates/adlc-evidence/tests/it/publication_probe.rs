@@ -144,10 +144,14 @@ fn refused_publication_names_the_refused_ref_family() {
 /// A `git daemon` that serves one bare repository whose `pre-receive` hook
 /// refuses `refs/adlc/*`. Publication disables the hooks of a local remote, so
 /// only a network remote runs the hook, like a hosting server or git proxy.
+///
+/// `git daemon` runs the program `git-daemon` as its own child. The daemon
+/// writes its pid to `pid_file`, so `Drop` can stop it and not only `git`.
 #[cfg(unix)]
 struct Daemon {
     child: std::process::Child,
     url: String,
+    pid_file: std::path::PathBuf,
 }
 
 #[cfg(unix)]
@@ -159,6 +163,7 @@ impl Daemon {
             0o755,
         );
         let base = remote.parent().unwrap();
+        let pid_file = base.join("git-daemon.pid");
         // Another process can take the free port before the daemon binds it.
         // Then the daemon exits, and the next attempt picks a new port.
         let mut daemon = None;
@@ -168,6 +173,8 @@ impl Daemon {
                 .local_addr()
                 .unwrap()
                 .port();
+            // A pid from an earlier attempt must never name this daemon.
+            let _ = std::fs::remove_file(&pid_file);
             let child = adlc_conformance::test_env::git()
                 .args([
                     "daemon",
@@ -177,6 +184,7 @@ impl Daemon {
                     "--listen=127.0.0.1",
                     &format!("--port={port}"),
                     &format!("--base-path={}", base.display()),
+                    &format!("--pid-file={}", pid_file.display()),
                 ])
                 .arg(base)
                 .stdout(std::process::Stdio::null())
@@ -187,7 +195,11 @@ impl Daemon {
                 "git://127.0.0.1:{port}/{}",
                 remote.file_name().unwrap().to_str().unwrap()
             );
-            let mut started = Self { child, url };
+            let mut started = Self {
+                child,
+                url,
+                pid_file: pid_file.clone(),
+            };
             let ready = std::time::Instant::now() + std::time::Duration::from_secs(30);
             let up = loop {
                 if output(&repo.0, &["ls-remote", &started.url], b"")
@@ -221,13 +233,53 @@ impl Daemon {
         git(&repo.0, &["remote", "set-url", "origin", &daemon.url]);
         Some(daemon)
     }
+
+    /// The pid of the `git-daemon` process, which is not the pid of `git`.
+    fn pid(&self) -> Option<u32> {
+        std::fs::read_to_string(&self.pid_file)
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    }
+}
+
+/// Whether a process with `pid` exists. `kill -0` sends no signal; it only
+/// checks the pid, without `unsafe` code.
+#[cfg(unix)]
+fn alive(pid: u32) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 #[cfg(unix)]
 impl Drop for Daemon {
+    /// Stops `git-daemon` first, so that `git` reaps it and exits. A kill of
+    /// `git` alone leaves `git-daemon` running, with the port and every file
+    /// descriptor that it inherited.
     fn drop(&mut self) {
+        let daemon = self.pid();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        if let Some(pid) = daemon {
+            let _ = std::process::Command::new("kill")
+                .arg(pid.to_string())
+                .stderr(std::process::Stdio::null())
+                .status();
+            while self.child.try_wait().is_ok_and(|exit| exit.is_none())
+                && std::time::Instant::now() < deadline
+            {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
+        // If `git` died first, init reaps `git-daemon`; wait for that too.
+        while daemon.is_some_and(alive) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 }
 
@@ -291,7 +343,10 @@ fn pre_receive_hook_refusal_is_found_by_the_probe_and_named_by_publication() {
             .contains("origin must accept pushes to refs/adlc/*."),
         "{error:?}"
     );
+    let pid = daemon.pid().expect("git daemon wrote its pid file");
+    assert!(alive(pid), "the pid names the running git-daemon");
     drop(daemon);
+    assert!(!alive(pid), "git-daemon {pid} still runs after drop");
     assert_eq!(remote_adlc_refs(&remote), "");
 }
 
