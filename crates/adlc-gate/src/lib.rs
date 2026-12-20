@@ -179,6 +179,11 @@ fn verify_scoped(
             git,
             &clock,
         )?;
+        // A run that started on a parent branch passes only after its parent merged (§10,
+        // "Runs on a parent branch").
+        if let Some(finding) = stack::parent_finding(&view.path, &view.base, &view.head, &ticket)? {
+            checked.findings.push(finding);
+        }
         // Broad tests that CI runs need their CI checks on the certified commit (contract §10).
         broad_tests = crate::broad_tests::check(
             &view,

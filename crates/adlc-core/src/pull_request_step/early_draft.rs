@@ -151,6 +151,10 @@ fn open_with(
         if let Some(pull) = host.find_plan_pull(branch, None)? {
             return Ok((pull, true));
         }
+        // A run on an unmerged parent branch opens its pull request against that branch, so the
+        // diff shows the run's own commits only (contract §6, "`pull-request`: the early draft").
+        let base =
+            crate::signals::active_stack(&repo.top, dir, head).map_or(base, |stack| stack.branch);
         let body = interim_body(&repo.top, dir, &st.run, head);
         Ok((host.create_plan_draft(branch, &base, &title, &body)?, false))
     };

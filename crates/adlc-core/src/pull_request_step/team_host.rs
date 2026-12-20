@@ -158,6 +158,16 @@ impl GitHubPullRequests {
         self.parse_plan_pull(&pull, branch)
     }
 
+    /// Points pull request `number` at `base`, as `restack` does after the parent merged.
+    pub(crate) fn retarget(&self, number: u64, base: &str) -> Result<(), Refusal> {
+        self.team_call(
+            "PATCH",
+            &format!("/pulls/{number}"),
+            Some(&json!({"base": base})),
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn post_plan_comment(&self, number: u64, body: &str) -> Result<(), Refusal> {
         self.team_call(
             "POST",

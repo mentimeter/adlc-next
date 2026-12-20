@@ -134,9 +134,10 @@ pub const VERBS: &[Verb] = &[
             valued("--set", Values::Free),
             valued("--context-file", Values::Free),
             valued("--handoff", Values::Free),
+            valued("--parent", Values::Free),
         ],
         args: &[Values::Free],
-        help: "  start [--grant ID] [--artifacts LEVEL] [--diagram LEVEL] [--model [ROLE=]MODEL]… [--set KEY=VALUE]… [--context-file PATH] [--handoff ID] [<request…>]
+        help: "  start [--grant ID] [--artifacts LEVEL] [--diagram LEVEL] [--model [ROLE=]MODEL]… [--set KEY=VALUE]… [--context-file PATH] [--handoff ID] [--parent BRANCH] [<request…>]
                           begin a run, with an optional grant; --artifacts sets
                           the pull request artifacts level and --diagram the
                           plan diagram level for this run only; --model sets
@@ -149,7 +150,9 @@ pub const VERBS: &[Verb] = &[
                           the agreed plan, decisions with the owner's answers,
                           constraints, links and open questions; --handoff
                           starts from the request and context that a long chat
-                          saved for a fresh session;
+                          saved for a fresh session; --parent starts the run
+                          on an unmerged parent branch and certifies only the
+                          commits after its tip;
                           with no request, check existing commits. From the
                           default or a merged branch, hand off to a worktree at
                           origin's default tip when possible",
@@ -219,6 +222,15 @@ pub const VERBS: &[Verb] = &[
         args: &[],
         help: "  move [--run ID]         move an approved run onto the newest default branch,
                           in a separate worktree, in a person's terminal",
+    },
+    Verb {
+        name: "restack",
+        aliases: &[],
+        flags: &[],
+        args: &[],
+        help: "  restack                 after the parent branch merged, move a stacked run's
+                          own commits onto the default branch and retarget its
+                          pull request, in a person's terminal",
     },
     Verb {
         name: "dashboard",
