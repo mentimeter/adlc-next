@@ -35,6 +35,8 @@ struct Memo {
     commits: HashSet<(PathBuf, String)>,
     diffs: HashMap<DiffKey, Vec<u8>>,
     batches: HashMap<PathBuf, crate::batch::Batch>,
+    /// The open writers of [`write_batch`], for each repository and kind of write.
+    writes: HashMap<(PathBuf, crate::write_batch::Kind), crate::write_batch::WriteBatch>,
     objects: HashMap<PathBuf, crate::batch::Objects>,
     publishers: HashMap<PathBuf, std::rc::Rc<crate::program::Publisher>>,
     /// Ancestry answers between two commit ids that git resolved in this scope.
@@ -76,6 +78,7 @@ impl Drop for Scope {
                 memo.commits.clear();
                 memo.diffs.clear();
                 memo.batches.clear();
+                memo.writes.clear();
                 memo.objects.clear();
                 memo.publishers.clear();
                 memo.ancestry.clear();
@@ -102,6 +105,9 @@ pub fn reuse_object_reads<T>(f: impl FnOnce() -> T) -> T {
 /// End the read phase before running code that can change the repository.
 pub fn reset_request_reads() {
     crate::batch::trace(serde_json::json!({"event":"adlc_read_phase_ended"}));
+    // The writers close too: they hold the write settings that a check can change.
+    let writes = MEMO.with_borrow_mut(|memo| std::mem::take(&mut memo.writes));
+    drop(writes);
     MEMO.with_borrow_mut(|memo| {
         memo.batches.clear();
         memo.reads.clear();
@@ -139,6 +145,35 @@ pub fn check_boundary<T>(f: impl FnOnce() -> T) -> T {
 
 pub(crate) fn active() -> bool {
     MEMO.with_borrow(|memo| memo.depth > 0)
+}
+
+/// Runs `write` with the open writer of `kind` for `repo`, and starts the writer at the first
+/// such write of the request. `None` outside a request, when the writer cannot start, and when
+/// `write` gets no answer; then the writer closes, and the caller runs one-shot git instead.
+pub(crate) fn write_batch<T>(
+    repo: &Path,
+    kind: crate::write_batch::Kind,
+    write: impl FnOnce(&mut crate::write_batch::WriteBatch) -> Option<T>,
+) -> Option<T> {
+    if !active() {
+        return None;
+    }
+    let key = (repo.to_path_buf(), kind);
+    // Take the writer out of the memo: starting one reads the write settings through it.
+    let mut writer = match MEMO.with_borrow_mut(|memo| memo.writes.remove(&key)) {
+        Some(writer) => writer,
+        None => crate::write_batch::WriteBatch::open(repo, kind)?,
+    };
+    let answer = write(&mut writer);
+    if answer.is_some() && active() {
+        MEMO.with_borrow_mut(|memo| memo.writes.insert(key, writer));
+    }
+    answer
+}
+
+#[cfg(test)]
+pub(crate) fn write_count() -> usize {
+    MEMO.with_borrow(|memo| memo.writes.len())
 }
 
 #[cfg(test)]

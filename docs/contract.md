@@ -16078,6 +16078,8 @@ One process for the ref reads of a read phase:
   repository ([`batched_rev`](../crates/adlc-evidence/src/refs.rs)). The process starts at the first such read and
   ends with the read phase. Git reads the ref again for each name, so a live read through it sees a ref that another
   process moved.
+- A ref update through the request's ref writer (see "Trusted git for evidence writes") ends the read phase for the
+  kept answers, but the `cat-file --batch-check` process stays open. Its next read sees the update.
 - The process answers a name only with an object id. For any other answer, the reader runs `rev-parse --verify` as
   before. This keeps the answer for a missing ref, an unborn `HEAD` and a ref that names a missing object, because the
   process says `missing` for all three.
@@ -22223,6 +22225,23 @@ Limits:
   `[includeIf "gitdir:<clone>/"]`, or remove it with `git config --local --unset-all <key>`.
 - A signing program from global or system config runs. A bare program name in any scope resolves on the filtered PATH.
 - Eval signing pins its own `ssh-keygen` and key, so clone config cannot change the eval signer.
+
+Writers that stay open:
+
+- Inside a request, the blob, tree and ref writes of statements and evidence entries go to three git processes for
+  each repository ([`write_batch.rs`](../crates/adlc-evidence/src/write_batch.rs)):
+  - `hash-object -w --no-filters --stdin-paths` for blobs. It reads each blob from one file in a private temporary
+    folder (mode `0700` on Unix), which the core removes when the process ends.
+  - `mktree -z --batch` for trees.
+  - `update-ref --stdin` for refs. Each update is one transaction with the same compare-and-swap old value. A missing
+    old value is the zero id: the ref must not exist.
+- Each process starts at the first such write, with the same trusted git, pins, environment and settings as a one-shot
+  write. It ends with the request and at each check boundary, because a check can change the write settings.
+- `commit-tree` still runs once for each commit, because it can sign.
+- An answer that is not exactly what git promises ends the process. Then the one-shot command runs for that write, so
+  a failed write gives git's own result and error text. A ref update that git prepared but did not confirm is checked
+  with a live read of the ref.
+- The writers do not use the Git deadline, like other writes.
 
 #### Clone-local config
 

@@ -115,6 +115,12 @@ pub(crate) fn clear() {
     drop(BATCHES.with_borrow_mut(std::mem::take));
 }
 
+/// Drop this thread's kept ref answers, and keep its ref batches open. Use it around a ref
+/// update that this thread makes: the batches read each ref again for each name.
+pub(crate) fn forget() {
+    KEPT.with_borrow_mut(HashMap::clear);
+}
+
 /// Marks a git command that this thread runs. When `command` can change refs, every kept
 /// ref answer drops now and again when the returned guard drops, after the command ends.
 /// Every runner of git in the core calls this, so a ref answer never outlives a change that

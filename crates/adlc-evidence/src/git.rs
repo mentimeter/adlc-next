@@ -11,6 +11,22 @@ thread_local! {
     static SUBCOMMANDS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// The result of `f`, and the git subcommand of each start on this thread while it ran.
+#[cfg(test)]
+pub(crate) fn started<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
+    let before = SUBCOMMANDS.with_borrow(Vec::len);
+    let value = f();
+    let names = SUBCOMMANDS.with_borrow(|names| names[before.min(names.len())..].to_vec());
+    (value, names)
+}
+
+/// Counts a git start that does not run through [`output`], such as a long-lived writer.
+#[cfg(test)]
+pub(crate) fn note_start(name: &str) {
+    SPAWNS.set(SPAWNS.get() + 1);
+    SUBCOMMANDS.with_borrow_mut(|names| names.push(name.to_string()));
+}
+
 pub(crate) fn output(repo: &Path, args: &[&str], input: &[u8]) -> Result<Output, Error> {
     let object_read = matches!(
         args.first().copied(),
@@ -174,7 +190,19 @@ fn failure_next(args: &[&str], code: Option<i32>) -> &'static str {
 }
 
 pub(crate) fn text(repo: &Path, args: &[&str], input: &[u8]) -> Result<String, Error> {
-    let bytes = run(repo, args, input)?;
+    utf8(run(repo, args, input)?)
+}
+
+/// Like [`text`] for a read without input whose output depends only on objects that it
+/// names by full id. Inside a request, the request's object batch answers it when it can
+/// ([`crate::reuse_object_output`]).
+fn object_text(repo: &Path, args: &[&str]) -> Result<String, Error> {
+    utf8(crate::memo::reuse_object_output(repo, args, || {
+        run(repo, args, &[])
+    })?)
+}
+
+fn utf8(bytes: Vec<u8>) -> Result<String, Error> {
     String::from_utf8(bytes)
         .map(|s| s.trim().to_string())
         .map_err(|e| {
@@ -373,12 +401,19 @@ pub fn local_commit_ref(
     }))
 }
 
+/// Sets `reference` to `new` when it is at `old`, or when it does not exist for `None`.
+/// Inside a request, the request's ref writer makes the update ([`crate::write_batch`]).
+/// When that writer gives no full answer, `git update-ref` runs once, so a failed update
+/// gives git's own error text.
 pub(crate) fn update(
     repo: &Path,
     reference: &str,
     new: &str,
     old: Option<&str>,
 ) -> Result<(), Error> {
+    if batched_update(repo, reference, new, old) {
+        return Ok(());
+    }
     run(
         repo,
         &["update-ref", reference, new, old.unwrap_or("")],
@@ -387,12 +422,70 @@ pub(crate) fn update(
     Ok(())
 }
 
-pub(crate) fn blob(repo: &Path, bytes: &[u8]) -> Result<String, Error> {
-    text(repo, &["hash-object", "-w", "--stdin"], bytes)
+/// Whether the request's ref writer set `reference` to `new`. A transaction whose prepare
+/// failed changed nothing. One that git prepared but did not confirm is checked with a
+/// live read of the ref.
+fn batched_update(repo: &Path, reference: &str, new: &str, old: Option<&str>) -> bool {
+    if !crate::memo::active() {
+        return false;
+    }
+    let Some(width) = crate::memo::full_width(repo) else {
+        return false;
+    };
+    let full = |oid: &str| oid.len() == width && crate::object_id(oid);
+    let plain = reference.starts_with("refs/")
+        && reference
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-'));
+    if !plain || !full(new) || old.is_some_and(|old| !full(old)) {
+        return false;
+    }
+    // A zero old value means that the ref must not exist, as an empty one does for
+    // `git update-ref`.
+    let zero = "0".repeat(width);
+    let line = format!("update {reference} {new} {}", old.unwrap_or(&zero));
+    // The read phase ends when the update starts and again when it ends. The ref batch
+    // stays open: git reads each ref again for each name.
+    crate::refs::forget();
+    let mut prepared = false;
+    let done = crate::memo::write_batch(repo, crate::write_batch::Kind::Refs, |writer| {
+        let answer = writer.update(&line)?;
+        prepared = answer.len() >= 2;
+        (answer.len() == 3).then_some(())
+    })
+    .is_some();
+    crate::refs::forget();
+    done || prepared && matches!(resolve_live(repo, reference), Ok(Some(oid)) if oid == new)
 }
 
+pub(crate) fn blob(repo: &Path, bytes: &[u8]) -> Result<String, Error> {
+    let batched = crate::memo::write_batch(repo, crate::write_batch::Kind::Blobs, |writer| {
+        writer.blob(bytes)
+    });
+    match batched {
+        Some(blob) => Ok(blob),
+        None => text(repo, &["hash-object", "-w", "--stdin"], bytes),
+    }
+}
+
+/// The tree with `entries`, each a `git mktree -z` entry that ends with a NUL byte.
 pub(crate) fn tree(repo: &Path, entries: &[u8]) -> Result<String, Error> {
-    text(repo, &["mktree", "-z"], entries)
+    // An empty record ends a tree of the batch, so only entries without one go to it.
+    let batchable = !entries.is_empty()
+        && entries.ends_with(&[0])
+        && !entries.starts_with(&[0])
+        && !entries.windows(2).any(|pair| pair == [0, 0]);
+    let batched = batchable
+        .then(|| {
+            crate::memo::write_batch(repo, crate::write_batch::Kind::Trees, |writer| {
+                writer.tree(entries)
+            })
+        })
+        .flatten();
+    match batched {
+        Some(tree) => Ok(tree),
+        None => text(repo, &["mktree", "-z"], entries),
+    }
 }
 
 /// Lists untracked changes without clone-local excludes. An untracked ignore
@@ -473,10 +566,9 @@ pub(crate) fn commit_id(repo: &Path, reference: &str) -> Result<String, Error> {
     if let Some(Some(commit)) = crate::refs::kept(repo, &peeled) {
         return Ok(commit);
     }
-    let commit = text(
+    let commit = object_text(
         repo,
         &["rev-parse", "--verify", "--end-of-options", &peeled],
-        &[],
     )?;
     crate::refs::keep(repo, &peeled, Some(commit.clone()));
     crate::memo::insert_commit(repo, &commit);
@@ -495,7 +587,7 @@ pub fn subject(
         return Ok(digest);
     }
     let commit = commit_id(repo, head)?;
-    let tree = text(repo, &["rev-parse", &format!("{commit}^{{tree}}")], &[])?;
+    let tree = object_text(repo, &["rev-parse", &format!("{commit}^{{tree}}")])?;
     let resolved_base = base.map(|base| commit_id(repo, base)).transpose()?;
     let patch_id = if let Some((change, base)) = change.zip(resolved_base.as_deref()) {
         let diff = crate::run_data::commit_diff(repo, &commit, crate::Change { base, ..change })?;
@@ -618,7 +710,8 @@ mod tests {
             let diff = subcommands(|| {
                 crate::run_data::change_diff(&repo.0, &head, change).unwrap();
             });
-            assert_eq!(diff.len(), 8);
+            // The object batch peels the full head and base ids to commits.
+            assert_eq!(diff.len(), 6, "{diff:?}");
             let shared = subcommands(|| {
                 assert_eq!(
                     super::subject(&repo.0, &head, Some(change)).unwrap(),
@@ -627,8 +720,8 @@ mod tests {
             });
             assert_eq!(
                 shared,
-                ["rev-parse", "patch-id"],
-                "known commits and their diff are reused; the tree and patch id are not"
+                ["patch-id"],
+                "known commits and their diff are reused, and the object batch peels the tree; the patch id is not"
             );
             let live = subcommands(|| {
                 crate::run_data::change_diff(&repo.0, "HEAD", change).unwrap();
