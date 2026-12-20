@@ -5420,6 +5420,283 @@ fn retry_after_base_changes_appends_new_full_digest() {
     );
 }
 
+fn fixture_mutation_tool_outcome(ctx: &adlc_core::steps::CheckCtx) -> adlc_core::steps::Outcome {
+    use adlc_core::steps::Outcome;
+    use adlc_evidence::{
+        MUTATION_TOOL_ERROR_REASON, MUTATION_TOOL_ERROR_SCHEMA, MutationToolError,
+        MutationToolErrorKind, MutationToolErrorStage,
+    };
+
+    if !ctx.on_done {
+        return Outcome::Continue;
+    }
+    let case = std::fs::read_to_string(ctx.state_dir.join("synthetic-mutation-case")).unwrap();
+    std::fs::write(ctx.state_dir.join("synthetic-mutation-checked"), &case).unwrap();
+    if matches!(case.as_str(), "restored journal" | "mutant journal") {
+        use adlc_packs::mutation::Leftover;
+        use sha2::{Digest, Sha256};
+
+        let source = ctx.top.join("src/lib.rs");
+        let original = std::fs::read(&source).unwrap();
+        let mutant = String::from_utf8(original.clone())
+            .unwrap()
+            .replacen("42", "43", 1)
+            .into_bytes();
+        assert_ne!(original, mutant);
+        let dir = ctx.state_dir.join("mutation");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("restore.bin"), &original).unwrap();
+        std::fs::write(
+            dir.join("restore.json"),
+            json!({
+                "file":"src/lib.rs",
+                "originalSha256":adlc_evidence::lower_hex(&Sha256::digest(&original)),
+                "mutantSha256":adlc_evidence::lower_hex(&Sha256::digest(&mutant))
+            })
+            .to_string(),
+        )
+        .unwrap();
+        if case == "mutant journal" {
+            std::fs::write(&source, &mutant).unwrap();
+        }
+        let pending = adlc_packs::mutation::leftover(ctx.top, ctx.state_dir)
+            .unwrap()
+            .expect("the synthetic check leaves a valid journal");
+        assert_eq!(pending.file, "src/lib.rs");
+        assert_eq!(
+            pending.leftover,
+            if case == "mutant journal" {
+                Leftover::Mutant
+            } else {
+                Leftover::Restored
+            }
+        );
+    }
+    match case.as_str() {
+        "test failure" | "lint failure" | "surviving mutant" => Outcome::NotReady {
+            message: format!("Synthetic {case}."),
+            next: "Fix the problem, then call done.".into(),
+        },
+        _ => Outcome::MutationToolError(MutationToolError {
+            schema: MUTATION_TOOL_ERROR_SCHEMA.into(),
+            kind: MutationToolErrorKind::BuiltinMutatorInit,
+            stage: MutationToolErrorStage::PackAsset,
+            pack: "rust".into(),
+            attempts: 2,
+            reason: MUTATION_TOOL_ERROR_REASON.into(),
+            tree: if case == "stale tree" {
+                "0".repeat(40)
+            } else {
+                git(ctx.top, &["rev-parse", "HEAD^{tree}"])
+            },
+            restoration_verified: case != "restoration unverified",
+            prior_completed: 1,
+            prior_pending: 2,
+        }),
+    }
+}
+
+fn signal_driven_mutation_tool_error_rows() {
+    let run = scoped_mutation_open(Run::default_static_checks());
+    let table = adlc_core::steps::builtin_with_mutation_check(fixture_mutation_tool_outcome);
+    assert!(table.signal_driven());
+    let engine = support::held_engine(run.repo.0.clone(), table);
+    let ask = || support::handle(&engine, &json!({"session":"cli","op":"done"}));
+    let marker = run.dir().join("synthetic-mutation-case");
+    let checked = run.dir().join("synthetic-mutation-checked");
+    let before = adlc_evidence::checked_chain(&run.repo.0, &run.id).unwrap();
+    assert!(before.iter().all(|(_, bytes)| {
+        serde_json::from_slice::<Statement>(bytes)
+            .unwrap()
+            .predicate
+            .step
+            != "mutation"
+    }));
+    let refs = adlc_evidence::local_refs(&run.repo.0, &run.id).unwrap();
+
+    // A dirty source refuses before the fixture check can claim restoration.
+    std::fs::write(&marker, "valid").unwrap();
+    let source = run.repo.0.join("src/lib.rs");
+    let original = std::fs::read(&source).unwrap();
+    std::fs::write(&source, b"synthetic uncommitted source\n").unwrap();
+    let dirty = ask();
+    assert_eq!(dirty["refusal"]["code"], "uncommitted-changes", "{dirty}");
+    assert!(!checked.exists(), "the check ran on a dirty source");
+    assert_eq!(
+        std::fs::read(&source).unwrap(),
+        b"synthetic uncommitted source\n"
+    );
+    assert_eq!(
+        adlc_evidence::checked_chain(&run.repo.0, &run.id).unwrap(),
+        before
+    );
+    assert_eq!(
+        adlc_evidence::local_refs(&run.repo.0, &run.id).unwrap(),
+        refs
+    );
+    std::fs::write(source, original).unwrap();
+
+    for (name, code) in [
+        ("stale tree", "evidence"),
+        ("restoration unverified", "evidence"),
+        ("test failure", "not-ready"),
+        ("lint failure", "not-ready"),
+        ("surviving mutant", "not-ready"),
+    ] {
+        std::fs::write(&marker, name).unwrap();
+        let reply = ask();
+        assert_eq!(reply["refusal"]["code"], code, "{name}: {reply}");
+        assert_eq!(std::fs::read_to_string(&checked).unwrap(), name);
+        assert_eq!(
+            adlc_evidence::checked_chain(&run.repo.0, &run.id).unwrap(),
+            before,
+            "{name}"
+        );
+        assert_eq!(
+            adlc_evidence::local_refs(&run.repo.0, &run.id).unwrap(),
+            refs,
+            "{name}"
+        );
+        assert_eq!(run.call(&["next"])["step"], "mutation", "{name}");
+    }
+
+    std::fs::write(&marker, "valid").unwrap();
+    let reply = ask();
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["step"], "review", "{reply}");
+    assert_eq!(reply["waitingFor"], "agent", "{reply}");
+    assert!(reply["questions"].is_null(), "{reply}");
+    let notice = reply["notice"].as_str().unwrap().to_lowercase();
+    assert!(notice.contains("mutation did not complete"), "{reply}");
+    assert!(!notice.contains("mutation passed"), "{reply}");
+
+    let chain = adlc_evidence::checked_chain(&run.repo.0, &run.id).unwrap();
+    assert_eq!(chain.len(), before.len() + 1);
+    assert_eq!(&chain[..before.len()], before.as_slice());
+    let (commit, bytes) = chain.last().unwrap();
+    let statement: Statement = serde_json::from_slice(bytes).unwrap();
+    assert_eq!(statement.predicate.step, "mutation");
+    assert_eq!(
+        statement.predicate.result,
+        StepResult::NotRun {
+            reason: adlc_evidence::MUTATION_TOOL_ERROR_REASON.into(),
+        }
+    );
+    assert_eq!(statement.predicate.evidence.len(), 1);
+    let entry = &statement.predicate.evidence[0];
+    assert_eq!(entry.name, adlc_evidence::MUTATION_TOOL_ERROR_EVIDENCE);
+    let bytes = adlc_evidence::read_evidence(&run.repo.0, &run.id, entry)
+        .unwrap()
+        .expect("mutation tool-error evidence");
+    let receipt: adlc_evidence::MutationToolError = serde_json::from_slice(&bytes).unwrap();
+    assert!(receipt.matches_statement(&statement));
+    assert_eq!(receipt.prior_completed, 1);
+    assert_eq!(receipt.prior_pending, 2);
+    assert!(adlc_evidence::has_signature(&run.repo.0, commit).unwrap());
+    let verified = adlc_evidence::check_chain(
+        &run.repo.0,
+        &run.id,
+        &adlc_evidence::Verify::AllowedSigners(run.repo.0.join(".git/synthetic-allowed-signers")),
+    )
+    .unwrap();
+    assert!(verified.signed);
+    assert_eq!(
+        adlc_evidence::local_refs(&run.repo.0, &run.id).unwrap(),
+        adlc_evidence::local_refs(&run.remote, &run.id).unwrap(),
+        "the mutation statement and its evidence were not published"
+    );
+
+    // Finish the real signal-driven review and certificate, then verify the chain at the gate.
+    let finished = run.call(&["done"]);
+    assert_eq!(finished["ok"], true, "{finished}");
+    assert!(finished["step"].is_null(), "{finished}");
+    let chain = run.chain();
+    assert!(chain.iter().any(|(_, statement)| {
+        statement.predicate.step == "review" && statement.predicate.result == StepResult::Pass
+    }));
+    assert!(chain.last().is_some_and(|(_, statement)| {
+        statement.predicate.step == "certificate" && statement.predicate.result == StepResult::Pass
+    }));
+    assert!(chain.iter().all(|(_, statement)| {
+        statement.predicate.step != adlc_evidence::WAIVER_STEP
+            && (statement.predicate.step != "mutation"
+                || statement.predicate.result != StepResult::Pass)
+    }));
+    let output = run.verify();
+    let text = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{text}\n{stderr}");
+    assert!(
+        text.contains(&format!(
+            "Mutation did not complete: {}",
+            adlc_evidence::MUTATION_TOOL_ERROR_REASON
+        )),
+        "{text}"
+    );
+    let lower = text.to_lowercase();
+    assert!(!lower.contains("mutation passed"), "{text}");
+    assert!(!lower.contains("waived it"), "{text}");
+    assert!(!lower.contains("approve --waive"), "{text}");
+}
+
+fn signal_driven_late_mutation_journal_rows() {
+    let mut problems = Vec::new();
+    for name in ["restored journal", "mutant journal"] {
+        let run = scoped_mutation_open(Run::default_static_checks());
+        let table = adlc_core::steps::builtin_with_mutation_check(fixture_mutation_tool_outcome);
+        assert!(table.signal_driven());
+        let engine = support::held_engine(run.repo.0.clone(), table);
+        let marker = run.dir().join("synthetic-mutation-case");
+        let checked = run.dir().join("synthetic-mutation-checked");
+        let source = run.repo.0.join("src/lib.rs");
+        let original = std::fs::read(&source).unwrap();
+        let before = adlc_evidence::checked_chain(&run.repo.0, &run.id).unwrap();
+        let refs = adlc_evidence::local_refs(&run.repo.0, &run.id).unwrap();
+        std::fs::write(&marker, name).unwrap();
+
+        let reply = support::handle(&engine, &json!({"session":"cli","op":"done"}));
+        assert_eq!(std::fs::read_to_string(&checked).unwrap(), name);
+        let code = reply["refusal"]["code"].as_str().unwrap_or_default();
+        let explanation = format!(
+            "{} {}",
+            reply["refusal"]["message"], reply["refusal"]["next"]
+        )
+        .to_lowercase();
+        let equivalent = ["evidence", "not-ready", "uncommitted-changes"].contains(&code)
+            && ["mutant", "journal", "restor"]
+                .iter()
+                .any(|word| explanation.contains(word));
+        if reply["ok"] != false || !(code == "mutant-leftover" || equivalent) {
+            problems.push(format!("{name}: did not refuse the late journal: {reply}"));
+        }
+        let after = adlc_evidence::checked_chain(&run.repo.0, &run.id).unwrap();
+        if after != before {
+            problems.push(format!(
+                "{name}: appended a statement after the late journal"
+            ));
+        }
+        if adlc_evidence::local_refs(&run.repo.0, &run.id).unwrap() != refs {
+            problems.push(format!(
+                "{name}: changed evidence refs after the late journal"
+            ));
+        }
+        let next = run.call(&["next"]);
+        if next["step"] != "mutation" {
+            problems.push(format!("{name}: advanced past mutation: {next}"));
+        }
+        if std::fs::read(&source).unwrap() != original {
+            let pending = adlc_packs::mutation::leftover(&run.repo.0, &run.dir()).unwrap();
+            if !pending.is_some_and(|pending| {
+                pending.file == "src/lib.rs"
+                    && pending.leftover == adlc_packs::mutation::Leftover::Mutant
+            }) {
+                problems.push(format!("{name}: changed source without its mutant journal"));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
 #[cfg(unix)]
 #[test]
 fn mutation_without_mutants_passes_with_a_notice_after_a_failing_test() {
@@ -5462,6 +5739,8 @@ fn mutation_without_mutants_passes_with_a_notice_after_a_failing_test() {
         .map(|(_, st)| st.predicate.result.clone())
         .collect();
     assert_eq!(recorded, [StepResult::Pass], "{recorded:?}");
+    signal_driven_mutation_tool_error_rows();
+    signal_driven_late_mutation_journal_rows();
 }
 
 /// Sign the open plan approval as a core before approval schema 3 did, and open

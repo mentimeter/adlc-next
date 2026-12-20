@@ -41,6 +41,89 @@ pub(crate) fn structured_evidence(
     Ok(entry)
 }
 
+/// The latest mutation tool-error result after the current base boundary, when its bounded
+/// evidence is readable and matches the statement. A later mutation result replaces it.
+pub(crate) fn current_mutation_tool_error(
+    top: &Path,
+    run: &str,
+) -> Option<adlc_evidence::MutationToolError> {
+    let entries = adlc_evidence::checked_chain(top, run).ok()?;
+    let statements: Vec<Statement> = entries
+        .iter()
+        .map(|(_, bytes)| serde_json::from_slice(bytes).ok())
+        .collect::<Option<_>>()?;
+    let start = adlc_evidence::after_base_move(
+        statements
+            .iter()
+            .map(|statement| statement.predicate.step.as_str()),
+    );
+    let statement = statements[start..]
+        .iter()
+        .rev()
+        .find(|statement| statement.predicate.step == "mutation")?;
+    mutation_tool_error_for(top, run, statement)
+}
+
+fn mutation_tool_error_for(
+    top: &Path,
+    run: &str,
+    statement: &Statement,
+) -> Option<adlc_evidence::MutationToolError> {
+    let entry = statement
+        .predicate
+        .evidence
+        .iter()
+        .find(|entry| entry.name == adlc_evidence::MUTATION_TOOL_ERROR_EVIDENCE)?;
+    let bytes = crate::signals::step_evidence_bytes(top, run, entry).ok()?;
+    let error: adlc_evidence::MutationToolError = serde_json::from_slice(&bytes).ok()?;
+    let builtin = adlc_packs::manifest::builtin()
+        .ok()?
+        .iter()
+        .any(|pack| pack.id == error.pack && pack.rules.is_some() && !pack.grammars.is_empty());
+    (builtin
+        && error.matches_statement(statement)
+        && serde_json::from_slice::<Value>(&bytes).ok() == serde_json::to_value(&error).ok())
+    .then_some(error)
+}
+
+/// Whether a valid earlier mutation tool error no longer describes the current result.
+pub(crate) fn mutation_tool_error_superseded(top: &Path, run: &str) -> bool {
+    if current_mutation_tool_error(top, run).is_some() {
+        return false;
+    }
+    adlc_evidence::checked_chain(top, run).is_ok_and(|entries| {
+        let statements: Vec<Statement> = entries
+            .into_iter()
+            .filter_map(|(_, bytes)| serde_json::from_slice(&bytes).ok())
+            .collect();
+        statements
+            .iter()
+            .any(|statement| mutation_tool_error_for(top, run, statement).is_some())
+    })
+}
+
+/// Whether the latest mutation after the current base boundary is not-run.
+pub(crate) fn current_mutation_not_run(top: &Path, run: &str) -> bool {
+    adlc_evidence::checked_chain(top, run).is_ok_and(|entries| {
+        let statements: Vec<Statement> = entries
+            .into_iter()
+            .filter_map(|(_, bytes)| serde_json::from_slice(&bytes).ok())
+            .collect();
+        let start = adlc_evidence::after_base_move(
+            statements
+                .iter()
+                .map(|statement| statement.predicate.step.as_str()),
+        );
+        statements[start..]
+            .iter()
+            .rev()
+            .find(|statement| statement.predicate.step == "mutation")
+            .is_some_and(|statement| {
+                matches!(&statement.predicate.result, StepResult::NotRun { .. })
+            })
+    })
+}
+
 pub(crate) fn retroactive_evidence(
     repo: &Repo,
     st: &RunState,
@@ -1356,6 +1439,56 @@ pub(crate) fn record(
     mode: Option<&crate::eval::EvalMode>,
     mutation: Option<&Value>,
 ) -> Result<Recorded, Refusal> {
+    record_inner(
+        repo,
+        st,
+        step,
+        table,
+        proof,
+        mode,
+        mutation.map_or(MutationRecord::None, MutationRecord::Totals),
+    )
+}
+
+pub(crate) fn record_mutation_tool_error(
+    repo: &Repo,
+    st: &RunState,
+    table: &StepTable,
+    proof: Option<&CleanHead<'_>>,
+    mode: Option<&crate::eval::EvalMode>,
+    error: &adlc_evidence::MutationToolError,
+) -> Result<Recorded, Refusal> {
+    record_inner(
+        repo,
+        st,
+        "mutation",
+        table,
+        proof,
+        mode,
+        MutationRecord::ToolError(error),
+    )
+}
+
+enum MutationRecord<'a> {
+    None,
+    Totals(&'a Value),
+    ToolError(&'a adlc_evidence::MutationToolError),
+}
+
+fn record_inner(
+    repo: &Repo,
+    st: &RunState,
+    step: &str,
+    table: &StepTable,
+    proof: Option<&CleanHead<'_>>,
+    mode: Option<&crate::eval::EvalMode>,
+    mutation: MutationRecord<'_>,
+) -> Result<Recorded, Refusal> {
+    let (mutation, tool_error) = match mutation {
+        MutationRecord::None => (None, None),
+        MutationRecord::Totals(totals) => (Some(totals), None),
+        MutationRecord::ToolError(error) => (None, Some(error)),
+    };
     if !checked(step) {
         return Ok(Recorded::default());
     }
@@ -1489,6 +1622,18 @@ pub(crate) fn record(
     let mut result = review
         .as_ref()
         .map_or(StepResult::Pass, |review| review.result.clone());
+    if let Some(error) = tool_error {
+        if error.shape_problem().is_some() || error.tree != digest.git_tree {
+            return Err(Refusal::new(
+                "evidence",
+                "The mutation tool-error record does not match the checked tree or its required fields.",
+                "Restore the checked tree and rerun mutation.",
+            ));
+        }
+        result = StepResult::NotRun {
+            reason: error.reason.clone(),
+        };
+    }
     // A mutation check that found changed code but no mutant did not run (§6).
     if step == "mutation"
         && let Some(reason) = mutation.and_then(|totals| totals["notRun"].as_str())
@@ -1499,6 +1644,12 @@ pub(crate) fn record(
     }
     let reviewed_pass = review.is_some() && result == StepResult::Pass;
     let mut notices = Vec::new();
+    if let Some(error) = tool_error {
+        notices.push(format!(
+            "Mutation did not complete: {} The run continues without a mutation pass.",
+            error.reason
+        ));
+    }
     // Changed code without mutants passed on the test proof; tell the person which lines.
     if step == "mutation"
         && let Some(notice) = mutation.and_then(|totals| totals["nothingToMutate"].as_str())
@@ -1543,6 +1694,21 @@ pub(crate) fn record(
             )
         },
     );
+    if let Some(error) = tool_error {
+        let bytes = serde_json::to_vec(error).map_err(|error| {
+            Refusal::new(
+                "evidence",
+                format!("Cannot encode the mutation tool-error record: {error}."),
+                "Retry mutation to record its result.",
+            )
+        })?;
+        evidence.push(structured_evidence(
+            &repo.top,
+            &st.run,
+            adlc_evidence::MUTATION_TOOL_ERROR_EVIDENCE,
+            &bytes,
+        )?);
+    }
     // A review-like statement names the endpoint that judged it: every review role runs
     // through the harness (contract §9.2, "Review endpoint evidence").
     if crate::second_opinion_step::review_like(step) {
@@ -1832,6 +1998,10 @@ pub fn closed(repo: &Repo, st: &RunState) -> Result<bool, Refusal> {
 mod tests {
     #[test]
     fn unproven_notice_names_the_commands_and_at_most_ten_files() {
+        if std::env::var_os("ADLC_TEST_MUTATION_TOOL_ERROR_CHILD").is_some() {
+            mutation_tool_error_rows();
+            return;
+        }
         let mut record = adlc_evidence::UnprovenTests {
             schema: adlc_evidence::UNPROVEN_SCHEMA.into(),
             step: "build".into(),
@@ -1852,6 +2022,24 @@ mod tests {
             "{notice}"
         );
         related_evidence_rows();
+        let config = crate::testutil::temp_dir("mutation-tool-error-git-config");
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        adlc_conformance::test_env::isolate_git_config(&mut child);
+        let output = child
+            .args([
+                "--exact",
+                "statements::tests::unproven_notice_names_the_commands_and_at_most_ten_files",
+                "--nocapture",
+            ])
+            .env("ADLC_TEST_MUTATION_TOOL_ERROR_CHILD", "1")
+            .env(adlc_conformance::test_env::GIT_CONFIG_FROM_PARENT, "1")
+            .env("GIT_CONFIG_GLOBAL", config.join("missing-global"))
+            .env("GIT_CONFIG_SYSTEM", config.join("missing-system"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("XDG_CONFIG_HOME", &config.path)
+            .output()
+            .unwrap();
+        adlc_conformance::test_env::assert_ran_one_test(&output);
     }
 
     /// Exercise the same in-memory value that the pack hands to the statement writer.
@@ -1956,6 +2144,211 @@ mod tests {
                     assert_eq!(notices, expected, "{name}");
                 }
                 None => assert!(saved.is_err(), "{name}"),
+            }
+        }
+    }
+
+    fn mutation_tool_error_rows() {
+        use adlc_evidence::{
+            MUTATION_TOOL_ERROR_EVIDENCE, MUTATION_TOOL_ERROR_REASON, MUTATION_TOOL_ERROR_SCHEMA,
+            MutationToolError, MutationToolErrorKind, MutationToolErrorStage, Statement,
+            StepResult,
+        };
+        use serde_json::json;
+
+        fn assert_statement(
+            repo: &std::path::Path,
+            run: &str,
+            bytes: &[u8],
+            expected: &MutationToolError,
+        ) {
+            let statement: Statement = serde_json::from_slice(bytes).unwrap();
+            assert_eq!(statement.predicate.step, "mutation");
+            assert_eq!(
+                statement.predicate.result,
+                StepResult::NotRun {
+                    reason: MUTATION_TOOL_ERROR_REASON.into()
+                }
+            );
+            assert_eq!(statement.subject[0].digest.git_tree, expected.tree);
+            assert_eq!(statement.predicate.evidence.len(), 1);
+            let evidence = &statement.predicate.evidence[0];
+            assert_eq!(evidence.name, MUTATION_TOOL_ERROR_EVIDENCE);
+            let blob = adlc_evidence::read_evidence(repo, run, evidence)
+                .unwrap()
+                .expect("tool-error blob");
+            assert_eq!(blob, serde_json::to_vec(expected).unwrap());
+            assert!(expected.matches_statement(&statement));
+        }
+
+        let top = crate::testutil::temp_repo("mutation-tool-error-statement");
+        std::fs::create_dir_all(top.join(".adlc")).unwrap();
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            r#"{"signing":{"mode":"unsigned"}}"#,
+        )
+        .unwrap();
+        std::fs::write(top.join("base.txt"), "Synthetic content\n").unwrap();
+        crate::testutil::git(&top, &["add", "."]).unwrap();
+        crate::testutil::git(
+            &top,
+            &["commit", "--quiet", "--no-gpg-sign", "-m", "Synthetic base"],
+        )
+        .unwrap();
+        let repo = crate::git::discover(&top).unwrap();
+        let run = "T-00000000000000000000000001";
+        let st: crate::state::RunState = serde_json::from_value(json!({
+            "run":run,"request":"Synthetic request","branch":null,"session":"holder","open":0,
+            "status":"open","flail":{},"waiting_for":"agent","questions":[],"answers":[]
+        }))
+        .unwrap();
+        let table = crate::steps::StepTable::new(vec![crate::steps::Step {
+            id: "mutation",
+            instruction: "Call done.",
+            may_write: &[],
+            why: "Record the mutation outcome.",
+            check: |_| crate::steps::Outcome::Continue,
+            dispatch: None,
+        }])
+        .unwrap();
+        let tree = crate::testutil::git(&top, &["rev-parse", "HEAD^{tree}"])
+            .unwrap()
+            .trim()
+            .to_owned();
+        let receipt = MutationToolError {
+            schema: MUTATION_TOOL_ERROR_SCHEMA.into(),
+            kind: MutationToolErrorKind::BuiltinMutatorInit,
+            stage: MutationToolErrorStage::PackAsset,
+            pack: "rust".into(),
+            attempts: 2,
+            reason: MUTATION_TOOL_ERROR_REASON.into(),
+            tree,
+            restoration_verified: true,
+            prior_completed: 1,
+            prior_pending: 2,
+        };
+        let proof = super::clean_head(&repo, "mutation").unwrap();
+        let record = |receipt: &MutationToolError| {
+            super::record_mutation_tool_error(&repo, &st, &table, Some(&proof), None, receipt)
+        };
+        let first = record(&receipt).expect("valid receipt");
+        assert!(first.notice.unwrap().contains("did not complete"));
+        let chain = adlc_evidence::read_chain(&top, run).unwrap();
+        assert_eq!(chain.len(), 1, "valid receipt");
+        assert_statement(&top, run, &chain[0].1, &receipt);
+        adlc_evidence::check_chain(&top, run, &adlc_evidence::Verify::Unsigned).unwrap();
+
+        let refs = adlc_evidence::local_refs(&top, run).unwrap();
+        record(&receipt).expect("same-input retry");
+        assert_eq!(
+            adlc_evidence::read_chain(&top, run).unwrap(),
+            chain,
+            "same-input retry"
+        );
+        assert_eq!(
+            adlc_evidence::local_refs(&top, run).unwrap(),
+            refs,
+            "same-input retry"
+        );
+
+        for (name, invalid) in [
+            (
+                "stale tree",
+                MutationToolError {
+                    tree: "0".repeat(receipt.tree.len()),
+                    ..receipt.clone()
+                },
+            ),
+            (
+                "malformed tree",
+                MutationToolError {
+                    tree: "bad".into(),
+                    ..receipt.clone()
+                },
+            ),
+            (
+                "wrong schema",
+                MutationToolError {
+                    schema: "wrong".into(),
+                    ..receipt.clone()
+                },
+            ),
+            (
+                "wrong reason",
+                MutationToolError {
+                    reason: "unknown".into(),
+                    ..receipt.clone()
+                },
+            ),
+            (
+                "invalid pack",
+                MutationToolError {
+                    pack: "not a pack".into(),
+                    ..receipt.clone()
+                },
+            ),
+            (
+                "one attempt",
+                MutationToolError {
+                    attempts: 1,
+                    ..receipt.clone()
+                },
+            ),
+            (
+                "three attempts",
+                MutationToolError {
+                    attempts: 3,
+                    ..receipt.clone()
+                },
+            ),
+            (
+                "restoration unverified",
+                MutationToolError {
+                    restoration_verified: false,
+                    ..receipt.clone()
+                },
+            ),
+        ] {
+            match record(&invalid) {
+                Err(refusal) => assert_eq!(refusal.code, "evidence", "{name}: {refusal:?}"),
+                Ok(_) => panic!("{name}: invalid receipt was recorded"),
+            }
+            assert_eq!(
+                adlc_evidence::read_chain(&top, run).unwrap(),
+                chain,
+                "{name}"
+            );
+            assert_eq!(
+                adlc_evidence::local_refs(&top, run).unwrap(),
+                refs,
+                "{name}"
+            );
+        }
+
+        let changed = MutationToolError {
+            stage: MutationToolErrorStage::MutatorLoad,
+            prior_pending: 3,
+            ..receipt.clone()
+        };
+        let changed_result = record(&changed);
+        let after = adlc_evidence::read_chain(&top, run).unwrap();
+        match changed_result {
+            Ok(_) => {
+                assert_eq!(
+                    after.len(),
+                    2,
+                    "changed receipt must not reuse the first statement"
+                );
+                assert_eq!(after[0], chain[0]);
+                assert_statement(&top, run, &after[1].1, &changed);
+                adlc_evidence::check_chain(&top, run, &adlc_evidence::Verify::Unsigned).unwrap();
+            }
+            Err(refusal) => {
+                assert_eq!(refusal.code, "evidence", "changed receipt: {refusal:?}");
+                assert_eq!(
+                    after, chain,
+                    "refused changed receipt must not alter the chain"
+                );
             }
         }
     }

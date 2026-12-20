@@ -654,7 +654,7 @@ pub(crate) fn check(
     // Patch ids need `git patch-id --verbatim`. Run it once through the gate's
     // own git runner first, so that an old git names the upgrade as the next step.
     git::verbatim_patch_id(top, head, change_context)?;
-    let waived = waivers(
+    let mut waived = waivers(
         top,
         change_context,
         head,
@@ -675,6 +675,47 @@ pub(crate) fn check(
         &mut findings,
         &mut violations,
     )?;
+    // A tool error is a claim by the run signer. A waiver must never make the
+    // gate skip the ordinary subject and patch checks for this claim.
+    let latest_mutation = current
+        .iter()
+        .rposition(|statement| statement.predicate.step == "mutation")
+        .map(|index| moved + index);
+    let (required_signature, required_actor) = if eval {
+        (adlc_evidence::Outcome::Eval, "eval")
+    } else {
+        (adlc_evidence::Outcome::Certified, "run")
+    };
+    const INVALID_MUTATION_ERROR: &str = "The mutation-tool-error evidence, actor or signature is invalid. Publish the original signed statement and evidence, then retry verify.";
+    let mut mutation_error_valid = None;
+    for (index, statement) in statements.iter().enumerate() {
+        if !statement
+            .predicate
+            .evidence
+            .iter()
+            .any(|entry| entry.name == adlc_evidence::MUTATION_TOOL_ERROR_EVIDENCE)
+        {
+            continue;
+        }
+        let valid = report
+            .signatures
+            .commits
+            .get(index)
+            .is_some_and(|signature| signature.outcome == required_signature)
+            && adlc_evidence::explicit_actor(top, &entries[index].0)? == Some(required_actor)
+            && mutation_tool_error(reader, top, id, statement, packs);
+        if latest_mutation == Some(index) {
+            waived.retain(|waiver| waiver.step != "mutation");
+            mutation_error_valid = Some(valid);
+            if required.iter().any(|step| step == "mutation") {
+                // The required-step match below decides this receipt.
+                continue;
+            }
+        }
+        if !valid {
+            findings.push(INVALID_MUTATION_ERROR.into());
+        }
+    }
     if existing && let Some(work) = ticket.get("retroactive") {
         let expected = adlc_evidence::retroactive_digest(work)
             .map_err(|_| error("Cannot encode retroactive; restore the approved ticket.", "Restore the approved ticket on the pull request branch, commit it, then retry verify."))?;
@@ -709,6 +750,10 @@ pub(crate) fn check(
     for step in &required {
         match latest.get(step.as_str()).map(|s| &s.predicate.result) {
             Some(StepResult::Pass) => {}
+            Some(StepResult::NotRun { .. }) if step == "mutation" && mutation_error_valid == Some(true) => {}
+            Some(StepResult::NotRun { .. }) if step == "mutation" && mutation_error_valid == Some(false) => {
+                findings.push(INVALID_MUTATION_ERROR.into());
+            }
             Some(StepResult::NotRun { .. }) if waived.iter().any(|w| w.step == *step) => {}
             Some(StepResult::NotRun { .. }) => findings.push(format!(
                 "Step {} did not run and no person waived it; run this step, or ask the owner to run adlc-next approve --waive {} before the run closes.",
@@ -1012,7 +1057,14 @@ pub(crate) fn check(
     let flaky = crate::flaky::check(reader, top, id, &statements, secret, &mut findings);
     let unproven = crate::unproven::check(reader, top, id, &statements, secret, &mut findings);
     crate::review_eval::check(reader, top, id, base, head, &statements, &mut findings);
-    let reviews = crate::capabilities::check(reader, top, id, &statements, secret);
+    let reviews = crate::capabilities::check(
+        reader,
+        top,
+        id,
+        &statements,
+        secret,
+        mutation_error_valid == Some(true),
+    );
     let summary = if existing {
         crate::retroactive::check(view, id, ticket, &mut findings, secret)?
     } else {
@@ -2669,6 +2721,34 @@ pub(crate) fn evidence_blob(
     }
     let bytes = git::file(top, &commit, &path).ok()??;
     (adlc_evidence::sha256(&bytes) == reference.digest).then_some(bytes)
+}
+
+fn mutation_tool_error(
+    reader: &dyn git::GitRead,
+    top: &Path,
+    run: &str,
+    statement: &Statement,
+    packs: &[adlc_packs::manifest::Pack],
+) -> bool {
+    let Some(bytes) = evidence_blob(
+        reader,
+        top,
+        run,
+        statement,
+        adlc_evidence::MUTATION_TOOL_ERROR_EVIDENCE,
+    ) else {
+        return false;
+    };
+    let Ok(record) = serde_json::from_slice::<adlc_evidence::MutationToolError>(&bytes) else {
+        return false;
+    };
+    // Serde also decodes structs from arrays and unit variants from maps.
+    // Require the JSON object and string forms that the writer emits.
+    record.matches_statement(statement)
+        && serde_json::from_slice::<Value>(&bytes).ok() == serde_json::to_value(&record).ok()
+        && packs
+            .iter()
+            .any(|pack| pack.id == record.pack && pack.rules.is_some() && !pack.grammars.is_empty())
 }
 
 fn config_proof_evidence(

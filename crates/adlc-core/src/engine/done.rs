@@ -20,6 +20,37 @@ fn closes_before_tail(steps: &[String], open: usize) -> bool {
     left.is_empty() || left == ["pull-request"]
 }
 
+fn validate_mutation_tool_error(
+    repo: &Repo,
+    step: &str,
+    error: &adlc_evidence::MutationToolError,
+) -> Result<(), Refusal> {
+    let packs = adlc_packs::manifest::builtin()
+        .map_err(|error| Refusal::new("evidence", error.message, error.next))?;
+    if step != "mutation"
+        || error.shape_problem().is_some()
+        || !packs
+            .iter()
+            .any(|pack| pack.id == error.pack && pack.rules.is_some() && !pack.grammars.is_empty())
+    {
+        return Err(Refusal::new(
+            "evidence",
+            "The mutation tool-error result has invalid fields or belongs to another step or pack.",
+            "Rerun the mutation check and keep its original result.",
+        ));
+    }
+    let subject = adlc_evidence::subject(&repo.top, "HEAD", None)
+        .map_err(|error| Refusal::new("evidence", error.message, error.next))?;
+    if error.tree != subject.git_tree {
+        return Err(Refusal::new(
+            "evidence",
+            "The mutation tool-error result names another tree.",
+            "Restore the checked tree and rerun mutation.",
+        ));
+    }
+    Ok(())
+}
+
 fn interrupted_position(marker: &Value, steps: &[String]) -> Result<usize, Refusal> {
     let refusal = || {
         Refusal::new(
@@ -695,6 +726,24 @@ impl Engine {
                             "Ask the owner to inspect and restore the run's certificate chain.",
                         )
                     })?;
+                if open.id == "mutation"
+                    && statement.predicate.step == "mutation"
+                    && matches!(
+                        statement.predicate.result,
+                        adlc_evidence::StepResult::NotRun { .. }
+                    )
+                    && statement
+                        .predicate
+                        .evidence
+                        .iter()
+                        .any(|entry| entry.name == adlc_evidence::MUTATION_TOOL_ERROR_EVIDENCE)
+                {
+                    return Err(Refusal::new(
+                        "interrupted-evidence",
+                        "The interrupted mutation check may already have recorded its tool-error result.",
+                        "Ask the owner to inspect the run state and certificate chain before recovery. Do not rerun the check or alter the evidence until they are reconciled.",
+                    ));
+                }
                 if statement.predicate.result == adlc_evidence::StepResult::Pass
                     && (statement.predicate.step == open.id
                         || (index == last && adlc_evidence::closing(&statement.predicate.step)))
@@ -1072,6 +1121,26 @@ impl Engine {
                 }
             }
         };
+        if let Outcome::MutationToolError(error) = &outcome {
+            validate_mutation_tool_error(repo, open.id, error)?;
+            match std::fs::symlink_metadata(dir.join("mutation/restore.json")) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                _ => {
+                    return Err(Refusal::new(
+                        "mutant-leftover",
+                        "A mutation restore journal appeared after the tool-error check.",
+                        "Review the journal and call done to recover before retrying mutation.",
+                    ));
+                }
+            }
+            if crate::mutant_leftover::recover_for_done(repo, st, &dir)?.is_some() {
+                return Err(Refusal::new(
+                    "mutant-leftover",
+                    "A leftover mutant was restored after the mutation tool error.",
+                    "Review the restored source and rerun mutation.",
+                ));
+            }
+        }
         let clean = if let Some(head) = checked_head {
             let result = timing::phase("clean-after", || {
                 if matches!(open.id, "test-first" | "mutation") {
@@ -1109,8 +1178,10 @@ impl Engine {
         };
         crate::signals::check_state(&repo.top, &dir, st, &self.table)?;
         let added = if judge_diff
-            && matches!(outcome, Outcome::Pass | Outcome::MutationPassed { .. })
-        {
+            && matches!(
+                outcome,
+                Outcome::Pass | Outcome::MutationPassed { .. } | Outcome::MutationToolError(_)
+            ) {
             timing::phase("judge", || {
                 crate::signals::after_judgment(repo, st, &self.table, judge, harness_judge.as_ref())
             })?
@@ -1327,9 +1398,16 @@ impl Engine {
                 }
                 Err(self.flail(st, repo, open.id, "not-ready", message, next))
             }
-            pass @ (Outcome::Pass | Outcome::PullRequestHeld | Outcome::MutationPassed { .. }) => {
+            pass @ (Outcome::Pass
+            | Outcome::PullRequestHeld
+            | Outcome::MutationPassed { .. }
+            | Outcome::MutationToolError(_)) => {
                 let mutation = match &pass {
                     Outcome::MutationPassed { totals } => Some(totals),
+                    _ => None,
+                };
+                let tool_error = match &pass {
+                    Outcome::MutationToolError(error) => Some(error),
                     _ => None,
                 };
                 st.setup_refusals.remove(open.id);
@@ -1386,15 +1464,26 @@ impl Engine {
                     // A planner retraction must land before the statement records the signals.
                     crate::signals::retract_before_record(repo, st, &self.table, open.id)?;
                     let recorded = timing::phase("statement", || {
-                        crate::statements::record(
-                            repo,
-                            st,
-                            open.id,
-                            &self.table,
-                            clean.as_ref(),
-                            self.eval.as_ref(),
-                            mutation,
-                        )
+                        if let Some(error) = tool_error {
+                            crate::statements::record_mutation_tool_error(
+                                repo,
+                                st,
+                                &self.table,
+                                clean.as_ref(),
+                                self.eval.as_ref(),
+                                error,
+                            )
+                        } else {
+                            crate::statements::record(
+                                repo,
+                                st,
+                                open.id,
+                                &self.table,
+                                clean.as_ref(),
+                                self.eval.as_ref(),
+                                mutation,
+                            )
+                        }
                     })?;
                     if let Some(related_tests) = recorded.related_tests.or_else(|| {
                         // A later step that ran build's related selection, such as mutation
@@ -1409,7 +1498,12 @@ impl Engine {
                     }
                     recorded.notice
                 } else {
-                    None
+                    tool_error.map(|error| {
+                        format!(
+                            "Mutation did not complete: {} The run continues without a mutation pass.",
+                            error.reason
+                        )
+                    })
                 };
                 let plan_prefix = matches!(open.id, "plan" | "questions" | "plan-approval")
                     .then(|| format!(".adlc/changes/{}", st.folder()));

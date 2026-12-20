@@ -4330,6 +4330,31 @@ The mutation step, `done`, `stop`, `status` and `next` read the same journal.
 The tests in [`stop.rs`](../crates/adlc-core/tests/it/stop.rs), [`signals.rs`](../crates/adlc-core/tests/it/signals.rs) and
 [`mutation_step.rs`](../crates/adlc-core/tests/it/mutation_step.rs) pin this.
 
+#### Mutation: confirmed tool errors
+
+A confirmed tool error leaves mutation incomplete. The run records `not-run` and continues without an owner question.
+It never records a mutation pass. The gate can accept this one incomplete result with the evidence below (§10, "Waived
+steps").
+
+The first supported error is a failure to initialize the embedded mutator of a built-in pack. The pack must own changed
+production code. The core retries the failed asset read or mutator load once, while the step has time left. Only the
+same failure at the same stage on both attempts counts. When the second attempt reaches the deadline, it keeps the
+original refusal ([`tool_error.rs`](../crates/adlc-packs/src/mutation/tool_error.rs)).
+
+Before it records the result, the core checks that no restore journal remains and that the watched tests and change
+snapshot are unchanged. It keeps earlier results and telemetry. The classic baseline and baseline syntax check do not
+run after this pre-generation error; build and static checks must cover the current tree instead.
+
+A saved `explained.json` must be backed by a valid saved result and match that result and the current mutation notes
+exactly. The core keeps a matching file unchanged, also when it cannot identify the saved result's cache key. An orphan,
+invalid or mismatched file refuses without being removed. An invalid saved result, a known unexplained survivor, an
+ordinary not-run condition or an unsafe source state keeps its existing refusal or waiver rule. A test failure, lint
+failure, source parse timeout, missing project tool, deadline or unknown error is not this tool error.
+
+The statement has result `not-run` and one `mutation-tool-error` evidence record (§9.2). Its fixed reason says that ADLC
+could not initialize its built-in mutation engine. If build or static checks do not cover the current tree, the run
+repeats them and mutation before review. A failed recovery never advances the run.
+
 #### Mutation: cost rules
 
 These rules make the step cheaper. None of them makes a kill easier to get.
@@ -6782,7 +6807,8 @@ The guide holds these parts, in this order:
 | Caveat | Source |
 |---|---|
 | A step passed on the exit code of the test command | A statement with `unproven-tests` evidence (§11.1) |
-| A step did not run, with its reason | A `not-run` statement |
+| A step did not run, with its reason | A `not-run` statement. A mutation tool error is listed only when it is the latest mutation after the base boundary. |
+| An incomplete mutation after a review fix | A latest `not-run` mutation keeps the `fix-review` caveat from saying mutation checked the fix |
 | A missing capability, as a plain line; an unknown value by its name, with secrets redacted | Each `missingCapabilities` value of the chain |
 | The mutation step ran no mutants | `mutation/totals.json` with no mutant run or carried over |
 | The advisory check checked no package | A passing `advisories.json` with no checked package |
@@ -6852,6 +6878,8 @@ in the reply of `done` with `text`; the check of the open pull request does not 
 | `evidence` | The spec at the certified commit has an evidence check (§4, "Evidence checks"), and no visible heading whose whole text is its record has content under it. Headings match as above. Content is a line with a letter or a digit outside tags and a `<summary>` label. A folded block counts; a comment, a rule or a fence line does not. The refusal names each missing record. |
 | `review-findings` | The run has a review finding that it did not fix, and no visible line, entry in a core follow-up section or row of the folded follow-ups table names its id as a whole word. A run with no such finding needs no group. When the run report is published for the certified commit, a follow-up needs no line: the ADLC block links the report that lists it. |
 | `core-sections` | The agent's `text` holds a section that has the title of one of the core's sections, `ADLC` included, or a `<summary>` titled `ADLC run stats` outside a code fence. Only `done` with `text` runs this rule. |
+| `mutation-not-passed` | The latest mutation has valid tool-error evidence (§9.2), and author prose explicitly says mutation passed. It reads folded prose too, but skips code, comments and the core's footer. It is a syntactic guard, not a semantic check of every possible claim. |
+| `mutation-stale-error` | An earlier valid mutation tool error is no longer current, but author prose describes it as current. Remove the claim or mark it as an earlier attempt. This is a syntactic guard, not a semantic check. |
 
 | Length notice | It reports |
 |---|---|
@@ -6982,8 +7010,8 @@ The same size check applies when the core saves a new description or checks an o
 
 #### `pull-request`: the ADLC block
 
-The ADLC block is the last part of the footer block. It gives a reader of the pull request the run in three lines, and
-links the run report for the rest (see "`pull-request`: artifacts"):
+The ADLC block is the last part of the footer block. It gives a reader of the pull request the run in up to four lines,
+and links the run report for the rest (see "`pull-request`: artifacts"):
 
 ```markdown
 ## 🧭 ADLC
@@ -6999,7 +7027,11 @@ links the run report for the rest (see "`pull-request`: artifacts"):
 - The core reads the run record at `HEAD` for the `stats` section (§7.2, "Run stats").
 - Each line shows only when it has a source. A block with no line is left out.
 
-The first line is the follow-ups part. Its form depends on whether the run report is published for the certified commit:
+When the latest mutation has valid tool-error evidence (§9.2), the first line says `⚠️ Mutation did not complete:` and
+its fixed reason. The core keeps this line visible when it compacts the footer. A later mutation result or a base move
+removes the line. The author's text stays unchanged.
+
+The next line is the follow-ups part. Its form depends on whether the run report is published for the certified commit:
 
 | Run report | Follow-ups | The line |
 |---|---|---|
@@ -7256,7 +7288,7 @@ The core renders the report from run data only, and no model writes any of it. T
 | Planned or unplanned, for each file | The ticket's `scope`. A path, a folder, a glob or `.` plans a file. The run's own folder is always planned |
 | Signals | `ticket.json` at the commit, and the signals that the run found later |
 | Settings for this run: each key, its value, the owner's words or `--set`, and the step | `overrides` in run state (§7.2, "Models for one run", and §12, "Settings for one run"). A run without overrides has no section |
-| Steps | The statements of the certificate chain, with their results |
+| Steps | The statements of the certificate chain, with their results. A mutation tool error is incomplete, and an older one is marked as an earlier attempt |
 | Caveats | The check caveats of the guide file (see "`pull-request`: the guide file"). When `relatedTests` in run state has an unverified command or a command that ran zero tests, one more line: `Related tests: <n> commands unverified, <m> ran zero tests.` When a check of `relatedTests` has `runTimePathGaps`, one more line: `Related tests: selection may miss <k> test files that reach a changed file through a run-time path.`, with the largest count of one check, and ` (scan incomplete)` when a scan stopped (§11.1, "Related test selection") |
 | Review findings and explained mutants | The records that the description lists |
 | Large files that grew, with the limit and the note | The diff from the run base to the commit (§6, "Review: large files that grow") |
@@ -14482,6 +14514,10 @@ value in run state.
 the test modules may change, and `done` refuses any other change. The packet has the field only when the list is not
 empty, and its instruction then says the same.
 
+When the latest mutation on the current base has readable, valid tool-error evidence (§9.2), the finished packet has
+`mutationToolError` with that record. Its instruction tells the agent to report that mutation did not complete and did
+not pass. A later mutation result removes the field. This also holds when the pull request is held.
+
 #### Packet field: `dispatch`
 
 `dispatch`, when present, keeps the workflow `role` and `gatewayModel` apart from the harness-ready `model` and
@@ -21198,6 +21234,26 @@ step that did not run (§7.1, §7.2).
 - `<step>` is a checked step other than `plan-approval`, or `visual-check`.
 - The chain check refuses any other shape as `bad-waiver`. The `statements.*waiver*` vectors pin it.
 
+A confirmed mutation tool error has one `mutation-tool-error` evidence entry and no `mutation` passing-totals entry. It
+appears only on a `mutation` statement with result `not-run` and the fixed reason of "Mutation: confirmed tool errors".
+The chain check refuses another placement or repeated entry as `bad-result`.
+
+The evidence blob has schema `adlc.mutation-tool-error/1` ([`MutationToolError`](../crates/adlc-evidence/src/mutation_tool_error.rs)):
+
+| Field | Meaning |
+|---|---|
+| `kind` | `builtin-mutator-init` |
+| `stage` | `pack-asset` or `mutator-load` |
+| `pack` | The built-in mutator pack's id |
+| `attempts` | `2`, the two matching failures |
+| `reason` | The same fixed reason as the statement |
+| `tree` | The full lowercase Git tree id of the statement's change subject |
+| `restorationVerified` | `true`, after the restoration and snapshot checks |
+| `priorCompleted`, `priorPending` | Counts for a reusable saved result under the same key. An unverified outcome counts as pending. When no key can be checked, both are `0` |
+
+Unknown or repeated fields, another schema, malformed values or a record that differs from its statement are invalid.
+The record has no timestamp, so a retry with the same inputs can reuse the statement.
+
 #### Eval statements
 
 An eval statement carries `"eval": true` immediately after `step` in its predicate. This includes the closing
@@ -23141,8 +23197,8 @@ chat page has no `remote` record, and the gate judges its signature as for any p
 
 #### Waived steps
 
-A required step whose latest statement is `not-run` counts only with a valid waiver. A waiver is valid when all of these
-hold:
+A required step whose latest statement is `not-run` counts only with a valid waiver, except for a confirmed mutation
+tool error below. A waiver is valid when all of these hold:
 
 - It binds the stored bytes of that latest `not-run` statement.
 - Its signature outcome is `certified` and its actor is `person`. In an eval chain that the gate accepts, its outcome is
@@ -23171,6 +23227,15 @@ Step `visual-check` did not run, and no one waived it. Reason: `…`
 
 A later statement of the same step replaces the waived one. So a waiver never hides a later `fail`. The
 [gate tests](../crates/adlc-gate/tests/it/gate.rs) cover each case.
+
+**Mutation tool error.** A latest `not-run` mutation after the base boundary needs no waiver when its signed
+`mutation-tool-error` evidence is valid (§9.2). The gate checks its blob digest and shape, the current subject and patch,
+and the statement's signature and explicit `run` actor. An accepted eval chain uses the `eval` actor and outcome. It
+also checks that the named pack is a built-in mutator pack. A malformed or missing record gives a finding, not a pass.
+
+This exception is not a waiver and never makes mutation pass. The gate reports that mutation did not complete. It
+trusts the authorized signer to report the two failures and restoration truthfully, as it trusts that signer for a pass;
+the gate does not reproduce the failure. A later mutation statement replaces this result.
 
 #### Approved checks
 

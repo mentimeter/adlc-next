@@ -17,6 +17,8 @@ mod recheck_steps;
 #[cfg(unix)]
 #[path = "mutation_switched_steps.rs"]
 mod switched_steps;
+#[path = "mutation_tool_error_steps.rs"]
+mod tool_error_steps;
 #[path = "mutation_used_tests.rs"]
 mod used_tests;
 
@@ -2550,6 +2552,8 @@ fn mutation_with_no_mutants_runs_no_test_command() {
             assert_eq!(report["noMutants"], Value::Null, "{report}");
         }
     }
+    // A built-in mutator that cannot load runs no mutant and no test command either.
+    tool_error_steps::rows();
 }
 
 #[test]

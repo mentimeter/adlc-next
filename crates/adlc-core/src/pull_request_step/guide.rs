@@ -41,6 +41,12 @@ pub(crate) struct Facts {
     /// What the description records for each evidence check of the certified spec, in
     /// outcome order (contract §4, "Evidence checks").
     pub evidence: Vec<String>,
+    /// Whether the latest mutation result is a verified tool-error not-run.
+    pub mutation_incomplete: bool,
+    /// Whether an earlier tool error was replaced by a later result or base move.
+    pub mutation_error_superseded: bool,
+    /// Whether the current mutation result is another not-run.
+    pub mutation_other_not_run: bool,
     pub notices: Vec<String>,
 }
 
@@ -79,6 +85,12 @@ impl Facts {
             Err(error) => facts.notices.push(error.message),
         }
         facts.certified = super::certified_commit(top, run);
+        facts.mutation_incomplete =
+            crate::statements::current_mutation_tool_error(top, run).is_some();
+        facts.mutation_error_superseded =
+            crate::statements::mutation_tool_error_superseded(top, run);
+        facts.mutation_other_not_run = facts.mutation_error_superseded
+            && crate::statements::current_mutation_not_run(top, run);
         // The published run report holds the follow-ups, so the description only links them
         // (contract §6, "`pull-request`: the ADLC block").
         let linked = facts
@@ -121,6 +133,9 @@ impl Facts {
             spec_url: self.spec_url.clone(),
             finding_ids: self.finding_ids.clone(),
             evidence: self.evidence.clone(),
+            mutation_incomplete: self.mutation_incomplete,
+            mutation_error_superseded: self.mutation_error_superseded,
+            mutation_other_not_run: self.mutation_other_not_run,
         }
     }
 }
@@ -195,7 +210,7 @@ pub(crate) fn title_pattern(config: Option<&Value>) -> Result<Option<String>, Re
 }
 
 /// A plain line for each `missingCapabilities` value that the core knows.
-fn capability_line(value: &str) -> String {
+fn capability_line(value: &str, mutation_incomplete: bool) -> String {
     let text = match value {
         "reviewer-other-family" => {
             "A reviewer used the builder's model family, or its model is unknown."
@@ -211,6 +226,9 @@ fn capability_line(value: &str) -> String {
         }
         "reviewer-model-proof" => {
             "A reviewer answer came through the harness route. The core cannot prove which model wrote it."
+        }
+        "fix-review" if mutation_incomplete => {
+            "A fixer changed code after the last reviewer round. No reviewer read the fix. Build and static checks ran; mutation did not complete."
         }
         "fix-review" => {
             "A fixer changed code after the last reviewer round. No reviewer read the fix; build, the static checks and mutation checked it."
@@ -263,10 +281,28 @@ pub(crate) fn caveats(top: &Path, dir: &Path, run: &str, without_you: Option<&st
 pub(crate) fn check_caveats(top: &Path, dir: &Path, run: &str) -> Vec<String> {
     let mut lines = Vec::new();
     let mut capabilities: Vec<String> = Vec::new();
-    for (_, bytes) in adlc_evidence::read_chain(top, run).unwrap_or_default() {
-        let Ok(statement) = serde_json::from_slice::<adlc_evidence::Statement>(&bytes) else {
-            continue;
-        };
+    let statements: Vec<adlc_evidence::Statement> = adlc_evidence::read_chain(top, run)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(_, bytes)| serde_json::from_slice(&bytes).ok())
+        .collect();
+    let start = adlc_evidence::after_base_move(
+        statements
+            .iter()
+            .map(|statement| statement.predicate.step.as_str()),
+    );
+    let latest_mutation = statements
+        .iter()
+        .enumerate()
+        .skip(start)
+        .rfind(|(_, statement)| statement.predicate.step == "mutation");
+    let mutation_incomplete = latest_mutation.is_some_and(|(_, statement)| {
+        matches!(
+            &statement.predicate.result,
+            adlc_evidence::StepResult::NotRun { .. }
+        )
+    });
+    for (index, statement) in statements.iter().enumerate() {
         let step = &statement.predicate.step;
         if statement
             .predicate
@@ -278,9 +314,21 @@ pub(crate) fn check_caveats(top: &Path, dir: &Path, run: &str) -> Vec<String> {
                 "Step `{step}` passed on the exit code of the test command. The core did not prove that the tests of test-first ran."
             ));
         }
-        if let adlc_evidence::StepResult::NotRun { reason } = &statement.predicate.result {
+        let tool_error = statement
+            .predicate
+            .evidence
+            .iter()
+            .any(|entry| entry.name == adlc_evidence::MUTATION_TOOL_ERROR_EVIDENCE);
+        if let adlc_evidence::StepResult::NotRun { reason } = &statement.predicate.result
+            && (!tool_error || latest_mutation.is_some_and(|(latest, _)| latest == index))
+        {
+            let result = if tool_error {
+                "did not complete"
+            } else {
+                "did not run"
+            };
             lines.push(format!(
-                "Step `{step}` did not run: {}",
+                "Step `{step}` {result}: {}",
                 adlc_review::scrub::scrub(reason)
             ));
         }
@@ -290,8 +338,13 @@ pub(crate) fn check_caveats(top: &Path, dir: &Path, run: &str) -> Vec<String> {
             }
         }
     }
-    lines.extend(capabilities.iter().map(|value| capability_line(value)));
-    if let Some(totals) = adlc_packs::mutation::totals(dir)
+    lines.extend(
+        capabilities
+            .iter()
+            .map(|value| capability_line(value, mutation_incomplete)),
+    );
+    if crate::statements::current_mutation_tool_error(top, run).is_none()
+        && let Some(totals) = adlc_packs::mutation::totals(dir)
         && totals["run"] == 0
         && totals["carriedOver"] == 0
     {
@@ -424,8 +477,19 @@ pub(crate) fn write(
 /// block"): its heading, then the follow-ups part, the duration line and the version line,
 /// each when it has one. Empty when it has none. `first` marks the first section of the footer,
 /// whose heading starts with the compass.
-fn adlc_block(stats: Option<&serde_json::Value>, follow_ups: &str, first: bool) -> String {
+fn adlc_block(
+    stats: Option<&serde_json::Value>,
+    follow_ups: &str,
+    first: bool,
+    mutation_incomplete: bool,
+) -> String {
     let lines: Vec<String> = [
+        mutation_incomplete.then(|| {
+            format!(
+                "⚠️ Mutation did not complete: {}",
+                adlc_evidence::MUTATION_TOOL_ERROR_REASON
+            )
+        }),
         Some(follow_ups.to_owned()).filter(|part| !part.is_empty()),
         stats.and_then(crate::run_stats::duration_line),
         stats
@@ -476,11 +540,17 @@ pub(crate) fn body_with_footer(
 
     let groups = crate::review_findings::grouped(dir);
     let stats = crate::run_record::committed_stats(top, &crate::state::folder_in_dir(dir, run));
+    let mutation_incomplete = crate::statements::current_mutation_tool_error(top, run).is_some();
     let with_footer = |compact: Option<(&str, &BTreeMap<String, footer_summary::Shortened>)>,
                        checks: &[crate::build_steps::HeldCheck]| {
         let sections = follow_ups::sections(top, &groups, checks, certified, compact);
         let part = follow_ups::follow_ups_part(top, &groups, certified, compact, report);
-        let block = adlc_block(stats.as_ref(), &part, sections.is_empty());
+        let block = adlc_block(
+            stats.as_ref(),
+            &part,
+            sections.is_empty(),
+            mutation_incomplete,
+        );
         follow_ups::apply(author, &join_footer(&sections, &block))
     };
     let full = with_footer(None, checks);
@@ -638,7 +708,9 @@ pub(crate) fn save_description(
             " The core added the sections for the review findings that the run did not fix.",
         );
     }
-    if crate::run_record::committed_stats(top, &crate::state::folder_in_dir(dir, run)).is_some() {
+    if facts.mutation_incomplete
+        || crate::run_record::committed_stats(top, &crate::state::folder_in_dir(dir, run)).is_some()
+    {
         notices.push_str(" The core added the ADLC block.");
     }
     let branch = saved_state(dir)["branch"]
@@ -666,8 +738,428 @@ pub(crate) fn save_description(
 mod tests {
     use super::*;
 
+    fn mutation_tool_error_body_rows() {
+        use adlc_evidence::{
+            BASE_MOVE_EVIDENCE, BASE_MOVE_SCHEMA, BaseMoveRecord, EvidenceKind,
+            MUTATION_TOOL_ERROR_EVIDENCE, MUTATION_TOOL_ERROR_REASON, MUTATION_TOOL_ERROR_SCHEMA,
+            MutationToolError, MutationToolErrorKind, MutationToolErrorStage, Predicate,
+            ReplayedCommit, Signer, Statement, StepResult, Subject, Tool,
+        };
+
+        fn statement(
+            run: &str,
+            digest: adlc_evidence::Digest,
+            step: &str,
+            result: StepResult,
+            evidence: Vec<adlc_evidence::EvidenceRef>,
+        ) -> Statement {
+            Statement {
+                _type: adlc_evidence::STATEMENT_TYPE.into(),
+                subject: vec![Subject {
+                    name: "change".into(),
+                    digest,
+                }],
+                predicate_type: adlc_evidence::PREDICATE_TYPE.into(),
+                predicate: Predicate {
+                    ticket: run.into(),
+                    step: step.into(),
+                    eval: false,
+                    result,
+                    signals: vec![],
+                    reviewers: vec![],
+                    missing_capabilities: vec![],
+                    evidence,
+                    tool: Tool {
+                        version: "0.0.0".into(),
+                        policy: None,
+                    },
+                    previous: None,
+                    time: "2026-01-01T00:00:00Z".into(),
+                },
+            }
+        }
+
+        let mut problems = Vec::new();
+        for (name, later, claims_pass, author_caveat) in [
+            ("current tool error", "none", false, "none"),
+            ("later mutation pass", "pass", false, "none"),
+            ("later base move", "move", false, "none"),
+            ("author claims mutation passed", "none", true, "none"),
+            (
+                "tool error after completed mutant",
+                "none",
+                false,
+                "completed",
+            ),
+            ("stale author caveat after pass", "pass", false, "current"),
+            ("stale author caveat after move", "move", false, "current"),
+            ("later ordinary not-run", "ordinary", false, "ordinary"),
+            (
+                "stale error after ordinary not-run",
+                "ordinary",
+                false,
+                "current",
+            ),
+            (
+                "historical author caveat after pass",
+                "pass",
+                false,
+                "historical",
+            ),
+            (
+                "historical author caveat after move",
+                "move",
+                false,
+                "historical",
+            ),
+        ] {
+            let repo = crate::testutil::temp_repo("pr-mutation-body");
+            let git = |args: &[&str]| crate::testutil::git(&repo, args).unwrap().trim().to_owned();
+            std::fs::create_dir_all(repo.join(".github")).unwrap();
+            std::fs::write(
+                repo.join(".github/pull_request_template.md"),
+                "## Why\n\n## Testing\n\n## Unknowns\n",
+            )
+            .unwrap();
+            git(&["add", ".github/pull_request_template.md"]);
+            git(&["commit", "--quiet", "--no-gpg-sign", "-m", "Synthetic base"]);
+            let base = git(&["rev-parse", "HEAD"]);
+            let dir = repo.join(".git/run");
+            std::fs::create_dir_all(&dir).unwrap();
+            adlc_packs::changes::record_base(&repo, &dir).unwrap();
+            git(&["checkout", "--quiet", "-b", "change"]);
+            std::fs::write(repo.join("change.txt"), "Synthetic change\n").unwrap();
+            git(&["add", "change.txt"]);
+            git(&[
+                "commit",
+                "--quiet",
+                "--no-gpg-sign",
+                "-m",
+                "Synthetic change",
+            ]);
+            let old_head = git(&["rev-parse", "HEAD"]);
+            let run = "T-00000000000000000000000001";
+            let digest = adlc_evidence::subject(&repo, &old_head, None).unwrap();
+            let approval = adlc_evidence::EvidenceRef {
+                name: "approved-plan".into(),
+                digest: format!("sha256:{}", "a".repeat(64)),
+            };
+            adlc_evidence::append_person_local(
+                &repo,
+                run,
+                statement(
+                    run,
+                    digest.clone(),
+                    "plan-approval",
+                    StepResult::Pass,
+                    vec![approval],
+                ),
+                &Signer::Unsigned,
+                adlc_evidence::ApprovalSource::Terminal,
+            )
+            .unwrap();
+            let receipt = MutationToolError {
+                schema: MUTATION_TOOL_ERROR_SCHEMA.into(),
+                kind: MutationToolErrorKind::BuiltinMutatorInit,
+                stage: MutationToolErrorStage::PackAsset,
+                pack: "rust".into(),
+                attempts: 2,
+                reason: MUTATION_TOOL_ERROR_REASON.into(),
+                tree: digest.git_tree.clone(),
+                restoration_verified: true,
+                prior_completed: 1,
+                prior_pending: 2,
+            };
+            let bytes = serde_json::to_vec(&receipt).unwrap();
+            let mut evidence =
+                adlc_evidence::put_evidence(&repo, run, EvidenceKind::TestOutput, &bytes).unwrap();
+            evidence.name = MUTATION_TOOL_ERROR_EVIDENCE.into();
+            let not_run = statement(
+                run,
+                digest.clone(),
+                "mutation",
+                StepResult::NotRun {
+                    reason: MUTATION_TOOL_ERROR_REASON.into(),
+                },
+                vec![evidence.clone()],
+            );
+            assert!(receipt.matches_statement(&not_run), "{name}");
+            assert_eq!(
+                adlc_evidence::read_evidence(&repo, run, &evidence).unwrap(),
+                Some(bytes)
+            );
+            adlc_evidence::append_local(&repo, run, not_run, &Signer::Unsigned).unwrap();
+
+            if later == "pass" {
+                let mut entry = adlc_evidence::put_evidence(
+                    &repo,
+                    run,
+                    EvidenceKind::TestOutput,
+                    br#"{"selected":1,"run":1}"#,
+                )
+                .unwrap();
+                entry.name = "mutation".into();
+                adlc_evidence::append_local(
+                    &repo,
+                    run,
+                    statement(
+                        run,
+                        digest.clone(),
+                        "mutation",
+                        StepResult::Pass,
+                        vec![entry],
+                    ),
+                    &Signer::Unsigned,
+                )
+                .unwrap();
+            }
+            if later == "ordinary" {
+                adlc_evidence::append_local(
+                    &repo,
+                    run,
+                    statement(
+                        run,
+                        digest.clone(),
+                        "mutation",
+                        StepResult::NotRun {
+                            reason: "Code uses a changed test file.".into(),
+                        },
+                        vec![],
+                    ),
+                    &Signer::Unsigned,
+                )
+                .unwrap();
+            }
+            if later == "move" {
+                git(&["checkout", "--quiet", "master"]);
+                std::fs::write(repo.join("upstream.txt"), "New base\n").unwrap();
+                git(&["add", "upstream.txt"]);
+                git(&[
+                    "commit",
+                    "--quiet",
+                    "--no-gpg-sign",
+                    "-m",
+                    "Synthetic newer base",
+                ]);
+                let new_base = git(&["rev-parse", "HEAD"]);
+                git(&["checkout", "--quiet", "change"]);
+                git(&["rebase", "--quiet", "master"]);
+                let moved = git(&["rev-parse", "HEAD"]);
+                let move_record = BaseMoveRecord {
+                    schema: BASE_MOVE_SCHEMA.into(),
+                    from: base.clone(),
+                    to: new_base.clone(),
+                    head: old_head.clone(),
+                    moved: moved.clone(),
+                    test_first: None,
+                    boundary: moved.clone(),
+                    frozen: vec![],
+                    commits: vec![ReplayedCommit {
+                        from: old_head.clone(),
+                        to: moved,
+                    }],
+                    signed: false,
+                };
+                assert_eq!(move_record.shape_problem(), None);
+                let mut entry = adlc_evidence::put_evidence(
+                    &repo,
+                    run,
+                    EvidenceKind::TestOutput,
+                    &serde_json::to_vec(&move_record).unwrap(),
+                )
+                .unwrap();
+                entry.name = BASE_MOVE_EVIDENCE.into();
+                adlc_evidence::append_base_move(
+                    &repo,
+                    run,
+                    statement(
+                        run,
+                        adlc_evidence::subject(&repo, &new_base, None).unwrap(),
+                        "base-move",
+                        StepResult::Pass,
+                        vec![entry],
+                    ),
+                    &Signer::Unsigned,
+                )
+                .unwrap();
+                adlc_packs::changes::record_base_at(&repo, &dir, &new_base).unwrap();
+            }
+            adlc_evidence::append_local(
+                &repo,
+                run,
+                statement(
+                    run,
+                    adlc_evidence::subject(&repo, "HEAD", None).unwrap(),
+                    "certificate",
+                    StepResult::Pass,
+                    vec![],
+                ),
+                &Signer::Unsigned,
+            )
+            .unwrap();
+            adlc_evidence::checked_chain(&repo, run).unwrap();
+            if later == "none" {
+                std::fs::create_dir_all(dir.join("mutation")).unwrap();
+                std::fs::write(
+                    dir.join("mutation/totals.json"),
+                    if author_caveat == "completed" {
+                        r#"{"selected":3,"run":1,"carriedOver":0,"skipped":{},"ms":1}"#
+                    } else {
+                        r#"{"selected":0,"run":0,"carriedOver":0,"skipped":{},"ms":1}"#
+                    },
+                )
+                .unwrap();
+            }
+            let caveats = check_caveats(&repo, &dir, run);
+            let report = super::super::run_report::Report::read(
+                &repo,
+                &dir,
+                run,
+                &git(&["rev-parse", "HEAD"]),
+            );
+            let mutation_results: Vec<&str> = report
+                .steps
+                .iter()
+                .filter(|(step, _)| step == "mutation")
+                .map(|(_, result)| result.as_str())
+                .collect();
+            assert!(
+                mutation_results.iter().any(|result| {
+                    if later == "none" {
+                        result.contains("incomplete") && !result.contains("earlier")
+                    } else {
+                        result.contains("incomplete") && result.contains("earlier")
+                    }
+                }),
+                "{name}: {mutation_results:?}"
+            );
+            assert_eq!(
+                caveats
+                    .iter()
+                    .any(|line| line.contains(MUTATION_TOOL_ERROR_REASON)),
+                later == "none",
+                "{name}: {caveats:?}"
+            );
+            if later == "none" {
+                assert!(
+                    !caveats.iter().any(|line| line.contains("ran no mutants")),
+                    "{name}: {caveats:?}"
+                );
+            }
+            let facts = Facts::read(&repo, &dir, run);
+            if author_caveat == "completed" {
+                let line = caveats
+                    .iter()
+                    .find(|line| line.contains(MUTATION_TOOL_ERROR_REASON))
+                    .expect("the current tool error has a caveat");
+                let words = line.to_lowercase().replace('`', "");
+                if !(words.contains("incomplete") || words.contains("did not complete"))
+                    || words.contains("mutation did not run")
+                    || words.contains("mutation was not run")
+                    || words.contains("mutation not run")
+                {
+                    problems.push(format!("{name}: misleading guide caveat: {line}"));
+                }
+                let guide =
+                    std::fs::read_to_string(write(&dir, &facts, &caveats, "").unwrap()).unwrap();
+                assert!(guide.contains(line), "{name}: {guide}");
+            }
+            assert_eq!(
+                facts.rules().template.unwrap().1,
+                ["Why", "Testing", "Unknowns"],
+                "{name}"
+            );
+            let testing = match author_caveat {
+                "current" => format!("Mutation did not complete: {MUTATION_TOOL_ERROR_REASON}"),
+                "historical" => {
+                    format!("Earlier, mutation did not complete: {MUTATION_TOOL_ERROR_REASON}")
+                }
+                "ordinary" => "Mutation did not run because code uses a changed test file.".into(),
+                _ if claims_pass => "Mutation passed.".into(),
+                _ => "Checks ran.".into(),
+            };
+            let author = format!(
+                "## Why\n\nSynthetic change for a reader.\n\n## Testing\n\n{testing}\n\n## Unknowns\n\n- None known.\n"
+            );
+            let path = dir.join(BODY_FILE);
+            let previous = "Previously saved body\n";
+            if claims_pass || author_caveat == "current" {
+                std::fs::write(&path, previous).unwrap();
+            }
+            match save_description(&repo, &dir, run, &author, None) {
+                Err(refusal) if claims_pass || author_caveat == "current" => {
+                    if claims_pass {
+                        assert_eq!(
+                            refusal.code, "pull-request-description",
+                            "{name}: {refusal:?}"
+                        );
+                    } else {
+                        assert!(!refusal.code.is_empty(), "{name}: {refusal:?}");
+                    }
+                    assert!(
+                        format!("{} {}", refusal.message, refusal.next)
+                            .to_lowercase()
+                            .contains("mutation"),
+                        "{name}: {refusal:?}"
+                    );
+                    assert_eq!(std::fs::read_to_string(&path).unwrap(), previous, "{name}");
+                }
+                Err(refusal) => problems.push(format!("{name}: unexpected refusal {refusal:?}")),
+                Ok(_) => {
+                    let body = std::fs::read_to_string(&path).unwrap();
+                    let positions: Vec<_> = ["## Why", "## Testing", "## Unknowns"]
+                        .iter()
+                        .map(|heading| body.find(heading))
+                        .collect();
+                    assert!(positions.iter().all(Option::is_some), "{name}: {body}");
+                    assert!(positions.windows(2).all(|p| p[0] < p[1]), "{name}: {body}");
+                    let lower = body.to_lowercase();
+                    if author_caveat == "completed" {
+                        let words = lower.replace('`', "");
+                        if words.contains("mutation did not run")
+                            || words.contains("mutation was not run")
+                            || words.contains("mutation not run")
+                        {
+                            problems.push(format!("{name}: misleading body: {body}"));
+                        }
+                    }
+                    if later == "none" {
+                        if !body.contains(MUTATION_TOOL_ERROR_REASON)
+                            || !(lower.contains("mutation did not complete")
+                                || lower.contains("mutation is incomplete")
+                                || lower.contains("mutation was incomplete"))
+                            || lower.contains("mutation passed")
+                        {
+                            problems.push(format!(
+                                "{name}: current incomplete result missing or contradicted: {body}"
+                            ));
+                        }
+                    } else {
+                        for line in body.lines() {
+                            let lower = line.to_lowercase();
+                            if (line.contains(MUTATION_TOOL_ERROR_REASON)
+                                || lower.contains("mutation did not complete")
+                                || lower.contains("mutation is incomplete"))
+                                && !["earlier", "previous", "prior", "historical"]
+                                    .iter()
+                                    .any(|word| lower.contains(word))
+                            {
+                                problems.push(format!("{name}: old error looks current: {body}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+
     #[test]
     fn the_guide_holds_the_recorded_caveats_the_template_and_the_rules() {
+        if std::env::var_os("ADLC_TEST_PR_MUTATION_BODY_CHILD").is_some() {
+            mutation_tool_error_body_rows();
+            return;
+        }
         let repo = crate::testutil::temp_repo("pull-request-guide");
         let dir = repo.join(".git/run");
         std::fs::create_dir_all(dir.join("mutation")).unwrap();
@@ -707,14 +1199,29 @@ mod tests {
                 "{wanted}: {caveats:?}"
             );
         }
-        for (value, line) in [
+        for (value, mutation_incomplete, line) in [
             (
                 "second-opinion-third-family",
+                false,
                 "Missing capability `second-opinion-third-family`: The second opinion used a reviewer's model family, so it is not independent of the reviewers.",
             ),
-            ("a-newer-value", "Missing capability `a-newer-value`."),
+            (
+                "a-newer-value",
+                false,
+                "Missing capability `a-newer-value`.",
+            ),
+            (
+                "fix-review",
+                false,
+                "Missing capability `fix-review`: A fixer changed code after the last reviewer round. No reviewer read the fix; build, the static checks and mutation checked it.",
+            ),
+            (
+                "fix-review",
+                true,
+                "Missing capability `fix-review`: A fixer changed code after the last reviewer round. No reviewer read the fix. Build and static checks ran; mutation did not complete.",
+            ),
         ] {
-            assert_eq!(capability_line(value), line);
+            assert_eq!(capability_line(value, mutation_incomplete), line);
         }
         let facts = Facts {
             template: PullRequestTemplate {
@@ -778,5 +1285,24 @@ mod tests {
             ])
         );
         assert_eq!(evidence_at(&repo, head.trim(), "missing/spec.md"), None);
+
+        let config = crate::testutil::temp_dir("pr-mutation-body-git-config");
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        adlc_conformance::test_env::isolate_git_config(&mut child);
+        let output = child
+            .args([
+                "--exact",
+                "pull_request_step::guide::tests::the_guide_holds_the_recorded_caveats_the_template_and_the_rules",
+                "--nocapture",
+            ])
+            .env("ADLC_TEST_PR_MUTATION_BODY_CHILD", "1")
+            .env(adlc_conformance::test_env::GIT_CONFIG_FROM_PARENT, "1")
+            .env("GIT_CONFIG_GLOBAL", config.join("missing-global"))
+            .env("GIT_CONFIG_SYSTEM", config.join("missing-system"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("XDG_CONFIG_HOME", &config.path)
+            .output()
+            .unwrap();
+        adlc_conformance::test_env::assert_ran_one_test(&output);
     }
 }

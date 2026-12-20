@@ -153,6 +153,15 @@ impl Engine {
                 st.open,
             )?;
         let finished = st.status == RunStatus::Finished;
+        let mutation_error = finished
+            .then(|| crate::statements::current_mutation_tool_error(&repo.top, &st.run))
+            .flatten();
+        if let Some(error) = &mutation_error {
+            instruction.push_str(&format!(
+                " Tell the owner that mutation did not complete: {} The run did not record a mutation pass.",
+                error.reason
+            ));
+        }
         if finished
             && let Some(findings) = crate::review_findings::sentence(
                 &state_dir,
@@ -1085,6 +1094,9 @@ impl Engine {
             packet["feedback"] = crate::reopen::packet_field(round);
         }
         if finished {
+            if let Some(error) = mutation_error {
+                packet["mutationToolError"] = json!(error);
+            }
             if let Some(findings) = crate::review_findings::groups(&state_dir) {
                 packet["reviewFindings"] = findings;
             }

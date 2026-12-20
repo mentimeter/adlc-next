@@ -87,6 +87,12 @@ pub(crate) struct Rules {
     /// What the description records for each evidence check of the spec (contract §4,
     /// "Evidence checks").
     pub evidence: Vec<String>,
+    /// Whether the current mutation result is an incomplete tool error.
+    pub mutation_incomplete: bool,
+    /// Whether an earlier tool error no longer describes the current result.
+    pub mutation_error_superseded: bool,
+    /// Whether mutation has another current not-run result.
+    pub mutation_other_not_run: bool,
 }
 
 /// The sentence that asks the agent to record each evidence outcome, with a leading space,
@@ -197,6 +203,36 @@ static CHANGE_DIRECTORY: LazyLock<Regex> =
 static INLINE_CODE: LazyLock<Regex> = LazyLock::new(|| regex(r"`([^`\n]+)`"));
 static TEST_FILE: LazyLock<Regex> =
     LazyLock::new(|| regex(r"[\w./-]+\.(?:test|spec)\.[\w.-]+|[\w./-]+_test\.\w+"));
+static MUTATION_CLAUSE: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"(?i)\b(?:but|however|whereas|while|and)\b|[.;!?(),—–]"));
+static MUTATION_NEGATION: LazyLock<Regex> = LazyLock::new(|| {
+    regex(
+        r"(?i)\b(?:not|no|never|without|neither|nor|didn't|wasn't|hasn't|haven't|don't|doesn't|can't|cannot|couldn't)\b|\bfailed\s+to\b",
+    )
+});
+static MUTATION_PASS: LazyLock<Regex> = LazyLock::new(|| {
+    regex(
+        r"(?i)\bmutation(?:\s+(?:check|checks|step|test|tests|testing|result|run))?(?:\s+(?:has|have|was|is|are))?\s+(?:passes|passed|passing|succeeds|succeeded)\b|\bmutation\s+(?:checks|tests)\s+pass\b|\bpassing\s+mutation\s+(?:check|checks|step|test|tests|testing|result|run)\b|\bmutation(?:\s+(?:check|checks|step|test|tests|testing))?\s*(?::|\|)\s*(?:✅\s*)?(?:pass|passed)\b",
+    )
+});
+static EMPHASIS: LazyLock<Regex> = LazyLock::new(|| regex(r"[*_~]+"));
+static HTML_CODE: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)</?code\b[^>]*>"));
+static QUOTED_FENCE: LazyLock<Regex> = LazyLock::new(|| regex(r"^\s*(?:>\s*)+(`{3,}|~{3,})"));
+static MUTATION_INCOMPLETE: LazyLock<Regex> = LazyLock::new(|| {
+    regex(
+        r"(?i)\bmutation(?:\s+(?:check|step|test|testing|run))?\s+(?:(?:did|could)\s+not|didn't|couldn't)\s+(?:complete|finish|run)\b|\bmutation\s+(?:is|was)\s+incomplete\b",
+    )
+});
+static MUTATION_TOOL_CAUSE: LazyLock<Regex> = LazyLock::new(|| {
+    regex(
+        r"(?i)\badlc\s+could\s+not\s+initialize\s+its\s+built-in\s+mutation\s+engine\b|\bmutation\b.*\bengine\b.*\b(?:failed|failure|error)\b",
+    )
+});
+static HISTORICAL: LazyLock<Regex> = LazyLock::new(|| {
+    regex(r"(?i)\b(?:earlier|previous|previously|prior|historical|formerly|before)\b")
+});
+static HISTORICAL_INTRO: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"(?i)^\s*(?:earlier|previously|formerly|before)\s*$"));
 
 /// What the reader knows about one line.
 #[derive(Debug, Default)]
@@ -355,6 +391,58 @@ fn without_inline_code(text: &str) -> String {
         index += 1;
     }
     result + &text[offset..]
+}
+
+/// Remove HTML code contents, including a code element that spans lines.
+fn without_html_code(text: &str, in_code: &mut bool) -> String {
+    let mut result = String::new();
+    let mut at = 0;
+    for found in HTML_CODE.find_iter(text) {
+        if !*in_code {
+            result.push_str(&text[at..found.start()]);
+        }
+        *in_code = !found.as_str().starts_with("</");
+        at = found.end();
+    }
+    if !*in_code {
+        result.push_str(&text[at..]);
+    }
+    result
+}
+
+fn mutation_claim_text(text: &str) -> String {
+    let text = without_inline_code(text);
+    let text = LINK_LABEL.replace_all(&text, "$1");
+    let text = BARE_URL.replace_all(&text, " ");
+    let text = TAG.replace_all(&text, " ");
+    EMPHASIS.replace_all(&text, "").into_owned()
+}
+
+/// An explicit affirmative mutation-pass claim in prose, not a semantic verdict.
+fn mutation_pass_claim(text: &str) -> bool {
+    let text = mutation_claim_text(text);
+    MUTATION_CLAUSE.split(&text).any(|clause| {
+        MUTATION_PASS
+            .find_iter(clause)
+            .any(|found| !MUTATION_NEGATION.is_match(&clause[..found.start()]))
+    })
+}
+
+/// A current-sounding incomplete-mutation claim after that result was superseded.
+fn stale_mutation_claim(text: &str, other_not_run: bool) -> bool {
+    let text = mutation_claim_text(text);
+    let clauses: Vec<&str> = MUTATION_CLAUSE.split(&text).collect();
+    let introductory_history = clauses
+        .first()
+        .is_some_and(|first| HISTORICAL_INTRO.is_match(first));
+    clauses.iter().enumerate().any(|(index, clause)| {
+        (if other_not_run {
+            MUTATION_TOOL_CAUSE.is_match(clause)
+        } else {
+            MUTATION_INCOMPLETE.is_match(clause)
+        }) && !HISTORICAL.is_match(clause)
+            && !(index == 1 && introductory_history)
+    })
 }
 
 /// The text that the word rules count. Link labels count; targets and code do not.
@@ -675,6 +763,63 @@ pub(crate) fn check(body: &str, rules: &Rules) -> Report {
         .map(|(line, core)| if *core { "" } else { *line })
         .collect();
     let mut report = Report::default();
+
+    if rules.mutation_incomplete || rules.mutation_error_superseded {
+        let mut in_html_code = false;
+        let mut quoted_fence: Option<(u8, usize)> = None;
+        let mut in_list = false;
+        for (index, state) in states.iter().enumerate() {
+            if state.fence || state.fence_marker || core[index] {
+                continue;
+            }
+            let marker = QUOTED_FENCE
+                .captures(&state.text)
+                .map(|found| (found[1].as_bytes()[0], found[1].len()));
+            if let Some((kind, size)) = quoted_fence {
+                if state.text.trim_start().starts_with('>') {
+                    if marker.is_some_and(|(next, length)| next == kind && length >= size) {
+                        quoted_fence = None;
+                    }
+                    continue;
+                }
+                quoted_fence = None;
+            }
+            if marker.is_some() {
+                quoted_fence = marker;
+                continue;
+            }
+            let indented = state.text.starts_with('\t') || state.text.starts_with("    ");
+            let bullet = is_bullet(&state.text);
+            if indented && !(bullet && in_list) {
+                continue;
+            }
+            if bullet {
+                in_list = true;
+            } else if !state.text.trim().is_empty() {
+                in_list = false;
+            }
+            let text = without_inline_code(&state.text);
+            let text = without_html_code(&text, &mut in_html_code);
+            if rules.mutation_incomplete && mutation_pass_claim(&text) {
+                report.refuse(
+                    "mutation-not-passed",
+                    Some(index + 1),
+                    "Remove the mutation-pass claim, or say that mutation did not complete.",
+                );
+                break;
+            }
+            if rules.mutation_error_superseded
+                && stale_mutation_claim(&text, rules.mutation_other_not_run)
+            {
+                report.refuse(
+                    "mutation-stale-error",
+                    Some(index + 1),
+                    "Remove the outdated mutation error, or say that it was an earlier attempt.",
+                );
+                break;
+            }
+        }
+    }
 
     if let Some((path, headings)) = &rules.template {
         let found: Vec<String> = visible
@@ -1064,6 +1209,9 @@ mod tests {
             spec_url: Some(SPEC_URL.into()),
             finding_ids: vec![],
             evidence: vec![],
+            mutation_incomplete: false,
+            mutation_error_superseded: false,
+            mutation_other_not_run: false,
         }
     }
 
@@ -1598,6 +1746,163 @@ mod tests {
                 );
             }
             assert_eq!(names(&report.notices), notices, "{name}: {report:?}");
+        }
+        for (name, text, active, rejected) in [
+            ("sentence", "Mutation passed.", true, true),
+            (
+                "compound",
+                "Build, lint, and mutation testing passed.",
+                true,
+                true,
+            ),
+            (
+                "earlier negation",
+                "No errors, mutation check passed.",
+                true,
+                true,
+            ),
+            (
+                "contrast",
+                "Build did not fail; mutation passed.",
+                true,
+                true,
+            ),
+            ("emphasis", "**Mutation step passed** on CI.", true, true),
+            (
+                "pre-nominal",
+                "The run recorded a passing mutation check.",
+                true,
+                true,
+            ),
+            ("label", "- **Mutation check**: pass", true, true),
+            ("table", "| Mutation testing | ✅ Pass |", true, true),
+            (
+                "fold",
+                "<details>\n<summary>Checks</summary>\nMutation passed.\n</details>",
+                true,
+                true,
+            ),
+            ("negative", "Mutation did not pass.", true, false),
+            (
+                "prohibition",
+                "Do not report a passing mutation check.",
+                true,
+                false,
+            ),
+            ("no pass", "Continues without a mutation pass.", true, false),
+            ("inline code", "`mutation passed`", true, false),
+            ("fence", "```text\nmutation passed\n```", true, false),
+            ("comment", "<!-- mutation passed -->", true, false),
+            ("inactive", "Mutation passed.", false, false),
+        ] {
+            let rules = Rules {
+                mutation_incomplete: active,
+                ..rules(&[])
+            };
+            let report = check(&with_section(text), &rules);
+            assert_eq!(
+                names(&report.refusals).contains(&"mutation-not-passed"),
+                rejected,
+                "{name}: {report:?}"
+            );
+        }
+
+        let mut mutation_claim_problems = Vec::new();
+        for (name, text, rejected) in [
+            ("present-tense plural", "Mutation tests pass.", true),
+            ("present-tense singular", "The mutation check passes.", true),
+            ("present-tense succeeds", "Mutation testing succeeds.", true),
+            ("present progressive", "Mutation testing is passing.", true),
+            ("present perfect", "Mutation tests have passed.", true),
+            ("present negative", "Mutation tests do not pass.", false),
+            ("nested list", "- Checks:\n    - Mutation tests pass.", true),
+            ("indented code bullet", "    - Mutation passed.", false),
+            (
+                "quoted fence",
+                "> ```text\n> Mutation passed.\n> ```",
+                false,
+            ),
+            (
+                "unclosed quoted fence",
+                "> ```text\n> sample\nMutation passed.",
+                true,
+            ),
+            ("indented code", "    Mutation passed.", false),
+            ("tab-indented code", "\tMutation passed.", false),
+            ("inline html code", "<code>Mutation passed.</code>", false),
+            (
+                "code tag in inline code",
+                "`<code>`\nMutation tests pass.",
+                true,
+            ),
+            (
+                "multiline html code",
+                "<code>\nMutation passed.\n</code>",
+                false,
+            ),
+            (
+                "html code and visible claim",
+                "<code>Mutation passed.</code> Mutation tests pass.",
+                true,
+            ),
+            (
+                "markdown link title",
+                "See [the report](https://example.invalid/report \"Mutation passed.\").",
+                false,
+            ),
+            (
+                "markdown link target",
+                "See [the report](https://example.invalid/Mutation%20passed).",
+                false,
+            ),
+            (
+                "markdown link visible label",
+                "[Mutation tests pass](https://example.invalid/report).",
+                true,
+            ),
+        ] {
+            let rules = Rules {
+                mutation_incomplete: true,
+                ..rules(&[])
+            };
+            let report = check(&with_section(text), &rules);
+            let found = names(&report.refusals).contains(&"mutation-not-passed");
+            if found != rejected {
+                mutation_claim_problems.push(format!("{name}: {report:?}"));
+            }
+        }
+        assert!(
+            mutation_claim_problems.is_empty(),
+            "{}",
+            mutation_claim_problems.join("\n")
+        );
+        for (name, text, rejected) in [
+            (
+                "current then history",
+                "Mutation did not complete; previous checks passed.",
+                true,
+            ),
+            (
+                "earlier result",
+                "Earlier, mutation did not complete.",
+                false,
+            ),
+            (
+                "same-clause history",
+                "The previous mutation did not complete.",
+                false,
+            ),
+        ] {
+            let rules = Rules {
+                mutation_error_superseded: true,
+                ..rules(&[])
+            };
+            let report = check(&with_section(text), &rules);
+            assert_eq!(
+                names(&report.refusals).contains(&"mutation-stale-error"),
+                rejected,
+                "{name}: {report:?}"
+            );
         }
     }
 

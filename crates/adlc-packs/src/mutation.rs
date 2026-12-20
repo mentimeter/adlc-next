@@ -80,15 +80,24 @@ fn safe_file(top: &Path, name: &str) -> Result<PathBuf, PackError> {
 }
 fn load(
     pack: &Pack,
-    mut read: impl FnMut(&str) -> Result<Vec<u8>, PackError>,
+    read: impl FnMut(&str) -> Result<Vec<u8>, PackError>,
 ) -> Result<Mutator, PackError> {
+    load_staged(pack, read).map_err(|failure| failure.error)
+}
+/// [`load`], with the stage of a failure: the read of an asset, or the engine's load.
+fn load_staged(
+    pack: &Pack,
+    mut read: impl FnMut(&str) -> Result<Vec<u8>, PackError>,
+) -> Result<Mutator, LoadFailure> {
+    let engine = |e| LoadFailure::engine(engine_error(e));
     // Packs may supply checks before mutation data. An empty engine reports
     // their selected files as unmatched instead of claiming mutation coverage.
     let Some(rules) = pack.rules.as_ref().filter(|_| !pack.grammars.is_empty()) else {
         return Mutator::load(Vec::new(), r#"{"schema":"adlc.rules/1","rules":[]}"#)
-            .map_err(engine_error);
+            .map_err(engine);
     };
-    let rules = String::from_utf8(read(rules)?).map_err(|e| error(e.to_string()))?;
+    let rules = String::from_utf8(read(rules).map_err(LoadFailure::asset)?)
+        .map_err(|e| LoadFailure::engine(error(e.to_string())))?;
     let grammars = pack
         .grammars
         .iter()
@@ -96,11 +105,11 @@ fn load(
             Ok(Grammar {
                 name: g.wasm.clone(),
                 files: g.files.clone(),
-                bytes: read(&g.wasm)?,
+                bytes: read(&g.wasm).map_err(LoadFailure::asset)?,
             })
         })
-        .collect::<Result<Vec<_>, PackError>>()?;
-    Mutator::load(grammars, &rules).map_err(engine_error)
+        .collect::<Result<Vec<_>, LoadFailure>>()?;
+    Mutator::load(grammars, &rules).map_err(engine)
 }
 pub fn load_dir(dir: &Path) -> Result<(Pack, Mutator), PackError> {
     let id = dir
@@ -197,6 +206,10 @@ pub mod switched_folder;
 pub(crate) mod switched_workers;
 pub(crate) mod syntax_covered;
 pub(crate) mod test_report;
+mod tool_error;
+pub(crate) use tool_error::Checked;
+use tool_error::LoadFailure;
+pub use tool_error::MutationOutcome;
 pub(crate) mod workspace;
 pub use switched::verdict_reply as switch_verdict_reply;
 
@@ -1223,6 +1236,38 @@ fn non_production_rules(top: &Path, base: &str) -> adlc_signals::RepoRules {
         .unwrap_or_default()
 }
 
+/// Whether the changed file `file` is code that mutation mutates: a pack owns it, and it is
+/// no test, no generated file in `marked` and no non-production path of `support`.
+fn mutated(
+    packs: &[Pack],
+    marked: &BTreeSet<String>,
+    support: &adlc_signals::RepoRules,
+    file: &str,
+) -> bool {
+    !is_test(packs, file)
+        && !marked.contains(file)
+        && !adlc_signals::non_production(file, support)
+        && packs.iter().any(|pack| pack.owns(file))
+}
+
+/// The changed lines of each file of `paths` that mutation mutates. With a line base in
+/// the run folder, they are only the lines that also differ from it.
+fn lines_to_mutate<'a>(
+    ctx: &Ctx,
+    packs: &[Pack],
+    changed: &mut changes::ChangeSnapshot,
+    paths: &'a [String],
+    marked: &BTreeSet<String>,
+    support: &adlc_signals::RepoRules,
+) -> Result<BTreeMap<&'a String, Option<BTreeSet<usize>>>, PackError> {
+    let lines = paths
+        .iter()
+        .filter(|file| mutated(packs, marked, support, file))
+        .map(|file| Ok((file, changed.changed_lines(file)?)))
+        .collect::<Result<BTreeMap<_, _>, PackError>>()?;
+    only_since_line_base(ctx, lines)
+}
+
 fn skipped_test(file: &str) -> Value {
     json!({"file":file,"reason":"test file"})
 }
@@ -1898,6 +1943,11 @@ pub fn explained_survivors(run_dir: &Path) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+/// The text of explained.json for `explained`.
+fn explained_text(explained: &[Value]) -> String {
+    json!(explained).to_string()
+}
+
 fn save_explained(state: &Path, explained: &[Value]) -> Result<(), PackError> {
     let file = state.join("explained.json");
     if explained.is_empty() {
@@ -1909,12 +1959,9 @@ fn save_explained(state: &Path, explained: &[Value]) -> Result<(), PackError> {
         };
     }
     fs::create_dir_all(state).map_err(|e| error(e.to_string()))?;
-    fs::write(
-        state.join("explained.json.tmp"),
-        json!(explained).to_string(),
-    )
-    .and_then(|()| fs::rename(state.join("explained.json.tmp"), &file))
-    .map_err(|e| error(format!("Cannot save mutation explanations: {e}.")))
+    fs::write(state.join("explained.json.tmp"), explained_text(explained))
+        .and_then(|()| fs::rename(state.join("explained.json.tmp"), &file))
+        .map_err(|e| error(format!("Cannot save mutation explanations: {e}.")))
 }
 pub fn survivors(top: &Path, run: &str, folder: &str, state: &Path) -> Option<(String, PathBuf)> {
     let file = state.join("mutation/result.json");
@@ -2108,9 +2155,21 @@ pub fn check(ctx: &Ctx) -> Verdict {
 }
 
 /// Return the totals from a passing check, without reading the status record.
+/// A tool error of the built-in mutator is its refusal here, never a pass.
 pub fn check_with_totals(ctx: &Ctx) -> Result<Value, Verdict> {
     let packs = manifest::builtin().map_err(Verdict::from)?;
-    check_inner(ctx, packs, &mut builtin_asset).map_err(Verdict::from)
+    check_inner(ctx, packs, &mut builtin_asset, true)
+        .and_then(Checked::totals)
+        .map_err(Verdict::from)
+}
+
+/// The outcome of a check that did not refuse: the totals of a finished check, or the tool
+/// error of a built-in mutator that failed to initialize the same way twice.
+pub fn check_with_outcome(ctx: &Ctx) -> Result<MutationOutcome, Verdict> {
+    let packs = manifest::builtin().map_err(Verdict::from)?;
+    check_inner(ctx, packs, &mut builtin_asset, true)
+        .map(Checked::outcome)
+        .map_err(Verdict::from)
 }
 
 #[cfg(test)]
@@ -2119,7 +2178,9 @@ pub(crate) fn check_totals_with_packs(
     packs: &[Pack],
     mut read: impl FnMut(&Pack, &str) -> Result<Vec<u8>, PackError>,
 ) -> Result<Value, Verdict> {
-    check_inner(ctx, packs, &mut read).map_err(Verdict::from)
+    check_inner(ctx, packs, &mut read, false)
+        .and_then(Checked::totals)
+        .map_err(Verdict::from)
 }
 
 #[cfg(test)]
@@ -2128,7 +2189,20 @@ pub(crate) fn check_with_packs(
     packs: &[Pack],
     mut read: impl FnMut(&Pack, &str) -> Result<Vec<u8>, PackError>,
 ) -> Verdict {
-    check_inner(ctx, packs, &mut read).map_or_else(Verdict::from, |_| Verdict::Pass)
+    check_inner(ctx, packs, &mut read, false)
+        .and_then(Checked::totals)
+        .map_or_else(Verdict::from, |_| Verdict::Pass)
+}
+
+/// The check with `packs` as the built-in packs when `builtin` is set.
+#[cfg(test)]
+pub(crate) fn checked_with_packs(
+    ctx: &Ctx,
+    packs: &[Pack],
+    builtin: bool,
+    mut read: impl FnMut(&Pack, &str) -> Result<Vec<u8>, PackError>,
+) -> Result<Checked, Verdict> {
+    check_inner(ctx, packs, &mut read, builtin).map_err(Verdict::from)
 }
 fn reuse_outcome(mutant: &mut adlc_mutator::Mutant, old: &Value) -> Result<(), PackError> {
     mutant.outcome = field(old, "outcome")?.into();
@@ -2482,6 +2556,8 @@ fn checked_totals(mut totals: Value, ctx: &Ctx) -> Value {
 }
 
 fn skipped(ctx: &Ctx, started: Instant) -> Result<Value, PackError> {
+    // A skipped check has no survivor, so it lists none of an older call.
+    save_explained(&ctx.run_dir.join("mutation"), &[])?;
     let mut totals = report(&Value::Null, 0);
     totals["ms"] = json!(started.elapsed().as_millis());
     save_totals(&ctx.run_dir.join("mutation"), &totals)?;
@@ -2856,16 +2932,19 @@ impl lint_worker::Parent for LintProgress<'_> {
     }
 }
 
+/// `builtin` tells that `packs` and `read` are the packs and assets of this binary. Only
+/// their mutator can give a tool error.
 fn check_inner(
     ctx: &Ctx,
     packs: &[Pack],
     read: &mut impl FnMut(&Pack, &str) -> Result<Vec<u8>, PackError>,
-) -> Result<Value, PackError> {
+    builtin: bool,
+) -> Result<Checked, PackError> {
     // The snapshots of a mutation call share the reads that a full object id keys, also
     // when no request opened a scope. Inside a request this scope is the request's own.
     // Each mutant's command starts after a check boundary, so every other read is fresh.
     adlc_evidence::reuse_object_reads(|| {
-        crate::steps::removing_check_outputs(ctx, || mutation_check(ctx, packs, read))
+        crate::steps::removing_check_outputs(ctx, || mutation_check(ctx, packs, read, builtin))
     })
 }
 
@@ -2912,7 +2991,25 @@ fn mutation_check(
     ctx: &Ctx,
     packs: &[Pack],
     read: &mut impl FnMut(&Pack, &str) -> Result<Vec<u8>, PackError>,
-) -> Result<Value, PackError> {
+    builtin: bool,
+) -> Result<Checked, PackError> {
+    let keeps_list = std::cell::Cell::new(false);
+    let checked = mutation_checked(ctx, packs, read, builtin, &keeps_list);
+    // A refusal must not show the explained survivors of an older call in status. A built-in
+    // mutator that failed twice checked nothing, so that call leaves the list as it is.
+    if checked.is_err() && !keeps_list.get() {
+        save_explained(&ctx.run_dir.join("mutation"), &[])?;
+    }
+    checked
+}
+
+fn mutation_checked(
+    ctx: &Ctx,
+    packs: &[Pack],
+    read: &mut impl FnMut(&Pack, &str) -> Result<Vec<u8>, PackError>,
+    builtin: bool,
+    keeps_list: &std::cell::Cell<bool>,
+) -> Result<Checked, PackError> {
     let started = Instant::now();
     let state = ctx.run_dir.join("mutation");
     // A refusal before a result is available must not show an older call's
@@ -2924,8 +3021,6 @@ fn mutation_check(
             "Cannot clear previous mutation totals: {e}."
         )));
     }
-    // The same holds for the explained survivors that status shows.
-    save_explained(&state, &[])?;
     // Only the paths count here: the freeze below takes the one digest of each test.
     let frozen = Record::paths_at(ctx)?;
     // Test data of the base config may change here as tests may (contract §6).
@@ -2943,7 +3038,7 @@ fn mutation_check(
     if skip && ctx.built_tree.is_none() {
         match fs::symlink_metadata(ctx.run_dir.join("built.json")) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return skipped(ctx, started);
+                return skipped(ctx, started).map(Checked::Passed);
             }
             Err(e) => return Err(error(format!("Cannot inspect built.json: {e}."))),
             Ok(_) => {}
@@ -3040,7 +3135,7 @@ fn mutation_check(
         checked?;
     }
     if skip {
-        return skipped(ctx, started);
+        return skipped(ctx, started).map(Checked::Passed);
     }
     let runaway_minutes = config::mutation_runaway_minutes(ctx.top, ctx.run_dir)?;
     let files = before["files"]
@@ -3088,15 +3183,34 @@ fn mutation_check(
     // hashing before the baseline can start.
     let snapshot = without_notes(ctx, before.clone());
     let code_sha = carry::code_hash(ctx.top, &base, &snapshot, packs);
+    // The ticket, the recovery, the lint, the static checks and the config passed above. From
+    // here, a built-in mutator that cannot initialize is a tool error of the core.
+    let held = tool_error::Held {
+        state: &state,
+        watched: &watched,
+        before: &before,
+        base: &base,
+        keeps_list,
+    };
     let mut assets = Sha256::new();
     for pack in packs {
-        for name in std::iter::once("pack.json").chain(
-            pack.rules
-                .iter()
-                .map(String::as_str)
-                .chain(pack.grammars.iter().map(|g| g.wasm.as_str())),
-        ) {
-            let bytes = read(pack, name)?;
+        // The manifest is part of the key only. No mutator reads it.
+        assets.update(Sha256::digest(read(pack, "pack.json")?));
+        for name in pack
+            .rules
+            .iter()
+            .map(String::as_str)
+            .chain(pack.grammars.iter().map(|g| g.wasm.as_str()))
+        {
+            let bytes = match tool_error::twice(builtin, ctx.deadline, || {
+                read(pack, name).map_err(LoadFailure::asset)
+            }) {
+                Ok(bytes) => bytes,
+                // The key needs every asset, so no key names the saved result here.
+                Err(failure) => {
+                    return tool_error::failed(ctx, packs, pack, failure, &held, None);
+                }
+            };
             assets.update(Sha256::digest(bytes));
         }
     }
@@ -3113,14 +3227,7 @@ fn mutation_check(
         hash.update(value);
     }
     let key = format!("sha256:{}", adlc_evidence::lower_hex(&hash.finalize()));
-    let cached = match fs::read(state.join("result.json")) {
-        Ok(bytes) => Some(
-            serde_json::from_slice::<Value>(&bytes)
-                .map_err(|e| error(format!("Invalid mutation result: {e}.")))?,
-        ),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(error(e.to_string())),
-    };
+    let cached = saved_result(&state)?;
     let reuse = resumes(cached.as_ref(), &key);
     let complete = reuse
         && cached.as_ref().is_some_and(|saved| {
@@ -3166,17 +3273,7 @@ fn mutation_check(
         let paths = changed.paths.clone();
         let marked = adlc_signals::generated_paths(ctx.top, &base, &paths);
         let support = non_production_rules(ctx.top, &base);
-        let lines = paths
-            .iter()
-            .filter(|file| {
-                !is_test(packs, file)
-                    && !marked.contains(*file)
-                    && !adlc_signals::non_production(file, &support)
-                    && packs.iter().any(|pack| pack.owns(file))
-            })
-            .map(|file| Ok((file, changed.changed_lines(file)?)))
-            .collect::<Result<BTreeMap<_, _>, PackError>>()?;
-        let lines = only_since_line_base(ctx, lines)?;
+        let lines = lines_to_mutate(ctx, packs, &mut changed, &paths, &marked, &support)?;
         let mut generated = Generated::default();
         // A test file that code uses can hold code that no mutant checks.
         let tests: Vec<String> = paths
@@ -3212,7 +3309,14 @@ fn mutation_check(
             if inputs.is_empty() {
                 continue;
             }
-            let mut engine = load(pack, |name| read(pack, name))?;
+            let mut engine = match tool_error::twice(builtin, ctx.deadline, || {
+                load_staged(pack, |name| read(pack, name))
+            }) {
+                Ok(engine) => engine,
+                Err(failure) => {
+                    return tool_error::failed(ctx, packs, pack, failure, &held, Some(&key));
+                }
+            };
             let out = engine
                 .generate(inputs)
                 .map(|out| engine.select(out))
@@ -3940,20 +4044,8 @@ fn mutation_check(
         .map(|(id, _)| id)
         .collect::<Vec<_>>();
     let used_tests = crate::test_imports::not_run_reason(&result);
-    let no_mutants = result["noMutants"]
-        .as_str()
-        .filter(|_| mutants.is_empty() && used_tests.is_none());
-    // A passing test proof already showed that the tests catch the change, so changed code
-    // that no rule can mutate passes with a notice (contract §6, "Mutation: changed code
-    // without mutants").
-    let nothing_to_mutate = no_mutants
-        .filter(|_| test_proven(ctx))
-        .and_then(|_| nothing_to_mutate_notice(&result["noMutantLines"]));
-    let not_run = used_tests.clone().or_else(|| {
-        no_mutants
-            .filter(|_| nothing_to_mutate.is_none())
-            .map(str::to_owned)
-    });
+    let nothing_to_mutate = nothing_to_mutate(ctx, &result);
+    let not_run = ordinary_not_run(ctx, &result);
     let verdict = if used_tests.is_some() {
         "Mutation not run: code uses a changed test file."
     } else if not_run.is_some() {
@@ -4028,7 +4120,47 @@ fn mutation_check(
     if !explained.is_empty() {
         totals["explained"] = json!(explained);
     }
-    Ok(totals)
+    Ok(Checked::Passed(totals))
+}
+
+/// The saved result of the run's mutation folder `state`, when one exists.
+fn saved_result(state: &Path) -> Result<Option<Value>, PackError> {
+    match fs::read(state.join("result.json")) {
+        Ok(bytes) => Ok(Some(
+            serde_json::from_slice::<Value>(&bytes)
+                .map_err(|e| error(format!("Invalid mutation result: {e}.")))?,
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(error(e.to_string())),
+    }
+}
+
+/// The reason that `result` has no mutant on changed code, when no code uses a changed
+/// test file.
+fn no_mutants(result: &Value) -> Option<&str> {
+    result["noMutants"].as_str().filter(|_| {
+        result["mutants"].as_array().is_some_and(Vec::is_empty)
+            && crate::test_imports::not_run_reason(result).is_none()
+    })
+}
+
+/// The notice for changed code that no rule can mutate. A passing test proof already
+/// showed that the tests catch the change, so such code passes with a notice (contract §6,
+/// "Mutation: changed code without mutants").
+fn nothing_to_mutate(ctx: &Ctx, result: &Value) -> Option<String> {
+    no_mutants(result)
+        .filter(|_| test_proven(ctx))
+        .and_then(|_| nothing_to_mutate_notice(&result["noMutantLines"]))
+}
+
+/// The reason that the finished `result` is not-run: code uses a changed test file, or
+/// changed code has no mutant and no notice covers it.
+fn ordinary_not_run(ctx: &Ctx, result: &Value) -> Option<String> {
+    crate::test_imports::not_run_reason(result).or_else(|| {
+        no_mutants(result)
+            .filter(|_| nothing_to_mutate(ctx, result).is_none())
+            .map(str::to_owned)
+    })
 }
 
 /// The most changed lines that a not-run reason names one by one.

@@ -429,6 +429,11 @@ pub fn signature_header(raw: &[u8], expected: &[u8]) -> bool {
 
 /// Exactly one actor trailer is required; ambiguous or missing actors are runs.
 pub fn actor(repo: &Path, commit: &str) -> Result<String, Error> {
+    Ok(explicit_actor(repo, commit)?.unwrap_or("run").into())
+}
+
+/// A single known actor trailer, without the fallback for legacy statements.
+pub fn explicit_actor(repo: &Path, commit: &str) -> Result<Option<&'static str>, Error> {
     let message = match crate::memo::message(repo, commit) {
         Some(Ok(Some(message))) => message,
         Some(Err(error)) => return Err(error),
@@ -439,18 +444,14 @@ pub fn actor(repo: &Path, commit: &str) -> Result<String, Error> {
         .lines()
         .filter_map(|line| line.strip_prefix("Adlc-Actor: "))
         .collect();
-    Ok(if values == ["person"] {
-        "person"
-    } else if values == ["eval"] {
-        "eval"
-    } else if values == ["express"] {
-        "express"
-    } else if values == ["policy"] {
-        "policy"
-    } else {
-        "run"
-    }
-    .into())
+    Ok(match values.as_slice() {
+        ["run"] => Some("run"),
+        ["person"] => Some("person"),
+        ["eval"] => Some("eval"),
+        ["express"] => Some("express"),
+        ["policy"] => Some("policy"),
+        _ => None,
+    })
 }
 
 /// The approver of a `policy` statement: exactly one known `Adlc-Approver` trailer.

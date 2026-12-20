@@ -17,6 +17,7 @@ mod grant;
 mod identity;
 pub mod ignore_baseline;
 mod memo;
+mod mutation_tool_error;
 mod not_run;
 mod object_answer;
 mod object_id;
@@ -51,6 +52,10 @@ pub use base_move::{
 pub use feedback_round::{
     FEEDBACK_ROUND_EVIDENCE, FEEDBACK_ROUND_STEP, RESOLUTION_EVIDENCE, RESOLUTION_SCHEMA,
     RESOLUTION_STEP, feedback_round_evidence, reopens, resolution_evidence,
+};
+pub use mutation_tool_error::{
+    MUTATION_TOOL_ERROR_EVIDENCE, MUTATION_TOOL_ERROR_REASON, MUTATION_TOOL_ERROR_SCHEMA,
+    MutationToolError, MutationToolErrorKind, MutationToolErrorStage,
 };
 pub use not_run::{NotRun, not_run};
 pub use object_id::object_id;
@@ -128,8 +133,8 @@ pub use sha::digest as sha256;
 pub use sha::lower_hex;
 pub use sha::shard;
 pub use sign::{
-    ApprovalSource, Approver, actor, approval_source, approver, eval_public_key, has_signature,
-    signature_header, signature_shaped, signed_or_fell_back, signing_fell_back,
+    ApprovalSource, Approver, actor, approval_source, approver, eval_public_key, explicit_actor,
+    has_signature, signature_header, signature_shaped, signed_or_fell_back, signing_fell_back,
     take_signing_fallback, validate_eval_key, windows_path,
 };
 pub use signer::{

@@ -696,6 +696,11 @@ fn session_title_failed_close_clears_an_earlier_pass() {
 
 #[test]
 fn finished_session_title_uses_recorded_close_and_live_branch_tip() {
+    let name = "lifecycle::finished_session_title_uses_recorded_close_and_live_branch_tip";
+    if std::env::var("ADLC_SIGNING_TEST").as_deref() == Ok(name) {
+        finished_mutation_packet_rows();
+        return;
+    }
     let mut model = Model::new("session-title-recorded-close");
     let run = finish_for_session_title(&mut model);
     let repo = run_documents_fixture::Repo::existing(model.repo.clone());
@@ -779,6 +784,178 @@ fn finished_session_title_uses_recorded_close_and_live_branch_tip() {
     state["pullRequestHeld"] = json!(true);
     std::fs::write(path, state.to_string()).unwrap();
     title(&mut model, "✓ Ready, PR held · Export rows");
+    assert!(crate::fixture::isolated(name));
+}
+
+fn finished_mutation_packet_rows() {
+    use adlc_core::steps::{Outcome, Step, StepTable};
+    use adlc_evidence::{
+        EvidenceKind, MUTATION_TOOL_ERROR_EVIDENCE, MUTATION_TOOL_ERROR_REASON,
+        MUTATION_TOOL_ERROR_SCHEMA, MutationToolError, MutationToolErrorKind,
+        MutationToolErrorStage, Predicate, Signer, Statement, StepResult, Subject, Tool,
+    };
+
+    let mut mismatches = Vec::new();
+    for (name, held, later_pass, valid_pack) in [
+        ("finished with tool error", false, false, true),
+        ("held with tool error", true, false, true),
+        ("finished after mutation pass", false, true, true),
+        ("held after mutation pass", true, true, true),
+        ("unknown mutator pack", false, false, false),
+    ] {
+        let top = support::scratch_repo("finished-mutation-packet");
+        std::fs::write(top.join("note.txt"), "Synthetic change\n").unwrap();
+        support::git(&top, &["add", "note.txt"]);
+        support::git(
+            &top,
+            &["commit", "--no-gpg-sign", "-qm", "Synthetic change"],
+        );
+        let repo = adlc_core::git::discover(&top).unwrap();
+        let run = "T-00000000000000000000000001";
+        let dir = adlc_core::state::run_dir(&repo.common_dir, run);
+        std::fs::create_dir_all(&dir).unwrap();
+        let st: adlc_core::state::RunState = serde_json::from_value(json!({
+            "run":run,"request":"Synthetic change","branch":repo.branch,"session":"holder",
+            "open":1,"status":"finished","pullRequestHeld":held,"flail":{},
+            "waiting_for":"owner","questions":[],"answers":[]
+        }))
+        .unwrap();
+        let digest = adlc_evidence::subject(&top, "HEAD", None).unwrap();
+        let receipt = MutationToolError {
+            schema: MUTATION_TOOL_ERROR_SCHEMA.into(),
+            kind: MutationToolErrorKind::BuiltinMutatorInit,
+            stage: MutationToolErrorStage::PackAsset,
+            pack: if valid_pack { "rust" } else { "unknown" }.into(),
+            attempts: 2,
+            reason: MUTATION_TOOL_ERROR_REASON.into(),
+            tree: digest.git_tree.clone(),
+            restoration_verified: true,
+            prior_completed: 1,
+            prior_pending: 2,
+        };
+        let bytes = serde_json::to_vec(&receipt).unwrap();
+        let mut evidence =
+            adlc_evidence::put_evidence(&top, run, EvidenceKind::TestOutput, &bytes).unwrap();
+        evidence.name = MUTATION_TOOL_ERROR_EVIDENCE.into();
+        let statement = |step: &str, result: StepResult, evidence| Statement {
+            _type: adlc_evidence::STATEMENT_TYPE.into(),
+            subject: vec![Subject {
+                name: "change".into(),
+                digest: digest.clone(),
+            }],
+            predicate_type: adlc_evidence::PREDICATE_TYPE.into(),
+            predicate: Predicate {
+                ticket: run.into(),
+                step: step.into(),
+                eval: false,
+                result,
+                signals: vec![],
+                reviewers: vec![],
+                missing_capabilities: vec![],
+                evidence,
+                tool: Tool {
+                    version: "0.0.0".into(),
+                    policy: None,
+                },
+                previous: None,
+                time: "2026-01-01T00:00:00Z".into(),
+            },
+        };
+        let failed = statement(
+            "mutation",
+            StepResult::NotRun {
+                reason: MUTATION_TOOL_ERROR_REASON.into(),
+            },
+            vec![evidence.clone()],
+        );
+        assert!(receipt.matches_statement(&failed), "{name}");
+        assert_eq!(
+            adlc_evidence::read_evidence(&top, run, &evidence).unwrap(),
+            Some(bytes),
+            "{name}"
+        );
+        adlc_evidence::append_local(&top, run, failed, &Signer::Unsigned).unwrap();
+        if later_pass {
+            let mut passed = adlc_evidence::put_evidence(
+                &top,
+                run,
+                EvidenceKind::TestOutput,
+                br#"{"selected":1,"run":1,"carriedOver":0,"cached":0}"#,
+            )
+            .unwrap();
+            passed.name = "mutation".into();
+            adlc_evidence::append_local(
+                &top,
+                run,
+                statement("mutation", StepResult::Pass, vec![passed]),
+                &Signer::Unsigned,
+            )
+            .unwrap();
+        }
+        adlc_evidence::append_local(
+            &top,
+            run,
+            statement("certificate", StepResult::Pass, vec![]),
+            &Signer::Unsigned,
+        )
+        .unwrap();
+        adlc_evidence::check_chain(&top, run, &adlc_evidence::Verify::Unsigned).unwrap();
+        let chain = adlc_evidence::read_chain(&top, run).unwrap();
+        let latest_mutation = chain
+            .iter()
+            .rev()
+            .map(|(_, bytes)| serde_json::from_slice::<Statement>(bytes).unwrap())
+            .find(|statement| statement.predicate.step == "mutation")
+            .unwrap();
+        assert_eq!(
+            matches!(latest_mutation.predicate.result, StepResult::Pass),
+            later_pass,
+            "{name}"
+        );
+        let table = StepTable::new(vec![Step {
+            id: "mutation",
+            instruction: "Call done.",
+            may_write: &[],
+            why: "Exercise the finished packet.",
+            check: |_| Outcome::Continue,
+            dispatch: None,
+        }])
+        .unwrap();
+        let engine = support::held_engine(top.path.clone(), table);
+        let packet = engine.packet(&st, &repo).unwrap();
+        assert_eq!(packet["ok"], true, "{name}: {packet}");
+        assert!(packet["step"].is_null(), "{name}: {packet}");
+        let instruction = packet["instruction"].as_str().unwrap().to_lowercase();
+        let incomplete = instruction.contains("mutation did not complete")
+            || instruction.contains("mutation is incomplete")
+            || instruction.contains("mutation was incomplete")
+            || instruction.contains("mutation could not complete");
+        let expected_incomplete = !later_pass && valid_pack;
+        if incomplete != expected_incomplete {
+            mismatches.push(format!("{name}: {packet}"));
+        }
+        if expected_incomplete {
+            assert!(!instruction.contains("mutation passed"), "{name}: {packet}");
+            assert_eq!(
+                packet["mutationToolError"]["schema"], MUTATION_TOOL_ERROR_SCHEMA,
+                "{name}: {packet}"
+            );
+            assert_eq!(
+                packet["mutationToolError"]["reason"], MUTATION_TOOL_ERROR_REASON,
+                "{name}: {packet}"
+            );
+        } else {
+            assert!(packet["mutationToolError"].is_null(), "{name}: {packet}");
+        }
+        if held {
+            assert!(instruction.contains("hold"), "{name}: {packet}");
+            assert!(
+                instruction.contains("open the pull request"),
+                "{name}: {packet}"
+            );
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
 
 #[cfg(unix)]
