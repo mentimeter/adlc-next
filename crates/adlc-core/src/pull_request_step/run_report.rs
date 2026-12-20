@@ -499,15 +499,7 @@ impl Report {
             report.stats = crate::run_stats::block(&stats);
         }
         report.mutants = crate::mutation_explanations::list(dir);
-        let entries: Vec<Value> = std::fs::read_to_string(dir.join("log.jsonl"))
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|line| serde_json::from_str(line).ok())
-            .collect();
-        report.heavy_load =
-            crate::run_stats::start_loads(dir, &entries, crate::engine::now_millis())
-                .into_iter()
-                .any(|ratio| ratio >= 1.0);
+        report.heavy_load = crate::run_stats::heavy_load(dir);
         report
     }
 

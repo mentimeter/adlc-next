@@ -7010,7 +7010,7 @@ The same size check applies when the core saves a new description or checks an o
 
 #### `pull-request`: the ADLC block
 
-The ADLC block is the last part of the footer block. It gives a reader of the pull request the run in up to four lines,
+The ADLC block is the last part of the footer block. It gives a reader of the pull request the run in up to five lines,
 and links the run report for the rest (see "`pull-request`: artifacts"):
 
 ```markdown
@@ -7019,6 +7019,8 @@ and links the run report for the rest (see "`pull-request`: artifacts"):
 🟡 [ADLC follow-ups (5 low)](https://github.com/example/project/pull/7/artifacts/2)
 
 ⏱️ Duration: 4h 09m (2h 41m machine, 1h 28m waiting for you)
+
+⚠️ Your machine was under heavy load during this run.
 
 <sub>ADLC [03ca49e](https://github.com/mentimeter/adlc-next/commit/<commit>) (Dec 20, 2026)</sub>
 ```
@@ -7043,6 +7045,12 @@ The next line is the follow-ups part. Its form depends on whether the run report
 The duration line sums the wall time and the owner wait of every step of the section, the feedback rounds included.
 Machine time is the wall time less the owner wait. The times have the form of §7.2, "Run stats", and `+` marks a
 partial value.
+
+The heavy load line comes right after the duration line, and only when the block has that line. It reads
+`⚠️ Your machine was under heavy load during this run.` The line shows under the same rule as the note on the run
+report page (§6, "`pull-request`: artifacts"): the unrounded load for each CPU is 1.0 or more at the start of any step
+that `stats` covers (§7.2, "Run conditions"). The core reads the run's `host.jsonl` for it, not the record. A run
+without `host.jsonl` has no line.
 
 The version line comes from the `stats` section only, so the same record always gives the same line:
 
