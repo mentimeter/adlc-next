@@ -5,6 +5,7 @@
 //!
 //! These build the test repository with cargo, so they take some seconds.
 
+use adlc_conformance::core;
 use adlc_conformance::fixture::{self, Scratch};
 use adlc_conformance::vectors::{self, Case};
 use std::fs;
@@ -27,8 +28,8 @@ fn cases(file: &str) -> Vec<Case> {
     vectors::load(file).unwrap_or_else(|e| panic!("{e}"))
 }
 
-fn run(command: &str, repo: &Path, target: &Path) -> fixture::Outcome {
-    fixture::run_test_command(command, repo, target).unwrap_or_else(|e| panic!("{e}"))
+fn run(command: &str, repo: &Path, target: &Path) -> core::Outcome {
+    core::run_test_command(command, repo, target).unwrap_or_else(|e| panic!("{e}"))
 }
 
 #[test]
