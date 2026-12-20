@@ -1588,6 +1588,16 @@ fn record_inner(
     } else {
         None
     };
+    // A run on an unmerged parent branch certifies its own commits only: the diff starts at the
+    // parent's tip while the branch carries the parent (contract §3, "The stack base").
+    let base = match crate::signals::active_stack(
+        &repo.top,
+        &crate::state::run_dir(&repo.common_dir, &st.run),
+        &head,
+    ) {
+        Some(stack) => Some(stack.tip),
+        None => base,
+    };
     let digest = adlc_evidence::subject(
         &repo.top,
         &head,

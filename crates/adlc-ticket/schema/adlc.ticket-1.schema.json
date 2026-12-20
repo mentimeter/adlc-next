@@ -44,7 +44,7 @@
     "links": {
       "type": "object", "additionalProperties": false, "required": ["issue", "stack"],
       "properties": {"issue": {"type": ["string", "null"]}, "stack": {
-        "type": "object", "additionalProperties": false, "required": ["parent"], "properties": {"parent": {"type": ["string", "null"]}}
+        "type": "object", "additionalProperties": false, "required": ["parent"], "properties": {"parent": {"type": ["string", "null"]}, "branch": {"type": "string", "minLength": 1}, "base": {"$ref": "#/$defs/sha"}}
       }}
     }
   },

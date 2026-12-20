@@ -2,7 +2,7 @@
 use crate::support;
 use adlc_conformance::{schema, vectors};
 use adlc_evidence::*;
-use adlc_gate::stack::{Candidate, select};
+use adlc_gate::stack::{self, Candidate, select};
 use adlc_gate::*;
 use repo::{Repo, git};
 use serde_json::json;
@@ -49,6 +49,40 @@ fn stack_vectors_pass() {
             Ok(stacked) => json!({"child": stacked.child, "merged": stacked.merged}),
             Err(refusal) => json!({"refusal": refusal.name()}),
         };
+        if &actual != expect {
+            failures.push(format!("{}: expected {expect}, got {actual}", case.at()));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn stacked_base_vectors_pass() {
+    const STACKED: &str = "gate/stacked-base.jsonl";
+    let cases = vectors::parse(
+        STACKED,
+        include_str!("../../../../conformance/vectors/gate/stacked-base.jsonl"),
+    )
+    .expect("read stacked-base vectors");
+    assert!(!cases.is_empty());
+    let mut failures = Vec::new();
+    for case in cases {
+        schema::check_vector(STACKED, &case.value)
+            .unwrap_or_else(|error| panic!("{}: {error}", case.at()));
+        let flag = |name: &str| case.get(name).as_bool().unwrap();
+        let facts = stack::ParentFacts {
+            run: case.get("parent") == "run",
+            ticket_on_base: flag("ticketOnBase"),
+            tip_on_base: flag("tipOnBase"),
+            changes_on_base: flag("changesOnBase"),
+            tip_on_head: flag("tipOnHead"),
+            conflict: flag("conflict"),
+        };
+        let actual = json!({
+            "gate": stack::gate_outcome(&facts).name(),
+            "restack": stack::restack_outcome(&facts).name(),
+        });
+        let expect = case.get("expect");
         if &actual != expect {
             failures.push(format!("{}: expected {expect}, got {actual}", case.at()));
         }

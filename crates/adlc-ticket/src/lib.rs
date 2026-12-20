@@ -118,10 +118,20 @@ pub fn set_run_fields(
         }
         // The core records the stack parent; a planner's draft cannot set it.
         if let Some(parent) = baseline.get("stackParent") {
+            let mut stack = serde_json::json!({"parent": parent});
+            // A run on an unmerged parent branch: the branch and its tip (contract §3, "The
+            // stack base").
+            if let (Some(branch), Some(base)) = (
+                baseline["stackBase"]["branch"].as_str(),
+                baseline["stackBase"]["tip"].as_str(),
+            ) {
+                stack["branch"] = serde_json::json!(branch);
+                stack["base"] = serde_json::json!(base);
+            }
             ticket["links"]
                 .as_object_mut()
                 .ok_or_else(|| std::io::Error::other("Fix /links to be an object in ticket.json."))?
-                .insert("stack".into(), serde_json::json!({"parent": parent}));
+                .insert("stack".into(), stack);
         }
     }
     // The core records a missing judge once; a planner's draft cannot set or drop it.

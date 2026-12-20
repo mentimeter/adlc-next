@@ -1131,6 +1131,10 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
         let describe = format!(
             "Call done with `text` set to the description; the core checks it and saves it as `{body_file}`. Then run"
         );
+        // A run on an unmerged parent branch targets that branch (contract §6, "`pull-request`").
+        let base_flag = crate::signals::active_stack(ctx.top, ctx.state_dir, &head)
+            .map(|stack| format!("--base {} ", stack.branch))
+            .unwrap_or_default();
         let Some(pr) = matching
             .iter()
             .find(|p| p.state == "open" && !p.merged)
@@ -1140,7 +1144,7 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
             return Ok(not_ready(
                 "No pull request has this run's branch as its head.",
                 format!(
-                    "{describe} `gh pr create --head {branch} --title \"…\" --body-file {body_file}`, then call done."
+                    "{describe} `gh pr create {base_flag}--head {branch} --title \"…\" --body-file {body_file}`, then call done."
                 ),
             ));
         };
