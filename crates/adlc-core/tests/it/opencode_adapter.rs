@@ -355,6 +355,73 @@ fn command_request_is_saved(name: &str, args: Value) {
     }
 }
 
+/// The settings that the core lists for one run, each with its values, from the schema that the
+/// Claude Code server shows.
+fn core_run_settings() -> Vec<(String, Vec<String>)> {
+    let tool = adlc_core::claude_mcp::tool();
+    let description =
+        tool[adlc_core::claude_mcp::INPUT_SCHEMA]["properties"]["overrides"]["description"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+    let list = description.split_once("Settings: ").unwrap().1;
+    list.split("; ")
+        .map(|entry| {
+            let (key, values) = entry.split_once(" (").unwrap();
+            let values = values.split_once(')').unwrap().0;
+            (
+                key.to_owned(),
+                values.split(", ").map(str::to_owned).collect(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn opencode_overrides_list_every_run_setting() {
+    let settings = core_run_settings();
+    assert!(
+        settings.len() > 1 && settings.iter().any(|(key, _)| key == "pullRequest.hold"),
+        "{settings:?}"
+    );
+    let repo = scratch_repo("shim-overrides");
+    let Some(replies) = drive(
+        "overrides",
+        Path::new(BIN),
+        &repo,
+        &[json!({"kind":"tool-schema"})],
+    ) else {
+        return;
+    };
+    let shown = replies[0]["properties"]["overrides"]["description"]
+        .as_str()
+        .unwrap();
+    // Each key stands with its own values: the text from the key to the next listed key.
+    let starts: Vec<usize> = settings
+        .iter()
+        .map(|(key, _)| {
+            shown
+                .find(key.as_str())
+                .unwrap_or_else(|| panic!("{key} is missing: {shown}"))
+        })
+        .collect();
+    for ((key, values), start) in settings.iter().zip(&starts) {
+        let end = starts
+            .iter()
+            .copied()
+            .filter(|other| other > start)
+            .min()
+            .unwrap_or(shown.len());
+        let part = &shown[*start..end];
+        for value in values {
+            let found = part
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+                .any(|word| word == value);
+            assert!(found, "{key} lacks the value {value}: {shown}");
+        }
+    }
+}
+
 #[test]
 fn opencode_resume_clears_only_its_sessions_pending_request() {
     let request = "  Export rows.\nKeep every column.\n";

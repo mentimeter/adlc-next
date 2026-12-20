@@ -206,8 +206,15 @@ fn a_merged_branch_request_hands_off_as_new_work() {
     );
     f.assert_handoff(&reply, &tip);
     let text = reply["text"].as_str().unwrap();
+    assert!(text.contains("session.move"), "{reply}");
+    // The message for the new session starts with the request, then the setup lines, then the
+    // call line.
+    let (_, message) = text.split_once("\nMessage:\n\n").expect("a Message: line");
+    let (first, tail) = message.split_once("\n\n---\n").expect("a --- line");
+    assert_eq!(first, REQUEST, "{reply}");
     assert!(
-        text.contains("session.move") && text.ends_with(REQUEST),
+        tail.starts_with("If HEAD is detached")
+            && tail.ends_with("Call adlc_next with action start. The request is all the text above the last line ---, word for word."),
         "{reply}"
     );
     assert_eq!(git(&f.main, &["rev-parse", "HEAD"]), head);
