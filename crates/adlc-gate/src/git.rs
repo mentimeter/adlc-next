@@ -423,11 +423,19 @@ impl View {
                 .as_nanos()
         ));
         create_view_directory(&path)?;
-        let view = Self { path, base, head };
+        let mut view = Self { path, base, head };
         let target = view.path.to_str().ok_or_else(|| {
             error("Unsupported temporary-directory path; set TMPDIR to a UTF-8 path, then retry verify.", "Set TMPDIR to a UTF-8 path, then retry verify.")
         })?;
         run(top, &["init", "--bare", "--quiet", target], &[])?;
+        // Every reader names the view by one path, so the request opens one object batch
+        // for it. Other readers resolve links in the temporary folder, such as /var on macOS.
+        view.path = view.path.canonicalize().map_err(|_| {
+            error(
+                "Cannot locate the isolated git view.",
+                "Check temporary-directory permissions, then retry verify.",
+            )
+        })?;
         // Only the object database is shared. No config, attributes, hooks,
         // index, grafts, replace refs or files from the change are shared.
         let objects = PathBuf::from(common).join("objects");
