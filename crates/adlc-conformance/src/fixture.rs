@@ -1,4 +1,4 @@
-//! Copies of test repositories, and running their test commands.
+//! Scratch folders and copies of test repositories.
 
 use std::fs;
 use std::io;
@@ -333,7 +333,7 @@ pub fn materialise_paths(
     let Some(fixture) = input.get("fixture") else {
         return Ok(None);
     };
-    crate::schema::check_path_fixture(fixture)?;
+    crate::path_fixture::check_path_fixture(fixture)?;
     let scratch = Scratch::new(base, "paths").map_err(|e| e.to_string())?;
     let root = fs::canonicalize(&scratch.path).map_err(|e| e.to_string())?;
     let text_root = root.to_string_lossy();
@@ -510,42 +510,6 @@ pub fn mutant_time(previous: Option<SystemTime>, now: SystemTime) -> SystemTime 
     now.max(previous.unwrap_or(now)) + Duration::from_secs(2)
 }
 
-/// The outcome of a test command.
-pub struct Outcome {
-    pub passed: bool,
-    /// Standard output and error, for messages.
-    pub output: String,
-}
-
-/// Runs a test command of a vector in `dir`, with build output in
-/// `target_dir`. Only `cargo test …` is accepted, so a vector cannot run any
-/// other program. It runs the cargo that runs this suite, with the words
-/// after `cargo` as separate arguments and no shell.
-pub fn run_test_command(command: &str, dir: &Path, target_dir: &Path) -> Result<Outcome, String> {
-    let words: Vec<&str> = command.split_whitespace().collect();
-    let ["cargo", "test", args @ ..] = words.as_slice() else {
-        return Err(format!(
-            "test command {command:?} is not `cargo test …`; the Rust test repository runs only cargo test"
-        ));
-    };
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let output = crate::core::isolated_command(&cargo)
-        .arg("test")
-        .args(args)
-        .current_dir(dir)
-        .env("CARGO_TARGET_DIR", target_dir)
-        .output()
-        .map_err(|e| format!("cannot run {command:?} in {}: {e}", dir.display()))?;
-    Ok(Outcome {
-        passed: output.status.success(),
-        output: format!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        ),
-    })
-}
-
 /// Replaces `from` with `to` on line `line` (from 1) of `text`. Fails unless
 /// `from` appears exactly once on that line.
 pub fn replace_on_line(text: &str, line: usize, from: &str, to: &str) -> Result<String, String> {
@@ -719,15 +683,6 @@ mod tests {
             fs::read_link(root.join("repo/src/out")).unwrap(),
             root.join("outside")
         );
-    }
-
-    #[test]
-    fn runs_only_cargo_test() {
-        let here = Path::new(".");
-        for bad in ["", "sh -c true", "cargo build", "rm -rf x"] {
-            let err = run_test_command(bad, here, here).err().unwrap_or_default();
-            assert!(err.contains("not `cargo test"), "{bad:?}: {err}");
-        }
     }
 
     #[test]

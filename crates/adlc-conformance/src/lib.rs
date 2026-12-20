@@ -12,6 +12,7 @@ pub mod core;
 pub mod fixture;
 pub mod glob;
 pub mod mutator;
+pub mod path_fixture;
 pub mod schema;
 pub mod shim;
 pub mod terminal;
