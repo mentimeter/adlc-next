@@ -262,18 +262,19 @@ fn opencode_plugin_usage_reporting() {
     assert!(output.status.success(), "{output:?}");
 }
 
-// Plugin tests that start only the fake core. Each row is a file under adapters/opencode/test/.
+// Plugin tests that start only the fake core. Each row is a file by its path from the repository root.
 #[test]
 fn opencode_plugin_tests_with_the_fake_core() {
     for name in [
-        "confirmation-forward",
-        "judge-dispatch",
-        "model-base",
-        "nonce-capacity",
-        "nonce-forward",
+        "adapters/opencode/test/confirmation-forward.test.mjs",
+        "adapters/opencode/test/judge-dispatch.test.mjs",
+        "adapters/opencode/test/model-base.test.mjs",
+        "adapters/opencode/test/nonce-capacity.test.mjs",
+        "adapters/opencode/test/nonce-forward.test.mjs",
     ] {
         let test = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("../../adapters/opencode/test/{name}.test.mjs"));
+            .join("../..")
+            .join(name);
         let output = match std::process::Command::new("node")
             .arg("--test")
             .arg(test)

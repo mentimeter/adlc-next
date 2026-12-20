@@ -9,7 +9,9 @@
 // - a change to test code, or to a file that only test code reads, tests only those tests: one
 //   test module when the file is a module of an integration test target, else the whole target or crate;
 // - a change to a data file that a test reads through a path joined at run time tests only that test's module.
-//   See READERS.
+//   See READERS;
+// - a change to a file that no Rust file names, but that scripts name by a relative path, such as a test helper
+//   that a Node test imports, tests what a change to each of those scripts tests. See readersOf.
 // When the script cannot tell what a path affects, the pull request tests every crate.
 // Pushes to main always test every crate, so main still catches what a pull request did not run.
 import { execFileSync } from "node:child_process";
@@ -38,6 +40,8 @@ export type Crate = {
 };
 // Crates by their folder under crates/.
 export type Workspace = Map<string, Crate>;
+// The text of each JavaScript or TypeScript file of the repository, by its path from the root.
+export type Scripts = Map<string, string>;
 
 const everything = (reason: string): Plan => ({ rust: true, site: true, packages: null, filter: null, reason });
 
@@ -275,13 +279,27 @@ function supportModules(conformance: Crate): Support | undefined {
   return { reached, resolve };
 }
 
+// The scripts that name each file by a relative path in a quoted string, such as `import "./helper.mjs"` or
+// `new URL("../index.ts", import.meta.url)`: the file's path maps to the sorted paths of those scripts.
+// A path that a script builds at run time, such as a template string, is not found.
+export function readersOf(scripts: Scripts): Map<string, string[]> {
+  const readers = new Map<string, Set<string>>();
+  for (const [script, text] of scripts) {
+    for (const match of text.matchAll(/(["'`])(\.\.?\/[^"'`\s$]+)\1/g)) {
+      const target = posix.join(posix.dirname(script), match[2]);
+      if (target !== script) readers.set(target, (readers.get(target) ?? new Set()).add(script));
+    }
+  }
+  return new Map([...readers].map(([target, names]) => [target, [...names].sort()]));
+}
+
 // Whether a CI run of this event tests everything. Only a pull request selects tests, so the release gate
 // (release-gate.ts) uses the same rule to decide which runs count as full.
 export function isFullRun(event: string): boolean {
   return event !== "pull_request";
 }
 
-export function plan(event: string, files: string[], workspace: Workspace): Plan {
+export function plan(event: string, files: string[], workspace: Workspace, scripts: Scripts = new Map()): Plan {
   if (isFullRun(event)) return everything(`A ${event || "manual"} run tests every crate.`);
   // An empty diff gives no evidence, so run every job.
   if (files.length === 0) return everything("The diff is empty.");
@@ -339,7 +357,12 @@ export function plan(event: string, files: string[], workspace: Workspace): Plan
     }
   };
   let unknown: string | undefined;
-  for (const file of files) {
+  const readers = readersOf(scripts);
+  const done = new Set<string>();
+  // Selects the tests that a change to `file` can change. `via` holds the files whose readers led here.
+  const visit = (file: string, via: string[]) => {
+    if (done.has(file)) return;
+    done.add(file);
     const names = (text: string) => spellings(file).some((spelling) => text.includes(spelling));
     const folder = file.match(/^crates\/([^/]+)\//)?.[1];
     let named = false;
@@ -380,11 +403,16 @@ export function plan(event: string, files: string[], workspace: Workspace): Plan
     } else if (VECTORS.test(file) && named && byName.has(CONFORMANCE)) {
       addTests(CONFORMANCE, `package(=${CONFORMANCE})`);
     } else if (!RUST_FREE.some((pattern) => pattern.test(file)) && !named) {
-      // A Rust-relevant path that no crate owns or names, such as Cargo.lock, the toolchain or the
-      // nextest config, can change any test.
-      unknown ??= file;
+      // A file that only scripts name, such as a test helper, changes the tests that run those scripts.
+      // A script in `via` already leads here, so it is no other reader.
+      const scriptsThatRead = (readers.get(file) ?? []).filter((script) => !via.includes(script));
+      // A Rust-relevant path that no crate owns or names and no script reads, such as Cargo.lock, the
+      // toolchain or the nextest config, can change any test.
+      if (!scriptsThatRead.length) unknown ??= via.length ? `${file}, a script that reads ${via[0]}` : file;
+      for (const script of scriptsThatRead) visit(script, [...via, file]);
     }
-  }
+  };
+  for (const file of files) visit(file, []);
   if (unknown) return { rust: true, site, packages: null, filter: null, reason: `No single crate owns ${unknown}.` };
   if (!changed.size && !tests.size) {
     return { rust: false, site, packages: [], filter: null, reason: "No changed path is Rust work." };
@@ -530,6 +558,17 @@ export function workspaceIn(root: string): Workspace {
   return workspace;
 }
 
+// Reads every JavaScript and TypeScript file that git tracks under `root`.
+export function scriptsIn(root: string): Scripts {
+  const output = execFileSync("git", ["ls-files", "-z", "--", "*.js", "*.mjs", "*.cjs", "*.ts", "*.mts", "*.cts"], {
+    cwd: root,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  const paths = output.split("\0").filter((path) => path && existsSync(join(root, path)));
+  return new Map(paths.map((path) => [path, readFileSync(join(root, path), "utf8")]));
+}
+
 export function changedFiles(base: string, head: string, cwd: string = process.cwd()): string[] {
   // Three dots: the changes since the merge base, as the pull request shows them.
   // --no-renames lists both sides of a rename, so a moved file counts where it was and where it is.
@@ -559,7 +598,7 @@ if (import.meta.main) {
       files = changedFiles(base, head);
       console.log(`${files.length} changed paths:\n${files.join("\n")}`);
     }
-    const result = plan(event, files, workspaceIn(process.cwd()));
+    const result = plan(event, files, workspaceIn(process.cwd()), event === "pull_request" ? scriptsIn(process.cwd()) : new Map());
     const packages = packageArgs(result);
     const filter = result.filter ?? "all()";
     console.log(`rust=${result.rust}\nsite=${result.site}\npackages=${packages}\nfilter=${filter}\n${result.reason}`);
