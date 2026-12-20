@@ -64,27 +64,34 @@ pub(crate) fn report_text(
     names.extend(failure.tests.untouched.iter().cloned());
     let tests = backticked(&names);
     let block = crate::engine::handover::text_block(report);
-    let base = crate::base_tests::handover_text(&dir, &failure.untouched);
+    let base =
+        crate::base_tests::handover_evidence(&dir, &failure.untouched, &failure.tests.untouched);
+    // Only the same tests failing on the exact base is evidence that a retry fails the same
+    // way. Without it, the core does not guess a cause and recommends nothing.
+    let recommended = base.same_tests.then(|| {
+        (
+            "stop".to_string(),
+            "The same tests failed in the base test run of this run's base, and this run cannot fix them. A retry runs them again on that base, so they fail the same way until a fix reaches this run.".to_string(),
+        )
+    });
+    let base = base.text;
     Ok(ReportQuestion {
         text: format!(
             "The test command at build failed in tests that this run did not write or change: {tests}. They are outside the change. When the core can name such tests, it runs them once more, alone, before it asks; a test that passes then does not reach you. The builder reports that its change does not cause this failure. It did not change those tests. It needs your decision before build can go on.\n\n{base}\n\nReport:\n\n{block}\n\nNo answer skips a check: build passes only when its test command and every done-when check pass. To fix the test, fix it on the base branch in a separate pull request. If the cause is this machine or its setup, fix that instead. In your reply, you can say in your own words why the test fails, for example that it fails on the base branch too; the run record keeps your words.\n\nReply with one choice:\n\n- `retry`: the builder goes on at build. Choose it only when the fix reaches this run, such as a fixed machine.\n- `stop`: end the run. Start a new run once the fix is on the base branch."
         ),
-        recommended: Some((
-            "retry".into(),
-            "The failed tests are outside the change, so load or setup on this machine can cause the failure. A retry runs every check again and skips none.".into(),
-        )),
+        recommended,
     })
 }
 
 /// The sentence for the `build` handover of tests that failed before the change: whether
-/// the base test run of the run base failed in the same targets (contract §6, "Tests that
+/// the base test run of the run base failed in the same tests (contract §6, "Tests that
 /// failed before the change").
 pub(crate) fn before_change_base_text(repo: &Repo, st: &RunState) -> String {
     let dir = state::run_dir(&repo.common_dir, &st.run);
-    let untouched = failure_at_head(repo, &dir)
-        .map(|failure| failure.untouched)
+    let (targets, tests) = failure_at_head(repo, &dir)
+        .map(|failure| (failure.untouched, failure.tests.untouched))
         .unwrap_or_default();
-    crate::base_tests::handover_text(&dir, &untouched)
+    crate::base_tests::handover_evidence(&dir, &targets, &tests).text
 }
 
 /// `names` in backticks, joined with commas.

@@ -1575,20 +1575,25 @@ fn report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure() {
     let tries = |run: &Run| run.call(&["status"])["flail"]["count"].as_u64().unwrap();
     // The run folder's copy of the base test run, as `start` saves it from doctor's record.
     let base_tests = run.dir().join("base-tests.json");
-    let base_run = |outcome: &str, seconds: u64, failed: Value| {
+    let base_run_named = |outcome: &str, seconds: u64, failed: Value, tests: Value| {
         std::fs::write(
             &base_tests,
             json!({"schema":"adlc.base-tests/1","commit":"1".repeat(40),"tree":"2".repeat(40),
                 "command":"cargo test --no-fail-fast","outcome":outcome,
                 "exit":if outcome == "passed" { 0 } else { 101 },
-                "seconds":seconds,"failed":failed})
+                "seconds":seconds,"failed":failed,"tests":tests})
             .to_string(),
         )
         .unwrap();
     };
+    // A record without test names, as an older doctor writes it.
+    let base_run = |outcome: &str, seconds: u64, failed: Value| {
+        base_run_named(outcome, seconds, failed, Value::Null);
+    };
 
     // Unit tests by kind. A unit test outside the change failed again alone: the question
-    // names it, says it is outside the change, and recommends retry.
+    // names it and says it is outside the change. With no base test run, the core cannot
+    // tell why it fails, so it recommends nothing and names no cause.
     let report = "lock::tests::free fails under load; this change does not touch it.";
     let spent = tries(&run);
     unit_tests_failed_at_build(&run, &[], &[], &["lock::tests::free"]);
@@ -1597,14 +1602,8 @@ fn report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure() {
     let question = &asked["questions"][0];
     assert_eq!(question["id"], "handover-build", "{asked}");
     assert_eq!(question["options"], json!(["retry", "stop"]));
-    assert_eq!(question["recommended"], "retry", "{asked}");
-    assert!(
-        question["reason"]
-            .as_str()
-            .unwrap()
-            .contains("The failed tests are outside the change"),
-        "{asked}"
-    );
+    assert!(question["recommended"].is_null(), "{asked}");
+    assert!(question["reason"].is_null(), "{asked}");
     let text = question["text"].as_str().unwrap();
     for part in [
         "failed in tests that this run did not write or change: `lock::tests::free`",
@@ -1626,7 +1625,38 @@ fn report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure() {
         text.contains("passed, so these tests did not fail there."),
         "{text}"
     );
+    assert!(asked["questions"][0]["recommended"].is_null(), "{asked}");
     run.call(&["answer", "handover-build", "retry"]);
+    // The base test run failed in the same test by name: a retry fails the same way until a
+    // fix reaches the run, so the core recommends stop. Another failed test recommends nothing.
+    for (base_names, recommended) in [
+        (json!(["lock::tests::free"]), json!("stop")),
+        (json!(["lock::tests::other"]), Value::Null),
+    ] {
+        base_run_named("failed", 185, json!(["report"]), base_names);
+        unit_tests_failed_at_build(&run, &[], &[], &["lock::tests::free"]);
+        let asked = run.call(&["done", "--test-report", report]);
+        let question = &asked["questions"][0];
+        assert_eq!(question["recommended"], recommended, "{asked}");
+        if recommended.is_null() {
+            assert!(question["reason"].is_null(), "{asked}");
+        } else {
+            let reason = question["reason"].as_str().unwrap();
+            assert!(
+                reason.contains("The same tests failed in the base test run of this run's base"),
+                "{asked}"
+            );
+            assert!(!reason.contains("machine"), "{asked}");
+            assert!(
+                question["text"].as_str().unwrap().contains(
+                    "failed in the same tests: `lock::tests::free`. They failed before the change."
+                ),
+                "{asked}"
+            );
+        }
+        // No answer skips the check: after retry, build runs its test command again.
+        run.call(&["answer", "handover-build", "retry"]);
+    }
     // A test that the change wrote or changed failed too: no question, the builder fixes it.
     for (frozen, changed) in [
         (&[][..], &["plan::tests::mine"][..]),
@@ -1665,10 +1695,11 @@ fn report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure() {
         text.contains("No base test run is recorded for this run's base, so the core cannot say whether these tests failed before the change. `adlc-next doctor --run-base-tests` records one"),
         "{text}"
     );
+    // An older record names only targets: the same target is not proof of the same test.
     base_run("failed", 185, json!(["report", "other"]));
     let text = ask(&run, report);
     assert!(
-        text.contains("The base test run before this run (`adlc-next doctor --run-base-tests`, on 111111111111, 3 min 5 s) failed in the same tests: `report`. They failed before the change."),
+        text.contains("The base test run before this run (`adlc-next doctor --run-base-tests`, on 111111111111, 3 min 5 s) failed in the same test targets: `report`. Its record does not name the failed tests, so the core cannot say whether the same tests failed there."),
         "{text}"
     );
     // The record only informs: after `retry`, build still runs its test command.
