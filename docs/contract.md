@@ -7507,7 +7507,7 @@ It refuses, and writes nothing, in these cases:
 | `not-certified` | The statement chain does not end with a certificate. When it ends with a `feedback-round` statement, the next action is `adlc-next next`, which completes that round. |
 | `feedback-round-limit` | The run already took the rounds that `pullRequest.feedbackRounds` allows (§12). |
 | `config` | `.adlc/config.json` is not valid, or `pullRequest.feedbackRounds` is not valid. |
-| `head-moved` | The recorded head is neither the certified commit nor an update merge over it (§9.1, "Update merges"). Or HEAD does not continue the certified commit. Or the pull request's head is neither the certified commit nor HEAD. Or a merge commit that is not an update merge follows the certificate. Or the certified change does not replay cleanly onto the merged default-branch commit. Or commits follow it, and a remote decision names no `head`. A conflict resolution after the certificate takes a resolution round instead (see "Conflict resolutions after the certificate" below). |
+| `head-moved` | The recorded head is neither the certified commit nor an update merge over it (§9.1, "Update merges"). Or HEAD does not continue the certified commit. Or the pull request's head is neither the certified commit nor HEAD. Or a merge commit that is not an update merge follows the certificate. Or the certified change does not replay cleanly onto the merged default-branch commit. Or commits follow it, and a remote decision names no `head`. A `mechanical` conflict resolution merge is adopted, and an `edited` one takes a resolution round first (see "Conflict resolutions after the certificate" below). |
 | `pull-request-closed` | The pull request is closed or merged. |
 | `unknown-feedback-item` | An id is not in the current listing. The refusal names only an id of the listed shape. |
 | `bad-request` | No item, a repeated item or more than 20 items. |
@@ -7558,9 +7558,11 @@ refusing them:
 
 - HEAD must continue the certified commit, and the pull request's head must be the certified commit or HEAD.
 - An adopted merge must be an update merge (§9.1, "Update merges"), checked against the tip of origin's default
-  branch. Any other merge moves the run onto another base, so the reopen refuses `head-moved`. A merge that resolves a
-  conflict with the default branch is not adopted here: `next` checks it in a resolution round (see "Conflict
-  resolutions after the certificate" below). The refusal names that action.
+  branch. The newest merge may instead be a `mechanical` conflict resolution of the certified change (§9.1, "Conflict
+  resolutions"), which the gate already carries the certificate to; the round adopts it too, and `replay` is the
+  merge's tree. Any other merge moves the run onto another base, so the reopen refuses `head-moved`. An `edited`
+  resolution merge takes a resolution round first, and the refusal names `adlc-next next` (see "Conflict resolutions
+  after the certificate" below). A merge that also changes a file without a conflict stays refused.
 - The round record keeps `base`, the certified commit. It adds `head`, HEAD at the reopen, and `adopted`: up to 50
   `{sha, subject}` entries, oldest first, with scrubbed subjects. Commits that origin's default branch holds are not
   adopted.
@@ -7623,7 +7625,7 @@ checks only the resolution.
 
 | Tier | The resolution | What happens |
 |---|---|---|
-| `mechanical` | Each conflicted hunk takes one side verbatim, or both sides in either order. Every other file equals git's merge | The gate carries the certificate with plain git. No local step runs |
+| `mechanical` | Each conflicted hunk takes one side verbatim, or both sides in either order. Every other file equals git's merge | The gate carries the certificate with plain git. No local step runs. A later feedback round adopts the merge |
 | `edited` | It writes new lines in a conflicted file | A merge takes a resolution round, which checks only the resolution. A rebase does not: it rewrote the run's own commits, which the run's evidence names. The author puts the branch back at the certified commit and merges the default branch instead |
 | `outside` | It also changes a file without a conflict, also a file of the certified change | It is not only a resolution: no owner approved that change. The author redoes the merge with only the resolution, and other changes go to a new run |
 
@@ -7661,7 +7663,8 @@ feedback round does. The core completes it only when the run wrote the statement
 the resolution in the record's commit still has the recorded tier `edited` and diff hash. Otherwise the request
 refuses `evidence`. The end-to-end check is
 `an_edited_conflict_resolution_takes_a_resolution_round_and_passes_gate` in
-[`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
+[`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs). The feedback round after each tier is
+`a_feedback_round_adopts_only_a_mechanical_conflict_resolution` there.
 
 The [reopen vectors](../conformance/vectors/feedback/reopen.jsonl) pin the item choice. The end-to-end check is
 `feedback_round_reopens_a_certified_run_and_passes_gate` in

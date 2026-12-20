@@ -312,7 +312,7 @@ fn check_adoption(source: &Source<'_>, adopted: usize, merges: bool) -> Result<(
     if merges {
         return Err(for_owner(
             "head-moved",
-            "A merge commit follows the certified commit, and it is not a clean merge of origin's default branch. A round adopts plain commits and update merges only; another merge moves the run onto another base.",
+            "A merge commit follows the certified commit, and it is neither a clean merge of origin's default branch nor a mechanical conflict resolution. A round adopts plain commits, update merges and mechanical resolutions only; another merge moves the run onto another base.",
             "When the merge resolves a conflict with the default branch, run adlc-next next on the run's branch: a resolution round checks only the resolution. Otherwise remove the merge from the run's branch, for example by rebasing the commits after the certificate onto it, then ask for the reopen again.",
         ));
     }
@@ -1379,23 +1379,54 @@ pub(crate) fn check(
 
 /// When every merge in `merges`, the merges after the certified commit `certified` up to
 /// `head`, is an update merge: the tip of origin's default branch and the replay tree of the
-/// round. `None` when one is not an update merge. A replay that conflicts refuses `head-moved`.
+/// round. A replay that conflicts refuses `head-moved`. The newest merge may instead be a
+/// mechanical conflict resolution of the certified change (§9.1, "Conflict resolutions"): its
+/// tree is then the replay, as the gate carries the certificate to it. `None` when a merge is
+/// neither.
 fn update_merges<'a>(
     top: &Path,
     certified: &str,
     head: &str,
-    mut merges: impl Iterator<Item = &'a str>,
+    merges: impl Iterator<Item = &'a str>,
 ) -> Result<Option<(String, String)>, Refusal> {
     let Some(default_tip) = default_tip(top) else {
         return Ok(None);
     };
     let evidence = |e: adlc_evidence::Error| Refusal::new("evidence", e.message, e.next);
-    if !merges.all(|merge| {
-        adlc_evidence::is_update_merge(top, merge.trim(), head, &default_tip).unwrap_or(false)
-    }) {
-        return Ok(None);
-    }
     let read = crate::retroactive::local::read;
+    let merges: Vec<&str> = merges.map(str::trim).filter(|m| !m.is_empty()).collect();
+    let update = |merge: &&str| {
+        adlc_evidence::is_update_merge(top, merge, head, &default_tip).unwrap_or(false)
+    };
+    if !merges.iter().all(update) {
+        // Only the newest merge, which holds every other one, may be the resolution.
+        let Some(newest) = merges.iter().find(|candidate| {
+            merges.iter().all(|other| {
+                other == *candidate
+                    || crate::signals::is_ancestor(top, other, candidate).unwrap_or(false)
+            })
+        }) else {
+            return Ok(None);
+        };
+        if !merges.iter().filter(|merge| merge != &newest).all(update) {
+            return Ok(None);
+        }
+        let mechanical = adlc_evidence::resolution::find(top, certified, newest, &default_tip)
+            .map_err(evidence)?
+            .is_some_and(|found| {
+                found.tier == adlc_evidence::resolution::Tier::Mechanical
+                    && found.kind == adlc_evidence::resolution::Kind::Merge
+                    && found.commit == *newest
+            });
+        if !mechanical {
+            return Ok(None);
+        }
+        let tree = read(
+            top,
+            &["rev-parse", "--verify", &format!("{newest}^{{tree}}")],
+        )?;
+        return Ok(Some((default_tip, tree.trim().to_owned())));
+    }
     let certified_base = read(top, &["merge-base", certified, &default_tip])?;
     let merged = read(top, &["merge-base", head, &default_tip])?;
     let replay = adlc_evidence::clean_merge_with_base(

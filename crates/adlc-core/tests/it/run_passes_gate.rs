@@ -7909,12 +7909,18 @@ fn an_update_merge_on_origin_during_review_closes_on_a_merge_that_passes_gate() 
     );
 }
 
-/// A certified run's pull request gets a conflict with the default branch. The author merges
-/// the default branch and writes a new line in the resolution. The gate then asks for
-/// `adlc-next next`, which opens a resolution round: build, static checks, mutation and one
-/// reviewer of the resolution only, with no new run and no new plan approval. With no finding,
-/// a new certificate covers the merge and the gate passes on it. A confirmed finding asks the
-/// owner (contract §6, "Conflict resolutions after the certificate").
+/// A certified run's pull request gets a conflict with the default branch, and the author
+/// merges the default branch (contract §6, "Conflict resolutions after the certificate"):
+///
+/// - A resolution with a new line: the gate asks for `adlc-next next`, which opens a resolution
+///   round: build, static checks, mutation and one reviewer of the resolution only, with no new
+///   run and no new plan approval. With no finding, a new certificate covers the merge and the
+///   gate passes on it. A confirmed finding asks the owner. A feedback round before it refuses
+///   `head-moved` and names `adlc-next next`.
+/// - A mechanical resolution: the gate carries the certificate, and a feedback round adopts the
+///   merge, reviews only its own change and passes the gate.
+/// - A resolution that also edits a file without a conflict: a feedback round refuses
+///   `head-moved`, and `next` opens no round.
 #[cfg(unix)]
 #[test]
 fn an_edited_conflict_resolution_takes_a_resolution_round_and_passes_gate() {
@@ -7923,10 +7929,54 @@ fn an_edited_conflict_resolution_takes_a_resolution_round_and_passes_gate() {
     ) {
         return;
     }
-    for (name, finding, rebase) in [
-        ("merge, no finding", false, false),
-        ("merge, a confirmed finding", true, false),
-    ] {
+    conflict_resolution_rows(&[
+        ("edited, no finding", RESOLVED_EDITED, false, "round"),
+        (
+            "edited, a confirmed finding",
+            RESOLVED_EDITED,
+            false,
+            "finding",
+        ),
+    ]);
+}
+
+/// The feedback rows of [`conflict_resolution_rows`]. They run in their own test, so each
+/// isolated child stays within its time limit.
+#[cfg(unix)]
+#[test]
+fn a_feedback_round_adopts_only_a_mechanical_conflict_resolution() {
+    if fixture::isolated(
+        "run_passes_gate::a_feedback_round_adopts_only_a_mechanical_conflict_resolution",
+    ) {
+        return;
+    }
+    conflict_resolution_rows(&[
+        ("edited, then feedback", RESOLVED_EDITED, false, "feedback"),
+        (
+            "mechanical, then feedback",
+            RESOLVED_MECHANICAL,
+            false,
+            "feedback",
+        ),
+        (
+            "outside, then feedback",
+            RESOLVED_MECHANICAL,
+            true,
+            "feedback",
+        ),
+    ]);
+}
+
+const RESOLVED_EDITED: &str =
+    "pub fn answer() -> u32 { 42 } // Keeps the change over the default branch.\n";
+const RESOLVED_MECHANICAL: &str = "pub fn answer() -> u32 { 42 }\n";
+
+/// Runs each row: `(name, resolved file, an extra edit outside the conflict, then)`, with
+/// `then` one of `round`, `finding` and `feedback`.
+#[cfg(unix)]
+fn conflict_resolution_rows(rows: &[(&str, &str, bool, &str)]) {
+    const MECHANICAL: &str = RESOLVED_MECHANICAL;
+    for &(name, resolved, outside, then) in rows {
         EXTRA_CONFIG.with(|extra| {
             extra
                 .borrow_mut()
@@ -7980,74 +8030,104 @@ fn an_edited_conflict_resolution_takes_a_resolution_round_and_passes_gate() {
         person(&["commit", "--quiet", "-am", "Change the default branch"]);
         person(&["push", "--quiet", "origin", "main"]);
         let main = person(&["rev-parse", "HEAD"]);
-        // The author merges it, or rebases onto it, and resolves the conflict with a line
-        // that neither side has.
+        // The author merges it and resolves the conflict.
         git(&run.repo.0, &["fetch", "--quiet", "origin", "main"]);
-        let old_base = git(&run.repo.0, &["merge-base", "HEAD", &main]);
-        let started = if rebase {
-            fixture::output(
-                &run.repo.0,
-                &["rebase", "--quiet", "--onto", &main, &old_base],
-                &[],
-            )
-        } else {
-            fixture::output(
-                &run.repo.0,
-                &[
-                    "merge",
-                    "--quiet",
-                    "--no-ff",
-                    "--no-edit",
-                    "--no-gpg-sign",
-                    &main,
-                ],
-                &[],
-            )
-        };
+        let started = fixture::output(
+            &run.repo.0,
+            &[
+                "merge",
+                "--quiet",
+                "--no-ff",
+                "--no-edit",
+                "--no-gpg-sign",
+                &main,
+            ],
+            &[],
+        );
         assert!(!started.status.success(), "{name}: the two conflict");
-        std::fs::write(
-            run.repo.0.join("src/lib.rs"),
-            "pub fn answer() -> u32 { 42 } // Keeps the change over the default branch.\n",
-        )
-        .unwrap();
+        std::fs::write(run.repo.0.join("src/lib.rs"), resolved).unwrap();
         git(&run.repo.0, &["add", "--", "src/lib.rs"]);
-        if rebase {
-            git(
-                &run.repo.0,
-                &[
-                    "-c",
-                    "core.editor=true",
-                    "-c",
-                    "commit.gpgsign=false",
-                    "rebase",
-                    "--continue",
-                ],
-            );
-            // The author replaces the pull request's branch with the rebase.
-            git(
-                &run.repo.0,
-                &[
-                    "push",
-                    "--quiet",
-                    "--force",
-                    "origin",
-                    "HEAD:refs/heads/change",
-                ],
-            );
-        } else {
-            git(
-                &run.repo.0,
-                &["commit", "--quiet", "--no-gpg-sign", "--no-edit"],
-            );
+        if outside {
+            std::fs::write(run.repo.0.join("NOTES.md"), "# Notes\n").unwrap();
+            git(&run.repo.0, &["add", "--", "NOTES.md"]);
         }
+        git(
+            &run.repo.0,
+            &["commit", "--quiet", "--no-gpg-sign", "--no-edit"],
+        );
         let resolution = git(&run.repo.0, &["rev-parse", "HEAD"]);
-        // The gate names the round as the next action.
+        git(
+            &run.repo.0,
+            &["push", "--quiet", "origin", "HEAD:refs/heads/change"],
+        );
         let early = run.verify_at(&main);
+        let early_text = String::from_utf8_lossy(&early.stdout).into_owned();
+        if then == "feedback" {
+            let reopened = reopen(&run, &resolution, &["review-comment-61"], true);
+            if resolved == MECHANICAL && !outside {
+                // The gate carries the certificate through the mechanical merge, and a feedback
+                // round adopts it, as it adopts a clean update merge.
+                assert!(early.status.success(), "{name}: {early_text}");
+                let reply = reopened.unwrap_or_else(|refusal| panic!("{name}: {refusal:?}"));
+                assert_eq!(reply["ok"], true, "{name}: {reply}");
+                let record = run.evidence(adlc_evidence::FEEDBACK_ROUND_STEP, "feedback-round");
+                assert_eq!(record["head"], resolution.as_str(), "{name}: {record}");
+                assert_eq!(record["defaultTip"], main.as_str(), "{name}: {record}");
+                let merged = git(
+                    &run.repo.0,
+                    &["rev-parse", &format!("{resolution}^{{tree}}")],
+                );
+                assert_eq!(record["replay"], merged.as_str(), "{name}: {record}");
+                run.repo.commit(
+                    "src/lib.rs",
+                    "const EXPECTED: u32 = 42;\npub fn answer() -> u32 { EXPECTED }\n",
+                );
+                run.models = Stub::start((0..8).map(|_| review_reply(json!([]))).collect());
+                let (seen, packet) = finish(&run);
+                assert_eq!(packet["ok"], true, "{name}: {seen:?} {packet}");
+                // The round's review starts at the merge: it checks only the round's change.
+                let review: Value =
+                    serde_json::from_slice(&std::fs::read(run.dir().join("review.json")).unwrap())
+                        .unwrap();
+                assert_eq!(review["from"], merged.as_str(), "{name}: {review}");
+                let output = run.verify_at(&main);
+                assert!(
+                    output.status.success(),
+                    "{name}: {}",
+                    String::from_utf8_lossy(&output.stdout)
+                );
+                continue;
+            }
+            // An edited or outside resolution is not adopted: the reopen refuses `head-moved`.
+            let refusal = reopened.expect_err(name);
+            assert_eq!(refusal.code, "head-moved", "{name}: {refusal:?}");
+            assert!(
+                refusal.next.contains("adlc-next next"),
+                "{name}: {refusal:?}"
+            );
+            let packet = run.call(&["next"]);
+            if outside {
+                assert!(
+                    early_text.contains("redo the merge with only the conflict resolution"),
+                    "{name}: {early_text}"
+                );
+                assert!(packet["step"].is_null(), "{name}: {packet}");
+            } else {
+                // The resolution round comes first.
+                assert_eq!(packet["step"], "build", "{name}: {packet}");
+                assert_eq!(
+                    run.chain().last().unwrap().1.predicate.step,
+                    adlc_evidence::RESOLUTION_STEP,
+                    "{name}"
+                );
+            }
+            continue;
+        }
+        // The gate names the round as the next action.
         assert!(!early.status.success(), "{name}");
         assert!(
-            String::from_utf8_lossy(&early.stdout).contains("run adlc-next next"),
-            "{name}: {}",
-            String::from_utf8_lossy(&early.stdout)
+            early_text.contains("run adlc-next next"),
+            "{name}: {early_text}"
         );
         let approvals = |run: &Run| {
             run.chain()
@@ -8056,6 +8136,7 @@ fn an_edited_conflict_resolution_takes_a_resolution_round_and_passes_gate() {
                 .count()
         };
         let approved = approvals(&run);
+        let finding = then == "finding";
         run.models = Stub::start(if finding {
             vec![review_finding(), review_reply(json!([]))]
         } else {
@@ -8073,11 +8154,7 @@ fn an_edited_conflict_resolution_takes_a_resolution_round_and_passes_gate() {
         let record = run.evidence(adlc_evidence::RESOLUTION_STEP, "resolution");
         assert_eq!(record["certified"], certified.as_str(), "{name}: {record}");
         assert_eq!(record["commit"], resolution.as_str(), "{name}: {record}");
-        assert_eq!(
-            record["kind"],
-            if rebase { "rebase" } else { "merge" },
-            "{name}: {record}"
-        );
+        assert_eq!(record["kind"], "merge", "{name}: {record}");
         // Mutation checks only the lines that the resolution added.
         assert_eq!(
             std::fs::read_to_string(run.dir().join(adlc_packs::mutation::LINE_BASE_FILE))
