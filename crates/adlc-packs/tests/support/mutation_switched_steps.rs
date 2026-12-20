@@ -12,8 +12,10 @@ use crate::manifest::{PackageKey, RelatedForm, Switch};
 /// `tree-mutant`.
 ///
 /// `classic-all` makes each run with an active mutant on the copy fail without a test line,
-/// so the classic path decides every mutant. On the tree, the selected command alone, the
-/// classic baseline, fails with `tree-fails` and sleeps for the seconds in `slow-tree`.
+/// so the classic path decides every mutant. `copy-passes` makes each run with an active
+/// mutant on the copy pass, so every mutant survives the switched build. On the tree, the
+/// selected command alone, the classic baseline, fails with `tree-fails` and sleeps for the
+/// seconds in `slow-tree`.
 const RUNNER: &str = r##"
 use std::{env, fs, io::Write, process, thread, time::Duration};
 fn main() {
@@ -58,7 +60,7 @@ fn main() {
                     .open(format!("{dir}/reach/{unit}")).unwrap();
                 for number in &numbers { writeln!(reach, "{number} /bin/checks").unwrap(); }
             }
-            numbers.contains(&active.trim())
+            numbers.contains(&active.trim()) && !flag("copy-passes")
         }
         None => fs::read(".git/source").is_ok_and(|built| built != source.as_bytes()),
     };
@@ -391,13 +393,14 @@ fn classic_baselines(calls: &[String]) -> usize {
 }
 
 /// Each row: the case, and the fixture. The kept selections are chains of parts that test
-/// the package of the mutated file, so their switched build joins the parts.
+/// the package of the mutated file, so their switched build joins the parts. A part that
+/// tests only another package stays out of the joined command.
 #[test]
 fn a_call_whose_switched_build_decides_every_mutant_runs_no_classic_baseline() {
     // Each row also names how many runs on the builder's tree it has: the related baseline
     // of a related form, and none for a kept selection.
     type Row = (&'static str, fn() -> Switched, usize);
-    let rows: [Row; 2] = [
+    let rows: [Row; 3] = [
         ("a related form", Switched::new, 1),
         (
             "a kept related selection of two parts",
@@ -409,11 +412,45 @@ fn a_call_whose_switched_build_decides_every_mutant_runs_no_classic_baseline() {
             },
             0,
         ),
+        (
+            "a kept related selection with a part of another package",
+            || {
+                Switched::kept(&[
+                    "--scoped shipping --unit checks -- checks",
+                    "--scoped billing --unit checks -- invoices",
+                    "--scoped shipping --unit checks -- other",
+                ])
+            },
+            0,
+        ),
     ];
     for (case, fixture, tree_runs) in rows {
         let fixture = fixture();
         decides_every_mutant_without_a_classic_baseline(case, &fixture, tree_runs);
     }
+    // A mutant that survives the joined command did not run the part of the other package,
+    // so the classic path, which runs every part, decides it.
+    let fixture = Switched::kept(&[
+        "--scoped shipping --unit checks -- checks",
+        "--scoped billing --unit checks -- invoices",
+    ]);
+    fixture.flag("copy-passes", true);
+    assert_eq!(fixture.check(), Verdict::Pass);
+    let report = fixture.scenario.report();
+    let mutants = report["mutants"].as_array().unwrap();
+    assert!(!mutants.is_empty());
+    for mutant in mutants {
+        assert_eq!(mutant["outcome"], "killed", "{mutant}");
+        assert_eq!(mutant["path"], "classic", "{mutant}");
+        assert_eq!(mutant["command"], report["testCommand"], "{mutant}");
+    }
+    assert!(
+        report["testCommand"]
+            .as_str()
+            .unwrap()
+            .contains("--scoped billing"),
+        "{report}"
+    );
 }
 
 fn decides_every_mutant_without_a_classic_baseline(

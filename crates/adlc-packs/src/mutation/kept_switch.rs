@@ -25,6 +25,9 @@ pub(crate) struct KeptFull {
     pub targets: Vec<String>,
     /// Whether the tests that are no unit run too, as with a part that names no unit.
     pub rest: bool,
+    /// Whether a part that tests only other packages stays out of `command`. A mutant that
+    /// survives `command` then runs the classic path, which runs every part.
+    pub foreign: bool,
 }
 
 /// Why no file of a selected command without a related form gets a switch form.
@@ -69,6 +72,7 @@ pub(crate) fn kept_full(
     let mut every_unit = false;
     let mut filters = BTreeSet::new();
     let mut unfiltered = false;
+    let mut foreign = false;
     for part in &parts {
         let words = words(part).map_err(|_| format!("`{part}` cannot be read as plain words"))?;
         if words.iter().any(|word| word.assignment_ok) {
@@ -92,6 +96,7 @@ pub(crate) fn kept_full(
         let mut packages = Vec::new();
         let mut units = Vec::new();
         let mut names = Vec::new();
+        let mut kept_words = Vec::new();
         let mut rest = words[end..].iter().map(|word| word.text.as_str());
         let mut after = false;
         while let Some(word) = rest.next() {
@@ -105,7 +110,7 @@ pub(crate) fn kept_full(
             } else if word == separator {
                 after = true;
             } else if options.keep.iter().any(|kept| kept == word) {
-                keep.insert(word.to_owned());
+                kept_words.push(word.to_owned());
             } else if options.select.iter().any(|select| select == word) {
                 packages.push(rest.next().ok_or(format!("`{part}` ends after `{word}`"))?);
             } else if let Some(unit) = unit_words(form, word, &mut rest) {
@@ -121,11 +126,18 @@ pub(crate) fn kept_full(
                 return Err(format!("`{part}` names more than one filter before `--`"));
             }
         }
+        // A part of only other packages stays out of the full command, and survivors go to
+        // the classic path.
+        if !packages.is_empty() && !packages.contains(&package.as_str()) {
+            foreign = true;
+            continue;
+        }
         if packages != [package.as_str()] {
             return Err(format!(
                 "`{part}` does not test exactly the package `{package}` of the file"
             ));
         }
+        keep.extend(kept_words);
         if units.is_empty() {
             every_unit = true;
         }
@@ -140,6 +152,11 @@ pub(crate) fn kept_full(
         filters.extend(names);
     }
     let runner = runner.ok_or("the test command has no part")?;
+    if targets.is_empty() && !every_unit {
+        return Err(format!(
+            "no part of the test command tests the package `{package}` of the file"
+        ));
+    }
     let mut tail = keep.into_iter().collect::<Vec<_>>();
     // A part without a filter runs every test of its units, so the joined command keeps none.
     if !unfiltered {
@@ -170,6 +187,7 @@ pub(crate) fn kept_full(
             keep: tail,
             targets,
             rest: every_unit,
+            foreign,
         },
         form.clone(),
     ))

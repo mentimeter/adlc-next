@@ -5028,7 +5028,8 @@ pack's data: the related form with a `package` and a `switch` form without `file
 switch form, and the `--` that starts the pack's `stopAt.alone`.
 
 - Each command of the selection starts with the runner of that form (`endsWith`) and sets no variable.
-- Each command selects exactly the package of the mutated file, with a word of `options.select`.
+- Each command selects exactly the package of the mutated file, with a word of `options.select`. A command that
+  selects only other packages stays out of the full command. At least one command must select the file's package.
 - The other words before `--` are `options.keep` words, the words of a unit of the switch form, such as `--lib` or
   `--test <name>`, and at most one name filter. After `--` come only name filters: no word there starts with `-`.
 - The full command is the runner, the form's `args` with the package, the kept words, then `--` and every name
@@ -5036,13 +5037,14 @@ switch form, and the `--` that starts the pack's `stopAt.alone`.
 - The build lists only the units that the commands select. When a command selects no unit, it lists every unit, and
   the `rest` run runs too. Otherwise no test is outside the units, so there is no `rest` run, and the units alone are
   the baseline.
-- The full command runs at least every test that the commands run. So a survivor of the full command also survives
-  the selection, and a kill is a failed test of the package. The mutant keeps the selection as its full command on
-  the classic path.
+- The full command runs at least every test that the commands of the file's package run. A kill is a failed test of
+  the package. When no command was left out, a survivor of the full command also survives the selection. When a
+  command of another package was left out, a survivor of the switched build runs the classic path, which runs every
+  command. The mutant keeps the selection as its full command on the classic path.
 - A file without a full command runs the classic path. When no mutated file gets one, and the pack of a mutated
   file has a switch form, `result.json` saves `switched` as `unavailable` with the `note` `no mutated file has a
-  switch form: <reason>`. The reason is the first one that the core found, such as a command that tests another
-  package. The step summary shows the note.
+  switch form: <reason>`. The reason is the first one that the core found, such as a command that tests the file's
+  package together with another one. The step summary shows the note.
 
 So a call whose switched build of a kept selection decides every mutant runs no classic baseline.
 `a_call_whose_switched_build_decides_every_mutant_runs_no_classic_baseline` in
