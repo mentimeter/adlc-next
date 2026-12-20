@@ -178,11 +178,12 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         });
     }
     if verb == "artifacts" {
-        const FORM: &str = "Use adlc-next artifacts [--run ID] [--publish], without --session.";
+        const FORM: &str =
+            "Use adlc-next artifacts [--run ID] [--publish [--yes]], without --session.";
         if explicit_session || repeated_run {
             return Err(usage(FORM));
         }
-        let (mut run, mut publish) = (run_id.clone(), false);
+        let (mut run, mut publish, mut yes) = (run_id.clone(), false, false);
         let mut words = rest.iter();
         while let Some(word) = words.next() {
             match word.as_str() {
@@ -190,11 +191,31 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                     run = Some(words.next().ok_or_else(|| usage(FORM))?.clone());
                 }
                 "--publish" if !publish => publish = true,
+                "--yes" if !yes => yes = true,
                 _ => return Err(usage(FORM)),
             }
         }
-        // No engine and no run lock: the command writes only pages and their records.
-        let reply = crate::pull_request_step::artifacts::rebuild(&cwd, run.as_deref(), publish)
+        if yes && !publish {
+            return Err(usage(FORM));
+        }
+        use crate::pull_request_step::artifacts::{Consent, rebuild};
+        // The question goes to stderr: stdout holds the JSON reply.
+        let mut ask = |question: &str| {
+            eprint!("{question}");
+            let mut answer = String::new();
+            io::stdin().read_line(&mut answer).is_ok()
+                && matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+        };
+        let consent = if yes {
+            Consent::Given
+        } else if io::stdin().is_terminal() && io::stderr().is_terminal() {
+            Consent::Ask(&mut ask)
+        } else {
+            Consent::Missing
+        };
+        // No engine and no run lock: the command writes only pages, their records and, with
+        // consent, the description.
+        let reply = rebuild(&cwd, run.as_deref(), publish, consent)
             .unwrap_or_else(|refusal| refusal.to_json());
         let known = adlc_evidence::known_from_env();
         let known: Vec<_> = known.iter().map(String::as_str).collect();

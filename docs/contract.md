@@ -7327,7 +7327,7 @@ Publishing is best effort, and a refused call never blocks a step:
 `saved`), and `number` and `url`, or `reason` and `command`. The log adds a `pull-request-artifact` event for each
 attempt. The finished reply tells the owner each URL, or each reason and command.
 
-`adlc-next artifacts [--run ID] [--publish]` writes the pages of a run again from its records. Use it to read a page
+`adlc-next artifacts [--run ID] [--publish [--yes]]` writes the pages of a run again from its records. Use it to read a page
 before it goes out, or to publish the pages of a run that the host refused earlier. Without `--run`, it takes this
 branch's run.
 
@@ -7337,8 +7337,15 @@ branch's run.
 - Without `--publish`, it writes each page to `artifacts/<name>.html` in the run folder and sends nothing. The reply
   names each file, and a `problem` for a page that GitHub's content filter would refuse.
 - With `--publish`, it publishes the pages as `pull-request` does, on the pull request that `pull-request.json`
-  records, and keeps their records there. It does not change the description: the next pull request check links the
-  run report. Without a pull request record, it refuses `no-pull-request` before it reads the host.
+  records, and keeps their records there. Without a pull request record, it refuses `no-pull-request` before it reads
+  the host.
+- After the run report is published, it reads the description and writes the footer block again, so the ADLC block
+  links the report. The block is the same as the one `pull-request` writes. A description that already has it stays.
+  Before the write, it asks the person at the terminal, on stderr, and writes only after `y`. `--yes` writes without
+  the question. Without a terminal and without `--yes`, it does not write.
+- The report's record names the result in `descriptionLink`: `present`, `written`, `not-confirmed` or `failed`, with
+  `descriptionReason` for a failure. After `not-confirmed`, the reply's `next` names `--yes`.
+- `--yes` without `--publish` is a usage error.
 
 After each publish that GitHub accepts with an artifact number, the core links the artifact from the pull request
 description. It reads the description with `GET /repos/<repo>/pulls/<number>` and writes it with

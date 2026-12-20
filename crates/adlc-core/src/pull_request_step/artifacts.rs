@@ -354,11 +354,34 @@ pub(crate) fn publish_all(
         .collect()
 }
 
+/// Whether `adlc-next artifacts --publish` may write the pull request description.
+pub(crate) enum Consent<'a> {
+    /// `--yes`: write it.
+    Given,
+    /// Ask the person at the terminal. The function shows the question and returns the answer.
+    Ask(&'a mut dyn FnMut(&str) -> bool),
+    /// No terminal and no `--yes`: leave it.
+    Missing,
+}
+
+/// The question before the description changes.
+fn description_question(number: u64) -> String {
+    format!(
+        "Rewrite the ADLC block in the description of pull request #{number} so it links the run report? [y/N] "
+    )
+}
+
 /// `adlc-next artifacts`: write the pages of the selected run again from its records, into
 /// its run folder. With `publish`, also publish them on the pull request that the run's
-/// `pull-request.json` records, and keep their records there (contract §6, "`pull-request`:
-/// artifacts").
-pub(crate) fn rebuild(cwd: &Path, run_id: Option<&str>, publish: bool) -> Result<Value, Refusal> {
+/// `pull-request.json` records, and keep their records there. With `consent`, it then writes
+/// the ADLC block of the description again, so it links the run report (contract §6,
+/// "`pull-request`: artifacts").
+pub(crate) fn rebuild(
+    cwd: &Path,
+    run_id: Option<&str>,
+    publish: bool,
+    consent: Consent,
+) -> Result<Value, Refusal> {
     let repo = crate::git::discover(cwd)?;
     let run = crate::feedback::select(&repo.common_dir, repo.branch.as_deref(), run_id)?;
     let dir = crate::state::run_dir(&repo.common_dir, &run.run);
@@ -398,7 +421,7 @@ pub(crate) fn rebuild(cwd: &Path, run_id: Option<&str>, publish: bool) -> Result
             ));
         };
         let host = super::GitHubPullRequests::from_env(&repo.top)?;
-        let records = publish_all(
+        let mut records = publish_all(
             &repo.top,
             &dir,
             &run.run,
@@ -407,6 +430,19 @@ pub(crate) fn rebuild(cwd: &Path, run_id: Option<&str>, publish: bool) -> Result
             (number, &url),
             &commit,
         );
+        if let Some(at) = records
+            .iter()
+            .position(|r| r["name"] == super::run_report::NAME && r["url"].is_string())
+        {
+            let link = records[at]["url"].as_str().unwrap_or_default().to_owned();
+            let (status, reason) = link_report(
+                &repo.top, &dir, &run.run, &host, number, &commit, &link, consent,
+            );
+            records[at]["descriptionLink"] = json!(status);
+            if let Some(reason) = reason {
+                records[at]["descriptionReason"] = json!(reason);
+            }
+        }
         // Keep the earlier records of pages that this call did not write.
         let mut kept: Vec<Value> = record["artifacts"]
             .as_array()
@@ -454,8 +490,13 @@ pub(crate) fn rebuild(cwd: &Path, run_id: Option<&str>, publish: bool) -> Result
             })
             .collect::<Result<Vec<_>, Refusal>>()?
     };
-    let next = if publish {
-        "Each published page has its URL. The pull-request step links the run report from the description at its next done."
+    let unconfirmed = records
+        .iter()
+        .any(|record| record["descriptionLink"] == "not-confirmed");
+    let next = if unconfirmed {
+        "Each published page has its URL. The description still needs the link to the run report: run adlc-next artifacts --publish --yes, or run it in a terminal and confirm."
+    } else if publish {
+        "Each published page has its URL."
     } else {
         "Open each file to read the page. Run adlc-next artifacts --publish to publish the pages on the run's pull request."
     };
@@ -467,6 +508,53 @@ pub(crate) fn rebuild(cwd: &Path, run_id: Option<&str>, publish: bool) -> Result
         "artifacts": records,
         "next": next,
     }))
+}
+
+/// Write the ADLC block of the description of pull request `number` again, so it links the
+/// run report at `link`, when `consent` allows. Returns the `descriptionLink` status:
+/// `present`, `written`, `not-confirmed` or `failed`, with the reason of a failure.
+#[allow(clippy::too_many_arguments)]
+fn link_report(
+    top: &Path,
+    dir: &Path,
+    run: &str,
+    host: &dyn PullRequests,
+    number: u64,
+    commit: &str,
+    link: &str,
+    consent: Consent,
+) -> (&'static str, Option<String>) {
+    let wanted = host.description(number).and_then(|body| {
+        let checks = crate::build_steps::held_checks_in(top, dir, run);
+        let wanted = super::guide::body_with_footer(
+            top,
+            dir,
+            run,
+            Some(commit),
+            &body,
+            false,
+            &checks,
+            Some(link),
+        )?;
+        Ok((!super::follow_ups::same_body(&wanted, &body)).then_some(wanted))
+    });
+    let wanted = match wanted {
+        Ok(Some(wanted)) => wanted,
+        Ok(None) => return ("present", None),
+        Err(error) => return ("failed", Some(error.message)),
+    };
+    let allowed = match consent {
+        Consent::Given => true,
+        Consent::Ask(ask) => ask(&description_question(number)),
+        Consent::Missing => false,
+    };
+    if !allowed {
+        return ("not-confirmed", None);
+    }
+    match host.set_description(number, &wanted) {
+        Ok(()) => ("written", None),
+        Err(error) => ("failed", Some(error.message)),
+    }
 }
 
 /// Publish the run report of the run in `dir` at `commit` on pull request `pull`. `level`
@@ -620,6 +708,56 @@ mod tests {
                     "{spaced}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn the_description_changes_only_after_a_yes() {
+        let repo = crate::testutil::temp_repo("artifacts-consent");
+        let dir = repo.join(".git/adlc-run");
+        std::fs::create_dir_all(&dir).unwrap();
+        let link = "https://github.com/example/project/pull/7/artifacts/3";
+        // (answer, description status, writes)
+        for (answer, status, writes) in [(false, "not-confirmed", 0), (true, "written", 1)] {
+            let server = crate::pull_request_step::host_fixture::Server::new();
+            server.respond_path(
+                "/repos/example/project/pulls/7",
+                200,
+                json!({"number": 7, "body": "Adds a greeting."}),
+            );
+            let host = super::super::GitHubPullRequests(
+                adlc_evidence::GitHub::new(
+                    server.url.clone(),
+                    "example/project".into(),
+                    adlc_evidence::Secret::new(["synthetic", "write"].join("-")),
+                )
+                .unwrap(),
+            );
+            let mut asked = Vec::new();
+            let mut ask = |question: &str| {
+                asked.push(question.to_owned());
+                answer
+            };
+            let got = link_report(
+                &repo,
+                &dir,
+                "T-1",
+                &host,
+                7,
+                &"a".repeat(40),
+                link,
+                Consent::Ask(&mut ask),
+            );
+            assert_eq!(got, (status, None), "{answer}");
+            assert_eq!(asked, [description_question(7)], "one question");
+            let patches = server
+                .requests
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|line| line.starts_with("PATCH "))
+                .count();
+            assert_eq!(patches, writes, "{answer}");
         }
     }
 

@@ -363,11 +363,12 @@ pub const VERBS: &[Verb] = &[
     Verb {
         name: "artifacts",
         aliases: &[],
-        flags: &[valued("--run", Values::Runs), flag("--publish")],
+        flags: &[valued("--run", Values::Runs), flag("--publish"), flag("--yes")],
         args: &[],
         help: "  artifacts [--run ID]    write the run's pull request pages again into its run folder, from its records
-  artifacts --publish [--run ID]
-                          also publish them on the run's pull request",
+  artifacts --publish [--run ID] [--yes]
+                          also publish them on the run's pull request, then ask before the ADLC block of
+                          its description links the run report (--yes: without asking)",
     },
     Verb {
         name: "feedback",
