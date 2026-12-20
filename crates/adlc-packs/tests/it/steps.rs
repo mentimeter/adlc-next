@@ -197,29 +197,41 @@ impl Scenario {
     /// first caller of `name`, and copies its folder for each caller, in a new folder named
     /// after `label`.
     fn prepared(name: &str, label: &str, build: impl FnOnce() -> Self) -> Self {
-        use crate::template;
-        let template = template::prepared(name, |tree| {
-            let s = build();
-            // Cargo's build output is no part of the scenario.
-            let _ = std::fs::remove_dir_all(s.top.join("target"));
-            template::copy(&s.top, tree);
-            s.required.to_string()
-        });
+        let template = Self::template(name, build);
         let scratch = adlc_conformance::target_scratch!(&format!("pack-{label}"));
         let top = scratch.path.clone();
-        template::copy(&template.path, &top);
+        crate::template::copy(&template.path, &top);
         // The copy has new file times, so git checks each file again once, as after a checkout.
-        adlc_conformance::test_env::git()
+        let refresh = adlc_conformance::test_env::git()
             .args(["update-index", "-q", "--refresh"])
             .current_dir(&top)
             .output()
             .unwrap();
+        assert!(
+            refresh.status.success(),
+            "git update-index --refresh: {}",
+            String::from_utf8_lossy(&refresh.stderr)
+        );
         Self {
             state: top.join(".git/adlc-next/runs").join(RUN),
             top,
             required: template.note == "true",
             _scratch: scratch,
         }
+    }
+    /// The template of [`Self::prepared`]. Its name also holds a digest of the Rust test
+    /// repository, which [`support::fixture`] reads at run time.
+    fn template(name: &str, build: impl FnOnce() -> Self) -> crate::template::Template {
+        use crate::template;
+        let source = support::rust_repo();
+        let name = format!("{name}-{:016x}", template::digest(&source));
+        template::prepared(&name, |tree| {
+            let s = build();
+            // Cargo's build output is no part of the scenario.
+            let _ = std::fs::remove_dir_all(s.top.join("target"));
+            template::copy(&s.top, tree);
+            s.required.to_string()
+        })
     }
     fn ctx(&self) -> Ctx<'_> {
         self.budget(steps::STEP_BUDGET)
@@ -2829,21 +2841,29 @@ fn test_first_refuses_an_inline_module_file_that_cannot_be_parsed() {
     );
 }
 
-/// A fake `cargo` for the rerun scenarios. Its first run in build prints Cargo's
-/// failed-target list for `target`. `rerun` is what a run with `--test <target>` does.
-/// Each call copies the scenario past `test-first` that the test binary prepared once for
-/// `command`.
+/// The template name and the build of the scenario past `test-first` that
+/// [`flaky_scenario`] copies for `command`.
 #[cfg(unix)]
-fn flaky_scenario(label: &str, command: &str, target: &str, rerun: &str) -> Scenario {
+fn flaky_base<'a>(label: &'a str, command: &'a str) -> (String, impl FnOnce() -> Scenario + 'a) {
     let name = format!("steps-flaky-{}", command.replace(['.', '/', ' '], "_"));
-    let s = Scenario::prepared(&name, label, || {
+    (name, move || {
         let s = Scenario::new(label, true, command);
         let cargo = s.top.join("cargo");
         evidence_repo::write_executable(&cargo, "#!/bin/sh\nexit 1\n", 0o755);
         s.red();
         std::fs::write(s.top.join("src/flaky.rs"), "// Synthetic change.\n").unwrap();
         s
-    });
+    })
+}
+
+/// A fake `cargo` for the rerun scenarios. Its first run in build prints Cargo's
+/// failed-target list for `target`. `rerun` is what a run with `--test <target>` does.
+/// Each call copies the scenario past `test-first` that the test binary prepared once for
+/// `command`.
+#[cfg(unix)]
+fn flaky_scenario(label: &str, command: &str, target: &str, rerun: &str) -> Scenario {
+    let (name, build) = flaky_base(label, command);
+    let s = Scenario::prepared(&name, label, build);
     let cargo = s.top.join("cargo");
     evidence_repo::write_executable(
         &cargo,
@@ -2864,7 +2884,12 @@ fn build_records_a_flaky_pass_after_one_rerun_of_the_failed_test_files() {
         "passing",
         "echo 'test result: ok. 1 passed'; exit 0",
     );
+    // The build writes its logs, records and a rerun into the copy, never into its template.
+    let (name, build) = flaky_base("flaky-pass", "./cargo test --no-fail-fast");
+    let template = Scenario::template(&name, build).path;
+    let before = crate::template::digest(&template);
     assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    assert_eq!(crate::template::digest(&template), before);
     let output = s.state.join("output/build");
     assert!(output.join("test.log").exists());
     assert!(output.join("test-rerun.log").exists());

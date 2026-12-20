@@ -23,7 +23,9 @@ pub struct Template {
 /// The template `name` of this test binary, built by `build` on first use.
 ///
 /// `name` must be one plain folder name, and it must name everything that the build depends
-/// on. `build` gets an empty folder and fills it. It must not write the folder's own path
+/// on, also the files that the build reads at run time: a change to such a file does not
+/// rebuild the test binary, so a name without it would give the old template. [`digest`] of
+/// a source folder can go into the name. `build` gets an empty folder and fills it. It must not write the folder's own path
 /// into a file, because the folder moves after the build. A git repository qualifies: git
 /// keeps no absolute path for its own work tree. `build` returns a note that the template
 /// keeps.
@@ -43,7 +45,13 @@ pub fn prepared(name: &str, build: impl FnOnce(&Path) -> String) -> Template {
     if !note.is_file() {
         std::fs::create_dir_all(&root).unwrap();
         // The lock ends when the file closes, also when the build panics or the process ends.
-        let lock = std::fs::File::create(root.join(format!(".{name}.lock"))).unwrap();
+        // No truncation: Windows can refuse to truncate a file that another process locked.
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(root.join(format!(".{name}.lock")))
+            .unwrap();
         lock.lock().unwrap();
         if note.is_file() {
             // Another process built the template while this one waited.
@@ -55,6 +63,9 @@ pub fn prepared(name: &str, build: impl FnOnce(&Path) -> String) -> Template {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         )));
+        // A build that was killed can leave this folder behind, and a later process can get the
+        // same id.
+        let _ = std::fs::remove_dir_all(&staged.0);
         std::fs::create_dir_all(staged.0.join("tree")).unwrap();
         let text = build(&staged.0.join("tree"));
         std::fs::write(staged.0.join("note"), text).unwrap();
@@ -89,6 +100,10 @@ impl Drop for Staged {
 /// Copies the folder `from` into the existing empty folder `to`, with a plain copy of each file,
 /// so no file of the copy shares storage with `from`. Only regular files and folders are copied;
 /// a symbolic link panics.
+///
+/// A copy keeps the mode of each file, so a copied program can run. On Linux, a program that
+/// this process copies while another thread of it starts a process can fail to start for a
+/// moment (`ETXTBSY`). nextest runs each test in its own process, so this does not happen there.
 pub fn copy(from: &Path, to: &Path) {
     for entry in std::fs::read_dir(from).unwrap() {
         let entry = entry.unwrap();
