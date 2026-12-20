@@ -587,7 +587,10 @@ fn folded_core_ids(states: &[LineState]) -> Vec<&str> {
             if text.is_empty() {
                 continue;
             }
-            let prefix = format!("<details><summary>{group} (");
+            let prefix = format!(
+                "<details><summary>{} (",
+                super::follow_ups::folded_title(group)
+            );
             inside = state.hidden && text.starts_with(&prefix) && text.ends_with(")</summary>");
             pending = None;
             continue;
@@ -601,6 +604,11 @@ fn folded_core_ids(states: &[LineState]) -> Vec<&str> {
                 && let Some((id, _)) = text
                     .strip_prefix("- **")
                     .and_then(|line| line.split_once("** ("))
+                    .or_else(|| {
+                        // A row of the folded follow-ups table.
+                        text.strip_prefix("| **")
+                            .and_then(|line| line.split_once("** |"))
+                    })
             {
                 entries.push(id);
             }
@@ -636,7 +644,7 @@ pub(crate) fn core_sections_problem(text: &str) -> Option<Problem> {
 }
 
 const SECTION_FIX: &str = "Remove this section. The core writes the sections for the review findings that the run did not fix, and adds them when it saves the description.";
-const STATS_FIX: &str = "Remove this block. The core writes the folded \"ADLC run stats\" block from the run's record, and adds it when it saves the description.";
+const STATS_FIX: &str = "Remove this block. The core keeps the run stats in the run report and writes the ADLC block itself when it saves the description.";
 
 /// Whether a line opens a folded block with the title of the core's run stats block.
 pub(crate) fn forges_stats_block(line: &str) -> bool {

@@ -21,6 +21,7 @@ mod adapter_ops;
 mod adoption_lock;
 mod affected_tests;
 mod approval_signing;
+mod artifacts_command;
 mod build_steps;
 mod certificate;
 mod claude_chat_approval;

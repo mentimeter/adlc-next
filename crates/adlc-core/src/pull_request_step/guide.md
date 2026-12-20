@@ -77,10 +77,10 @@ Say what is proven and what is open:
 - Under Unknowns, write only what a reviewer must do, decide or watch, and each caveat in "Caveats this run recorded".
   Write each caveat in plain words, outside a folded block. When there is nothing, write "None known."
 - When the caveats name review findings that the run did not fix, do not list them. The core adds them to the
-  description, in the sections "ADLC: needs your decision", "ADLC: not fixed", "ADLC: disputed" and "ADLC
-  follow-ups". The length rules skip these sections. Never write a section with one of these titles. The core also
-  adds a folded block, "ADLC run stats", with the run's time and cost. Do not write it either. Both go in the core's
-  footer block at the end, between the hidden `adlc-next:footer` markers. Never edit that block; the core replaces it.
+  description, in the sections "ADLC: needs your decision", "ADLC: not fixed" and "ADLC: disputed", and puts the
+  follow-ups in the "ADLC" section. The length rules skip these sections. Never write a section with one of these
+  titles. The "ADLC" section also holds the run's duration and links the run report. All go in the core's footer block
+  at the end, between the hidden `adlc-next:footer` markers. Never edit that block; the core replaces it.
 
 ## Artifacts
 
@@ -128,7 +128,7 @@ These rules refuse the description:
 | `test-file-list` | More than two test file names under Testing or Evidence. A line with a review finding id does not count. |
 | `evidence` | An evidence outcome of the spec with no visible heading of its words and text under it. The facts name each one. |
 | `review-findings` | A review finding that the run did not fix, whose ID no visible line or entry in a core follow-up section names. |
-| `core-sections` | A section with the title of one of the core's follow-up sections, or the folded "ADLC run stats" block, in your text. |
+| `core-sections` | A section with the title of one of the core's sections, "ADLC" included, or a folded "ADLC run stats" block, in your text. |
 
 These rules give a notice only:
 

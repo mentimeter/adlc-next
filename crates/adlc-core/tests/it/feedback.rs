@@ -119,7 +119,7 @@ fn reply_draft_quotes_the_first_non_blank_line() {
     assert_eq!(feedback::reply_draft(""), "> \n\n");
 }
 
-fn command(root: &Path) -> Command {
+pub(crate) fn command(root: &Path) -> Command {
     let mut command = support::command();
     command
         .current_dir(root)
@@ -132,7 +132,7 @@ fn command(root: &Path) -> Command {
     command
 }
 
-fn reply(output: &Output) -> Value {
+pub(crate) fn reply(output: &Output) -> Value {
     serde_json::from_slice(&output.stdout).unwrap_or_else(|error| panic!("{error}: {output:?}"))
 }
 
@@ -153,13 +153,13 @@ fn run_files(common_dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     files
 }
 
-struct Fixture {
-    root: adlc_conformance::fixture::Scratch,
-    common_dir: PathBuf,
-    run: String,
+pub(crate) struct Fixture {
+    pub(crate) root: adlc_conformance::fixture::Scratch,
+    pub(crate) common_dir: PathBuf,
+    pub(crate) run: String,
 }
 
-fn fixture(label: &str, record: Option<Value>) -> Fixture {
+pub(crate) fn fixture(label: &str, record: Option<Value>) -> Fixture {
     let root = support::scratch_repo(label);
     let engine = Engine::new(root.path.clone(), steps::stubs());
     let started = support::handle(
@@ -189,7 +189,7 @@ fn fixture(label: &str, record: Option<Value>) -> Fixture {
     }
 }
 
-fn record(head: &str) -> Value {
+pub(crate) fn record(head: &str) -> Value {
     json!({"schema":"adlc.pull-request/1","number":7,"url":"https://github.com/example/project/pull/7","headRef":"change","headSha":head})
 }
 

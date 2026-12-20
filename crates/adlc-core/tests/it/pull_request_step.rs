@@ -1512,7 +1512,9 @@ fn done_with_text_adds_the_core_sections_for_the_findings_the_run_did_not_fix() 
     let run = start["run"].as_str().unwrap();
     let dir = state::run_dir(&discover(&repo.0).unwrap().common_dir, run);
     // The record that the finish committed holds the run's stats.
-    let stats = json!({"coveredUntil": "finish", "usageStatus": "not-recorded", "reapprovals": [], "steps": [
+    let sha = "0123456789abcdef".repeat(3)[..40].to_owned();
+    let stats = json!({"coveredUntil": "finish", "usageStatus": "not-recorded", "reapprovals": [],
+        "cores": [{"build": format!("0.1.0+commit.{sha}")}], "steps": [
         {"step": "plan", "phase": 1, "wallMs": 2000, "ownerWaitMs": 0, "agentMs": 1950, "coreMs": 50, "refusals": {}, "rounds": [], "usage": []},
     ]});
     commit_file(
@@ -1545,32 +1547,31 @@ fn done_with_text_adds_the_core_sections_for_the_findings_the_run_did_not_fix() 
             .contains("The core added the sections"),
         "{saved}"
     );
-    // The folded stats block comes last. It is the only difference to the sections alone.
-    let block = adlc_core::run_stats::block(&stats);
-    assert!(
-        block.starts_with("<details><summary>ADLC run stats</summary>"),
-        "{block}"
-    );
+    // The ADLC block comes last: the folded follow-ups, the duration and the version.
     assert_eq!(
         std::fs::read_to_string(dir.join("pull-request-body.md")).unwrap(),
         format!(
-            "{}\n\n<!-- adlc-next:footer -->\n\n---\n\n## 🧭 ADLC: disputed\n\n<details><summary>ADLC: disputed (🔴 1 high)</summary>\n\n- **R2** (🔴 high) src/lib.rs:3: Name the &lt;limit&gt;. Verifier reason: Locked.\n\n</details>\n\n<small>To act on a follow-up, ask your agent to \"fix R2\".</small>\n\n## ADLC follow-ups\n\n<details><summary>ADLC follow-ups (🟡 1 low)</summary>\n\n- **R1** (🟡 low) src/lib.rs:3: Name the &lt;limit&gt;.\n\n</details>\n\n<small>To act on a follow-up, ask your agent to \"fix R1\".</small>\n\n{}\n\n<!-- /adlc-next:footer -->\n",
+            "{}\n\n<!-- adlc-next:footer -->\n\n---\n\n## 🧭 ADLC: disputed\n\n<details><summary>ADLC: disputed (🔴 1 high)</summary>\n\n- **R2** (🔴 high) src/lib.rs:3: Name the &lt;limit&gt;. Verifier reason: Locked.\n\n</details>\n\n<small>To act on a follow-up, ask your agent to \"fix R2\".</small>\n\n## ADLC\n\n<details><summary>ADLC follow-ups (🟡 1 low)</summary>\n\n<small>To act on a follow-up, ask your agent to \"fix R1\".</small>\n\n| ID | Severity | Where | Follow-up |\n|---|---|---|---|\n| **R1** | 🟡 low | src/lib.rs:3 | Name the &lt;limit&gt;. |\n\n</details>\n\n⏱️ Duration: 2s (2s machine, 0s waiting for you)\n\n<sub>ADLC [0123456](https://github.com/mentimeter/adlc-next/commit/{sha})</sub>\n\n<!-- /adlc-next:footer -->\n",
             text.trim_end(),
-            block.trim_end()
         )
     );
-    // The agent does not write a section or the stats block of the core.
-    let forged = done(&format!(
-        "{text}\n{}",
-        block.replace("ADLC run stats", "adlc  run stats")
-    ));
-    assert!(
-        forged["refusal"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("`core-sections` (line 5)"),
-        "{forged}"
-    );
+    // The agent does not write the ADLC block or an earlier footer's stats block.
+    for (forgery, line) in [
+        (
+            "<details><summary>adlc  run stats</summary>\n\nx\n\n</details>",
+            5,
+        ),
+        ("## ADLC\n\nNothing to see.", 5),
+    ] {
+        let forged = done(&format!("{text}\n{forgery}\n"));
+        assert!(
+            forged["refusal"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("`core-sections` (line {line})")),
+            "{forged}"
+        );
+    }
     let own = done("## Why\n\nSynthetic change for a reader.\n\n## ADLC follow-ups\n\n- R1\n");
     assert_eq!(own["refusal"]["code"], "pull-request-description", "{own}");
     assert!(
@@ -1588,7 +1589,7 @@ fn done_with_text_adds_the_core_sections_for_the_findings_the_run_did_not_fix() 
     assert_eq!(compact["ok"], true, "{compact}");
     let saved_body = std::fs::read_to_string(dir.join("pull-request-body.md")).unwrap();
     assert!(saved_body.starts_with(text));
-    assert!(saved_body.contains("- **R1** (🟡 low)\n"));
+    assert!(saved_body.contains("| **R1** | 🟡 low | src/lib.rs:3 |  |\n"));
     assert!(saved_body.contains("Low finding text is omitted."));
     assert!(saved_body.contains("Verifier reason: Locked."));
     assert!(!saved_body.contains("Long finding."));

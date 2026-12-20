@@ -6,7 +6,8 @@
 //! arranges them. It holds no session id and no person's name.
 
 use crate::host_load::{Sample, Samples};
-use crate::pull_request_step::follow_ups::{one_line, plain};
+use crate::pull_request_step::follow_ups::one_line;
+use crate::pull_request_step::run_report::escape;
 use crate::state::RunState;
 use crate::timing::{self, StepStats};
 use adlc_models::spend::{CallKey, Totals};
@@ -680,7 +681,8 @@ struct Row {
     cost: f64,
     cost_partial: bool,
     has_usage: bool,
-    models: BTreeSet<String>,
+    /// Input and output tokens of each named model.
+    models: BTreeMap<String, u64>,
     unnamed: bool,
 }
 
@@ -706,8 +708,11 @@ impl Row {
                 (&mut self.input, &["input", "cacheRead", "cacheWrite"]),
                 (&mut self.output, &["output", "reasoning"]),
             ];
+            let mut tokens = 0u64;
             for (sum, kinds) in sums {
-                sum.value = sum.value.saturating_add(kinds.iter().map(token).sum());
+                let value: u64 = kinds.iter().map(token).sum();
+                tokens = tokens.saturating_add(value);
+                sum.value = sum.value.saturating_add(value);
                 sum.partial |= !complete;
             }
             let (cost, cost_complete) = read::cost(entry);
@@ -715,10 +720,31 @@ impl Row {
             self.cost_partial |= !cost_complete;
             match read::alias(entry) {
                 Some(alias) => {
-                    self.models.insert(alias.to_owned());
+                    let used = self.models.entry(alias.to_owned()).or_default();
+                    *used = used.saturating_add(tokens);
                 }
                 None => self.unnamed = true,
             }
+        }
+    }
+
+    /// The model that used the most tokens in the row, without its provider path: the part
+    /// after the last `/`. A tie goes to the first name. `other` when no entry names a model.
+    fn main_model(&self) -> String {
+        let main = self
+            .models
+            .iter()
+            .fold(None::<(&String, u64)>, |best, (alias, tokens)| match best {
+                Some((_, most)) if most >= *tokens => best,
+                _ => Some((alias, *tokens)),
+            });
+        match main {
+            Some((alias, _)) => {
+                let name = alias.rsplit('/').next().unwrap_or(alias);
+                escape(&one_line(name, 60))
+            }
+            None if self.unnamed => "other".into(),
+            None => "–".into(),
         }
     }
 
@@ -733,30 +759,67 @@ impl Row {
             let dash = || "–".to_owned();
             return [wall, owner, core, dash(), dash(), dash()];
         }
-        let mut models: Vec<String> = self
-            .models
-            .iter()
-            .map(|alias| plain(&one_line(alias, 60)))
-            .collect();
-        if self.unnamed {
-            models.push("other".into());
-        }
+        let model = self.main_model();
         [
             wall,
             owner,
             core,
-            models.join(", "),
+            model,
             format!("{} / {}", self.input.show(count), self.output.show(count)),
             usd_cell(self.cost, !self.cost_partial),
         ]
     }
 }
 
-/// The folded block for the description: one row per phase, no total, partial values marked.
-/// Empty when the record has no section. `stats` is the record's `stats` value.
+/// The sums of the time of every step of the section: the steps up to the first finish and the
+/// steps of each later feedback round. `(wall, owner wait)`.
+fn total_time(stats: &Value) -> (Sum, Sum) {
+    let mut wall = Sum::default();
+    let mut owner = Sum::default();
+    let rounds = stats["feedbackRounds"].as_array().into_iter().flatten();
+    let steps = stats["steps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(rounds.flat_map(|round| round["steps"].as_array().into_iter().flatten()));
+    for step in steps {
+        wall.add(step["wallMs"].as_u64());
+        owner.add(read::owner_wait(step));
+    }
+    (wall, owner)
+}
+
+/// The line that sums up the run's time, such as `⏱️ Duration: 4h 09m (2h 41m machine, 1h 28m
+/// waiting for you)`. Machine time is the wall time less the owner wait. `None` when the
+/// section has no step. The text is plain: it holds no markup.
+pub(crate) fn duration_line(stats: &Value) -> Option<String> {
+    let has_step = stats["steps"]
+        .as_array()
+        .is_some_and(|steps| !steps.is_empty());
+    if !has_step {
+        return None;
+    }
+    let (wall, owner) = total_time(stats);
+    let machine = Sum {
+        value: wall.value.saturating_sub(owner.value),
+        partial: wall.partial || owner.partial,
+    };
+    Some(format!(
+        "⏱️ Duration: {} ({} machine, {} waiting for you)",
+        wall.show(duration),
+        machine.show(duration),
+        owner.show(duration)
+    ))
+}
+
+/// The run report's sections for the stats: "Run time", with the duration line, one row per
+/// phase and the feedback rounds, then "Review", with the review findings by reviewer and the
+/// planned scope. Partial values are marked. Empty when the section has no step. `stats` is
+/// the record's `stats` value. Its `slowSettings` are the settings that added work to the run.
 pub fn block(stats: &Value) -> String {
     let status = read::usage_status(stats);
     let mut rows: BTreeMap<u64, Row> = BTreeMap::new();
+    let mut total = Row::default();
     for step in stats["steps"].as_array().into_iter().flatten() {
         // The phase comes from the step id through the current table, so records saved
         // under an earlier table show current phases. The stored phase is for unknown ids.
@@ -769,12 +832,14 @@ pub fn block(stats: &Value) -> String {
             continue;
         };
         rows.entry(phase).or_default().add(step, status);
+        total.add(step, status);
     }
-    if rows.is_empty() {
+    let Some(line) = duration_line(stats).filter(|_| !rows.is_empty()) else {
         return String::new();
-    }
+    };
     let mut text = format!(
-        "<details><summary>{BLOCK_TITLE}</summary>\n\n| Phase | Wall | Owner wait | Core | Models | Tokens in / out | Cost |\n|---|---|---|---|---|---|---|\n"
+        "<section><h2>⏱️ Run time</h2><p>{}</p><div class=\"table\"><table><thead><tr><th>Phase</th><th class=\"num\">Wall</th><th class=\"num\">Waiting for you</th><th class=\"num\">Core</th><th>Model</th><th class=\"num\">Tokens in / out</th><th class=\"num\">Cost</th></tr></thead><tbody>",
+        escape(&line)
     );
     for (phase, row) in &rows {
         let label = u8::try_from(*phase)
@@ -784,11 +849,24 @@ pub fn block(stats: &Value) -> String {
                 || format!("P{phase}"),
                 |(number, name)| format!("P{number} {name}"),
             );
-        let [wall, owner, core, models, tokens, cost] = row.cells();
+        let [wall, owner, core, model, tokens, cost] = row.cells();
+        // The model cell is escaped already; the other cells hold marks such as `<1s`.
+        let [wall, owner, core, tokens, cost] =
+            [wall, owner, core, tokens, cost].map(|c| escape(&c));
         text.push_str(&format!(
-            "| {label} | {wall} | {owner} | {core} | {models} | {tokens} | {cost} |\n"
+            "<tr><td>{}</td><td class=\"num\">{wall}</td><td class=\"num\">{owner}</td><td class=\"num\">{core}</td><td>{model}</td><td class=\"num\">{tokens}</td><td class=\"num\">{cost}</td></tr>",
+            escape(&label)
         ));
     }
+    text.push_str("</tbody>");
+    // With more than one phase, a total row sums each column. It names no model.
+    if rows.len() > 1 {
+        let [wall, owner, core, _, tokens, cost] = total.cells().map(|c| escape(&c));
+        text.push_str(&format!(
+            "<tfoot><tr><td>Total</td><td class=\"num\">{wall}</td><td class=\"num\">{owner}</td><td class=\"num\">{core}</td><td></td><td class=\"num\">{tokens}</td><td class=\"num\">{cost}</td></tr></tfoot>"
+        ));
+    }
+    text.push_str("</table></div>");
     let slow: Vec<String> = stats["slowSettings"]
         .as_array()
         .into_iter()
@@ -799,19 +877,37 @@ pub fn block(stats: &Value) -> String {
             let meter = crate::settings::ArtifactsLevel::parse(level)
                 .map(|level| format!("{} ", level.meter()))
                 .unwrap_or_default();
-            Some(format!("`{key}` {meter}{level}"))
+            Some(format!(
+                "<code>{}</code> {}{}",
+                escape(&one_line(key, 60)),
+                meter,
+                escape(&one_line(level, 20))
+            ))
         })
         .collect();
     if !slow.is_empty() {
         text.push_str(&format!(
-            "\nSettings on that can add time: {}.\n",
+            "<p class=\"muted\">Settings that added time: {}.</p>",
             slow.join(", ")
         ));
     }
-    text.push_str(&parts_text(stats));
-    text.push_str(
-        "\nThe phase table covers the steps up to the first finish of the run. The `pull-request` step is not in it, and each later feedback round has its own row. Wall time includes the owner wait and the core time. In counts input and cache tokens. Out counts output and reasoning tokens. `+` after a value marks a lower bound and `–` an unknown value.\n\n</details>\n",
-    );
+    text.push_str(&rounds_html(stats));
+    let work = &stats["retroactive"];
+    if work.is_object() {
+        let mut line = "Retroactive run".to_owned();
+        if let Some(commits) = work["commits"].as_u64() {
+            line.push_str(&format!(": {commits} commits"));
+        }
+        if let Some(intent) = work["intent"].as_str() {
+            line.push_str(&format!(
+                ", intent from <code>{}</code>",
+                escape(&one_line(intent, 40))
+            ));
+        }
+        text.push_str(&format!("<p class=\"muted\">{line}.</p>"));
+    }
+    text.push_str("</section>");
+    text.push_str(&review_html(stats));
     text
 }
 
@@ -820,85 +916,10 @@ fn n(value: &Value, key: &str) -> u64 {
     value[key].as_u64().unwrap_or(0)
 }
 
-/// The lines of the block for the parts beside `steps`: the core builds, the retroactive run,
-/// the planned scope, the review findings and the feedback rounds. Empty when the section has none.
-fn parts_text(stats: &Value) -> String {
-    let mut text = String::new();
-    let cores: Vec<String> = stats["cores"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|core| {
-            let mut line = format!(
-                "`{}`",
-                plain(&one_line(core["build"].as_str().unwrap_or("unknown"), 80))
-            );
-            if let Some(step) = core["step"].as_str() {
-                line.push_str(&format!(" from `{}`", plain(&one_line(step, 40))));
-            }
-            if let Some(round) = core["round"].as_u64() {
-                line.push_str(&format!(" in feedback round {round}"));
-            }
-            let after = &core["after"];
-            if after["stopped"] == true {
-                line.push_str(" after a stop");
-            } else if let Some(code) = after["refusal"].as_str() {
-                line.push_str(&format!(
-                    " after the refusal `{}`",
-                    plain(&one_line(code, 40))
-                ));
-                if let Some(cause) = after["cause"].as_str() {
-                    line.push_str(&format!(" (`{}`)", plain(&one_line(cause, 40))));
-                }
-            }
-            line
-        })
-        .collect();
-    if !cores.is_empty() {
-        let label = if cores.len() == 1 { "build" } else { "builds" };
-        text.push_str(&format!(
-            "\nadlc-next {label}: {}.\n",
-            cores.join(", then ")
-        ));
-    }
-    let work = &stats["retroactive"];
-    if work.is_object() {
-        let mut line = "\nRetroactive run".to_owned();
-        if let Some(commits) = work["commits"].as_u64() {
-            line.push_str(&format!(": {commits} commits"));
-        }
-        if let Some(intent) = work["intent"].as_str() {
-            line.push_str(&format!(", intent from `{}`", plain(&one_line(intent, 40))));
-        }
-        text.push_str(&format!("{line}.\n"));
-    }
-    let scope = &stats["scope"];
-    if scope.is_object() {
-        text.push_str(&format!(
-            "\nChanged files: {}, outside the planned scope: {}.\n",
-            n(scope, "changed"),
-            n(scope, "unplanned")
-        ));
-    }
-    let findings = stats["findings"].as_array().into_iter().flatten();
+/// The table of the feedback rounds, or empty when the section has none.
+fn rounds_html(stats: &Value) -> String {
     let mut rows = String::new();
-    for step in findings {
-        let name = plain(&one_line(step["step"].as_str().unwrap_or_default(), 40));
-        for reviewer in step["reviewers"].as_array().into_iter().flatten() {
-            let id = plain(&one_line(reviewer["id"].as_str().unwrap_or_default(), 40));
-            let cells = ["raised", "confirmed", "dismissed", "notFixed", "followUps"]
-                .map(|key| n(reviewer, key).to_string())
-                .join(" | ");
-            rows.push_str(&format!("| {name} | {id} | {cells} |\n"));
-        }
-    }
-    if !rows.is_empty() {
-        text.push_str("\n| Review step | Reviewer | Raised | Confirmed | Dismissed | Not fixed | Follow-ups |\n|---|---|---|---|---|---|---|\n");
-        text.push_str(&rows);
-    }
-    let rounds = stats["feedbackRounds"].as_array().into_iter().flatten();
-    let mut rows = String::new();
-    for round in rounds {
+    for round in stats["feedbackRounds"].as_array().into_iter().flatten() {
         let mut wall = Sum::default();
         let mut owner = Sum::default();
         let mut core = Sum::default();
@@ -915,11 +936,11 @@ fn parts_text(stats: &Value) -> String {
                 format!(
                     "{} {}",
                     count.as_u64().unwrap_or(0),
-                    plain(&one_line(kind, 40))
+                    escape(&one_line(kind, 40))
                 )
             })
             .collect();
-        let source = plain(&one_line(round["source"].as_str().unwrap_or("–"), 40));
+        let source = escape(&one_line(round["source"].as_str().unwrap_or("–"), 40));
         let cost = match round.get("costUsd") {
             None => "–".to_owned(),
             Some(_) => {
@@ -928,19 +949,56 @@ fn parts_text(stats: &Value) -> String {
             }
         };
         rows.push_str(&format!(
-            "| {} | {source} | {} | {} | {} | {} | {} | {cost} |\n",
+            "<tr><td class=\"num\">{}</td><td>{source}</td><td>{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td></tr>",
             n(round, "round"),
             items.join(", "),
             n(round, "adopted"),
-            wall.show(duration),
-            owner.show(duration),
-            core.show(duration)
+            escape(&wall.show(duration)),
+            escape(&owner.show(duration)),
+            escape(&core.show(duration)),
+            escape(&cost)
         ));
     }
-    if !rows.is_empty() {
-        text.push_str("\n| Feedback round | Source | Items | Adopted commits | Wall | Owner wait | Core | Cost |\n|---|---|---|---|---|---|---|---|\n");
-        text.push_str(&rows);
+    if rows.is_empty() {
+        return rows;
     }
+    format!(
+        "<h3>Feedback rounds</h3><div class=\"table\"><table><thead><tr><th class=\"num\">Round</th><th>Source</th><th>Items</th><th class=\"num\">Adopted commits</th><th class=\"num\">Wall</th><th class=\"num\">Waiting for you</th><th class=\"num\">Core</th><th class=\"num\">Cost</th></tr></thead><tbody>{rows}</tbody></table></div>"
+    )
+}
+
+/// The "Review" section: the review findings by reviewer and the planned scope. Empty when the
+/// section has neither.
+fn review_html(stats: &Value) -> String {
+    let mut rows = String::new();
+    for step in stats["findings"].as_array().into_iter().flatten() {
+        let name = escape(&one_line(step["step"].as_str().unwrap_or_default(), 40));
+        for reviewer in step["reviewers"].as_array().into_iter().flatten() {
+            let id = escape(&one_line(reviewer["id"].as_str().unwrap_or_default(), 40));
+            let cells: String = ["raised", "confirmed", "dismissed", "notFixed", "followUps"]
+                .map(|key| format!("<td class=\"num\">{}</td>", n(reviewer, key)))
+                .concat();
+            rows.push_str(&format!("<tr><td>{name}</td><td>{id}</td>{cells}</tr>"));
+        }
+    }
+    let scope = &stats["scope"];
+    if rows.is_empty() && !scope.is_object() {
+        return String::new();
+    }
+    let mut text = "<section><h2>🔍 Review</h2>".to_owned();
+    if !rows.is_empty() {
+        text.push_str("<div class=\"table\"><table><thead><tr><th>Review step</th><th>Reviewer</th><th class=\"num\">Raised</th><th class=\"num\">Confirmed</th><th class=\"num\">Dismissed</th><th class=\"num\">Not fixed</th><th class=\"num\">Follow-ups</th></tr></thead><tbody>");
+        text.push_str(&rows);
+        text.push_str("</tbody></table></div>");
+    }
+    if scope.is_object() {
+        text.push_str(&format!(
+            "<p class=\"muted\">Changed files: {}, outside the planned scope: {}.</p>",
+            n(scope, "changed"),
+            n(scope, "unplanned")
+        ));
+    }
+    text.push_str("</section>");
     text
 }
 
