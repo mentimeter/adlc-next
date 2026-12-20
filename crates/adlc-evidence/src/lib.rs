@@ -41,6 +41,7 @@ mod unproven;
 mod update_merge;
 pub mod visual;
 mod waiver;
+mod write_batch;
 pub use atomic::{sync_dir, write_atomic};
 pub use base_move::{
     BASE_MOVE_COMMIT_LIMIT, BASE_MOVE_EVIDENCE, BASE_MOVE_FROZEN_LIMIT, BASE_MOVE_SCHEMA,

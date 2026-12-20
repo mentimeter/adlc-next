@@ -339,8 +339,37 @@ fn failed_start_refs_without_origin_are_removed() {
     signing_fixture::write_executable(
         &tools.join("git"),
         &format!(
-            "#!/bin/sh\n'{}' \"$@\" || exit $?\ncase \" $* \" in\n  *\" update-ref \"*) ;;\n  *) exit 0 ;;\nesac\nfor arg in \"$@\"; do\n  case \"$arg\" in\n    refs/adlc/cert/*)\n      run=${{arg##*/}}\n      mkdir -p \".git/adlc-next/runs/$run/state.json\"\n      touch .git/ref-created\n      ;;\n  esac\ndone\n",
-            real.trim()
+            concat!(
+                "#!/bin/sh\n",
+                "block() {{\n",
+                "  run=${{1##*/}}\n",
+                "  mkdir -p \".git/adlc-next/runs/$run/state.json\"\n",
+                "  touch .git/ref-created\n",
+                "}}\n",
+                // The request's ref writer gets each update on its input.
+                "case \" $* \" in\n",
+                "  *\" update-ref --stdin \"*)\n",
+                "    while IFS= read -r line; do\n",
+                "      printf '%s\\n' \"$line\"\n",
+                "      case \"$line\" in\n",
+                "        \"update refs/adlc/cert/\"*) ref=${{line#update }}; block \"${{ref%% *}}\" ;;\n",
+                "      esac\n",
+                "    done | '{git}' \"$@\"\n",
+                "    exit $?\n",
+                "    ;;\n",
+                "esac\n",
+                "'{git}' \"$@\" || exit $?\n",
+                "case \" $* \" in\n",
+                "  *\" update-ref \"*) ;;\n",
+                "  *) exit 0 ;;\n",
+                "esac\n",
+                "for arg in \"$@\"; do\n",
+                "  case \"$arg\" in\n",
+                "    refs/adlc/cert/*) block \"$arg\" ;;\n",
+                "  esac\n",
+                "done\n",
+            ),
+            git = real.trim()
         ),
         0o755,
     );
