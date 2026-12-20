@@ -370,6 +370,7 @@ mod tests {
             tree: None,
             decision: None,
             design_change: false,
+            fixed_in: None,
         }
     }
 

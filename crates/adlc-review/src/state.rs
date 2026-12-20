@@ -203,6 +203,11 @@ pub struct Unfixed {
     /// The verifier gave the finding `design-change`, with an accepted witness or not.
     #[serde(default, skip_serializing_if = "is_false")]
     pub design_change: bool,
+    /// The reviewed tree of a later fix that changed the follow-up's cited line. The run then
+    /// counts the follow-up as fixed. A later round that raises the same claim again, or a
+    /// revert of that fix, clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed_in: Option<String>,
 }
 impl Unfixed {
     /// The finding is a design change: a feedback round never fixes it (contract §6, "Review:
@@ -233,6 +238,7 @@ impl State {
             tree: Some(self.to.clone()),
             decision: None,
             design_change: false,
+            fixed_in: None,
         });
     }
     /// Name a design change as not fixed. A checked `witness` makes it a decision for the owner.

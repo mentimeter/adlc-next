@@ -1597,6 +1597,16 @@ fn conclude(ctx: &StepContext, state: &mut State) -> Result<Action> {
             state.rule_actions.push(action);
         }
     }
+    // A follow-up that a fix changed, and that this round raises again, is still open.
+    for entry in &mut state.unfixed {
+        if entry.fixed_in.is_some()
+            && findings
+                .iter()
+                .any(|finding| crate::findings::same_claim(finding, &entry.finding))
+        {
+            entry.fixed_in = None;
+        }
+    }
     // Findings below the run's autofix level become follow-ups. The verifier and the fixer
     // see only the others.
     let (findings, below): (Vec<_>, Vec<_>) = findings
@@ -2009,6 +2019,8 @@ fn fix(ctx: &StepContext, state: &mut State) -> Result<Action> {
         }
     }
     leave_for_owner(ctx.kind, state, &left);
+    // Best effort: a diff that git cannot give leaves the follow-ups open.
+    mark_fixed_follow_ups(ctx, state, &after);
     // Until the core's checks prove the fix, the core can revert it to the reviewed tree.
     // A revert makes only the findings of the fix not fixed.
     state.pending_fix = state
@@ -2059,6 +2071,54 @@ fn fix(ctx: &StepContext, state: &mut State) -> Result<Action> {
     pin_snapshot(ctx, state, &after)?;
     state.phase = Phase::Passed;
     Ok(Action::Pass)
+}
+/// Marks each follow-up whose cited line this fix changes as fixed in the reviewed tree. Only a
+/// follow-up whose file is the same in its own tree and in the reviewed tree counts, so its line
+/// still points at the text that the reviewer read. A finding on line 1, which also stands for
+/// a whole file, never counts. A later round can raise it again. A diff that git cannot give
+/// leaves the follow-up open.
+fn mark_fixed_follow_ups(ctx: &StepContext, state: &mut State, after: &str) {
+    let reviewed = state.to.clone();
+    let Ok(plain) = crate::snapshot::Plain::open(ctx.top) else {
+        return;
+    };
+    for entry in &mut state.unfixed {
+        if entry.group != state::Group::FollowUp
+            || entry.fixed_in.is_some()
+            || entry.finding.line <= 1
+        {
+            continue;
+        }
+        let Some(tree) = entry.tree.as_deref() else {
+            continue;
+        };
+        let path = entry.finding.path.as_str();
+        if tree != reviewed
+            && !plain
+                .diff(tree, &reviewed, Some(path))
+                .is_ok_and(|diff| diff.is_empty())
+        {
+            continue;
+        }
+        let Ok(diff) = plain.diff(&reviewed, after, Some(path)) else {
+            continue;
+        };
+        if changes_line(&String::from_utf8_lossy(&diff), entry.finding.line) {
+            entry.fixed_in = Some(reviewed.clone());
+        }
+    }
+}
+/// Whether a diff with no context lines changes or removes `line` of the old file. Lines that
+/// a hunk only adds do not count: they leave the cited line as it was.
+fn changes_line(diff: &str, line: u32) -> bool {
+    diff.lines()
+        .filter_map(|header| header.strip_prefix("@@ -"))
+        .filter_map(|rest| rest.split_whitespace().next())
+        .filter_map(|old| {
+            let (start, count) = old.split_once(',').unwrap_or((old, "1"));
+            Some((start.parse::<u32>().ok()?, count.parse::<u32>().ok()?))
+        })
+        .any(|(start, count)| (start..start.saturating_add(count)).contains(&line))
 }
 /// Each finding that the fixer left for the owner becomes not fixed, with its reason.
 fn leave_for_owner(kind: Kind, state: &mut State, left: &[crate::fix::Left]) {

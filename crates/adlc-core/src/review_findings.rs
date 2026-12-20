@@ -82,12 +82,15 @@ pub(crate) fn grouped(dir: &Path) -> Vec<(Group, Vec<(&'static str, Unfixed)>)> 
     grouped_without(dir, &[])
 }
 
-/// Like [`grouped`], and also without the findings in `leaving`.
+/// Like [`grouped`], and also without the findings in `leaving`. A follow-up whose cited line a
+/// later fix changed, and that no later round raised again, is fixed too.
 fn grouped_without(dir: &Path, leaving: &[String]) -> Vec<(Group, Vec<(&'static str, Unfixed)>)> {
     let fixed = fixed(dir);
     let all: Vec<_> = adlc_review::state::unfixed(dir)
         .into_iter()
-        .filter(|(_, entry)| !fixed.contains(&entry.id) && !leaving.contains(&entry.id))
+        .filter(|(_, entry)| {
+            !fixed.contains(&entry.id) && !leaving.contains(&entry.id) && entry.fixed_in.is_none()
+        })
         .collect();
     Group::ALL
         .into_iter()
@@ -521,6 +524,21 @@ pub(crate) mod tests {
             groups(&dir)
         );
         assert_eq!(groups_from_record(&[]), None);
+        // A follow-up that a later fix changed, and that no later round raised again, is fixed:
+        // the record, the groups and the ids all leave it out.
+        let file = dir.join("review.json");
+        let mut state: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        state["unfixed"][2]["fixed_in"] = json!("c".repeat(40));
+        std::fs::write(&file, state.to_string()).unwrap();
+        assert_eq!(
+            ids(record_entries(&dir, false)),
+            ["R2:notFixed", "R4:notFixed"]
+        );
+        assert_eq!(super::ids(&dir), ["R2", "R4"]);
+        assert_eq!(
+            groups_from_record(&record_entries(&dir, false)),
+            groups(&dir)
+        );
     }
 
     #[test]

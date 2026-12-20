@@ -5912,6 +5912,12 @@ Each finding of the run that the run does not fix gets a stable id. The id is `R
 - A finding that the owner picks for a feedback round leaves its group at the round's certificate (§6,
   "`pull-request`: a feedback round"). The review records keep it, so its id is never given again. A design change
   never leaves this way (see "Review: design changes").
+- A follow-up leaves its group when a later fix of the same step changes or removes its cited line. Lines that the fix
+  only adds do not count, and neither does line 1, which also stands for a whole file. Only a follow-up whose file did
+  not change between its round and the fix counts. A diff that git cannot give leaves it in its group. A later round of that step
+  that raises the same claim again, with the same path and the same text up to case and white space, puts it back. So
+  does a revert of that fix (see "Review: a fix that fails its checks"). The review records keep it, and the review
+  statement still counts it.
 
 Each finding is in one group:
 

@@ -195,6 +195,12 @@ pub fn revert(
             .retain(|e| e.name != adlc_evidence::FIX_REVIEW_EVIDENCE);
         state.evidence.extend(before.fix_evidence);
         state.restate = true;
+        // The follow-ups that the fix changed are open again.
+        for entry in &mut state.unfixed {
+            if entry.fixed_in.as_deref() == Some(before.reviewed.as_str()) {
+                entry.fixed_in = None;
+            }
+        }
     }
     state.pending_fix = None;
     state.phase = Phase::Passed;
