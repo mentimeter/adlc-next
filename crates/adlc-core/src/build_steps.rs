@@ -362,7 +362,7 @@ fn test_first(ctx: &CheckCtx) -> Outcome {
                 };
             }
         }
-        let (base, advanced) =
+        let (base, boundary, advanced) =
             match crate::signals::minimal_test_base(ctx.top, ctx.run, ctx.state_dir) {
                 Ok(Some(base)) => base,
                 Ok(None) => return steps::test_first(pack),
@@ -373,7 +373,7 @@ fn test_first(ctx: &CheckCtx) -> Outcome {
                     };
                 }
             };
-        let proof = match steps::test_first_on_base(pack, &base, advanced) {
+        let proof = match steps::test_first_on_base(pack, &base, &boundary, advanced) {
             Ok(Some(proof)) => proof,
             Ok(None) => return Verdict::Pass,
             Err(error) => return error.into(),

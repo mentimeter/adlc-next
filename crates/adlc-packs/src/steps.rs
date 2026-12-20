@@ -339,7 +339,7 @@ pub(crate) fn selected_test(
 }
 
 pub fn test_first(ctx: &Ctx) -> Verdict {
-    verdict(test_first_check(ctx, None).map(|_| ()))
+    verdict(test_first_check(ctx, None, None).map(|_| ()))
 }
 /// `test-first` after a build that changed no production code (contract §6, "`test-first` after
 /// `build`"). No failing test is needed, so no test command runs here. The ticket must still
@@ -353,13 +353,15 @@ pub fn test_first_without_proof(ctx: &Ctx) -> Verdict {
 pub fn test_first_on_base(
     ctx: &Ctx,
     base: &str,
+    boundary: &str,
     boundary_advanced: bool,
 ) -> Result<Option<crate::base_proof::Proof>, PackError> {
-    test_first_check(ctx, Some((base, boundary_advanced)))
+    test_first_check(ctx, Some((base, boundary_advanced)), Some(boundary))
 }
 fn test_first_check(
     ctx: &Ctx,
     base: Option<(&str, bool)>,
+    boundary: Option<&str>,
 ) -> Result<Option<crate::base_proof::Proof>, PackError> {
     clear_selected_scope(ctx.run_dir);
     clear_related_tests(ctx.run_dir);
@@ -370,8 +372,9 @@ fn test_first_check(
     config::static_checks(ctx.top, config::At::Run(ctx.run_dir), manifest::builtin()?)?;
     let files = changed(ctx)?;
     // Implementation files are writable here only for their inline test modules. After
-    // `minimal`, the recorded commit is the base, so its code changes do not count.
-    let module_tests = module_tests(ctx, base.map(|(base, _)| base), &files)?;
+    // `minimal` or `build`, the recorded commit is the base, so its code changes do not count.
+    // The proof still runs against the run's starting tree.
+    let module_tests = module_tests(ctx, boundary.or(base.map(|(base, _)| base)), &files)?;
     let packs = manifest::builtin()?;
     let data = test_data_at_run_base(ctx)?;
     refuse_unsafe_test_data(packs, &data, &files, true)?;
