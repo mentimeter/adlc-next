@@ -4148,7 +4148,7 @@ mod tests {
             assert_eq!(
                 historical_deep(
                     &history.0,
-                    &[base.clone()],
+                    std::slice::from_ref(&base),
                     std::slice::from_ref(&statement),
                     &policy,
                     &|_| false

@@ -130,6 +130,10 @@ fn test_plan_paths_contract() {
     .unwrap();
     commit_plan();
     // The core commits the run fields itself, so one `done` call passes the plan.
+    let approval = ask(&mut serve, "done", json!({}));
+    // A full run waits for a person's plan approval (contract §6).
+    assert_eq!(approval["step"], "plan-approval", "{approval}");
+    core::approve_in_terminal(&bin, &repo.0, run);
     let planned = ask(&mut serve, "done", json!({}));
     // Without subagents the premortem records "not run" and passes in the same done.
     assert_eq!(planned["step"], "test-first", "{planned}");

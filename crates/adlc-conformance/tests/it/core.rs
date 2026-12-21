@@ -192,6 +192,10 @@ fn mutation_rebuild_contract(
         scheduling_repo::git(&repo.0, &["commit", "-qm", "Run fields", "--", &folder]);
         planned = ask("done", json!({}));
     }
+    // A full run waits for a person's plan approval (contract §6).
+    assert_eq!(planned["step"], "plan-approval", "{planned}");
+    core::approve_in_terminal(&bin, &repo.0, run);
+    let planned = ask("done", json!({}));
     // Without subagents the premortem records "not run" and passes in the same done.
     assert_eq!(planned["step"], "test-first", "{planned}");
     repo.commit(
@@ -218,34 +222,7 @@ fn mutation_rebuild_contract(
         for step in ["static-checks", "mutation"] {
             let mut packet = ask("done", json!({}));
             if not_run_second_opinion && packet["step"] == "plan-approval" {
-                let mut command = core::isolated_command("script");
-                command
-                    .current_dir(&repo.0)
-                    .env("ADLC_NEXT_STEP_TABLE", "builtin");
-                if cfg!(target_os = "macos") {
-                    command
-                        .arg("-q")
-                        .arg("/dev/null")
-                        .arg(&bin)
-                        .args(["approve", "--run", run]);
-                } else {
-                    command
-                        .args([
-                            "-q",
-                            "-e",
-                            "-c",
-                            "\"$ADLC_TEST_BIN\" approve --run \"$ADLC_TEST_RUN\"",
-                            "/dev/null",
-                        ])
-                        .env("ADLC_TEST_BIN", &bin)
-                        .env("ADLC_TEST_RUN", run);
-                }
-                let output = adlc_conformance::terminal::output_with_open_stdin(
-                    &mut command,
-                    b"approve\n",
-                    adlc_conformance::terminal::TERMINAL_DEADLINE,
-                );
-                assert!(output.status.success(), "{output:?}");
+                core::approve_in_terminal(&bin, &repo.0, run);
                 packet = ask("done", json!({}));
                 if packet["step"] == "build" {
                     packet = ask("done", json!({}));
