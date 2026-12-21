@@ -4400,7 +4400,7 @@ pub fn nothing_to_mutate_notice(lines: &Value) -> Option<String> {
         return None;
     }
     fn name(file: &str) -> &str {
-        file.rsplit('/').next().unwrap_or(file)
+        file.split('/').next_back().unwrap_or(file)
     }
     let mut names: Vec<String> = files
         .iter()
