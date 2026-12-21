@@ -1272,7 +1272,7 @@ fn doctor_names_missing_prerequisites_without_failing_and_ok_is_last() {
             .unwrap();
         assert!(output.status.success());
         let text = String::from_utf8(output.stdout).unwrap();
-        for name in ["git-signing", "gateway", "gh-auth"] {
+        for name in ["git-signing", "gh-auth"] {
             let line = text
                 .lines()
                 .find(|line| line.starts_with(&format!("{name}: missing:")))

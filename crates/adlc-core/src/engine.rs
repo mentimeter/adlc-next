@@ -290,25 +290,16 @@ fn announce_publication(repo: &Repo, announce: &mut dyn FnMut(ReplyBudget)) -> b
 }
 
 /// `commands` is the run's step budget ([`adlc_packs::steps::step_budget`]).
-fn done_reply_budget(
-    step: &str,
-    commands: Duration,
-    judge: Duration,
-    review_available: bool,
-    closes_run: bool,
-) -> Option<Duration> {
+fn done_reply_budget(step: &str, commands: Duration, closes_run: bool) -> Option<Duration> {
     if step == "pull-request" {
         return Some(HOST_REPLY_LIMIT);
     }
     let check = match step {
-        "review" | "second-opinion" if review_available => adlc_models::call::review_step_budget(),
         "test-first" | "base-proof" | "build" | "static-checks" | "mutation" => commands,
         "advisory-check" => crate::advisory_step::BUDGET,
         _ => Duration::ZERO,
     };
-    // A passing step may then judge the diff.
-    let budget = check + judge;
-    (!budget.is_zero() || closes_run).then(|| budget + DONE_REPLY_MARGIN)
+    (!check.is_zero() || closes_run).then(|| check + DONE_REPLY_MARGIN)
 }
 
 impl Engine {
@@ -3468,8 +3459,6 @@ mod tests {
 
     #[test]
     fn step_budget_leaves_a_margin_under_the_adapter_done_limit() {
-        let review = adlc_models::GatewayProvider::call_wall_limit(adlc_models::Strength::Frontier);
-        let judge = Duration::from_secs(145);
         let margin = Duration::from_secs(60);
         // The default budget, and the bounds of `test.budgetSeconds`.
         for commands in [
@@ -3478,22 +3467,18 @@ mod tests {
             Duration::from_secs(3600),
         ] {
             assert_eq!(
-                done_reply_budget("static-checks", commands, Duration::ZERO, false, false),
+                done_reply_budget("static-checks", commands, false),
                 Some(commands + margin)
             );
             assert_eq!(
-                done_reply_budget("build", commands, judge, true, false),
-                Some(commands + judge + margin)
+                done_reply_budget("build", commands, false),
+                Some(commands + margin)
             );
-            assert_eq!(
-                done_reply_budget("review", commands, judge, true, true),
-                Some(review + judge + margin)
-            );
+            // Reviewers run through the harness, so review needs no time of its own.
+            assert_eq!(done_reply_budget("review", commands, false), None);
+            assert_eq!(done_reply_budget("review", commands, true), Some(margin));
             // A premortem makes no model call, so it needs no time of its own.
-            assert_eq!(
-                done_reply_budget("premortem", commands, Duration::ZERO, true, false),
-                None
-            );
+            assert_eq!(done_reply_budget("premortem", commands, false), None);
         }
     }
 
@@ -3506,7 +3491,7 @@ mod tests {
         for (k, v) in extra.as_object().unwrap() {
             req[k] = v.clone();
         }
-        adlc_models::stub::without_provider_env(|| engine.handle(&req))
+        engine.handle(&req)
     }
 
     #[test]

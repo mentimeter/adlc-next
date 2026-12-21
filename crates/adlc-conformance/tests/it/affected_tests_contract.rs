@@ -3,7 +3,7 @@
 //! with `Unchanged:` under `### Test plan`.
 use crate::fixture;
 use adlc_conformance::core::{self, Serve};
-use adlc_models::stub::Stub;
+use adlc_conformance::model_stub::Stub;
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
 
@@ -83,7 +83,7 @@ fn start_with(bin: &Path, extra: &[(String, String)]) -> (fixture::Repo, Serve, 
             ("ADLC_NEXT_STEP_TABLE", "builtin"),
             (gateway[0].0, &gateway[0].1),
             (gateway[1].0, &gateway[1].1),
-            (adlc_models::ApiKey::ENV, &key),
+            ("AI_GATEWAY_API_KEY", &key),
         ],
     )
     .unwrap();

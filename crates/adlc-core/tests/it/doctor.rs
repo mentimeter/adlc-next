@@ -46,7 +46,7 @@ fn stub_opencode(dir: &Path) {
     support::write_opencode_stand_in(dir, 0o700);
 }
 
-fn model_doctor(root: &Path, stub: &adlc_models::stub::Stub, key: bool) -> Output {
+fn model_doctor(root: &Path) -> Output {
     let mut paths = vec![binary_dir().to_path_buf()];
     paths.extend(std::env::split_paths(
         &std::env::var_os("PATH").unwrap_or_default(),
@@ -65,147 +65,15 @@ fn model_doctor(root: &Path, stub: &adlc_models::stub::Stub, key: bool) -> Outpu
         .env_remove("GH_ENTERPRISE_TOKEN")
         .env_remove("GITHUB_ENTERPRISE_TOKEN")
         .env_remove("ADLC_NEXT_BIN")
-        .env_remove("AI_GATEWAY_API_KEY")
-        .env("ADLC_AI_GATEWAY_URL", stub.url())
         .env("PATH", std::env::join_paths(paths).unwrap());
-    if key {
-        command.env(
-            "AI_GATEWAY_API_KEY",
-            ["synthetic", "doctor", "key"].join("-"),
-        );
-    }
     command.output().unwrap()
-}
-
-#[test]
-fn doctor_discovers_unpinned_roles_with_a_pinned_judge() {
-    let root = scratch_repo("doctor-pinned-judge-unpinned-roles");
-    std::fs::create_dir_all(root.join(".adlc")).unwrap();
-    std::fs::write(root.join(".adlc/config.json"), r#"{"models":{"strengths":{"mid":["acme/mid","globex/mid"],"frontier":["acme/first","globex/next"]},"roles":{"reviewer":{"model":"acme/default","effort":"high"},"reviewer.tests":"acme/tests","judge":"acme/judge"}}}"#).unwrap();
-    let stub = adlc_models::stub::Stub::with_catalogue(
-        vec![],
-        adlc_models::stub::Response::json(
-            200,
-            serde_json::json!({"data":[{"id":"globex/mid"},{"id":"globex/next"}]}),
-        ),
-    );
-    let output = model_doctor(&root, &stub, true);
-    assert!(output.status.success());
-    let text = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        text.contains("model judge: acme/judge (pinned, effort: default); pinned"),
-        "{text}"
-    );
-    let line = text
-        .lines()
-        .find(|line| line.starts_with("model second-opinion:"))
-        .unwrap();
-    assert!(
-        line.contains("fallback globex/next (acme/first not listed)"),
-        "{line}"
-    );
-    for name in ["planner", "builder", "verifier", "fixer"] {
-        let line = text
-            .lines()
-            .find(|line| line.starts_with(&format!("model {name}:")))
-            .unwrap();
-        assert!(!line.contains(", fallback "), "{line}");
-    }
-    assert_eq!(stub.catalogue_requests().len(), 1);
-    assert!(stub.requests().is_empty());
-}
-
-#[test]
-fn doctor_reports_judge_endpoint_and_missing_key() {
-    let root = scratch_repo("doctor-judge-endpoint");
-    let stub = adlc_models::stub::Stub::start(vec![]);
-    let key = ["synthetic", "endpoint", &std::process::id().to_string()].join("-");
-    for with_key in [true, false] {
-        let mut command = support::command();
-        command
-            .arg("doctor")
-            .current_dir(&root)
-            .env("HOME", root.join("home"))
-            .env("XDG_CONFIG_HOME", root.join("home/config"))
-            .env_remove("GH_CONFIG_DIR")
-            .env_remove("GH_TOKEN")
-            .env_remove("GITHUB_TOKEN")
-            .env_remove("GH_ENTERPRISE_TOKEN")
-            .env_remove("GITHUB_ENTERPRISE_TOKEN")
-            .env_remove("OPENCODE_CONFIG_DIR")
-            .env_remove("AI_GATEWAY_API_KEY")
-            .env("PATH", binary_dir())
-            .env("ADLC_JUDGE_URL", stub.url())
-            .env("ADLC_JUDGE_MODEL", "acme/endpoint");
-        if with_key {
-            command.env("ADLC_JUDGE_API_KEY", &key);
-        } else {
-            command.env_remove("ADLC_JUDGE_API_KEY");
-        }
-        let output = command.output().unwrap();
-        assert!(
-            output.status.success(),
-            "{} {}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let text = String::from_utf8_lossy(&output.stdout);
-        assert!(!text.contains(&key), "{text}");
-        if with_key {
-            let line = text
-                .lines()
-                .find(|line| line.starts_with("model judge:"))
-                .unwrap();
-            assert!(
-                line.contains("acme/endpoint")
-                    && line.contains("ADLC_JUDGE_URL")
-                    && line.contains("127.0.0.1")
-                    && line.contains("fallback"),
-                "{line}"
-            );
-        } else {
-            assert!(
-                text.lines()
-                    .any(|line| line.contains("missing:") && line.contains("ADLC_JUDGE_API_KEY")),
-                "{text}"
-            );
-        }
-    }
-}
-
-#[test]
-fn doctor_names_missing_endpoint_url_for_key_only() {
-    let root = scratch_repo("doctor-judge-key-only");
-    let key = ["synthetic", "endpoint", &std::process::id().to_string()].join("-");
-    let output = support::command()
-        .arg("doctor")
-        .current_dir(&root)
-        .env("HOME", root.join("home"))
-        .env("XDG_CONFIG_HOME", root.join("home/config"))
-        .env_remove("GH_CONFIG_DIR")
-        .env_remove("AI_GATEWAY_API_KEY")
-        .env_remove("ADLC_JUDGE_URL")
-        .env("ADLC_JUDGE_API_KEY", &key)
-        .env("PATH", binary_dir())
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let text = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        text.lines().any(
-            |line| line.contains("judge-endpoint: missing:") && line.contains("ADLC_JUDGE_URL")
-        ),
-        "{text}"
-    );
-    assert!(!text.contains(&key));
 }
 
 #[test]
 fn doctor_reports_ignored_run_documents() {
     let root = scratch_repo("doctor-ignored-documents");
     std::fs::write(root.join(".gitignore"), ".adlc/*\n").unwrap();
-    let stub = adlc_models::stub::Stub::start(vec![]);
-    let output = model_doctor(&root, &stub, false);
+    let output = model_doctor(&root);
     assert!(output.status.success(), "{output:?}");
     let text = String::from_utf8_lossy(&output.stdout);
     let row = text
@@ -229,8 +97,7 @@ fn doctor_reports_run_documents_ok() {
         "!/.adlc/\n!/.adlc/changes/\n!/.adlc/changes/**\n",
     )
     .unwrap();
-    let stub = adlc_models::stub::Stub::start(vec![]);
-    let output = model_doctor(&root, &stub, false);
+    let output = model_doctor(&root);
     assert!(output.status.success(), "{output:?}");
     let text = String::from_utf8_lossy(&output.stdout);
     let row = text.find("run-documents: ok\n").unwrap();
@@ -239,13 +106,11 @@ fn doctor_reports_run_documents_ok() {
 }
 
 #[test]
-fn doctor_lists_all_roles_and_unknown_jev_without_a_key() {
-    use adlc_models::stub::Stub;
+fn doctor_lists_all_roles() {
     let root = scratch_repo("doctor-model-roles");
     std::fs::create_dir_all(root.join(".adlc")).unwrap();
     std::fs::write(root.join(".adlc/config.json"), r#"{"models":{"strengths":{"cheap":"acme/small","mid":["acme/mid","globex/mid"],"frontier":"globex/large"},"effort":{"mid":"medium"},"roles":{"planner":{"model":"globex/planner","effort":"high"},"reviewer.tests":"cheap","reviewer.security":"frontier"}}}"#).unwrap();
-    let stub = Stub::start(vec![]);
-    let output = model_doctor(&root, &stub, false);
+    let output = model_doctor(&root);
     assert!(
         output.status.success(),
         "{}",
@@ -296,28 +161,9 @@ fn doctor_lists_all_roles_and_unknown_jev_without_a_key() {
         .iter()
         .find(|line| line.starts_with("model judge:"))
         .unwrap();
-    for expected in [
-        "acme/small",
-        "cheap",
-        "effort: default",
-        "unknown",
-        "fallback",
-        "answers",
-    ] {
-        assert!(judge.contains(expected), "{judge}");
-    }
-    assert!(
-        judge.contains(&format!(
-            "fallback: Whether the gateway lists the default judge model ({}) is unknown",
-            adlc_models::JEV
-        )),
-        "{judge}"
-    );
-    assert!(!judge.contains("Jev"), "{judge}");
-    assert!(stub.requests().is_empty());
-    assert!(stub.catalogue_requests().is_empty());
+    assert_eq!(*judge, "model judge: acme/small (cheap, effort: default)");
     let root = scratch_repo("doctor-default-model-roles");
-    let output = model_doctor(&root, &stub, false);
+    let output = model_doctor(&root);
     let text = String::from_utf8_lossy(&output.stdout);
     for line in [
         "model planner: anthropic/claude-opus-5.5",
@@ -333,38 +179,11 @@ fn doctor_lists_all_roles_and_unknown_jev_without_a_key() {
 }
 
 #[test]
-fn doctor_names_jev_when_listed_without_calling_a_model() {
-    use adlc_models::{
-        JEV,
-        stub::{Response, Stub},
-    };
-    let root = scratch_repo("doctor-jev");
-    let stub = Stub::with_catalogue(
-        vec![],
-        Response::json(200, serde_json::json!({"data":[{"id":JEV}]})),
-    );
-    let output = model_doctor(&root, &stub, true);
-    assert!(output.status.success());
-    let text = String::from_utf8_lossy(&output.stdout);
-    let line = text
-        .lines()
-        .find(|line| line.starts_with("model judge:"))
-        .unwrap();
-    assert!(line.contains(JEV), "{line}");
-    assert!(line.ends_with("; jev"), "{line}");
-    assert!(line.contains("cheap, effort: default"), "{line}");
-    assert_eq!(stub.catalogue_requests().len(), 1);
-    assert!(stub.requests().is_empty());
-}
-
-#[test]
 fn doctor_keeps_pins_and_shows_same_family_advice() {
-    use adlc_models::stub::Stub;
     let root = scratch_repo("doctor-pinned-models");
     std::fs::create_dir_all(root.join(".adlc")).unwrap();
     std::fs::write(root.join(".adlc/config.json"), r#"{"models":{"strengths":{"mid":["acme/mid","globex/mid"]},"roles":{"reviewer":{"model":"acme/default","effort":"high"},"reviewer.tests":"acme/tests","judge":"acme/judge"}}}"#).unwrap();
-    let stub = Stub::start(vec![]);
-    let output = model_doctor(&root, &stub, true);
+    let output = model_doctor(&root);
     assert!(output.status.success());
     let text = String::from_utf8_lossy(&output.stdout);
     for (name, model, effort) in [
@@ -384,21 +203,17 @@ fn doctor_keeps_pins_and_shows_same_family_advice() {
         assert!(line.contains("use a strength"), "{line}");
     }
     assert!(
-        text.contains("model judge: acme/judge (pinned, effort: default); pinned"),
+        text.contains("model judge: acme/judge (pinned, effort: default)\n"),
         "{text}"
     );
-    assert!(stub.catalogue_requests().is_empty());
-    assert!(stub.requests().is_empty());
 }
 
 #[test]
 fn doctor_marks_virtual_families_and_unused_prefixes() {
-    use adlc_models::stub::Stub;
     let root = scratch_repo("doctor-virtual-families");
     std::fs::create_dir_all(root.join(".adlc")).unwrap();
     std::fs::write(root.join(".adlc/config.json"), r#"{"models":{"strengths":{"cheap":"acme/small","mid":"virt/mid","frontier":"virt/frontier"},"virtualFamilies":["virt","spare"]}}"#).unwrap();
-    let stub = Stub::start(vec![]);
-    let output = model_doctor(&root, &stub, false);
+    let output = model_doctor(&root);
     assert!(output.status.success());
     let text = String::from_utf8_lossy(&output.stdout);
     let line = |name: &str| {
@@ -427,28 +242,6 @@ fn doctor_marks_virtual_families_and_unused_prefixes() {
     assert!(!text.contains("lists virt,"), "{text}");
 }
 
-#[test]
-fn doctor_names_fallback_when_catalogue_is_unavailable() {
-    let root = scratch_repo("doctor-catalogue-failure");
-    let stub = adlc_models::stub::Stub::start(vec![]);
-    let output = model_doctor(&root, &stub, true);
-    assert!(output.status.success());
-    let text = String::from_utf8_lossy(&output.stdout);
-    let line = text
-        .lines()
-        .find(|line| line.starts_with("model judge:"))
-        .unwrap();
-    let fallback = adlc_models::resolve(
-        &adlc_models::ModelsConfig::builtin(),
-        &adlc_models::Role::Judge,
-    );
-    assert!(line.contains(fallback.model.as_str()), "{line}");
-    assert!(line.contains("fallback"), "{line}");
-    assert!(line.contains("catalogue unavailable"), "{line}");
-    assert_eq!(stub.catalogue_requests().len(), 1);
-    assert!(stub.requests().is_empty());
-}
-
 #[cfg(unix)]
 fn doctor_with_curl(label: &str, script: Option<&str>) -> Output {
     let root = scratch_repo(label);
@@ -463,14 +256,6 @@ fn doctor_with_curl(label: &str, script: Option<&str>) -> Output {
         .env("PATH", binary_dir())
         .env("ADLC_CURL", curl)
         .env_remove("OPENCODE_CONFIG_DIR")
-        .env(
-            "AI_GATEWAY_API_KEY",
-            ["synthetic", "doctor", "key"].join("-"),
-        )
-        .env(
-            "ADLC_JUDGE_API_KEY",
-            ["synthetic", "judge", "key"].join("-"),
-        )
         .env_remove("GH_CONFIG_DIR")
         .env_remove("ADLC_NEXT_BIN")
         .output()
@@ -478,11 +263,9 @@ fn doctor_with_curl(label: &str, script: Option<&str>) -> Output {
 }
 
 /// Doctor reports the curl version and warns about a missing or old curl without failing.
-/// It never forwards the gateway or judge key to curl.
 #[cfg(unix)]
 #[test]
 fn doctor_checks_the_curl_version_without_failing() {
-    let no_keys = "test -z \"${AI_GATEWAY_API_KEY}\" || exit 1\ntest -z \"${ADLC_JUDGE_API_KEY}\" || exit 1\n";
     // Each case: its name, the fake curl script, and the text the report shows and lacks.
     type Case<'a> = (&'a str, Option<String>, &'a [&'a str], &'a [&'a str]);
     let cases: [Case; 4] = [
@@ -494,8 +277,8 @@ fn doctor_checks_the_curl_version_without_failing() {
             &[],
         ),
         (
-            "minimum, without the keys",
-            Some(format!("{no_keys}echo 'curl 7.54.0 test'")),
+            "minimum",
+            Some("echo 'curl 7.54.0 test'".into()),
             &["curl: 7.54.0"],
             &["warning"],
         ),
@@ -762,13 +545,7 @@ fn doctor_runs_every_check_after_a_path_failure() {
     let r = doctor(&root, true, &root);
     assert_eq!(r.status.code(), Some(1));
     let text = String::from_utf8_lossy(&r.stdout);
-    for prefix in [
-        "curl:",
-        "gateway:",
-        "gh-auth:",
-        "model builder:",
-        "signing: note:",
-    ] {
+    for prefix in ["curl:", "gh-auth:", "model builder:", "signing: note:"] {
         assert!(text.lines().any(|line| line.starts_with(prefix)), "{text}");
     }
     let last = text.lines().last().unwrap_or_default();
@@ -1048,8 +825,7 @@ fn doctor_reports_an_origin_that_refuses_refs_adlc_pushes() {
         &remote,
         &["config", "--add", "receive.hideRefs", "refs/heads/adlc/"],
     );
-    let stub = adlc_models::stub::Stub::start(vec![]);
-    let output = model_doctor(&root, &stub, false);
+    let output = model_doctor(&root);
     assert!(output.status.success(), "{output:?}");
     let text = String::from_utf8_lossy(&output.stdout);
     let row = text
@@ -1094,7 +870,7 @@ fn doctor_reports_an_origin_that_refuses_refs_adlc_pushes() {
     // Only refs/adlc/* refused: the branch mirror holds the run.
     git(&remote, &["config", "--unset-all", "receive.hideRefs"]);
     git(&remote, &["config", "receive.hideRefs", "refs/adlc/"]);
-    let output = model_doctor(&root, &stub, false);
+    let output = model_doctor(&root);
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(
         text.lines().any(|line| line.starts_with(
@@ -1119,7 +895,7 @@ fn doctor_reports_an_origin_that_refuses_refs_adlc_pushes() {
     // A current branch inside the mirror: doctor warns that start refuses.
     let previous = git(&root, &["branch", "--show-current"]);
     git(&root, &["switch", "--quiet", "-c", "adlc/work"]);
-    let output = model_doctor(&root, &stub, false);
+    let output = model_doctor(&root);
     let text = String::from_utf8_lossy(&output.stdout);
     let lines: Vec<&str> = text.lines().collect();
     let at = lines
@@ -1143,7 +919,7 @@ fn doctor_reports_an_origin_that_refuses_refs_adlc_pushes() {
         r#"{"publication":{"branchMirror":false}}"#,
     )
     .unwrap();
-    let output = model_doctor(&root, &stub, false);
+    let output = model_doctor(&root);
     let text = String::from_utf8_lossy(&output.stdout);
     let first = text.lines().next().unwrap_or_default();
     assert!(
@@ -1156,7 +932,7 @@ fn doctor_reports_an_origin_that_refuses_refs_adlc_pushes() {
     std::fs::remove_file(root.join(".adlc/config.json")).unwrap();
 
     git(&remote, &["config", "--unset-all", "receive.hideRefs"]);
-    let output = model_doctor(&root, &stub, false);
+    let output = model_doctor(&root);
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(text.contains("\npublication: ok\n"), "{text}");
     assert!(
@@ -1173,8 +949,7 @@ fn doctor_reports_an_origin_that_refuses_refs_adlc_pushes() {
 #[test]
 fn doctor_without_origin_warns_after_the_publication_line_and_names_the_git_version() {
     let root = scratch_repo("doctor-no-origin-warning");
-    let stub = adlc_models::stub::Stub::start(vec![]);
-    let output = model_doctor(&root, &stub, false);
+    let output = model_doctor(&root);
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(
         text.contains("\npublication: ok (no origin; runs stay local)\norigin: warning: this clone has no remote named origin, so a run cannot publish its evidence and the pull request step refuses. Fix: git remote add origin <url of the GitHub repository>, then git fetch origin and git remote set-head origin --auto\n"),
@@ -1287,8 +1062,7 @@ fn repo_doctor(repo: &Path, path: &std::ffi::OsStr, envs: &[(&str, &std::ffi::Os
         .env("XDG_CONFIG_HOME", home.join("config"))
         .env("PATH", path)
         .env("NO_PROXY", "127.0.0.1")
-        .env("no_proxy", "127.0.0.1")
-        .env("ADLC_AI_GATEWAY_URL", "http://127.0.0.1:9");
+        .env("no_proxy", "127.0.0.1");
     for name in [
         "USERPROFILE",
         "OPENCODE_CONFIG_DIR",
@@ -1810,8 +1584,7 @@ fn doctor_names_a_plain_signing_key_and_recommends_a_touch_key() {
 #[test]
 fn doctor_shows_the_human_gate_table_only_with_a_section() {
     let root = scratch_repo("doctor-decision-table");
-    let stub = adlc_models::stub::Stub::start(vec![]);
-    let output = model_doctor(&root, &stub, false);
+    let output = model_doctor(&root);
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(!text.contains("\nhuman-gate"), "{text}");
     let worktrees = text.find("\nworktrees: none made by adlc-next\n").unwrap();
@@ -1829,7 +1602,7 @@ fn doctor_shows_the_human_gate_table_only_with_a_section() {
         r#"{"humanGates":{"gates":{"handover":"person"}}}"#,
     )
     .unwrap();
-    let output = model_doctor(&root, &stub, false);
+    let output = model_doctor(&root);
     let text = String::from_utf8_lossy(&output.stdout);
     for line in [
         "human-gates: level standard (repository), max autonomous (default); the rules settle policy gates and a person settles the others\n",
@@ -1852,7 +1625,7 @@ fn doctor_shows_the_human_gate_table_only_with_a_section() {
         r#"{"humanGates":{"levels":"strict"}}"#,
     )
     .unwrap();
-    let output = model_doctor(&root, &stub, false);
+    let output = model_doctor(&root);
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(
         text.contains("human-gates: missing: ") && text.contains("unknown key humanGates.levels"),
@@ -1934,7 +1707,7 @@ fn doctor_shows_the_human_gate_table_only_with_a_section() {
         } else if config_file.exists() {
             std::fs::remove_file(&config_file).unwrap();
         }
-        let output = model_doctor(&root, &stub, false);
+        let output = model_doctor(&root);
         assert!(
             output.status.success(),
             "{}",
@@ -1969,7 +1742,6 @@ fn doctor_shows_the_human_gate_table_only_with_a_section() {
 #[test]
 fn doctor_says_only_the_tool_sends_a_proxy_answer_where_the_repository_allows_one() {
     let root = scratch_repo("doctor-proxy-answers");
-    let stub = adlc_models::stub::Stub::start(vec![]);
     std::fs::create_dir_all(root.join(".adlc")).unwrap();
     let note = adlc_core::doctor::PROXY_ANSWERS_NOTE;
     for (gates, shown) in [
@@ -1982,7 +1754,7 @@ fn doctor_says_only_the_tool_sends_a_proxy_answer_where_the_repository_allows_on
             format!(r#"{{"humanGates":{gates}}}"#),
         )
         .unwrap();
-        let output = model_doctor(&root, &stub, false);
+        let output = model_doctor(&root);
         let text = String::from_utf8_lossy(&output.stdout);
         assert_eq!(text.contains(note), shown, "{gates}: {text}");
         assert_eq!(
@@ -1996,7 +1768,6 @@ fn doctor_says_only_the_tool_sends_a_proxy_answer_where_the_repository_allows_on
 #[test]
 fn doctor_names_obsolete_re_freeze_keys_and_the_config_still_parses() {
     let root = scratch_repo("doctor-obsolete-gates");
-    let stub = adlc_models::stub::Stub::start(vec![]);
     std::fs::create_dir_all(root.join(".adlc")).unwrap();
     for (gates, line) in [
         (
@@ -2013,7 +1784,7 @@ fn doctor_names_obsolete_re_freeze_keys_and_the_config_still_parses() {
             format!(r#"{{"humanGates":{gates}}}"#),
         )
         .unwrap();
-        let output = model_doctor(&root, &stub, false);
+        let output = model_doctor(&root);
         let text = String::from_utf8_lossy(&output.stdout);
         assert!(text.contains(line), "{gates}: {text}");
         assert!(!text.contains("human-gates: missing"), "{gates}: {text}");
@@ -2527,7 +2298,6 @@ fn doctor_remote_key_reads_the_git_signing_key_under_home() {
             .env_remove("GIT_CONFIG_GLOBAL")
             .env_remove("GH_CONFIG_DIR")
             .env_remove("OPENCODE_CONFIG_DIR")
-            .env_remove("AI_GATEWAY_API_KEY")
             .env("PATH", &path)
             .output()
             .unwrap();
@@ -2576,8 +2346,7 @@ fn doctor_says_the_core_is_older_than_the_repository_for_a_newer_key() {
         r#"{"humanGates":{"futureKey":"allowed"}}"#,
     )
     .unwrap();
-    let stub = adlc_models::stub::Stub::start(vec![]);
-    let output = model_doctor(&root, &stub, false);
+    let output = model_doctor(&root);
     let text = String::from_utf8_lossy(&output.stdout);
     let gates = text
         .lines()
@@ -2607,7 +2376,7 @@ fn doctor_says_the_core_is_older_than_the_repository_for_a_newer_key() {
     // In a checkout that does not prove an order, the key may be newer or a typo: the original
     // message stays, with one more sentence.
     std::fs::remove_file(root.join("Cargo.toml")).unwrap();
-    let output = model_doctor(&root, &stub, false);
+    let output = model_doctor(&root);
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(
         text.contains("human-gates: missing: .adlc/config.json or the policy file: unknown key humanGates.futureKey. Remove it;")
@@ -2658,8 +2427,7 @@ fn doctor_names_a_missing_key_file_and_a_signing_program_in_clone_config() {
     let key = root.join("no-such-key");
     git(&root, &["config", "gpg.format", "ssh"]);
     git(&root, &["config", "user.signingkey", key.to_str().unwrap()]);
-    let stub = adlc_models::stub::Stub::start(vec![]);
-    let output = model_doctor(&root, &stub, false);
+    let output = model_doctor(&root);
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(
         !text.lines().any(|line| line == "git-signing: ok"),
@@ -2676,7 +2444,7 @@ fn doctor_names_a_missing_key_file_and_a_signing_program_in_clone_config() {
     // A signing program path in the clone's own config is refused by the signer, so doctor says so.
     std::fs::write(&key, "").unwrap();
     git(&root, &["config", "gpg.ssh.program", "/fixture/bin/signer"]);
-    let output = model_doctor(&root, &stub, false);
+    let output = model_doctor(&root);
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(
         !text.lines().any(|line| line == "git-signing: ok"),

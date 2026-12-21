@@ -15,12 +15,15 @@ fn ready_checks_and_commit_signing_note() {
         },
         &GitHubAccess::Reads("acme/widget".into()),
     );
-    for name in ["git-signing", "gateway"] {
-        assert!(
-            lines.iter().any(|line| line == &format!("{name}: ok")),
-            "{lines:?}"
-        );
-    }
+    assert!(
+        lines.iter().any(|line| line == "git-signing: ok"),
+        "{lines:?}"
+    );
+    // A set gateway key is not a prerequisite: no line names it.
+    assert!(
+        !lines.iter().any(|line| line.contains("gateway")),
+        "{lines:?}"
+    );
     assert!(
         lines
             .iter()
@@ -197,7 +200,6 @@ fn missing_checks_name_fixes_and_default_gpg_format_is_supported() {
     let lines = prerequisite_checks(|_| None, |_, _| None, &GitHubAccess::NoGh);
     for (name, fix) in [
         ("git-signing", "user.signingkey"),
-        ("gateway", "AI_GATEWAY_API_KEY"),
         ("gh-auth", "gh auth login"),
     ] {
         let line = lines

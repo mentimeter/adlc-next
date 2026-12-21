@@ -13,7 +13,7 @@ Isolate the run from your own OpenCode setup:
 - Point `XDG_CONFIG_HOME` at a fresh folder. Run `adlc-next doctor` there, so that it installs the adapter into
   that folder only.
 - Start OpenCode with `opencode serve` on `127.0.0.1`, with a random port and a password, in its own process group.
-- Pass `AI_GATEWAY_API_KEY` and a GitHub token (`GH_TOKEN`) into that server's environment only.
+- Pass the model key that OpenCode needs and a GitHub token (`GH_TOKEN`) into that server's environment only.
 - Use a release build of the binary: `cargo build --release --locked`.
 - Set a spend limit for the run.
 

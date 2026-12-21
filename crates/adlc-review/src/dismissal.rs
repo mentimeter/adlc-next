@@ -104,23 +104,16 @@ pub(crate) fn check(
     let builder = adlc_models::resolve(config, &Role::Builder);
     let resolution = adlc_models::resolve_reviewer(config, &Role::Reviewer(ROLE.into()), &builder);
     let provider = crate::run::PromptProvider::plain(provider, PROMPT);
-    let answer = adlc_models::call::call_with_fallback(
+    let answer = adlc_models::call_role(
         &provider,
-        config,
         &resolution,
-        adlc_models::call::FallbackCall {
-            step,
-            packet: &data,
-            schema: schema(),
-            spend: Some(&run_dir.join("spend.jsonl")),
-            log: Some(&run_dir.join("log.jsonl")),
-            builder_family: Some(&builder.family),
-            reviewer_families: &[],
-            deadline: Some(std::time::Instant::now() + adlc_models::call::review_step_budget()),
-        },
+        step,
+        &data,
+        schema(),
+        Some(&run_dir.join("spend.jsonl")),
     );
-    let model = answer.resolution.model.as_str().to_string();
-    let reply = answer.reply.map_err(|error| {
+    let model = resolution.model.as_str().to_string();
+    let reply = answer.map_err(|error| {
         format!(
             "The provider could not check the verifier's dismissals: {} {RETRY}",
             evidence_text(&scrub(&error.to_string()))

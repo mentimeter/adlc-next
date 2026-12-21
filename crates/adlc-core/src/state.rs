@@ -661,9 +661,6 @@ pub struct RunState {
     /// none, and the dashboard treats those as OpenCode runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness_name: Option<String>,
-    /// Whether the reported provider-prefix base matched the gateway at report time.
-    #[serde(default)]
-    pub harness_base_gateway: bool,
     /// Nudges sent, by step id. Older run files have none.
     #[serde(default)]
     pub nudges: BTreeMap<String, u32>,
@@ -2137,7 +2134,6 @@ pub(crate) mod tests {
             capabilities: BTreeMap::new(),
             harness: None,
             harness_name: None,
-            harness_base_gateway: false,
             nudges: BTreeMap::new(),
             ended_turns: BTreeMap::new(),
             turn_epoch: 0,

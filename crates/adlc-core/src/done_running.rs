@@ -961,8 +961,7 @@ mod tests {
     fn assert_done_without_endpoint(label: &str) {
         let top = crate::testutil::temp_repo(label);
         let engine = crate::engine::Engine::new(top.to_path_buf(), crate::steps::stubs());
-        let ask =
-            |request: Value| adlc_models::stub::without_provider_env(|| engine.handle(&request));
+        let ask = |request: Value| engine.handle(&request);
         let started = ask(json!({"op":"start","session":"s-1","request":"Add a note"}));
         let run = started["run"].as_str().expect("run");
         let repo = crate::git::discover(&top).unwrap();
@@ -1393,9 +1392,7 @@ mod tests {
         ] {
             let top = crate::testutil::temp_repo(name);
             let engine = crate::engine::Engine::new(top.to_path_buf(), crate::steps::stubs());
-            let ask = |request: Value| {
-                adlc_models::stub::without_provider_env(|| engine.handle(&request))
-            };
+            let ask = |request: Value| engine.handle(&request);
             let started = ask(json!({"op":"start","session":"s-1","request":"Add a note"}));
             let run = started["run"].as_str().expect("run");
             let repo = crate::git::discover(&top).unwrap();

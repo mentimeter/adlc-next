@@ -34,13 +34,13 @@ fn retroactive_steps_are_a_superset_of_normal_checks() {
         &run.repo.0,
         &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
     );
-    let models = adlc_models::stub::Stub::start(vec![]);
+    let models = adlc_conformance::model_stub::Stub::start(vec![]);
     let mut serve = adlc_conformance::core::Serve::start_with_env(
         std::path::Path::new(support::BIN),
         &run.repo.0,
         &[
-            (adlc_models::GatewayProvider::BASE_ENV, &models.url()),
-            (adlc_models::ApiKey::ENV, "synthetic-model-value"),
+            ("ADLC_AI_GATEWAY_URL", &models.url()),
+            ("AI_GATEWAY_API_KEY", "synthetic-model-value"),
         ],
     )
     .unwrap();

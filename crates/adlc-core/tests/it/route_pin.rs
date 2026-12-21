@@ -54,13 +54,13 @@ fn a_run_refuses_route_variables_that_changed_after_start() {
             ],
             "ADLC_CURL",
         ),
-        // A local stand-in for the gateway.
+        // A local stand-in for the GitHub API.
         (
             vec![
                 ("AI_GATEWAY_API_KEY", key.as_str()),
-                ("ADLC_AI_GATEWAY_URL", "https://127.0.0.1:9/v1"),
+                ("GITHUB_API_URL", "https://127.0.0.1:9/api/v3"),
             ],
-            "ADLC_AI_GATEWAY_URL",
+            "GITHUB_API_URL",
         ),
         // Programs that were unset at start stay unset.
         (

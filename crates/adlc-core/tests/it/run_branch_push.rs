@@ -27,11 +27,11 @@ fn engine(repo: &Repo, cloud: bool) -> Engine {
 }
 
 fn call(engine: &Engine, op: &str) -> Value {
-    adlc_models::stub::without_provider_env(|| {
+    {
         engine.handle(&json!({
             "session": "branch-push-test", "op": op, "request": "Clarify documentation"
         }))
-    })
+    }
 }
 
 /// A repository on the run branch with origin holding `main`, and the given `publication`.

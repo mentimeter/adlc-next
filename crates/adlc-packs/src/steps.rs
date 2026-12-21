@@ -4072,7 +4072,13 @@ fn narrow_commands_only(
             .ok_or_else(|| invalid_selection("The selected command cannot be parsed."))?;
         let packages = core
             && configured.iter().any(|base| {
-                crate::mutation::related::package_subset(ctx.top, packs, base, &command.command)
+                crate::mutation::related::package_subset(
+                    ctx.top,
+                    packs,
+                    base,
+                    &command.command,
+                    ctx.deadline,
+                )
             });
         if !packages
             && (configured
@@ -4625,6 +4631,16 @@ fn deterministic_related_plan(
         commands,
         uncertainty: None,
     })
+}
+
+/// The plan that `build` would select itself for the change now, with the tests that reach a
+/// changed file at run time, or why there is none (contract §11.1, "One selection per tree").
+pub(crate) fn select_related_again(ctx: &Ctx) -> Result<crate::related_plan::Plan, PackError> {
+    let changed =
+        changes::ChangeSnapshot::read_in(ctx.top, ctx.run_dir, &changes::base(ctx.run_dir)?)?;
+    let frozen = Record::at_with(ctx, Some(&changed.paths))?;
+    let plan = deterministic_related_plan(ctx, &changed.paths, &frozen)?;
+    with_run_time_reach(ctx, &plan, &changed.paths).map(|(plan, _)| plan)
 }
 
 /// The reason of a command that the core selects for changed Rust source files.

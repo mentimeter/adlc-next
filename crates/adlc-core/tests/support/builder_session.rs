@@ -1,6 +1,6 @@
 use super::{commit, reply, support};
 use adlc_conformance::core::{HarnessJudge, Serve};
-use adlc_models::stub::Stub;
+use adlc_conformance::model_stub::Stub;
 use serde_json::{Value, json};
 use std::{path::Path, path::PathBuf, time::Duration};
 
@@ -149,8 +149,8 @@ impl BuilderRun {
             &top,
             &[
                 ("ADLC_NEXT_STEP_TABLE", "builtin"),
-                (adlc_models::GatewayProvider::BASE_ENV, &stub.url()),
-                (adlc_models::ApiKey::ENV, &token),
+                ("ADLC_AI_GATEWAY_URL", &stub.url()),
+                ("AI_GATEWAY_API_KEY", &token),
                 ("ADLC_NEXT_SETTINGS", settings.to_str().unwrap()),
                 ("CARGO_BUILD_JOBS", "4"),
             ],

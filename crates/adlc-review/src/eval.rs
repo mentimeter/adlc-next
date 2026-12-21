@@ -427,7 +427,7 @@ pub fn run(eval: &Eval) -> Result<Report> {
             .unwrap_or(0.0);
         let Some(provider) = eval.provider else {
             return Ok(Answer::Stop(
-                "No model provider: set AI_GATEWAY_API_KEY to run uncached trials.".into(),
+                "Uncached trials run only in a run, through the harness. Run the eval in a run to fill the cache.".into(),
             ));
         };
         if spent >= eval.options.max_cost_usd {

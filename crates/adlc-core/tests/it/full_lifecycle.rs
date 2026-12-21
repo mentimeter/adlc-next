@@ -4,7 +4,7 @@ use crate::fixture;
 use crate::pull_server;
 use crate::support;
 use adlc_conformance::core::{HarnessJudge, Serve};
-use adlc_models::stub::{Response, Stub};
+use adlc_conformance::model_stub::{Response, Stub};
 use fixture::{Repo, git};
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
@@ -208,8 +208,8 @@ fn scenario_with_usage(
     let model_url = models.url();
     let mut env = vec![
         ("ADLC_NEXT_STEP_TABLE", "builtin"),
-        (adlc_models::GatewayProvider::BASE_ENV, model_url.as_str()),
-        (adlc_models::ApiKey::ENV, token.as_str()),
+        ("ADLC_AI_GATEWAY_URL", model_url.as_str()),
+        ("AI_GATEWAY_API_KEY", token.as_str()),
         ("GITHUB_API_URL", server.url.as_str()),
         ("GITHUB_REPOSITORY", "example/project"),
         (
@@ -966,8 +966,8 @@ fn scenario_with_usage(
                 .args(["verify", "--chain", run, "--mode", "enforce"]);
             if owner_model {
                 command
-                    .env(adlc_models::GatewayProvider::BASE_ENV, models.url())
-                    .env(adlc_models::ApiKey::ENV, &token);
+                    .env("ADLC_AI_GATEWAY_URL", models.url())
+                    .env("AI_GATEWAY_API_KEY", &token);
             }
             if allow {
                 command.arg("--allow-eval");

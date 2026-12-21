@@ -222,12 +222,6 @@ fn single_family_keeps_model_and_says_so() {
         let builder = resolve(&cfg, &Role::Builder);
         let review = resolve_reviewer(&cfg, &Role::Reviewer("tests".into()), &builder);
         assert_eq!(review.model.as_str(), expected);
-        let candidates = call::fallback_candidates(&cfg, &review, Some(&builder.family), &[]);
-        assert!(
-            candidates
-                .iter()
-                .all(|candidate| candidate.family != builder.family)
-        );
     }
 }
 

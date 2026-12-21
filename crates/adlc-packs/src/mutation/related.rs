@@ -1107,10 +1107,17 @@ fn builds_programs(dir: &Path, found: &DependentsPlan) -> bool {
 
 /// True when `command` is the package form of the pack's related form with a package for the
 /// configured command `base`: the same words before the runner, one or more packages, and the
-/// kept options of `base` at the end. Each package must be one that `base` tests by its own
-/// words: a `-p` name, any name with `--workspace`, or the root package when `base` names
-/// no package. So the command runs no test that `base` would not run.
-pub(crate) fn package_subset(top: &Path, packs: &[Pack], base: &str, command: &str) -> bool {
+/// kept options of `base` at the end. Each package must be one that `base` tests: a `-p`
+/// name, any name with `--workspace`, or, when `base` names no package, a name that the roots
+/// listing of `base` prints. That listing honours a virtual workspace and `default-members`
+/// as `base` does. So the command runs no test that `base` would not run.
+pub(crate) fn package_subset(
+    top: &Path,
+    packs: &[Pack],
+    base: &str,
+    command: &str,
+    deadline: Instant,
+) -> bool {
     let (Ok(base_words), Ok(candidate)) = (words(base), words(command)) else {
         return false;
     };
@@ -1143,19 +1150,6 @@ pub(crate) fn package_subset(top: &Path, packs: &[Pack], base: &str, command: &s
                 every = true;
             }
         }
-        // Without package words, the runner tests the package of the root manifest.
-        let root = rule
-            .package
-            .as_ref()
-            .filter(|_| named.is_empty() && !every)
-            .and_then(|package| {
-                let path = top.join(&package.manifest);
-                fs::symlink_metadata(&path)
-                    .ok()
-                    .filter(|meta| meta.is_file())?;
-                manifest_value(&fs::read_to_string(path).ok()?, package)
-            });
-        let allowed = |name: &str| every || named.contains(name) || root.as_deref() == Some(name);
         let texts: Vec<&str> = candidate.iter().map(|word| word.text.as_str()).collect();
         let prefix: Vec<&str> = base_words[..=program + start]
             .iter()
@@ -1192,9 +1186,31 @@ pub(crate) fn package_subset(top: &Path, packs: &[Pack], base: &str, command: &s
             }
         }
         let unique: BTreeSet<_> = packages.iter().collect();
-        !packages.is_empty()
-            && unique.len() == packages.len()
-            && packages.iter().all(|name| allowed(name))
+        if packages.is_empty() || unique.len() != packages.len() {
+            return false;
+        }
+        if every || packages.iter().all(|name| named.contains(name)) {
+            return true;
+        }
+        if !named.is_empty() {
+            return false;
+        }
+        // Without package words, the runner tests the packages that the roots listing
+        // prints: the root package, or the default members of the workspace.
+        let Some(listing) =
+            render_prefix(&base_words[..=program + start], program).and_then(|mut words| {
+                for word in found.roots.iter().chain(&trailing.all) {
+                    words.push(literal(word)?);
+                }
+                Some(words.join(" "))
+            })
+        else {
+            return false;
+        };
+        output_lines(top, &listing, None, deadline)
+            .as_ref()
+            .and_then(names)
+            .is_some_and(|roots| packages.iter().all(|name| roots.contains(name)))
     })
 }
 

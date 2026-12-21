@@ -83,7 +83,7 @@ use crate::run_documents as run_documents_fixture;
 mod named_issue {
     use super::{SPEC, TICKET, run_documents_fixture::Repo, support};
     use adlc_conformance::core::Serve;
-    use adlc_models::stub::Stub;
+    use adlc_conformance::model_stub::Stub;
     use serde_json::{Value, json};
     use std::{fs, path::Path, time::Duration};
 
@@ -563,12 +563,9 @@ esac
             let mut judge =
                 adlc_conformance::core::HarnessJudge::answering([json!({"verdicts":verdicts})]);
             let mut fx = Fixture::with_env(None, false, "builtin", |env| {
-                env.push((adlc_models::GatewayProvider::BASE_ENV, gateway.url()));
-                env.push((adlc_models::ApiKey::ENV, ["synthetic", "key"].join("-")));
-                env.push((
-                    adlc_models::GatewayProvider::CURL_ENV,
-                    curl.to_str().unwrap().into(),
-                ));
+                env.push(("ADLC_AI_GATEWAY_URL", gateway.url()));
+                env.push(("AI_GATEWAY_API_KEY", ["synthetic", "key"].join("-")));
+                env.push(("ADLC_CURL", curl.to_str().unwrap().into()));
             });
             let request = if with_issue {
                 format!("{guide} ({URL})")

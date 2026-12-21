@@ -1,17 +1,13 @@
 use crate::support;
 
-use adlc_models::{ApiKey, GatewayProvider, stub::Stub};
+use adlc_conformance::model_stub::Stub;
 use serde_json::{Value, json};
 use std::{ffi::OsStr, io::Write, process::Stdio};
 
 #[test]
 fn binary_commands_remove_provider_settings_before_explicit_overrides() {
     let mut command = support::command();
-    for name in [
-        ApiKey::ENV,
-        GatewayProvider::BASE_ENV,
-        GatewayProvider::CURL_ENV,
-    ] {
+    for name in ["AI_GATEWAY_API_KEY", "ADLC_AI_GATEWAY_URL", "ADLC_CURL"] {
         assert!(
             command
                 .get_envs()
@@ -20,8 +16,12 @@ fn binary_commands_remove_provider_settings_before_explicit_overrides() {
     }
     let stub = Stub::start(vec![]);
     let url = stub.url();
-    command.env(GatewayProvider::BASE_ENV, &url);
-    assert!(command.get_envs().any(|(key, value)| key == GatewayProvider::BASE_ENV && value == Some(OsStr::new(&url))));
+    command.env("ADLC_AI_GATEWAY_URL", &url);
+    assert!(
+        command
+            .get_envs()
+            .any(|(key, value)| key == "ADLC_AI_GATEWAY_URL" && value == Some(OsStr::new(&url)))
+    );
 }
 
 #[test]
@@ -31,9 +31,9 @@ fn signals_conformance_is_pure_with_a_configured_provider() {
     let mut child = support::command()
         .args(["conformance", "signals"])
         .current_dir(&repo)
-        .env(ApiKey::ENV, ["synthetic", "key"].join("-"))
-        .env(GatewayProvider::BASE_ENV, stub.url())
-        .env(GatewayProvider::CURL_ENV, repo.join("must-not-run-curl"))
+        .env("AI_GATEWAY_API_KEY", ["synthetic", "key"].join("-"))
+        .env("ADLC_AI_GATEWAY_URL", stub.url())
+        .env("ADLC_CURL", repo.join("must-not-run-curl"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

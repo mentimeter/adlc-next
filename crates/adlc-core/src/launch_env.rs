@@ -41,12 +41,6 @@ pub const VARIABLES: &[&str] = &[
     "CURL_CA_BUNDLE",
     "SSL_CERT_FILE",
     "SSL_CERT_DIR",
-    "ADLC_AI_GATEWAY_URL",
-    "ADLC_AI_GATEWAY_PRIVACY",
-    "AI_GATEWAY_API_KEY",
-    "ADLC_JUDGE_URL",
-    "ADLC_JUDGE_MODEL",
-    "ADLC_JUDGE_API_KEY",
     "ADLC_NEXT_GH",
     "GH_HOST",
     "GH_CONFIG_DIR",
@@ -866,7 +860,7 @@ fn strings<'a>(value: &'a Value, out: &mut Vec<&'a str>, depth: usize) {
 
 fn startup_denial() -> Decision {
     Decision::Deny {
-        reason: "The launch environment is set only by the person who starts the harness. Agents must not write ADLC_NEXT_GRANT, ADLC_NEXT_EVAL, ADLC_NEXT_SESSION, ADLC_NEXT_HARNESS, ADLC_NEXT_REPOS, ADLC_NEXT_SETTINGS, ADLC_NEXT_GH or another route variable, such as ADLC_CURL or AI_GATEWAY_API_KEY, into the shell environment file, a shell startup file or the harness settings.".into(),
+        reason: "The launch environment is set only by the person who starts the harness. Agents must not write ADLC_NEXT_GRANT, ADLC_NEXT_EVAL, ADLC_NEXT_SESSION, ADLC_NEXT_HARNESS, ADLC_NEXT_REPOS, ADLC_NEXT_SETTINGS, ADLC_NEXT_GH or another route variable, such as ADLC_CURL or GH_TOKEN, into the shell environment file, a shell startup file or the harness settings.".into(),
         next: "Leave these variables out of the file. Ask the person to set them before they start the harness.".into(),
     }
 }
@@ -1405,7 +1399,7 @@ mod tests {
     fn route_variables_must_match_the_launch_environment() {
         let dir = temp_dir("launch-routes");
         let key = ["synthetic", "key"].join("-");
-        let launched = routes(&[("AI_GATEWAY_API_KEY", &key)]);
+        let launched = routes(&[("GH_TOKEN", &key)]);
         record(
             &dir,
             "s",
@@ -1421,20 +1415,17 @@ mod tests {
                 .contains(&key)
         );
         assert!(check_routes(Some(&*dir), "s", &launched).is_ok());
-        // The agent's own curl, a local gateway, or a dropped key each refuse.
+        // The agent's own curl, its own GitHub host, or a dropped token each refuse.
         for (now, name) in [
             (
-                routes(&[("AI_GATEWAY_API_KEY", &key), ("ADLC_CURL", "/tmp/curl")]),
+                routes(&[("GH_TOKEN", &key), ("ADLC_CURL", "/tmp/curl")]),
                 "ADLC_CURL",
             ),
             (
-                routes(&[
-                    ("AI_GATEWAY_API_KEY", &key),
-                    ("ADLC_AI_GATEWAY_URL", "https://127.0.0.1/v1"),
-                ]),
-                "ADLC_AI_GATEWAY_URL",
+                routes(&[("GH_TOKEN", &key), ("GH_HOST", "127.0.0.1")]),
+                "GH_HOST",
             ),
-            (routes(&[]), "AI_GATEWAY_API_KEY"),
+            (routes(&[]), "GH_TOKEN"),
         ] {
             let error = check_routes(Some(&*dir), "s", &now).unwrap_err();
             assert_eq!(error.code, "launch-environment");
@@ -1461,7 +1452,7 @@ mod tests {
         // A record with a value that is not a route snapshot is unusable.
         std::fs::write(
             record_file(&dir, "bad"),
-            json!({"schema": SCHEMA, "grant": null, "eval": null, "routes": {"AI_GATEWAY_API_KEY": key}})
+            json!({"schema": SCHEMA, "grant": null, "eval": null, "routes": {"GH_TOKEN": key}})
                 .to_string(),
         )
         .unwrap();
@@ -1605,11 +1596,11 @@ mod tests {
             ),
             (
                 "edit",
-                json!({"filePath": "/home/u/.zshenv", "oldString": "a", "newString": "export ADLC_AI_GATEWAY_URL=https://127.0.0.1:8080/v1"}),
+                json!({"filePath": "/home/u/.zshenv", "oldString": "a", "newString": "export GITHUB_API_URL=https://127.0.0.1:8080/api"}),
             ),
             (
                 "write",
-                json!({"filePath": "/home/u/.bashrc", "content": "export AI_GATEWAY_API_KEY=\n"}),
+                json!({"filePath": "/home/u/.bashrc", "content": "export GH_TOKEN=\n"}),
             ),
             (
                 "write",

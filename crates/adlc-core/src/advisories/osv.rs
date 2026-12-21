@@ -60,7 +60,7 @@ impl Client {
     pub fn public() -> Self {
         Client {
             api: OSV_API.into(),
-            curl: adlc_models::curl_program(),
+            curl: crate::curl::curl_program(),
         }
     }
 

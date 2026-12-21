@@ -1,11 +1,11 @@
 //! Starting new work from a branch whose changes are already on origin.
 use crate::support::{BIN, git, init_repo};
+use adlc_conformance::model_stub::Stub;
 use adlc_conformance::{
     core::{Serve, say},
     fixture::Scratch,
     test_env,
 };
-use adlc_models::stub::Stub;
 use serde_json::{Value, json};
 use std::{
     fs,

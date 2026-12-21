@@ -559,10 +559,10 @@ fn start_ignores_an_eval_request_field() {
 
 #[test]
 fn start_records_eval_and_it_never_changes() {
-    if let Ok(op) = std::env::var("ADLC_TEST_PRIVACY_RESUME_OP") {
-        let repo = PathBuf::from(std::env::var_os("ADLC_TEST_PRIVACY_RESUME_REPO").unwrap());
-        let path = PathBuf::from(std::env::var_os("ADLC_TEST_PRIVACY_RESUME_CONFIG").unwrap());
-        let output = PathBuf::from(std::env::var_os("ADLC_TEST_PRIVACY_RESUME_OUTPUT").unwrap());
+    if let Ok(op) = std::env::var("ADLC_TEST_EVAL_RESUME_OP") {
+        let repo = PathBuf::from(std::env::var_os("ADLC_TEST_EVAL_RESUME_REPO").unwrap());
+        let path = PathBuf::from(std::env::var_os("ADLC_TEST_EVAL_RESUME_CONFIG").unwrap());
+        let output = PathBuf::from(std::env::var_os("ADLC_TEST_EVAL_RESUME_OUTPUT").unwrap());
         let mode = EvalMode::load(&repo, &path).unwrap();
         let table = StepTable::new(vec![adlc_core::premortem_step::step()]).unwrap();
         let engine = Engine::new(repo, table).with_eval(Some(mode));
@@ -601,8 +601,8 @@ fn start_records_eval_and_it_never_changes() {
     // Each child loads a new engine. No provider environment reaches its handler.
     let repo = support::scratch_repo("eval-premortem-resume");
     let (_, config, _eval) = config(&repo, json!({"schema":"adlc.eval/1"}));
-    let output = repo.join(".git/privacy-resume-result.json");
-    let child = |op: &str, privacy: bool| {
+    let output = repo.join(".git/eval-resume-result.json");
+    let child = |op: &str| {
         let mut command = Command::new(std::env::current_exe().unwrap());
         command
             .args([
@@ -610,18 +610,10 @@ fn start_records_eval_and_it_never_changes() {
                 "eval::start_records_eval_and_it_never_changes",
                 "--nocapture",
             ])
-            .env("ADLC_TEST_PRIVACY_RESUME_OP", op)
-            .env("ADLC_TEST_PRIVACY_RESUME_REPO", &repo.path)
-            .env("ADLC_TEST_PRIVACY_RESUME_CONFIG", &config)
-            .env("ADLC_TEST_PRIVACY_RESUME_OUTPUT", &output)
-            .env_remove("AI_GATEWAY_API_KEY")
-            .env_remove("ADLC_JUDGE_URL")
-            .env_remove("ADLC_JUDGE_API_KEY");
-        if privacy {
-            command.env("ADLC_AI_GATEWAY_PRIVACY", "1");
-        } else {
-            command.env_remove("ADLC_AI_GATEWAY_PRIVACY");
-        }
+            .env("ADLC_TEST_EVAL_RESUME_OP", op)
+            .env("ADLC_TEST_EVAL_RESUME_REPO", &repo.path)
+            .env("ADLC_TEST_EVAL_RESUME_CONFIG", &config)
+            .env("ADLC_TEST_EVAL_RESUME_OUTPUT", &output);
         let result = command.output().unwrap();
         assert!(
             result.status.success(),
@@ -632,7 +624,7 @@ fn start_records_eval_and_it_never_changes() {
         adlc_conformance::test_env::assert_ran_one_test(&result);
         serde_json::from_slice::<Value>(&std::fs::read(&output).unwrap()).unwrap()
     };
-    let started = child("start", true);
+    let started = child("start");
     assert_eq!(started["ok"], true, "{started}");
     assert_eq!(started["step"], "premortem", "{started}");
     let run = started["run"].as_str().unwrap();
@@ -645,19 +637,12 @@ fn start_records_eval_and_it_never_changes() {
     .unwrap();
     std::fs::write(dir.join("premortem-packet.txt"), "Synthetic packet").unwrap();
 
-    // Gateway privacy does not hold a queued premortem handoff: the harness route is the only
-    // route, so the dispatch comes back.
-    let resumed = child("next", true);
+    // A queued premortem handoff comes back: the harness route is the only route.
+    let resumed = child("next");
     assert_eq!(resumed["ok"], true, "{resumed}");
     assert_eq!(resumed["step"], "premortem", "{resumed}");
     assert_eq!(resumed["dispatch"]["role"], "premortem", "{resumed}");
-    let changed = child("next", false);
-    assert_eq!(
-        changed["refusal"]["code"], "eval-config-changed",
-        "{changed}"
-    );
-    assert!(changed["dispatch"].is_null(), "{changed}");
-    let waiting = child("done", true);
+    let waiting = child("done");
     assert_eq!(waiting["ok"], true, "{waiting}");
     assert_eq!(waiting["step"], "premortem", "{waiting}");
     assert_eq!(waiting["dispatch"]["role"], "premortem", "{waiting}");
@@ -1043,7 +1028,7 @@ fn settings_and_repository_config_have_no_eval_key() {
 
 #[test]
 fn start_refuses_a_minimal_eval_without_leaving_run_state() {
-    use adlc_models::{ApiKey, GatewayProvider, stub::Stub};
+    use adlc_conformance::model_stub::Stub;
     let repo = support::scratch_repo("eval-minimal");
     let (_, path, _eval) = config(
         &repo,
@@ -1063,8 +1048,8 @@ fn start_refuses_a_minimal_eval_without_leaving_run_state() {
             ("ADLC_NEXT_SETTINGS", settings),
             ("ADLC_NEXT_EVAL", path.to_str().unwrap()),
             ("ADLC_NEXT_STEP_TABLE", "builtin"),
-            (GatewayProvider::BASE_ENV, &models.url()),
-            (ApiKey::ENV, &key),
+            ("ADLC_AI_GATEWAY_URL", &models.url()),
+            ("AI_GATEWAY_API_KEY", &key),
         ],
     )
     .unwrap();
@@ -2083,199 +2068,6 @@ fn owner_model_serve_uses_startup_config_and_logs_fallback_causes() {
         }
         assert_eq!(event["interventions"], status["interventions"]);
     }
-}
-
-#[test]
-fn owner_model_refuses_changed_gateway_inputs_before_sending() {
-    use adlc_models::{ApiKey, GatewayProvider, stub::Stub};
-    let repo = support::scratch_repo("eval-owner-service-binding");
-    let (_, path, _eval) = config(
-        &repo,
-        json!({
-            "schema":"adlc.eval/1",
-            "questions":{"policy":"owner-model","model":"acme/medium","brief":"Keep output portable."}
-        }),
-    );
-    let original = Stub::start(vec![]);
-    let changed = Stub::start(vec![]);
-    let key = ["synthetic", "original", "credential"].join("-");
-    let command = || {
-        let mut command = support::command();
-        command
-            .current_dir(&repo)
-            .env("ADLC_NEXT_EVAL", &path)
-            .env("ADLC_NEXT_STEP_TABLE", "stubs")
-            .env(GatewayProvider::BASE_ENV, original.url())
-            .env(ApiKey::ENV, &key)
-            .env_remove(GatewayProvider::CURL_ENV);
-        command
-    };
-    let output = command()
-        .args(["start", "Synthetic change"])
-        .output()
-        .unwrap();
-    let started: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(started["ok"], true, "{started}");
-    let run = started["run"].as_str().unwrap();
-    let dir = state::run_dir(&git::discover(&repo).unwrap().common_dir, run);
-    let record = std::fs::read_to_string(dir.join("eval.json")).unwrap();
-    let value: Value = serde_json::from_str(&record).unwrap();
-    assert!(
-        value["gateway_digest"]
-            .as_str()
-            .unwrap()
-            .starts_with("sha256:")
-    );
-    assert!(!record.contains(&key));
-    inject(&repo, run, "D1", &["CSV"], Some("CSV"));
-    for (name, value) in [
-        (GatewayProvider::BASE_ENV, changed.url()),
-        (
-            ApiKey::ENV,
-            ["synthetic", "changed", "credential"].join("-"),
-        ),
-        (GatewayProvider::CURL_ENV, "different-curl".into()),
-    ] {
-        let output = command()
-            .env(name, value)
-            .args(["--run", run, "done"])
-            .output()
-            .unwrap();
-        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(reply["refusal"]["code"], "eval-config-changed", "{reply}");
-        assert!(
-            reply["refusal"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("gateway")
-        );
-        assert!(saved(&repo, run).answers.is_empty());
-    }
-    assert!(original.requests().is_empty());
-    assert!(changed.requests().is_empty());
-
-    // The privacy pin covers other question policies too, including after a process restart.
-    for questions in [
-        json!({"policy":"recommended"}),
-        json!({"policy":"stop"}),
-        json!({"policy":"owner-model","model":"acme/medium","brief":"Keep output portable."}),
-    ] {
-        let repo = support::scratch_repo("eval-privacy-pin");
-        let (_, path, _eval) = config(
-            &repo,
-            json!({"schema":"adlc.eval/1", "questions":questions}),
-        );
-        let service = Stub::start(vec![]);
-        let key = ["synthetic", "gateway", "value"].join("-");
-        let command = || {
-            let mut command = support::command();
-            command
-                .current_dir(&repo)
-                .env("ADLC_NEXT_EVAL", &path)
-                .env("ADLC_NEXT_STEP_TABLE", "stubs")
-                .env(GatewayProvider::BASE_ENV, service.url())
-                .env(GatewayProvider::PRIVACY_ENV, "1")
-                .env(ApiKey::ENV, &key)
-                .env_remove("ADLC_JUDGE_URL")
-                .env_remove("ADLC_JUDGE_API_KEY")
-                .env_remove(GatewayProvider::CURL_ENV);
-            command
-        };
-        let output = command()
-            .args(["start", "Synthetic change"])
-            .output()
-            .unwrap();
-        let started: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(started["ok"], true, "{started}");
-        let run = started["run"].as_str().unwrap();
-        let dir = state::run_dir(&git::discover(&repo).unwrap().common_dir, run);
-        let path = dir.join("eval.json");
-        let record: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert!(record["privacy_digest"].as_str().is_some());
-        for op in ["next", "done"] {
-            let output = command()
-                .env_remove(GatewayProvider::PRIVACY_ENV)
-                .args(["--run", run, op])
-                .output()
-                .unwrap();
-            let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
-            assert_eq!(reply["refusal"]["code"], "eval-config-changed", "{reply}");
-            assert!(reply["dispatch"].is_null(), "{reply}");
-        }
-        let output = command()
-            .env_remove(GatewayProvider::PRIVACY_ENV)
-            .args(["--run", run, "status"])
-            .output()
-            .unwrap();
-        let status: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_ne!(status["refusal"]["code"], "eval-config-changed", "{status}");
-        let mut legacy = record;
-        legacy.as_object_mut().unwrap().remove("privacy_digest");
-        std::fs::write(path, legacy.to_string()).unwrap();
-        let output = command().args(["--run", run, "next"]).output().unwrap();
-        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(reply["refusal"]["code"], "eval-config-changed", "{reply}");
-        assert!(
-            reply["refusal"]["next"]
-                .as_str()
-                .unwrap()
-                .contains("start a new run")
-        );
-        assert!(service.requests().is_empty());
-        assert!(service.catalogue_requests().is_empty());
-    }
-}
-
-#[test]
-fn owner_model_operations_that_cannot_send_skip_the_gateway_pin() {
-    use adlc_models::{ApiKey, GatewayProvider, stub::Stub};
-    let repo = support::scratch_repo("eval-owner-pin-only-on-send");
-    let (_, path, _eval) = config(
-        &repo,
-        json!({
-            "schema":"adlc.eval/1",
-            "questions":{"policy":"owner-model","model":"acme/medium","brief":"Keep output portable."}
-        }),
-    );
-    let service = Stub::start(vec![]);
-    let command = |key: Option<String>| {
-        let mut command = support::command();
-        command
-            .current_dir(&repo)
-            .env("ADLC_NEXT_EVAL", &path)
-            .env("ADLC_NEXT_STEP_TABLE", "stubs")
-            .env(GatewayProvider::BASE_ENV, service.url())
-            .env_remove(GatewayProvider::CURL_ENV);
-        match key {
-            Some(key) => command.env(ApiKey::ENV, key),
-            None => command.env_remove(ApiKey::ENV),
-        };
-        command
-    };
-    let original = ["synthetic", "original", "credential"].join("-");
-    let output = command(Some(original.clone()))
-        .args(["start", "Synthetic change"])
-        .output()
-        .unwrap();
-    let started: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(started["ok"], true, "{started}");
-    let run = started["run"].as_str().unwrap();
-    inject(&repo, run, "D1", &["CSV"], Some("CSV"));
-    for key in [None, Some(["synthetic", "other", "credential"].join("-"))] {
-        for op in ["status", "next"] {
-            let output = command(key.clone())
-                .args(["--run", run, op])
-                .output()
-                .unwrap();
-            let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
-            assert_ne!(reply["refusal"]["code"], "eval-config-changed", "{reply}");
-            assert!(saved(&repo, run).answers.is_empty());
-        }
-        let output = command(key).args(["--run", run, "done"]).output().unwrap();
-        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(reply["refusal"]["code"], "eval-config-changed", "{reply}");
-    }
-    assert!(service.requests().is_empty());
 }
 
 /// An eval chain that stops at its plan approval fails `verify --chain` in
