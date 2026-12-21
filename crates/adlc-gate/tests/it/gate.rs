@@ -2295,6 +2295,330 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             r.text
         );
     }
+
+    // Each row is a signed review record. The sealed ticket keeps its planning size;
+    // the closing statement records the level reached after review.
+    for (name, ticket_size, tag, closing_size, approval, omit, invalid, finding) in [
+        (
+            "light with new approval",
+            "light",
+            Some("sensitive"),
+            "deep",
+            "after",
+            "",
+            "",
+            None,
+        ),
+        (
+            "light with prior approval",
+            "light",
+            Some("sensitive"),
+            "deep",
+            "before",
+            "",
+            "",
+            None,
+        ),
+        (
+            "full with prior approval",
+            "full",
+            Some("sensitive"),
+            "deep",
+            "before",
+            "",
+            "",
+            None,
+        ),
+        (
+            "earlier review raises",
+            "full",
+            Some("sensitive"),
+            "deep",
+            "before",
+            "",
+            "earlier",
+            None,
+        ),
+        (
+            "contract tag",
+            "full",
+            Some("contract"),
+            "deep",
+            "before",
+            "",
+            "",
+            None,
+        ),
+        (
+            "hard to undo tag",
+            "full",
+            Some("hard-to-undo"),
+            "deep",
+            "before",
+            "",
+            "",
+            None,
+        ),
+        (
+            "no tagged finding",
+            "full",
+            None,
+            "full",
+            "before",
+            "second-opinion",
+            "",
+            None,
+        ),
+        (
+            "untagged light remains light",
+            "light",
+            None,
+            "light",
+            "none",
+            "second-opinion",
+            "",
+            None,
+        ),
+        (
+            "legacy without tags",
+            "full",
+            None,
+            "legacy",
+            "none",
+            "second-opinion",
+            "",
+            None,
+        ),
+        (
+            "missing approval",
+            "light",
+            Some("sensitive"),
+            "deep",
+            "none",
+            "",
+            "",
+            Some("Missing passing `plan-approval`"),
+        ),
+        (
+            "missing second opinion",
+            "full",
+            Some("sensitive"),
+            "deep",
+            "before",
+            "second-opinion",
+            "",
+            Some("Missing passing `second-opinion`"),
+        ),
+        (
+            "missing test first",
+            "light",
+            Some("sensitive"),
+            "deep",
+            "after",
+            "test-first",
+            "",
+            Some("Missing passing `test-first`"),
+        ),
+        (
+            "understated level",
+            "full",
+            Some("sensitive"),
+            "full",
+            "before",
+            "",
+            "",
+            Some("recorded run size is below the required deep size"),
+        ),
+        (
+            "malformed tags",
+            "full",
+            Some("unknown"),
+            "deep",
+            "before",
+            "",
+            "",
+            Some("review-tags evidence is malformed or unreadable"),
+        ),
+        (
+            "missing evidence",
+            "full",
+            Some("sensitive"),
+            "deep",
+            "before",
+            "",
+            "digest",
+            Some("review-tags evidence is malformed or unreadable"),
+        ),
+        (
+            "evidence bytes do not match digest",
+            "full",
+            Some("sensitive"),
+            "deep",
+            "before",
+            "",
+            "mismatch",
+            Some("review-tags evidence is malformed or unreadable"),
+        ),
+        (
+            "duplicate evidence",
+            "full",
+            Some("sensitive"),
+            "deep",
+            "before",
+            "",
+            "duplicate",
+            Some("review-tags evidence is malformed or unreadable"),
+        ),
+        (
+            "wrong statement",
+            "full",
+            Some("sensitive"),
+            "deep",
+            "before",
+            "",
+            "step",
+            Some("review-tags evidence is malformed or unreadable"),
+        ),
+    ] {
+        let mut f = Fixture::standard();
+        let path = format!(".adlc/changes/{ID}/ticket.json");
+        let original = std::fs::read(f.repo.0.join(&path)).unwrap();
+        let mut ticket: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        ticket["size"] = json!(ticket_size);
+        if ticket_size == "light" {
+            ticket["tests"] = json!({"required": false, "skipReason": "light change"});
+            ticket["scope"] = json!(["src.rs"]);
+            ticket["steps"] = json!(["plan", "build", "static-checks", "mutation", "review"]);
+        }
+        let ticket = ticket.to_string();
+        if ticket.as_bytes() != original {
+            f.repo.commit(&path, &ticket);
+        }
+        f.head = f
+            .repo
+            .commit(&format!(".adlc/changes/{ID}/spec.md"), CHECKS_SPEC);
+        let plan = head_covered(&f.repo.0, CHECKS_SPEC).hash();
+        let checks =
+            adlc_ticket::approval::checks_hash(&adlc_ticket::spec::parse(CHECKS_SPEC).unwrap());
+        let put = |name: &str, value: serde_json::Value| {
+            let mut evidence = put_evidence(
+                &f.repo.0,
+                ID,
+                EvidenceKind::TestOutput,
+                value.to_string().as_bytes(),
+            )
+            .unwrap();
+            evidence.name = name.into();
+            evidence
+        };
+        let size = put(
+            "run-size",
+            json!({"schema": "adlc.run-size/1", "size": closing_size}),
+        );
+        let mut tags = tag.map(|tag| put("review-tags", json!({"schema": "adlc.review-tags/1", "findings": [{"id": "R1-security-1", "tag": tag, "reason": "Synthetic finding."}]})));
+        if invalid == "digest" {
+            tags.as_mut().unwrap().digest = format!("sha256:{}", "0".repeat(64));
+        }
+        let mut steps = Vec::new();
+        if approval == "before" {
+            steps.push("plan-approval");
+        }
+        if ticket_size != "light" && omit != "test-first" {
+            steps.push("test-first");
+        }
+        steps.extend(["build", "static-checks", "mutation", "review"]);
+        if invalid == "earlier" {
+            steps.push("review");
+        }
+        if approval == "after" {
+            steps.push("plan-approval");
+        }
+        if ticket_size == "light" && tag.is_some() && omit != "test-first" {
+            steps.push("test-first");
+        }
+        if omit != "second-opinion" {
+            steps.push("second-opinion");
+        }
+        steps.push("certificate");
+        let first_review = steps.iter().position(|step| *step == "review").unwrap();
+        f.chain_steps(&steps, true, |index, st| {
+            if st.predicate.step == "plan-approval" {
+                st.subject[0].digest = subject(&f.repo.0, &f.base, None).unwrap();
+                st.predicate.evidence = plan_and_checks(plan.clone(), checks.clone());
+            }
+            if st.predicate.step == "review" {
+                st.predicate.reviewers.push(Reviewer {
+                    id: "security".into(),
+                    model: "synthetic/model".into(),
+                    confirmed: 1,
+                    dismissed: 0,
+                    needs_person: 0,
+                    follow_ups: 0,
+                });
+            }
+            if st.predicate.step == if invalid == "step" { "build" } else { "review" }
+                && (invalid != "earlier" || index == first_review)
+                && let Some(tags) = &tags
+            {
+                st.predicate.evidence.push(tags.clone());
+                if invalid == "duplicate" {
+                    st.predicate.evidence.push(tags.clone());
+                }
+            }
+            if st.predicate.step == "certificate" && closing_size != "legacy" {
+                st.predicate.evidence.push(size.clone());
+            }
+        });
+        if invalid == "mismatch" {
+            let reference = format!("refs/adlc/evidence/{}/{ID}", shard(ID));
+            let size_hex = size.digest.strip_prefix("sha256:").unwrap();
+            let tags_hex = tags
+                .as_ref()
+                .unwrap()
+                .digest
+                .strip_prefix("sha256:")
+                .unwrap();
+            let size_oid = git(
+                &f.repo.0,
+                &["rev-parse", &format!("{reference}:sha256/{size_hex}")],
+            );
+            let other_oid = String::from_utf8(git_bytes(
+                &f.repo.0,
+                &["hash-object", "-w", "--stdin"],
+                b"tampered evidence\n",
+            ))
+            .unwrap();
+            let subtree = String::from_utf8(git_bytes(
+                &f.repo.0,
+                &["mktree"],
+                format!(
+                    "100644 blob {}\t{size_hex}\n100644 blob {}\t{tags_hex}\n",
+                    size_oid.trim(),
+                    other_oid.trim()
+                )
+                .as_bytes(),
+            ))
+            .unwrap();
+            let tree = String::from_utf8(git_bytes(
+                &f.repo.0,
+                &["mktree"],
+                format!("040000 tree {}\tsha256\n", subtree.trim()).as_bytes(),
+            ))
+            .unwrap();
+            let commit = git(
+                &f.repo.0,
+                &["commit-tree", tree.trim(), "-m", "Synthetic evidence"],
+            );
+            git(&f.repo.0, &["update-ref", &reference, &commit]);
+        }
+        let report = f.report(Mode::Enforce);
+        if let Some(finding) = finding {
+            assert_eq!(report.verdict, Verdict::Fail, "{name}: {}", report.text);
+            assert!(report.text.contains(finding), "{name}: {}", report.text);
+        } else {
+            assert_eq!(report.verdict, Verdict::Pass, "{name}: {}", report.text);
+        }
+    }
 }
 
 #[test]

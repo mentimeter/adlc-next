@@ -3037,8 +3037,14 @@ fn causes(
         });
     late.into_iter()
         .map(|id| {
+            let signal = run.signals.iter().find(|signal| signal.id == id);
+            let from_review = signal.is_some_and(|signal| {
+                signal.from == Source::Chain && signal.reason.starts_with("review: ")
+            });
             let paths = match (&diff, &rules) {
-                (Some(diff), Some(rules)) => adlc_signals::paths_raising(diff, rules, id),
+                (Some(diff), Some(rules)) if !from_review => {
+                    adlc_signals::paths_raising(diff, rules, id)
+                }
                 _ => vec![],
             };
             let files = diff
@@ -3055,11 +3061,7 @@ fn causes(
                 id,
                 paths,
                 files,
-                reason: run
-                    .signals
-                    .iter()
-                    .find(|signal| signal.id == id)
-                    .map_or_else(String::new, |signal| signal.reason.clone()),
+                reason: signal.map_or_else(String::new, |signal| signal.reason.clone()),
             }
         })
         .collect()
@@ -3555,6 +3557,86 @@ pub(crate) fn planned_approval_signals(repo: &Repo, st: &RunState) -> Vec<(Strin
         .collect()
 }
 
+/// A confirmed tag in the checked review statements, including earlier review passes.
+fn review_signal(repo: &Repo, st: &RunState) -> Result<Option<Signal>, Refusal> {
+    let entries = adlc_evidence::checked_chain(&repo.top, &st.run)
+        .map_err(|e| Refusal::new("evidence", e.message, e.next))?;
+    let invalid = || {
+        Refusal::new(
+            "evidence",
+            "The review's confirmed finding tags are unreadable or invalid.",
+            "Restore the original review evidence and statement, then call done again.",
+        )
+    };
+    let mut signal = None;
+    for (_, bytes) in entries {
+        let statement: adlc_evidence::Statement =
+            serde_json::from_slice(&bytes).map_err(failure)?;
+        if !matches!(
+            statement.predicate.step.as_str(),
+            "review" | "second-opinion"
+        ) {
+            continue;
+        }
+        let mut entries = statement
+            .predicate
+            .evidence
+            .iter()
+            .filter(|entry| entry.name == adlc_evidence::review_tags::REVIEW_TAGS_EVIDENCE);
+        let Some(entry) = entries.next() else {
+            continue;
+        };
+        if entries.next().is_some() {
+            return Err(invalid());
+        }
+        let bytes = adlc_evidence::read_evidence(&repo.top, &st.run, entry)
+            .map_err(|_| invalid())?
+            .ok_or_else(invalid)?;
+        let tags: adlc_evidence::review_tags::ReviewTagsEvidence =
+            serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+        if tags.shape_problem().is_some() {
+            return Err(invalid());
+        }
+        let finding = &tags.findings[0];
+        signal.get_or_insert_with(|| Signal {
+            id: SignalId::SensitiveCode,
+            from: Source::Chain,
+            reason: format!("review: {} {}", finding.id, finding.reason),
+        });
+    }
+    Ok(signal)
+}
+
+/// A review tag adds planning checks, but does not make the checked build stale.
+fn reschedule_review_signal(
+    recorded: &[String],
+    open: usize,
+    derived: &[String],
+    rebuild: bool,
+    review_signal_added: bool,
+) -> Vec<String> {
+    if !review_signal_added || rebuild || !recorded.iter().take(open + 1).any(|id| id == "build") {
+        return adlc_signals::steps::reschedule_with_build(recorded, open, derived, rebuild);
+    }
+    let added: Vec<String> = derived
+        .iter()
+        .filter(|step| {
+            matches!(step.as_str(), "plan-approval" | "premortem") && !recorded.contains(step)
+        })
+        .cloned()
+        .collect();
+    let without_added: Vec<String> = derived
+        .iter()
+        .filter(|step| !added.contains(step))
+        .cloned()
+        .collect();
+    let mut steps =
+        adlc_signals::steps::reschedule_with_build(recorded, open, &without_added, false);
+    let boundary = open.saturating_add(1).min(steps.len());
+    steps.splice(boundary..boundary, added);
+    steps
+}
+
 pub(crate) fn after_with_eval(
     repo: &Repo,
     st: &mut RunState,
@@ -3690,6 +3772,26 @@ pub(crate) fn after_with_eval(
         added.push(existing_test_signal());
     }
     let earlier: Vec<SignalId> = run.signals.iter().map(|signal| signal.id).collect();
+    let review_signal = if matches!(step, "review" | "second-opinion") {
+        review_signal(repo, st)?
+    } else {
+        None
+    };
+    let review_signal_added =
+        review_signal.is_some() && !run.signals.contains(SignalId::SensitiveCode);
+    let has_review_reason = run.signals.iter().any(|signal| {
+        signal.id == SignalId::SensitiveCode
+            && signal.from == Source::Chain
+            && signal.reason.starts_with("review: ")
+    });
+    // `Chain` normally yields to a diff source. Keep the more specific signed-review
+    // reason on later checks and retries instead of replacing it with a path reason.
+    if review_signal_added || has_review_reason {
+        added.retain(|signal| signal.id != SignalId::SensitiveCode);
+    }
+    if let Some(signal) = review_signal {
+        added.insert(0, signal);
+    }
     run.signals.merge(added);
     run.signals.merge_chain(
         adlc_evidence::chain_signals(&repo.top, &st.run)
@@ -3820,11 +3922,12 @@ pub(crate) fn after_with_eval(
             "Restore a step table that can run build, static-checks and mutation, then call done.",
         ));
     }
-    run.derived.steps = adlc_signals::steps::reschedule_with_build(
+    run.derived.steps = reschedule_review_signal(
         &run.derived.steps,
         st.open,
         &derived.steps,
         rebuild,
+        review_signal_added,
     );
     if skip_current_reviews(repo, st, &dir, &mut run.derived.steps)? {
         run.derived.steps = adlc_signals::steps::reschedule_with_build(
@@ -4580,6 +4683,122 @@ mod planted_tests {
                 );
                 assert_eq!(&retried[6..], ids(&["review"]), "{name}: retry schedule");
             }
+            if ["both-current", "build-stale"].contains(&name) {
+                let record = json!({"schema":"adlc.review-tags/1", "findings":[{
+                    "id":"R1-correctness-1", "tag":"contract", "reason":"A public behavior changed."
+                }]});
+                let mut evidence = adlc_evidence::put_evidence(
+                    &repo.0,
+                    run,
+                    adlc_evidence::EvidenceKind::TestOutput,
+                    record.to_string().as_bytes(),
+                )
+                .unwrap();
+                evidence.name = adlc_evidence::review_tags::REVIEW_TAGS_EVIDENCE.into();
+                let tagged_step = if name == "both-current" {
+                    "review"
+                } else {
+                    "second-opinion"
+                };
+                let mut tagged = statement(tagged_step, &after, adlc_evidence::StepResult::Pass);
+                tagged.predicate.evidence.push(evidence);
+                adlc_evidence::append_local(&repo.0, run, tagged, &adlc_evidence::Signer::Unsigned)
+                    .unwrap();
+                adlc_evidence::append_local(
+                    &repo.0,
+                    run,
+                    statement("review", &after, adlc_evidence::StepResult::Pass),
+                    &adlc_evidence::Signer::Unsigned,
+                )
+                .unwrap();
+                let signal = review_signal(&discovered, &st).unwrap().unwrap();
+                assert_eq!(signal.from, Source::Chain);
+                assert_eq!(
+                    signal.reason,
+                    "review: R1-correctness-1 A public behavior changed."
+                );
+            }
+        }
+
+        // A review tag adds late requirements without making a current build stale. A newly
+        // required test-first still needs its proof and therefore a later build.
+        let ids = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        for (name, recorded, derived, force, expected) in [
+            (
+                "late planning only",
+                vec!["plan", "build", "static-checks", "review", "pull-request"],
+                vec![
+                    "plan",
+                    "plan-approval",
+                    "premortem",
+                    "build",
+                    "static-checks",
+                    "review",
+                    "second-opinion",
+                    "pull-request",
+                ],
+                false,
+                vec![
+                    "plan-approval",
+                    "premortem",
+                    "second-opinion",
+                    "pull-request",
+                ],
+            ),
+            (
+                "light behavior needs proof",
+                vec!["plan", "build", "static-checks", "review", "pull-request"],
+                vec![
+                    "plan",
+                    "plan-approval",
+                    "premortem",
+                    "test-first",
+                    "build",
+                    "static-checks",
+                    "review",
+                    "second-opinion",
+                    "pull-request",
+                ],
+                false,
+                vec![
+                    "plan-approval",
+                    "premortem",
+                    "test-first",
+                    "build",
+                    "static-checks",
+                    "review",
+                    "second-opinion",
+                    "pull-request",
+                ],
+            ),
+            (
+                "review fix needs checks",
+                vec!["plan", "build", "static-checks", "review", "pull-request"],
+                vec![
+                    "plan",
+                    "plan-approval",
+                    "premortem",
+                    "build",
+                    "static-checks",
+                    "review",
+                    "second-opinion",
+                    "pull-request",
+                ],
+                true,
+                vec![
+                    "plan-approval",
+                    "premortem",
+                    "build",
+                    "static-checks",
+                    "review",
+                    "second-opinion",
+                    "pull-request",
+                ],
+            ),
+        ] {
+            let scheduled =
+                reschedule_review_signal(&ids(&recorded), 3, &ids(&derived), force, true);
+            assert_eq!(&scheduled[4..], ids(&expected), "{name}");
         }
     }
 

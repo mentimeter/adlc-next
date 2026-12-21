@@ -1935,6 +1935,7 @@ fn settle(
             Some(decision.reason.clone()),
         );
     }
+    record_review_tags(ctx, state, findings, &decisions)?;
     // Record the verdict for each merged source too, so each reviewer's own
     // finding id keeps its verdict.
     let copies = decisions
@@ -2357,6 +2358,91 @@ fn review_eval(ctx: &StepContext, state: &mut State) -> Result<Action> {
         ),
     )
 }
+/// Keep confirmed tags across review rounds in one content-addressed evidence record.
+fn record_review_tags(
+    ctx: &StepContext,
+    state: &mut State,
+    findings: &[Finding],
+    decisions: &[verify::Decision],
+) -> Result<()> {
+    use adlc_evidence::review_tags::{
+        ConfirmedReviewTag, MAX_REVIEW_TAG_REASON_CHARS, REVIEW_TAGS_EVIDENCE, REVIEW_TAGS_SCHEMA,
+        ReviewTagsEvidence,
+    };
+    let mut entries = if let Some(reference) = state
+        .evidence
+        .iter()
+        .find(|e| e.name == REVIEW_TAGS_EVIDENCE)
+    {
+        let bytes = adlc_evidence::read_evidence(ctx.top, ctx.run, reference)
+            .map_err(|e| e.to_string())?
+            .ok_or(
+                "Cannot read the review tags evidence. Restore the evidence ref, then retry done.",
+            )?;
+        let record: ReviewTagsEvidence = serde_json::from_slice(&bytes).map_err(
+            |_| "Invalid review tags evidence. Restore the evidence ref, then retry done.",
+        )?;
+        if record.shape_problem().is_some() {
+            return Err(
+                "Invalid review tags evidence. Restore the evidence ref, then retry done.".into(),
+            );
+        }
+        record.findings
+    } else {
+        Vec::new()
+    };
+    for finding in findings {
+        let Some(tag) = finding.tag else { continue };
+        // An overturned dismissal is sent to the fixer, but the verifier did not confirm it.
+        if !decisions.iter().any(|d| {
+            d.id == finding.id && d.verdict == Verdict::Confirmed && d.provider_check.is_none()
+        }) {
+            continue;
+        }
+        let clean = crate::scrub::evidence_text(&finding.text);
+        let mut words = Vec::new();
+        for word in clean.split_whitespace() {
+            words.push(word);
+            if word
+                .chars()
+                .last()
+                .is_some_and(|ch| matches!(ch, '.' | '!' | '?'))
+            {
+                break;
+            }
+        }
+        let reason: String = words
+            .join(" ")
+            .chars()
+            .take(MAX_REVIEW_TAG_REASON_CHARS)
+            .collect();
+        entries.push(ConfirmedReviewTag {
+            id: finding.id.clone(),
+            tag,
+            reason,
+        });
+    }
+    if entries.is_empty() {
+        return Ok(());
+    }
+    let mut record = ReviewTagsEvidence {
+        schema: REVIEW_TAGS_SCHEMA.into(),
+        findings: entries,
+    };
+    let bytes = record.bounded_bytes().map_err(str::to_string)?;
+    let mut reference = adlc_evidence::put_evidence(
+        ctx.top,
+        ctx.run,
+        adlc_evidence::EvidenceKind::TestOutput,
+        &bytes,
+    )
+    .map_err(|e| e.to_string())?;
+    reference.name = REVIEW_TAGS_EVIDENCE.into();
+    state.evidence.retain(|e| e.name != REVIEW_TAGS_EVIDENCE);
+    add_evidence(state, reference);
+    Ok(())
+}
+
 fn add_evidence(state: &mut State, evidence: adlc_evidence::EvidenceRef) {
     if !state.evidence.contains(&evidence) {
         state.evidence.push(evidence);

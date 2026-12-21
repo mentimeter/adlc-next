@@ -30,6 +30,7 @@ mod refs;
 mod remote;
 pub mod resolution;
 mod retroactive;
+pub mod review_tags;
 pub mod run_data;
 pub mod run_folder;
 mod scrub;

@@ -721,6 +721,55 @@ pub(crate) fn check(
             ));
         }
     }
+    // Review records confirmed tags before the newly raised signal reaches later statements.
+    // Keep this evidence across the whole chain, including earlier review rounds.
+    let mut review_raised = false;
+    for statement in &statements {
+        let name = adlc_evidence::review_tags::REVIEW_TAGS_EVIDENCE;
+        if !statement
+            .predicate
+            .evidence
+            .iter()
+            .any(|entry| entry.name == name)
+        {
+            continue;
+        }
+        let refs: Vec<_> = statement
+            .predicate
+            .evidence
+            .iter()
+            .filter(|entry| entry.name == name)
+            .collect();
+        let valid = if let [entry] = refs.as_slice()
+            && matches!(statement.predicate.step.as_str(), "review" | "second-opinion")
+            // Copy the evidence ref into the isolated view and reject oversized or non-regular
+            // blobs before the shared reader loads and checks the signed reference.
+            && evidence_blob(reader, top, id, statement, name).is_some()
+        {
+            adlc_evidence::read_evidence(top, id, entry)
+                .ok()
+                .flatten()
+                .and_then(|bytes| {
+                    serde_json::from_slice::<adlc_evidence::review_tags::ReviewTagsEvidence>(&bytes)
+                        .ok()
+                })
+                .is_some_and(|record| record.shape_problem().is_none())
+        } else {
+            false
+        };
+        if valid {
+            review_raised = true;
+        } else {
+            findings.push("The review-tags evidence is malformed or unreadable; publish the original signed review statement and evidence, then retry verify.".into());
+        }
+    }
+    if review_raised {
+        signals.merge([Signal {
+            id: SignalId::SensitiveCode,
+            from: Source::Chain,
+            reason: "Confirmed tagged review finding".into(),
+        }]);
+    }
     // The object is also a claim, even if its signal was removed from the ticket.
     if ticket.get("retroactive").is_some() {
         signals.merge([Signal {
@@ -1190,6 +1239,7 @@ pub(crate) fn check(
                         .as_str()
                         .and_then(adlc_ticket::canonical_size)
                         != Some("light")
+                        || review_raised
                         || statements[..index]
                             .iter()
                             .any(|s| s.predicate.step == "build"))
