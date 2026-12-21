@@ -1192,6 +1192,7 @@ fn behavior(file: &FileChange, repo: &RepoRules) -> Behavior {
     if paths().all(|path| {
         repo.is_story(path)
             || repo.is_listed_non_production(path)
+            || repo.is_verification(path)
             || (non_production::test_support(path) && !non_production::test_file(path))
     }) {
         return Behavior::None;

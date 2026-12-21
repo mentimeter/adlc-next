@@ -2338,6 +2338,7 @@ them as below. Other signals, such as `trust-root-change`, still apply to them.
 | Change | `behavior-change` |
 |---|---|
 | A story of the `storybook` pack (§11.2) | None |
+| A verification file of a pack practice (§11.2, "Proof files and the inventory") | None |
 | A test support file of a built-in pack | None |
 | A path that the repository lists under `signals.behavior-change.nonProduction` | None |
 | A pack test file that is added or edited, where no added line holds a focus or skip marker | None |
@@ -2358,6 +2359,18 @@ Stories:
   pack on and both glob lists match it. So a branch can narrow the stories, but never add one.
 - A path under a `.storybook` folder is Storybook config. It is never a story, so it stays code.
 - An organisation policy does not turn the pack on or off for this rule.
+
+Verification files:
+
+- A **verification file** is a path that a `files.paths` or `files.registries` glob of a practice of an active external
+  pack matches (§11.2, "Proof files and the inventory"). It raises no `behavior-change`. It is not a production line
+  for `wide-change`, and mutation skips it.
+- The rule reads the packs of the run base and the packs at the head. A path is a verification file only when both
+  reads match it. So a branch can narrow the proof files, but never add one. A pack that the core cannot read gives
+  none, so the files stay code.
+- A deleted verification file still raises `removal`, as any deleted code file does.
+- The gate does not read the packs of the run base, so it counts these files as code (§10).
+- The vectors are the `proofGlobs` lines of [`rules.jsonl`](../conformance/vectors/signals/rules.jsonl).
 
 Test support files:
 
@@ -2683,14 +2696,14 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `design-loop` | Builds, shows a preview, takes tweaks, repeats | The owner says it looks right | Not built yet. `ui-change` |
 | `test-first` | Writes the failing test | The test command fails, no output line says a fixture did not run, format checks pass on changed tests, and opted-in static checks report no errors on them except those the pack allows; then the core locks the ticket | `behavior-change` except a light change; see also `test-first` after `build` |
 | `base-proof` | Calls `done`; repairs tests only if proof is refused | The base passes, then fails with the branch's changed tests, or the approved config-only exception applies; then the core locks the ticket | `retroactive`; replaces `test-first` |
-| `build` | Changes the code; records how it covered each premortem item | No changed image or recording file that the plan does not name; the premortem cover record is valid; the test command and every done-when check pass; the core checks that the tests of test-first ran (§11.1) | Any signal |
+| `build` | Changes the code; records how it covered each premortem item | No changed image or recording file that the plan does not name; the premortem cover record is valid; the test command and every done-when check pass; the core checks that the tests of test-first ran (§11.1); the changed proof files match the approved records of each practice that has `files` and a `plan` section (§11.2, "Proof files and the inventory") | Any signal |
 | `static-checks` | Nothing | The language packs' static checks, the repository checks (§11.1), adlc-lint and the checks of the active `storybook` pack (§11.2); a marked shipped check that passed beside build's tests on the same files is reused (§11.1); after a pass, the active `visual-check` pack records its statement | Always |
 | `removal-check` | Deletes or rewrites new tests of removed behavior | No added test line uses a removed name or file, unless its test asserts the absence | `removal` |
 | `advisory-check` | Nothing | Known advisories of the dependency versions that the change adds (§5); critical and high ones refuse | `dependency-change` |
 | `mutation` | Strengthens tests that mutants survive | New tests pass lint; changed files pass static checks and lint; no surviving mutant on the changed lines, or each one is explained, for at most 10 mutants | `behavior-change`, including `base-proof` runs |
 | `review` | Dispatches the harness reviewers, then the verifier, the dismissal check or the fixer; commits their allowed changes | Validates reviewer answers; a verifier confirms or dismisses each finding; a dismissal check upholds or rejects each dismissal | `light` and higher levels add `security`; signals can add reviewers |
 | `second-opinion` | Dispatches the `reviewer.second-opinion` subagent, then the verifier, the dismissal check or the fixer; commits their allowed changes | A model of a third family reviews; on a harness without `subagents` it does not run, and the statement says so | By signal |
-| `measure` | Nothing | The measurement of each practice that the run raised and that has a `measure` section: the command runs on the run base and on the change, and the verdict must be `pass` (§11.2, "The `measure` step") | A practice signal whose pack has `measure` |
+| `measure` | Nothing | The measurement of each practice that the run raised and that has a `measure` section: the command runs on the run base and on the change, and the verdict must be `pass` (§11.2, "The `measure` step"); the proof files first match the approved records (§11.2, "Proof files and the inventory") | A practice signal whose pack has `measure` |
 | `certificate` | Nothing. The core's closing action, not an agent step | Writes and signs the final statement, pushes the refs and the run's branch unless it is origin's default branch (§9.3) | Always (a minimal one with no signals) |
 | `pull-request` | Writes the title and the description by the guide file, checks the description with `done`, and opens the pull request with the body file | An open pull request at the certified commit has a description that passes the structure rules, and a title that matches the repository's title pattern; the tool never merges | Unless personal `pullRequest.hold` is true. After a held finish, also when the owner releases the hold (see "`pull-request`: a held pull request") |
 
@@ -6363,9 +6376,10 @@ of the switched build are pinned by `switched_workers_decide_the_same_verdicts_a
   [test module](#inline-test-modules). The rest of the file is mutated as usual.
 - **Generated files.** The core does not mutate a changed file that counts as generated under §5. `result.json` lists
   it under `skipped` with reason `generated`.
-- **Stories and test support files.** The core does not mutate a story or a test support file (§5, "Paths that change
-  no behavior"). It reads the stories from the config of the run base. `result.json` lists each such file under
-  `skipped` with reason `story` or `test support`.
+- **Stories, test support files and verification files.** The core does not mutate a story, a test support file or a
+  verification file of a pack practice (§5, "Paths that change no behavior"). It reads the stories from the config of
+  the run base. `result.json` lists each such file under `skipped` with reason `story`, `test support` or
+  `verification file`.
 - **Test files that code uses.** A path that `testFiles` match can hold code that other code imports. The core does not
   mutate that file either, so no mutant checks its code. `result.json` lists it under `skipped` with reason `test file
   that code uses` and with `usedBy`, the first code file that uses it, in path order.
@@ -27725,9 +27739,11 @@ The keys of `when` are:
 |---|---|
 | `paths` | Globs of the files that hold the proof. |
 | `registries` | Globs of the files that wire proof files together. |
+| `inventory` | A command that lists every item of the proof with a digest. A list of 1 to 16 words, as `measure.command`. The core runs it without a shell. It needs a `plan` section. |
 
 `files` needs `paths` or `registries`, and a `measure` or a `plan` section. The base side of a measurement gets the head's version
-of every changed file that matches `paths` or `registries`. `files.inventory` is a later key.
+of every changed file that matches `paths` or `registries`. The files are verification files, and the core reconciles
+them with the approved records (see "Proof files and the inventory").
 
 **The `plan` section.** It names the section of the spec that holds the practice's records (§4, "Practice sections").
 
@@ -27758,6 +27774,72 @@ verdict").
 | `at` | Only `after-review`, which is the default. |
 
 An unknown key, and `gate` and `mode`, refuse the pack. A `targets` entry with `judge` refuses it too.
+
+#### Proof files and the inventory
+
+A practice with `files` names the files that hold its proof. They are **verification files**:
+
+- They raise no `behavior-change`, they are not mutated and they are not production lines for `wide-change` (§5,
+  "Paths that change no behavior"). Other signals, such as `trust-root-change`, still apply to them.
+- A file that matches `files.registries` is a registry, also when `files.paths` matches it. The other files are the
+  files of the plan.
+
+A practice that has `files` and a `plan` section has approved records. The core reconciles the changed files with them.
+It reads the records again at the moment of use and refuses a file set that does not match the approved section (§4,
+"Practice sections", "At the moment of use").
+
+Without `files.inventory`:
+
+- Every file that the run added, changed or deleted under `files.paths` is the `path` of a record. A registry may
+  change with no record.
+- A `create` record has its file added, an `update` record has its file changed, and a `delete` record has its file
+  deleted. A record with another action names no file.
+
+With `files.inventory`, both rules above apply, and the core also runs the command on a plain export of the run base,
+without the overlay of a measurement, and on the head tree. Each run writes the file in the variable
+`ADLC_INVENTORY_OUT`. The variable `ADLC_INVENTORY_SIDE` is `base` or `head`.
+
+```json
+{ "schema": "adlc.inventory/1",
+  "items": [ { "id": "scenario:halting", "path": "evals/scenarios/halting.ts", "digest": "sha256:…" } ] }
+```
+
+- The file holds the keys `schema` and `items`, and no other. At most 4 MiB and 20000 items.
+- An item holds `id`, `path` and `digest`, and no other key. The `id` is 1 to 128 characters, with no space, no control
+  character, no backtick and no `|`, and it is unique. The `path` is 1 to 512 characters. The `digest` is `sha256:` and
+  64 lower-case hex digits. The repository chooses the ids: an item is a scenario, a metric of a scenario in a batch, or
+  anything else whose silent change would weaken the proof.
+- An item **differs** when it is on one side only, or its path or digest differs.
+- Every item that differs is covered: a record has its `id` as `target`, or its `path` as the item's path. Else the run
+  is refused with the item and the fix.
+- Each record that names an item agrees with the table:
+
+| Action | Run base | Head |
+|---|---|---|
+| `create` | No item with the target's id | The item is there |
+| `update` | The item is there | The item is there, with another digest |
+| `delete` | The item is there | No item |
+| `reuse` | When the target is an item id on either side: the item is there | The same item, with the same digest. Its path is not compared: a moved file with the same content is the same item |
+
+A `reuse` target that is no item id on either side, such as a batch name that only the measurement command knows, is
+not checked. A record with another action is not checked.
+
+The core runs the command with its own environment and the two variables above, and a time limit of 600 seconds for each
+side. The command must not change a tracked file. A command that does not start, fails, times out, changes a tracked
+file or writes a file that breaks these rules refuses the check. The refusal names the command and the side. The
+harness that runs the command and the measurement should be a trust root (`signals.trust-root-change.paths`), so that a
+change to it needs a plan approval and a second opinion.
+
+**When it runs.** The reconciliation runs at `build` when `done` is called and the checks of the step pass. A build after
+review runs it too, so the change of a fixer is reconciled. A practice whose records the approved plan lacks, because
+its signal is new, is reconciled after its amendment (§5, "A late practice"). The `measure` step runs it again before it
+measures, so a change after `build` cannot reach the measurement. A refusal says to bring the files in line with the
+records. The plan is approved, so a record cannot change at that point. The builder calls `done` with `reason` when the
+plan must change, and the core asks the owner. The gate does not run this check.
+
+The vectors are [`file-reconcile.jsonl`](../conformance/vectors/packs/file-reconcile.jsonl), for each row of the table,
+the file rules and the inventory file. The engine test is `a_build_that_the_approved_records_do_not_cover_is_refused`
+in [`signals.rs`](../crates/adlc-core/tests/it/signals.rs).
 
 #### The measurement report
 
@@ -27794,7 +27876,8 @@ measurement compares with has changed, so the step runs again after the move. An
 
 For one practice the core does this:
 
-1. It needs a clean working tree at `HEAD`. Else it refuses `done` as the other steps do.
+1. It needs a clean working tree at `HEAD`. Else it refuses `done` as the other steps do. It then reconciles the proof
+   files with the approved records (§11.2, "Proof files and the inventory") and refuses `done` when they do not match.
 2. It lists the files that differ between the run base and `HEAD`. The targets of the run are the `run` lists of the
    `targets` entries that a changed path matches. With no target the
    verdict is `pass` with the reason `nothing to measure`. The command does not run. The record and the statement hold

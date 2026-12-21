@@ -13,6 +13,29 @@ pub(crate) fn rules_at(top: &Path, base: Option<&str>) -> Vec<practice::Rule> {
         .unwrap_or_default()
 }
 
+/// The globs of the proof files and the registries of every practice of every active external
+/// pack of the config at `base`. A base whose packs the core cannot read gives none, so the
+/// proof files stay code and get every check.
+pub(crate) fn proof_globs(top: &Path, base: Option<&str>) -> Vec<String> {
+    let Ok(choice) = super::rule_packs_at(top, base) else {
+        return Vec::new();
+    };
+    let mut globs: Vec<String> = choice
+        .external
+        .iter()
+        .filter_map(|external| match &external.state {
+            Loaded::Active(pack) => Some(pack),
+            _ => None,
+        })
+        .flat_map(|pack| &pack.practices)
+        .filter_map(|practice| practice.files.as_ref())
+        .flat_map(|files| files.paths.iter().chain(&files.registries).cloned())
+        .collect();
+    globs.sort();
+    globs.dedup();
+    globs
+}
+
 /// `<pack id>/<practice id>` of every practice of an active external pack at `base`, sorted.
 pub(crate) fn declared(top: &Path, base: Option<&str>) -> Vec<String> {
     let mut names: Vec<String> = rules_at(top, base)

@@ -686,6 +686,54 @@ fn measure_check_problems(
     problems
 }
 
+/// The records of the active practices that the approved plan covers: the practices whose spec
+/// section exists. Every such practice needs an entry that renders to its section, so a deleted
+/// or emptied `practices.json` is a problem and never a way to skip a check. A practice that the
+/// plan lacks, because its signal is new, is left out.
+pub(crate) fn read_approved(
+    top: &Path,
+    folder: &str,
+    state_dir: &Path,
+    base: Option<&str>,
+) -> Result<Vec<Checked>, Vec<Problem>> {
+    let checked = read(top, folder, state_dir, base, Need::WhatExists)?;
+    let active = active(top, state_dir, base).map_err(|refusal| {
+        vec![Problem {
+            file: "spec.md",
+            line: None,
+            message: refusal.message,
+            next: refusal.next,
+        }]
+    })?;
+    let Some(spec) = std::fs::read_to_string(top.join(format!(".adlc/changes/{folder}/spec.md")))
+        .ok()
+        .and_then(|text| adlc_ticket::spec::parse(&text).ok())
+    else {
+        return Ok(checked);
+    };
+    let missing: Vec<&str> = active
+        .iter()
+        .filter(|practice| {
+            spec.practice_sections()
+                .iter()
+                .any(|section| section.heading.eq_ignore_ascii_case(&practice.plan.heading))
+                && !checked.iter().any(|done| done.practice.id == practice.id)
+        })
+        .map(|practice| practice.id.as_str())
+        .collect();
+    if missing.is_empty() {
+        Ok(checked)
+    } else {
+        Err(vec![problem(
+            format!(
+                "The approved spec has a section for practice `{}`, and {FILE} has no entry for it.",
+                missing.join("`, `")
+            ),
+            "Restore practices.json as it was when the owner approved the plan, then call done.",
+        )])
+    }
+}
+
 /// The problems of the plan's practice records: none when there is nothing to check or all is
 /// right. It runs at `plan`, `questions` and `plan-approval`, and before each step that reads
 /// the plan.

@@ -690,6 +690,7 @@ mod tests {
                 frozen_base: None,
                 built_tree: None,
                 retroactive: None,
+                verification: Vec::new(),
             };
             let plan = Plan {
                 tree: "a".repeat(40),

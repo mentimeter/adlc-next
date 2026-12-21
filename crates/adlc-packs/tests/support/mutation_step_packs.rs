@@ -206,6 +206,7 @@ impl Scenario {
             frozen_base: None,
             built_tree: None,
             retroactive: None,
+            verification: Vec::new(),
         }
     }
     fn check(&self, mixed: bool) -> Verdict {
@@ -3201,6 +3202,7 @@ fn the_mutation_baseline_runs_the_selected_scopes_when_ci_runs_the_broad_tests()
             frozen_base: None,
             built_tree: None,
             retroactive: None,
+            verification: Vec::new(),
         };
         // Both packages and the committed run folder changed.
         let before = json!({"files":[

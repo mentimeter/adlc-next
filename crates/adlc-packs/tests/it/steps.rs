@@ -249,6 +249,7 @@ impl Scenario {
             frozen_base: None,
             built_tree: None,
             retroactive: None,
+            verification: Vec::new(),
         }
     }
     /// A spec with two outcomes. A check that starts with `pull-request:` is an evidence

@@ -1305,11 +1305,17 @@ fn is_test(packs: &[Pack], file: &str) -> bool {
 /// The signal rules of the run base's config, for the paths that are no production code
 /// (contract §5, "Paths that change no behavior"). When the config cannot be read, no file is a
 /// story, so story files are mutated as code.
-fn non_production_rules(top: &Path, base: &str) -> adlc_signals::RepoRules {
-    crate::team_rules::base_text(top, base, ".adlc/config.json")
+fn non_production_rules(
+    top: &Path,
+    base: &str,
+    verification: &[String],
+) -> adlc_signals::RepoRules {
+    let mut rules = crate::team_rules::base_text(top, base, ".adlc/config.json")
         .ok()
         .and_then(|text| adlc_signals::RepoRules::from_config_json(text.as_deref()).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    rules.verification.push(verification.to_vec());
+    rules
 }
 
 /// Whether the changed file `file` is code that mutation mutates: a pack owns it, and it is
@@ -2069,6 +2075,7 @@ pub fn survivors(top: &Path, run: &str, folder: &str, state: &Path) -> Option<(S
         frozen_base: None,
         built_tree: None,
         retroactive: None,
+        verification: Vec::new(),
     };
     let survivors = unexplained(&ctx, &result).ok()?;
     if survivors.is_empty() {
@@ -3383,7 +3390,7 @@ pub(crate) fn generate<'p, E>(
 ) -> Result<Result<Generated, (&'p Pack, E)>, PackError> {
     let paths = changed.paths.clone();
     let marked = adlc_signals::generated_paths(ctx.top, base, &paths);
-    let support = non_production_rules(ctx.top, base);
+    let support = non_production_rules(ctx.top, base, &ctx.verification);
     let lines = lines_to_mutate(ctx, packs, changed, &paths, &marked, &support)?;
     let mut generated = Generated::default();
     // A test file that code uses can hold code that no mutant checks.
@@ -3404,6 +3411,8 @@ pub(crate) fn generate<'p, E>(
             Some(json!({"file":file,"reason":"generated"}))
         } else if support.is_story(file) {
             Some(json!({"file":file,"reason":"story"}))
+        } else if support.is_verification(file) {
+            Some(json!({"file":file,"reason":"verification file"}))
         } else if adlc_signals::test_support(file) {
             Some(json!({"file":file,"reason":"test support"}))
         } else {

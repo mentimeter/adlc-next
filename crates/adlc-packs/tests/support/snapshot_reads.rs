@@ -100,6 +100,7 @@ impl Scenario {
             frozen_base: None,
             built_tree: None,
             retroactive: None,
+            verification: Vec::new(),
         }
     }
 }

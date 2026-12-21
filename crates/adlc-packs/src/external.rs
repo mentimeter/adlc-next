@@ -134,8 +134,12 @@ pub const FILE_ACTIONS: [&str; 4] = ["create", "reuse", "update", "delete"];
 pub struct Files {
     /// Globs of the files that hold the proof.
     pub paths: Vec<String>,
-    /// Globs of the files that wire proof files together. They may change freely.
+    /// Globs of the files that wire proof files together. They may change freely, but a run
+    /// that has an inventory command still covers each item that they add or change.
     pub registries: Vec<String>,
+    /// The command line that lists every item of the proof with a digest. The core runs it
+    /// without a shell, on the run base and on the head tree.
+    pub inventory: Option<String>,
 }
 
 /// One `measure.targets` entry: a changed path that matches `paths` adds the `run` targets.
@@ -530,12 +534,9 @@ fn parse_files(id: &str, value: &Value) -> Result<Files, String> {
     let object = value
         .as_object()
         .ok_or_else(|| format!("Practice `{id}` files must be an object."))?;
-    if let Some(key) = object.keys().find(|key| key.as_str() == "inventory") {
-        return Err(later(id, &format!("files.{key}")));
-    }
     only_keys(
         object,
-        &["paths", "registries"],
+        &["paths", "registries", "inventory"],
         &format!("practices[{id}].files."),
     )?;
     let what = |key: &str| format!("Practice `{id}` files.{key}");
@@ -546,14 +547,22 @@ fn parse_files(id: &str, value: &Value) -> Result<Files, String> {
             "Practice `{id}` files needs paths or registries. Add one, or remove files."
         ));
     }
-    Ok(Files { paths, registries })
+    let inventory = object
+        .get("inventory")
+        .map(|value| command_line(id, "files.inventory", Some(value)))
+        .transpose()?;
+    Ok(Files {
+        paths,
+        registries,
+        inventory,
+    })
 }
 
 /// A `measure.command` list as one command line that `command::run` reads word by word.
-fn command_line(id: &str, value: Option<&Value>) -> Result<String, String> {
+fn command_line(id: &str, key: &str, value: Option<&Value>) -> Result<String, String> {
     let fault = || {
         format!(
-            "Practice `{id}` measure.command must be a list of 1 to 16 words. Each word is 1 to 200 characters on one line, without `'`."
+            "Practice `{id}` {key} must be a list of 1 to 16 words. Each word is 1 to 200 characters on one line, without `'`."
         )
     };
     let list = value
@@ -609,7 +618,7 @@ fn parse_measure(id: &str, value: &Value) -> Result<Measure, String> {
             "Practice `{id}` measure.at must be `after-review`. This version of adlc-next cannot run a measurement at another point."
         ));
     }
-    let command = command_line(id, object.get("command"))?;
+    let command = command_line(id, "measure.command", object.get("command"))?;
     let rules = adlc_evidence::measure::Rules::parse(value)
         .map_err(|error| format!("Practice `{id}` measure: {error}"))?;
     let mut targets = Vec::new();
@@ -909,6 +918,15 @@ fn parse_practices(
         if files.is_some() && measure.is_none() && plan.is_none() {
             return Err(format!(
                 "Practice `{id}` has `files` and neither `measure` nor `plan`. Add one of them, or remove files."
+            ));
+        }
+        if files
+            .as_ref()
+            .is_some_and(|files| files.inventory.is_some())
+            && plan.is_none()
+        {
+            return Err(format!(
+                "Practice `{id}` has `files.inventory` and no `plan`. The inventory is compared with the plan's records. Add `plan`, or remove the inventory."
             ));
         }
         let when = fields

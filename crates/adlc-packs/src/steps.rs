@@ -56,6 +56,9 @@ pub struct Ctx<'a> {
     pub built_tree: Option<String>,
     /// Starting head and intent source from the core's sealed ticket.
     pub retroactive: Option<Retroactive>,
+    /// The proof file and registry globs of the practices of the run base's packs. Mutation
+    /// does not mutate these files (contract §5, "Paths that change no behavior").
+    pub verification: Vec<String>,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub enum Verdict {

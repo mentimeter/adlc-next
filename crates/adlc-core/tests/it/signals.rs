@@ -1610,13 +1610,16 @@ const EVIDENCE_SECTION: &str = "## Evidence
 |---|---|---|---|---|---|
 | E1 | 1 | create | `scenario:new` | `evals/proof.txt` | Rows export. |
 | E2 | 2 | reuse | `batch:core` | | |
+| E3 | 2 | delete | `scenario:gone` | `evals/old.txt` | Reason: Replaced by E1. |
 ";
 
 fn evidence_records() -> String {
     json!({"schema": "adlc.practices/1", "practices": [{"id": "sample/proof", "records": [
         {"id": "E1", "outcome": 1, "action": "create", "target": "scenario:new",
          "path": "evals/proof.txt", "expect": "Rows export."},
-        {"id": "E2", "outcome": 2, "action": "reuse", "target": "batch:core"}
+        {"id": "E2", "outcome": 2, "action": "reuse", "target": "batch:core"},
+        {"id": "E3", "outcome": 2, "action": "delete", "target": "scenario:gone",
+         "path": "evals/old.txt", "reason": "Replaced by E1."}
     ]}]})
     .to_string()
 }
@@ -1954,6 +1957,177 @@ fn a_practice_that_the_build_raises_reopens_the_plan_approval_for_its_records() 
         "pass",
         "{done}"
     );
+}
+
+/// An inventory command that lists each file under `evals/` as an item. The ids of the
+/// planned files are the targets of the records.
+const INVENTORY_SCRIPT: &str = r#"out='{"schema":"adlc.inventory/1","items":['
+sep=''
+for f in $(find evals -type f | sort); do
+  case "$f" in
+    evals/proof.txt) id=scenario:new ;;
+    evals/old.txt) id=scenario:gone ;;
+    *) id="file:$f" ;;
+  esac
+  d=$(shasum -a 256 "$f" | cut -d' ' -f1)
+  out="$out$sep{\"id\":\"$id\",\"path\":\"$f\",\"digest\":\"sha256:$d\"}"
+  sep=,
+done
+printf '%s]}' "$out" > "$ADLC_INVENTORY_OUT"
+"#;
+
+/// A run on the plan pack whose practice also has a registry folder and an inventory command.
+fn inventory_run(label: &str, script: &str) -> Run {
+    let r = plan_run(label);
+    let pack = r.repo.join("tools/sample-pack/pack.json");
+    let text = std::fs::read_to_string(&pack).unwrap().replace(
+        r#""files": {"paths": ["evals/**"]},"#,
+        r#""files": {"paths": ["evals/**"], "registries": ["evals/batches/**"],
+                       "inventory": ["sh", "tools/inventory.sh"]},"#,
+    );
+    std::fs::write(&pack, text).unwrap();
+    std::fs::write(r.repo.join("tools/inventory.sh"), script).unwrap();
+    r.commit_all();
+    r
+}
+
+/// Plan and approve a run on the plan pack, and stop at its `build` packet.
+fn plan_to_build(r: &Run) -> String {
+    let p = r.call(&["start", "Edit docs/product.txt"]);
+    assert_eq!(p["step"], "plan", "{p}");
+    let id = p["run"].as_str().unwrap().to_owned();
+    write_plan_with(r, &id, Some(EVIDENCE_SECTION), Some(&evidence_records()));
+    let mut done = r.call(&["done"]);
+    for _ in 0..4 {
+        match done["step"].as_str() {
+            Some("build") => return id,
+            Some("plan-approval") => support::signing::approve_signal_plan(&r.repo, &id),
+            _ => {}
+        }
+        done = r.call(&["done"]);
+    }
+    panic!("the run did not reach build: {done}");
+}
+
+/// The planned files of the plan pack: the product change, the new proof file and the deleted one.
+fn planned_build(r: &Run) {
+    std::fs::write(r.repo.join("docs/product.txt"), "good\n").unwrap();
+    std::fs::write(r.repo.join("evals/proof.txt"), "new proof\n").unwrap();
+    std::fs::remove_file(r.repo.join("evals/old.txt")).unwrap();
+    r.commit_all();
+}
+
+#[test]
+fn a_build_that_the_approved_records_do_not_cover_is_refused() {
+    if signing_fixture::isolated(
+        "signals::a_build_that_the_approved_records_do_not_cover_is_refused",
+    ) {
+        return;
+    }
+    // (name, the pack's inventory script, an extra file, a part of the refusal). The run passes
+    // `build` once the first row's extra file is gone.
+    let rows = [
+        (
+            "a proof file that no record names",
+            None,
+            Some(("evals/extra.txt", "extra\n")),
+            "The run added `evals/extra.txt`, and no approved record names it",
+        ),
+        (
+            "a planned file that the run did not write",
+            None,
+            None,
+            "Record `E1` says `create` for `evals/proof.txt`, and the run did not change that file",
+        ),
+        (
+            "an inventory command that fails",
+            Some("exit 7\n"),
+            None,
+            "The inventory command `sh tools/inventory.sh` exited with code 7 on the base side",
+        ),
+        (
+            "a registry change that adds an item no record covers",
+            Some(INVENTORY_SCRIPT),
+            Some(("evals/batches/core.txt", "batch\n")),
+            "The inventory item `file:evals/batches/core.txt` (`evals/batches/core.txt`) was added",
+        ),
+    ];
+    for (index, (name, inventory, extra, part)) in rows.into_iter().enumerate() {
+        let label = format!("signals-reconcile-{index}");
+        let r = match inventory {
+            Some(script) => inventory_run(&label, script),
+            None => plan_run(&label),
+        };
+        let id = plan_to_build(&r);
+        planned_build(&r);
+        if name.starts_with("a planned file") {
+            std::fs::remove_file(r.repo.join("evals/proof.txt")).unwrap();
+            r.commit_all();
+        }
+        if let Some((path, text)) = extra {
+            std::fs::create_dir_all(r.repo.join(path).parent().unwrap()).unwrap();
+            std::fs::write(r.repo.join(path), text).unwrap();
+            r.commit_all();
+        }
+        let done = r.call(&["done"]);
+        assert_eq!(done["ok"], false, "{name}: {done}");
+        assert!(text_of(&done).contains(part), "{name}: {done}");
+        assert_eq!(r.saved(&id)["steps"][2], "build", "{name}");
+        if let Some((path, _)) = extra
+            && !path.contains("batches")
+        {
+            std::fs::remove_file(r.repo.join(path)).unwrap();
+            r.commit_all();
+            let done = r.call(&["done"]);
+            assert_eq!(done["ok"], true, "{name}: {done}");
+            assert_ne!(done["step"], "build", "{name}: {done}");
+        }
+    }
+}
+
+#[test]
+fn a_fix_at_static_checks_is_reconciled_for_a_practice_with_files_and_no_measure() {
+    if signing_fixture::isolated(
+        "signals::a_fix_at_static_checks_is_reconciled_for_a_practice_with_files_and_no_measure",
+    ) {
+        return;
+    }
+    let r = plan_run("signals-reconcile-static");
+    let pack = r.repo.join("tools/sample-pack/pack.json");
+    let mut value: Value = serde_json::from_slice(&std::fs::read(&pack).unwrap()).unwrap();
+    value["practices"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("measure");
+    std::fs::write(&pack, value.to_string()).unwrap();
+    r.commit_all();
+    let id = plan_to_build(&r);
+    planned_build(&r);
+    let mut done = r.call(&["done"]);
+    for _ in 0..6 {
+        if done["step"] == "static-checks" {
+            break;
+        }
+        assert_eq!(done["ok"], true, "{done}");
+        done = r.call(&["done"]);
+    }
+    assert_eq!(done["step"], "static-checks", "{done}");
+    // The fix adds a proof file that no approved record names.
+    std::fs::write(r.repo.join("evals/extra.txt"), "extra\n").unwrap();
+    r.commit_all();
+    let refused = r.call(&["done"]);
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(
+        text_of(&refused)
+            .contains("The run added `evals/extra.txt`, and no approved record names it"),
+        "{refused}"
+    );
+    assert_eq!(r.call(&["status"])["step"], "static-checks", "{id}");
+    std::fs::remove_file(r.repo.join("evals/extra.txt")).unwrap();
+    r.commit_all();
+    let passed = r.call(&["done"]);
+    assert_eq!(passed["ok"], true, "{passed}");
+    assert_ne!(passed["step"], "static-checks", "{passed}");
 }
 
 /// Start a run on the measure pack, write a plan with no practice section, and call `done`

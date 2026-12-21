@@ -59,9 +59,13 @@ pub fn test_support(path: &str) -> bool {
 }
 
 /// Whether `path` is no production code by its path: a story, a test support file or a path
-/// that the repository lists under `signals.behavior-change.nonProduction`.
+/// that the repository lists under `signals.behavior-change.nonProduction`, or a verification
+/// file of a pack practice.
 pub fn non_production(path: &str, repo: &RepoRules) -> bool {
-    repo.is_story(path) || test_support(path) || repo.is_listed_non_production(path)
+    repo.is_story(path)
+        || test_support(path)
+        || repo.is_listed_non_production(path)
+        || repo.is_verification(path)
 }
 
 /// Whether either side of the change is a symbolic link.

@@ -68,7 +68,7 @@ fn error(message: impl Into<String>, next: impl Into<String>) -> PackError {
     PackError::new(message, next)
 }
 
-fn exit_text(exit: command::Exit, timeout: Duration) -> String {
+pub(crate) fn exit_text(exit: command::Exit, timeout: Duration) -> String {
     match exit {
         command::Exit::Code(code) => format!("exited with code {code}"),
         command::Exit::Signal => "was stopped by a signal".into(),
@@ -139,7 +139,7 @@ pub fn overlay_paths(files: Option<&Files>, changed: &[String]) -> Vec<String> {
 }
 
 /// Whether a tracked file of the working tree differs from the index or HEAD.
-fn tracked_changes(top: &Path) -> Result<bool, PackError> {
+pub(crate) fn tracked_changes(top: &Path) -> Result<bool, PackError> {
     let out = changes::git(top, &["status", "--porcelain", "--untracked-files=no"])?;
     if !out.status.success() {
         return Err(error(

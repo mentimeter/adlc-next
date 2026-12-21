@@ -90,7 +90,7 @@ pub fn rules_reply(v: &Value) -> Value {
         return json!({"id":v["id"],"signals":[],"judgeAsked":[],"error":"base-config-unreadable"});
     }
     let config = |key| RepoRules::from_config_json(v.get(key).map(Value::to_string).as_deref());
-    let repo = match config("baseConfig")
+    let mut repo = match config("baseConfig")
         .and_then(|base| config("config").map(|current| base.union(current)))
     {
         Ok(r) => r,
@@ -98,6 +98,14 @@ pub fn rules_reply(v: &Value) -> Value {
             return json!({"id":v["id"],"signals":[],"judgeAsked":[],"error":"config-invalid"});
         }
     };
+    // The proof file globs that the packs of each read give (contract §5, "Paths that change no
+    // behavior"). A config never holds them.
+    repo.verification = v["proofGlobs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(strings)
+        .collect();
     let diff = diff_of(v);
     let request = v["request"].as_str().unwrap_or("");
     let mut outcome = match v["phase"].as_str() {

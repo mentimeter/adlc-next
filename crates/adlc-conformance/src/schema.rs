@@ -3698,6 +3698,9 @@ pub const SPECS: &[Spec] = &[
             opt("config", Ty::Obj),
             opt("baseConfig", Ty::Obj),
             opt("baseConfigUnreadable", Ty::Bool),
+            // The `files.paths` and `files.registries` globs of the packs' practices, one list for
+            // each read of the packs: the run base, then the head.
+            opt("proofGlobs", Ty::List),
             opt("questions", Ty::StrList),
             opt("plannerSignals", Ty::StrList),
             opt("chainSignals", Ty::StrList),
@@ -4156,6 +4159,97 @@ pub const SPECS: &[Spec] = &[
             req("expect", Ty::Obj),
         ],
         check: check_visual_check_vector,
+    },
+    Spec {
+        file: "packs/file-reconcile.jsonl",
+        id_prefix: "file-reconcile.",
+        fields: &[
+            // `files.paths` and `files.registries` of the practice.
+            opt("files", Ty::Obj),
+            // The records of the plan: `{id, action, target, path?}`.
+            opt("records", Ty::List),
+            // The changed files as `A <path>`, `M <path>` or `D <path>`.
+            opt("changed", Ty::StrList),
+            // The inventories of the run base and the head, as `[id, path, digit]`. The core
+            // turns the digit into `sha256:` and 64 of that digit.
+            opt("inventory", Ty::Obj),
+            // The text of an inventory file, for a case that reads it.
+            opt("inventoryText", Ty::Str),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            if v.get("inventoryText").is_some() {
+                if ["files", "records", "changed", "inventory"]
+                    .iter()
+                    .any(|key| v.get(key).is_some())
+                {
+                    return Err("an inventoryText case has no other input".into());
+                }
+                check_fields(
+                    &v["expect"],
+                    &[opt("items", Ty::Count), opt("error", Ty::NonEmptyStr)],
+                    "expect",
+                )?;
+                if v["expect"].get("items").is_some() == v["expect"].get("error").is_some() {
+                    return Err("expect items or error, not both and not neither".into());
+                }
+                return Ok(());
+            }
+            for key in ["files", "records", "changed"] {
+                if v.get(key).is_none() {
+                    return Err(format!("a case without inventoryText needs {key}"));
+                }
+            }
+            check_fields(&v["expect"], &[req("problems", Ty::StrList)], "expect")?;
+            check_fields(
+                &v["files"],
+                &[opt("paths", Ty::StrList), opt("registries", Ty::StrList)],
+                "files",
+            )?;
+            for record in v["records"].as_array().unwrap() {
+                check_fields(
+                    record,
+                    &[
+                        req("id", Ty::NonEmptyStr),
+                        req("action", Ty::NonEmptyStr),
+                        req("target", Ty::NonEmptyStr),
+                        opt("path", Ty::NonEmptyStr),
+                    ],
+                    "record",
+                )?;
+            }
+            for change in v["changed"].as_array().unwrap() {
+                let text = change.as_str().unwrap();
+                if !(text.starts_with("A ") || text.starts_with("M ") || text.starts_with("D ")) {
+                    return Err(format!("changed {text:?} starts with `A `, `M ` or `D `"));
+                }
+            }
+            if let Some(inventory) = v.get("inventory") {
+                check_fields(
+                    inventory,
+                    &[req("base", Ty::List), req("head", Ty::List)],
+                    "inventory",
+                )?;
+                for side in ["base", "head"] {
+                    for item in inventory[side].as_array().unwrap() {
+                        let ok = item.as_array().is_some_and(|item| {
+                            item.len() == 3
+                                && item.iter().all(Value::is_string)
+                                && item[2].as_str().is_some_and(|d| {
+                                    d.len() == 1
+                                        && d.bytes().all(|b| {
+                                            b.is_ascii_hexdigit() && !b.is_ascii_uppercase()
+                                        })
+                                })
+                        });
+                        if !ok {
+                            return Err("an item is [id, path, one lower-case hex digit]".into());
+                        }
+                    }
+                }
+            }
+            Ok(())
+        },
     },
     Spec {
         file: "packs/measure-verdict.jsonl",

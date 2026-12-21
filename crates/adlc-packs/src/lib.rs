@@ -13,6 +13,7 @@ pub mod manifest;
 pub mod measure_run;
 pub mod measure_verdict;
 mod module_paths;
+pub mod reconcile;
 pub mod related_cargo;
 pub mod related_plan;
 pub mod related_preflight;

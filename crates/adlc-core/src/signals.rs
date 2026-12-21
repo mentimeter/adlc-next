@@ -1392,8 +1392,11 @@ fn stack_parent(top: &Path, base: &str, head: &str, run: &str) -> Result<Option<
 
 fn base_rules(top: &Path, base: Option<&str>) -> Result<RepoRules, Refusal> {
     let config = base_config(top, base)?;
-    RepoRules::from_config_json(config.as_deref().map(String::from_utf8_lossy).as_deref())
-        .map_err(config_error)
+    let mut rules =
+        RepoRules::from_config_json(config.as_deref().map(String::from_utf8_lossy).as_deref())
+            .map_err(config_error)?;
+    rules.verification.push(practices::proof_globs(top, base));
+    Ok(rules)
 }
 
 fn repository_rules(text: Option<&str>, eval: bool) -> Result<RepoRules, Refusal> {
@@ -1423,6 +1426,13 @@ pub(crate) fn run_rule_packs(
 ) -> Result<adlc_packs::rule_packs::Choice, Refusal> {
     let base = trusted_run_base(repo, st)?;
     rule_packs_at(&repo.top, base.as_deref())
+}
+
+/// The proof file globs of the practices of the packs at the run base of the run in `state_dir`.
+/// A base that the core cannot read gives none.
+pub(crate) fn proof_globs(top: &Path, state_dir: &Path) -> Vec<String> {
+    let base = recorded_run_base(top, state_dir, None).unwrap_or(None);
+    practices::proof_globs(top, base.as_deref())
 }
 
 /// The rule packs of the config at `base`. The working tree never changes them.

@@ -41,6 +41,7 @@ mod done_running;
 pub mod engine;
 pub mod feedback;
 mod file_lock;
+mod file_reconcile;
 pub mod formatter_ignore;
 mod forward;
 pub mod git;

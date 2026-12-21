@@ -25,6 +25,7 @@ fn test_first_refuses_an_unformatted_rust_test_then_passes_through_static_checks
         frozen_base: None,
         built_tree: None,
         retroactive: None,
+        verification: Vec::new(),
     };
     let change = top.join(".adlc/changes").join(ctx.run);
     std::fs::create_dir_all(&change).unwrap();
@@ -102,6 +103,7 @@ fn static_checks_refuse_unformatted_rust_and_accept_formatted_fixture() {
         frozen_base: None,
         built_tree: None,
         retroactive: None,
+        verification: Vec::new(),
     };
     let change = top.join(".adlc/changes").join(ctx.run);
     std::fs::create_dir_all(&change).unwrap();
@@ -168,6 +170,7 @@ fn rust_test_first_with_config(
         frozen_base: None,
         built_tree: None,
         retroactive: None,
+        verification: Vec::new(),
     };
     let change = top.join(".adlc/changes").join(ctx.run);
     std::fs::create_dir_all(&change).unwrap();

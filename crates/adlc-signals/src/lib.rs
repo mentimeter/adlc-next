@@ -289,6 +289,12 @@ pub struct RepoRules {
     /// The `signals.behavior-change.translations` globs, one list for each config read. A path
     /// that every list matches is a translation file, besides the built-in locale layouts.
     pub translations: Vec<Vec<String>>,
+    /// The `files.paths` and `files.registries` globs of the practices of the external packs,
+    /// one list for each read of the packs. A path that every list matches is a verification
+    /// file: it raises no `behavior-change`, mutation skips it and wide-change does not count
+    /// it as production code. A config never holds this list. The core reads it from the packs
+    /// of the run base, so a branch can narrow the proof files of its base but never widen them.
+    pub verification: Vec<Vec<String>>,
 }
 impl RepoRules {
     pub fn from_config_json(text: Option<&str>) -> Result<Self, ConfigError> {
@@ -389,6 +395,7 @@ impl RepoRules {
                 text,
                 &["signals", "behavior-change", "translations"],
             )?],
+            verification: Vec::new(),
             human_gates: gates.is_some(),
             floor: gates.map(|gates| gates.floor_paths).unwrap_or_default(),
             policy: policy.into_iter().collect(),
@@ -430,6 +437,7 @@ impl RepoRules {
         self.non_production.extend(other.non_production);
         self.judge_paths.extend(other.judge_paths);
         self.translations.extend(other.translations);
+        self.verification.extend(other.verification);
         self
     }
     /// The rules without the `signals.behavior-change` globs. The gate reads them only from the
@@ -444,6 +452,11 @@ impl RepoRules {
     /// (contract §5, "Paths that change no behavior").
     pub fn is_listed_non_production(&self, path: &str) -> bool {
         every_list_matches(&self.non_production, path)
+    }
+    /// Whether every read of the packs lists `path` under the `files` of a practice (contract
+    /// §5, "Paths that change no behavior").
+    pub fn is_verification(&self, path: &str) -> bool {
+        every_list_matches(&self.verification, path)
     }
     /// Whether every config read lists `path` under `signals.behavior-change.judgePaths`.
     pub fn is_judge_path(&self, path: &str) -> bool {

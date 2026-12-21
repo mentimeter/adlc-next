@@ -585,7 +585,7 @@ fn build_with_selection(ctx: &CheckCtx, plan: Option<&adlc_packs::related_plan::
     {
         return refused;
     }
-    check_build_mode(
+    let outcome = check_build_mode(
         ctx,
         "build",
         |pack| match plan {
@@ -596,7 +596,16 @@ fn build_with_selection(ctx: &CheckCtx, plan: Option<&adlc_packs::related_plan::
             Some(plan) => steps::build_full_selected(pack, plan),
             None => steps::build_full(pack),
         },
-    )
+    );
+    // A build after review comes here too, so a fixer's change to a proof file is reconciled.
+    if outcome == Outcome::Pass && ctx.on_done {
+        return match crate::file_reconcile::check(ctx) {
+            Ok(None) => outcome,
+            Ok(Some((message, next))) => Outcome::NotReady { message, next },
+            Err(refusal) => Outcome::Refused(refusal),
+        };
+    }
+    outcome
 }
 
 /// A `test-first` that passed without a failing test claimed that the run changes no production
@@ -643,6 +652,24 @@ pub(crate) fn static_checks_selected(
 }
 
 fn static_checks_with_selection(
+    ctx: &CheckCtx,
+    plan: Option<&adlc_packs::related_plan::Plan>,
+) -> Outcome {
+    let outcome = static_checks_unreconciled(ctx, plan);
+    // A fix at `static-checks` can change a proof file, so the files agree with the approved
+    // records again on the tree that this step lets through. A practice with `measure` is
+    // reconciled again by the `measure` step as well.
+    if outcome == Outcome::Pass && ctx.on_done {
+        return match crate::file_reconcile::check(ctx) {
+            Ok(None) => outcome,
+            Ok(Some((message, next))) => Outcome::NotReady { message, next },
+            Err(refusal) => Outcome::Refused(refusal),
+        };
+    }
+    outcome
+}
+
+fn static_checks_unreconciled(
     ctx: &CheckCtx,
     plan: Option<&adlc_packs::related_plan::Plan>,
 ) -> Outcome {
@@ -1174,6 +1201,7 @@ pub(crate) fn pack_context<'a>(ctx: &CheckCtx<'a>) -> Ctx<'a> {
         frozen_base: None,
         built_tree: None,
         retroactive: None,
+        verification: crate::signals::proof_globs(ctx.top, ctx.state_dir),
     }
 }
 /// Static checks rerun build's tests only when the build tree has moved.

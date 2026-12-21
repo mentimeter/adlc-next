@@ -299,6 +299,11 @@ fn run(ctx: &CheckCtx) -> Result<Outcome, Refusal> {
         crate::practice_records::Need::Whole,
     )
     .map_err(crate::planning::problems)?;
+    // The proof files are measured only when they are the approved ones. A change after
+    // `build`, such as a fix of `static-checks`, is caught here.
+    if let Some((message, next)) = crate::file_reconcile::check(ctx)? {
+        return Err(Refusal::new(STEP, message, next));
+    }
     let tree = adlc_evidence::subject(&repo.top, "HEAD", None)
         .map_err(evidence)?
         .git_tree;
