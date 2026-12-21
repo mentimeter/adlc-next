@@ -11,6 +11,7 @@ pub mod approve;
 pub mod away;
 pub mod base_move;
 mod base_tests;
+mod blocker_report;
 mod branch_rename;
 pub mod build_info;
 mod build_steps;

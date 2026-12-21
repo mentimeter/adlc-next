@@ -106,7 +106,9 @@ fn base_proof_replaces_test_first_before_build() {
             "Call done. Only change code to make a failing check pass.",
             " Follow only the core's briefs and packets, not other agent lifecycles; save no",
             " evidence files.",
-            " If blocked on an owner decision or action, call done with the blocker in `reason`; do not ask.",
+            " Try each local fix the step allows (tool setup in node_modules, never tracked",
+            " files outside mayWrite). Still blocked? Call done with `reason`: what stopped, what you",
+            " tried, one owner command in a ```bash block or a `Decide:` line. Do not ask.",
             " Static checks: rust/format runs `git --version` (.adlc/config.json staticChecks);",
             " rust/clippy runs `git --version` (.adlc/config.json staticChecks)."
         )
