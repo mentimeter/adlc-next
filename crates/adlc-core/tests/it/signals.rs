@@ -1,4 +1,5 @@
 use crate::fixture as signing_fixture;
+use crate::gate_server;
 use crate::support;
 use adlc_conformance::core::{HarnessJudge, Serve};
 use adlc_conformance::model_stub::{Response, Stub};
@@ -5412,7 +5413,9 @@ fn the_planner_retracts_judgment_signals_with_a_reason() {
 /// Section 5, "Retracting a judgment signal", and section 6, "`test-first` after `build`". The
 /// planner retracts a judged `behavior-change`, so the run builds without a failing test. The
 /// build's diff decides what comes next: a test for code that exists needs no failing test, and
-/// production code gets a late `test-first` that proves the test on the run's starting tree.
+/// production code gets a late `test-first` that proves the test on the run's starting tree. A
+/// build that changes only dependency versions gets no `test-first`, and the gate asks for no
+/// changed test.
 #[test]
 fn a_retracted_behavior_change_comes_back_from_the_diff_without_a_vacuous_test() {
     if signing_fixture::isolated(
@@ -5420,35 +5423,89 @@ fn a_retracted_behavior_change_comes_back_from_the_diff_without_a_vacuous_test()
     ) {
         return;
     }
-    // `late`: production code committed after the test-only build, before test-first. A plain
-    // new test raises no behavior-change, so the test-only builds ignore a test, which does.
-    for (label, path, body, production, late) in [
+    /// What the build's diff asks for after the build.
+    #[derive(Clone, Copy, PartialEq)]
+    enum After {
+        /// Production code: a late `test-first` with a failing test.
+        FailingTest,
+        /// Tests only: a late `test-first` that needs no failing test.
+        NoFailingTest,
+        /// Tests only, then production code before `test-first`.
+        LateCode,
+        /// Dependency versions only: no `test-first`, and the gate asks for no changed test.
+        NoTestFirst,
+    }
+    // A plain new test raises no behavior-change, so the test-only builds ignore a test, which
+    // does. `base` is committed before the run starts; `commit` is the build's commit.
+    let test: &[(&str, &str)] = &[(
+        "tests/export.rs",
+        "#[test]\n#[ignore]\nfn rows_export() {}\n",
+    )];
+    let workspace = |version: &str| format!("overrides:\n  esbuild: {version}\n");
+    let lock = |version: &str| {
+        format!(
+            "lockfileVersion: '9.0'\n\noverrides:\n  esbuild: {version}\n\npackages:\n\n  esbuild@{version}: {{}}\n"
+        )
+    };
+    let (old_workspace, old_lock) = (workspace("0.24.2"), lock("0.24.2"));
+    let (new_workspace, new_lock) = (workspace("0.25.0"), lock("0.25.0"));
+    // The gate verifies signed statements against the base's signing domain.
+    let pinned: &[(&str, &str)] = &[
+        (
+            ".adlc/config.json",
+            r#"{"signing":{"mode":"git","emailDomain":"example.org"},"test":{"command":"git status --short"}}"#,
+        ),
+        ("pnpm-workspace.yaml", &old_workspace),
+        ("pnpm-lock.yaml", &old_lock),
+    ];
+    let pin: &[(&str, &str)] = &[
+        ("pnpm-workspace.yaml", &new_workspace),
+        ("pnpm-lock.yaml", &new_lock),
+    ];
+    for (label, base, commit, after) in [
         (
             "signals-retract-behavior-test-only",
-            "tests/export.rs",
-            "#[test]\n#[ignore]\nfn rows_export() {}\n",
-            false,
-            false,
+            &[][..],
+            test,
+            After::NoFailingTest,
         ),
         (
             "signals-retract-behavior-late-code",
-            "tests/export.rs",
-            "#[test]\n#[ignore]\nfn rows_export() {}\n",
-            false,
-            true,
+            &[][..],
+            test,
+            After::LateCode,
         ),
         (
             "signals-retract-behavior-code",
-            "src/export.js",
-            "export const rows = 1;\n",
-            true,
-            false,
+            &[][..],
+            &[("src/export.js", "export const rows = 1;\n")][..],
+            After::FailingTest,
+        ),
+        (
+            "signals-retract-behavior-dependency-pin",
+            pinned,
+            pin,
+            After::NoTestFirst,
         ),
     ] {
         let mut r = Run::new(label);
         r.key.clear();
         r.table = "builtin";
         r.configure_test_command();
+        for (path, body) in base {
+            std::fs::write(r.repo.join(path), body).unwrap();
+        }
+        r.commit_all();
+        let start = signing_fixture::git(&r.repo, &["rev-parse", "HEAD"]);
+        let start = start.trim();
+        if after == After::NoTestFirst {
+            // A local ref of origin's default branch: the statements bind the change to it, as
+            // the gate checks them.
+            signing_fixture::git(
+                &r.repo,
+                &["update-ref", "refs/remotes/origin/master", start],
+            );
+        }
         let started = r.call(&["start", "Improve the list"]);
         let id = started["run"].as_str().unwrap().to_string();
         let id_folder = adlc_evidence::run_folder::name(&id, None);
@@ -5488,15 +5545,88 @@ fn a_retracted_behavior_change_comes_back_from_the_diff_without_a_vacuous_test()
         ]);
         let build = r.call(&["done"]);
         assert_eq!(build["step"], "build", "{label}: {build}");
-        let file = r.repo.join(path);
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(&file, body).unwrap();
-        r.commit_all();
-        // The diff raises behavior-change by rule: test-first comes after the build.
-        let mut packet = r.call(&["done"]);
-        if packet["step"] == "premortem" {
-            packet = r.call(&["done"]);
+        for (path, body) in commit {
+            let file = r.repo.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, body).unwrap();
         }
+        r.commit_all();
+        let packet = r.done_past_premortem();
+        if after == After::NoTestFirst {
+            // The diff raises dependency-change, not behavior-change: no test-first comes back.
+            assert_ne!(packet["step"], "test-first", "{label}: {packet}");
+            let saved = r.saved(&id);
+            assert_eq!(ids(&saved), ["dependency-change"], "{label}: {saved}");
+            let steps = saved["steps"].as_array().unwrap();
+            assert!(steps.contains(&json!("advisory-check")), "{label}: {saved}");
+            assert!(!steps.contains(&json!("test-first")), "{label}: {saved}");
+            // Static checks, advisory-check and review close the run. A stand-in for each
+            // reviewer subagent answers with no finding.
+            let mut packet = packet;
+            for _ in 0..20 {
+                if packet["step"].is_null() {
+                    break;
+                }
+                assert_eq!(packet["ok"], true, "{label}: {packet}");
+                for _ in packet["mayWrite"].as_array().into_iter().flatten() {
+                    r.stub.push(Response::json(
+                        200,
+                        json!({
+                            "model": "synthetic/reviewer",
+                            "choices": [{"message": {"content": json!({"findings": []}).to_string()}}],
+                            "usage": {"prompt_tokens": 1, "completion_tokens": 1}
+                        }),
+                    ));
+                }
+                support::review_harness::answer(&r.repo, &packet, &r.stub.url());
+                packet = r.call(&["done"]);
+            }
+            assert!(packet["step"].is_null(), "{label}: {packet}");
+            let chain = r.chain(&id);
+            assert!(
+                chain.iter().all(|s| s["predicate"]["step"] != "test-first"),
+                "{label}"
+            );
+            assert_eq!(
+                chain.last().unwrap()["predicate"]["step"],
+                "certificate",
+                "{label}"
+            );
+            // The gate accepts the run with no changed test.
+            let server = gate_server::Server::new();
+            let output = support::command()
+                .current_dir(&r.repo)
+                .env("GITHUB_API_URL", &server.url)
+                .env("GITHUB_TOKEN", ["synthetic", "gate", "value"].join("-"))
+                .env_remove("GH_TOKEN")
+                .env_remove("ADLC_NEXT_BIN")
+                .args([
+                    "verify",
+                    "--base",
+                    start,
+                    "--head",
+                    "HEAD",
+                    "--pr",
+                    "7",
+                    "--repo",
+                    "example/project",
+                    "--remote",
+                    "offline",
+                    "--mode",
+                    "enforce",
+                ])
+                .output()
+                .unwrap();
+            let report = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success(),
+                "{label}: {report}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(!report.contains("No changed test"), "{label}: {report}");
+            continue;
+        }
+        // The diff raises behavior-change by rule: test-first comes after the build.
         assert_eq!(packet["step"], "test-first", "{label}: {packet}");
         let steps = r.saved(&id)["steps"].clone();
         let steps: Vec<&str> = steps
@@ -5510,7 +5640,7 @@ fn a_retracted_behavior_change_comes_back_from_the_diff_without_a_vacuous_test()
         assert!(first_build < test_first, "{label}: {steps:?}");
         let instruction = packet["instruction"].as_str().unwrap();
         let state_dir = r.repo.join(format!(".git/adlc-next/runs/{id}"));
-        if production {
+        if after == After::FailingTest {
             // Production code changed: the test must fail on the starting tree.
             assert!(
                 instruction.starts_with("The new test must fail on the run's starting tree."),
@@ -5543,7 +5673,7 @@ fn a_retracted_behavior_change_comes_back_from_the_diff_without_a_vacuous_test()
                 std::fs::write(r.repo.join("src/export.js"), "export const rows = 1;\n").unwrap();
                 r.commit_all();
             };
-            if late {
+            if after == After::LateCode {
                 // Only tests may follow the build's commit: no pass without proof.
                 write_code();
                 let refused = r.call(&["done"]);
