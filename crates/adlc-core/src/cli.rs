@@ -121,7 +121,15 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     // request or answer text.
     let verb_accepts_run_flag = matches!(
         verb.as_str(),
-        "report" | "artifacts" | "feedback" | "reopen" | "repin" | "stop" | "move" | "approve"
+        "report"
+            | "artifacts"
+            | "feedback"
+            | "reopen"
+            | "repin"
+            | "stop"
+            | "resume"
+            | "move"
+            | "approve"
     );
     let has_rest_run = verb_accepts_run_flag && rest.iter().any(|arg| arg == "--run");
     if !rest.iter().any(|arg| arg == "--remote")
@@ -907,6 +915,45 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             })();
             let reply = result.unwrap_or_else(|refusal| refusal.to_json());
             print_reply(&verb, &reply, force_json);
+            return Ok(if reply["ok"] == true { 0 } else { 1 });
+        }
+        "resume" => {
+            if explicit_session {
+                return Err(usage(
+                    "resume takes no --session. Run adlc-next resume without --session; use --run ID to select a run.",
+                ));
+            }
+            match rest.as_slice() {
+                [] => {}
+                [flag, id] if flag == "--run" && run_id.is_none() => run_id = Some(id.clone()),
+                _ => return Err(usage("resume takes only --run ID.")),
+            }
+            let result = (|| {
+                if eval.is_some() {
+                    return Err(crate::refusal::Refusal::new(
+                        "resume-eval",
+                        "An eval run cannot resume.",
+                        "Start a new eval run.",
+                    ));
+                }
+                if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+                    // Only the owner decides that a stopped run continues.
+                    return Err(crate::refusal::Refusal::new(
+                        "person-resume-required",
+                        "Only a person can resume a stopped run.",
+                        "Ask the owner to run adlc-next resume in a terminal, in the checkout of the run's branch.",
+                    ));
+                }
+                let repo = crate::git::discover(&cwd)?;
+                crate::resume::resume(
+                    &repo,
+                    &step_table()?,
+                    run_id.as_deref(),
+                    &mut TerminalResume,
+                )
+            })();
+            let reply = result.unwrap_or_else(|refusal| refusal.to_json());
+            println!("{reply}");
             return Ok(if reply["ok"] == true { 0 } else { 1 });
         }
         "restack" => {
@@ -1711,6 +1758,22 @@ impl crate::base_move::Confirm for TerminalMove {
         }
         let mut line = String::new();
         io::stdin().read_line(&mut line).is_ok() && line.trim() == crate::base_move::CONFIRM_WORD
+    }
+}
+
+struct TerminalResume;
+impl crate::resume::Confirm for TerminalResume {
+    fn confirm(&mut self, text: &str) -> bool {
+        // Keep stdout for the JSON reply.
+        eprintln!(
+            "{text}\n\nType {} to resume this run:",
+            crate::resume::CONFIRM_WORD
+        );
+        if io::stderr().flush().is_err() {
+            return false;
+        }
+        let mut line = String::new();
+        io::stdin().read_line(&mut line).is_ok() && line.trim() == crate::resume::CONFIRM_WORD
     }
 }
 

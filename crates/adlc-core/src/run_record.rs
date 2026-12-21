@@ -119,9 +119,27 @@ fn entry(st: &RunState, answer: &Answer, retries: u32, refused: Vec<Value>) -> V
 /// The stop entry, unless the run did not stop, an eval stopped it, or a recorded `stop`
 /// answer to the stopping question already holds the stop.
 fn stop_entry(st: &RunState, answers: &[&Answer]) -> Option<Value> {
-    let stopped = st.stopped.as_ref()?;
+    if st.status != RunStatus::Stopped {
+        return None;
+    }
+    stop_entry_of(
+        st.stopped.as_ref()?,
+        st.stopped_at,
+        st.stopped_step.as_deref(),
+        answers,
+    )
+}
+
+/// The entry of the stop `stopped`, unless an eval stopped the run or a recorded `stop` answer to
+/// the stopping question already holds the stop.
+fn stop_entry_of(
+    stopped: &Value,
+    stopped_at: Option<u64>,
+    stopped_step: Option<&str>,
+    answers: &[&Answer],
+) -> Option<Value> {
     let by = stopped["by"].as_str().unwrap_or("owner");
-    if st.status != RunStatus::Stopped || by == "eval" {
+    if by == "eval" {
         return None;
     }
     if let Some(question) = stopped["question"].as_str()
@@ -137,7 +155,7 @@ fn stop_entry(st: &RunState, answers: &[&Answer]) -> Option<Value> {
     entry.insert("id".into(), json!("stop"));
     entry.insert("kind".into(), json!("stop"));
     entry.insert("source".into(), json!(by));
-    if let Some(step) = &st.stopped_step {
+    if let Some(step) = stopped_step {
         entry.insert("step".into(), json!(step));
     }
     let answer = if stopped["policy"] == "undo" {
@@ -149,10 +167,34 @@ fn stop_entry(st: &RunState, answers: &[&Answer]) -> Option<Value> {
     if let Some(reason) = stopped["reason"].as_str() {
         entry.insert("reason".into(), json!(reason));
     }
-    if let Some(at) = st.stopped_at {
+    if let Some(at) = stopped_at {
         entry.insert("answeredAt".into(), json!(at));
     }
     Some(Value::Object(entry))
+}
+
+/// The entries of one resumption: the stop that it ended, and the resumption itself (contract
+/// 7.1, "Resume a stopped run").
+fn resume_entries(resume: &crate::state::Resume, answers: &[&Answer]) -> Vec<Value> {
+    let mut entries: Vec<Value> = stop_entry_of(
+        &resume.stopped,
+        resume.stopped_at,
+        resume.step.as_deref(),
+        answers,
+    )
+    .into_iter()
+    .collect();
+    let mut entry = Map::new();
+    entry.insert("id".into(), json!("resume"));
+    entry.insert("kind".into(), json!("resume"));
+    entry.insert("source".into(), json!("owner"));
+    if let Some(step) = &resume.step {
+        entry.insert("step".into(), json!(step));
+    }
+    entry.insert("answer".into(), json!("resume"));
+    entry.insert("answeredAt".into(), json!(resume.at));
+    entries.push(Value::Object(entry));
+    entries
 }
 
 /// The entry for one move of the run onto a newer base. The agent asked for it, and the core
@@ -238,6 +280,16 @@ pub fn build(st: &RunState) -> Value {
             .position(|entry| entry["answeredAt"].as_u64().is_some_and(|t| t > repin.at))
             .unwrap_or(decisions.len());
         decisions.insert(at, repin_entry(repin));
+    }
+    // A resumption and the stop that it ended go before the first answer given after it.
+    for resume in &st.resumes {
+        let at = decisions
+            .iter()
+            .position(|entry| entry["answeredAt"].as_u64().is_some_and(|t| t > resume.at))
+            .unwrap_or(decisions.len());
+        for (offset, entry) in resume_entries(resume, &answers).into_iter().enumerate() {
+            decisions.insert(at + offset, entry);
+        }
     }
     decisions.extend(stop_entry(st, &answers));
     let mut record = Map::new();
@@ -1261,6 +1313,40 @@ pub(crate) fn after_stop(repo: &crate::git::Repo, st: &mut RunState) {
         return;
     }
     let dir = crate::state::run_dir(&repo.common_dir, &st.run);
+    write_after_stop(repo, &dir, st);
+    // The branch tip after the stop and its record commit. A resumption checks that nothing
+    // changed the branch since (contract 7.1, "Resume a stopped run").
+    if let Some(tip) = branch_tip(&repo.top, st) {
+        st.stopped_head = Some(tip);
+        if let Err(error) = crate::state::save_atomic(&dir, st) {
+            let _ = crate::state::append_log(
+                &dir,
+                &json!({"ts": crate::engine::now_millis(), "event": "stopped-head", "outcome": "failed", "reason": error.to_string()}),
+            );
+        }
+    }
+}
+
+/// The commit at the tip of the run's branch, or `None` when the run has no branch or the core
+/// cannot read it.
+pub(crate) fn branch_tip(top: &Path, st: &RunState) -> Option<String> {
+    let branch = st.branch.as_deref()?;
+    read(
+        top,
+        &[
+            "rev-parse",
+            "--verify",
+            "-q",
+            &format!("refs/heads/{branch}^{{commit}}"),
+        ],
+    )
+    .ok()
+    .filter(|output| output.status.success())
+    .map(|output| line(output.stdout))
+}
+
+fn write_after_stop(repo: &crate::git::Repo, dir: &Path, st: &mut RunState) {
+    let dir = dir.to_path_buf();
     // The findings that reviewers returned before the stop join the record as not fixed.
     if let Err(error) = adlc_review::stopped::keep(&repo.top, &dir, &st.run, st.folder()) {
         let _ = crate::state::append_log(

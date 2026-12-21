@@ -969,6 +969,8 @@ pub const SPECS: &[Spec] = &[
             opt("stoppedStep", Ty::NonEmptyStr),
             // The run state's moves onto a newer base, in order (§7.2, "Move a run onto a newer base").
             opt("rebases", Ty::List),
+            // The owner's resumptions of the stopped run, in order (§7.1, "Resume a stopped run").
+            opt("resumes", Ty::List),
             // The run state's `runRecord`: the record that the core last wrote.
             opt("runRecord", Ty::Obj),
             // The review findings that the run does not fix, as run state keeps them for the record.
@@ -1119,6 +1121,23 @@ pub const SPECS: &[Spec] = &[
                     "rebase",
                 )?;
             }
+            for resume in v
+                .get("resumes")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                check_fields(
+                    resume,
+                    &[
+                        req("stopped", Ty::Obj),
+                        opt("stoppedAt", Ty::Count),
+                        opt("step", Ty::NonEmptyStr),
+                        req("at", Ty::Count),
+                    ],
+                    "resume",
+                )?;
+            }
             for entry in v["expect"].as_array().unwrap() {
                 check_fields(
                     entry,
@@ -1128,6 +1147,7 @@ pub const SPECS: &[Spec] = &[
                             "kind",
                             Ty::OneOf(&[
                                 "planning", "approval", "handover", "core", "stop", "rebase",
+                                "resume",
                             ]),
                         ),
                         req(
@@ -1166,8 +1186,9 @@ pub const SPECS: &[Spec] = &[
                 if !stop && entry.get("reason").is_some() {
                     return Err("Only a stop entry has reason.".into());
                 }
-                if !stop && !rebase && entry.get("step").is_some() {
-                    return Err("Only a stop or rebase entry has step.".into());
+                let resume = entry["kind"] == "resume";
+                if !stop && !rebase && !resume && entry.get("step").is_some() {
+                    return Err("Only a stop, rebase or resume entry has step.".into());
                 }
                 if rebase
                     != (entry.get("from").is_some()

@@ -123,7 +123,7 @@ impl Engine {
         repo: &Repo,
         settings: &Settings,
     ) -> Result<Value, Refusal> {
-        let (step, mut instruction, mut may_write) = match self.open_step(st,repo) {
+        let (step, mut instruction, mut may_write) = match self.open_step(st, repo) {
             Some(step) => (
                 json!(step.id),
                 step.instruction_for(&st.run, st.folder()),
@@ -133,10 +133,13 @@ impl Engine {
                 Value::Null,
                 match crate::restart::folder_removal(repo, &st.run) {
                     Some(removal) => format!(
-                        "The owner stopped this run. Tell the owner it is stopped and do no more work on it. {removal}"
+                        "The owner stopped this run. Tell the owner it is stopped and do no more work on it. {} {removal}",
+                        crate::resume::resume_sentence(st)
                     ),
-                    None => "The owner stopped this run. Tell the owner it is stopped and do no more work on it."
-                        .to_string(),
+                    None => format!(
+                        "The owner stopped this run. Tell the owner it is stopped and do no more work on it. {}",
+                        crate::resume::resume_sentence(st)
+                    ),
                 },
                 Vec::new(),
             ),

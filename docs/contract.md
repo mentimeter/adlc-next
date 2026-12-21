@@ -11622,7 +11622,13 @@ A refusal exits one. The refusals are:
 | `person-stop-required` | The call did not come from a terminal. |
 | `eval-confirm` | `confirm` with kind `stop` named an eval run (§7.5). |
 
-Stopping writes no certificate. A late answer is `unknown-question`. `start` begins a new run from its first step.
+Stopping writes no certificate. `start` begins a new run from its first step. The owner can instead resume the run
+("Resume a stopped run" below).
+
+A call that needs an open run refuses `run-stopped` on a stopped run. This includes `done` and a late `answer`, such as
+a `retry` to a handover that the stop closed. For an owner's stop, the next action names
+`adlc-next resume --run <run>` in a terminal, and a new run with `start`. A stopped run's packet names the same
+resumption.
 
 The owner can instead confirm a stop in the chat. The confirmation shows the run, branch, step, request and
 consequences. When a `done` call holds the run, the confirmation also says "This ends the running check `<step>`,
@@ -11631,6 +11637,54 @@ does not hold the run, the owner uses a remote run action (§7.2, "Remote run ac
 owner signs a remote stop ("Act on a run from another machine" below). Under Claude Code, where the run base allows
 a relayed chat approval, the agent relays the owner's word to stop with the `adlc_next` tool's `chat-stop` action (§8,
 "Stop in the chat under Claude Code").
+
+#### Resume a stopped run: `adlc-next resume`
+
+The owner resumes a stopped run with `adlc-next resume`, in the checkout of the run's branch. It keeps the run's
+records and commits, and starts no new run. Only the owner resumes a run: both stdin and stdout must be terminals.
+
+- It selects the run of this branch. `--run ID` selects a stopped run by id. It takes no `--session`.
+- It shows the run, branch, request, stopped step, stop reason and what the resumption does.
+- It asks the owner to type `resume`.
+- It runs its checks before it asks, and again with the run lock.
+
+The resumption opens the stopped step again, as a `retry` answer does:
+
+- The status is `open`, `waitingFor` is `agent` and no question is open.
+- The step's try count, nudges, waits and setup refusals start again.
+- The run has no planner and no builder. The stop ended their sessions.
+- The step carries no result over. The agent calls `next`, then `done` for the step, and the step's checks run again
+  in full. A step that needs an owner decision asks it again.
+- Earlier steps keep their statements. The gate checks them as for any run.
+- The findings that the stop kept in `stopped-findings.json` are removed. The resumed review rounds check them.
+- The run state moves the stop into `resumes`: `{stopped, stoppedAt, step, at}`. The run log keeps the `resume`
+  request.
+- The run record lists the stop and a `resume` entry, in time order (§7.2, "The run record").
+
+At each owner stop, the core saves the tip of the run's branch after the record commit as `stoppedHead`. The
+resumption compares it with the tip now.
+
+The reply is `{"ok":true,"run":"T-…","status":"open","step":"…","waitingFor":"agent","next":"…"}`. It has a
+`notice` when the run has no `stoppedHead`, because an older core stopped it. The notice says that the core cannot
+tell whether the branch changed after the stop.
+
+The core checks every input. It refuses, in this order:
+
+| Refusal | Cause |
+|---|---|
+| `person-resume-required` | The call did not come from a terminal. |
+| `resume-eval` | The run is an eval run (§7.5). |
+| `run-open` | The run is open. |
+| `run-finished` | The run is finished. A feedback round reopens a certified run. |
+| `resume-branch` | The run has no branch, or the checkout is not on the run's branch. |
+| `resume-other-run` | Another run is open on the run's branch. |
+| `resume-branch-moved` | The tip of the run's branch is not `stoppedHead`. The next action names `git reset --keep` to that commit, or a new run. |
+| `resume-folder-removed` | The run has no `stoppedHead`, its stop wrote a run record, and the branch no longer holds the run folder. |
+| `resume-cancelled` | The owner did not type `resume`. |
+| A step-table refusal | This core's step table does not fit the run, as for any call (§13). |
+| A move refusal | A move of the run stopped before it finished, the run moved to another worktree, or the branch was rebased by hand (see "Move an approved run onto a newer base" below). |
+
+The pinning tests are in [`resume.rs`](../crates/adlc-core/tests/it/resume.rs).
 
 #### Move an approved run onto a newer base: `adlc-next move`
 
@@ -12711,6 +12765,7 @@ names the chat, prompt or page route first. Two decisions need a terminal; the b
 | Grant runs | None | `confirm` kind `grant` | `adlc-next grant` |
 | Re-pin a run's routes | `approve` action with the re-pin question (§8, "Re-pinning a run's routes") | `confirm` kind `repin`; `remote-decision` action `repin` | `repin --remote`, `adlc-next repin` |
 | Move a run onto a newer base | None | `confirm` kind `move` | `adlc-next move` |
+| Resume a stopped run | None | None | `adlc-next resume` |
 | Remove a stopped run's folder before a new run | None | `confirm` kind `remove-stopped-run` | A commit by hand: `git rm -r` of the folder, then `git commit` |
 | Delegate the run's signer key | None | `remote-decision` action `delegate` | `delegate --remote` |
 | Countersign a certificate | None | `remote-decision` action `countersign` | `countersign --remote` |
@@ -12722,8 +12777,9 @@ names the chat, prompt or page route first. Two decisions need a terminal; the b
   native prompt, or a page from an OpenCode chat of the repository.
 - A chat route trusts the agent to relay the owner's own words, as "Agent-relayed approval" says. A page route needs
   the owner's choice on the core's question form or page. Each route keeps the checks of its own section.
-- Two decisions need a terminal. A signed waiver of a step that did not run is one: the answer `continue` is a
-  different decision, which signs nothing. Stopping an eval run is the other (§7.5, "Stops").
+- Three decisions need a terminal. A signed waiver of a step that did not run is one: the answer `continue` is a
+  different decision, which signs nothing. Stopping an eval run is another (§7.5, "Stops"). Resuming a stopped run
+  is the third (§7.1, "Resume a stopped run").
 
 #### `confirm`
 
@@ -13932,7 +13988,7 @@ know about a run. Only the core writes it, from run state and the run folder. It
 
 | Key | Holds |
 |---|---|
-| `decisions` | The answers, approvals, handovers, stops, moves onto a newer base and re-pins of the run |
+| `decisions` | The answers, approvals, handovers, stops, resumptions, moves onto a newer base and re-pins of the run |
 | `followUps` | The review findings that the run does not fix |
 | `relatedTests` | The related-test plans that the run's checks ran (§11.1, "Related test selection"), and the step-tests records of the later steps that reused a plan (§11.1, "One selection per tree") |
 | `runFiles` | The run files that a record commit folded in |
@@ -13947,28 +14003,29 @@ the run has findings that it does not fix (see "Follow-ups in the record"), `rel
 related-test plan (see "Related tests in the record"), `runFiles` once a record commit folds run
 files (see "Folded run files"), and `stats` once the run has finished (see "Run stats"). It has one entry for each recorded answer,
 in the order the core recorded them. A replaced away answer keeps both entries. A move onto a newer base comes before the first
-answer recorded after it, and so does an owner re-pin of the routes. A stopped run ends with one stop entry. Each entry
+answer recorded after it, and so does an owner re-pin of the routes. A stopped run ends with one stop entry. A
+resumption adds the stop that it ended and a `resume` entry, before the first answer recorded after it. Each entry
 has these fields:
 
 | Field | Value |
 |---|---|
-| `id` | The question id, or `stop` for the stop entry |
-| `kind` | `planning` for a planner question, `approval` for plan approval, `handover` for a handover, `stop` for the stop entry, `rebase` for a move onto a newer base, `repin` for an owner re-pin of the routes, else `core` |
-| `source` | `owner`, `away`, `express`, `policy`, `proxy`, `agent`, `context` or `recommended`: who gave the answer (`by` in run state). `agent` for a `rebase` entry, or `owner` for one that an owner's `adlc-next move` made (§7.1). Always `owner` for a `repin` entry |
+| `id` | The question id, `stop` for a stop entry, or `resume` for a resumption |
+| `kind` | `planning` for a planner question, `approval` for plan approval, `handover` for a handover, `stop` for a stop entry, `resume` for a resumption (§7.1, "Resume a stopped run"), `rebase` for a move onto a newer base, `repin` for an owner re-pin of the routes, else `core` |
+| `source` | `owner`, `away`, `express`, `policy`, `proxy`, `agent`, `context` or `recommended`: who gave the answer (`by` in run state). `agent` for a `rebase` entry, or `owner` for one that an owner's `adlc-next move` made (§7.1). Always `owner` for a `repin` or `resume` entry |
 | `proxy` | The proxy's name. Only for `source: proxy` |
 | `proxyNote` | The proxy's own note on its answer, in its words. Only for `source: proxy` with a note |
 | `question` | The planner's question text. Only for `planning` |
 | `options` | The planner's options. Only for `planning` with options |
-| `step` | The open step when the run stopped. Only for `stop`, when run state has `stoppedStep`. For `rebase`, the open step at the move |
+| `step` | The open step when the run stopped. Only for `stop`, when run state has `stoppedStep`. For `rebase`, the open step at the move. For `resume`, the step that opened again |
 | `from`, `to` | The run base before and after the move, for `rebase`. The digests of the pin before and after the re-pin, for `repin` |
 | `route`, `changed`, `decision`, `session` | Only for `repin`: how the owner decided (`terminal`, `remote`, `chat` or `page`), the changed parts such as `HTTPS_PROXY (port)`, the remote decision's id for `remote`, and the clicking chat for `page` |
-| `answer` | The recorded answer text. For `stop`: `undo` for an undo stop, else `stop`. For `rebase`: `rebase`. For `repin`: `repin` |
+| `answer` | The recorded answer text. For `stop`: `undo` for an undo stop, else `stop`. For `rebase`: `rebase`. For `repin`: `repin`. For `resume`: `resume` |
 | `reply` | The owner's own words, when they differ from `answer` |
 | `reason` | The reason in the `stopped` record. Only for `stop` |
 | `refused` | The refused typed replies that came before this answer: `reply`, `code` and `at`, in order |
 | `retries` | The number of earlier `retry` answers folded into this entry. Only for `handover`, when more than zero |
 | `askedAt` | The first asked time in Unix milliseconds, when the core recorded one |
-| `answeredAt` | The answer time in Unix milliseconds. For `stop`, `stoppedAt`, which older runs do not have |
+| `answeredAt` | The answer time in Unix milliseconds. For `stop`, `stoppedAt`, which older runs do not have. For `resume`, the resumption time |
 
 Follow-ups in the record:
 
@@ -17633,7 +17690,7 @@ status includes the `stopped` record.
 
 #### Stops
 
-A stop is terminal. The run has `status: stopped`, no open questions, and
+An eval stop is terminal: an eval run never resumes. The run has `status: stopped`, no open questions, and
 `stopped: {by, moment, policy, question, reason}`.
 
 - `by` is `eval`, or `owner` for an owner's stop.

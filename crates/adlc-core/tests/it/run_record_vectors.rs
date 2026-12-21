@@ -24,6 +24,7 @@ fn run_record_vectors_pass() {
             "stoppedStep": case.value.get("stoppedStep"),
             "runRecord": case.value.get("runRecord"),
             "rebases": case.value.get("rebases").cloned().unwrap_or(json!([])),
+            "resumes": case.value.get("resumes").cloned().unwrap_or(json!([])),
             "refusedReplies": refused_replies(case.value.get("refusedReplies"), case.at()),
             "flail": {},
             "waiting_for": "agent",
