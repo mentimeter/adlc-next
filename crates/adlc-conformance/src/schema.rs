@@ -4220,6 +4220,7 @@ fn check_signal_rules(v: &Value) -> Result<(), String> {
         &[
             req("signals", Ty::List),
             req("judgeAsked", Ty::StrList),
+            opt("judgeQuestions", Ty::Obj),
             opt("reasonHas", Ty::Obj),
             // The whole reason of the first signal with each id.
             opt("reasonIs", Ty::Obj),
@@ -4235,6 +4236,13 @@ fn check_signal_rules(v: &Value) -> Result<(), String> {
         "expect",
     )?;
     check_signal_ids(&v["expect"]["judgeAsked"])?;
+    if let Some(questions) = v["expect"]["judgeQuestions"].as_object() {
+        for (id, question) in questions {
+            if !SIGNAL_IDS.contains(&id.as_str()) || !question.is_string() {
+                return Err("judgeQuestions needs signal ids and strings".into());
+            }
+        }
+    }
     for signal in v["expect"]["signals"].as_array().unwrap() {
         check_fields(
             signal,

@@ -21,6 +21,38 @@ impl GitHubPullRequests {
         self.0.repository()
     }
 
+    /// Read open pull requests for a branch, even when its local head is not pushed.
+    pub(crate) fn planning_branch(&self, branch: &str) -> Result<Vec<Value>, Refusal> {
+        let owner = self.0.repository().split('/').next().unwrap_or_default();
+        let head = format!("{owner}:{branch}");
+        let encoded: String = head
+            .bytes()
+            .map(|byte| {
+                if byte.is_ascii_alphanumeric() || b"-_.".contains(&byte) {
+                    (byte as char).to_string()
+                } else {
+                    format!("%{byte:02X}")
+                }
+            })
+            .collect();
+        let value = self
+            .0
+            .api_call(
+                "GET",
+                &format!(
+                    "/repos/{}/pulls?state=open&head={encoded}&per_page=100",
+                    self.0.repository()
+                ),
+                None,
+            )
+            .map_err(|_| host_error("GitHub pull-request lookup failed."))?;
+        value
+            .as_array()
+            .filter(|values| values.len() < 100)
+            .cloned()
+            .ok_or_else(|| host_error("Invalid or incomplete pull-request list."))
+    }
+
     pub(super) fn planning_pulls(&self, sha: &str) -> Result<Vec<Value>, Refusal> {
         if !valid_commit(sha) {
             return Err(host_error("Invalid head commit."));

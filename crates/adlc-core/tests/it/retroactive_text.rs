@@ -244,7 +244,9 @@ fn request_intent_asks_no_question() {
     let request = "  More\u{1b} please  ";
     let reply = f.start_existing(json!({"request":request}));
     let run = reply["run"].as_str().unwrap().to_owned();
-    assert!(server.requests.lock().unwrap().is_empty());
+    let start_requests = server.requests.lock().unwrap().clone();
+    assert_eq!(start_requests.len(), 1, "{start_requests:?}");
+    assert!(start_requests[0].contains("/pulls?state=open&head=example%3Atopic&per_page=100"));
     let reply = f.ask("done", json!({}));
     assert!(reply["questions"].is_null(), "{reply}");
     assert_eq!(reply["dispatch"]["role"], "planner", "{reply}");
@@ -284,7 +286,10 @@ fn request_intent_asks_no_question() {
     );
     assert_eq!(f.state(&run)["retroactive"]["intent"]["source"], "request");
     f.ask("done", json!({}));
-    assert_eq!(server.requests.lock().unwrap().len(), 2);
+    let requests = server.requests.lock().unwrap();
+    assert_eq!(requests.len(), 3, "{requests:?}");
+    assert!(requests[1].contains(&format!("/commits/{}/pulls?", f.head)));
+    assert!(requests[2].contains("/pulls/12/reviews?"));
 }
 
 #[test]

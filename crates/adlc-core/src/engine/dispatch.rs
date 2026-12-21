@@ -679,6 +679,7 @@ impl Engine {
                                         HOST_REPLY_LIMIT
                                             + crate::signals::START_JUDGE_LIMIT
                                             + crate::named_issue::TIMEOUT
+                                            + super::start::RETRO_CONTEXT_HOST_LIMIT
                                             + Duration::from_secs(20),
                                     ));
                                 }
