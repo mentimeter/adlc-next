@@ -24,6 +24,7 @@ An owner ran a full run on a three-day-old core. They believed they had updated,
 ## Changed tests
 
 - `crates/adlc-core/src/update.rs`: the yes-or-no table gets a column for the default answer.
+- `crates/adlc-core/src/stale_core.rs`: a new table test `old_core_notice_names_dates_and_route` covers the run-start warning.
 - `crates/adlc-core/src/pull_request_step/version_line.rs`: new rows for an old build and for a build from the run's day.
 - `conformance/vectors/run-state/run-stats.jsonl`: the vector that drops `commitTime` now keeps it.
 
@@ -59,7 +60,7 @@ An owner ran a full run on a three-day-old core. They believed they had updated,
 
 ### Test plan
 
-- Test: `crates/adlc-core/src/stale_core.rs`: a table test `old_core_notice_names_dates_and_route` with rows for a branch core and a release core over the margin, under the margin, an unknown core date, and no answer from GitHub.
+- The table in `stale_core.rs` has rows for a branch core and a release core over the margin, under the margin, an unknown core date, and no answer from GitHub.
 - Unchanged: the other start notices keep their behavior.
   - `crates/adlc-core/tests/it/run_writer.rs`
 
