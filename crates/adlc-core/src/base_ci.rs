@@ -368,12 +368,17 @@ pub(crate) fn start_notice(record: &BaseCi) -> Option<String> {
 /// At `start`: queries GitHub CI for the exact run base commit when available, writes
 /// `base-ci.json` into `run_dir`, and returns a start notice if required CI failed there.
 /// Never fails or blocks `start` when offline or when remote CI is unavailable.
-pub(crate) fn adopt(repo: &Repo, run_dir: &Path, eval: bool) -> Option<String> {
+///
+/// Skips eval runs, retroactive runs (which verify the base directly in `base-proof` and keep
+/// strict GitHub planning request sequences), and repositories with neither `test.ciChecks`
+/// nor `.github/workflows/` test jobs so unconfigured checkouts make no network or credential
+/// calls.
+pub(crate) fn adopt(repo: &Repo, run_dir: &Path, eval: bool, retroactive: bool) -> Option<String> {
     let _ = std::fs::remove_file(run_dir.join(FILE));
     let under_test = std::env::var_os("ADLC_NEXT_REPOS").is_some_and(|p| p.is_empty())
         || std::env::var_os("CARGO_MANIFEST_DIR").is_some();
     let explicit_api = std::env::var_os("GITHUB_API_URL").is_some_and(|u| !u.is_empty());
-    if eval || (under_test && !explicit_api) {
+    if eval || retroactive || (under_test && !explicit_api) {
         return None;
     }
     let base = adlc_packs::changes::base(run_dir).ok()?;
@@ -388,13 +393,20 @@ pub(crate) fn adopt(repo: &Repo, run_dir: &Path, eval: bool) -> Option<String> {
         .ok()
         .flatten()
         .filter(|list| !list.is_empty());
-    let workflow_checks = || {
+    let workflow_checks = if configured.is_some() {
+        None
+    } else {
         let cmd = adlc_packs::config::test_command(&repo.top, adlc_packs::config::At::Run(run_dir))
             .ok()
             .flatten();
         let found = crate::ci_tests::detect(&repo.top, cmd.as_deref());
         (!found.checks.is_empty()).then_some(found.checks)
     };
+    // Require local CI evidence scope (`test.ciChecks` or detected workflow test jobs) before
+    // looking up credentials or calling GitHub, so unconfigured repositories stay offline.
+    if configured.is_none() && workflow_checks.is_none() {
+        return None;
+    }
 
     let github = match crate::pull_request_step::github_for(&repo.top, |msg| {
         crate::refusal::Refusal::new("host", msg, "")
@@ -403,10 +415,8 @@ pub(crate) fn adopt(repo: &Repo, run_dir: &Path, eval: bool) -> Option<String> {
         Err(refusal) => {
             let (scope, required) = if let Some(list) = configured {
                 (CiScope::Configured, list)
-            } else if let Some(list) = workflow_checks() {
-                (CiScope::WorkflowTests, list)
             } else {
-                (CiScope::WorkflowTests, Vec::new())
+                (CiScope::WorkflowTests, workflow_checks.unwrap_or_default())
             };
             let unavailable = BaseCi {
                 schema: SCHEMA.into(),
@@ -432,10 +442,8 @@ pub(crate) fn adopt(repo: &Repo, run_dir: &Path, eval: bool) -> Option<String> {
         (CiScope::Configured, list)
     } else if let Some(list) = branch_protection_checks(&repo.top, &github, &repository) {
         (CiScope::BranchProtection, list)
-    } else if let Some(list) = workflow_checks() {
-        (CiScope::WorkflowTests, list)
     } else {
-        return None;
+        (CiScope::WorkflowTests, workflow_checks?)
     };
 
     let check_runs_result = github.api_call(
@@ -503,14 +511,9 @@ fn branch_protection_checks(
     github: &adlc_evidence::GitHub,
     repository: &str,
 ) -> Option<Vec<String>> {
-    let default_ref = match adlc_evidence::default_base(top).ok()? {
-        adlc_evidence::DefaultBase::Found(reference) => reference,
-        _ => return None,
-    };
-    let branch = default_ref
-        .strip_prefix("refs/remotes/origin/")
-        .or_else(|| default_ref.strip_prefix("refs/heads/"))?;
-    if !plain(branch, 128) || branch.contains('/') {
+    let branch = adlc_evidence::origin_head_branch(top).ok()??;
+    let branch = branch.as_str();
+    if branch == "HEAD" || !plain(branch, 128) || branch.contains('/') {
         return None;
     }
     let value = github

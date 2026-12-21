@@ -2455,7 +2455,7 @@ impl Engine {
                 build_answer_notice = Some(crate::test_report::fix_scope_notice(&scope));
                 st.build_fix_scope = Some(scope);
                 st.retried = None;
-            } else {
+            } else if self.table.signal_driven() {
                 if !crate::test_report::can_continue_build(repo, st, self.table.signal_driven()) {
                     return Err(Refusal::new(
                         "not-ready",

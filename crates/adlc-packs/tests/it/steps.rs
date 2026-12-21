@@ -4052,12 +4052,12 @@ fn standalone_module_failure_cases() {
         let Verdict::NotReady { message, next } = steps::build(&ctx) else {
             panic!("{}: the failure must refuse", row.label);
         };
-        // Only failed tests outside the module rerun, alone and by name, and only from a
-        // complete report of a command that the pack can name tests for. Here the rerun
-        // fails too.
+        // Only failed tests outside the module rerun, alone and by name (including safely
+        // identifiable failures in targeted Cargo commands), and only from a complete report.
+        // Here the rerun fails too.
         assert_eq!(
             s.state.join("output/build/test-rerun.log").exists(),
-            row.expected == "untouched" && row.label != "targeted sibling",
+            row.expected == "untouched",
             "{}",
             row.label
         );

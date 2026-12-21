@@ -1230,7 +1230,8 @@ impl Engine {
             // A base test run of this base's tree, from doctor, and matching required CI for
             // the exact run base commit: both only inform (§6).
             let base_tests_notice = crate::base_tests::adopt(repo, &dir);
-            let base_ci_notice = crate::base_ci::adopt(repo, &dir, self.eval.is_some());
+            let base_ci_notice =
+                crate::base_ci::adopt(repo, &dir, self.eval.is_some(), retroactive.is_some());
             self.table.bind(&dir).map_err(|e| state_io(&dir, &e))?;
             let mut st = RunState {
                 eval: self.eval.is_some(),
