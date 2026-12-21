@@ -316,7 +316,7 @@
             "approve",
             "change"
           ],
-          "text": "# Export rows\n\n## Intent\nKeep exported rows readable.\n\n## Done when\nRows are exported.\nEmpty input works.\n\n## Behavior choices\n- Rows export as plain text.\n\n## Out of scope\n- Remote storage.\n\nNot shown here: whether the change needs a failing test first, and the Appendix of the full spec, which says how the change is built. This approval does not cover the Appendix.\n\nIf no buttons show, reply `approve` here or say what to change.\n\n[See full spec](<repo>/.adlc/changes/<folder>/spec.md)"
+          "text": "# Export rows\n\n## Intent\nKeep exported rows readable.\n\n## Done when\nRows are exported.\nEmpty input works.\n\n## Behavior choices\n- Rows export as plain text.\n\n## Out of scope\n- Remote storage.\n\nNot shown here: whether the change needs a failing test first, and the Appendix of the full spec, which says how the change is built. This approval does not cover the Appendix.\n\n⬆️ **This run now needs more checks: quick → full.** A person approves the plan once.\n  - **Adds:** a plan, plan approval, correctness review, security review, tests review\n  - **Why?:** The run has a behavior change.\n\nIf no buttons show, reply `approve` here or say what to change.\n\n[See full spec](<repo>/.adlc/changes/<folder>/spec.md)"
         }
       ],
       "run": "<run>",
