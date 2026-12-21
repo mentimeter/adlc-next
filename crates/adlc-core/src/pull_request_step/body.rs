@@ -881,6 +881,17 @@ pub(crate) fn check(body: &str, rules: &Rules) -> Report {
         );
     }
 
+    if let Some(index) = visible
+        .iter()
+        .position(|line| line.contains(super::early_draft::BANNER_TEXT))
+    {
+        report.refuse(
+            "draft-banner",
+            Some(index + 1),
+            "Remove the draft warning of the early draft, and write the description by the guide.",
+        );
+    }
+
     if let Some(line) = unclosed {
         report.refuse(
             "unclosed-details",
@@ -1467,6 +1478,16 @@ mod tests {
                 ),
                 rules(&[]),
                 &[],
+                &[],
+            ),
+            (
+                "the early draft banner is kept",
+                with_section(&format!(
+                    "> [!WARNING]\n> {}",
+                    super::super::early_draft::BANNER_TEXT
+                )),
+                rules(&[]),
+                &["draft-banner"],
                 &[],
             ),
             (
