@@ -466,13 +466,6 @@ impl Engine {
             }
         }
         let named_models = std::mem::take(&mut models.named);
-        let harness_base_gateway = if approved_work.is_some() {
-            obj.get("_pendingHarnessBaseGateway")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-        } else {
-            harness.as_ref().is_some_and(adapter::harness_base_gateway)
-        };
         let judge_replies = crate::signals::harness_judge::replies(
             obj.get(crate::signals::harness_judge::REPLIES_FIELD),
         )?;
@@ -1052,10 +1045,6 @@ impl Engine {
                             if let Some(harness) = &harness {
                                 start.insert("harness".into(), harness.clone());
                             }
-                            start.insert(
-                                "_pendingHarnessBaseGateway".into(),
-                                json!(harness_base_gateway),
-                            );
                             return crate::retroactive::pending::ask(repo, session, &start, &work);
                         }
                     }
@@ -1270,7 +1259,6 @@ impl Engine {
                 capabilities,
                 harness_name: harness_name(&repo.common_dir, session, harness.is_some()),
                 harness,
-                harness_base_gateway,
                 nudges: BTreeMap::new(),
                 ended_turns: BTreeMap::new(),
                 turn_epoch: 0,
@@ -1308,7 +1296,7 @@ impl Engine {
                 self.eval.as_ref(),
             )?);
             if let Some(mode) = &self.eval {
-                mode.write_record(&dir, &st.run)?;
+                mode.write_record(&dir)?;
             }
             st.include_session(&repo.common_dir, session);
             if self.table.steps().iter().any(|s| s.dispatch.is_some()) {

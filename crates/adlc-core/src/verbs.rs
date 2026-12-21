@@ -498,13 +498,6 @@ pub const VERBS: &[Verb] = &[
                           compare review with the base and head team rules",
     },
     Verb {
-        name: "debug",
-        aliases: &[],
-        flags: &[valued("--role", Values::Free)],
-        args: &[Values::Fixed(&["provider"])],
-        help: "  debug provider --role R <packet…>  try a packet-only role through the AI Gateway",
-    },
-    Verb {
         name: "doctor",
         aliases: &[],
         flags: &[
@@ -513,7 +506,7 @@ pub const VERBS: &[Verb] = &[
             valued("--scope", Values::Free),
         ],
         args: &[],
-        help: "  doctor                  install the OpenCode plugin, report skill and shell completion; check signing, gateway key and gh
+        help: "  doctor                  install the OpenCode plugin, report skill and shell completion; check signing and gh
   doctor --run-static-checks  also run the repository's own static check commands once and check their output
   doctor --run-base-tests  also run the test command once on HEAD, before a run, and record the tests that already fail
   doctor --run-base-tests --scope PATH  run only the test command that build selects for a change to PATH (repeat for more)",

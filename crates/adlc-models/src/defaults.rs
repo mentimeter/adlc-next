@@ -23,5 +23,3 @@ pub const DEFAULT_MODELS: &str = r#"{
   },
   "virtualFamilies": []
 }"#;
-
-pub const JEV: &str = "typesafe-ai/jev";

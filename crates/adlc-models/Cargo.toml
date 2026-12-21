@@ -1,6 +1,6 @@
 [package]
 name = "adlc-models"
-description = "Model roles, routing, spend and the AI Gateway provider of adlc-next."
+description = "Model roles, routing and spend of adlc-next."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -19,20 +19,13 @@ doctest = false
 name = "it"
 path = "tests/it/main.rs"
 
-[features]
-stub = []
-
 [dependencies]
 # Use the evidence redactor before persisting provider errors.
 adlc-evidence = { path = "../adlc-evidence" }
-# Config, typed packets, gateway replies and spend records are JSON values.
+# Config, typed packets, replies and spend records are JSON values.
 serde_json = "1"
-# HTTPS uses system curl through std::process: no TLS code in this binary and
-# no C crypto toolchain needed for static musl release builds.
 
 [dev-dependencies]
-# Enable the loopback-only HTTP fixture for integration tests, not normal builds.
-adlc-models = { path = ".", features = ["stub"] }
 # Test folders that remove themselves.
 adlc-conformance = { path = "../adlc-conformance" }
 

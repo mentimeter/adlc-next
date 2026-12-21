@@ -3,7 +3,7 @@ use crate::fixture as signing_fixture;
 use crate::support;
 
 use adlc_conformance::core::Serve;
-use adlc_models::stub::Stub;
+use adlc_conformance::model_stub::Stub;
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
 

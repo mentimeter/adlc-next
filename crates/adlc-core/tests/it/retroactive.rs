@@ -1172,12 +1172,12 @@ fn a_github_approval_of_the_head_settles_the_plan_approval_only_where_the_base_a
         let mut f = Fixture::with_config(label, "Add CSV export for invoices", &config.to_string());
         let server = pull_server::Server::new();
         // The gateway gets no call: the harness judge answers.
-        let models = adlc_models::stub::Stub::start(vec![]);
+        let models = adlc_conformance::model_stub::Stub::start(vec![]);
         f.host_with(
             &server,
             &[
-                (adlc_models::GatewayProvider::BASE_ENV, &models.url()),
-                (adlc_models::ApiKey::ENV, "synthetic-model-value"),
+                ("ADLC_AI_GATEWAY_URL", &models.url()),
+                ("AI_GATEWAY_API_KEY", "synthetic-model-value"),
             ],
         );
         server.respond(json!([{"number":12,"html_url":"https://github.com/example/project/pull/12","head":{"ref":"topic","sha":f.head,"repo":{"full_name":"example/project"}},"state":"open","merged_at":null,"body":"Add CSV export for invoices","title":"Export invoices","draft":false,"user":{"login":"writer"}}]));

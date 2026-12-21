@@ -1,7 +1,7 @@
 use crate::fixture as signing_fixture;
 use crate::support;
 use adlc_conformance::core::{HarnessJudge, Serve};
-use adlc_models::stub::{Response, Stub};
+use adlc_conformance::model_stub::{Response, Stub};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -429,14 +429,14 @@ fn a_done_that_does_not_reach_publication_keeps_its_own_limit_with_origin() {
         let engine =
             adlc_core::engine::Engine::new(r.repo.clone(), adlc_core::steps::signals_fixture());
         let mut out = Vec::new();
-        adlc_models::stub::without_provider_env(|| {
+        {
             adlc_core::serve::serve(
                 &engine,
                 &b"{\"id\":1,\"session\":\"signals-test\",\"op\":\"done\",\"replyBudget\":true}\n"
                     [..],
                 &mut out,
             )
-        })
+        }
         .unwrap();
         let lines: Vec<Value> = String::from_utf8(out)
             .unwrap()
@@ -1754,19 +1754,16 @@ fn start_asks_only_the_harness_judge_even_with_a_provider_route() {
         let mut run = Run::new("signals-judge-route");
         run.stub = Stub::with_catalogue(
             vec![],
-            Response::json(200, json!({"data":[{"id":adlc_models::JEV}]})),
+            Response::json(200, json!({"data":[{"id":"acme/listed"}]})),
         );
         let mut config = json!({"models":{"strengths":{"cheap":"acme/small"}}});
         if route == "pinned" {
             config["models"]["roles"] = json!({"judge":"acme/pinned"});
         }
         if route == "endpoint" {
+            run.env.push(("ADLC_JUDGE_URL", run.stub.url().to_string()));
             run.env.push((
-                adlc_models::judge_endpoint::URL_ENV,
-                run.stub.url().to_string(),
-            ));
-            run.env.push((
-                adlc_models::judge_endpoint::KEY_ENV,
+                "ADLC_JUDGE_API_KEY",
                 ["synthetic", "judge", "key"].join("-"),
             ));
         }

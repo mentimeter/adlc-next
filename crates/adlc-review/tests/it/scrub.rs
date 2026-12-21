@@ -28,7 +28,7 @@ fn scrubbed_packet_is_repeatable_and_token_free() {
 fn gateway_key_value_is_scrubbed_without_mutating_the_test_process_environment() {
     const CHILD: &str = "ADLC_REVIEW_SCRUB_CHILD";
     if std::env::var_os(CHILD).is_some() {
-        let value = std::env::var(adlc_models::ApiKey::ENV).unwrap();
+        let value = std::env::var("AI_GATEWAY_API_KEY").unwrap();
         assert_eq!(
             adlc_review::scrub::scrub(&format!("echo {value} <redacted>")),
             "echo <redacted:gateway-key> <redacted>"
@@ -42,7 +42,7 @@ fn gateway_key_value_is_scrubbed_without_mutating_the_test_process_environment()
             "scrub::gateway_key_value_is_scrubbed_without_mutating_the_test_process_environment",
         ])
         .env(CHILD, "1")
-        .env(adlc_models::ApiKey::ENV, value)
+        .env("AI_GATEWAY_API_KEY", value)
         .output()
         .unwrap();
     assert!(

@@ -346,8 +346,8 @@ fn keyless_reviewer_dispatch_uses_family_rule_model() {
         on_done: true,
     };
     let _ = &ctx;
-    let reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
-    // Gateway privacy does not refuse the harness route: request privacy is the harness's job.
+    let reply = ask(&engine, "done");
+    // The child below sets the old gateway settings. The core reads none of them.
     assert_eq!(reply["dispatch"]["role"], "reviewer.correctness", "{reply}");
     if std::env::var_os("ADLC_TEST_REVIEW_PRIVACY_CHILD").is_some() {
         // Exercise the production review step, not only the injected provider path above.
@@ -359,7 +359,7 @@ fn keyless_reviewer_dispatch_uses_family_rule_model() {
         start(&repo, &engine);
         repo.write("src/a.rs", "changed\n");
         commit(&repo);
-        let reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
+        let reply = ask(&engine, "done");
         assert_eq!(reply["dispatch"]["role"], "reviewer.correctness", "{reply}");
         return;
     }
@@ -413,9 +413,7 @@ fn pinned_same_family_reviewer_dispatch_shows_advisory_note() {
         }])
         .unwrap(),
     );
-    let report = adlc_models::stub::without_provider_env(|| {
-        engine.handle(&json!({"session":"review-fixture","op":"start","request":"Synthetic change","capabilities":{"modelPerDispatch":true},"harness":{"modelNaming":"gateway","agents":["general"],"defaultAgent":"general"}}))
-    });
+    let report = engine.handle(&json!({"session":"review-fixture","op":"start","request":"Synthetic change","capabilities":{"modelPerDispatch":true},"harness":{"modelNaming":"gateway","agents":["general"],"defaultAgent":"general"}}));
     assert_eq!(report["ok"], true, "{report}");
     let run = report["run"].as_str().unwrap();
     let run_folder = adlc_evidence::run_folder::name(run, None);
@@ -432,7 +430,7 @@ fn pinned_same_family_reviewer_dispatch_shows_advisory_note() {
     .unwrap();
     repo.write("src/a.rs", "changed\n");
     commit(&repo);
-    let reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
+    let reply = ask(&engine, "done");
     assert_eq!(reply["dispatch"]["role"], "reviewer.correctness", "{reply}");
     assert_eq!(reply["dispatch"]["model"], "acme/pinned");
     assert_eq!(reply["dispatch"]["gatewayModel"], "acme/pinned");
@@ -472,7 +470,7 @@ fn assert_harness_model_evidence(model_per_dispatch: bool, harness: Value, expec
     .unwrap();
     repo.write("src/a.rs", "changed\n");
     commit(&repo);
-    let reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
+    let reply = ask(&engine, "done");
     // One packet names every reviewer, each with its own title and model.
     let dispatches = reply["dispatches"].as_array().unwrap();
     assert_eq!(dispatches.len(), 3, "{reply}");
@@ -497,7 +495,7 @@ fn assert_harness_model_evidence(model_per_dispatch: bool, harness: Value, expec
         repo.write(path.as_str().unwrap(), r#"{"findings":[],"complete":true}"#);
     }
     commit(&repo);
-    let reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
+    let reply = ask(&engine, "done");
     assert!(reply["step"].is_null(), "{reply}");
     let chain = adlc_evidence::read_chain(&repo.top, run).unwrap();
     let review = chain
@@ -572,7 +570,7 @@ fn reviewer_variant_keeps_the_gateway_model_in_evidence() {
     .unwrap();
     repo.write("src/a.rs", "changed\n");
     commit(&repo);
-    let reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
+    let reply = ask(&engine, "done");
     assert_eq!(reply["dispatch"]["role"], "reviewer.correctness", "{reply}");
     assert_eq!(reply["dispatch"]["model"], "bridge/acme/reviewer#high");
     let recorded: Value = serde_json::from_slice(
@@ -618,7 +616,7 @@ fn keyless_answer_needs_the_holders_subagent_call_where_the_harness_reports_it()
     .unwrap();
     repo.write("src/a.rs", "changed\n");
     commit(&repo);
-    let reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
+    let reply = ask(&engine, "done");
     let dispatches = reply["dispatches"].as_array().unwrap().clone();
     assert_eq!(dispatches.len(), 3, "{reply}");
     // The main agent writes every answer itself.
@@ -626,7 +624,7 @@ fn keyless_answer_needs_the_holders_subagent_call_where_the_harness_reports_it()
         repo.write(path.as_str().unwrap(), r#"{"findings":[],"complete":true}"#);
     }
     commit(&repo);
-    let refused = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
+    let refused = ask(&engine, "done");
     assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
     for id in ["correctness", "security", "tests"] {
         assert!(
@@ -652,7 +650,7 @@ fn keyless_answer_needs_the_holders_subagent_call_where_the_harness_reports_it()
     for dispatch in [&dispatches[2], &dispatches[0]] {
         call(dispatch);
     }
-    let refused = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
+    let refused = ask(&engine, "done");
     let message = refused["refusal"]["message"].as_str().unwrap();
     assert!(
         message.contains("the core saw no subagent call for reviewer.security")
@@ -668,7 +666,7 @@ fn keyless_answer_needs_the_holders_subagent_call_where_the_harness_reports_it()
         "{refused}"
     );
     call(&dispatches[1]);
-    let reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
+    let reply = ask(&engine, "done");
     assert!(reply["step"].is_null(), "{reply}");
 }
 
@@ -2560,7 +2558,7 @@ fn a_reviewer_cut_off_at_its_step_limit_hands_over_and_is_never_clean() {
     // The first set of tries ends in the automatic retry, the second in the handover.
     for set in 0..2 {
         for _ in 0..3 {
-            let refused = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
+            let refused = ask(&engine, "done");
             assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
             assert!(
                 refused["refusal"]["message"]
@@ -2619,7 +2617,7 @@ fn keyless_round(repo: &Repo) -> (Engine, Value) {
     start(repo, &engine);
     repo.write("src/a.rs", "changed\n");
     commit(repo);
-    let reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
+    let reply = ask(&engine, "done");
     assert_eq!(reply["dispatches"].as_array().unwrap().len(), 3, "{reply}");
     (engine, reply)
 }
@@ -2699,7 +2697,7 @@ fn a_partial_set_of_reviewer_answers_waits_without_a_try() {
         }
         let mut reply = Value::Null;
         for _ in 0..dones {
-            reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
+            reply = ask(&engine, "done");
             assert_eq!(reply["refusal"]["code"], "not-ready", "{case}: {reply}");
         }
         assert!(

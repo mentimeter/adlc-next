@@ -4,8 +4,8 @@ use crate::{
     fixture::{Repo, git},
     support,
 };
+use adlc_conformance::model_stub::{Response, Stub};
 use adlc_evidence::Statement;
-use adlc_models::stub::{Response, Stub};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -225,8 +225,8 @@ impl Run {
             &[
                 ("ADLC_NEXT_SETTINGS", settings.to_str().unwrap()),
                 ("ADLC_NEXT_STEP_TABLE", "builtin"),
-                (adlc_models::GatewayProvider::BASE_ENV, &self.models.url()),
-                (adlc_models::ApiKey::ENV, "synthetic-model-value"),
+                ("ADLC_AI_GATEWAY_URL", &self.models.url()),
+                ("AI_GATEWAY_API_KEY", "synthetic-model-value"),
                 ("GH_TOKEN", "synthetic-host-value"),
                 ("GITHUB_API_URL", &self.host.url),
                 // The push URL is a local mirror, so name the repository explicitly.

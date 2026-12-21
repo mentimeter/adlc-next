@@ -3373,7 +3373,6 @@ pub const SPECS: &[Spec] = &[
             opt("baseLinks", Ty::List),
             opt("baseRuleImports", Ty::StrList),
             opt("judge", Ty::Obj),
-            opt("jevListed", Ty::Bool),
             opt("judgeRoute", Ty::OneOf(&["harness", "none"])),
             opt("harnessReply", Ty::Str),
             opt("scopeFiles", Ty::Obj),
@@ -4141,8 +4140,8 @@ pub const SPECS: &[Spec] = &[
 ];
 
 fn check_signal_rules(v: &Value) -> Result<(), String> {
-    if v.get("judgeRoute").is_some() && (v.get("judge").is_some() || v.get("jevListed").is_some()) {
-        return Err("a judge route takes no judge or jevListed".into());
+    if v.get("judgeRoute").is_some() && v.get("judge").is_some() {
+        return Err("a judge route takes no judge".into());
     }
     if v.get("harnessReply").is_some() && v["judgeRoute"] != "harness" {
         return Err("harnessReply needs judgeRoute harness".into());
@@ -4224,7 +4223,6 @@ fn check_signal_rules(v: &Value) -> Result<(), String> {
             opt("reasonIs", Ty::Obj),
             opt("outsideFacts", Ty::NonEmptyStr),
             opt("judgeModel", Ty::NonEmptyStr),
-            opt("judgeSource", Ty::OneOf(&["jev", "fallback", "pinned"])),
             opt("judgeCalls", Ty::Count),
             opt(
                 "error",

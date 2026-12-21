@@ -1,7 +1,7 @@
 //! Contract 6: the build step texts say that the checks at done are the core's own runs.
 use crate::fixture;
 use adlc_conformance::core::{self, Serve};
-use adlc_models::stub::Stub;
+use adlc_conformance::model_stub::Stub;
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -37,7 +37,7 @@ fn done_checks_note_contract() {
             ("ADLC_NEXT_STEP_TABLE", "builtin"),
             (gateway[0].0, &gateway[0].1),
             (gateway[1].0, &gateway[1].1),
-            (adlc_models::ApiKey::ENV, &key),
+            ("AI_GATEWAY_API_KEY", &key),
         ],
     )
     .unwrap();

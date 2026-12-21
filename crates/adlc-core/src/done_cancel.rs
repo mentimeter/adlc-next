@@ -298,9 +298,7 @@ mod tests {
         ] {
             let top = crate::testutil::temp_repo("end-running-done");
             let engine = crate::engine::Engine::new(top.to_path_buf(), crate::steps::stubs());
-            let ask = |request: Value| {
-                adlc_models::stub::without_provider_env(|| engine.handle(&request))
-            };
+            let ask = |request: Value| engine.handle(&request);
             let started = ask(json!({"op":"start","session":"s-1","request":"Add a note"}));
             let run = started["run"].as_str().expect("a run").to_owned();
             let repo = crate::git::discover(&top).unwrap();

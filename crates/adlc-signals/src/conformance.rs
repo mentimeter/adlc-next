@@ -147,14 +147,7 @@ pub fn rules_reply(v: &Value) -> Value {
             id: None,
         })
     };
-    let mut provider = ScriptedProvider::new(vec![result]);
-    if let Some(listed) = v["jevListed"].as_bool() {
-        provider = provider.with_catalogue(if listed {
-            vec![adlc_models::ModelId::parse(adlc_models::JEV).expect("built-in judge model")]
-        } else {
-            vec![]
-        });
-    }
+    let provider = ScriptedProvider::new(vec![result]);
     let config = match adlc_models::ModelsConfig::from_config_json(
         v.get("config").map(Value::to_string).as_deref(),
     ) {
@@ -192,7 +185,7 @@ pub fn rules_reply(v: &Value) -> Value {
             Err(ProviderError::NoKey),
         ));
         signals.merge_chain(strings(&v["chainSignals"]));
-        let mut reply = json!({"id":v["id"],"signals":signals,"judgeAsked":outcome.undecided.iter().map(|u|u.id.as_str()).collect::<Vec<_>>(),"judgeModel":null,"judgeSource":null,"judgeCalls":0});
+        let mut reply = json!({"id":v["id"],"signals":signals,"judgeAsked":outcome.undecided.iter().map(|u|u.id.as_str()).collect::<Vec<_>>(),"judgeModel":null,"judgeCalls":0});
         if let Some(facts) = outside_facts {
             reply["outsideFacts"] = json!(facts);
         }
@@ -205,7 +198,7 @@ pub fn rules_reply(v: &Value) -> Value {
             v["harnessReply"].as_str(),
         ));
         signals.merge_chain(strings(&v["chainSignals"]));
-        return json!({"id":v["id"],"signals":signals,"judgeAsked":outcome.undecided.iter().map(|u|u.id.as_str()).collect::<Vec<_>>(),"judgeModel":null,"judgeSource":null,"judgeCalls":0});
+        return json!({"id":v["id"],"signals":signals,"judgeAsked":outcome.undecided.iter().map(|u|u.id.as_str()).collect::<Vec<_>>(),"judgeModel":null,"judgeCalls":0});
     }
     let judged = judge::ask(
         &provider,
@@ -220,10 +213,9 @@ pub fn rules_reply(v: &Value) -> Value {
         .model
         .as_ref()
         .map(|model| model.as_str().to_string());
-    let source = judged.source.map(|source| source.as_str());
     signals.merge(judged);
     signals.merge_chain(strings(&v["chainSignals"]));
-    json!({"id":v["id"],"signals":signals,"judgeAsked":outcome.undecided.iter().map(|u|u.id.as_str()).collect::<Vec<_>>(),"judgeModel":model,"judgeSource":source,"judgeCalls":provider.requests().len()})
+    json!({"id":v["id"],"signals":signals,"judgeAsked":outcome.undecided.iter().map(|u|u.id.as_str()).collect::<Vec<_>>(),"judgeModel":model,"judgeCalls":provider.requests().len()})
 }
 /// The signals on a chain that the latest plan approval does not cover.
 pub fn approval_reply(v: &Value) -> Value {

@@ -369,12 +369,7 @@ This table lists the common variables.
 
 | Variable | What it does |
 |---|---|
-| `AI_GATEWAY_API_KEY` | Optional. The [Vercel AI Gateway](https://vercel.com/ai-gateway) key for direct model calls. Reviewers and `second-opinion` run as harness subagents with or without it, and chat approval needs the judge endpoint without it. The signal judge does not use it: it runs as a [harness subagent](contract.md#the-judge-through-the-harness). |
-| `ADLC_JUDGE_URL` | Optional. The HTTPS base URL of a System One judge endpoint for chat approval, for example `https://judge.example.com`. The core posts to `<base>/v1/systemone`. |
-| `ADLC_JUDGE_API_KEY` | The key for that judge endpoint. Set it together with `ADLC_JUDGE_URL`. |
-| `ADLC_JUDGE_MODEL` | The model of that judge endpoint. The default is `jev-latest`. |
-| `ADLC_AI_GATEWAY_URL` | Optional. The HTTPS base URL of the AI Gateway. The default is `https://ai-gateway.vercel.sh/v1`. |
-| `ADLC_CURL` | The absolute path of curl, when the one on `PATH` is too old. The core sends the gateway key, the judge key and each model packet to this program. |
+| `ADLC_CURL` | The absolute path of curl, when the one on `PATH` is too old. The core runs this program for the advisory check. |
 | `ADLC_NEXT_BIN` | The absolute path of the binary, when OpenCode cannot find it on `PATH`. |
 | `ADLC_NEXT_HEAVY_SLOTS` | Optional. How many heavy check commands, such as tests, mutants and static checks, the runs of one repository run at the same time: a whole number from 1 to 256, or `off`. Unset or `auto` means half of the cores that the process may use, at least 1. The limit is always off in eval mode and in CI. See [heavy checks: slots](contract.md#heavy-checks-slots). |
 | `ADLC_NEXT_CARGO_TEST_WRAPPER` | Optional absolute path of an executable that runs configured Cargo test commands. The core passes the resolved Cargo path and its arguments to the wrapper without a shell. Set it before OpenCode starts. `adlc-next doctor` checks the value. |

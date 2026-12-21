@@ -19,7 +19,7 @@ fn at_test_first_with_models(
     source_error: bool,
     pretty: bool,
     scoped: bool,
-    models: Option<&adlc_models::stub::Stub>,
+    models: Option<&adlc_conformance::model_stub::Stub>,
 ) -> Option<(Model, String)> {
     if !adlc_conformance::mutator::needs_node("typescript lifecycle") {
         return None;
@@ -36,8 +36,8 @@ fn at_test_first_with_models(
     }
     let mut model = if let Some(models) = models {
         Model::signal_driven("typescript-lifecycle").with_env(vec![
-            (adlc_models::GatewayProvider::BASE_ENV, models.url()),
-            (adlc_models::ApiKey::ENV, ["synthetic", "key"].join("-")),
+            ("ADLC_AI_GATEWAY_URL", models.url()),
+            ("AI_GATEWAY_API_KEY", ["synthetic", "key"].join("-")),
         ])
     } else {
         Model::builtin("typescript-lifecycle")
@@ -388,7 +388,7 @@ fn test_first_refuses_a_lint_error_in_a_new_test() {
 #[test]
 fn mutation_added_type_error_is_refused_by_final_static_checks() {
     // The replayed model reports no judge capability, so the core adds both signals.
-    let models = adlc_models::stub::Stub::start(vec![]);
+    let models = adlc_conformance::model_stub::Stub::start(vec![]);
     let Some((mut model, run)) = at_test_first_with_models(false, false, false, Some(&models))
     else {
         return;

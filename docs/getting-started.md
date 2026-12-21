@@ -20,7 +20,6 @@ Use a small repository and a small request for your first run.
 | For Rust | The repository's Rust toolchain, with `rustfmt` and `clippy`: `rustup component add rustfmt clippy`. |
 | For Ruby | Ruby and Bundler, with RuboCop in the bundle. The [Ruby pack](../packs/ruby/README.md) lists what it does not check yet. |
 | A signing key | A GPG or SSH key that signs your git commits, which GitHub shows as **Verified**. |
-| An AI key (recommended) | A [Vercel AI Gateway](https://vercel.com/ai-gateway) key. Without it, runs ask more questions. |
 
 You can also use OpenChamber connected to an OpenCode server.
 Install everything on the server, not in the client.
@@ -222,12 +221,6 @@ A key that needs a touch or a passphrase for each signature is safer. Then no ot
 ```sh
 gh auth login
 ```
-
-**AI key (recommended).** Set `AI_GATEWAY_API_KEY` in the environment of the shell or app that starts OpenCode or
-Claude Code. Set it in a safe way, for example from your password manager. Do not commit it.
-
-> An app that you start from the Dock or a launcher may not see your shell profile.
-> Start OpenCode or Claude Code from a terminal where the key is set.
 
 ## 3. Set up your harness and run doctor
 

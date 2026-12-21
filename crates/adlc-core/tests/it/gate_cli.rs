@@ -118,7 +118,7 @@ impl Drop for Server {
 }
 fn verify(repo: &Repo, server: &Server, base: &str, mode: &str) -> Output {
     let token = ["gh", "p_", &"z".repeat(36)].concat();
-    let models = adlc_models::stub::Stub::start(vec![]);
+    let models = adlc_conformance::model_stub::Stub::start(vec![]);
     let start = Instant::now();
     let out =
         adlc_conformance::core::isolated_command(env!("CARGO_BIN_EXE_adlc-next"))
@@ -132,8 +132,8 @@ fn verify(repo: &Repo, server: &Server, base: &str, mode: &str) -> Output {
                 ))
                 .unwrap(),
             )
-            .env(adlc_models::ApiKey::ENV, "synthetic-key")
-            .env(adlc_models::GatewayProvider::BASE_ENV, models.url())
+            .env("AI_GATEWAY_API_KEY", "synthetic-key")
+            .env("ADLC_AI_GATEWAY_URL", models.url())
             .env("GIT_TRACE2_EVENT", repo.0.join("trace.jsonl"))
             .env_remove("ADLC_NEXT_BIN")
             .env_remove("GH_TOKEN")

@@ -1,7 +1,7 @@
 use crate::support;
 use adlc_conformance::core::{HarnessJudge, Serve};
+use adlc_conformance::model_stub::Stub;
 use adlc_core::engine::FLAIL_LIMIT;
-use adlc_models::stub::Stub;
 use serde_json::{Value, json};
 use std::{path::PathBuf, time::Duration};
 
@@ -72,8 +72,8 @@ impl Fixture {
             &repo,
             &[
                 ("ADLC_NEXT_STEP_TABLE", "builtin"),
-                (adlc_models::GatewayProvider::BASE_ENV, &stub.url()),
-                (adlc_models::ApiKey::ENV, &key),
+                ("ADLC_AI_GATEWAY_URL", &stub.url()),
+                ("AI_GATEWAY_API_KEY", &key),
             ],
         )
         .unwrap();
@@ -482,8 +482,8 @@ fn renamed_branch_keeps_ignore_baseline_and_records_test_first() {
         &repo,
         &[
             ("ADLC_NEXT_STEP_TABLE", "builtin"),
-            (adlc_models::GatewayProvider::BASE_ENV, &stub.url()),
-            (adlc_models::ApiKey::ENV, &key),
+            ("ADLC_AI_GATEWAY_URL", &stub.url()),
+            ("AI_GATEWAY_API_KEY", &key),
         ],
     )
     .unwrap();

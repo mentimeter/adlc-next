@@ -148,38 +148,6 @@ fn builtin_equals_default_models() {
 }
 
 #[test]
-fn defaults_exist_in_saved_catalogue() {
-    let catalogue: serde_json::Value =
-        serde_json::from_str(include_str!("../fixtures/catalogue.json")).unwrap();
-    let ids: std::collections::BTreeSet<_> = catalogue["data"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|entry| entry["id"].as_str().unwrap())
-        .collect();
-    let defaults: serde_json::Value = serde_json::from_str(DEFAULT_MODELS).unwrap();
-    let mut models = Vec::new();
-    for value in defaults["strengths"].as_object().unwrap().values() {
-        match value {
-            serde_json::Value::String(id) => models.push(id.as_str()),
-            serde_json::Value::Array(list) => {
-                models.extend(list.iter().map(|id| id.as_str().unwrap()))
-            }
-            _ => panic!("defaults must contain model ids"),
-        }
-    }
-    models.push(JEV);
-    assert_eq!(models.len(), 5);
-    assert_eq!(ids.len(), 5);
-    for model in models {
-        assert!(
-            ids.contains(model),
-            "{model} is missing from the saved catalogue"
-        );
-    }
-}
-
-#[test]
 fn invalid_config_errors_name_the_exact_path() {
     for (text, path) in [
         ("[", "$"),

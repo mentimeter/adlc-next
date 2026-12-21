@@ -11,7 +11,6 @@ mod duplicates;
 mod external_packs;
 mod harness;
 mod hostile_config;
-mod model_fallback;
 mod pack_policy;
 mod pre_review;
 mod provenance;

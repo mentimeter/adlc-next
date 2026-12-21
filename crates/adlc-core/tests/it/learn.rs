@@ -883,9 +883,7 @@ fn one_step_engine(dir: &Path) -> adlc_core::engine::Engine {
 }
 
 fn ask(engine: &adlc_core::engine::Engine, op: &str) -> Value {
-    adlc_models::stub::without_provider_env(|| {
-        engine.handle(&json!({"session": "test", "op": op, "request": "Check the change"}))
-    })
+    engine.handle(&json!({"session": "test", "op": op, "request": "Check the change"}))
 }
 
 /// Publishes the default branch and the run evidence to a bare origin next to `dir`, as a
