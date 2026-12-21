@@ -4286,7 +4286,7 @@ Each reply with pending mutants ends with an estimate of the time left, so the a
 
 | Part | Meaning |
 |---|---|
-| `S` | The mean time of the mutants that this result finished, carried mutants left out. Before any finished, the classic baseline time, or `switchedBaselineMs` before the classic baseline ran, and `<basis>` says which one and that it leaves out rebuilds. |
+| `S` | The mean time of the finished mutants of the run (those finished in this result and in earlier keys of the run, carried mutants left out). Before any finished, the classic baseline time, or `switchedBaselineMs` before the classic baseline ran, and `<basis>` labels it as an upper bound and says which baseline it uses and that it leaves out rebuilds. |
 | `M` | `N` times `S`, in whole minutes, rounded up, at least 1. |
 | `C` | `N` times `S`, divided by the step budget less the 60 s reserve, rounded up, at least 1. |
 
@@ -4327,8 +4327,10 @@ also adds to.
 
 - **The first check.** The first call of a cache key that reaches the mutants checks the estimate. This holds also when
   an earlier call of the key ran only the stages of the switched build. It pauses when the estimate exceeds the limit.
-  The estimate adds the passing related baseline time for each pending mutant that has one. For each other pending
-  mutant, it uses `baselineMs`, or `switchedBaselineMs` if the classic baseline did not run.
+  When the run has finished mutants (in this key or in earlier keys of the run), the estimate uses their mean for each
+  pending mutant. Without a finished mutant, the estimate adds the passing related baseline time for each pending mutant
+  that has one, and uses `baselineMs` (or `switchedBaselineMs` if the classic baseline did not run) for each other
+  pending mutant, and labels that estimate as an upper bound.
 - **The wall-time cap.** Each check saves `runawayAllowedMs`: the wall time spent, the time that the estimate of
   "Mutation: progress and tries" leaves, and one more limit. The first check takes the larger of the two estimates. A
   later call of the key pauses when the wall time spent reaches `runawayAllowedMs`.
@@ -4340,15 +4342,20 @@ config") to a whole number from 0 to 1440. A value of 0 pauses every fresh run w
 wall-time cap.
 
 The core saves the baselines and pending mutants, then refuses `not-ready` with cause `mutation-runaway`. No mutated
-file is left in the tree. The message names:
+file is left in the tree. The pause text puts the decision first, then any reasons for slowness under `Why it is slow:`:
 
-- the pending count and, at the first check, the estimated minutes; at a later check, the minutes spent and the count
-  of mutants done,
-- the limit,
-- why each path that chooses the tests of a mutant was not used, with its fix: the `note` of a switched build that is
-  not used, the `note` of each unavailable covering-tests record, such as the one that names
-  `rustup component add llvm-tools` for missing coverage tools, and why related tests were unavailable,
-- the estimate of the time left, as "Mutation: progress and tries" gives it.
+1. What the limit protects, that the run is saved with no mutated file left in the tree, the work left and the time:
+   - the pending count and, at the first check, the estimated minutes (labelled as an upper bound when from a baseline,
+     or with the finished-mutant mean when the run has finished mutants); at a later check, the minutes spent and the
+     count of mutants done,
+   - the limit,
+   - the estimate of the time left, as "Mutation: progress and tries" gives it.
+2. What `retry` and `continue` do, and what stopping the run means for the pull request (commits and run folder stay on
+   the branch, mutation, review and the pull request stay unfinished, and nothing is certified).
+3. Under `Why it is slow:`, when any fast path was unavailable, why each path that chooses the tests of a mutant was not
+   used, with its fix: the `note` of a switched build that is not used, the `note` of each unavailable covering-tests
+   record, such as the one that names `rustup component add llvm-tools` for missing coverage tools, and why related
+   tests were unavailable.
 
 In a signal-driven run, the core checks the saved mutation records and source restoration, then records mutation as
 `not-run` and continues without an owner question. It does not record a mutation pass. The gate stays red until a
@@ -4367,9 +4374,11 @@ holds for every cache key of the run.
 The pinning tests are `mutation_pauses_before_the_first_mutant_when_the_estimate_is_too_long` in
 [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs),
 `the_runaway_pause_checks_the_estimate_once_and_then_the_wall_time_of_the_key` in
-[`runaway_tests.rs`](../crates/adlc-packs/src/mutation/runaway_tests.rs) and
+[`runaway_tests.rs`](../crates/adlc-packs/src/mutation/runaway_tests.rs),
 `a_mutation_run_over_the_runaway_limit_asks_the_owner_without_a_try` in
-[`mutation_step.rs`](../crates/adlc-core/tests/it/mutation_step.rs).
+[`mutation_step.rs`](../crates/adlc-core/tests/it/mutation_step.rs), and the `handover-text.mutation-runaway` and
+`handover-text.mutation-runaway-reasons` vectors in
+[`handover-text.jsonl`](../conformance/vectors/run-state/handover-text.jsonl).
 
 #### Mutation: survivors as they are found
 

@@ -49,13 +49,15 @@ struct Immediate {
 impl Immediate {
     /// The owner's text of the handover, with its options.
     fn text(&self, message: &str, facts: &state::RefusalFacts) -> (String, Vec<String>) {
-        let text = handover::question(self.cause, message, facts, self.retry);
         match self.continue_text {
             Some(continue_text) => (
-                handover::with_continue(text, continue_text),
+                handover::mutation_runaway(self.cause, message, self.retry, continue_text),
                 vec!["retry".into(), "continue".into()],
             ),
-            None => (text, vec!["retry".into(), "stop".into()]),
+            None => (
+                handover::question(self.cause, message, facts, self.retry),
+                vec!["retry".into(), "stop".into()],
+            ),
         }
     }
 }
@@ -1745,7 +1747,7 @@ impl Engine {
                     "the agent calls done again, and mutation runs to the end with no more pauses in this run.",
                 ),
                 ..immediate(
-                    "Mutation paused so you can decide whether the time that it still needs is acceptable. The run is saved, and no mutated file is left in the tree.",
+                    "Mutation paused so you can decide whether the time left is acceptable. The limit keeps a slow mutation run from running for hours without you. The run is saved, and no mutated file is left in the tree.",
                     "Decide if the time that mutation still needs is acceptable.",
                     "the agent calls done again, and the core continues the saved mutation run. The next pause comes when the run takes one more limit beyond the estimate, also after a new binary or a changed tree.",
                 )
@@ -4807,6 +4809,16 @@ mod tests {
                     text.contains(part.as_str().unwrap()),
                     "{id}: {part}\n{text}"
                 );
+            }
+            if let Some(ordered) = expect["order"].as_array() {
+                let mut offset = 0usize;
+                for part in ordered {
+                    let needle = part.as_str().unwrap();
+                    let found = text[offset..].find(needle).unwrap_or_else(|| {
+                        panic!("{id}: expected `{needle}` after byte {offset}\n{text}")
+                    });
+                    offset += found + needle.len();
+                }
             }
             for part in expect["excludes"].as_array().into_iter().flatten() {
                 assert!(

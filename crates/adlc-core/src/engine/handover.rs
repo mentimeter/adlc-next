@@ -542,16 +542,55 @@ fn longest_backtick_run(text: &str) -> usize {
     text.split(|c| c != '`').map(str::len).max().unwrap_or(0)
 }
 
-/// The last choice of a handover text.
-const STOP_CHOICE: &str = "\n- `stop`: end the run.";
-
-/// The handover `text` with `continue` in place of `stop` as its last choice. `continue_text`
-/// says what `continue` does.
-pub(crate) fn with_continue(text: String, continue_text: &str) -> String {
-    match text.strip_suffix(STOP_CHOICE) {
-        Some(rest) => format!("{rest}\n- `continue`: {continue_text}"),
-        None => text,
+/// The owner's handover text for the mutation runaway pause (contract §6, "Mutation: runaway
+/// pause"). Work left, time, the choices and what stopping means for the pull request come
+/// first; any reasons for slowness follow under their own label.
+pub(crate) fn mutation_runaway(
+    intro: &str,
+    message: &str,
+    retry: &str,
+    continue_text: &str,
+) -> String {
+    let mut summary = Vec::new();
+    let mut reasons = Vec::new();
+    let mut in_reasons = false;
+    for line in message
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
+        if line == "Why it is slow:" {
+            in_reasons = true;
+            continue;
+        }
+        let item = line.strip_prefix("- ").unwrap_or(line).trim();
+        if item.is_empty() {
+            continue;
+        }
+        if in_reasons {
+            reasons.push(item);
+        } else {
+            summary.push(item);
+        }
     }
+    let mut text = format!("{intro}\n");
+    if !summary.is_empty() {
+        text.push('\n');
+        for line in summary {
+            text.push_str(&format!("- {line}\n"));
+        }
+    }
+    text.push_str(&format!(
+        "\nReply with one choice:\n\n- `retry`: {retry}\n- `continue`: {continue_text}\n\n\
+         Stopping the run keeps its commits and run folder on the branch, leaves mutation, review and the pull request unfinished, and certifies nothing."
+    ));
+    if !reasons.is_empty() {
+        text.push_str("\n\nWhy it is slow:\n");
+        for reason in reasons {
+            text.push_str(&format!("\n- {reason}"));
+        }
+    }
+    text
 }
 
 /// The agent's next action for an open handover. It holds the owner's text

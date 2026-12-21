@@ -2583,7 +2583,7 @@ fn resumed_call_that_finishes_a_mutant_reports_progress() {
         ),
         Verdict::Progressed {
             message: format!(
-                "Ran 2 of {} mutants; call done to continue. Estimated time left: about 1 min for 1 pending mutants at about 1 s each (the baseline test run, without rebuilds), over about 1 more done calls.",
+                "Ran 2 of {} mutants; call done to continue. Estimated time left: about 1 min for 1 pending mutants at about 1 s each (upper bound from the baseline test run, without rebuilds), over about 1 more done calls.",
                 mutants.len()
             ),
             next: "Call done to continue the saved mutation run.".into(),
@@ -2617,7 +2617,7 @@ fn progress_estimates_the_time_left_from_the_mutants_that_finished() {
         crate::mutation::pending_result(&first, false, 0, crate::steps::STEP_BUDGET).unwrap_err();
     assert!(
         error.message.ends_with(
-            " Estimated time left: about 4 min for 43 pending mutants at about 5 s each (the baseline test run, without rebuilds), over about 1 more done calls."
+            " Estimated time left: about 4 min for 43 pending mutants at about 5 s each (upper bound from the baseline test run, without rebuilds), over about 1 more done calls."
         ),
         "{}",
         error.message
@@ -2643,7 +2643,7 @@ fn fresh_call_that_leaves_mutants_pending_counts() {
             ),
             Verdict::NotReady {
                 message: format!(
-                    "Ran 1 of {} mutants; call done to continue. Estimated time left: about 1 min for 2 pending mutants at about 1 s each (the baseline test run, without rebuilds), over about 1 more done calls.",
+                    "Ran 1 of {} mutants; call done to continue. Estimated time left: about 1 min for 2 pending mutants at about 1 s each (upper bound from the baseline test run, without rebuilds), over about 1 more done calls.",
                     mutants.len()
                 ),
                 next: "Call done to continue the saved mutation run.".into(),
