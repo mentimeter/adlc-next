@@ -2564,6 +2564,12 @@ fn run_checks_with(
                     failure.push('\n');
                     failure.push_str(&rerun);
                 }
+                if selected_tree.is_some()
+                    && matches!(check.source, CheckSource::Test { .. })
+                    && selected_runner(command) == crate::related_results::Runner::Other
+                {
+                    failure.push_str(&format!("\n{}", unverified_text(command)));
+                }
                 if !untouched.is_empty() {
                     failure.push_str(&format!(
                         "\nThe failed test targets {} are tests that this run did not write or change.",
@@ -3689,6 +3695,15 @@ fn known_broad_runner(command: &str) -> bool {
         }
     }
     true
+}
+
+/// The line of a failed custom command of a related-test plan: no pack knows it, so the core
+/// cannot verify which tests it ran (contract §11.1, "Related test selection").
+fn unverified_text(command: &str) -> String {
+    format!(
+        "The core could not verify the custom command `{}`: no pack knows it, so the core cannot tell which tests it ran or which of them failed. Read its log to find the failed tests.",
+        capped(command)
+    )
 }
 
 fn selected_runner(command: &str) -> crate::related_results::Runner {

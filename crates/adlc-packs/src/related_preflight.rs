@@ -36,6 +36,26 @@ fn tree(ctx: &Ctx<'_>) -> Result<String, PackError> {
     Ok(id.to_ascii_lowercase())
 }
 
+/// The test commands that failed in the last build check on `tree`, from the failed-test record
+/// (contract §11.1, "Related test selection"). A new plan for the same tree must keep each of
+/// them, so a failed command cannot leave the check unseen.
+pub fn failed_commands(run_dir: &Path, tree: &str) -> Vec<String> {
+    crate::failed_tests::last(run_dir)
+        .filter(|record| {
+            record["tree"] == tree
+                && matches!(record["step"].as_str(), Some("build" | "static-checks"))
+        })
+        .and_then(|record| {
+            record["commands"].as_array().map(|commands| {
+                commands
+                    .iter()
+                    .filter_map(|command| command["command"].as_str().map(str::to_owned))
+                    .collect()
+            })
+        })
+        .unwrap_or_default()
+}
+
 fn fingerprint(ctx: &Ctx<'_>) -> Result<String, PackError> {
     changes::checkout_fingerprint_in(ctx.top, Some(ctx.run_dir))
         .ok_or_else(|| error("Cannot fingerprint the current checkout for related-test selection."))
@@ -172,6 +192,7 @@ pub fn build(ctx: &Ctx<'_>) -> Result<Value, PackError> {
         .map(|file| file.path.clone())
         .collect();
     let narrowed = narrowed_commands(ctx.top, ctx.run_dir, &present)?;
+    let failed = failed_commands(ctx.run_dir, &before_tree);
     let result = json!({
         "schema": "adlc.related-tests-preflight/1",
         "tree": before_tree,
@@ -181,6 +202,7 @@ pub fn build(ctx: &Ctx<'_>) -> Result<Value, PackError> {
         "changedPaths": changed.paths,
         "frozenFiles": files,
         "narrowedCommands": narrowed,
+        "failedCommands": failed,
         "runConfigSha256": config_text.as_ref().map(|text| sha256(text.as_bytes())),
         "configuredTestCommands": configured_commands,
         "configuredScopePaths": scope_paths,
@@ -480,6 +502,33 @@ mod tests {
             json!([{"command": "cargo test -p example --test focus", "paths": ["tests/focus.rs"]}])
         );
         assert_eq!(first, build(&ctx).unwrap());
+        assert_eq!(first["failedCommands"], json!([]));
+        // Each row: the step and tree of the last failed-test record, and the failed commands
+        // that a new plan must keep.
+        let other = "c".repeat(40);
+        for (step, tree, kept) in [
+            ("build", tree.as_str(), json!(["./check --focused"])),
+            ("static-checks", tree.as_str(), json!(["./check --focused"])),
+            ("build", other.as_str(), json!([])),
+            ("mutation", tree.as_str(), json!([])),
+        ] {
+            crate::failed_tests::save(
+                &run_dir,
+                step,
+                Some(tree),
+                &[crate::failed_tests::Failed::of(
+                    "./check --focused",
+                    "exit code 1",
+                    "",
+                )],
+            );
+            assert_eq!(
+                build(&ctx).unwrap()["failedCommands"],
+                kept,
+                "{step} {tree}"
+            );
+        }
+        std::fs::remove_file(run_dir.join(crate::failed_tests::FILE)).unwrap();
 
         // A frozen path remains context even if later work removes it. No assumption is
         // made that a frozen data file is executable, or that a listed test ran.

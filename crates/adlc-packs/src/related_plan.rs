@@ -37,6 +37,42 @@ pub struct PlannedTest {
     pub name: Option<String>,
 }
 
+/// The words of `command`, to compare two spellings of one command. A command that does not
+/// parse compares as its text.
+fn command_words(command: &str) -> Vec<String> {
+    crate::command::parse(command).map_or_else(
+        |_| vec![command.to_owned()],
+        |words| words.into_iter().map(|word| word.text).collect(),
+    )
+}
+
+/// Checks that `plan` keeps each command of `failed`: the test commands that failed in the last
+/// check on the plan's tree (contract §11.1, "Related test selection"). The tree did not change,
+/// so a plan that drops one would let the check pass without the failed tests.
+pub fn keeps_failed(plan: &Plan, failed: &[String]) -> Result<(), String> {
+    let planned: BTreeSet<Vec<String>> = plan
+        .commands
+        .iter()
+        .map(|command| command_words(&command.command))
+        .collect();
+    let dropped: Vec<&String> = failed
+        .iter()
+        .filter(|command| !planned.contains(&command_words(command)))
+        .collect();
+    if dropped.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "The plan leaves out {}, which failed in the last check on this tree. The tree did not change, so the plan must run each failed command again. Keep each command of this JSON list unchanged: {}.",
+        dropped
+            .iter()
+            .map(|command| format!("`{}`", command.replace('`', "'")))
+            .collect::<Vec<_>>()
+            .join(", "),
+        serde_json::to_string(failed).unwrap_or_default()
+    ))
+}
+
 /// Parse a plan for a full Git tree object ID. If supplied, every required path must be
 /// listed by at least one command. This checks the proposal, not whether a test ran.
 /// It does not resolve paths, check Git objects or authorize execution. The parser accepts
@@ -755,6 +791,29 @@ mod tests {
         ));
         for (label, json, tree, required, error) in rows {
             let result = parse(&json, &tree, required.as_deref());
+            match error {
+                None => assert!(result.is_ok(), "{label}: {result:?}"),
+                Some(needle) => assert!(
+                    result.as_ref().is_err_and(|e| e.contains(needle)),
+                    "{label}: {result:?}"
+                ),
+            }
+        }
+        // A plan for an unchanged tree keeps each command that failed in the last check there.
+        // Each row: the failed commands, and the text of the refusal.
+        let plan = parse(&base.to_string(), &"a".repeat(40), None).unwrap();
+        for (label, failed, error) in [
+            ("no failed command", vec![], None),
+            ("keeps the failed command", vec!["cargo test example"], None),
+            ("another spelling", vec!["cargo  test 'example'"], None),
+            (
+                "drops a failed command",
+                vec!["cargo test example", "./check --focused"],
+                Some("leaves out `./check --focused`, which failed in the last check"),
+            ),
+        ] {
+            let failed: Vec<String> = failed.into_iter().map(str::to_owned).collect();
+            let result = keeps_failed(&plan, &failed);
             match error {
                 None => assert!(result.is_ok(), "{label}: {result:?}"),
                 Some(needle) => assert!(

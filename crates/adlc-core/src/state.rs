@@ -553,6 +553,10 @@ pub struct RunState {
     /// Last counted refusal, until another `done` or handover.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub counted_refusal: Option<CountedRefusal>,
+    /// The failure that the owner's last `retry` answered, until the step passes (contract §7.2,
+    /// "Rules for `done`: a repeat after a retry").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retried: Option<crate::repeat_failure::Retried>,
     /// Last dirty run-folder refusal at a planning step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub planning_dirty: Option<PlanningDirty>,
@@ -2120,6 +2124,7 @@ pub(crate) mod tests {
             recommended_frozen: false,
             waits: BTreeMap::new(),
             counted_refusal: None,
+            retried: None,
             planning_dirty: None,
             plan_problems: BTreeMap::new(),
             test_command_commit: None,

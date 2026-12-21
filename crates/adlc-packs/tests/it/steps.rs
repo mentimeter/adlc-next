@@ -1413,10 +1413,11 @@ fn selected_build_cases() {
     assert!(runs().is_empty());
     clear_runs();
     mode("fail");
-    refusal(
+    let known = refusal(
         steps::build_selected(&ctx, &plan),
         "failed with exit code 101",
     );
+    assert!(!known.contains("could not verify"), "{known}");
     assert_eq!(runs().lines().collect::<Vec<_>>(), ["test --test new"]);
     assert!(!s.state.join("output/build/test-rerun.log").exists());
     assert!(!s.state.join(steps::FLAKY_FILE).exists());
@@ -1565,6 +1566,17 @@ fn selected_build_cases() {
     assert_eq!(record["commands"][2]["verified"], false);
     assert_eq!(record["commands"][3]["verified"], false);
     assert!(custom.top.join(".git/selected-shell-ran").exists());
+    // A failed custom command says that the core could not verify it.
+    custom.script("exit 1");
+    let failed = refusal(
+        steps::build_selected(&custom_ctx, &custom_plan),
+        "The core could not verify the custom command `./check --focused`",
+    );
+    assert!(
+        failed.contains("could not verify the custom command `./check --other`"),
+        "{failed}"
+    );
+    custom.script("exit 0");
     std::fs::write(custom.top.join("selected.sh"), "exit 0\n").unwrap();
     let Verdict::Refused { code, message, .. } = steps::build_selected(&custom_ctx, &custom_plan)
     else {

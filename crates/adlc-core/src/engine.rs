@@ -1156,6 +1156,9 @@ impl Engine {
                 now_millis(),
             )),
         };
+        if !free && let Some(refusal) = self.repeat_after_retry(st, repo, step, code, &failure) {
+            return refusal;
+        }
         // Only a cause that the agent can fix may get an automatic retry. A refusal with an
         // owner fix waits for the owner. So do a time-out that the same checks would repeat and
         // a cause that waits for an owner decision, such as a red base (contract §7.2, "Rules for
@@ -1348,8 +1351,9 @@ impl Engine {
         adlc_packs::trace::cause("unchanged-repeat");
         let clause = handover::cause_clause(Some(cause)).unwrap_or("the checks failed");
         let intro = format!(
-            "Nothing changed since the last try at step `{step}`. The core did not run its checks again. The last try failed {}: {clause}.",
-            handover::ago_text(facts.at, now_millis())
+            "Nothing changed since the last try at step `{step}`. The core did not run its checks again. The last try failed {}: {clause}.\n\n{}",
+            handover::ago_text(facts.at, now_millis()),
+            crate::repeat_failure::context(repo, &run_dir, st, step)
         );
         let text = handover::question(
             &intro,
@@ -1368,6 +1372,52 @@ impl Engine {
         Some(Refusal::new(
             "not-ready",
             message,
+            Self::handover_next(st, &id, &text),
+        ))
+    }
+
+    /// A counted refusal that repeats the failure of the owner's last `retry`: the same cause and
+    /// failed tests on the same checkout and run base. More tries cannot help, so the core opens
+    /// the handover at once and adds no try (contract §7.2, "Rules for `done`: a repeat after a
+    /// retry"). The checks did run: an answer never skips them.
+    fn repeat_after_retry(
+        &self,
+        st: &mut RunState,
+        repo: &Repo,
+        step: &str,
+        code: &'static str,
+        failure: &state::CountedRefusal,
+    ) -> Option<Refusal> {
+        if step == "mutation"
+            || crate::review_revert::checks_a_review_fix(repo, st, &self.table, step)
+        {
+            return None;
+        }
+        let run_dir = state::run_dir(&repo.common_dir, &st.run);
+        let facts = failure.facts.as_ref()?;
+        let retried = st.retried.as_ref()?;
+        if !crate::repeat_failure::repeats(retried, &run_dir, step, facts) {
+            return None;
+        }
+        adlc_packs::trace::cause("repeat-after-retry");
+        let clause = handover::cause_clause(facts.cause.as_deref()).unwrap_or("the checks failed");
+        let intro = format!(
+            "Nothing changed since the last retry at step `{step}`. The core ran the checks again on the same tree and base, and they failed the same way: {clause}.\n\n{}",
+            crate::repeat_failure::context(repo, &run_dir, st, step)
+        );
+        let text = handover::question(
+            &intro,
+            &failure.message,
+            facts,
+            &format!("give the agent {FLAIL_LIMIT} more tries."),
+        );
+        st.nudges.remove(step);
+        // The handover quotes this refusal. An agent repeat on the same checkout still hands over.
+        st.counted_refusal = Some(failure.clone());
+        let (id, text) = Self::open_handover(st, step, text);
+        Some(Refusal::new(
+            code,
+            failure.message.clone(),
             Self::handover_next(st, &id, &text),
         ))
     }
@@ -2035,6 +2085,15 @@ impl Engine {
         }
         st.questions.remove(index);
         crate::retroactive::planning_read::answer(repo, st, id, text)?;
+        // The owner's `retry` keeps the failure that it answers, so a repeat of it on the same
+        // checkout and base asks the owner at once (contract §7.2, "Rules for `done`: a repeat
+        // after a retry").
+        if choice == "retry"
+            && let Some(step) = id.strip_prefix(HANDOVER_PREFIX)
+        {
+            let dir = state::run_dir(&repo.common_dir, &st.run);
+            st.retried = crate::repeat_failure::on_retry(st, &dir, step);
+        }
         st.counted_refusal = None;
         // An owner answer starts a new wait budget.
         st.waits.clear();
@@ -3752,13 +3811,13 @@ mod tests {
                 "build",
                 true,
                 build_fails_and_counts,
-                "dHrdH",
+                "dHrH",
                 false,
             ),
             ("setup", "custom", true, needs_setup, "ddHrddH", false),
             ("owner-fix", "custom", true, push_fails, "ddHrddH", false),
             ("immediate", "build", true, build_times_out, "HrH", false),
-            ("budget", "custom", true, budget_runs_out, "dHrdH", false),
+            ("budget", "custom", true, budget_runs_out, "dHrH", false),
             (
                 "test-timeout",
                 "custom",
@@ -3919,56 +3978,74 @@ mod tests {
         let repo = git::discover(&top).unwrap();
         let counter = state::run_dir(&repo.common_dir, &run).join("checks-run");
         let runs = || std::fs::read_to_string(&counter).map_or(0, |t| t.len());
-        // Each row: what happens before `done`, whether the check runs, and the tries after.
-        // The owner's retry clears the tries.
-        let rows: [(&str, bool, u32); 4] = [
-            ("first", true, 1),
-            ("same-tree", false, 1),
-            ("retry", true, 1),
-            ("changed-tree", true, 2),
+        // Each row: what happens before `done`, whether the check runs, the tries after, and how
+        // the handover text starts, when `done` opens one. The owner's retry clears the tries.
+        // The check after a retry runs: an answer never skips it. When it fails the same way on
+        // the same checkout and base, the handover opens at once.
+        type Row = (&'static str, bool, u32, Option<&'static str>);
+        let rows: [Row; 4] = [
+            ("first", true, 1, None),
+            (
+                "same-tree",
+                false,
+                1,
+                Some("Nothing changed since the last try"),
+            ),
+            (
+                "retry",
+                true,
+                0,
+                Some(
+                    "Nothing changed since the last retry at step `build`. The core ran the checks again on the same tree and base",
+                ),
+            ),
+            ("retry-changed-tree", true, 1, None),
         ];
-        for (name, runs_check, tries) in rows {
-            match name {
-                "retry" => {
-                    let reply = ask(
-                        &engine,
-                        "answer",
-                        json!({"question":"handover-build","text":"retry"}),
-                    );
-                    assert_eq!(reply["ok"], true, "{name}: {reply}");
-                }
-                "changed-tree" => {
-                    crate::testutil::git(
-                        &top,
-                        &[
-                            "commit",
-                            "--quiet",
-                            "--allow-empty",
-                            "--no-gpg-sign",
-                            "-m",
-                            "Next",
-                        ],
-                    )
-                    .unwrap();
-                }
-                _ => {}
+        for (name, runs_check, tries, handover) in rows {
+            if matches!(name, "retry" | "retry-changed-tree") {
+                let reply = ask(
+                    &engine,
+                    "answer",
+                    json!({"question":"handover-build","text":"retry"}),
+                );
+                assert_eq!(reply["ok"], true, "{name}: {reply}");
+            }
+            if name == "retry-changed-tree" {
+                crate::testutil::git(
+                    &top,
+                    &[
+                        "commit",
+                        "--quiet",
+                        "--allow-empty",
+                        "--no-gpg-sign",
+                        "-m",
+                        "Next",
+                    ],
+                )
+                .unwrap();
             }
             let before = runs();
             let reply = ask(&engine, "done", json!({}));
             assert_eq!(reply["refusal"]["code"], "not-ready", "{name}: {reply}");
             assert_eq!(runs() > before, runs_check, "{name}: {reply}");
             let st = state::load(&repo.common_dir, &run).unwrap();
-            assert_eq!(st.flail.get("build").copied(), Some(tries), "{name}");
+            assert_eq!(st.flail.get("build").copied().unwrap_or(0), tries, "{name}");
             let open = st.questions.iter().find(|q| q.id == "handover-build");
-            if runs_check {
-                assert!(open.is_none(), "{name}: {:?}", st.questions);
-            } else {
-                let text = &open.expect("the handover is open").text;
-                assert!(
-                    text.starts_with("Nothing changed since the last try"),
-                    "{text}"
-                );
-                assert!(!text.contains("Dispatch"), "{text}");
+            match handover {
+                None => assert!(open.is_none(), "{name}: {:?}", st.questions),
+                Some(start) => {
+                    let text = &open.expect("the handover is open").text;
+                    assert!(text.starts_with(start), "{name}: {text}");
+                    // The run has no approval, so the first refusal of the move checks says why
+                    // it cannot move.
+                    assert!(
+                        text.contains(
+                            "A move onto a newer base is not possible now. The move checks refuse: "
+                        ),
+                        "{name}: {text}"
+                    );
+                    assert!(!text.contains("Dispatch"), "{name}: {text}");
+                }
             }
         }
     }

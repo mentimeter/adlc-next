@@ -1267,6 +1267,7 @@ impl Engine {
                 recommended_frozen: false,
                 waits: BTreeMap::new(),
                 counted_refusal: None,
+                retried: None,
                 planning_dirty: None,
                 plan_problems: BTreeMap::new(),
                 test_command_commit: None,
