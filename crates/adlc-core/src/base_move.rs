@@ -1558,6 +1558,7 @@ fn finish(
         st.questions.clear();
         st.team_review_skip = None;
         st.counted_refusal = None;
+        st.retried = None;
         st.planning_dirty = None;
         st.minimal_head = None;
         st.minimal_head_advanced = false;

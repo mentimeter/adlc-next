@@ -95,6 +95,7 @@ mod remote_run;
 mod removal_step;
 pub mod reopen;
 pub mod reopen_page;
+pub mod repeat_failure;
 pub mod repin;
 pub mod repin_page;
 mod report;

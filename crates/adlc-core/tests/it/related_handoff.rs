@@ -129,6 +129,8 @@ fn related_handoff_binds_replies_and_keeps_other_dispatches() {
     #[cfg(unix)]
     engine_selection_rows();
     #[cfg(unix)]
+    failed_selection_rows();
+    #[cfg(unix)]
     subagent_hand_back_rows();
 }
 
@@ -369,6 +371,160 @@ fn engine_selection_rows() {
     assert_eq!(reply["step"], "static-checks", "{reply}");
     assert!(scenario.top.join(".git/selected-ran").exists());
     assert!(scenario.top.join(".git/appendix-ran").exists());
+}
+
+/// A failed custom command on an unchanged tree. Each row: the action, the reply, whether the
+/// check runs, and what the refusal or the open handover says. The owner's retry runs the check
+/// again. A new selection for the same tree must keep the failed command, and the same failure
+/// after the retry asks the owner at once.
+#[cfg(unix)]
+fn failed_selection_rows() {
+    use crate::support::{git, scenario::Scenario};
+    let mut scenario = Scenario::with_files(
+        "related-selection-failed",
+        false,
+        "No new test needed",
+        &[
+            (
+                ".adlc/config.json",
+                r#"{"test":{"command":"sh ./selected.sh","selection":"related"}}"#,
+            ),
+            ("selected.sh", "printf 'selected\\n' >> .git/selected-ran\n"),
+            (
+                "failing.sh",
+                "printf 'failing\\n' >> .git/failing-ran\nexit 1\n",
+            ),
+        ],
+    );
+    scenario.spec("git --version", "git --version");
+    assert_eq!(scenario.done()["step"], "build");
+    let source = scenario.top.join("src/lib.rs");
+    let original = fs::read_to_string(&source).unwrap();
+    fs::write(&source, format!("{original}\n// changed implementation\n")).unwrap();
+    git(&scenario.top, &["add", "src/lib.rs"]);
+    git(
+        &scenario.top,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "change source",
+        ],
+    );
+    let tree = git(&scenario.top, &["rev-parse", "HEAD^{tree}"]);
+    let failing = "sh ./failing.sh tests/passing.rs";
+    let command = |command: &str| json!({"command":command, "reason":"Check the changed behavior", "tests":[{"path":"tests/passing.rs"}]});
+    let both = json!([
+        command(failing),
+        command("sh ./selected.sh tests/passing.rs")
+    ]);
+    let dropped = json!([command("sh ./selected.sh tests/passing.rs")]);
+    let ran = |top: &Path| {
+        fs::read_to_string(top.join(".git/failing-ran")).map_or(0, |text| text.lines().count())
+    };
+    // (name, action, plan reply, the check runs, refusal code, text that the refusal or the
+    // open handover holds)
+    type Row = (
+        &'static str,
+        &'static str,
+        Option<Value>,
+        bool,
+        &'static str,
+        &'static str,
+    );
+    let rows: [Row; 6] = [
+        (
+            "ask",
+            "done",
+            None,
+            false,
+            "judge-dispatch",
+            "Related-test selection",
+        ),
+        (
+            "custom fails",
+            "done",
+            Some(both.clone()),
+            true,
+            "not-ready",
+            "The core could not verify the custom command `sh ./failing.sh tests/passing.rs`",
+        ),
+        (
+            "agent repeat",
+            "done",
+            None,
+            false,
+            "not-ready",
+            "Nothing changed since the last try at step `build`.",
+        ),
+        (
+            "owner retry",
+            "retry",
+            None,
+            false,
+            "judge-dispatch",
+            "Keep each command of this JSON list unchanged in the plan: [\"sh ./failing.sh tests/passing.rs\"]",
+        ),
+        (
+            "drops the failed command",
+            "done",
+            Some(dropped),
+            false,
+            "judge-dispatch",
+            "leaves out `sh ./failing.sh tests/passing.rs`, which failed in the last check on this tree",
+        ),
+        (
+            "same failure after retry",
+            "done",
+            Some(both),
+            true,
+            "not-ready",
+            "Nothing changed since the last retry at step `build`.",
+        ),
+    ];
+    for (name, action, plan, runs, code, text) in rows {
+        let before = ran(&scenario.top);
+        if action == "retry" {
+            let answer = scenario.ask(
+                "answer",
+                json!({"question":"handover-build","text":"retry"}),
+            );
+            assert_eq!(answer["ok"], true, "{name}: {answer}");
+        }
+        let extra = match plan {
+            Some(commands) => {
+                let id = packet_id(&scenario.state());
+                let reply =
+                    json!({"schema":"adlc.related-tests/1", "tree":tree, "commands":commands})
+                        .to_string();
+                json!({"judgeReplies":{id:reply}})
+            }
+            None => json!({}),
+        };
+        let reply = scenario.ask("done", extra);
+        assert_eq!(reply["refusal"]["code"], code, "{name}: {reply}");
+        assert_eq!(ran(&scenario.top) > before, runs, "{name}: {reply}");
+        let next = scenario.ask("next", json!({}));
+        let said = format!(
+            "{} {} {}",
+            reply["refusal"]["message"].as_str().unwrap_or_default(),
+            reply["refusal"]["next"].as_str().unwrap_or_default(),
+            next["questions"][0]["text"].as_str().unwrap_or_default()
+        );
+        assert!(said.contains(text), "{name}: {said}");
+    }
+    let repo = adlc_core::git::discover(&scenario.top).unwrap();
+    let st = adlc_core::state::load(&repo.common_dir, &scenario.run).unwrap();
+    assert!(
+        st.questions.iter().any(|q| q.id == "handover-build"),
+        "{:?}",
+        st.questions
+    );
 }
 
 /// A builder subagent cannot start the selection judge. Its `done` returns it to the main agent

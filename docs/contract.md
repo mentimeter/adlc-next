@@ -16184,7 +16184,7 @@ These handovers always wait for the owner:
 - a handover for a cause that waits for an owner decision (§8, "Turn ended and nudges"): `rebase-too-late`,
   `rebase-approved`, `base-proof-base-red`, `move-step` or `rebase-rules-changed`. For example, a red base at
   `test-first` after a `minimal` start;
-- an unchanged repeat;
+- an unchanged repeat, and a repeat after a retry;
 - a `done` with the builder's report that a test outside the change fails (`--test-report`);
 - a handover after 3 `setup` refusals;
 - a handover after spent reminders;
@@ -16236,13 +16236,57 @@ and the Git-visible working tree.
 
 - A later `done` at the same step on the same checkout runs no check. It adds no try. The core opens
   `handover-<step>` at once. Its text starts with "Nothing changed since the last try". It names the cause and the
-  time of the last try.
+  time of the last try, then the default-branch commit and the move sentence of "a repeat after a retry" below.
 - A `done` on a changed checkout runs the checks as usual.
 - An owner's answer clears the saved refusal, so `done` after `retry` runs the checks as usual.
 - `mutation` keeps its progress between calls, so this rule does not apply there.
 - A review fix keeps all its tries, because its last try reverts the fix (§6, "Review: a fix that fails its checks").
   So this rule does not apply at a review-like step. It also does not apply at a proof step that checks a review fix.
 - Turn ends never change the saved checkout of the refusal.
+
+#### Rules for `done`: a repeat after a retry
+
+The owner's `retry` runs the checks again: no answer skips a check. Only a change of the tree or the run base can
+change a result that depends only on the checkout. So the core keeps the failure that a `retry` answers
+([`repeat_failure.rs`](../crates/adlc-core/src/repeat_failure.rs)).
+
+- At `retry` to `handover-<step>`, the core saves the step's counted refusal in run state `retried`: the step, the
+  checkout, the run base, the cause and the failed tests. It saves one only for a cause of "an unchanged repeat"
+  above.
+- A later counted refusal at the step **repeats** it when it has the same cause and the same failed tests, on the same
+  checkout and the same run base.
+- A repeat adds no try. The core opens `handover-<step>` at once. Its text starts with "Nothing changed since the last
+  retry". It says that the checks ran again on the same tree and base and failed the same way.
+- The core keeps the refusal as the saved counted refusal. So a later `done` on the same checkout is an unchanged
+  repeat.
+- The exceptions of "an unchanged repeat" hold: `mutation`, a review-like step and a proof step that checks a review
+  fix never repeat. A move onto a newer base clears `retried`.
+
+The text of a repeat, and of an unchanged repeat, then holds two sentences. The core reads only local git.
+
+1. **The default-branch commit.** The core reads the run base and the local tracking ref of origin's default branch,
+   as the move does ("Move an approved run onto a newer base"). It names the newest commit after the run base that
+   changed a file of the failed tests, with its subject: "Commit `<id>` (`<subject>`) on `origin/<branch>` changed
+   the files of the failed tests after the run base. The run does not hold it." When no such commit exists, the
+   sentence says so. Without known files or a default branch, there is no sentence.
+2. **The move.** The core runs the checks of `adlc-next move` without a fetch. When they pass, the sentence names the
+   newer base and `adlc-next move`. Otherwise it says that a move is not possible now and quotes the first refusal of
+   the move checks.
+
+The files of the failed tests come from the failed-test record of the step on the current HEAD (§6, "The failed tests
+of a step"):
+
+- each word of a failed command that is a tracked file or folder;
+- for a Cargo `--test <name>`, the tracked files `tests/<name>.rs` and `tests/<name>/` of any package;
+- each tracked file that holds the last part of a failed test name as a whole word, when at most 8 files hold it.
+  The core looks for the first 10 names only.
+
+The pinning tests are `an_unchanged_repeat_of_a_deterministic_failure_runs_no_check` in
+[`engine.rs`](../crates/adlc-core/src/engine.rs),
+`a_repeat_names_the_default_branch_commit_and_whether_a_move_is_possible` in
+[`repeat_failure.rs`](../crates/adlc-core/src/repeat_failure.rs), and `failed_selection_rows` of
+`related_handoff_binds_replies_and_keeps_other_dispatches` in
+[`related_handoff.rs`](../crates/adlc-core/tests/it/related_handoff.rs).
 
 A missing pack tool or an unavailable program (§11.1) refuses with code `setup`.
 
@@ -25471,8 +25515,12 @@ tested packages that depend on them`.
 - The brief names the request file `related-tests-pending.json` in the run folder, schema
   `adlc.related-tests-request/1`. The file holds the inputs: the checked tree, a fingerprint of the working changes,
   the run base, the commit of the test-first proof, the changed paths, the files of the tests of test-first with
-  their hashes, the narrowed commands, the configured test commands and scopes, the scope selection, the spec and its
-  hash, and the Appendix checks ([`related_preflight.rs`](../crates/adlc-packs/src/related_preflight.rs)).
+  their hashes, the narrowed commands, the failed commands, the configured test commands and scopes, the scope
+  selection, the spec and its hash, and the Appendix checks
+  ([`related_preflight.rs`](../crates/adlc-packs/src/related_preflight.rs)).
+- `failedCommands` lists the test commands of the failed-test record (§6, "The failed tests of a step") when the
+  record is of `build` or `static-checks` and names the checked tree. A plan for the same tree must keep each of
+  them. The brief names them.
 - The brief tells the agent to read files only: no edit and no test run.
 - The brief gives the exact shape of the plan (see "The plan" below), with the checked tree filled in. It names each
   file of test-first that the plan must list.
@@ -25530,6 +25578,10 @@ the test-first proof and all the inputs above ([`related_handoff.rs`](../crates/
 - The core reads the inputs again after it accepts a reply. When they changed, it refuses with "The related-test
   inputs changed after the reply." and a new request.
 - An empty, invalid or longer reply refuses with the reason and the same request.
+- A reply whose plan leaves out a command of `failedCommands` is invalid. The tree did not change, so the plan must
+  run each failed command again. Two spellings with the same words are the same command
+  ([`keeps_failed`](../crates/adlc-packs/src/related_plan.rs)). The refusal lists the commands to keep and spends no
+  try.
 - An accepted reply removes the request. The plan goes straight to the check. Only a `build` check that passes keeps
   it, for the later steps of "One selection per tree".
 
@@ -25637,6 +25689,9 @@ A change that no test reaches in this way keeps the plan as it was. The added co
 
 - The core checks before each command and after the last one that the checked tree is still the plan's tree.
 - A failed command is a real failure. It gets no rerun and no flaky pass ("`build`: a failed test command").
+- A failed command that no pack knows, such as a custom script, gets one more line: the core could not verify the
+  custom command, because it cannot tell which tests the command ran or which of them failed. A command is known when
+  its runner is one of "Test counts" below.
 - A stop at the time limit and a failure in tests outside the change follow the usual `build` rules.
 - The core proves the tests of test-first from what the plan's commands report. A missing or unreadable report
   leaves a file unproven. It never counts as proof that a test did not run.

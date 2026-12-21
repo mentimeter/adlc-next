@@ -314,7 +314,12 @@ impl Engine {
             .then_some(&dispatch as &dyn Fn(&str) -> Value);
         let plan =
             crate::related_handoff::select(ctx.state_dir, &binding, &replies, dispatch, |reply| {
-                adlc_packs::related_plan::parse(reply, &binding.tree, Some(&paths))
+                let plan = adlc_packs::related_plan::parse(reply, &binding.tree, Some(&paths))?;
+                adlc_packs::related_plan::keeps_failed(
+                    &plan,
+                    &crate::related_handoff::failed_commands(&binding.input),
+                )?;
+                Ok(plan)
             })
             .map_err(|mut refusal| {
                 if let Some(reason) = invalid {
