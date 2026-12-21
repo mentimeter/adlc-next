@@ -43,6 +43,7 @@
       "properties": {
         "addedTestNames": { "$ref": "#/$defs/globs" },
         "addedTestForbiddenDirs": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "styleOnly": { "type": "boolean" },
         "relatedPrefixes": { "type": "array", "items": { "$ref": "#/$defs/words" } },
         "parallel": {
           "type": "object",

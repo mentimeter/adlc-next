@@ -1,6 +1,7 @@
 //! Mutants whose only effect is to pick CSS class names (contract §6, "Mutation: style-only
 //! mutants").
 use super::{PackError, engine_error, safe_file};
+use crate::manifest::Pack;
 use adlc_mutator::{Generated, Input, Mutant, Mutator};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -8,18 +9,15 @@ use std::path::Path;
 /// The `skipped` reason of a mutant that only picks CSS class names.
 pub(crate) const REASON: &str = "style only";
 
-/// The pack whose mutants style-only skips apply to.
-const PACK: &str = "typescript";
-
-/// The mutants of `inputs` after the selection of `engine`, the mutator of the pack `pack`.
-/// For the TypeScript pack, a mutant inside a class value is not run: `skipped` lists it with
-/// reason `style only`, before the selection.
+/// The mutants of `inputs` after the selection of `engine`, the mutator of `pack`. For a pack
+/// with `mutation.styleOnly`, a mutant inside a class value is not run: `skipped` lists it
+/// with reason `style only`, before the selection.
 pub(crate) fn generate(
-    pack: &str,
+    pack: &Pack,
     engine: &mut Mutator,
     inputs: Vec<Input>,
 ) -> Result<Generated, PackError> {
-    let sources: Vec<(String, Vec<u8>)> = if pack == PACK {
+    let sources: Vec<(String, Vec<u8>)> = if pack.mutation.style_only {
         inputs
             .iter()
             .map(|input| (input.file.clone(), input.bytes.clone()))

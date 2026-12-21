@@ -230,6 +230,8 @@ pub(crate) struct Mutation {
     pub related_prefixes: Vec<Vec<String>>,
     pub added_test_names: Option<Vec<String>>,
     pub added_test_forbidden_dirs: Vec<String>,
+    /// The pack skips style-only mutants (`mutation.styleOnly`).
+    pub style_only: bool,
     pub stop_at: Option<StopAt>,
     /// Mutants of this pack may run in worker copies of the tree (`mutation.parallel`).
     pub parallel: Option<Parallel>,
@@ -1182,6 +1184,7 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                 })
                 .transpose()?
                 .unwrap_or_default(),
+            style_only: mutation["styleOnly"].as_bool().unwrap_or(false),
             parallel: mutation
                 .get("parallel")
                 .map(|parallel| {

@@ -422,7 +422,7 @@ impl RunTests {
     /// of a name with more than two parts is a run function, the test counts too. A second
     /// part `tests` marks a unit test module such as `config::tests::parse`, where the
     /// first part is a module, so then the first part does not count.
-    fn named_in(&self, name: &str) -> bool {
+    pub(crate) fn named_in(&self, name: &str) -> bool {
         let name = name.split(" - ").next().unwrap_or(name);
         let parts: Vec<&str> = name.split("::").map(str::trim).collect();
         parts
