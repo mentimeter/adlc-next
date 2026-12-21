@@ -19,6 +19,7 @@
 //! - [`conformance`]: the reply of `adlc-next conformance glob` and
 //!   `adlc-next conformance tool-before`, one input line at a time.
 
+mod bracket_commit;
 mod broad;
 #[cfg(unix)]
 mod carry;

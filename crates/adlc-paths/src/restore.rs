@@ -127,7 +127,7 @@ pub(crate) fn check(
     {
         return None;
     }
-    let next = "Ask the owner to restore these files to the reviewed tree and commit them, then call done.";
+    let next = "Call done with a short blocker report in reason: these files need restoration to the reviewed tree and a commit. Do not ask the owner directly; the core asks.";
     for path in &restore.paths {
         if let Some(denial) = crate::decide::protected_or_git_denial(ctx, path, next) {
             return Some(denial);
@@ -258,7 +258,8 @@ mod tests {
             panic!("a protected path must deny");
         };
         assert!(reason.contains("tests/fee_test.rs"), "{reason}");
-        assert!(next.contains("Ask the owner"), "{next}");
+        assert!(next.contains("blocker report in reason"), "{next}");
+        assert!(next.contains("the core asks"), "{next}");
     }
 
     #[test]

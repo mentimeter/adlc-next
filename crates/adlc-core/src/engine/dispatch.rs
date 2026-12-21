@@ -1634,7 +1634,8 @@ impl Engine {
         }
         // The core pushes the run branch so that commits survive a lost checkout (contract §9.1,
         // "The run branch at done"). The push never changes the reply's result.
-        let did_done = op == "done" || closes_approval;
+        // A blocker report did not finish work. It must not publish the branch or open a draft.
+        let did_done = (op == "done" && !obj.contains_key("reason")) || closes_approval;
         // A commit whose subject breaks the repository's pattern never leaves the machine.
         let subject_refused =
             reply["refusal"]["code"].as_str() == Some(crate::commit_subjects::REFUSAL);
@@ -1702,9 +1703,26 @@ impl Engine {
         if did_done && reply["ok"] == false {
             self.reoffer_open_dispatch(&dir, &st, &repo);
         }
-        // The builder or planner itself asked, so it still works (contract §7.2, "Running
-        // planners and builders").
-        let _ = crate::dispatch_state::record_child_request(&dir, &session);
+        // A builder that reported a blocker was told to return, not to keep working. Release
+        // only that builder's dispatch after the owner question is durable. The retry path
+        // repeats this release if dispatch tracking could not be updated here.
+        let builder_handed_back = op == "done"
+            && reply["ok"] == true
+            && st.builder.as_deref() == Some(session.as_str())
+            && st.questions.iter().any(|question| {
+                question.owner_required
+                    && question.blocker_builder.as_deref() == Some(session.as_str())
+            });
+        if builder_handed_back {
+            if crate::dispatch_state::record_builder_handover(&dir, st.open, &session)
+                .is_ok_and(|result| result != crate::dispatch_state::BuilderHandover::Other)
+            {
+                let _ = crate::dispatch_wait::mark_role_returned(&dir, st.open, "builder");
+            }
+        } else {
+            // A builder or planner that continues still holds its dispatch.
+            let _ = crate::dispatch_state::record_child_request(&dir, &session);
+        }
         let _ = record_dispatch(&dir, &st, &reply);
         // A judge can also be offered in a refusal, rather than in a step packet.
         if reply["refusal"]["code"] == "judge-dispatch"

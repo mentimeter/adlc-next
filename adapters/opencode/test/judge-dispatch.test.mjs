@@ -32,5 +32,8 @@ for (const [option, enabled] of [[undefined, true], [false, false], [true, true]
     // The run's artifacts level reaches the core unchanged.
     assert.equal(start.artifacts, "every");
     assert.equal(start.diagram, "most");
+    assert.equal(schema.properties.reason.type, "string");
+    await fake.drive({ args: { action: "done", reason: "An input is unavailable." } });
+    assert.equal(requests.find(r => r.op === "done").reason, "An input is unavailable.");
   } finally { await cleanup(); await closed; mock.mock.restore(); syncBuiltinESMExports(); }
 });

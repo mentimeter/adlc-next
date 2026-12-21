@@ -2006,6 +2006,23 @@ impl Engine {
         let question = st.questions[index].clone();
         let id = question.id.as_str();
         let choice = text.trim().to_lowercase();
+        if question.owner_required
+            && choice == "retry"
+            && let Some(builder) = question.blocker_builder.as_deref()
+        {
+            let dir = state::run_dir(&repo.common_dir, &st.run);
+            // The question binds the reporter; the current builder may be a different session.
+            let release = crate::dispatch_state::record_builder_handover(&dir, st.open, builder)
+                .map_err(|error| state_io(&dir, &error))?;
+            if st.builder.as_deref() == Some(builder)
+                && release != crate::dispatch_state::BuilderHandover::Other
+            {
+                crate::dispatch_wait::mark_role_returned(&dir, st.open, "builder")
+                    .map_err(|error| state_io(&dir, &error))?;
+                st.builder = None;
+                st.builder_step = None;
+            }
+        }
         if choice == crate::tool_ignore::ACCEPT
             && let Some(step) = id.strip_prefix(HANDOVER_PREFIX)
         {
@@ -3074,6 +3091,10 @@ const UNLOGGED_NEXT: &str = " Make the run log writable before the next request.
 /// Appends the request and its reply to the log without saving the state.
 fn append_request_log(dir: &Path, request: &Value, reply: &Value) -> io::Result<()> {
     let mut logged_request = request.clone();
+    // Blocker reports are agent text, including malformed and refused reports. Never log them.
+    if request["op"] == "done" && logged_request.get("reason").is_some() {
+        logged_request["reason"] = json!("<blocker report omitted>");
+    }
     if let Some(harness) = logged_request
         .get_mut("harness")
         .and_then(Value::as_object_mut)

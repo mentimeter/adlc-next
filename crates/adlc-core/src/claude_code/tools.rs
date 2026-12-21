@@ -91,6 +91,7 @@ pub const MCP_FIELDS: &[&str] = &[
     "question",
     "text",
     "reply",
+    "reason",
     "items",
     "proxy",
     "proxyNote",

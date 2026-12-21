@@ -138,8 +138,8 @@ pub(crate) fn clear_for_open(dir: &Path, open: usize) -> io::Result<()> {
 }
 
 /// The holder's allowed subagent call issues the offered dispatch. Only the
-/// first call starts the wait window; for a `fixer` or `judge`, a call after a return,
-/// past the wait limit, or after a future-dated call time starts a new window.
+/// first call starts the wait window; for a `builder`, `fixer` or `judge`, a call after a
+/// return, past the wait limit, or after a future-dated call time starts a new window.
 /// Returns the step and the role of the holder's offer, for each such call.
 pub(crate) fn record_issue(
     dir: &Path,
@@ -154,7 +154,7 @@ pub(crate) fn record_issue(
         return Ok(None);
     }
     let offer = (wait.step.clone(), wait.role.clone());
-    let rearm = matches!(wait.role.as_str(), "fixer" | "judge")
+    let rearm = matches!(wait.role.as_str(), "builder" | "fixer" | "judge")
         && (wait.returned
             || wait
                 .issued_at
@@ -407,6 +407,30 @@ mod tests {
             state(&dir, &top, "h", 1, "review", 200),
             State::Outstanding { told: true, .. }
         ));
+        // The fallback wait must track the replacement even when dispatch.json was never
+        // written. The same offer is issued again after the prior worker returned.
+        for role in ["builder", "fixer", "judge"] {
+            let (top, dir) = setup(&format!("wait-replacement-{role}"));
+            record_offer(&dir, "T-1", "build", 1, role, "h").unwrap();
+            record_issue(&dir, "h", 100).unwrap();
+            mark_told(&dir).unwrap();
+            mark_role_returned(&dir, 1, role).unwrap();
+            assert_eq!(
+                state(&dir, &top, "h", 1, "build", 200),
+                State::Returned,
+                "{role}"
+            );
+            assert!(!dir.join("dispatch.json").exists(), "{role}");
+            record_offer(&dir, "T-1", "build", 1, role, "h").unwrap();
+            record_issue(&dir, "h", 300).unwrap();
+            assert!(
+                matches!(
+                    state(&dir, &top, "h", 1, "build", 301),
+                    State::Outstanding { told: false, .. }
+                ),
+                "{role}"
+            );
+        }
     }
 
     #[test]

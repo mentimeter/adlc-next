@@ -484,6 +484,37 @@ pub(crate) fn clear_at_open(dir: &Path, open: usize) -> io::Result<()> {
     clear_if(dir, |r| r.open == open)
 }
 
+/// The dispatch record after a builder reports a blocker.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum BuilderHandover {
+    Released,
+    Absent,
+    Other,
+}
+
+/// Release only a dispatch bound to this exact builder. An unbound offer is ambiguous.
+pub(crate) fn record_builder_handover(
+    dir: &Path,
+    open: usize,
+    session: &str,
+) -> io::Result<BuilderHandover> {
+    let _lock = lock(dir)?;
+    if !dir.join(FILE).try_exists()? {
+        return Ok(BuilderHandover::Absent);
+    }
+    let record = read(dir).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Cannot read the builder dispatch record",
+        )
+    })?;
+    if record.open != open || record.role != "builder" || record.child.as_deref() != Some(session) {
+        return Ok(BuilderHandover::Other);
+    }
+    clear(dir)?;
+    Ok(BuilderHandover::Released)
+}
+
 #[cfg(test)]
 pub(crate) fn record_turn_end(dir: &Path, session: &str) -> io::Result<()> {
     record_turn_end_with_id(dir, session, None)
@@ -1009,5 +1040,40 @@ mod tests {
         record_offer_at(&dir, "build", 3, "builder", "holder", 150).unwrap();
         clear_for_open(&dir, 4).unwrap();
         assert!(!dir.join(FILE).exists());
+
+        // An unrelated descendant cannot release an unbound dispatch. Once bound, only
+        // the matching builder at the matching step can release it.
+        record_offer(&dir, "build", 3, "builder", "holder").unwrap();
+        record_start(&dir, "holder", None, "task").unwrap();
+        crate::state::record_parent(&dir, "other", "holder").unwrap();
+        assert_eq!(
+            record_builder_handover(&dir, 3, "other").unwrap(),
+            BuilderHandover::Other
+        );
+        assert!(snapshot(&dir).unwrap().child.is_none());
+        record_start(&dir, "child", Some("holder"), "read").unwrap();
+        for (open, session) in [(4, "child"), (3, "other")] {
+            assert_eq!(
+                record_builder_handover(&dir, open, session).unwrap(),
+                BuilderHandover::Other
+            );
+            assert_eq!(snapshot(&dir).unwrap().child.as_deref(), Some("child"));
+        }
+        assert_eq!(
+            record_builder_handover(&dir, 3, "child").unwrap(),
+            BuilderHandover::Released
+        );
+        assert!(!dir.join(FILE).exists());
+        assert_eq!(
+            record_builder_handover(&dir, 3, "child").unwrap(),
+            BuilderHandover::Absent
+        );
+        record_offer(&dir, "plan", 3, "planner", "holder").unwrap();
+        record_start(&dir, "child", Some("holder"), "read").unwrap();
+        assert_eq!(
+            record_builder_handover(&dir, 3, "child").unwrap(),
+            BuilderHandover::Other
+        );
+        assert_eq!(snapshot(&dir).unwrap().role, "planner");
     }
 }

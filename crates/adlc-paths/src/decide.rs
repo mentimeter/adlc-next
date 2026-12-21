@@ -1758,7 +1758,7 @@ fn scoped_commit_step(step: &str) -> bool {
 fn decide_scoped_commit(
     ctx: &StepContext,
     args: &Value,
-    paths: &[String],
+    paths: &[shell::ScopedCommitPath],
     test_config_repair: TestConfigRepair,
 ) -> Decision {
     let next = "Run git add -- <paths> or git commit -m \"chore(adlc): commit step files\" -- <paths> from the repository root, alone or joined by `&&`, using only unprotected paths in this step's mayWrite. Name changed files, not a folder that holds a protected file.";
@@ -1768,7 +1768,22 @@ fn decide_scoped_commit(
             next.into(),
         );
     }
-    check_commit_paths(ctx, paths, next, test_config_repair)
+    let names: Vec<String> = paths.iter().map(|path| path.path.clone()).collect();
+    let decision = check_commit_paths(ctx, &names, next, test_config_repair);
+    if decision != Decision::Allow {
+        return decision;
+    }
+    for path in paths {
+        if path.path.contains(['[', ']'])
+            && !crate::bracket_commit::is_single_path(&ctx.root, &path.path, path.shell_glob)
+        {
+            return deny(
+                format!("Cannot prove `{}` names only that file for the shell and git.", path.path),
+                "Name an existing or tracked file whose bracket path matches no other file. Quote the path to prevent shell expansion.".into(),
+            );
+        }
+    }
+    Decision::Allow
 }
 
 fn check_commit_paths(

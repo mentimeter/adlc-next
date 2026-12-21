@@ -76,6 +76,20 @@ pub struct Question {
     /// chat (contract §7.2, "Packet field: `questions`").
     #[serde(default, rename = "inChat", skip_serializing_if = "std::ops::Not::not")]
     pub in_chat: bool,
+    /// An explicit blocker needs the person, even when the handover policy retries automatically.
+    #[serde(
+        default,
+        rename = "ownerRequired",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub owner_required: bool,
+    /// The builder that reported this blocker and was told to return to its holder.
+    #[serde(
+        default,
+        rename = "blockerBuilder",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub blocker_builder: Option<String>,
 }
 
 /// An answer, kept word for word.

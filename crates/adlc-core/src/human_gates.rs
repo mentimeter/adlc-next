@@ -1162,7 +1162,11 @@ impl Engine {
         st: &mut RunState,
         done: Option<&crate::signals::harness_judge::AfterDone>,
     ) -> Result<bool, Refusal> {
-        if st.eval || st.status != RunStatus::Open || st.questions.is_empty() {
+        if st.eval
+            || st.status != RunStatus::Open
+            || st.questions.is_empty()
+            || st.questions.iter().any(|question| question.owner_required)
+        {
             return Ok(false);
         }
         // The earlier answers that the run's agent reported count first (contract §4,
@@ -2372,6 +2376,29 @@ mod tests {
                 assert_eq!(st.status, RunStatus::Open);
                 assert_eq!(st.questions.len(), 1);
             }
+        }
+        for (level, when_needed) in [("autonomous", "wait"), ("autonomous", "stop")] {
+            let (_top, repo, mut st) = run(
+                &format!("blocker-policy-{when_needed}"),
+                json!({"signing":{"mode":"unsigned"},"humanGates":{"level":level,"onPersonNeeded":when_needed}}),
+            );
+            st.questions = vec![Question {
+                id: "handover-build".into(),
+                text: "The agent needs an owner decision.".into(),
+                options: vec!["retry".into(), "stop".into()],
+                owner_required: true,
+                ..Default::default()
+            }];
+            st.waiting_for = state::WaitingFor::Owner;
+            let engine = Engine::new(repo.top.clone(), crate::steps::stubs());
+            assert!(
+                !engine.settle_policy(&repo, &mut st, None).unwrap(),
+                "{when_needed}"
+            );
+            assert_eq!(st.status, RunStatus::Open);
+            assert_eq!(st.waiting_for, state::WaitingFor::Owner);
+            assert_eq!(st.questions.len(), 1);
+            assert!(st.answers.is_empty());
         }
     }
 

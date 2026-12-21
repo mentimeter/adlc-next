@@ -3,7 +3,7 @@
 use super::{
     DISPATCH_DESCRIPTION, DONE_REPLY_MARGIN, Engine, HOST_REPLY_LIMIT, ReplyBudget,
     WAIT_FOR_DISPATCH, WAIT_LIMIT, adapter, announce_publication, bad_request, clean_before_check,
-    done_reply_budget, now_millis, state_io,
+    done_reply_budget, handover, now_millis, state_io,
 };
 use crate::git::Repo;
 use crate::pull_request_step::footer_summary;
@@ -643,6 +643,59 @@ impl Engine {
                 }
                 Some(_) => {}
             }
+        }
+        // A blocker report is not a completed step. Do not run a check, dispatch work, or
+        // advance: only the core's handover question reaches the owner.
+        if let Some(value) = obj.get("reason") {
+            if matches!(open.id, "plan" | "questions" | "plan-approval")
+                || marker.is_some()
+                || obj.get("question").is_some_and(|value| !value.is_null())
+                || obj.get("text").is_some_and(|value| !value.is_null())
+            {
+                return Err(bad_request(
+                    "A blocker report cannot be combined with this done request.",
+                    "At a step after planning, call done with only `reason` and the blocker report; resolve an interrupted check first.",
+                ));
+            }
+            let report = value
+                .as_str()
+                .filter(|report| {
+                    !report.trim().is_empty() && report.len() <= crate::test_report::REPORT_LIMIT
+                })
+                .ok_or_else(|| {
+                    bad_request(
+                        "The blocker report must be nonempty text of at most 2000 bytes.",
+                        "Call done with a short blocker report in `reason`.",
+                    )
+                })?;
+            if st.eval {
+                return Err(bad_request(
+                    "An eval run cannot ask a person to resolve a blocker.",
+                    "Continue without asking a person, or let the eval policy stop the run.",
+                ));
+            }
+            if report.chars().any(|c| {
+                (c.is_control() && c != '\n')
+                    || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            }) {
+                return Err(bad_request(
+                    "The blocker report contains a control character.",
+                    "Remove control and bidirectional formatting characters, then call done again.",
+                ));
+            }
+            let report = adlc_review::scrub::evidence_text(report.trim());
+            let report = handover::text_block(&report);
+            let text = format!(
+                "The agent cannot finish step `{}` without a decision or action. Its report is below.\n\n{report}\n\nReply with one choice:\n\n- `retry`: let the agent continue after you resolve the blocker.\n- `stop`: end the run.",
+                open.id
+            );
+            let blocker_builder = Self::is_builder_session(st).then(|| st.session.clone());
+            let (id, _) = Self::open_handover(st, open.id, text);
+            if let Some(question) = st.questions.iter_mut().find(|question| question.id == id) {
+                question.owner_required = true;
+                question.blocker_builder = blocker_builder;
+            }
+            return self.packet(st, repo);
         }
         // A valid `done` for the open step releases any outstanding fixer packet guard,
         // so harnesses without child turn-end hooks (such as Claude Code) and failed or
