@@ -921,7 +921,8 @@ fn fetched_base(repo: &crate::git::Repo, branch: &str) -> Result<(String, Option
 }
 
 /// Says when the session checkout has a `.adlc/config.json` that differs from the one at `base`,
-/// so a worktree there does not use it. Equal JSON values count as the same file.
+/// so a worktree there does not use it. Equal JSON values count as the same file. The agent
+/// posts the notice once: the run goes on with the config at `base`.
 fn config_notice(repo: &crate::git::Repo, branch: &str, base: &str) -> Option<String> {
     const CONFIG: &str = ".adlc/config.json";
     let here = crate::signals::config(&repo.top).ok().flatten()?;
@@ -941,7 +942,7 @@ fn config_notice(repo: &crate::git::Repo, branch: &str, base: &str) -> Option<St
     let short = &base[..base.len().min(12)];
     (!same).then(|| {
         format!(
-            "Tell the owner this: the {CONFIG} in this checkout differs from the one at origin's {branch} ({short}), so the new worktree does not use it. To use it there, commit and push it, or merge it into origin's {branch} first, then send the request again."
+            "Post this notice to the owner once, word for word, in your next message to the owner. Do not repeat it in later messages: ⚙️ **This run uses the config from origin's {branch}.** The {CONFIG} in this checkout differs from the one at origin's {branch} ({short}). The run goes on with the config from origin's {branch}. To use the local config in a later run, commit and push it, or merge it into origin's {branch}."
         )
     })
 }

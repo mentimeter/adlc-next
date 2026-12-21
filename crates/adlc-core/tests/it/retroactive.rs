@@ -612,7 +612,7 @@ fn start_without_request_asks_nothing() {
     // The start also relays the run's size notice (contract §6).
     assert_eq!(
         reply["instruction"],
-        "Call done: the core reads the pull request and the commit messages first. Post each notice in sizeNotices to the owner, word for word, with its line breaks. Do not ask the owner to choose a size."
+        "Post each notice in sizeNotices to the owner first, word for word, with its line breaks. Do not ask the owner to choose a size. Call done: the core reads the pull request and the commit messages first."
     );
     assert_eq!(
         reply["sizeNotices"].as_array().map(Vec::len),

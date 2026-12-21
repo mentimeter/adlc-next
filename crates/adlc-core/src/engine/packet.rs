@@ -222,11 +222,6 @@ impl Engine {
         let can_relay = |q: &Question| {
             !st.eval && !q.id.starts_with("approval-") && !crate::agent_question::marked(st, q)
         };
-        let approval_notice = if st.questions.iter().any(|q| q.id.starts_with("approval-")) {
-            crate::test_command::notice(repo, st)?
-        } else {
-            String::new()
-        };
         let questions = if st.questions.is_empty() {
             Value::Null
         } else {
@@ -235,13 +230,8 @@ impl Engine {
                     .iter()
                     .cloned()
                     .map(|mut question| {
-                        if question.id.starts_with("approval-") {
-                            question.text.push_str(&approval_notice);
-                            question.text.push_str(&crate::away::notice(st));
-                            question.text.push_str(&crate::proxy_answer::notice(st));
-                            question.text.push_str(&crate::agent_question::notice(st));
-                            question.text.push_str(&crate::recommended::notice(st));
-                        }
+                        // An approval question's stored text already holds its notices, above
+                        // the spec link (contract §7.2, "The approval reply text").
                         if crate::test_command::is_legacy_handover(&question)
                             && !st.test_command_recovery
                         {

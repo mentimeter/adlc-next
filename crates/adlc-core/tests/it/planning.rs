@@ -598,13 +598,13 @@ esac
                     adlc_core::steps::word_count(instruction)
                         <= adlc_core::steps::MAX_INSTRUCTION_WORDS
                 );
-                // Start relays the size notice once; next repeats the rest (contract §6).
-                let relay = " Post each notice in sizeNotices to the owner, word for word, with its line breaks. Do not ask the owner to choose a size.";
-                assert!(instruction.ends_with(relay), "{instruction}");
+                // Start relays the size notice once, first; next repeats the rest (contract §5).
+                let relay = "Post each notice in sizeNotices to the owner first, word for word, with its line breaks. Do not ask the owner to choose a size. ";
+                assert!(instruction.starts_with(relay), "{instruction}");
                 let next = fx.ask("next", "");
                 assert_eq!(
                     next["instruction"],
-                    instruction.strip_suffix(relay).unwrap(),
+                    instruction.strip_prefix(relay).unwrap(),
                     "{next}"
                 );
                 // The judge dispatch and the repeated start each read the issue.
@@ -2672,12 +2672,22 @@ fn late_answer_at_approval_opens_the_change_path() {
 fn approval_request_lists_away_answers() {
     let (mut model, run) = away_model("away-approval-visible", "5m");
     let reply = away_approval(&mut model, &run);
-    assert!(
-        reply["questions"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("Answered while you were away")
-    );
+    // Each notice shows once, above the spec link, also in a later packet.
+    for packet in [&reply, &model.one(Call::send("next"))] {
+        let text = packet["questions"][0]["text"].as_str().unwrap();
+        assert_eq!(
+            text.matches("#### Answered while you were away").count(),
+            1,
+            "{text}"
+        );
+        let headings: Vec<&str> = text.lines().filter(|l| l.starts_with("#### ")).collect();
+        let mut unique = headings.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(headings.len(), unique.len(), "{text}");
+        let link = text.find("[See full spec]").unwrap();
+        assert!(!text[link..].contains("####"), "{text}");
+    }
     struct Read;
     impl adlc_core::approve::Confirm for Read {
         fn confirm(&mut self, _text: &str, _: &str) -> bool {

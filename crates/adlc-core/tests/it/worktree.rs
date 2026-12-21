@@ -1974,8 +1974,16 @@ fn start_on_default_branch_hands_off_new_work_before_clean_check() {
     ];
     for (row, (name, config, differs)) in rows.into_iter().enumerate() {
         std::fs::write(f.main.join(".adlc/config.json"), config).unwrap();
-        let names_config =
-            |text: &str| text.contains(".adlc/config.json") && text.contains("commit and push");
+        // The notice is posted once and says that the run goes on, so the owner need not
+        // send the request again.
+        let names_config = |text: &str| {
+            text.contains(".adlc/config.json")
+                && text.contains("commit and push")
+                && text.contains("Post this notice to the owner once")
+                && text.contains("Do not repeat it")
+                && text.contains("The run goes on with the config from origin's main.")
+                && !text.contains("send the request again")
+        };
 
         // OpenChamber: start hands off to session.moveToWorktree without running the clean check.
         let moved = serve_with(
