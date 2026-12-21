@@ -111,6 +111,10 @@ Some examples:
 | `dependency-change` | Each changed file only moves dependency versions: a lockfile, a version in a manifest, a pnpm catalog or an override. | A lookup of known advisories. No plan and no failing test. |
 | `existing-test-change` | The change edits an existing test. | The `tests` reviewer. No plan and no failing test. |
 
+A person approves a run's plan once. A signal raised after that approval adds its steps, such as a second opinion,
+but asks no new approval. Only a change to the approved plan asks again. The pull request lists each such signal under
+"Added after approval". See [the contract](contract.md#signals-after-approval).
+
 A change with no signal takes the `minimal` path: the main agent makes the change itself and commits it.
 A dependency bump and a test fix take the same path, as a typo does. The core still checks the diff, and new signals
 can add steps.
@@ -265,7 +269,8 @@ The adapter sends every file write and shell command to the core first. The core
 - **Signing stays with the owner.** The agent cannot approve a plan, sign a decision or write a certificate ref.
   It cannot force a push or merge a pull request.
 - **Trust roots need approval.** CI files, agent instructions and the repository settings are trust roots.
-  A change to one raises a signal.
+  A change to one raises a signal. A run that no person approved yet then asks for one approval. After an approval,
+  the signal adds its checks, such as a second opinion.
 - **Without the core, tools still work.** If the adapter cannot reach the binary, every tool call passes with a
   warning, because nothing can check it. Eval runs deny every call instead.
 

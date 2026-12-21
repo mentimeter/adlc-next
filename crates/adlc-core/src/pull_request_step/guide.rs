@@ -495,9 +495,10 @@ pub(crate) fn write(
 pub(crate) const HEAVY_LOAD_LINE: &str = "⚠️ Your machine was under heavy load during this run.";
 
 /// The ADLC block, the last part of the footer (contract §6, "`pull-request`: the ADLC
-/// block"): its heading, then the follow-ups part, the duration line, the heavy load note and the
-/// version line, each when it has one. The note comes only with the duration line. Empty when it has none. `first` marks the first section of the footer,
-/// whose heading starts with the compass.
+/// block"): its heading, then the follow-ups part, the duration line, the heavy load note, the
+/// signals added after approval and the version line, each when it has one. The note comes
+/// only with the duration line. Empty when it has none. `first` marks the first section of the
+/// footer, whose heading starts with the compass.
 fn adlc_block(
     stats: Option<&serde_json::Value>,
     follow_ups: &str,
@@ -521,6 +522,7 @@ fn adlc_block(
         size.map(|size| format!("Run: {size}")),
         duration,
         heavy_load.then(|| HEAVY_LOAD_LINE.to_owned()),
+        stats.and_then(added_after_approval),
         stats
             .and_then(super::version_line::VersionLine::read)
             .map(|line| line.markdown()),
@@ -538,6 +540,30 @@ fn adlc_block(
         lines.join("\n\n")
     )
 }
+
+/// The "Added after approval" part of the ADLC block: a title line, then one line for each
+/// signal that the run raised after the plan approval, with its id and short reason
+/// (contract §5, "Signals after approval"). `None` when the run added none.
+fn added_after_approval(stats: &serde_json::Value) -> Option<String> {
+    let lines = crate::run_stats::added_lines(stats);
+    if lines.is_empty() {
+        return None;
+    }
+    let mut part = ADDED_AFTER_APPROVAL.to_owned();
+    for (signal, reason) in lines {
+        let reason = super::follow_ups::plain(&reason);
+        if reason.is_empty() {
+            part.push_str(&format!("\n- `{signal}`"));
+        } else {
+            part.push_str(&format!("\n- `{signal}`: {reason}"));
+        }
+    }
+    Some(part)
+}
+
+/// The title line of the "Added after approval" part of the ADLC block.
+pub(crate) const ADDED_AFTER_APPROVAL: &str =
+    "➕ Added after approval (the plan approval carries over, these signals only added steps):";
 
 /// The other sections, then the ADLC block.
 fn join_footer(sections: &str, block: &str) -> String {
@@ -775,11 +801,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_heavy_load_line_follows_the_duration_line() {
+    fn the_lines_after_the_duration_line() {
         let stats = serde_json::json!({"steps": [{"step": "build", "phase": 4, "wallMs": 60000}]});
+        let added = serde_json::json!({
+            "steps": [{"step": "build", "phase": 4, "wallMs": 60000}],
+            "addedAfterApproval": [
+                {"signal": "trust-root-change", "reason": ".github/workflows/check_a.yml"},
+                {"signal": "wide-change", "reason": ""},
+            ],
+        });
         let none = serde_json::json!({"steps": []});
         let note = HEAVY_LOAD_LINE;
+        let title = ADDED_AFTER_APPROVAL;
         for (name, stats, heavy, expected) in [
+            (
+                "signals added after approval, one line each",
+                Some(&added),
+                true,
+                format!(
+                    "⏱️ Duration: 1m 00s (1m 00s machine, 0s waiting for you)\n\n{note}\n\n{title}\n- `trust-root-change`: .github/workflows/check\\_a.yml\n- `wide-change`\n"
+                ),
+            ),
             (
                 "a busy machine",
                 Some(&stats),

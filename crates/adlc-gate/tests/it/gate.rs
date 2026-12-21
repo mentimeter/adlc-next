@@ -2142,9 +2142,9 @@ fn late_signal_report(
 const STANDARD: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"}}"#;
 const SENSITIVE: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"signals":{"sensitive-code":{"paths":["secure/**"]}}}"#;
 const WORKFLOW: &str = ".github/workflows/check.yml";
-const LATE_TRUST_ROOT: &str =
-    "The latest plan approval does not record the trust-root-change signal";
-const LATE_SENSITIVE: &str = "The latest plan approval does not record the sensitive-code signal";
+/// The start of the finding that the gate no longer gives: an approval of the same plan
+/// covers each signal raised after it.
+const LATE_SIGNAL: &str = "The latest plan approval does not record";
 
 /// A chain for a change that writes `paths` after a plan approval that records
 /// `approved`. With `second_opinion`, the chain also holds a second opinion.
@@ -2199,15 +2199,10 @@ fn a_codeowners_only_change_needs_no_second_opinion() {
 }
 
 #[test]
-fn a_codeowners_only_change_still_needs_an_approval_that_records_it() {
+fn a_codeowners_change_after_approval_keeps_the_approval() {
     let r = ownership_report(STANDARD, &["CODEOWNERS"], &["behavior-change"], false);
-    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
-    assert!(
-        r.text
-            .contains("The latest plan approval does not record the ownership-change signal"),
-        "{}",
-        r.text
-    );
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+    assert!(!r.text.contains(LATE_SIGNAL), "{}", r.text);
 }
 
 #[test]
@@ -2233,62 +2228,72 @@ fn a_codeowners_path_listed_as_a_trust_root_needs_the_second_opinion() {
 }
 
 #[test]
-fn a_trust_root_change_after_approval_fails_the_gate_contract() {
-    let r = late_signal_report(
-        STANDARD,
-        WORKFLOW,
-        &["behavior-change", "unclear-request"],
-        AFTER_CHECKS,
-        plan_and_checks,
+fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
+    type Evidence = fn(String, String) -> Vec<EvidenceRef>;
+    type Row<'a> = (
+        &'a str,
+        &'a str,
+        &'a [&'a str],
+        &'a str,
+        Evidence,
+        Option<&'a str>,
     );
-    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
-    assert!(r.text.contains(LATE_TRUST_ROOT), "{}", r.text);
-}
-
-#[test]
-fn an_approval_that_records_the_trust_root_change_passes_contract() {
-    let r = late_signal_report(
-        STANDARD,
-        WORKFLOW,
-        &["behavior-change", "trust-root-change", "unclear-request"],
-        AFTER_CHECKS,
-        plan_and_checks,
-    );
-    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
-    assert!(!r.text.contains(LATE_TRUST_ROOT), "{}", r.text);
-}
-
-#[test]
-fn a_sensitive_change_after_approval_fails_the_gate_contract() {
-    let r = late_signal_report(
-        SENSITIVE,
-        "secure/keys.rs",
-        &["behavior-change"],
-        AFTER_CHECKS,
-        plan_and_checks,
-    );
-    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
-    assert!(r.text.contains(LATE_SENSITIVE), "{}", r.text);
-    assert!(!r.text.contains(LATE_TRUST_ROOT), "{}", r.text);
-    let r = late_signal_report(
-        SENSITIVE,
-        "secure/keys.rs",
-        &["behavior-change", "sensitive-code"],
-        AFTER_CHECKS,
-        plan_and_checks,
-    );
-    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
-}
-
-#[test]
-fn an_older_approval_does_not_cover_a_trust_root_change_contract() {
-    // Older approvals record no signals, or only retroactive. They fail closed.
-    for approved in [&[][..], &["retroactive"][..]] {
-        let r = late_signal_report(STANDARD, WORKFLOW, approved, BEFORE_CHECKS, |plan, _| {
-            vec![entry("approved-plan", plan)]
-        });
-        assert_eq!(r.verdict, Verdict::Fail, "{approved:?}: {}", r.text);
-        assert!(r.text.contains(LATE_TRUST_ROOT), "{approved:?}: {}", r.text);
+    let older: Evidence = |plan, _| vec![entry("approved-plan", plan)];
+    let other_plan: Evidence = |_, checks| plan_and_checks("0".repeat(64), checks);
+    // Each row: config, the path that the build writes, the approval's signals, its time, its
+    // evidence, and the finding that fails the chain, if any. The chain holds the second opinion.
+    let rows: [Row; 5] = [
+        // A late trust-root change: the approval of the same plan covers it.
+        (
+            STANDARD,
+            WORKFLOW,
+            &["behavior-change", "unclear-request"],
+            AFTER_CHECKS,
+            plan_and_checks,
+            None,
+        ),
+        (
+            STANDARD,
+            WORKFLOW,
+            &["behavior-change", "trust-root-change", "unclear-request"],
+            AFTER_CHECKS,
+            plan_and_checks,
+            None,
+        ),
+        (
+            SENSITIVE,
+            "secure/keys.rs",
+            &["behavior-change"],
+            AFTER_CHECKS,
+            plan_and_checks,
+            None,
+        ),
+        // An older approval records no signal. It still covers its plan.
+        (STANDARD, WORKFLOW, &[], BEFORE_CHECKS, older, None),
+        // A plan change after approval needs a new approval.
+        (
+            STANDARD,
+            WORKFLOW,
+            &["behavior-change", "trust-root-change"],
+            AFTER_CHECKS,
+            other_plan,
+            Some("Plan approval does not cover the current spec and decisions"),
+        ),
+    ];
+    for (config, path, approved, time, evidence, finding) in rows {
+        let r = late_signal_report(config, path, approved, time, evidence);
+        match finding {
+            None => assert_eq!(r.verdict, Verdict::Pass, "{path} {approved:?}: {}", r.text),
+            Some(finding) => {
+                assert_eq!(r.verdict, Verdict::Fail, "{path} {approved:?}: {}", r.text);
+                assert!(r.text.contains(finding), "{path} {approved:?}: {}", r.text);
+            }
+        }
+        assert!(
+            !r.text.contains(LATE_SIGNAL),
+            "{path} {approved:?}: {}",
+            r.text
+        );
     }
 }
 

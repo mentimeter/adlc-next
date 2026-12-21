@@ -1443,20 +1443,6 @@ fn run_signal_ids(top: &std::path::Path, run: &str) -> Vec<String> {
         .map_or_else(Vec::new, |state| state.signals.ids())
 }
 
-/// The run's signals that a plan approval must record and that `approved` lacks.
-pub(crate) fn not_approved(
-    top: &std::path::Path,
-    run: &str,
-    approved: &[String],
-) -> Vec<adlc_signals::SignalId> {
-    adlc_signals::steps::not_approved(
-        run_signal_ids(top, run)
-            .iter()
-            .filter_map(|id| adlc_signals::SignalId::parse(id)),
-        approved,
-    )
-}
-
 pub fn has_approval(top: &std::path::Path, run: &str) -> Result<bool, crate::refusal::Refusal> {
     has_approval_for(top, run, None)
 }
@@ -1490,9 +1476,6 @@ pub(crate) enum ApprovalCoverage {
     /// that the run changed since no longer lets that decision hold
     /// ([`crate::human_gates::lapsed`]).
     PolicyLapsed,
-    /// The approval covers the plan text but does not record a signal that
-    /// needs approval, such as a trust-root change raised after it.
-    LateSignals,
 }
 
 /// With no supplied digest, read the current plan only if there is an approval to compare.
@@ -1551,8 +1534,6 @@ pub(crate) fn approval_coverage(
             .is_none_or(|e| e.plan != expected)
         {
             coverage = ApprovalCoverage::OtherText;
-        } else if !not_approved(top, run, &st.predicate.signals).is_empty() {
-            coverage = ApprovalCoverage::LateSignals;
         } else if actor == "policy" && policy_lapsed(top, run) {
             coverage = ApprovalCoverage::PolicyLapsed;
         } else if matches!(signer, Signer::Unsigned | Signer::Eval { .. })

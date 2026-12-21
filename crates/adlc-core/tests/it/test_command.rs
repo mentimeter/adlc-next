@@ -408,7 +408,7 @@ fn repair_git_reads_are_guarded_and_root_only() {
 }
 
 #[test]
-fn legacy_build_raises_trust_root_and_reopens_plan_approval() {
+fn legacy_build_raises_trust_root_and_keeps_the_plan_approval() {
     let run = Run::new(steps::builtin(), None);
     let spec = format!(
         ".adlc/changes/{}/spec.md",
@@ -447,21 +447,13 @@ fn legacy_build_raises_trust_root_and_reopens_plan_approval() {
     assert_eq!(build["step"], "build", "{build}");
     fs::write(run.top.join("result.txt"), "Synthetic result\n").unwrap();
     run.commit("result.txt");
-    // The config change after approval raises trust-root-change, which the
-    // earlier approval does not record, so plan approval reopens (contract §5).
-    let reopened = run.done();
-    assert_eq!(reopened["step"], "plan-approval", "{reopened}");
-    let signal = run.ask("why", json!({"step":"trust-root-change"}));
-    assert_eq!(signal["present"], true, "{signal}");
-    assert!(!planning::has_approval(&run.top, &run.id).unwrap());
-    let approval = run.forwarded_next();
-    approve::chat(
-        &repo,
-        &json!({"session":SESSION,"input":approval["approvalPrompt"]["args"],"answers":[["Approve"]],"nonces":[approval["forward"]]}),
-    );
-    assert!(planning::has_approval(&run.top, &run.id).unwrap());
+    // The config change after approval raises trust-root-change. The approval of the same
+    // plan carries over, so the run goes on (contract §5, "Signals after approval").
     let checks = run.done();
     assert_eq!(checks["step"], "static-checks", "{checks}");
+    let signal = run.ask("why", json!({"step":"trust-root-change"}));
+    assert_eq!(signal["present"], true, "{signal}");
+    assert!(planning::has_approval(&run.top, &run.id).unwrap());
     let after_checks = run.done();
     assert_eq!(after_checks["step"], "mutation", "{after_checks}");
 }

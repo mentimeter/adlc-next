@@ -1589,17 +1589,8 @@ pub(crate) fn check(
                         .map(|problem| problem.message),
                 );
             }
-            // The latest approval covers a gated signal only when it records it.
-            // Older approvals record none, so they cover none (contract §10).
-            for id in adlc_signals::steps::not_approved(
-                signals.iter().map(|signal| signal.id),
-                &statement.predicate.signals,
-            ) {
-                findings.push(format!(
-                    "The latest plan approval does not record the {} signal; ask the owner to approve the plan again in the run, so that the approval covers it.",
-                    id.as_str()
-                ));
-            }
+            // An approval of the current plan covers each signal raised after it. The
+            // signal's own steps prove it (contract §10, "Signals after approval at the gate").
             let covered = adlc_ticket::approval::covered_ticket(&spec, ticket);
             let approval = adlc_evidence::approval_evidence(&statement.predicate.evidence);
             let checks = adlc_ticket::approval::checks_hash(&spec);

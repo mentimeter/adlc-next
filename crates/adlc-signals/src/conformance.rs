@@ -241,17 +241,40 @@ pub fn rules_reply(v: &Value) -> Value {
     signals.merge_chain(strings(&v["chainSignals"]));
     json!({"id":v["id"],"signals":signals,"judgeAsked":outcome.undecided.iter().map(|u|u.id.as_str()).collect::<Vec<_>>(),"judgeModel":model,"judgeCalls":provider.requests().len()})
 }
-/// The signals on a chain that the latest plan approval does not cover.
+/// The gated signals on a chain that the latest plan approval does not record: the run
+/// raised them after it (contract §5, "Signals after approval"). With a `schedule` and its
+/// `open` step, the reply also holds the run's new `steps` when these signals arrive.
 pub fn approval_reply(v: &Value) -> Value {
     let present = strings(&v["signals"]);
     let missing = steps::not_approved(
         present.iter().filter_map(|id| SignalId::parse(id)),
         &strings(&v["approved"]),
     );
-    json!({
+    let mut reply = json!({
         "id": v["id"],
         "notApproved": missing.iter().map(|id| id.as_str()).collect::<Vec<_>>(),
-    })
+    });
+    if v["schedule"].is_array() {
+        let mut set = SignalSet::default();
+        set.merge(present.iter().filter_map(|id| {
+            SignalId::parse(id).map(|id| Signal {
+                id,
+                from: Source::Diff,
+                reason: "vector".into(),
+            })
+        }));
+        let available = strings(&v["available"]);
+        let refs: Vec<_> = available.iter().map(String::as_str).collect();
+        let derived = steps::derive(&set, &refs);
+        let open = usize::try_from(v["open"].as_u64().unwrap_or(0)).unwrap_or(usize::MAX);
+        reply["steps"] = json!(steps::reschedule_with_build(
+            &strings(&v["schedule"]),
+            open,
+            &derived.steps,
+            false,
+        ));
+    }
+    reply
 }
 /// The effective human gate table of a repository and an organisation section.
 pub fn gates_reply(v: &Value) -> Value {

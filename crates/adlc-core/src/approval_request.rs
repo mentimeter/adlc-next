@@ -582,12 +582,16 @@ impl Reopen {
 
     /// One plain sentence: what reopened the approval.
     fn why(&self) -> &'static str {
-        if self.causes.iter().any(|cause| !cause.edits.is_empty()) {
+        // A signal raised after the approval never reopens it alone (contract §5, "Signals
+        // after approval"). So a policy decision or a plan change comes first.
+        if self.lapsed.is_some() {
+            "A policy decision no longer holds, so the last approval does not count."
+        } else if !self.same_plan {
+            "The run needs a new approval."
+        } else if self.causes.iter().any(|cause| !cause.edits.is_empty()) {
             "The build edited a file that the last approval did not cover."
         } else if !self.causes.is_empty() {
             "The build raised a signal that the last approval did not cover."
-        } else if self.lapsed.is_some() {
-            "A policy decision no longer holds, so the last approval does not count."
         } else {
             "The run needs a new approval."
         }

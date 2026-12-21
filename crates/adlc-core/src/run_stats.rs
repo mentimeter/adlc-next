@@ -205,6 +205,44 @@ fn reapprovals(entries: &[Value]) -> Vec<Value> {
         .collect()
 }
 
+/// The signals that the run raised after a passing plan approval, each once with its first
+/// reason, in the order the log records them (contract §5, "Signals after approval").
+fn added_after_approval(entries: &[Value]) -> Vec<Value> {
+    let mut added: Vec<Value> = Vec::new();
+    for entry in entries
+        .iter()
+        .filter(|entry| entry["event"] == "signal-after-approval")
+    {
+        let Some(signal) = entry["signal"].as_str() else {
+            continue;
+        };
+        if added.iter().any(|seen| seen["signal"] == signal) {
+            continue;
+        }
+        let reason = one_line(entry["reason"].as_str().unwrap_or_default(), MAX_REASON);
+        added.push(json!({"signal": signal, "reason": reason}));
+    }
+    added
+}
+
+/// The longest reason of a signal added after approval, in characters.
+const MAX_REASON: usize = 160;
+
+/// The "Added after approval" lines of the description and the run report: one line for
+/// each signal, with its id and its short reason. Empty when the run added none.
+pub(crate) fn added_lines(stats: &Value) -> Vec<(String, String)> {
+    stats["addedAfterApproval"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let signal = one_line(entry["signal"].as_str()?, 40);
+            let reason = one_line(entry["reason"].as_str().unwrap_or_default(), MAX_REASON);
+            Some((signal, reason))
+        })
+        .collect()
+}
+
 /// The state of the usage files, as the section names it.
 fn usage_status(usage: &Value) -> &'static str {
     if usage.is_null() {
@@ -374,6 +412,10 @@ pub fn build(
     let reapprovals = reapprovals(entries);
     if !reapprovals.is_empty() {
         section.insert("reapprovals".into(), json!(reapprovals));
+    }
+    let added = added_after_approval(entries);
+    if !added.is_empty() {
+        section.insert("addedAfterApproval".into(), json!(added));
     }
     let slow = slow_settings(entries);
     if !slow.is_empty() {
@@ -828,8 +870,10 @@ pub(crate) fn duration_line(stats: &Value) -> Option<String> {
 
 /// The run report's sections for the stats: "Run time", with the duration line, one row per
 /// phase and the feedback rounds, then "Review", with the review findings by reviewer and the
-/// planned scope. Partial values are marked. Empty when the section has no step. `stats` is
-/// the record's `stats` value. Its `slowSettings` are the settings that added work to the run.
+/// planned scope, then "Added after approval" when the run raised a signal after the plan
+/// approval. Partial values are marked. The first two are empty when the section has no step.
+/// `stats` is the record's `stats` value. Its `slowSettings` are the settings that added work to
+/// the run.
 pub fn block(stats: &Value) -> String {
     let status = read::usage_status(stats);
     let mut rows: BTreeMap<u64, Row> = BTreeMap::new();
@@ -849,7 +893,7 @@ pub fn block(stats: &Value) -> String {
         total.add(step, status);
     }
     let Some(line) = duration_line(stats).filter(|_| !rows.is_empty()) else {
-        return String::new();
+        return added_html(stats);
     };
     let mut text = format!(
         "<section><h2>⏱️ Run time</h2><p>{}</p><div class=\"table\"><table><thead><tr><th>Phase</th><th class=\"num\">Wall</th><th class=\"num\">Waiting for you</th><th class=\"num\">Core</th><th>Model</th><th class=\"num\">Tokens in / out</th><th class=\"num\">Cost</th></tr></thead><tbody>",
@@ -922,7 +966,33 @@ pub fn block(stats: &Value) -> String {
     }
     text.push_str("</section>");
     text.push_str(&review_html(stats));
+    text.push_str(&added_html(stats));
     text
+}
+
+/// The "Added after approval" section: one line for each signal that the run raised after
+/// the plan approval, with its id and its short reason. Empty when the run added none.
+fn added_html(stats: &Value) -> String {
+    let items: String = added_lines(stats)
+        .iter()
+        .map(|(signal, reason)| {
+            if reason.is_empty() {
+                format!("<li><code>{}</code></li>", escape(signal))
+            } else {
+                format!(
+                    "<li><code>{}</code>: {}</li>",
+                    escape(signal),
+                    escape(reason)
+                )
+            }
+        })
+        .collect();
+    if items.is_empty() {
+        return items;
+    }
+    format!(
+        "<section><h2>➕ Added after approval</h2><p class=\"muted\">The plan approval carries over. These signals only added their steps.</p><ul>{items}</ul></section>"
+    )
 }
 
 /// A count of a stats part, or 0 when it is left out.

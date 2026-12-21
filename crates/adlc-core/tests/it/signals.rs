@@ -2594,9 +2594,10 @@ fn approval_revision_keeps_new_planner_signals_and_questions() {
     r.call(&["answer", &open(&request, "approval-")[0], "approve"]);
     let passed = r.call(&["done"]);
     assert_eq!(passed["ok"], true, "{passed}");
-    // The revision's signal adds review, which reopens the request. The review question,
-    // for a step this run cannot do, comes in the same turn.
-    assert_eq!(passed["step"], "plan-approval", "{passed}");
+    // The revision's signal adds review. The approval of the same plan carries over, so no
+    // new request opens (contract §5, "Signals after approval"). The review question, for a
+    // step this run cannot do, comes in the same turn.
+    assert_eq!(passed["step"], "questions", "{passed}");
     assert_eq!(open(&passed, "not-run-"), ["not-run-review"], "{passed}");
     let saved = r.saved(id);
     let ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
