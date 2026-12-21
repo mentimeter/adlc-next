@@ -4086,6 +4086,25 @@ pub const SPECS: &[Spec] = &[
         check: check_visual_check_vector,
     },
     Spec {
+        file: "packs/measure-verdict.jsonl",
+        id_prefix: "measure-verdict.",
+        fields: &[
+            // The `measure` object of a practice. Only its rule keys are read.
+            req("rules", Ty::Obj),
+            // Targets that the run named, so that coverage can miss one.
+            opt("targets", Ty::StrList),
+            // Targets that records create.
+            opt("added", Ty::StrList),
+            // `--set key=value` entries, applied in order.
+            opt("set", Ty::StrList),
+            // Each trial: `base` and `head`, as a list of observations, `{"file": text}` or
+            // `{"missing": reason}`.
+            req("trials", Ty::List),
+            req("expect", Ty::Obj),
+        ],
+        check: check_measure_verdict_vector,
+    },
+    Spec {
         file: "signals/approval.jsonl",
         id_prefix: "approval.",
         fields: &[
@@ -5485,6 +5504,61 @@ fn check_visual_image(image: &Value) -> Result<(), String> {
     let set = image.get("set").and_then(Value::as_array);
     if set.is_some_and(|set| set.iter().any(|pixel| !bytes(pixel, 6, 255))) {
         return Err("each set entry is [x, y, r, g, b, a]".into());
+    }
+    Ok(())
+}
+
+fn check_measure_verdict_side(side: &Value) -> Result<(), String> {
+    if side.is_array() {
+        return Ok(());
+    }
+    check_fields(
+        side,
+        &[opt("file", Ty::Str), opt("missing", Ty::NonEmptyStr)],
+        "trial side",
+    )?;
+    if side.as_object().unwrap().len() != 1 {
+        return Err("a trial side is a list of observations, a file or a missing reason".into());
+    }
+    Ok(())
+}
+
+fn check_measure_verdict_vector(v: &Value) -> Result<(), String> {
+    for trial in v["trials"].as_array().unwrap() {
+        let object = trial.as_object().ok_or("a trial is an object")?;
+        if object.len() != 2 {
+            return Err("a trial has base and head".into());
+        }
+        for side in ["base", "head"] {
+            check_measure_verdict_side(object.get(side).ok_or("a trial has base and head")?)?;
+        }
+    }
+    let expect = &v["expect"];
+    if expect.get("refused").is_some() {
+        check_fields(expect, &[req("refused", Ty::NonEmptyStr)], "expect")?;
+        if !v["trials"].as_array().unwrap().is_empty() {
+            return Err("a refusal vector has no trials".into());
+        }
+        return Ok(());
+    }
+    check_fields(
+        expect,
+        &[
+            req("outcome", Ty::OneOf(&["pass", "fail", "inconclusive"])),
+            req("reasons", Ty::List),
+            opt("trials", Ty::Count),
+        ],
+        "expect",
+    )?;
+    for reason in expect["reasons"].as_array().unwrap() {
+        check_fields(
+            reason,
+            &[req("subject", Ty::NonEmptyStr), opt("has", Ty::NonEmptyStr)],
+            "reasons[]",
+        )?;
+    }
+    if (expect["outcome"] == "pass") != expect["reasons"].as_array().unwrap().is_empty() {
+        return Err("a pass has no reasons; any other outcome names at least one".into());
     }
     Ok(())
 }

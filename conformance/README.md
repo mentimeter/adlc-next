@@ -58,6 +58,7 @@ Some vectors run through a library or the core, not through a binary area. This 
 | Signals that an approval covers | `cargo test -p adlc-signals --test it vectors::approval_vectors_pass` |
 | Config-only classifier | `cargo test -p adlc-signals --test it config_only_vectors::config_only_vectors_pass` |
 | Base proof | `cargo test -p adlc-packs --test it base_proof::base_proof_vectors_run_in_process` |
+| Measurement verdict | `cargo test -p adlc-packs --test it measure_verdict_vectors::measure_verdict_vectors_pass` |
 | Switched-build verdict | `cargo test -p adlc-packs --test it mutation_switched::switch_verdict_vectors_pass` |
 | Fixture marker | `cargo test -p adlc-packs --test it steps::fixture_marker_vectors_pass` |
 | Finding fingerprints, their checks and `learn report` clusters | `cargo test -p adlc-core --test it learn::findings_vectors_pass` |

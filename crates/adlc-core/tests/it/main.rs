@@ -65,6 +65,7 @@ mod learn_retire;
 mod legacy_relation_budget;
 mod lifecycle;
 mod manual_checks;
+mod measure_verb;
 mod merged_branch;
 mod mutation_step;
 mod no_checkout;

@@ -9673,6 +9673,27 @@ rules weakens review. `--head` defaults to `HEAD` and `--trials` to 3 (1 to 10).
 - It exits 0 for `skip`, `pass` and `warn`, and 1 for `block`, `needs-owner`, `partial` or an error. A usage error
   exits 2.
 
+#### Measurement verdict: `adlc-next measure verdict`
+
+`adlc-next measure verdict --pack FILE [--practice ID] --results DIR [--set KEY=VALUE]… [--target TARGET]…
+[--added TARGET]…` applies the verdict of §11.2, "Measurement results and verdict", to result files on disk. It runs no
+command and writes nothing.
+
+- `--pack` names a `pack.json`. The rules come from the `measure` section of its practice. `--practice` names the
+  practice. Without it, the pack must hold exactly one practice with a `measure` section.
+- `--results` names a folder with one subfolder for each trial: `1/head.json`, `1/base.json`, `2/head.json`, and so on.
+  The core reads trials from 1 while their folder exists, up to `trials.first` plus `trials.onFail`. It does not read
+  `base.json` when `base` is `none`.
+- `--set KEY=VALUE` changes one threshold for this call. The keys are `existing.maxDropPoints`,
+  `existing.maxNewFailed`, `added.minPassRate`, `added.minGainPoints`, `head.minPassRate`, `maxSkippedRate`,
+  `trials.first` and `trials.onFail`. The value is a whole number.
+- `--target` names a target that the run needed. Without it, the targets of the run are the targets that the files
+  name. `--added` names an added target.
+- It prints the outcome, then one line for each group, added target or check, with the base counts, the head counts and
+  the limit. A count reads `passed/decided`.
+- It exits 0 for `pass`, 1 for `fail` and 3 for `inconclusive`. A pack file, a rule or a `--set` that it cannot use
+  exits 1 and says how to fix it. A usage error exits 2.
+
 #### Recurring findings: `adlc-next learn report`
 
 `adlc-next learn report [--days N] [--runs N]` counts recurring finding fingerprints (§9.2) in merged, certified runs.
@@ -27141,6 +27162,100 @@ The capture scenarios of each rung are in [`visual_step.rs`](../crates/adlc-core
 ladder cases are in [`visual-check.jsonl`](../conformance/vectors/packs/visual-check.jsonl). They
 describe each image as data, and the tests encode it as PNG at run time. The config cases are in
 [`rule-packs.jsonl`](../conformance/vectors/packs/rule-packs.jsonl).
+
+#### Measurement results and verdict
+
+A repository's measurement command counts. The core compares the counts with thresholds and gives a verdict. The core
+holds no logic for a scenario, a judge or a test. It reads whole numbers and compares them.
+
+| Word | Meaning |
+|---|---|
+| Target | A name that the measurement command understands. The core treats it as an opaque string of 1 to 128 characters, with no control character |
+| Observation | The counts for one target and one set of labels |
+| Group | All observations that share the values of the `groupBy` labels |
+| Side | `base` or `head` |
+| Trial | One paired run of the command: once for `base`, once for `head` |
+| Added target | A target that the caller names as added. It has no history on the base, so it has its own rules |
+
+The **result file** of one side of one trial:
+
+```json
+{"schema": "adlc.measurement/1",
+ "observations": [
+   {"target": "scenario:halting", "labels": {"surface": "alpha", "metric": "delta"},
+    "passed": 3, "failed": 1, "skipped": 0, "errored": 0}],
+ "usage": {"usd": 1.42}}
+```
+
+- `passed`, `failed`, `skipped` and `errored` are whole numbers, zero or more.
+- `labels` is an object of strings. It must hold every key of `groupBy`. Other keys are allowed.
+- An observation may have `findings`: at most 50 entries of `path`, `line`, `rule` and `message`. They are data for
+  the builder, the reviewers and the report. They never change a verdict.
+- `usage.usd` is optional. The core shows it and never trusts it as a limit.
+- An unknown key, a missing key or a wrong type makes the file invalid. A file has at most 8 MiB and 100,000
+  observations.
+
+The **rules** of a measurement come from the `measure` section of a practice. These keys are read here:
+
+| Key | Content |
+|---|---|
+| `base` | `overlay` (default): both sides run and thresholds compare them. `none`: the head side only |
+| `groupBy` | Up to 8 different label keys. With none, all observations form one group |
+| `thresholds.existing.maxDropPoints` | The most points (0 to 100) that the pass rate of a group may drop from base to head |
+| `thresholds.existing.maxNewFailed` | The most `failed` that a group may gain from base to head |
+| `thresholds.added.minPassRate` | The least head pass rate of an added target, in percent |
+| `thresholds.added.minGainPoints` | The least gain of an added target, in points, from base to head |
+| `thresholds.head.minPassRate` | The least head pass rate of every group, in percent |
+| `thresholds.maxSkippedRate` | The most `skipped` plus `errored`, in percent of all counts, on a side. The default is 0 |
+| `trials.first` | The paired trials that decide first, from 1 to 10. The default is 1 |
+| `trials.onFail` | The paired trials that a `fail` adds, from 0 to 10. The default is 0 |
+
+- Every threshold is a whole number. The core refuses a fraction.
+- The rules need at least one of the `existing`, `added` and `head` limits. Without one, no result could fail.
+- With `base` set to `none`, `existing` and `added.minGainPoints` are refused, because no base side exists.
+- Unknown keys under `thresholds` are refused.
+
+The **verdict** is `pass`, `fail` or `inconclusive`. It is a pure function of the result files, the rules, the targets
+of the run and the added targets. It calls no model and no command, reads no clock and uses no floating point. It
+compares a rate by cross multiplication of whole numbers. The steps run in this order:
+
+1. **Validity.** A missing or invalid result file of any side or trial gives `inconclusive`. So does a trial that
+   `trials.first` asks for and that has no files.
+2. **Coverage.** A side with no observation, or a target of the run with no observation on a side that ran, gives
+   `inconclusive`.
+3. **Pool.** The counts of all trials add up, for each side, target and label set. A count that overflows, or counts
+   that add up past 2^56 checks on one side, give `inconclusive`: no comparison holds numbers that large.
+4. **Skips.** On each side, `skipped` plus `errored` over all four counts, in percent, must not exceed
+   `maxSkippedRate`. Else the result is `inconclusive`.
+5. **Added targets.** For each label set that either side holds for an added target:
+   - a label set that only one side has gives `inconclusive`, so a label set that is missing on the head side cannot
+     hide behind one that passes;
+   - no decided check (`passed` plus `failed` is zero) on the head side, or on the base side when it ran, gives
+     `inconclusive`. So does a base side with no observation of the same labels;
+   - a head rate below `added.minPassRate` gives `fail`;
+   - a head rate minus a base rate below `added.minGainPoints` gives `fail`.
+6. **Existing groups.** The core groups all other observations by the `groupBy` values and adds the counts for each
+   side. It runs only when `existing` has a limit and the base ran.
+   - A group that one side has and the other lacks gives `inconclusive`. The exception is `maxNewFailed` without
+     `maxDropPoints`: a missing group counts as zero on that side.
+   - With `maxDropPoints`: no decided check on a side gives `inconclusive`. A base rate minus a head rate above the
+     limit gives `fail`.
+   - With `maxNewFailed`: `failed` of the head minus `failed` of the base above the limit gives `fail`. Problems that
+     the base already had stay allowed.
+7. **Head floor.** With `head.minPassRate`, the core groups all head observations by the `groupBy` values. A group
+   with no decided check gives `inconclusive`. A rate below the floor gives `fail`.
+8. **Result.** Any `inconclusive` reason gives `inconclusive`. Else any `fail` reason gives `fail`. Else `pass`.
+
+A rate is `passed` over `passed` plus `failed`. A drop of exactly the limit passes. A reason names the group or target,
+the base counts, the head counts and the limit that it hit.
+
+**Trials.** The first `trials.first` trials give a verdict. A `fail` with more trials available pools the trials up to
+`trials.first` plus `trials.onFail`, and gives the verdict again. That is the result. With fewer extra trials than
+`trials.onFail`, the result is `inconclusive`: a missing trial has no result files, and no pooled `pass` replaces it. A
+`pass` or an `inconclusive` of the first trials is the result as it stands.
+
+`adlc-next measure verdict` applies this verdict to result files on disk (§7.1, "Measurement verdict"). The cases are in
+[`measure-verdict.jsonl`](../conformance/vectors/packs/measure-verdict.jsonl).
 
 #### Team rules
 

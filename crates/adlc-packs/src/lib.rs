@@ -10,6 +10,7 @@ pub mod external;
 pub mod failed_tests;
 pub mod learned_lint;
 pub mod manifest;
+pub mod measure_verdict;
 mod module_paths;
 pub mod related_cargo;
 pub mod related_plan;
