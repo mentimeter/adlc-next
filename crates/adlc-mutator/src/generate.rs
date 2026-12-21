@@ -232,6 +232,7 @@ impl Mutator {
                     command: None,
                     carried: false,
                     killing_file: None,
+                    killing_file_identity: None,
                     recheck: None,
                     killing_test: None,
                     recheck_test: None,

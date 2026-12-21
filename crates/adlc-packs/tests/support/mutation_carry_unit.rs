@@ -1,6 +1,6 @@
 use crate::{
     manifest,
-    mutation::carry::{carries, tests},
+    mutation::carry::{carries, identity, tests},
     steps::Ctx,
 };
 use adlc_conformance::fixture::Scratch;
@@ -80,10 +80,14 @@ fn refuses_append(path: &str, old: &str, append: &str) {
         assert_eq!(edited, None, "{append}");
     } else {
         assert_eq!(edited, Some(BTreeSet::from([path.to_owned()])), "{append}");
-        let kill = |file: &str| json!({"outcome": "killed", "killingFile": {"file": file}});
-        assert!(!carries(&kill(path), edited.as_ref().unwrap()), "{append}");
+        fs::write(top.join("other.test.ts"), "// other test\n").unwrap();
+        let kill = |file: &str| json!({"outcome": "killed", "killingFile": {"file": file}, "killingFileIdentity": identity(top, file)});
         assert!(
-            carries(&kill("other.test.ts"), edited.as_ref().unwrap()),
+            !carries(top, &kill(path), edited.as_ref().unwrap()),
+            "{append}"
+        );
+        assert!(
+            carries(top, &kill("other.test.ts"), edited.as_ref().unwrap()),
             "{append}"
         );
     }
@@ -228,59 +232,208 @@ fn test_through_an_outside_directory_link_cancels_carry() {
     assert!(snapshot(top, Some(&previous)).is_none_or(|(_, eligible)| !eligible));
 }
 
-/// Each row: the earlier mutant, the edited test files, and whether its outcome carries over.
+/// Writes `text` to `path` under `top`, with its folders.
+fn put(top: &Path, path: &str, text: &str) {
+    let file = top.join(path);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, text).unwrap();
+}
+
+/// Points the symbolic link `link` under `top` at `target`, replacing an earlier link.
+#[cfg(unix)]
+fn link(top: &Path, target: &str, link: &str) {
+    let _ = fs::remove_file(top.join(link));
+    std::os::unix::fs::symlink(target, top.join(link)).unwrap();
+}
+
+/// Each row: the earlier mutant, what changes after the kill, the edited test files, and
+/// whether its outcome carries over. The kill records the identity of its killing file before
+/// the change.
 #[test]
 fn after_an_edit_only_a_kill_by_an_unedited_test_file_carries_over() {
+    type Change = fn(&Path);
+    type Row<'a> = (
+        &'a str,
+        Option<&'a str>,
+        Value,
+        Change,
+        &'a BTreeSet<String>,
+        bool,
+    );
     let edited = BTreeSet::from(["tests/a.test.ts".to_owned()]);
     let none = BTreeSet::new();
-    let kill = |file: Option<&str>| match file {
-        Some(file) => json!({"outcome": "killed", "killingFile": {"file": file}}),
-        None => json!({"outcome": "killed", "killingTest": {"name": "a", "command": "run"}}),
-    };
-    for (row, old, edited, carried) in [
+    let unchanged: Change = |_| {};
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut rows: Vec<Row> = vec![
         (
             "a kill by file B after an edit to A",
-            kill(Some("tests/b.test.ts")),
+            Some("tests/b.test.ts"),
+            json!({}),
+            unchanged,
             &edited,
             true,
         ),
         (
             "a kill by file A after an edit to A",
-            kill(Some("tests/a.test.ts")),
+            Some("tests/a.test.ts"),
+            json!({}),
+            unchanged,
             &edited,
             false,
         ),
         (
             "a kill by a named test after an edit",
-            kill(None),
+            None,
+            json!({}),
+            unchanged,
             &edited,
             false,
         ),
         (
             "a kill by a named test after only added tests",
-            kill(None),
+            None,
+            json!({}),
+            unchanged,
             &none,
             true,
         ),
         (
             "a kill by file A after only added tests",
-            kill(Some("tests/a.test.ts")),
+            Some("tests/a.test.ts"),
+            json!({}),
+            unchanged,
             &none,
             true,
         ),
         (
             "a timeout never carries",
-            json!({"outcome": "timeout", "killingFile": {"file": "tests/b.test.ts"}}),
+            Some("tests/b.test.ts"),
+            json!({"outcome": "timeout"}),
+            unchanged,
             &none,
             false,
         ),
         (
             "a survivor never carries",
+            None,
             json!({"outcome": "survived"}),
+            unchanged,
             &none,
             false,
         ),
-    ] {
-        assert_eq!(carries(&old, edited), carried, "{row}");
+        (
+            "a kill by a file without a saved identity",
+            Some("tests/b.test.ts"),
+            json!({"killingFileIdentity": null}),
+            unchanged,
+            &none,
+            false,
+        ),
+        (
+            "a kill by a file that is gone",
+            Some("tests/b.test.ts"),
+            json!({}),
+            |top| fs::remove_file(top.join("tests/b.test.ts")).unwrap(),
+            &none,
+            false,
+        ),
+        (
+            "a kill by a hard link whose content is unchanged",
+            Some("tests/hard.test.ts"),
+            json!({}),
+            unchanged,
+            &none,
+            true,
+        ),
+        (
+            "a kill by a hard link whose content changed through its other name",
+            Some("tests/hard.test.ts"),
+            json!({}),
+            |top| put(top, "shared/hard.ts", "test('changed', () => {});\n"),
+            &none,
+            false,
+        ),
+    ];
+    #[cfg(unix)]
+    rows.extend([
+        (
+            "a kill by a file link whose target is unchanged",
+            Some("tests/link.test.ts"),
+            json!({}),
+            unchanged,
+            &none,
+            true,
+        ),
+        (
+            "a kill by a file link that now points elsewhere",
+            Some("tests/link.test.ts"),
+            json!({}),
+            (|top| link(top, "../shared/two.ts", "tests/link.test.ts")) as Change,
+            &none,
+            false,
+        ),
+        (
+            "a kill by a file link to the same content in another file",
+            Some("tests/link.test.ts"),
+            json!({}),
+            |top| link(top, "../shared/copy.ts", "tests/link.test.ts"),
+            &none,
+            false,
+        ),
+        (
+            "a kill by a file link whose target content changed",
+            Some("tests/link.test.ts"),
+            json!({}),
+            |top| put(top, "shared/one.ts", "test('changed', () => {});\n"),
+            &none,
+            false,
+        ),
+        (
+            "a kill through a folder link that is unchanged",
+            Some("linked/one.test.ts"),
+            json!({}),
+            unchanged,
+            &none,
+            true,
+        ),
+        (
+            "a kill through a folder link that now points elsewhere",
+            Some("linked/one.test.ts"),
+            json!({}),
+            |top| link(top, "other", "linked"),
+            &none,
+            false,
+        ),
+    ]);
+    for (row, file, fields, change, edited, carried) in rows {
+        let scratch = repo();
+        let top = &scratch.path;
+        for path in ["tests/a.test.ts", "tests/b.test.ts", "shared/one.ts"] {
+            put(top, path, "test('one', () => {});\n");
+        }
+        put(top, "shared/two.ts", "test('two', () => {});\n");
+        put(top, "shared/copy.ts", "test('one', () => {});\n");
+        put(top, "shared/hard.ts", "test('one', () => {});\n");
+        fs::hard_link(top.join("shared/hard.ts"), top.join("tests/hard.test.ts")).unwrap();
+        put(top, "real/one.test.ts", "test('one', () => {});\n");
+        put(top, "other/one.test.ts", "test('one', () => {});\n");
+        #[cfg(unix)]
+        {
+            link(top, "../shared/one.ts", "tests/link.test.ts");
+            link(top, "real", "linked");
+        }
+        let mut old = match file {
+            Some(file) => json!({
+                "outcome": "killed",
+                "killingFile": {"file": file},
+                "killingFileIdentity": identity(top, file).unwrap(),
+            }),
+            None => json!({"outcome": "killed", "killingTest": {"name": "a", "command": "run"}}),
+        };
+        for (key, value) in fields.as_object().unwrap() {
+            old[key] = value.clone();
+        }
+        change(top);
+        assert_eq!(carries(top, &old, edited), carried, "{row}");
     }
 }

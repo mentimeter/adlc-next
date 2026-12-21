@@ -104,13 +104,57 @@ pub(crate) fn tests(
 /// True when an earlier kill carries over. With no edited test file, every kill does. Text
 /// added to a test file can disable the test that made a kill, so after an edit only a kill
 /// whose killing file is known and unedited carries. Any other kill is rechecked or runs in
-/// full.
-pub(crate) fn carries(old: &Value, edited: &BTreeSet<String>) -> bool {
-    old["outcome"] == "killed"
-        && (edited.is_empty()
-            || old["killingFile"]["file"]
-                .as_str()
-                .is_some_and(|file| !edited.contains(file)))
+/// full. A kill that records a killing file carries only when that file still reaches the
+/// same content as when the kill was recorded (contract, "Mutation: carry-over").
+pub(crate) fn carries(top: &Path, old: &Value, edited: &BTreeSet<String>) -> bool {
+    if old["outcome"] != "killed" {
+        return false;
+    }
+    let Some(file) = old["killingFile"]["file"].as_str() else {
+        return edited.is_empty();
+    };
+    !edited.contains(file)
+        && serde_json::from_value::<adlc_mutator::FileIdentity>(old["killingFileIdentity"].clone())
+            .is_ok_and(|saved| identity(top, file).is_some_and(|now| now == saved))
+}
+
+/// What the test file `file` reaches now: the resolved file after every symbolic link, its
+/// content digest, and on Unix its device and inode. `None` when it cannot be read.
+pub(crate) fn identity(top: &Path, file: &str) -> Option<adlc_mutator::FileIdentity> {
+    let root = top.canonicalize().ok()?;
+    let resolved = root.join(file).canonicalize().ok()?;
+    let meta = fs::metadata(&resolved).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let bytes = fs::read(&resolved).ok()?;
+    let target = resolved.strip_prefix(&root).unwrap_or(&resolved);
+    #[cfg(unix)]
+    let (device, inode) = {
+        use std::os::unix::fs::MetadataExt;
+        (Some(meta.dev()), Some(meta.ino()))
+    };
+    #[cfg(not(unix))]
+    let (device, inode) = (None, None);
+    Some(adlc_mutator::FileIdentity {
+        target: target.to_string_lossy().replace('\\', "/"),
+        sha256: digest(&bytes),
+        device,
+        inode,
+    })
+}
+
+/// Records the identity of the killing file of each kill that has none yet. The run loop
+/// clears it whenever a mutant gets a new killing file.
+pub(crate) fn record_identities(top: &Path, mutants: &mut [adlc_mutator::Mutant]) {
+    for mutant in mutants {
+        if mutant.outcome == "killed" && mutant.killing_file_identity.is_none() {
+            mutant.killing_file_identity = mutant
+                .killing_file
+                .as_ref()
+                .and_then(|file| identity(top, &file.file));
+        }
+    }
 }
 
 /// True when an edited test file is named like a test of its pack, by the pack's

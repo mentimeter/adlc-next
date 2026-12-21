@@ -23,6 +23,7 @@ fn mutant(id: &str, line: usize, hash: &str, outcome: &str) -> Mutant {
         command: None,
         carried: false,
         killing_file: None,
+        killing_file_identity: None,
         recheck: None,
         killing_test: None,
         recheck_test: None,

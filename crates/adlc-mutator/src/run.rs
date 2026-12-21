@@ -476,6 +476,8 @@ fn run_inner(
                 mutant.tests = Some(tests);
             }
             mutant.killing_file = killing_file.filter(|_| ran == RunResult::Failed);
+            // The caller records the identity of the new killing file.
+            mutant.killing_file_identity = None;
             mutant.stopped_at = stopped_at.filter(|_| ran == RunResult::Failed);
             mutant.killing_test =
                 killing_test.filter(|_| matches!(ran, RunResult::Failed | RunResult::TimedOut));
