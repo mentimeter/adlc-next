@@ -4120,6 +4120,7 @@ fn escalated_minimal_build_is_followed_by_static_checks_on_the_final_snapshot() 
             "minimal",
             "static-checks",
             "plan",
+            "plan-approval",
             "premortem",
             "test-first",
             "build",
@@ -4141,6 +4142,10 @@ fn escalated_minimal_build_is_followed_by_static_checks_on_the_final_snapshot() 
         support::planning::SPEC.replace("cargo test", "git --version"),
     )
     .unwrap();
+    // The escalated run is full, so a person approves its plan (contract §6).
+    let approval = r.call(&["done"]);
+    assert_eq!(approval["step"], "plan-approval", "{approval}");
+    support::signing::approve_signal_plan(&r.repo, id);
     assert_eq!(r.done_past_premortem()["step"], "test-first");
     std::fs::create_dir_all(r.repo.join("tests")).unwrap();
     std::fs::write(r.repo.join("tests/behavior.test.ts"), "const assert = require('node:assert/strict');\nconst { value } = require('../src/app.ts');\nassert.equal(value, 42);\n").unwrap();
@@ -4225,8 +4230,8 @@ fn sensitive_code_added_after_build_keeps_one_test_first_and_reaches_certificate
         signing_fixture::git(&r.repo, &["status", "--porcelain"]),
         ""
     );
-    let checked = r.call(&["done"]);
-    assert_eq!(checked["step"], "static-checks", "{checked}");
+    // The fixture leaves static-checks open after the late signal.
+    assert_eq!(r.call(&["next"])["step"], "static-checks");
     assert_eq!(r.call(&["done"])["step"], "mutation");
     assert_eq!(r.call(&["done"])["step"], "review");
     r.key.clear(); // Review runs through the harness; second opinion stays separate.
