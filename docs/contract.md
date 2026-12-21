@@ -26128,8 +26128,10 @@ or names a path that breaks rule 3, the tool is missing. The `setup` refusal the
 the package manager's folder of links, such as `node_modules/.bin`, so a second installed version of the tool cannot
 take the place of the first.
 
-The rule applies wherever the core finds a tool: the root preflight, the nested package rule, mutation `syntaxCheck`,
-the type check of the switched build (§6, "Mutation: switched build") and `doctor`.
+The rule applies wherever the core runs or finds a shipped tool: the root preflight, the nested package rule, the
+`test-first` static checks, mutation `syntaxCheck`, the type check of the switched build (§6, "Mutation: switched
+build"), `doctor`'s `pack-tools` line and its dry run of the pack's own static checks. The core changes only the command
+that runs. Checks that compare command text, such as reuse of a passed check, read the pack's command as written.
 
 The core scans the output of failing commands for missing tools. The scan covers:
 
