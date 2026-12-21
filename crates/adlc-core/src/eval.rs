@@ -74,11 +74,25 @@ pub struct Config {
     /// The fixed `review.autofix` level of each eval run. Personal settings and the
     /// repository default do not change it.
     pub review: Option<Review>,
+    /// The fixed mutation mode of each eval run. Personal settings, the repository value and
+    /// the owner's words do not change it. A missing section means `on`.
+    pub mutation: Option<Mutation>,
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Review {
     pub autofix: adlc_review::config::Autofix,
+}
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mutation {
+    pub mode: MutationPolicy,
+}
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum MutationPolicy {
+    Off,
+    On,
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(tag = "policy", rename_all = "kebab-case", deny_unknown_fields)]
@@ -533,6 +547,13 @@ impl EvalMode {
             .as_ref()
             .map(|review| review.autofix)
             .unwrap_or_default()
+    }
+    /// The mutation mode of an eval run: the `mutation` policy, or `on`.
+    pub fn mutation_mode(&self) -> adlc_packs::config::MutationMode {
+        match self.config.mutation.as_ref().map(|mutation| mutation.mode) {
+            Some(MutationPolicy::Off) => adlc_packs::config::MutationMode::Off,
+            _ => adlc_packs::config::MutationMode::On,
+        }
     }
     pub fn holds_pull_request(&self) -> bool {
         !matches!(self.config.pull_request, Some(PullRequest::Open {}))

@@ -716,6 +716,37 @@ pub(crate) fn check(
             findings.push(INVALID_MUTATION_ERROR.into());
         }
     }
+    // A mutation step that ran no mutant because the run's mode was off (contract §6,
+    // "Mutation: off"). Only the latest mutation statement counts.
+    const INVALID_MUTATION_OFF: &str = "The mutation-off evidence, actor or signature is invalid. Publish the original signed statement and evidence, then retry verify.";
+    let mut mutation_off_valid = None;
+    for (index, statement) in statements.iter().enumerate() {
+        if !statement
+            .predicate
+            .evidence
+            .iter()
+            .any(|entry| entry.name == adlc_evidence::MUTATION_OFF_EVIDENCE)
+        {
+            continue;
+        }
+        let valid = report
+            .signatures
+            .commits
+            .get(index)
+            .is_some_and(|signature| signature.outcome == required_signature)
+            && adlc_evidence::explicit_actor(top, &entries[index].0)? == Some(required_actor)
+            && mutation_off(reader, top, id, statement);
+        if latest_mutation == Some(index) {
+            mutation_off_valid = Some(valid);
+            if required.iter().any(|step| step == "mutation") {
+                // The required-step match below decides this receipt.
+                continue;
+            }
+        }
+        if !valid {
+            findings.push(INVALID_MUTATION_OFF.into());
+        }
+    }
     if existing && let Some(work) = ticket.get("retroactive") {
         let expected = adlc_evidence::retroactive_digest(work)
             .map_err(|_| error("Cannot encode retroactive; restore the approved ticket.", "Restore the approved ticket on the pull request branch, commit it, then retry verify."))?;
@@ -753,6 +784,10 @@ pub(crate) fn check(
             Some(StepResult::NotRun { .. }) if step == "mutation" && mutation_error_valid == Some(true) => {}
             Some(StepResult::NotRun { .. }) if step == "mutation" && mutation_error_valid == Some(false) => {
                 findings.push(INVALID_MUTATION_ERROR.into());
+            }
+            Some(StepResult::NotRun { .. }) if step == "mutation" && mutation_off_valid == Some(true) => {}
+            Some(StepResult::NotRun { .. }) if step == "mutation" && mutation_off_valid == Some(false) => {
+                findings.push(INVALID_MUTATION_OFF.into());
             }
             Some(StepResult::NotRun { .. }) if waived.iter().any(|w| w.step == *step) => {}
             Some(StepResult::NotRun { .. }) => findings.push(format!(
@@ -1064,6 +1099,7 @@ pub(crate) fn check(
         &statements,
         secret,
         mutation_error_valid == Some(true),
+        mutation_off_valid == Some(true),
     );
     let summary = if existing {
         crate::retroactive::check(view, id, ticket, &mut findings, secret)?
@@ -2749,6 +2785,25 @@ fn mutation_tool_error(
         && packs
             .iter()
             .any(|pack| pack.id == record.pack && pack.rules.is_some() && !pack.grammars.is_empty())
+}
+
+/// Whether the `mutation-off` evidence of `statement` is readable and fits it.
+fn mutation_off(reader: &dyn git::GitRead, top: &Path, run: &str, statement: &Statement) -> bool {
+    let Some(bytes) = evidence_blob(
+        reader,
+        top,
+        run,
+        statement,
+        adlc_evidence::MUTATION_OFF_EVIDENCE,
+    ) else {
+        return false;
+    };
+    let Ok(record) = serde_json::from_slice::<adlc_evidence::MutationOff>(&bytes) else {
+        return false;
+    };
+    // Serde also decodes structs from arrays. Require the JSON object that the writer emits.
+    record.matches_statement(statement)
+        && serde_json::from_slice::<Value>(&bytes).ok() == serde_json::to_value(&record).ok()
 }
 
 fn config_proof_evidence(

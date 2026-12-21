@@ -191,6 +191,7 @@ pub(crate) mod incremental;
 pub(crate) mod kept_switch;
 pub mod lint_worker;
 pub(crate) mod parallel;
+pub mod preview;
 pub mod telemetry;
 
 /// The `mutation.workers` setting of the repository config at the run base `base`.
@@ -2165,8 +2166,24 @@ pub fn check_with_totals(ctx: &Ctx) -> Result<Value, Verdict> {
 /// The outcome of a check that did not refuse: the totals of a finished check, or the tool
 /// error of a built-in mutator that failed to initialize the same way twice.
 pub fn check_with_outcome(ctx: &Ctx) -> Result<MutationOutcome, Verdict> {
+    check_with_mode(ctx, &Mode::On)
+}
+
+/// How the mutation step runs (contract §6, "Mutation: off").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mode {
+    /// The step runs the mutants. It writes the preview first.
+    On,
+    /// The step runs no mutant. It writes the preview, and its totals hold `off` with the
+    /// setting that turned mutation off, such as `personal`.
+    Off { source: String },
+}
+
+/// [`check_with_outcome`] in `mode`. With [`Mode::Off`], the check runs every check that
+/// comes before the mutants, writes the preview and passes with `off` in its totals.
+pub fn check_with_mode(ctx: &Ctx, mode: &Mode) -> Result<MutationOutcome, Verdict> {
     let packs = manifest::builtin().map_err(Verdict::from)?;
-    check_inner(ctx, packs, &mut builtin_asset, true)
+    check_inner_mode(ctx, packs, &mut builtin_asset, true, mode)
         .map(Checked::outcome)
         .map_err(Verdict::from)
 }
@@ -3035,11 +3052,23 @@ fn check_inner(
     read: &mut impl FnMut(&Pack, &str) -> Result<Vec<u8>, PackError>,
     builtin: bool,
 ) -> Result<Checked, PackError> {
+    check_inner_mode(ctx, packs, read, builtin, &Mode::On)
+}
+
+fn check_inner_mode(
+    ctx: &Ctx,
+    packs: &[Pack],
+    read: &mut impl FnMut(&Pack, &str) -> Result<Vec<u8>, PackError>,
+    builtin: bool,
+    mode: &Mode,
+) -> Result<Checked, PackError> {
     // The snapshots of a mutation call share the reads that a full object id keys, also
     // when no request opened a scope. Inside a request this scope is the request's own.
     // Each mutant's command starts after a check boundary, so every other read is fresh.
     adlc_evidence::reuse_object_reads(|| {
-        crate::steps::removing_check_outputs(ctx, || mutation_check(ctx, packs, read, builtin))
+        crate::steps::removing_check_outputs(ctx, || {
+            mutation_check(ctx, packs, read, builtin, mode)
+        })
     })
 }
 
@@ -3082,14 +3111,139 @@ fn grown_base_test(
     Ok(test_record::added_lines(&out.stdout, &now))
 }
 
+/// The command that the mutants run, and the kept related selection that gave it.
+pub(crate) struct Chosen {
+    pub(crate) choice: scope_fallback::Choice,
+    pub(crate) selection: Option<crate::related_selection::Reuse>,
+    /// Why no kept selection applies, with `test.selection: "related"`.
+    pub(crate) selection_unavailable: Option<String>,
+}
+
+/// Chooses the command of the mutants for the change snapshot `before`.
+pub(crate) fn choose_command(ctx: &Ctx, before: &Value) -> Result<Chosen, PackError> {
+    let files = before["files"]
+        .as_array()
+        .expect("snapshot files")
+        .iter()
+        .map(|file| file["path"].as_str().expect("snapshot path").to_owned())
+        .collect::<Vec<_>>();
+    let missing = || error("Set test.command before running mutation.");
+    let selected = config::select_test_command(ctx.top, config::At::Run(ctx.run_dir), &files)?
+        .ok_or_else(missing)?;
+    // Mutation runs one command. Several selected commands or a derived related-test
+    // command run test.command instead; the result and the summary name a fallback.
+    // With `test.selection: "related"`, mutation runs build's related selection of this tree,
+    // or that selection extended to the test files that changed since (contract §11.1, "One
+    // selection per tree"). It never falls back to a broader command.
+    let selection = if config::related_selection(ctx.top, config::At::Run(ctx.run_dir))? {
+        Some(crate::related_selection::reuse(ctx, before, false))
+    } else {
+        None
+    };
+    let choice = match &selection {
+        Some(Ok(reuse)) => scope_fallback::Choice {
+            command: command::chain(
+                &reuse
+                    .commands
+                    .iter()
+                    .map(|command| command.command.clone())
+                    .collect::<Vec<_>>(),
+            ),
+            fallback: Value::Null,
+            scopes: Vec::new(),
+        },
+        _ => scope_fallback::choose(selected, || {
+            config::test_command(ctx.top, config::At::Run(ctx.run_dir))?.ok_or_else(missing)
+        })?,
+    };
+    let selection_unavailable = match &selection {
+        Some(Err(reason)) => Some(reason.clone()),
+        _ => None,
+    };
+    Ok(Chosen {
+        choice,
+        selection: selection.and_then(Result::ok),
+        selection_unavailable,
+    })
+}
+
+/// The mutants of the changed lines of `changed`, after each pack's selection, sorted by
+/// file and place, with the files that mutation skips. `engine` loads the mutator of a pack.
+/// An engine that does not load stops the generation with its pack and its failure.
+pub(crate) fn generate<'p, E>(
+    ctx: &Ctx,
+    packs: &'p [Pack],
+    changed: &mut changes::ChangeSnapshot,
+    base: &str,
+    mut engine: impl FnMut(&'p Pack) -> Result<Mutator, E>,
+) -> Result<Result<Generated, (&'p Pack, E)>, PackError> {
+    let paths = changed.paths.clone();
+    let marked = adlc_signals::generated_paths(ctx.top, base, &paths);
+    let support = non_production_rules(ctx.top, base);
+    let lines = lines_to_mutate(ctx, packs, changed, &paths, &marked, &support)?;
+    let mut generated = Generated::default();
+    // A test file that code uses can hold code that no mutant checks.
+    let tests: Vec<String> = paths
+        .iter()
+        .filter(|file| is_test(packs, file))
+        .cloned()
+        .collect();
+    let used = crate::test_imports::used_by_code(ctx.top, &tests, |file| {
+        !is_test(packs, file) && packs.iter().any(|pack| pack.owns(file))
+    })?;
+    generated.skipped.extend(paths.iter().filter_map(|file| {
+        if let Some((_, by)) = used.iter().find(|(test, _)| test == file) {
+            Some(crate::test_imports::skipped(file, by))
+        } else if is_test(packs, file) {
+            Some(skipped_test(file))
+        } else if marked.contains(file) {
+            Some(json!({"file":file,"reason":"generated"}))
+        } else if support.is_story(file) {
+            Some(json!({"file":file,"reason":"story"}))
+        } else if adlc_signals::test_support(file) {
+            Some(json!({"file":file,"reason":"test support"}))
+        } else {
+            None
+        }
+    }));
+    for pack in packs {
+        let mut inputs = Vec::new();
+        for (file, lines) in &lines {
+            if let Some(input) = owned_input(ctx.top, pack, file, lines.clone())? {
+                inputs.push(input);
+            }
+        }
+        if inputs.is_empty() {
+            continue;
+        }
+        let mut engine = match engine(pack) {
+            Ok(engine) => engine,
+            Err(failure) => return Ok(Err((pack, failure))),
+        };
+        let out = engine
+            .generate(inputs)
+            .map(|out| engine.select(out))
+            .map_err(engine_error)?;
+        generated.mutants.extend(out.mutants);
+        generated.skipped.extend(out.skipped);
+        generated.unmatched.extend(out.unmatched);
+        generated.code_lines.extend(out.code_lines);
+    }
+    generated
+        .mutants
+        .sort_by(|a, b| (&a.file, a.start, a.end).cmp(&(&b.file, b.start, b.end)));
+    Ok(Ok(generated))
+}
+
 fn mutation_check(
     ctx: &Ctx,
     packs: &[Pack],
     read: &mut impl FnMut(&Pack, &str) -> Result<Vec<u8>, PackError>,
     builtin: bool,
+    mode: &Mode,
 ) -> Result<Checked, PackError> {
     let keeps_list = std::cell::Cell::new(false);
-    let checked = mutation_checked(ctx, packs, read, builtin, &keeps_list);
+    let checked = mutation_checked(ctx, packs, read, builtin, &keeps_list, mode);
     // A refusal must not show the explained survivors of an older call in status. A built-in
     // mutator that failed twice checked nothing, so that call leaves the list as it is.
     if checked.is_err() && !keeps_list.get() {
@@ -3104,6 +3258,7 @@ fn mutation_checked(
     read: &mut impl FnMut(&Pack, &str) -> Result<Vec<u8>, PackError>,
     builtin: bool,
     keeps_list: &std::cell::Cell<bool>,
+    mode: &Mode,
 ) -> Result<Checked, PackError> {
     let started = Instant::now();
     let state = ctx.run_dir.join("mutation");
@@ -3232,47 +3387,17 @@ fn mutation_checked(
     if skip {
         return skipped(ctx, started).map(Checked::Passed);
     }
+    if let Mode::Off { source } = mode {
+        return Ok(Checked::Passed(preview::off(
+            ctx, packs, read, &before, &base, source, started,
+        )));
+    }
     let runaway_minutes = config::mutation_runaway_minutes(ctx.top, ctx.run_dir)?;
-    let files = before["files"]
-        .as_array()
-        .expect("snapshot files")
-        .iter()
-        .map(|file| file["path"].as_str().expect("snapshot path").to_owned())
-        .collect::<Vec<_>>();
-    let missing = || error("Set test.command before running mutation.");
-    let selected = config::select_test_command(ctx.top, config::At::Run(ctx.run_dir), &files)?
-        .ok_or_else(missing)?;
-    // Mutation runs one command. Several selected commands or a derived related-test
-    // command run test.command instead; the result and the summary name a fallback.
-    // With `test.selection: "related"`, mutation runs build's related selection of this tree,
-    // or that selection extended to the test files that changed since (contract §11.1, "One
-    // selection per tree"). It never falls back to a broader command.
-    let selection = if config::related_selection(ctx.top, config::At::Run(ctx.run_dir))? {
-        Some(crate::related_selection::reuse(ctx, &before, false))
-    } else {
-        None
-    };
-    let choice = match &selection {
-        Some(Ok(reuse)) => scope_fallback::Choice {
-            command: command::chain(
-                &reuse
-                    .commands
-                    .iter()
-                    .map(|command| command.command.clone())
-                    .collect::<Vec<_>>(),
-            ),
-            fallback: Value::Null,
-            scopes: Vec::new(),
-        },
-        _ => scope_fallback::choose(selected, || {
-            config::test_command(ctx.top, config::At::Run(ctx.run_dir))?.ok_or_else(missing)
-        })?,
-    };
-    let selection_unavailable = match &selection {
-        Some(Err(reason)) => Some(reason.clone()),
-        _ => None,
-    };
-    let selection = selection.and_then(Result::ok);
+    let Chosen {
+        choice,
+        selection,
+        selection_unavailable,
+    } = choose_command(ctx, &before)?;
     let command = choice.command.clone();
     // Reuse the integrity snapshot instead of repeating the Git setup and base
     // hashing before the baseline can start.
@@ -3365,65 +3490,33 @@ fn mutation_checked(
             )
             .with_cause("code-changed"));
         }
-        let paths = changed.paths.clone();
-        let marked = adlc_signals::generated_paths(ctx.top, &base, &paths);
-        let support = non_production_rules(ctx.top, &base);
-        let lines = lines_to_mutate(ctx, packs, &mut changed, &paths, &marked, &support)?;
-        let mut generated = Generated::default();
-        // A test file that code uses can hold code that no mutant checks.
-        let tests: Vec<String> = paths
-            .iter()
-            .filter(|file| is_test(packs, file))
-            .cloned()
-            .collect();
-        let used = crate::test_imports::used_by_code(ctx.top, &tests, |file| {
-            !is_test(packs, file) && packs.iter().any(|pack| pack.owns(file))
-        })?;
-        generated.skipped.extend(paths.iter().filter_map(|file| {
-            if let Some((_, by)) = used.iter().find(|(test, _)| test == file) {
-                Some(crate::test_imports::skipped(file, by))
-            } else if is_test(packs, file) {
-                Some(skipped_test(file))
-            } else if marked.contains(file) {
-                Some(json!({"file":file,"reason":"generated"}))
-            } else if support.is_story(file) {
-                Some(json!({"file":file,"reason":"story"}))
-            } else if adlc_signals::test_support(file) {
-                Some(json!({"file":file,"reason":"test support"}))
-            } else {
-                None
-            }
-        }));
-        for pack in packs {
-            let mut inputs = Vec::new();
-            for (file, lines) in &lines {
-                if let Some(input) = owned_input(ctx.top, pack, file, lines.clone())? {
-                    inputs.push(input);
-                }
-            }
-            if inputs.is_empty() {
-                continue;
-            }
-            let mut engine = match tool_error::twice(builtin, ctx.deadline, || {
+        let generation_started = Instant::now();
+        let mut generated = match generate(ctx, packs, &mut changed, &base, |pack| {
+            tool_error::twice(builtin, ctx.deadline, || {
                 load_staged(pack, |name| read(pack, name))
-            }) {
-                Ok(engine) => engine,
-                Err(failure) => {
-                    return tool_error::failed(ctx, packs, pack, failure, &held, Some(&key));
-                }
-            };
-            let out = engine
-                .generate(inputs)
-                .map(|out| engine.select(out))
-                .map_err(engine_error)?;
-            generated.mutants.extend(out.mutants);
-            generated.skipped.extend(out.skipped);
-            generated.unmatched.extend(out.unmatched);
-            generated.code_lines.extend(out.code_lines);
-        }
-        generated
-            .mutants
-            .sort_by(|a, b| (&a.file, a.start, a.end).cmp(&(&b.file, b.start, b.end)));
+            })
+        })? {
+            Ok(generated) => generated,
+            Err((pack, failure)) => {
+                return tool_error::failed(ctx, packs, pack, failure, &held, Some(&key));
+            }
+        };
+        // The preview of a run with mutation on, so a later reader can compare it with the
+        // result (contract §6, "Mutation: preview"). It never stops the check.
+        preview::save_on(
+            ctx,
+            packs,
+            &before,
+            &base,
+            preview::Selection {
+                command: &command,
+                kept: selection.as_ref(),
+                unavailable: selection_unavailable.as_deref(),
+                fallback: &choice.fallback,
+            },
+            &generated,
+            generation_started,
+        );
         let no_mutants = no_mutants_reason(&generated);
         // A new key may use the passing test run of the last build on the same tree, with the
         // same command (contract, "Mutation: the build's test run as the classic baseline").

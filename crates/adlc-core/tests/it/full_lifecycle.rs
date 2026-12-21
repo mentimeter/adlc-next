@@ -125,7 +125,9 @@ fn scenario_with_usage(
     }
     std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
     std::fs::write(repo.0.join(".gitignore"), "/target/\n/node_modules\n").unwrap();
-    let mut config = json!({"signing":{"mode":"unsigned"},"test":{"command":command}});
+    // These runs check every step, mutation included, so mutation is on.
+    let mut config =
+        json!({"signing":{"mode":"unsigned"},"test":{"command":command},"mutation":{"mode":"on"}});
     if eval {
         // Pin the correctness reviewer to the builder's family. The review then records a
         // resolution notice, and the eval run must keep it in its own notice.

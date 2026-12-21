@@ -1286,6 +1286,7 @@ impl Engine {
                 branch_pushed: None,
                 publication: adlc_evidence::Namespace::Adlc,
                 review_autofix: None,
+                mutation_mode: None,
                 pull_request_artifacts: artifacts,
                 plan_diagram: diagram,
                 overrides: vec![],
@@ -1294,6 +1295,14 @@ impl Engine {
             // change it (contract §6, "Review: rounds").
             st.review_autofix = Some(crate::settings::run_autofix(
                 settings.review_autofix,
+                repo,
+                &st,
+                self.eval.as_ref(),
+            )?);
+            // The run fixes its mutation mode now. Only the owner's words change it, until
+            // the plan approval (contract §6, "Mutation: off").
+            st.mutation_mode = Some(crate::settings::run_mutation(
+                settings.mutation_mode,
                 repo,
                 &st,
                 self.eval.as_ref(),

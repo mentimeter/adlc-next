@@ -315,10 +315,12 @@ impl Run {
             );
         }
         setup(&repo);
+        // These runs prove mutation through the gate, so mutation is on.
         let mut config = json!({
             "signing":{"mode":"git","emailDomain":"example.org"},
             "test":test,
-            "staticChecks":static_checks
+            "staticChecks":static_checks,
+            "mutation":{"mode":"on"}
         });
         EXTRA_CONFIG.with(|extra| {
             for (key, value) in extra.borrow().iter() {
@@ -5807,6 +5809,87 @@ fn mutation_without_mutants_passes_with_a_notice_after_a_failing_test() {
     assert_eq!(recorded, [StepResult::Pass], "{recorded:?}");
     signal_driven_mutation_tool_error_rows();
     signal_driven_late_mutation_journal_rows();
+}
+
+/// With mutation off, the step runs no mutant, records a not-run statement with its
+/// `mutation-off` evidence and the preview's counts, and the gate accepts it without a waiver
+/// (contract §6, "Mutation: off").
+#[test]
+fn mutation_off_records_not_run_evidence_that_passes_verify() {
+    if fixture::isolated(
+        "run_passes_gate::mutation_off_records_not_run_evidence_that_passes_verify",
+    ) {
+        return;
+    }
+    EXTRA_CONFIG.with(|extra| {
+        extra
+            .borrow_mut()
+            .insert("mutation".into(), json!({"mode":"off"}))
+    });
+    let run = Run::open_with(
+        true,
+        json!({"command":"cargo test --offline"}),
+        Run::default_static_checks(),
+        |_| {},
+    );
+    EXTRA_CONFIG.with(|extra| extra.borrow_mut().clear());
+    run.repo.commit(
+        "tests/expected.rs",
+        "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n",
+    );
+    assert_eq!(run.call(&["done"])["step"], "build");
+    run.repo
+        .commit("src/lib.rs", "pub fn answer() -> u32 {\n    40 + 2\n}\n");
+    for next in ["static-checks", "mutation"] {
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], next, "{packet}");
+    }
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "review", "{packet}");
+    assert!(packet["questions"].is_null(), "{packet}");
+    let notice = packet["notice"].as_str().unwrap_or_default();
+    assert!(
+        notice.starts_with("Mutation testing did not run (off). Preview: ")
+            && notice.ends_with("The run continues without a mutation pass."),
+        "{packet}"
+    );
+    let chain = run.chain();
+    let (_, mutation) = chain
+        .iter()
+        .find(|(_, st)| st.predicate.step == "mutation")
+        .unwrap();
+    assert_eq!(
+        mutation.predicate.result,
+        StepResult::NotRun {
+            reason: "Mutation testing was off for this run.".into()
+        }
+    );
+    let names: Vec<_> = mutation
+        .predicate
+        .evidence
+        .iter()
+        .map(|entry| entry.name.as_str())
+        .collect();
+    assert_eq!(names, ["mutation-off"], "{names:?}");
+    let record = run.evidence("mutation", "mutation-off");
+    assert_eq!(record["schema"], "adlc.mutation-off/1", "{record}");
+    assert_eq!(record["source"], "repository", "{record}");
+    assert!(record["mutants"].as_u64().unwrap() > 0, "{record}");
+    // Review and the closing steps go on as for a passing mutation.
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["ok"], true, "{packet}");
+    assert!(packet["step"].is_null(), "{packet}");
+    let output = run.verify();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{text}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        text.contains("Mutation testing was off for this run. No mutant tested the tests."),
+        "{text}"
+    );
 }
 
 /// Sign the open plan approval as a core before approval schema 3 did, and open

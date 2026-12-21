@@ -93,6 +93,8 @@ pub(crate) struct Rules {
     pub mutation_error_superseded: bool,
     /// Whether mutation has another current not-run result.
     pub mutation_other_not_run: bool,
+    /// Whether the current mutation result ran no mutant because mutation was off.
+    pub mutation_off: bool,
 }
 
 /// The sentence that asks the agent to record each evidence outcome, with a leading space,
@@ -764,7 +766,7 @@ pub(crate) fn check(body: &str, rules: &Rules) -> Report {
         .collect();
     let mut report = Report::default();
 
-    if rules.mutation_incomplete || rules.mutation_error_superseded {
+    if rules.mutation_incomplete || rules.mutation_error_superseded || rules.mutation_off {
         let mut in_html_code = false;
         let mut quoted_fence: Option<(u8, usize)> = None;
         let mut in_list = false;
@@ -800,11 +802,15 @@ pub(crate) fn check(body: &str, rules: &Rules) -> Report {
             }
             let text = without_inline_code(&state.text);
             let text = without_html_code(&text, &mut in_html_code);
-            if rules.mutation_incomplete && mutation_pass_claim(&text) {
+            if (rules.mutation_incomplete || rules.mutation_off) && mutation_pass_claim(&text) {
                 report.refuse(
                     "mutation-not-passed",
                     Some(index + 1),
-                    "Remove the mutation-pass claim, or say that mutation did not complete.",
+                    if rules.mutation_off {
+                        "Remove the mutation-pass claim, or say that mutation testing was off for this run."
+                    } else {
+                        "Remove the mutation-pass claim, or say that mutation did not complete."
+                    },
                 );
                 break;
             }
@@ -1212,6 +1218,7 @@ mod tests {
             mutation_incomplete: false,
             mutation_error_superseded: false,
             mutation_other_not_run: false,
+            mutation_off: false,
         }
     }
 
@@ -1795,16 +1802,24 @@ mod tests {
             ("comment", "<!-- mutation passed -->", true, false),
             ("inactive", "Mutation passed.", false, false),
         ] {
-            let rules = Rules {
-                mutation_incomplete: active,
-                ..rules(&[])
-            };
-            let report = check(&with_section(text), &rules);
-            assert_eq!(
-                names(&report.refusals).contains(&"mutation-not-passed"),
-                rejected,
-                "{name}: {report:?}"
-            );
+            // A tool error and mutation off guard the same claims.
+            for rules in [
+                Rules {
+                    mutation_incomplete: active,
+                    ..rules(&[])
+                },
+                Rules {
+                    mutation_off: active,
+                    ..rules(&[])
+                },
+            ] {
+                let report = check(&with_section(text), &rules);
+                assert_eq!(
+                    names(&report.refusals).contains(&"mutation-not-passed"),
+                    rejected,
+                    "{name}: {report:?}"
+                );
+            }
         }
 
         let mut mutation_claim_problems = Vec::new();

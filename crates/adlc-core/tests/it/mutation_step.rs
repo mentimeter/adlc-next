@@ -115,7 +115,7 @@ fn a_mutation_run_over_the_runaway_limit_asks_the_owner_without_a_try() {
             &format!("mutation-runaway-handover-{choice}"),
             &[(
                 ".adlc/config.json",
-                r#"{"test":{"command":"cargo test --offline"},"mutation":{"runawayMinutes":0}}"#,
+                r#"{"test":{"command":"cargo test --offline"},"mutation":{"mode":"on","runawayMinutes":0}}"#,
             )],
         );
         let paused = s.done();
@@ -624,6 +624,98 @@ fn next_names_a_leftover_mutant_and_done_restores_it_in_the_mutation_step() {
     assert!(!s.state().join("mutation/restore.bin").exists());
     let packet = s.ask("next", json!({}));
     assert!(packet.get("mutantLeftover").is_none(), "{packet}");
+}
+
+/// Each `mutation_off` row: the run base's config, the source that the run records, and
+/// whether the step runs mutants. Each run writes the preview; only `on` runs mutants.
+#[test]
+fn mutation_off_writes_the_preview_in_place_of_mutants() {
+    for (name, config, source, runs) in [
+        (
+            "default",
+            r#"{"test":{"command":"cargo test --offline"}}"#,
+            "default",
+            false,
+        ),
+        (
+            "repository off",
+            r#"{"test":{"command":"cargo test --offline"},"mutation":{"mode":"off"}}"#,
+            "repository",
+            false,
+        ),
+        (
+            "repository on",
+            r#"{"test":{"command":"cargo test --offline"},"mutation":{"mode":"on"}}"#,
+            "repository",
+            true,
+        ),
+    ] {
+        let mut s = prepared_with_files("mutation-off", &[(".adlc/config.json", config)]);
+        let state: Value =
+            serde_json::from_slice(&std::fs::read(s.state().join("state.json")).unwrap()).unwrap();
+        assert_eq!(
+            state["mutationMode"],
+            json!({"mode": if runs { "on" } else { "off" }, "source": source}),
+            "{name}"
+        );
+        let reply = s.done();
+        let preview: Value = serde_json::from_slice(
+            &std::fs::read(s.state().join("mutation/preview.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(preview["schema"], "adlc.mutation-preview/1", "{name}");
+        assert_eq!(preview["mode"], if runs { "on" } else { "off" }, "{name}");
+        assert_eq!(preview["partial"], false, "{name}: {preview}");
+        assert_eq!(preview["command"], "cargo test --offline", "{name}");
+        assert!(
+            preview["tree"]
+                .as_str()
+                .is_some_and(|tree| tree.len() == 40),
+            "{name}: {preview}"
+        );
+        let mutants = preview["mutants"].as_array().unwrap();
+        assert!(!mutants.is_empty(), "{name}: {preview}");
+        assert!(
+            mutants.iter().all(|m| m["file"] == "src/lib.rs"),
+            "{name}: {preview}"
+        );
+        assert_eq!(
+            preview["files"],
+            json!([{"file": "src/lib.rs", "mutants": mutants.len()}]),
+            "{name}"
+        );
+        let result = s.state().join("mutation/result.json");
+        if runs {
+            // The preview names the mutants that the step then runs, by their ids.
+            assert_refusal(&reply, "not-ready");
+            let result: Value = serde_json::from_slice(&std::fs::read(result).unwrap()).unwrap();
+            let ids = |list: &Value| {
+                let mut ids = list
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|m| m["id"].as_str().unwrap().to_owned())
+                    .collect::<Vec<_>>();
+                ids.sort();
+                ids
+            };
+            assert_eq!(ids(&preview["mutants"]), ids(&result["mutants"]), "{name}");
+        } else {
+            assert_eq!(reply["ok"], true, "{name}: {reply}");
+            assert!(reply["step"].is_null(), "{name}: {reply}");
+            assert!(reply["questions"].is_null(), "{name}: {reply}");
+            let notice = reply["notice"].as_str().unwrap_or_default();
+            assert!(
+                notice.starts_with(&format!(
+                    "Mutation testing did not run (off). Preview: {} mutants on 1 file",
+                    mutants.len()
+                )) && notice.ends_with(". The run continues without a mutation pass."),
+                "{name}: {reply}"
+            );
+            assert_eq!(preview["source"], source, "{name}");
+            assert!(!result.exists(), "{name}: no mutant ran");
+        }
+    }
 }
 
 #[test]

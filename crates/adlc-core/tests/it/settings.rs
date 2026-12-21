@@ -47,6 +47,7 @@ fn settings_lists_all_defaults_and_matching_questions() {
             "planReview.team",
             "approval.express",
             "review.autofix",
+            "mutation.mode",
             "pullRequest.draft",
             "pullRequest.issueComment",
             "pullRequest.artifacts",
@@ -862,6 +863,71 @@ fn team_review_combines_personal_choice_and_only_the_run_base() {
             Default::default()
         );
     }
+}
+
+/// Contract §12, "Personal settings", and §6, "Mutation: off": `mutation.mode` lists the
+/// personal value, and `inherit` names the repository's value that it takes.
+#[test]
+fn mutation_mode_lists_inherit_with_the_repository_value() {
+    // (name, repository mode, personal mode, current, source, note)
+    for (name, base, personal, current, source, note) in [
+        ("no setting", None, None, "inherit", "default", None),
+        (
+            "repository on",
+            Some(json!("on")),
+            None,
+            "inherit",
+            "default",
+            Some("Inherit uses mutation.mode on from .adlc/config.json."),
+        ),
+        (
+            "personal inherit",
+            Some(json!("off")),
+            Some("inherit"),
+            "inherit",
+            "personal",
+            Some("Inherit uses mutation.mode off from .adlc/config.json."),
+        ),
+        (
+            "personal off over repository on",
+            Some(json!("on")),
+            Some("off"),
+            "off",
+            "personal",
+            None,
+        ),
+    ] {
+        let repo = fixture::Repo::new();
+        if let Some(mode) = base {
+            config(&repo, json!({"mutation":{"mode":mode}}));
+        }
+        if let Some(mode) = personal {
+            let (code, reply) = command(&repo, &["settings", "set", "mutation.mode", mode]);
+            assert_eq!(code, 0, "{name}: {reply}");
+        }
+        let (code, listing) = command(&repo, &["settings"]);
+        assert_eq!(code, 0, "{name}: {listing}");
+        let entry = setting(&listing, "mutation.mode");
+        assert_eq!(
+            (&entry["current"], &entry["source"], entry["note"].as_str()),
+            (&json!(current), &json!(source), note),
+            "{name}"
+        );
+    }
+    // An invalid repository value refuses, naming the key and its fix.
+    let repo = fixture::Repo::new();
+    config(&repo, json!({"mutation":{"mode":"sometimes"}}));
+    let (code, reply) = command(&repo, &["settings"]);
+    assert_eq!(
+        (code, &reply["refusal"]["code"]),
+        (1, &json!("config")),
+        "{reply}"
+    );
+    let message = reply["refusal"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("mutation.mode") && message.contains("\"off\" or \"on\""),
+        "{reply}"
+    );
 }
 
 /// Contract §12, "Personal settings", and §6, "Review: rounds": `review.autofix` takes the

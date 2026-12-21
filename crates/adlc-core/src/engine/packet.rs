@@ -161,6 +161,10 @@ impl Engine {
                 " Tell the owner that mutation did not complete: {} The run did not record a mutation pass.",
                 error.reason
             ));
+        } else if finished
+            && let Some(line) = crate::statements::mutation_off_line(&repo.top, &state_dir, &st.run)
+        {
+            instruction.push_str(&format!(" Tell the owner: {line}"));
         }
         if finished
             && let Some(findings) = crate::review_findings::sentence(

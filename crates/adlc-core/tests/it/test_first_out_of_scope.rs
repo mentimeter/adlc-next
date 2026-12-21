@@ -56,7 +56,7 @@ impl Fixture {
         std::fs::create_dir_all(repo.join(".adlc")).unwrap();
         std::fs::write(
             repo.join(".adlc/config.json"),
-            if generated { r#"{"signing":{"mode":"unsigned"},"test":{"command":"./make-dirt"}}"# } else if mutation_generated { r#"{"signing":{"mode":"unsigned"},"test":{"command":"./test-wrapper"}}"# } else if rust { r#"{"signing":{"mode":"unsigned"},"test":{"command":"cargo test --offline --test new"}}"# } else { r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"# },
+            if generated { r#"{"signing":{"mode":"unsigned"},"test":{"command":"./make-dirt"}}"# } else if mutation_generated { r#"{"signing":{"mode":"unsigned"},"test":{"command":"./test-wrapper"},"mutation":{"mode":"on"}}"# } else if rust { r#"{"signing":{"mode":"unsigned"},"test":{"command":"cargo test --offline --test new"}}"# } else { r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"# },
         )
         .unwrap();
         std::fs::write(repo.join("outside.txt"), "original\n").unwrap();

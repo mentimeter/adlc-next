@@ -716,6 +716,15 @@ pub struct RunState {
         skip_serializing_if = "Option::is_none"
     )]
     pub review_autofix: Option<adlc_review::config::Autofix>,
+    /// The mutation mode that `start` fixed for the run, with the setting that gave it
+    /// (contract §6, "Mutation: off"). The owner's words can change it until the plan
+    /// approval. Older runs have none and run mutation.
+    #[serde(
+        default,
+        rename = "mutationMode",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub mutation_mode: Option<MutationChoice>,
     /// The `pullRequest.artifacts` level that `start` set for this run only (contract §6,
     /// "`pull-request`: artifacts"). It wins over the personal and the repository value.
     #[serde(
@@ -764,6 +773,31 @@ pub struct RunOverride {
     pub quote: Option<String>,
     /// The step that was open when the value was set.
     pub step: String,
+}
+
+/// The mutation mode of a run and the setting that gave it (contract §6, "Mutation: off").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MutationChoice {
+    /// `off` or `on`.
+    pub mode: String,
+    /// `run` (the owner's words), `personal`, `repository`, `default` or `eval`.
+    pub source: String,
+}
+
+impl MutationChoice {
+    pub(crate) fn new(mode: adlc_packs::config::MutationMode, source: &str) -> Self {
+        Self {
+            mode: mode.as_str().into(),
+            source: source.into(),
+        }
+    }
+
+    /// The mode. A value that the core cannot read runs mutation.
+    pub(crate) fn mode(&self) -> adlc_packs::config::MutationMode {
+        adlc_packs::config::MutationMode::parse(&self.mode)
+            .unwrap_or(adlc_packs::config::MutationMode::On)
+    }
 }
 
 impl RunState {
@@ -2119,6 +2153,7 @@ pub(crate) mod tests {
             branch_pushed: None,
             publication: adlc_evidence::Namespace::Adlc,
             review_autofix: None,
+            mutation_mode: None,
             pull_request_artifacts: None,
             plan_diagram: None,
             overrides: vec![],

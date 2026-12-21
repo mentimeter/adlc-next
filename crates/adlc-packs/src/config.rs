@@ -1224,6 +1224,49 @@ pub fn mutation_runaway_minutes_from(text: &str) -> Result<Option<u64>, PackErro
         .transpose()
 }
 
+/// Whether a run's mutation step runs mutants (`on`) or only writes a preview (`off`).
+/// The repository's `mutation.mode`, the personal `mutation.mode` and the owner's words give
+/// it (contract §6, "Mutation: off").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MutationMode {
+    Off,
+    On,
+}
+
+impl MutationMode {
+    /// The mode that `text` names: `off` or `on`.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "off" => Some(Self::Off),
+            "on" => Some(Self::On),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+}
+
+/// `mutation.mode` of a repository config, or `None` when it is not set.
+pub fn mutation_mode(config: &Value) -> Result<Option<MutationMode>, String> {
+    let Some(value) = config.get("mutation").and_then(|m| m.get("mode")) else {
+        return Ok(None);
+    };
+    value
+        .as_str()
+        .and_then(MutationMode::parse)
+        .map(Some)
+        .ok_or_else(|| {
+            format!(
+                "Invalid mutation.mode: {value}. Use \"off\" or \"on\" in .adlc/config.json, or remove it for off, and retry."
+            )
+        })
+}
+
 /// The cores that this process may use. The standard library reads the CPU affinity and,
 /// on Linux, the CPU quota of the process's cgroup.
 pub fn cores() -> usize {

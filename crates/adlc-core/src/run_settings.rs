@@ -97,6 +97,11 @@ const KEYS: &[Key] = &[
         until: Until::Review,
     },
     Key {
+        key: "mutation.mode",
+        values: &["off", "on"],
+        until: Until::PlanApproval,
+    },
+    Key {
         key: "notify.waiting",
         values: &["true", "false"],
         until: Until::End,
@@ -317,6 +322,12 @@ fn effective(repo: &Repo, st: &RunState, key: &str) -> Result<String, Refusal> {
             .unwrap_or(adlc_review::config::Autofix::Medium)
             .as_str()
             .into(),
+        "mutation.mode" => st
+            .mutation_mode
+            .as_ref()
+            .map_or(adlc_packs::config::MutationMode::On, |choice| choice.mode())
+            .as_str()
+            .into(),
         _ => String::new(),
     })
 }
@@ -336,6 +347,19 @@ fn store(repo: &Repo, st: &mut RunState, key: &str, value: Option<&str>) -> Resu
                     crate::settings::run_autofix(personal, repo, st, None)?
                 }
             });
+        }
+        "mutation.mode" => {
+            st.mutation_mode = Some(
+                match value.and_then(adlc_packs::config::MutationMode::parse) {
+                    Some(mode) => state::MutationChoice::new(mode, "run"),
+                    None => {
+                        let personal = Settings::load_for_run(st.eval)
+                            .unwrap_or_default()
+                            .mutation_mode;
+                        crate::settings::run_mutation(personal, repo, st, None)?
+                    }
+                },
+            );
         }
         _ => {}
     }
