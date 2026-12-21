@@ -3804,10 +3804,20 @@ pub const SPECS: &[Spec] = &[
             req("files", Ty::List),
             // Every finding, sorted by path, line and rule.
             req("expect", Ty::List),
+            // Text that the `static-checks` refusal of these findings holds, and text it lacks.
+            opt("refusalIncludes", Ty::StrList),
+            opt("refusalExcludes", Ty::StrList),
         ],
         check: |v| {
-            if v["section"] != "11.3" || v["issue"] != 218 {
-                return Err("lint core vectors name section 11.3 and issue 218".into());
+            let refusal = v.get("refusalIncludes").is_some() || v.get("refusalExcludes").is_some();
+            if v["section"] != "11.3" || !(v["issue"] == 218 || (refusal && v["issue"] == 2419)) {
+                return Err(
+                    "lint core vectors name section 11.3 and issue 218, or issue 2419 with a refusal"
+                        .into(),
+                );
+            }
+            if refusal && v["expect"].as_array().is_none_or(Vec::is_empty) {
+                return Err("a refusal needs at least one expected finding".into());
             }
             let files = v["files"].as_array().unwrap();
             if files.is_empty() {

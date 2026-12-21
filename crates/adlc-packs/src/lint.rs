@@ -569,7 +569,37 @@ pub fn off_for_paths<'a>(
         .collect())
 }
 
-pub(crate) fn failure(report: &Report) -> Option<String> {
+/// How to accept a finding of `rule` in `path`: an `adlc-lint-ignore` comment in the file's
+/// comment syntax, or a `lint.ignore` entry for a JSON file, which cannot hold a comment.
+fn ignore_hint(path: &str, rule: &str) -> String {
+    let review = "A reviewer reads each ignore, and it raises the `lint-ignore` signal.";
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let extension = name
+        .rsplit_once('.')
+        .map_or(name, |(_, extension)| extension)
+        .to_ascii_lowercase();
+    let (open, close) = match extension.as_str() {
+        "json" => {
+            return format!(
+                "To accept a safe finding in a JSON file, add a `lint.ignore` entry for `{rule}` \
+                 with a reason to `.adlc/config.json`. {review}"
+            );
+        }
+        "py" | "rb" | "sh" | "bash" | "zsh" | "yml" | "yaml" | "toml" | "r" | "pl" | "ps1"
+        | "dockerfile" | "makefile" | "env" | "cfg" | "conf" | "gitignore" => ("#", ""),
+        "sql" | "lua" | "hs" => ("--", ""),
+        "md" | "html" | "htm" | "xml" | "svg" => ("<!--", " -->"),
+        "clj" | "el" | "lisp" | "ini" => (";", ""),
+        _ => ("//", ""),
+    };
+    format!(
+        "To accept a safe finding, put `{open} adlc-lint-ignore {rule} -- <reason>{close}` on or \
+         above its line. {review}"
+    )
+}
+
+/// The `static-checks` refusal text of `report`, or `None` when it holds no error.
+pub fn failure(report: &Report) -> Option<String> {
     if let Some(path) = &report.cut {
         return Some(format!("adlc-lint did not finish checking `{path}`."));
     }
@@ -591,10 +621,23 @@ pub(crate) fn failure(report: &Report) -> Option<String> {
     if findings.len() > 50 {
         lines.push(format!("and {} more", findings.len() - 50));
     }
+    // An ignore cannot suppress these engine rules, so they get no hint. A secret finding comes
+    // first, so the secret line below can point at the hint.
+    let hint = findings
+        .iter()
+        .find(|f| f.rule.starts_with("secret-"))
+        .or_else(|| {
+            findings
+                .iter()
+                .find(|f| !matches!(f.rule.as_str(), "ignore-needs-reason" | "lint-incomplete"))
+        });
+    if let Some(f) = hint {
+        lines.push(ignore_hint(&f.path, &f.rule));
+    }
     if findings.iter().any(|f| f.rule.starts_with("secret-")) {
         lines.push(
             "Never rewrite a value only to avoid a scan. Do not split, join or encode it. \
-             For a synthetic test value, use an `adlc-lint-ignore` comment with a reason, or ask the owner."
+             For a synthetic test value, use that ignore, or ask the owner."
                 .into(),
         );
     }
@@ -603,31 +646,6 @@ pub(crate) fn failure(report: &Report) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn secret_findings_tell_the_agent_not_to_hide_the_value() {
-        let finding = |rule: &str| adlc_lint::Finding {
-            rule: rule.into(),
-            severity: adlc_lint::Severity::Error,
-            path: "a.env".into(),
-            line: 1,
-            column: 1,
-            message: "m".into(),
-            fix: "f".into(),
-        };
-        let report = |rule: &str| adlc_lint::Report {
-            findings: vec![finding(rule)],
-            ignores: vec![],
-            listed: vec![],
-            skipped: vec![],
-            cut: None,
-        };
-        let secret = super::failure(&report("secret-assigned-value")).unwrap();
-        assert!(secret.contains("Never rewrite a value only to avoid a scan"));
-        assert!(secret.contains("`adlc-lint-ignore` comment with a reason, or ask the owner"));
-        let other = super::failure(&report("sample-call")).unwrap();
-        assert!(!other.contains("Never rewrite"));
-    }
-
     #[test]
     fn builtin_rule_ids_load_once_and_include_every_pack_and_engine_id() {
         let first = super::builtin_ids().unwrap();

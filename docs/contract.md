@@ -27153,7 +27153,7 @@ Two always-on common rules report a changed file by its name alone, at line 1:
 
 The fix text of `secret-assigned-value` names two routes for a synthetic test value: an `adlc-lint-ignore` comment with
 a reason, or a question to the owner. A static-check refusal that holds a `secret-` finding tells the agent never to
-rewrite a value only to avoid a scan.
+rewrite a value only to avoid a scan. It points at the ignore line of the refusal (§11.3, "Lint report").
 
 #### Rule format
 
@@ -27311,6 +27311,13 @@ The [report schema](../crates/adlc-lint/schema/adlc.lint-report-1.schema.json), 
 - The report is a diagnostic only. Nothing reads it back as evidence or to skip checks.
 - One `adlc-lint` failure entry lists up to fifty errors with path, line, column, rule, message and fix. It then
   counts the rest.
+- The entry then gives one ignore line. It shows how to accept a safe finding: an
+  `adlc-lint-ignore <rule> -- <reason>` comment ([Ignores](#ignores)) with the rule id of the first secret finding, or
+  else of the first error. The comment uses the comment mark of that file's type. A JSON file cannot hold a comment, so
+  the line names a `lint.ignore` entry ([Path ignores](#path-ignores)) instead.
+- The ignore line says that a reviewer reads each ignore and that the ignore raises the `lint-ignore` signal (§5).
+- An ignore cannot suppress `ignore-needs-reason` or `lint-incomplete`. A failure entry that holds only these has no
+  ignore line.
 - Parse and query limits produce `lint-incomplete` errors.
 
 #### Text-size limit
