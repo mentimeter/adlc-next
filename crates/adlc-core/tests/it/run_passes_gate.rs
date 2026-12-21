@@ -380,9 +380,10 @@ impl Run {
                 ]})));
             }
         }
-        // Behavior changes run correctness and tests; trust-root changes run second-opinion.
+        // Behavior changes run correctness and tests, and every full run adds security;
+        // trust-root changes run second-opinion.
         let mut replies = vec![];
-        replies.extend((0..2).map(|_| {
+        replies.extend((0..3).map(|_| {
             Response::json(
                 200,
                 json!({
@@ -479,7 +480,7 @@ impl Run {
         } else if start == Start::Light {
             ticket["scope"] = json!(["src/lib.rs"]);
         }
-        if start == Start::RepoRule {
+        if start == Start::RepoRule && behavior_change {
             ticket["signals"] = json!([{"id":"behavior-change","from":"request","reason":"The guide controls the expected mode."}]);
         }
         std::fs::write(path, ticket.to_string()).unwrap();
@@ -508,7 +509,7 @@ impl Run {
             run.call(&["done"])
         };
         if !minimal && start != Start::Light {
-            assert_eq!(packet["step"], "questions");
+            assert_eq!(packet["step"], "questions", "{packet}");
             if start == Start::Answered {
                 assert_eq!(packet["questions"][0]["id"], "D1", "{packet}");
                 assert_eq!(run.call(&["answer", "D1", "CSV"])["ok"], true);
@@ -536,7 +537,8 @@ impl Run {
                 support::signing::approve_signal_plan(&run.repo.0, &run.id);
                 packet = run.call(&["done"]);
             }
-        } else if start == Start::RepoRule {
+        } else if start == Start::RepoRule || (behavior_change && start != Start::Light) {
+            // A full run waits for a person's plan approval (contract §6).
             assert_eq!(packet["step"], "plan-approval", "{packet}");
             support::signing::approve_signal_plan(&run.repo.0, &run.id);
             packet = run.call(&["done"]);
@@ -822,49 +824,41 @@ impl Run {
             .map(|(sha, bytes)| (sha, serde_json::from_slice(&bytes).unwrap()))
             .collect()
     }
-    fn finish(&self, expect_review: bool) {
+    /// Finishes the run from `build`. A behavior change runs mutation before review. Every
+    /// planned run is `full` or larger, so review always runs, with at least the `security`
+    /// reviewer (contract §6).
+    fn finish(&self, behavior_change: bool) {
         let packet = self.call(&["done"]);
         assert_eq!(packet["step"], "static-checks", "{packet}");
         let mut packet = self.call(&["done"]);
-        if expect_review {
+        if behavior_change {
             assert_eq!(packet["step"], "mutation", "{packet}");
             packet = self.call(&["done"]);
-            assert_eq!(packet["step"], "review", "{packet}");
-            packet = self.call(&["done"]);
-            let reviews: Vec<_> = self
-                .chain()
-                .into_iter()
-                .filter(|(_, st)| st.predicate.step == "review")
-                .collect();
-            assert_eq!(reviews.len(), 1, "expected exactly one review statement");
-            let review = &reviews[0].1.predicate;
-            assert_eq!(review.result, StepResult::Pass);
-            assert!(
-                !review.reviewers.is_empty(),
-                "review must record its reviewers"
-            );
-            assert!(
-                !review.evidence.is_empty(),
-                "review must record its evidence"
-            );
         } else {
-            assert!(
-                self.models.requests().is_empty(),
-                "a documentation run must call no model"
-            );
             assert_eq!(
                 self.judge.borrow().signal_packets(),
                 1,
                 "a documentation run must use exactly its initial judge dispatch"
             );
-            assert!(packet["step"].is_null(), "{packet}");
-            assert!(
-                self.chain()
-                    .iter()
-                    .all(|(_, st)| st.predicate.step != "review"),
-                "this scenario must not run review"
-            );
         }
+        assert_eq!(packet["step"], "review", "{packet}");
+        packet = self.call(&["done"]);
+        let reviews: Vec<_> = self
+            .chain()
+            .into_iter()
+            .filter(|(_, st)| st.predicate.step == "review")
+            .collect();
+        assert_eq!(reviews.len(), 1, "expected exactly one review statement");
+        let review = &reviews[0].1.predicate;
+        assert_eq!(review.result, StepResult::Pass);
+        assert!(
+            !review.reviewers.is_empty(),
+            "review must record its reviewers"
+        );
+        assert!(
+            !review.evidence.is_empty(),
+            "review must record its evidence"
+        );
         assert_eq!(packet["ok"], true, "{packet}");
         assert!(packet["step"].is_null(), "{packet}");
     }
@@ -1422,41 +1416,40 @@ fn test_first_after_minimal_can_skip_without_reusing_stale_proof() {
     ) {
         return;
     }
+    // A repository rule moves a documentation-only minimal run into planning. Its signed
+    // approval has no behavior-change signal, so a test is not required by the chain.
     let run = Run::open_with_mode(
-        true,
-        Run::test_config(true, None),
+        false,
+        Run::test_config(false, None),
         Run::default_static_checks(),
         |_| {},
-        Start::Minimal,
+        Start::RepoRule,
     );
+    // Put the guide back to the minimal boundary: test-first cannot change it.
+    run.repo.commit("guide.md", "# Enabled\n");
     let dir = run.dir();
+    assert!(run.chain().iter().all(|(_, statement)| {
+        !statement
+            .predicate
+            .signals
+            .iter()
+            .any(|id| id == "behavior-change")
+    }));
     let signals_file = dir.join("signals.json");
     let mut signals: Value =
         serde_json::from_slice(&std::fs::read(&signals_file).unwrap()).unwrap();
-    // Exercise an explicitly scheduled test-first without a behavior requirement.
-    signals["signals"] = json!([]);
-    let signals = serde_json::to_vec(&signals).unwrap();
-    std::fs::write(signals_file, &signals).unwrap();
     let repo = adlc_core::git::discover(&run.repo.0).unwrap();
     let mut state = adlc_core::state::load(&repo.common_dir, &run.id).unwrap();
+    // Exercise an explicitly scheduled test-first without a behavior requirement.
+    let steps = signals["steps"].as_array_mut().unwrap();
+    assert_eq!(steps[state.open], "build");
+    steps.insert(state.open, json!("test-first"));
+    let review = steps.iter().position(|step| step == "review").unwrap();
+    steps.insert(review, json!("mutation"));
+    let signals = serde_json::to_vec(&signals).unwrap();
+    std::fs::write(signals_file, &signals).unwrap();
     state.signals_sha256 = Some(adlc_evidence::lower_hex(&Sha256::digest(&signals)));
     adlc_core::state::save_atomic(&dir, &state).unwrap();
-    let path = format!(
-        ".adlc/changes/{}/ticket.json",
-        adlc_evidence::run_folder::name(&run.id, None)
-    );
-    let mut ticket: Value =
-        serde_json::from_slice(&std::fs::read(run.repo.0.join(&path)).unwrap()).unwrap();
-    ticket["signals"] = json!([]);
-    ticket["tests"] = json!({"required":false,"skipReason":"No test required for this step"});
-    run.repo.commit(&path, &ticket.to_string());
-    std::fs::remove_file(dir.join("ticket-seal.json")).unwrap();
-    adlc_packs::test_record::accept_planner_ticket(
-        &run.repo.0,
-        &adlc_evidence::run_folder::name(&run.id, None),
-        &dir,
-    )
-    .unwrap();
     std::fs::write(dir.join("base-proof.json"), "{}").unwrap();
 
     let packet = run.call(&["done"]);
@@ -2504,7 +2497,8 @@ fn checked_done_reads_once_and_runs_the_check_without_live_batches() {
     let trace = run.repo.0.join(".git/static-checks-done.jsonl");
     let reply = run.call_with_env(&["done"], Some(("GIT_TRACE2_EVENT", trace.as_os_str())));
     assert_eq!(reply["ok"], true, "{reply}");
-    assert!(reply["step"].is_null(), "{reply}");
+    // The full run goes on to review (contract §6).
+    assert_eq!(reply["step"], "review", "{reply}");
     let events = trace_events(&trace);
     assert_eq!(
         starts(&events, |args| args.iter().any(|arg| arg == "status")),
@@ -2517,12 +2511,26 @@ fn checked_done_reads_once_and_runs_the_check_without_live_batches() {
         "static-checks: the clean check reads core.autocrlf and core.worktree with its filter scan"
     );
     assert_config_reads_once_per_phase(&events, "static-checks");
+    // Before review, the tour checks origin to choose the default artifacts level. That
+    // reads publication settings before the check; publication must read them again after it.
+    let publishers: Vec<_> = events
+        .iter()
+        .enumerate()
+        .filter(|(_, event)| event["event"] == "adlc_publisher_build")
+        .map(|(index, _)| index)
+        .collect();
+    let checked = events
+        .iter()
+        .position(|event| event["event"] == "adlc_check_finished")
+        .expect("check completion must be traced");
+    assert_eq!(publishers.len(), 2, "one publisher per read phase");
+    assert!(publishers[0] < checked && checked < publishers[1]);
     assert_eq!(
         starts(&events, |args| {
             args.iter().any(|arg| arg == "config") && args.iter().any(|arg| arg == "--list")
         }),
-        1,
-        "one request must read publication settings once"
+        2,
+        "each read phase must read publication settings once"
     );
 }
 
@@ -2779,26 +2787,53 @@ fn evidence_failures_keep_the_step_open_until_a_retry_records_it_once() {
         tip
     );
 
+    // The full run reviews last (contract §6).
+    assert_eq!(run.call(&["done"])["step"], "review");
+
+    // Stage the actual review result without its closing statement. The review answers
+    // change the head, so a copied static-checks statement is not a valid retry fixture.
+    let state = std::fs::read(run.dir().join("state.json")).unwrap();
+    assert_eq!(run.call(&["done"])["ok"], true);
+    let chain = run.chain();
+    let (tip, review) = chain
+        .iter()
+        .find(|(_, st)| st.predicate.step == "review")
+        .unwrap();
+    let tip = tip.clone();
+    let reviewed = review.subject[0].digest.git_commit.clone();
+    run.serve.borrow_mut().take();
+    git(&run.repo.0, &["reset", "--hard", &reviewed]);
+    let reference = format!("refs/adlc/cert/{}", run.id);
+    git(&run.repo.0, &["update-ref", &reference, &tip]);
+    git(&run.remote, &["update-ref", &reference, &tip]);
+    git(
+        &run.remote,
+        &[
+            "update-ref",
+            &format!("refs/adlc/reviewed/{}", run.id),
+            &reviewed,
+        ],
+    );
+    git(&run.remote, &["update-ref", "refs/heads/change", &reviewed]);
+    git(
+        &run.repo.0,
+        &["update-ref", "refs/remotes/origin/change", &reviewed],
+    );
+    std::fs::write(run.dir().join("state.json"), state).unwrap();
     // The certificate cannot be signed: the last step stays open.
-    // Stage the checked result, but not its closing statement. Publication is
-    // now batched after closing, so a push failure would already retain both.
-    let mut checked = run.chain().last().unwrap().1.clone();
-    checked.predicate.step = "static-checks".into();
-    let tip =
-        adlc_evidence::append_local(&run.repo.0, &run.id, checked, &adlc_evidence::Signer::Git)
-            .unwrap();
     refused_signer(true);
     let reply = run.call(&["done"]);
     assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
-    assert_eq!(run.call(&["next"])["step"], "static-checks");
+    assert_eq!(run.call(&["next"])["step"], "review");
     assert_eq!(run.call(&["status"])["finished"], false);
     assert_eq!(run.chain().last().unwrap().0, tip);
     refused_signer(false);
-    assert_eq!(run.call(&["done"])["ok"], true);
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(
         run.chain()
             .iter()
-            .filter(|(_, st)| st.predicate.step == "static-checks")
+            .filter(|(_, st)| st.predicate.step == "review")
             .count(),
         1
     );
@@ -2849,7 +2884,7 @@ fn late_behavior_change_requires_and_completes_test_first_without_ticket_edits()
     // The late behavior change also schedules premortem before test-first. Premortem makes
     // no model call, so the done that opens it also runs it: without subagents it records
     // that it did not run and passes.
-    run.models = Stub::start(vec![review_reply(json!([])), review_reply(json!([]))]);
+    run.models = Stub::start((0..3).map(|_| review_reply(json!([]))).collect());
     let late = run.call(&["done"]);
     assert_eq!(late["step"], "test-first", "{late}");
     let signals: Value = serde_json::from_slice(
@@ -3090,6 +3125,9 @@ fn a_late_signal_keeps_the_plan_approval_and_run_passes_verify() {
             "{label}: execution must not refresh the committed ticket"
         );
         assert_eq!(git(&run.repo.0, &["status", "--porcelain"]), "");
+        // The full run reviews, then the late signal's second opinion runs.
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], "review", "{label}: {packet}");
         let packet = run.call(&["done"]);
         assert_eq!(packet["step"], "second-opinion", "{label}: {packet}");
         let packet = run.call(&["done"]);
@@ -3278,16 +3316,23 @@ fn real_run_passes_verify_in_enforce_mode() {
         return;
     }
     let run = Run::build_open();
+    let checked = run.repo.head();
     run.finish(false);
-    // The finish commits the run record on top of the checked head.
-    let checked = record_parent(&run);
+    // Review commits its answers before the run record is written.
+    let reviewed = record_parent(&run);
     let chain = run.chain();
     assert_eq!(
         chain
             .iter()
             .map(|(_, st)| st.predicate.step.as_str())
             .collect::<Vec<_>>(),
-        ["plan-approval", "build", "static-checks", "certificate"]
+        [
+            "plan-approval",
+            "build",
+            "static-checks",
+            "review",
+            "certificate"
+        ]
     );
     assert!(
         chain
@@ -3313,11 +3358,11 @@ fn real_run_passes_verify_in_enforce_mode() {
         assert_eq!(st.predicate.tool.version, adlc_core::version());
         if st.predicate.step != "plan-approval" {
             assert_eq!(st.predicate.signals, ["unclear-request"]);
-            // The checked steps cover the checked head; the certificate covers the record too.
-            let head = if st.predicate.step == "certificate" {
-                "HEAD"
-            } else {
-                checked.as_str()
+            // Review covers its answer commit; the certificate covers the record too.
+            let head = match st.predicate.step.as_str() {
+                "certificate" => "HEAD",
+                "review" => reviewed.as_str(),
+                _ => checked.as_str(),
             };
             assert_eq!(
                 st.subject[0].digest,
@@ -3512,7 +3557,7 @@ fn committed_test_first_passes_verify() {
         .unwrap()
         .1
         .predicate;
-    for reviewer in ["correctness", "tests"] {
+    for reviewer in ["correctness", "tests", "security"] {
         assert!(
             review.reviewers.iter().any(|entry| entry.id == reviewer),
             "{review:?}"
@@ -3520,8 +3565,8 @@ fn committed_test_first_passes_verify() {
     }
     assert_eq!(
         run.models.requests().len(),
-        2,
-        "both reviewers must call the gateway; the judge and the premortem never do"
+        3,
+        "each reviewer must call the gateway; the judge and the premortem never do"
     );
     assert_eq!(run.judge.borrow().signal_packets(), 1);
     for step in ["build", "static-checks", "mutation", "review"] {
@@ -3809,8 +3854,10 @@ fn certificate_push_failure_keeps_run_open_until_retry_publishes_both_refs() {
 
     #[cfg(unix)]
     {
-        // The certificate push fails until the retry publishes both refs.
+        // The certificate push fails until the retry publishes both refs. The full run
+        // reviews last (contract §6).
         at_static_checks.restore(&run);
+        assert_eq!(run.call(&["done"])["step"], "review");
         git(
             &run.remote,
             &["config", "receive.hideRefs", "refs/adlc/cert/"],
@@ -3819,7 +3866,7 @@ fn certificate_push_failure_keeps_run_open_until_retry_publishes_both_refs() {
             let reply = run.call(&["done"]);
             assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
             assert_eq!(run.call(&["status"])["finished"], false);
-            assert_eq!(run.call(&["next"])["step"], "static-checks");
+            assert_eq!(run.call(&["next"])["step"], "review");
         }
         let chain = run.chain();
         let tip = &chain.last().unwrap().0;
@@ -4129,8 +4176,8 @@ fn review_rechecks_when_the_mutation_evidence_cannot_be_trusted() {
     #[cfg(unix)]
     {
         let mut run = run;
-        // Each review below runs its two reviewers again.
-        let reviewers = || Stub::start((0..2).map(|_| review_reply(json!([]))).collect());
+        // Each review below runs correctness, security and tests again.
+        let reviewers = || Stub::start((0..3).map(|_| review_reply(json!([]))).collect());
         let latest = |run: &Run, step: &str| {
             run.chain()
                 .iter()
@@ -4371,7 +4418,7 @@ fn static_check_failure_after_build_is_refused_before_the_certificate() {
     at_mutation.restore(&run);
     assert_eq!(run.call(&["done"])["step"], "review");
     let at_review = Snapshot::take(&run);
-    run.models = Stub::start((0..2).map(|_| review_reply(json!([]))).collect());
+    run.models = Stub::start((0..3).map(|_| review_reply(json!([]))).collect());
     run.repo.commit("src/lib.rs", FAILING);
     for step in ["build", "static-checks"] {
         let packet = run.call(&["done"]);
@@ -4384,6 +4431,8 @@ fn static_check_failure_after_build_is_refused_before_the_certificate() {
     run.models = Stub::start(vec![
         review_finding(),
         review_finding(),
+        review_reply(json!([])),
+        review_reply(json!([])),
         review_reply(json!([])),
         review_reply(json!([])),
     ]);
@@ -4429,7 +4478,7 @@ fn mutation_added_test_does_not_reopen_build_after_second_opinion() {
         "tests/extra.rs",
         "#[test]\nfn extra() { assert_eq!(synthetic_answer::answer(), 42); }\n",
     );
-    run.models = Stub::start((0..3).map(|_| review_reply(json!([]))).collect());
+    run.models = Stub::start((0..4).map(|_| review_reply(json!([]))).collect());
     for step in ["review", "second-opinion"] {
         let packet = run.call(&["done"]);
         assert_eq!(packet["step"], step, "{packet}");
@@ -4528,12 +4577,14 @@ fn second_opinion_reruns_the_checks_after_a_change() {
         .commit(path, "# Synthetic workflow documentation\n");
     run.carry_late_signal();
     let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "review", "{packet}");
+    let packet = run.call(&["done"]);
     assert_eq!(packet["step"], "second-opinion", "{packet}");
     let at_opinion = Snapshot::take(&run);
 
     // A change committed before the second opinion, without a fix.
     let final_head = run.repo.commit(path, "# Workflow\n\nCheck the change.\n");
-    for next in ["build", "static-checks"] {
+    for next in ["build", "static-checks", "review"] {
         let packet = run.call(&["done"]);
         assert_eq!(packet["step"], next, "without a fix: {packet}");
     }
@@ -4602,7 +4653,8 @@ fn second_opinion_reruns_the_checks_after_a_change() {
         }),
         "{status}"
     );
-    assert_eq!(run.call(&["done"])["step"], "static-checks");
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "static-checks", "{packet}");
     assert_eq!(recorded().lines().count(), before + 2);
 }
 
@@ -6177,9 +6229,11 @@ fn a_schema_2_approval_reopens_plan_approval_at_each_later_step() {
     }
     let run = Run::schema_2_open();
     let approved = Snapshot::take(&run);
-    // The documentation run has these steps after plan-approval.
-    let later = ["build", "static-checks"];
-    for step in later {
+    // The documentation run has these steps after plan-approval. It is full, so it has
+    // review (contract §6).
+    let later = ["build", "static-checks", "review"];
+    for step in &later[..2] {
+        let step = *step;
         for op in ["done", "next", "status"] {
             approved.restore(&run);
             let steps = step_ids(&run);
@@ -8306,24 +8360,7 @@ fn moved_run_case(run: &mut Run, name: &str, open: &str, config: bool, newer: &s
     // The run continues in the new worktree: approval, test-first and every later check again.
     let source = std::mem::replace(&mut run.repo, Repo(worktree.clone()));
     let parent = worktree.parent().unwrap().to_path_buf();
-    run.models = Stub::start(vec![
-        Response::json(
-            200,
-            json!({
-                "model":"synthetic/reviewer",
-                "choices":[{"message":{"content":json!({"findings":[]}).to_string()}}],
-                "usage":{"prompt_tokens":1,"completion_tokens":1}
-            }),
-        ),
-        Response::json(
-            200,
-            json!({
-                "model":"synthetic/reviewer",
-                "choices":[{"message":{"content":json!({"findings":[]}).to_string()}}],
-                "usage":{"prompt_tokens":1,"completion_tokens":1}
-            }),
-        ),
-    ]);
+    run.models = Stub::start((0..3).map(|_| review_reply(json!([]))).collect());
     // The approval before the move does not count again.
     let packet = run.call(&["next"]);
     assert_eq!(packet["step"], "plan-approval", "{packet}");

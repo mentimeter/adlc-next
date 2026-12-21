@@ -107,6 +107,9 @@ impl Fixture {
             support::planning::commit_after_refusal(&f.repo, &first),
             "{first}"
         );
+        let approval = f.ask("done", json!({}));
+        assert_eq!(approval["step"], "plan-approval", "{approval}");
+        support::signing::approve_signal_plan(&f.repo, &f.run);
         // Without subagents the premortem records "not run" and passes.
         let planned = f.ask("done", json!({}));
         assert_eq!(planned["step"], "test-first", "{planned}");
@@ -517,6 +520,9 @@ fn renamed_branch_keeps_ignore_baseline_and_records_test_first() {
         support::planning::commit_after_refusal(&repo, &first),
         "{first}"
     );
+    let approval = ask("done", json!({"run": run}));
+    assert_eq!(approval["step"], "plan-approval", "{approval}");
+    support::signing::approve_signal_plan(&repo, &run);
     let planned = ask("done", json!({"run": run}));
     // Without subagents the premortem records "not run" and passes.
     assert_eq!(planned["step"], "test-first", "{planned}");

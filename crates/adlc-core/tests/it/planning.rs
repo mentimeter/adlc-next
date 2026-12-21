@@ -598,7 +598,15 @@ esac
                     adlc_core::steps::word_count(instruction)
                         <= adlc_core::steps::MAX_INSTRUCTION_WORDS
                 );
-                assert_eq!(fx.ask("next", "")["instruction"], instruction);
+                // Start relays the size notice once; next repeats the rest (contract §6).
+                let relay = " Post each notice in sizeNotices to the owner, word for word, with its line breaks. Do not ask the owner to choose a size.";
+                assert!(instruction.ends_with(relay), "{instruction}");
+                let next = fx.ask("next", "");
+                assert_eq!(
+                    next["instruction"],
+                    instruction.strip_suffix(relay).unwrap(),
+                    "{next}"
+                );
                 // The judge dispatch and the repeated start each read the issue.
                 fx.check_reads("example/widgets", 2);
                 let state: Value =

@@ -66,11 +66,14 @@ fn retroactive_steps_are_a_superset_of_normal_checks() {
         .unwrap(),
     )
     .unwrap();
+    // The small normal run starts as `light`, which runs no test-first (contract §6). The
+    // retroactive run still holds every check that the normal run holds.
+    assert_eq!(normal["size"], "light", "{normal}");
     assert!(
         normal["steps"]
             .as_array()
             .unwrap()
-            .contains(&json!("test-first")),
+            .contains(&json!("review")),
         "{normal}"
     );
     for step in normal["steps"].as_array().unwrap().iter().filter(|s| {
