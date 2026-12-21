@@ -3735,7 +3735,9 @@ While the latest `build` or `mutation` statement after the base boundary has a v
 The record makes no check pass. No test is skipped, and no check is weakened. The gate stays red (§10, "Tests that fail
 on the run base"). A later statement of the step replaces the record, and a base move ends it.
 
-The pinning tests are `a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_recorded` in
+The pinning tests are `a_test_that_fails_the_same_way_on_the_base_records_a_failing_build_and_the_run_goes_on` in
+[`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs), for build, mutation and a review fix,
+`a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_recorded` in
 [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs),
 `a_report_names_each_failed_test_with_its_failure_lines_or_nothing` in
 [`base_failures.rs`](../crates/adlc-packs/src/base_failures.rs) and
