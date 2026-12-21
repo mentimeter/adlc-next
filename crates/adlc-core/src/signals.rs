@@ -3772,6 +3772,7 @@ pub(crate) fn after_with_eval(
     // `signals.json` and later statements, never in `ticket.json` (contract §5, "Signals after
     // approval"): rewriting `ticket.json` from them can flip `tests.required` and invalidate the
     // approval that just passed.
+    let pre_approval_derived = (step == "plan-approval").then(|| run.derived.clone());
     let mut approved_ticket_signals = (step == "plan-approval").then(|| {
         let mut signals = run.signals.clone();
         signals.merge(plan_added.clone());
@@ -4009,17 +4010,37 @@ pub(crate) fn after_with_eval(
                 steps.retain(|step| !matches!(step.as_str(), Some("premortem" | "test-first")));
             }
         }
-        let ticket_run = if initial_approval && let Some(signals) = approved_ticket_signals {
-            let derived = derive_run_steps(&signals, table, mode, &st.overrides)?;
+        let ticket_run = if initial_approval
+            && let Some(signals) = approved_ticket_signals
+            && serde_json::to_value(&signals).ok() != serde_json::to_value(&run.signals).ok()
+        {
+            let prior = pre_approval_derived.as_ref().unwrap_or(&run.derived);
+            let mut derived = derive_run_steps(&signals, table, mode, &st.overrides)?;
+            if adlc_signals::steps::size_rank(&derived.size)
+                < adlc_signals::steps::size_rank(&prior.size)
+            {
+                derived = adlc_signals::steps::derive_at_least(
+                    &signals,
+                    &available(table, mode, &st.overrides)?,
+                    false,
+                    &prior.size,
+                );
+            }
+            if let Some(at) = derived.steps.iter().position(|id| id == "minimal")
+                && prior.steps.iter().any(|id| id == "plan")
+            {
+                derived
+                    .steps
+                    .splice(at..=at, ["plan".to_string(), "build".to_string()]);
+            }
             let size = if adlc_signals::steps::size_rank(&derived.size)
-                >= adlc_signals::steps::size_rank(&run.derived.size)
+                >= adlc_signals::steps::size_rank(&prior.size)
             {
                 derived.size
             } else {
-                run.derived.size.clone()
+                prior.size.clone()
             };
-            let steps =
-                adlc_signals::steps::reschedule(&run.derived.steps, st.open, &derived.steps);
+            let steps = adlc_signals::steps::reschedule(&prior.steps, st.open, &derived.steps);
             RunSignals {
                 signals,
                 derived: RunSteps {
