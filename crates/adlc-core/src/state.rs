@@ -938,12 +938,11 @@ impl RunState {
     }
 
     pub(crate) fn has_recorded_ancestor(&self, common_dir: &Path, session: &str) -> bool {
-        parent_of(common_dir, session).is_some_and(|parent| {
-            session_chain(common_dir, &parent).iter().any(|ancestor| {
-                ancestor == &self.session
+        session_chain(common_dir, session).iter().any(|ancestor| {
+            ancestor != session
+                && (ancestor == &self.session
                     || self.root_session.as_ref() == Some(ancestor)
-                    || self.sessions.contains(ancestor)
-            })
+                    || self.sessions.contains(ancestor))
         })
     }
 
@@ -1818,8 +1817,41 @@ pub fn record_parent(common_dir: &Path, session: &str, parent: &str) -> io::Resu
     adlc_evidence::write_atomic(&path, parent.as_bytes())
 }
 
+fn leader_file(common_dir: &Path, session: &str) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    let digest = adlc_evidence::lower_hex(&Sha256::digest(session.as_bytes()));
+    sessions_dir(common_dir).join(format!("leader-{digest}"))
+}
+
+/// Record the harness leader separately from a dispatched subagent's parent.
+pub(crate) fn record_leader(common_dir: &Path, session: &str, leader: &str) -> io::Result<()> {
+    let path = leader_file(common_dir, session);
+    if leader_checked(common_dir, session)?.as_deref() == Some(leader) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(sessions_dir(common_dir))?;
+    adlc_evidence::write_atomic(&path, leader.as_bytes())
+}
+
+/// Remove a leader link when the harness explicitly reports none.
+pub(crate) fn clear_leader(common_dir: &Path, session: &str) -> io::Result<()> {
+    // Refuse damaged records rather than treating them as an absent link.
+    if leader_checked(common_dir, session)?.is_some() {
+        std::fs::remove_file(leader_file(common_dir, session))?;
+    }
+    Ok(())
+}
+
 /// Read a recorded parent without treating an unreadable record as a root session.
 pub(crate) fn parent_checked(common_dir: &Path, session: &str) -> io::Result<Option<String>> {
+    link_checked(common_dir, session_file(common_dir, session))
+}
+
+pub(crate) fn leader_checked(common_dir: &Path, session: &str) -> io::Result<Option<String>> {
+    link_checked(common_dir, leader_file(common_dir, session))
+}
+
+fn link_checked(common_dir: &Path, path: PathBuf) -> io::Result<Option<String>> {
     for dir in [common_dir.join("adlc-next"), sessions_dir(common_dir)] {
         match std::fs::symlink_metadata(&dir) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -1832,7 +1864,6 @@ pub(crate) fn parent_checked(common_dir: &Path, session: &str) -> io::Result<Opt
             Ok(_) => {}
         }
     }
-    let path = session_file(common_dir, session);
     match std::fs::symlink_metadata(&path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
@@ -1853,6 +1884,57 @@ pub(crate) fn parent_checked(common_dir: &Path, session: &str) -> io::Result<Opt
         return Err(io::Error::other("invalid parent session"));
     }
     Ok(Some(parent))
+}
+
+pub(crate) fn valid_session_id(session: &str) -> bool {
+    session.len() <= 512
+        && !session.trim().is_empty()
+        && !session.chars().any(char::is_control)
+        && !session.contains(['/', '\\'])
+        && !Path::new(session)
+            .components()
+            .any(|component| component == std::path::Component::ParentDir)
+}
+
+pub(crate) fn ancestor_links(common_dir: &Path, session: &str) -> io::Result<Vec<String>> {
+    let mut links = Vec::new();
+    if let Some(parent) = parent_checked(common_dir, session)? {
+        links.push(parent);
+    }
+    if let Some(leader) = leader_checked(common_dir, session)?
+        && !links.contains(&leader)
+    {
+        links.push(leader);
+    }
+    Ok(links)
+}
+
+/// Visit both kinds of ancestry, rejecting loops, invalid records and excessive walks.
+pub(crate) fn checked_ancestors(
+    session: &str,
+    links: &mut impl FnMut(&str) -> io::Result<Vec<String>>,
+) -> io::Result<Vec<String>> {
+    let mut queue = std::collections::VecDeque::from([(session.to_owned(), Vec::<String>::new())]);
+    let mut result = Vec::new();
+    let mut visited = BTreeSet::new();
+    let mut traversed = 0;
+    while let Some((current, mut path)) = queue.pop_front() {
+        traversed += 1;
+        if traversed > 1024 || path.len() > adlc_paths::decide::MAX_SESSION_DEPTH {
+            return Err(io::Error::other("session ancestry exceeds the limit"));
+        }
+        if !valid_session_id(&current) || path.contains(&current) {
+            return Err(io::Error::other("session ancestry is invalid or cyclic"));
+        }
+        if visited.insert(current.clone()) {
+            result.push(current.clone());
+        }
+        path.push(current.clone());
+        for next in links(&current)? {
+            queue.push_back((next, path.clone()));
+        }
+    }
+    Ok(result)
 }
 
 /// What the core knows about the session that started a session.
@@ -1947,24 +2029,34 @@ pub fn parent_of(common_dir: &Path, session: &str) -> Option<String> {
 
 /// A session and its recorded ancestors, with the same bound as the guard walk.
 fn session_chain(common_dir: &Path, session: &str) -> BTreeSet<String> {
-    let mut current = session.to_string();
     let mut seen = BTreeSet::new();
-    for _ in 0..=adlc_paths::decide::MAX_SESSION_DEPTH {
-        if !seen.insert(current.clone()) {
-            break;
+    let mut pending = vec![(session.to_owned(), 0)];
+    while let Some((current, depth)) = pending.pop() {
+        if depth > adlc_paths::decide::MAX_SESSION_DEPTH || !seen.insert(current.clone()) {
+            continue;
         }
-        let Some(parent) = parent_of(common_dir, &current) else {
-            break;
-        };
-        current = parent;
+        if let Ok(links) = ancestor_links(common_dir, &current) {
+            pending.extend(links.into_iter().map(|link| (link, depth + 1)));
+        }
     }
     seen
 }
 
-/// Whether `session` is `holder` or one of its recorded ancestors, within the
-/// guard's depth limit. A sibling or an unrelated session is not.
+/// Whether the checked ancestry contains `session`.
 pub fn is_self_or_ancestor(common_dir: &Path, holder: &str, session: &str) -> bool {
-    session_chain(common_dir, holder).contains(session)
+    checked_ancestors(holder, &mut |id| ancestor_links(common_dir, id))
+        .is_ok_and(|chain| chain.iter().any(|id| id == session))
+}
+
+/// Check dispatched-parent ancestry without treating a leader as a subagent parent.
+/// Unreadable or invalid ancestry is treated as a subagent, not an owner session.
+pub(crate) fn is_self_or_parent_ancestor(common_dir: &Path, holder: &str, session: &str) -> bool {
+    match checked_ancestors(holder, &mut |id| {
+        Ok(parent_checked(common_dir, id)?.into_iter().collect())
+    }) {
+        Ok(chain) => chain.iter().any(|ancestor| ancestor == session),
+        Err(_) => true,
+    }
 }
 
 /// The open run that `session` belongs to: prefer its current run, else the newest.
@@ -2261,6 +2353,25 @@ pub(crate) mod tests {
             ancestry_checked(&common, "c").unwrap(),
             Ancestry::Parent("p".into())
         );
+        record_root(&common, "holder").unwrap();
+        record_leader(&common, "holder", "leader").unwrap();
+        assert_eq!(ancestry_checked(&common, "holder").unwrap(), Ancestry::Root);
+        assert!(is_self_or_ancestor(&common, "holder", "leader"));
+        assert!(!is_self_or_parent_ancestor(&common, "holder", "leader"));
+        record_parent(&common, "holder", "dispatch-parent").unwrap();
+        record_parent(&common, "dispatch-parent", "leader").unwrap();
+        assert!(crate::adoption::checked_chain(&common, "holder").is_ok());
+        assert!(is_self_or_ancestor(&common, "holder", "dispatch-parent"));
+        assert!(is_self_or_ancestor(&common, "holder", "leader"));
+        record_parent(&common, "leader", "holder").unwrap();
+        assert!(crate::adoption::checked_chain(&common, "holder").is_err());
+        assert!(!is_self_or_ancestor(&common, "holder", "leader"));
+        let longest_hex_id = "x".repeat(125);
+        record_leader(&common, &longest_hex_id, "leader").unwrap();
+        assert_eq!(
+            leader_checked(&common, &longest_hex_id).unwrap().as_deref(),
+            Some("leader")
+        );
     }
 
     #[cfg(unix)]
@@ -2293,7 +2404,9 @@ pub(crate) mod tests {
         let mut accepted = Vec::new();
         for parent in invalid {
             std::fs::write(&path, parent).unwrap();
-            if parent_checked(&common, "child").is_ok() {
+            std::fs::write(leader_file(&common, "child"), parent).unwrap();
+            if parent_checked(&common, "child").is_ok() || leader_checked(&common, "child").is_ok()
+            {
                 accepted.push(parent.to_string());
             }
         }
@@ -2348,6 +2461,12 @@ pub(crate) mod tests {
         std::fs::write(&target, "parent").unwrap();
         std::os::unix::fs::symlink(&target, &path).unwrap();
         assert!(parent_checked(&common, "child").is_err());
+        assert!(is_self_or_parent_ancestor(&common, "child", "root"));
+        std::os::unix::fs::symlink(&target, leader_file(&common, "holder")).unwrap();
+        assert!(leader_checked(&common, "holder").is_err());
+        assert!(record_leader(&common, "holder", "leader").is_err());
+        assert!(clear_leader(&common, "holder").is_err());
+        assert!(!is_self_or_ancestor(&common, "holder", "leader"));
     }
 
     #[cfg(unix)]

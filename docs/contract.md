@@ -13040,45 +13040,54 @@ Limits:
 
 #### Remote run actions
 
-A remote run action (kind `remote-run`) lets the owner act on a run from any chat of the repository. The chat does not
-need to hold the run. The actions are a stop, an offered retry and an answer to an open planner question. Only the
-core's confirmation page confirms them.
+A remote run action (kind `remote-run`) lets the owner act on a run from another chat of the repository. The chat does
+not need to hold the run. It can request a stop, an offered retry or an answer to an open question. A holder or an
+ancestor can also request plan approval and another confirmation kind. The core's confirmation binds the requesting
+chat, the run and the action.
 
 **The request.** `params` holds only these fields. Any other field refuses `bad-request`.
 
 | Field | Meaning |
 |---|---|
 | `run` | Required. The run id, as `adlc-next runs` lists it. The id selects the run, not its place in a list. |
-| `action` | Required. `stop`, `retry` or `answer`. |
-| `question` | For `answer`, required: the open planner question id. For `retry`, optional: the handover id. |
+| `action` | Required. `stop`, `retry`, `answer`, `approve` or `confirm`. |
+| `question` | For `answer`, required: the open question id. For `retry`, optional: the handover id. For `approve`, optional: the open approval id. |
 | `answer` | For `answer`, required: the answer text, at most 2,000 characters. It passes the normal answer check. |
+| `kind` | For `confirm`, required: the confirmation kind. |
+| `params` | For `confirm`, the parameters of that confirmation. |
 | `commonDir` | Optional. When present, it must name this repository's shared git folder. Otherwise the request refuses `remote-repository`. |
 
 **What qualifies.**
 
-- `answer` covers an open planner question (`D<n>`) that has no away, eval or policy answer.
+- `answer` covers known open questions, including planner, handover and `not-run-*` questions. It follows their normal
+  answer checks. A handover `stop` uses the `stop` action so that the core restores any leftover mutant.
 - `retry` covers an open handover question (`handover-<step>`) that offers `retry`. Without `question`, exactly one
   such handover must be open.
+- `approve` covers the open plan approval. It uses the trusted base policy and the normal approval checks.
+- `confirm` requests the named confirmation kind with its own parameters and checks. A `remote-run` cannot contain
+  another `remote-run` confirmation.
 - `stop` has the effect of a terminal stop.
-- Plan approval, review decisions, `not-run-*`, the test-command question, the named-issue question and any other
-  question refuse `remote-question-unsupported`. A `stop` through a handover answer is not a remote answer; use the
-  `stop` action.
-- An eval run refuses, as for `stop` (§7.5). A finished or stopped run refuses `run-finished` or `run-stopped`.
+- An unknown question kind refuses `remote-question-unsupported`. A question that is not open refuses
+  `unknown-question`.
+- An eval run refuses, as for `stop` (§7.5). A finished or stopped run refuses `run-finished` or `run-stopped` for
+  the open-run actions. Confirmation kinds keep their own run-status checks.
 
 **Who.**
 
 - The requesting chat must be a top-level session: the adapter reported no parent for it. A child session or a session
   of unknown ancestry refuses `confirmation-session`.
-- Only the requesting chat can answer the page. The holder and its ancestors cannot answer it.
-- The request does not need the holder or an ancestor. The ancestry rules of the other kinds do not change.
+- Only the requesting chat can answer the page. Another chat cannot answer it, even if it holds the run.
+- A stop, retry or ordinary answer does not need the holder or an ancestor. Plan approval and nested confirmations
+  need the holder or a checked ancestor. An unrelated session cannot use those routes.
 
 **The worktree.** The core finds the worktree that has the run's branch checked out, with `git worktree list`. That
 worktree must belong to the same shared git folder and have the same branch.
 
 - More than one such worktree refuses `remote-worktree-ambiguous`. A worktree that does not match refuses
   `remote-worktree-changed`.
-- `answer` and `retry` need the worktree. Without one, they refuse `remote-worktree-missing`.
-- `stop` does not need it. A leftover mutant follows "Mutation: restoring the source", as for a terminal stop.
+- `answer`, `retry` and `approve` need the worktree. Without one, they refuse `remote-worktree-missing`.
+- A nested confirmation that reads or changes files uses the run's worktree, not the requesting chat's worktree.
+- `stop` does not need a worktree. A leftover mutant follows "Mutation: restoring the source", as for a terminal stop.
 
 **The page** starts under the fixed header "What the click does". It shows the action, the run, the saved issue, the
 shared git folder, the branch, the worktree, the open step, `waitingFor`, the request and the holder chat. The agent's
@@ -13095,10 +13104,13 @@ A stop says that it does not end an agent that is already running.
 | `stop` | `Yes, stop this run`, `Keep the run going` |
 | `answer` | `Yes, send this answer`, `Do not answer` |
 | `retry` | `Yes, retry this step`, `Do not retry` |
+| `approve` | The plan approval and its decline choice |
+| `confirm` | The nested confirmation's own choices |
 
-**The click.** The page follows the rules of `confirm` above: one current page for each session, a forwarded nonce,
-single use and expiry. The relay path does not accept this kind. A question form, a synthetic message or a page note
-confirms nothing. Away answers must be off at the request and at the click.
+**The click.** A confirmation follows the rules of `confirm` above: one current prompt for each session, a forwarded
+nonce, single use and expiry. The relay path does not accept a remote action. For a nested confirmation, the owner's
+choice on its current form or page confirms it. A synthetic message or a page note confirms nothing. Away answers must
+be off at the request and at the click.
 
 Under the run lock, the core checks again that the run, the question, the answer, the branch, the worktree and the
 holder are as the page showed. It also looks for the worktree again. Any difference refuses `confirmation-stale` and changes nothing. Then it acts once:
@@ -13107,6 +13119,8 @@ holder are as the page showed. It also looks for the worktree again. Any differe
   the clicking session.
 - `answer` and `retry` record the answer with `by: owner`. They use the state checks and the answer path of the
   `answer` action. The run keeps its holder: the clicking chat does not adopt the run.
+- `approve` signs only when the plan and its approval checks still match. A nested `confirm` performs its own checked
+  action in the child run's worktree.
 - Away answers are off, so none are taken. Test-command recovery and the harness report wait for the holder's next
   call.
 - The log request is
@@ -13119,8 +13133,8 @@ holder are as the page showed. It also looks for the worktree again. Any differe
   `openQuestions` and `holder`: `{session, scheduledWake}`.
 
 **The holder continues.** The core cannot send a message to another chat. `scheduledWake` is true when the holder
-chat has a wake that its adapter set. The holder may continue at that wake; the core does not promise it. The reply text tells the owner to send any message in the holder chat. It tells
-the agent not to call `next` for the run in the clicking chat, because that would move the run there.
+chat has a wake that its adapter set. The holder may continue at that wake; the core does not promise it. For a
+relayed `ask`, the leader sends the holder `continue` after the decision. The leader does not call `next` for the run.
 
 Known limits:
 
@@ -15661,6 +15675,26 @@ The core shows each open planner question (`D<n>`) to the owner once per session
 - The record of a question goes when the question closes, also when it opens again in the same call. So a question
   that opens again shows again.
 
+#### Packet field: `ask`
+
+A reply that waits for an owner decision carries an `ask` block. It gives the decision's `id`, `kind` and `text`,
+its `options`, and whether `freeText` or `multiple` answers are allowed. Each option has its `label`, `effect`,
+`recommended` flag and the `adlc_next` `call` that handles that choice. A recommendation can also have a `reason`.
+A confirmation's call requests the core's confirmation; a relayed label does not replace the owner's click.
+An approval with extra recommended-answer fields has `additionalAsks` for those fields. An `agent-question`
+confirmation includes the answer options and a wait option. Its `subject` describes the question, `confirmLabel`
+names the confirmation button, and `leaderPageCall` requests that confirmation in the leader chat.
+
+A child that cannot show a prompt returns the block unchanged to its parent. The reply omits prompt and page fields
+and gives the relay instruction. The parent uses the option's `leaderCall`, or `leaderPageCall` or
+`leaderAnswerTemplate` when supplied, to request the core's confirmation in its own chat. After the owner decides,
+the parent sends the child `continue`. The parent does not adopt the run or call `next` for it.
+
+A refusal that carries text for the owner also carries an `ask` block with options and their calls. When a refusal
+occurs while an owner question or handover is open, it gives one line for the owner and repeats that open question's
+`ask` block without saying "Ask the owner". If an answer's `text` and `reply` both name options but name different
+options, the core refuses it and names the options.
+
 #### Packet field: `questions`
 
 `questions`, when present, is a list of
@@ -17885,6 +17919,9 @@ may describe the operation that just ended.
 #### Session lookups
 
 The OpenCode adapter reads the harness session to find its parent and its model. Each lookup waits at most 5 s.
+For an OpenChamber child session, it also forwards the leader as `leaderSession`. This link is separate from
+`parentSession`, which identifies a harness subagent. A child with a leader remains the run holder. The core checks
+the recorded leader as an ancestor for the run's guard and owner actions; an unrelated session does not qualify.
 
 - When a lookup on the tool-call path times out, the adapter denies the call. It sends nothing to the core, so a
   retry is safe. The error names a retry and an OpenCode restart.
@@ -17904,8 +17941,9 @@ At `start`, the adapter reports the harness's **capabilities**: `toolHook`, `sub
 
 Some capabilities need more detail:
 
-- `questions`: the harness has a `question` form that only the owner's client answers. The core then offers
-  `questionPrompt` (§7.2).
+- `questions`: the session has a `question` form that only the owner's client answers. The core then offers
+  `questionPrompt` (§7.2). The OpenCode adapter reports this for each call from that session's tool snapshot, not
+  from the location-wide tool registry. When the snapshot is unavailable, it reports `false`.
 - `notifications`: the adapter shows a reply's `notification` with the harness's own notifications. The OpenCode
   plugin API has no notifications. So the OpenCode adapter reports `false`, and the core notifies.
 - `notifyTool`: the agent can call a notification tool of the harness. The OpenCode adapter reports it only when a

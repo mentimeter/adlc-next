@@ -193,11 +193,10 @@ pub(crate) fn changeable(st: &RunState) -> bool {
     !open_answers(st).is_empty()
 }
 
-/// The fields of the approval prompt: one `question` tool entry for each recommended answer
-/// that the owner can still change, with the selected option first. Only a choice of two to
-/// four options gets a field, and at most [`MAX_FIELDS`] of them. The other choices stay in
-/// the approval text.
-pub(crate) fn fields(st: &RunState) -> Vec<Value> {
+/// The approval's additional owner decisions, with the selected option first. Only a choice
+/// of two to four options gets a field, and at most [`MAX_FIELDS`] of them. The other choices
+/// stay in the approval text.
+pub(crate) fn asks(st: &RunState) -> Vec<Value> {
     open_answers(st)
         .into_iter()
         .filter_map(|a| {
@@ -212,19 +211,28 @@ pub(crate) fn fields(st: &RunState) -> Vec<Value> {
                     .and_then(|i| q.effects.get(i))
                     .map_or(String::new(), |effect| format!(" {effect}"))
             };
-            let selected = json!({
-                "label": a.text,
-                "description": format!("Selected. The plan uses it.{}", effect(&a.text)),
-            });
-            let others = q.options.iter().filter(|o| **o != a.text).map(|o| {
-                json!({"label": o, "description": format!("The planner changes the plan for it.{}", effect(o))})
-            });
-            Some(json!({
-                "question": format!("{} Keep the selected option to accept it.", one_line(&q.text)),
-                "header": a.question,
-                "options": std::iter::once(selected).chain(others).collect::<Vec<_>>(),
-                "multiple": false,
-            }))
+            let mut shown = q.clone();
+            shown.text = format!(
+                "{} Keep the selected option to accept it.",
+                one_line(&q.text)
+            );
+            shown.options = std::iter::once(a.text.clone())
+                .chain(q.options.iter().filter(|o| **o != a.text).cloned())
+                .collect();
+            shown.effects = shown
+                .options
+                .iter()
+                .map(|label| {
+                    if *label == a.text {
+                        format!("Selected. The plan uses it.{}", effect(label))
+                    } else {
+                        format!("The planner changes the plan for it.{}", effect(label))
+                    }
+                })
+                .collect();
+            shown.recommended = Some(a.text.clone());
+            shown.reason = None;
+            Some(crate::engine::owner_ask::question(&shown))
         })
         .take(MAX_FIELDS)
         .collect()

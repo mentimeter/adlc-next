@@ -609,6 +609,100 @@ fn terminal(model: &Model, host: &pull_server::Server, args: &[&str], input: &st
 }
 
 #[cfg(unix)]
+fn leader_skips_team_review() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let host = pull_server::Server::new();
+    let (mut model, _) = setup(true, &host);
+    for request in [
+        json!({"session":"leader","parentSession":null,"tool":"read","args":{}}),
+        json!({"session":"dispatcher","parentSession":null,"tool":"read","args":{}}),
+        json!({"session":"s-1","parentSession":"dispatcher","leaderSession":"leader","tool":"read","args":{}}),
+    ] {
+        let linked = model.one(Call::send_with("tool-before", request));
+        assert_eq!(linked["ok"], true, "{linked}");
+    }
+    let packet = open_approval(&mut model, true);
+    waiting(&packet, "waiting");
+    let run = packet["run"].as_str().unwrap();
+    let covered = adlc_core::planning::covered_plan(&model.repo, run).unwrap();
+    let vector = adlc_conformance::vectors::load("planning/owner-ask.jsonl")
+        .unwrap()
+        .into_iter()
+        .find(|case| case.id() == "owner-ask.confirm-skip-team-review")
+        .unwrap();
+    let kind = &vector.get("confirmation")["kind"];
+    let params = &vector.get("confirmation")["params"];
+    let mut expected = vector.get("expect")["options"][0]["leaderCall"].clone();
+    assert_eq!(expected["params"]["run"], "$run");
+    assert_eq!(expected["params"]["kind"], "$kind");
+    assert_eq!(expected["params"]["params"], "$params");
+    expected["params"]["run"] = json!(run);
+    expected["params"]["kind"] = kind.clone();
+    expected["params"]["params"] = params.clone();
+    let child = model.one(Call::send_with(
+        "confirm",
+        json!({"session":"s-1","run":run,"kind":kind,"params":params,"reason":expected["reason"],"capabilities":{"questions":false}}),
+    ));
+    assert_eq!(child["ok"], true, "{child}");
+    assert!(child.get("confirmPage").is_none(), "{child}");
+    let mut request = child["ask"]["options"][0]["leaderCall"].clone();
+    assert_eq!(request, expected, "{child}");
+    let action = request.as_object_mut().unwrap().remove("action").unwrap();
+    request["session"] = json!("leader");
+    let prompt = model.one(Call::send_with(action.as_str().unwrap(), request));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    assert!(prompt["confirmPage"].is_object(), "{prompt}");
+    assert!(prompt["forward"].is_string(), "{prompt}");
+    let git = adlc_core::git::discover(&model.repo).unwrap();
+    let before = adlc_core::state::load(&git.common_dir, run).unwrap();
+    assert_eq!(before.session, "s-1");
+    assert!(before.team_review_skip.is_none());
+    let send = |request: Value| {
+        let mut child = cli(&model, &host)
+            .args(["approve", "--chat"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(request.to_string().as_bytes())
+            .unwrap();
+        serde_json::from_slice::<Value>(&child.wait_with_output().unwrap().stdout).unwrap()
+    };
+    let forged = send(
+        json!({"session":"leader","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, skip this team review"}}),
+    );
+    assert!(
+        forged["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("Nothing was signed or confirmed")),
+        "{forged}"
+    );
+    let pending = adlc_core::state::load(&git.common_dir, run).unwrap();
+    assert_eq!(pending.session, before.session);
+    assert!(pending.team_review_skip.is_none());
+    let reply = send(
+        json!({"session":"leader","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, skip this team review"},"nonces":[prompt["forward"]]}),
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    let saved = adlc_core::state::load(&git.common_dir, run).unwrap();
+    assert_eq!(saved.session, before.session);
+    assert_eq!(
+        saved.team_review_skip.as_deref(),
+        Some(covered.hash().as_str())
+    );
+    assert!(!adlc_core::planning::has_approval(&model.repo, run).unwrap());
+    let next = model.one(Call::send("next"));
+    assert_eq!(next["planReview"]["state"], "skipped", "{next}");
+    assert!(next["approvalPrompt"].is_object(), "{next}");
+}
+
+#[cfg(unix)]
 #[test]
 fn chat_team_review_skip_is_bound_to_the_covered_plan() {
     use std::io::Write;
@@ -689,6 +783,7 @@ fn chat_team_review_skip_is_bound_to_the_covered_plan() {
             .is_some_and(|text| text.contains("approved the plan")),
         "{approval}"
     );
+    leader_skips_team_review();
 }
 
 #[test]
@@ -1084,6 +1179,58 @@ fn off_keeps_the_approval_packet() {
     },
     "id": "approval-c349c7af728e-1",
     "tool": "question"
+  },
+  "ask": {
+    "freeText": false,
+    "id": "approval-c349c7af728e",
+    "kind": "approval",
+    "multiple": false,
+    "options": [
+      {
+        "call": {
+          "action": "approve",
+          "question": "approval-c349c7af728e",
+          "reply": "Approve"
+        },
+        "effect": "Sign the plan with your git signing key and go on to the build.",
+        "label": "Approve",
+        "leaderCall": {
+          "action": "confirm",
+          "kind": "remote-run",
+          "params": {
+            "action": "approve",
+            "question": "approval-c349c7af728e",
+            "run": "<run>"
+          },
+          "reason": "Owner decision for approval-c349c7af728e"
+        },
+        "recommended": false
+      },
+      {
+        "call": {
+          "action": "answer",
+          "question": "approval-c349c7af728e",
+          "reply": "Change",
+          "text": "Change"
+        },
+        "effect": "Say what to change. The planner edits the plan, then you approve again.",
+        "label": "Change",
+        "leaderCall": {
+          "action": "confirm",
+          "kind": "remote-run",
+          "params": {
+            "action": "answer",
+            "answer": "Change",
+            "question": "approval-c349c7af728e",
+            "run": "<run>"
+          },
+          "reason": "Owner decision for approval-c349c7af728e"
+        },
+        "recommended": false
+      }
+    ],
+    "reason": null,
+    "text": "## Export rows\n\nKeep exported rows readable.\n\n### Done when\n- Rows are exported.\n- Empty input works.\n\n### Scope\nCan change any file under `src`.\n\n[See full spec](<repo>/.adlc/changes/<folder>/spec.md)"
   },
   "dispatch": null,
   "folder": "<folder>",

@@ -20,6 +20,8 @@ const COMPARE_CELLS: usize = 4_000_000;
 
 /// The approval prompt of the covered plan.
 pub(crate) struct Request {
+    /// The owner decision from which the form is built.
+    pub ask: Value,
     /// The arguments of the `question` call.
     pub args: Value,
     /// The prompt's own id. A repeat approval has an id other than the first approval's.
@@ -47,13 +49,36 @@ pub(crate) fn build(
     let earlier = earlier_approvals(st);
     let number = earlier + 1;
     let id = format!("approval-{}-{number}", &covered.hash()[7..19]);
+    let question_id = format!("approval-{}", &covered.hash()[7..19]);
+    let open_question = st
+        .questions
+        .iter()
+        .find(|q| q.id == question_id)
+        .ok_or_else(|| {
+            Refusal::new(
+                "approval-stale",
+                "The current plan has no open approval question.",
+                "Call next to see the current plan.",
+            )
+        })?;
+    let request = |text: &str, open: PathBuf| {
+        let ask = crate::engine::owner_ask::approval(
+            open_question,
+            text,
+            &st.run,
+            crate::recommended::asks(st),
+        );
+        let args = crate::engine::owner_ask::approval_prompt(&ask);
+        Request {
+            ask,
+            args,
+            id: id.clone(),
+            open,
+        }
+    };
     if earlier == 0 {
         let question = first_question(repo, st, covered, &spec);
-        return Ok(Request {
-            args: with_fields(approve::prompt_args(&question), st),
-            id,
-            open: spec,
-        });
+        return Ok(request(&question, spec));
     }
     let reopen = Reopen::read(repo, st, covered)?;
     let dir = state::run_dir(&repo.common_dir, &st.run);
@@ -65,20 +90,7 @@ pub(crate) fn build(
         approve::link("See changes", &changes),
         approve::link("See full spec", &spec)
     );
-    Ok(Request {
-        args: with_fields(approve::prompt_args(&question), st),
-        id,
-        open: changes,
-    })
-}
-
-/// The prompt with a field for each recommended answer that the owner can still change, after
-/// the approval question (contract §7.2, "Recommended answers").
-fn with_fields(mut args: Value, st: &state::RunState) -> Value {
-    if let Some(questions) = args["questions"].as_array_mut() {
-        questions.extend(crate::recommended::fields(st));
-    }
-    args
+    Ok(request(&question, changes))
 }
 
 fn write_if_changed(path: &Path, text: &str) -> Result<(), Refusal> {

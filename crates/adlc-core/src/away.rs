@@ -341,6 +341,7 @@ impl Engine {
             )
         })?;
         let chosen = Self::check_answer_options(&question, text)?;
+        crate::answer_choice::check_reply(&question, text, owner_words)?;
         let text = chosen.text.as_str();
         adlc_packs::test_record::verify_ticket(&repo.top, st.folder(), &dir)
             .map_err(|e| Refusal::new("not-ready", e.message, e.next))?;

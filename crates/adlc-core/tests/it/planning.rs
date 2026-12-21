@@ -990,6 +990,22 @@ fn questions_come_as_a_harness_form_when_the_adapter_has_one() {
         reply["approvalPrompt"]["args"]["questions"][0]["header"],
         "Plan approval"
     );
+    let ask = &reply["ask"];
+    let field = &reply["approvalPrompt"]["args"]["questions"][0];
+    assert_eq!(ask["kind"], "approval", "{reply}");
+    assert_eq!(ask["text"], field["question"], "{reply}");
+    for index in 0..2 {
+        assert_eq!(
+            ask["options"][index]["label"], field["options"][index]["label"],
+            "{reply}"
+        );
+        assert_eq!(
+            ask["options"][index]["effect"], field["options"][index]["description"],
+            "{reply}"
+        );
+    }
+    assert_eq!(ask["options"][0]["call"]["action"], "approve", "{reply}");
+    assert_eq!(ask["options"][1]["call"]["action"], "answer", "{reply}");
 }
 
 /// `answer` with `answers` records every answer of one form or reply in one call, or none.
@@ -1389,6 +1405,33 @@ fn questions_come_as_the_core_page_when_the_adapter_has_one() {
         two_formats(),
     );
     let reply = model.one(Call::send("next"));
+    for (name, available) in [("parent relay", false), ("prompt available", true)] {
+        let packet = model.one(Call::send_with(
+            "next",
+            json!({"capabilities":{"questions":available}}),
+        ));
+        assert_eq!(packet["ask"], reply["ask"], "{name}: {packet}");
+        if available {
+            assert_eq!(
+                packet["questionPrompt"], reply["questionPrompt"],
+                "{name}: {packet}"
+            );
+            assert_eq!(
+                packet["questionPage"], reply["questionPage"],
+                "{name}: {packet}"
+            );
+        } else {
+            assert!(packet.get("questionPrompt").is_none(), "{name}: {packet}");
+            assert!(packet.get("questionPage").is_none(), "{name}: {packet}");
+            assert!(
+                packet["instruction"]
+                    .as_str()
+                    .unwrap()
+                    .contains("parent agent"),
+                "{name}: {packet}"
+            );
+        }
+    }
     let page = &reply["questionPage"];
     assert_eq!(page["action"], "render.page", "{reply}");
     assert_eq!(page["parameters"]["title"], "Planner questions");
@@ -1504,7 +1547,30 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
     use std::io::Write;
     use std::process::Stdio;
 
+    let send = |model: &Model, request: Value| {
+        let mut child = support::command()
+            .current_dir(&model.repo)
+            .env("ADLC_NEXT_STEP_TABLE", "planning")
+            .env(
+                "ADLC_NEXT_SETTINGS",
+                model.repo.join(".git/personal/settings.json"),
+            )
+            .args(["approve", "--chat"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(request.to_string().as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
     for case in [
+        "leader-chat",
         "option",
         "away",
         "no-page",
@@ -1530,6 +1596,130 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
         "form-typed",
         "agent-answer",
     ] {
+        if case == "leader-chat" {
+            let vector = adlc_conformance::vectors::load("planning/owner-ask.jsonl")
+                .unwrap()
+                .into_iter()
+                .find(|row| row.id() == "owner-ask.confirm-agent-question")
+                .unwrap();
+            let confirmation = vector.get("confirmation");
+            let source = &confirmation["agentQuestion"];
+            let mut question = source.clone();
+            question["options"] = json!(
+                source["options"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .zip(source["effects"].as_array().unwrap())
+                    .map(|(label, effect)| json!({"label":label,"effect":effect}))
+                    .collect::<Vec<_>>()
+            );
+            question.as_object_mut().unwrap().remove("effects");
+            let mut model = Model::asking_first("questions-asked-by-agent-leader-chat");
+            model.replay(vec![Call::write(
+                ".git/personal/settings.json",
+                asking_first(json!({"questions":{"agentAnswers":false}})),
+            )]);
+            for args in [
+                json!({"session":"leader","parentSession":null,"tool":"read","args":{}}),
+                json!({"session":"unrelated","parentSession":null,"tool":"read","args":{}}),
+                json!({"session":"s-1","parentSession":null,"leaderSession":"leader","tool":"read","args":{}}),
+            ] {
+                let linked = model.one(Call::send_with("tool-before", args));
+                assert_eq!(linked["ok"], true, "{linked}");
+            }
+            let started = model.one(Call::send_with(
+                "start",
+                json!({"request":"Export rows","capabilities":{"questions":true,"approvalPage":true}}),
+            ));
+            let run = started["run"].as_str().unwrap().to_owned();
+            option_questions(&mut model, &run, json!([question]));
+
+            let mut leader_call = vector.get("expect")["leaderPageCall"].clone();
+            leader_call["params"]["run"] = json!(run);
+            leader_call["params"]["kind"] = confirmation["kind"].clone();
+            leader_call["params"]["params"] = confirmation["params"].clone();
+            let holder_prompt = model.one(Call::send_with(
+                "confirm",
+                json!({"run":run,"kind":confirmation["kind"],"params":confirmation["params"],"reason":leader_call["reason"]}),
+            ));
+            assert_eq!(holder_prompt["ok"], true, "{holder_prompt}");
+            assert_eq!(
+                holder_prompt["ask"]["leaderPageCall"], leader_call,
+                "{holder_prompt}"
+            );
+
+            let action = leader_call["action"].as_str().unwrap().to_owned();
+            leader_call.as_object_mut().unwrap().remove("action");
+            leader_call["session"] = json!("unrelated");
+            let refused = model.one(Call::send_with(&action, leader_call.clone()));
+            assert_eq!(
+                refused["refusal"]["code"], "confirmation-session",
+                "{refused}"
+            );
+            leader_call["session"] = json!("leader");
+            let prompt = model.one(Call::send_with(&action, leader_call));
+            assert_eq!(prompt["ok"], true, "{prompt}");
+            assert!(prompt["forward"].is_string(), "{prompt}");
+            let page = &prompt["confirmPage"];
+            let ui = page["parameters"]["ui"].as_str().unwrap();
+            let selected = vector.get("expect")["options"][1]["label"]
+                .as_str()
+                .unwrap();
+            assert_ne!(selected, source["earlierAnswer"].as_str().unwrap());
+            assert!(
+                ui.contains(selected) && ui.contains("Confirm answer"),
+                "{ui}"
+            );
+            let data = json!({"button":"Confirm answer","value":"confirm","values":{"answer":selected,"other":"","condition":""}});
+            let click = |session: &str, nonces: Value| {
+                send(
+                    &model,
+                    json!({"session":session,"tool":"openchamber_render","input":page,"data":data,"nonces":nonces}),
+                )
+            };
+            let no_nonce = click("leader", json!([]));
+            assert!(
+                no_nonce["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Nothing was signed or confirmed"),
+                "{no_nonce}"
+            );
+            let other = click("unrelated", json!([prompt["forward"]]));
+            assert_eq!(other["ok"], false, "{other}");
+            let before = run_state(&model, &run);
+            assert!(
+                before["answers"]
+                    .as_array()
+                    .is_none_or(|answers| answers.iter().all(|a| a["question"] != source["id"])),
+                "{before}"
+            );
+            assert_eq!(before["session"], "s-1", "{before}");
+            let confirmed = click("leader", json!([prompt["forward"]]));
+            assert_eq!(confirmed["ok"], true, "{confirmed}");
+            let state = run_state(&model, &run);
+            assert_eq!(state["session"], "s-1", "{state}");
+            let recorded = state["answers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|answer| answer["question"] == source["id"])
+                .unwrap();
+            assert_eq!(recorded["text"], selected, "{state}");
+            assert_eq!(recorded["by"], "owner", "{state}");
+            let ticket = ticket(&model, &run);
+            let decision = ticket["decisions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|decision| decision["id"] == source["id"])
+                .unwrap();
+            assert_eq!(decision["answer"], selected, "{ticket}");
+            let replay = click("leader", json!([prompt["forward"]]));
+            assert_eq!(replay["refusal"]["code"], "confirmation-stale", "{replay}");
+            continue;
+        }
         let form = matches!(case, "form" | "form-typed");
         let away = matches!(case, "away" | "custom-away");
         let native = matches!(case, "native" | "custom-native");
@@ -1756,6 +1946,34 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
         assert_eq!(old["ok"], true, "{old}");
         let current = ask(&mut model);
         assert_eq!(current["ok"], true, "{current}");
+        let decision = &current["ask"];
+        let field = &current["confirmPrompt"]["args"]["questions"][0];
+        assert_eq!(decision["confirmKind"], "agent-question", "{current}");
+        assert_eq!(decision["subject"]["id"], "D1", "{current}");
+        assert_eq!(field["multiple"], decision["multiple"], "{current}");
+        assert_eq!(
+            field["question"],
+            format!(
+                "{}\n\nPick an answer, or type another one. Only the answer you give here is recorded.",
+                decision["text"].as_str().unwrap()
+            ),
+            "{current}"
+        );
+        let choices = decision["options"].as_array().unwrap();
+        let shown_choices = field["options"].as_array().unwrap();
+        assert_eq!(choices.len(), shown_choices.len(), "{current}");
+        for (option, shown) in choices.iter().zip(shown_choices) {
+            assert_eq!(shown["label"], option["label"], "{current}");
+            let effect = option["effect"].as_str().unwrap_or_default();
+            let description = if option["reported"] == true {
+                format!("Earlier answer, as the agent reports it. {effect}")
+                    .trim()
+                    .to_owned()
+            } else {
+                effect.to_owned()
+            };
+            assert_eq!(shown["description"], description, "{current}");
+        }
         // The page is built from the chat's own controls.
         let ui = current["confirmPage"]["parameters"]["ui"].as_str().unwrap();
         assert!(
@@ -1840,28 +2058,6 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
             json!({"tool":"openchamber_render","args":current["confirmPage"]}),
         ));
         assert_eq!(guard["decision"], "allow", "{guard}");
-        let send = |model: &Model, request: Value| {
-            let mut child = support::command()
-                .current_dir(&model.repo)
-                .env("ADLC_NEXT_STEP_TABLE", "planning")
-                .env(
-                    "ADLC_NEXT_SETTINGS",
-                    model.repo.join(".git/personal/settings.json"),
-                )
-                .args(["approve", "--chat"])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .unwrap();
-            child
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(request.to_string().as_bytes())
-                .unwrap();
-            let output = child.wait_with_output().unwrap();
-            serde_json::from_slice::<Value>(&output.stdout).unwrap()
-        };
         let click = |model: &Model, page: &Value, nonces: Value, data: &Value| {
             let mut request = json!({"session":"s-1","tool":"openchamber_render","input":page,"data":data,"nonces":nonces});
             if matches!(case, "external-note" | "envelope-note")
@@ -3184,6 +3380,25 @@ fn the_plan_approval_carries_the_recommended_answers_and_the_owner_wakes_at_most
             .map(|f| f["header"].as_str().unwrap())
             .collect();
         assert_eq!(headers, row.taken, "{label}: {first}");
+        let decisions = first["ask"]["additionalAsks"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(decisions.len(), fields.len(), "{label}: {first}");
+        for (decision, field) in decisions.iter().zip(&fields) {
+            assert_eq!(decision["id"], field["header"], "{label}: {first}");
+            assert_eq!(decision["text"], field["question"], "{label}: {first}");
+            assert_eq!(decision["multiple"], field["multiple"], "{label}: {first}");
+            for (option, shown) in decision["options"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .zip(field["options"].as_array().unwrap())
+            {
+                assert_eq!(option["label"], shown["label"], "{label}: {first}");
+                assert_eq!(option["effect"], shown["description"], "{label}: {first}");
+            }
+        }
         for (field, id) in fields.iter().zip(row.taken) {
             let selected = state["answers"]
                 .as_array()

@@ -269,15 +269,14 @@ pub fn link(label: &str, path: &std::path::Path) -> String {
 /// The core binds the answer to the covered plan and to these exact arguments through the
 /// forwarded nonce, which names the approval, its digest and a hash of the issued arguments
 /// (contract §7.1, "When it signs").
+#[cfg(test)]
 pub(crate) fn prompt_args(question: &str) -> Value {
-    json!({"questions": [{
-        "question": question,
-        "header": PROMPT_HEADER,
-        "options": [
-            {"label": "Approve", "description": "Sign the plan with your git signing key and go on to the build."},
-            {"label": "Change", "description": "Say what to change. The planner edits the plan, then you approve again."}
-        ]
-    }]})
+    let q = state::Question {
+        id: "approval-fixture".into(),
+        ..Default::default()
+    };
+    let ask = crate::engine::owner_ask::approval(&q, question, "", Vec::new());
+    crate::engine::owner_ask::approval_prompt(&ask)
 }
 
 /// The spec of `run`, as an absolute path.

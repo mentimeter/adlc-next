@@ -671,6 +671,153 @@ fn a_forged_or_wrong_run_decision_is_refused_and_the_owner_approves_from_another
     );
 }
 
+/// Execute the signing vectors' leader calls in the run's repository. Their empty
+/// parameters refuse; then use the same calls with the fields each kind requires.
+fn leader_signing_vectors() {
+    let Some(world) = World::for_pages("leader-signing-vectors") else {
+        return;
+    };
+    let (mut model, run) = world.run_at_approval("leader-signing-vectors");
+    let packet = model.one(Call::send("next"));
+    assert_eq!(packet["approveElsewhere"]["branchPushed"], true, "{packet}");
+
+    let env = world.page_env(&model.repo, &world.owner_key);
+    let env: Vec<(&str, &str)> = env
+        .iter()
+        .map(|(key, value)| (*key, value.as_str()))
+        .collect();
+    let mut serve =
+        adlc_conformance::core::Serve::start_with_env(Path::new(support::BIN), &model.repo, &env)
+            .unwrap();
+    let wait = std::time::Duration::from_secs(60);
+    let mut ask = |session: &str, mut request: Value| {
+        request["id"] = json!("leader-vector");
+        request["session"] = json!(session);
+        serve.ask(&request.to_string(), wait).unwrap()
+    };
+    for session in ["leader", "unrelated"] {
+        let root = ask(
+            session,
+            json!({"op":"tool-before","parentSession":null,"tool":"read","args":{"filePath":"README.md"}}),
+        );
+        assert_eq!(root["ok"], true, "{root}");
+    }
+    let linked = ask(
+        "s-1",
+        json!({"op":"tool-before","parentSession":null,"leaderSession":"leader","tool":"read","args":{"filePath":"README.md"}}),
+    );
+    assert_eq!(linked["ok"], true, "{linked}");
+    let git = adlc_core::git::discover(&model.repo).unwrap();
+    let state = adlc_core::state::load(&git.common_dir, &run).unwrap();
+    assert_eq!(state.session, "s-1");
+    assert!(adlc_core::state::is_self_or_ancestor(
+        &git.common_dir,
+        "s-1",
+        "leader"
+    ));
+    assert!(!adlc_core::state::is_self_or_ancestor(
+        &git.common_dir,
+        "s-1",
+        "unrelated"
+    ));
+
+    let file = "planning/owner-ask.jsonl";
+    for (id, kind, params) in [
+        (
+            "owner-ask.confirm-grant",
+            "grant",
+            json!({"scope":"all","expires":"8h"}),
+        ),
+        (
+            "owner-ask.confirm-remote-decision",
+            "remote-decision",
+            json!({"action":"approve","branch":"feature"}),
+        ),
+    ] {
+        let mut cases = adlc_conformance::vectors::load(file)
+            .unwrap()
+            .into_iter()
+            .filter(|case| case.id() == id);
+        let case = cases.next().unwrap_or_else(|| panic!("missing {id}"));
+        assert!(cases.next().is_none(), "duplicate {id}");
+        adlc_conformance::schema::check_vector(file, &case.value).unwrap();
+        let confirmation = case.get("confirmation");
+        assert_eq!(confirmation["kind"], kind, "{id}");
+        assert_eq!(confirmation["params"], json!({}), "{id}");
+        let choice = &case.get("expect")["options"][0];
+        assert_eq!(choice["label"], "Yes", "{id}");
+        let mut request = choice["leaderCall"].clone();
+        assert_eq!(request["kind"], "remote-run", "{id}");
+        assert_eq!(request["params"]["action"], "confirm", "{id}");
+        assert_eq!(request["params"]["run"], "$run", "{id}");
+        assert_eq!(request["params"]["kind"], "$kind", "{id}");
+        assert_eq!(request["params"]["params"], "$params", "{id}");
+        request["params"]["run"] = json!(run);
+        request["params"]["kind"] = confirmation["kind"].clone();
+        request["params"]["params"] = confirmation["params"].clone();
+        let action = request.as_object_mut().unwrap().remove("action").unwrap();
+        request["op"] = action;
+
+        let empty = ask("leader", request.clone());
+        assert_eq!(empty["refusal"]["code"], "bad-request", "{id}: {empty}");
+        assert!(empty.get("confirmPage").is_none(), "{id}: {empty}");
+        request["params"]["params"] = params;
+        let unrelated = ask("unrelated", request.clone());
+        assert_eq!(
+            unrelated["refusal"]["code"], "confirmation-session",
+            "{id}: {unrelated}"
+        );
+        assert!(unrelated.get("confirmPage").is_none(), "{id}: {unrelated}");
+        let prompt = ask("leader", request);
+        if kind == "grant" {
+            // The leader is included in the child's open run and cannot request a grant.
+            assert_eq!(
+                prompt["refusal"]["code"], "confirmation-session",
+                "{id}: {prompt}"
+            );
+            assert!(prompt.get("confirmPage").is_none(), "{id}: {prompt}");
+            assert!(run_git(&world.bare, &[], &["for-each-ref", "refs/adlc/grants"]).is_empty());
+            continue;
+        }
+
+        assert_eq!(prompt["ok"], true, "{id}: {prompt}");
+        assert!(prompt["forward"].is_string(), "{id}: {prompt}");
+        let other = world.owner_click_as(
+            &model.repo,
+            &world.owner_key,
+            "unrelated",
+            &prompt,
+            "Yes, sign this decision",
+        );
+        assert_eq!(other["refusal"]["code"], "confirmation-session", "{other}");
+        let signed = world.owner_click_as(
+            &model.repo,
+            &world.owner_key,
+            "leader",
+            &prompt,
+            "Yes, sign this decision",
+        );
+        assert_eq!(signed["ok"], true, "{signed}");
+        assert_eq!(signed["kind"], kind, "{signed}");
+        assert_eq!(signed["action"], "approve", "{signed}");
+        let replay = world.owner_click_as(
+            &model.repo,
+            &world.owner_key,
+            "leader",
+            &prompt,
+            "Yes, sign this decision",
+        );
+        assert_ne!(replay["ok"], true, "{replay}");
+        let applied = model.one(Call::send("next"));
+        assert_eq!(outcomes(&applied), ["applied"], "{applied}");
+        let (commit, _) = approval(&model.repo, &run).unwrap();
+        assert_eq!(
+            adlc_evidence::approval_source(&model.repo, &commit).unwrap(),
+            Some(adlc_evidence::ApprovalSource::Remote)
+        );
+    }
+}
+
 #[test]
 fn the_owner_signs_a_remote_approval_on_the_core_page_in_a_chat_on_their_own_clone() {
     let Some(world) = World::for_pages("remote-page") else {
@@ -808,6 +955,7 @@ fn the_owner_signs_a_remote_approval_on_the_core_page_in_a_chat_on_their_own_clo
         adlc_evidence::approval_source(&model.repo, &commit).unwrap(),
         Some(adlc_evidence::ApprovalSource::Remote)
     );
+    leader_signing_vectors();
 }
 
 #[test]

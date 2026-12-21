@@ -282,15 +282,11 @@ pub(crate) fn open_in_tree(repo: &Repo, session: &str) -> Option<u64> {
             && !matches!(read_generation(&dir, session), Ok(Some(current)) if current > generation))
         .then_some(time)
     };
-    let mut current = Some(session.to_owned());
-    for _ in 0..=32 {
-        let session = current?;
-        if let Some(time) = open(&session) {
-            return Some(time);
-        }
-        current = state::parent_of(&repo.common_dir, &session);
-    }
-    None
+    let ancestors = state::checked_ancestors(session, &mut |id| {
+        state::ancestor_links(&repo.common_dir, id)
+    })
+    .ok()?;
+    ancestors.iter().find_map(|session| open(session))
 }
 
 fn read_regular(path: &Path) -> Result<Option<Vec<u8>>, Refusal> {
@@ -426,6 +422,29 @@ fn pending_fields(pending: &Value) -> Option<(&str, u64, u64)> {
         .as_u64()
         .filter(|value| *value > 0)?;
     pending.get("kind")?.as_str()?;
+    if let Some(remote) = pending.get("remote") {
+        let remote = remote.as_bool()?;
+        if remote {
+            pending
+                .get("remoteRun")?
+                .as_str()
+                .filter(|run| crate::ids::is_ticket_id(run))?;
+            pending
+                .get("remoteHolder")?
+                .as_str()
+                .filter(|id| state::valid_session_id(id))?;
+            pending
+                .get("remoteSubject")?
+                .as_str()
+                .filter(|id| state::valid_session_id(id))?;
+        }
+    }
+    if pending
+        .get("targetWorktree")
+        .is_some_and(|value| !value.is_null() && !value.is_string())
+    {
+        return None;
+    }
     let params = pending.get("params")?;
     if !params.is_object() && !params.is_null() {
         return None;
@@ -528,7 +547,67 @@ fn highest_pending_generation(dir: &Path, session: &str) -> Result<u64, Refusal>
     Ok(highest)
 }
 
+/// Resolve the child worktree again before acting on a leader's page.
+fn bound_repo(repo: &Repo, pending: &Value) -> Result<Option<Repo>, Refusal> {
+    let remote = match pending.get("remote") {
+        None | Some(Value::Bool(false)) => false,
+        Some(Value::Bool(true)) => true,
+        Some(_) => return Err(damaged_refusal()),
+    };
+    let path = match pending.get("targetWorktree") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(path)) => Some(path.as_str()),
+        Some(_) => return Err(damaged_refusal()),
+    };
+    if !remote && path.is_none() {
+        return Ok(None);
+    }
+    let stale = || {
+        refused(
+            "confirmation-stale",
+            "The run, its session or its worktree changed after the confirmation was shown.",
+            "Request the confirmation again in the leader chat.",
+        )
+    };
+    let run = if remote {
+        pending["remoteRun"]
+            .as_str()
+            .filter(|run| crate::ids::is_ticket_id(run))
+            .ok_or_else(stale)?
+    } else {
+        pending_run(pending)
+            .map_err(|_| stale())?
+            .ok_or_else(stale)?
+    };
+    // Archive has stricter path checks than the general state reader.
+    let st = if pending["kind"] == "archive" {
+        archive_paths(repo, run).map_err(|_| stale())?;
+        archive_state(repo, run).map_err(|_| stale())?
+    } else {
+        state::load(&repo.common_dir, run).map_err(|_| stale())?
+    };
+    let requester = pending["session"].as_str().ok_or_else(stale)?;
+    if remote {
+        let holder = pending["remoteHolder"].as_str().ok_or_else(stale)?;
+        let subject = pending["remoteSubject"].as_str().ok_or_else(stale)?;
+        if st.session != holder
+            || !crate::remote_run::top_level(repo, requester)
+            || !ancestor(repo, subject, requester)
+        {
+            return Err(stale());
+        }
+    } else if !ancestor(repo, &st.session, requester) {
+        return Err(stale());
+    }
+    let target = crate::remote_run::worktree(repo, &st).map_err(|_| stale())?;
+    if target.as_ref().map(|target| target.top.as_path()) != path.map(Path::new) {
+        return Err(stale());
+    }
+    Ok(target)
+}
+
 pub(crate) fn check_generation(repo: &Repo, pending: &Value) -> Result<(), Refusal> {
+    bound_repo(repo, pending)?;
     let session = pending["session"]
         .as_str()
         .ok_or_else(|| io_error("missing session"))?;
@@ -650,7 +729,10 @@ pub(crate) fn shown_on_page(detail: &str) -> String {
 /// shows as fields and sentences. The confirmation id and the run id are correlation data, so
 /// they show only in a small reference line at the end. The choice that changes something
 /// irreversibly, such as a stop, looks different and comes second.
-fn page(question: &str, yes: &str, no: &str, destructive: bool) -> Value {
+fn page(ask: &Value, destructive: bool) -> Value {
+    let question = ask["text"].as_str().expect("confirmation text");
+    let yes = ask["options"][0]["label"].as_str().expect("confirm label");
+    let no = ask["options"][1]["label"].as_str().expect("wait label");
     let (body, reference) = page_parts(question);
     let button = |choice: &str, class: &str| {
         format!(
@@ -672,22 +754,22 @@ fn page(question: &str, yes: &str, no: &str, destructive: bool) -> Value {
     json!({"action":"render.page","parameters":{"html":html,"title":"Owner confirmation","awaitAnswer":true}})
 }
 
+/// Render the native confirmation form from the same decision as the page.
+fn form(ask: &Value) -> Value {
+    let options: Vec<_> = ask["options"]
+        .as_array()
+        .expect("confirmation options")
+        .iter()
+        .map(|option| json!({"label":option["label"], "description":option["effect"]}))
+        .collect();
+    json!({"questions":[{"header":HEADER,"question":ask["text"],"multiple":ask["multiple"],"options":options}]})
+}
+
 fn ancestor(repo: &Repo, holder: &str, session: &str) -> bool {
-    let mut current = holder.to_string();
-    let mut seen = std::collections::BTreeSet::new();
-    let mut matched = false;
-    for _ in 0..=adlc_paths::decide::MAX_SESSION_DEPTH {
-        if !seen.insert(current.clone()) {
-            return false;
-        }
-        matched |= current == session;
-        match state::parent_checked(&repo.common_dir, &current) {
-            Ok(Some(parent)) => current = parent,
-            Ok(None) => return matched,
-            Err(_) => return false,
-        }
-    }
-    false
+    state::checked_ancestors(holder, &mut |id| {
+        state::ancestor_links(&repo.common_dir, id)
+    })
+    .is_ok_and(|ancestors| ancestors.iter().any(|ancestor| ancestor == session))
 }
 
 fn is_related(repo: &Repo, st: &RunState, requester: &str) -> bool {
@@ -759,7 +841,6 @@ fn checked_run_id<'a>(
     Ok(run_id(obj, params))
 }
 
-/// Save one current confirmation for this session. Nothing is acted on here.
 /// The line of a stop confirmation that names the `done` check that the stop ends.
 fn running_check_line(dir: &Path) -> Option<String> {
     if !crate::done_running::lock_busy(dir) || !crate::done_running::has_active_marker(dir) {
@@ -775,10 +856,174 @@ fn running_check_line(dir: &Path) -> Option<String> {
     ))
 }
 
+struct RemoteTarget {
+    run: String,
+    holder: String,
+    subject: String,
+    worktree: Option<Repo>,
+}
+
+/// Build the nested kind's own page, but bind it to the leader and child run.
+fn remote_confirmation(
+    repo: &Repo,
+    obj: &serde_json::Map<String, Value>,
+    session: &str,
+) -> Result<Value, Refusal> {
+    let bad = || {
+        refused(
+            "bad-request",
+            "A remote confirmation needs a run, a confirmation kind and its params.",
+            "Pass params.run, params.action as confirm, params.kind and params.params.",
+        )
+    };
+    let outer = obj
+        .get("params")
+        .and_then(Value::as_object)
+        .ok_or_else(bad)?;
+    checked_run_id(obj, obj.get("params").unwrap_or(&Value::Null))?;
+    if outer
+        .keys()
+        .any(|key| !["run", "action", "kind", "params", "commonDir"].contains(&key.as_str()))
+    {
+        return Err(bad());
+    }
+    let run = outer
+        .get("run")
+        .and_then(Value::as_str)
+        .filter(|id| crate::ids::is_ticket_id(id))
+        .ok_or_else(bad)?;
+    let kind = outer
+        .get("kind")
+        .and_then(Value::as_str)
+        .filter(|kind| !kind.is_empty() && *kind != crate::remote_run::KIND)
+        .ok_or_else(bad)?;
+    let mut params = outer.get("params").cloned().unwrap_or_else(|| json!({}));
+    let fields = params.as_object_mut().ok_or_else(bad)?;
+    if fields.get("run").is_some_and(|other| other != run) {
+        return Err(bad());
+    }
+    if let Some(common) = outer.get("commonDir") {
+        let same = common
+            .as_str()
+            .and_then(|path| Path::new(path).canonicalize().ok())
+            .zip(repo.common_dir.canonicalize().ok())
+            .is_some_and(|(a, b)| a == b);
+        if !same {
+            return Err(refused(
+                "remote-repository",
+                "The run belongs to another repository.",
+                "Request the confirmation in a chat of the run's repository.",
+            ));
+        }
+    }
+    // Archive must not open its state through the general reader before checking paths.
+    let st = if kind == "archive" {
+        let paths = archive_paths(repo, run)?;
+        let dir = state::run_dir(&repo.common_dir, run);
+        let lock = state::archive_lock(&dir)?;
+        recheck_archive_paths(repo, run, &paths)?;
+        lock.verify_archive(&dir)?;
+        archive_state(repo, run)?
+    } else {
+        state::load(&repo.common_dir, run)?
+    };
+    if st.eval {
+        return Err(crate::approve::eval_refusal());
+    }
+    let subject = if kind == "resume-run" {
+        let policy = crate::adoption::Policy::load(&state::run_dir(&repo.common_dir, run))?;
+        if fields
+            .get("session")
+            .is_some_and(|value| value.as_str().is_none_or(|id| !state::valid_session_id(id)))
+        {
+            return Err(bad());
+        }
+        let selected = fields
+            .get("session")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| {
+                let candidates: Vec<_> = policy
+                    .blocked
+                    .keys()
+                    .filter(|blocked| ancestor(repo, blocked, session))
+                    .cloned()
+                    .collect();
+                match candidates.as_slice() {
+                    [blocked] => Some(blocked.clone()),
+                    _ => None,
+                }
+            })
+            .ok_or_else(bad)?;
+        if !policy.blocked.contains_key(&selected) {
+            return Err(bad());
+        }
+        fields.insert("session".into(), json!(selected));
+        selected
+    } else {
+        st.session.clone()
+    };
+    if !crate::remote_run::top_level(repo, session) || !ancestor(repo, &subject, session) {
+        return Err(refused(
+            "confirmation-session",
+            "Only an eligible top-level ancestor can request this confirmation.",
+            "Request the confirmation in the leader chat.",
+        ));
+    }
+    if matches!(
+        kind,
+        "stop"
+            | "archive"
+            | "skip-team-review"
+            | "resume-run"
+            | "review-handover"
+            | "agent-question"
+            | "reopen"
+            | "move"
+            | "remove-stopped-run"
+            | "repin"
+            | "remote-decision"
+    ) {
+        fields.insert("run".into(), json!(run));
+    }
+    let worktree = crate::remote_run::worktree(repo, &st)?;
+    let target = RemoteTarget {
+        run: run.to_owned(),
+        holder: st.session,
+        subject,
+        worktree,
+    };
+    let mut inner = serde_json::Map::new();
+    inner.insert("kind".into(), json!(kind));
+    inner.insert("params".into(), params);
+    if let Some(reason) = obj.get("reason") {
+        inner.insert("reason".into(), reason.clone());
+    }
+    request_inner(repo, &inner, session, Some(&target))
+}
+
 pub(crate) fn request(
     repo: &Repo,
     obj: &serde_json::Map<String, Value>,
     session: &str,
+) -> Result<Value, Refusal> {
+    if obj.get("kind").and_then(Value::as_str) == Some(crate::remote_run::KIND)
+        && obj
+            .get("params")
+            .and_then(|params| params.get("action"))
+            .and_then(Value::as_str)
+            == Some("confirm")
+    {
+        return remote_confirmation(repo, obj, session);
+    }
+    request_inner(repo, obj, session, None)
+}
+
+fn request_inner(
+    repo: &Repo,
+    obj: &serde_json::Map<String, Value>,
+    session: &str,
+    remote: Option<&RemoteTarget>,
 ) -> Result<Value, Refusal> {
     let params = obj.get("params").unwrap_or(&Value::Null);
     checked_run_id(obj, params)?;
@@ -826,6 +1071,7 @@ pub(crate) fn request(
     // The pages show the agent's reason on one line, so it cannot draw a fake field.
     let shown_reason = one_line(reason);
     let mut params = obj.get("params").cloned().unwrap_or_else(|| json!({}));
+    let mut ask_params = params.clone();
     if !params.is_object() {
         return Err(refused(
             "bad-request",
@@ -833,6 +1079,54 @@ pub(crate) fn request(
             "Pass an object as params.",
         ));
     }
+    // These pages read or change files in the run's worktree. When the requester
+    // is a different ancestor, use the holder's branch rather than the caller's.
+    let target = if let Some(remote) = remote {
+        remote.worktree.clone()
+    } else if matches!(
+        kind,
+        "stop" | "skip-team-review" | "review-handover" | "agent-question"
+    ) {
+        match run_id(obj, &params) {
+            Some(id) => {
+                let st = get_run(repo, Some(id))?;
+                if st.session != session && ancestor(repo, &st.session, session) {
+                    let found = crate::remote_run::worktree(repo, &st)?;
+                    if found.is_none() && kind != "stop" {
+                        return Err(refused(
+                            "remote-worktree-missing",
+                            "No worktree has the run's branch checked out.",
+                            "Check out the run's branch, then request the confirmation again.",
+                        ));
+                    }
+                    found
+                } else {
+                    None
+                }
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
+    if remote.is_some()
+        && target.is_none()
+        && matches!(
+            kind,
+            "skip-team-review"
+                | "review-handover"
+                | "agent-question"
+                | "remove-stopped-run"
+                | "move"
+        )
+    {
+        return Err(refused(
+            "remote-worktree-missing",
+            "No worktree has the run's branch checked out.",
+            "Check out the run's branch, then request the confirmation again.",
+        ));
+    }
+    let repo = target.as_ref().unwrap_or(repo);
     let mut run = None;
     let snapshot;
     let mut plan_digest = None;
@@ -901,23 +1195,58 @@ pub(crate) fn request(
             let dir = state::run_dir(&repo.common_dir, &st.run);
             let _policy_lock = crate::adoption::lock(&dir)?;
             let policy = crate::adoption::Policy::load(&dir)?;
-            if st.status != RunStatus::Open || !policy.blocked.contains_key(session) {
+            let blocked = match params.get("session") {
+                Some(Value::String(blocked)) if !blocked.is_empty() => blocked.clone(),
+                Some(_) => {
+                    return Err(refused(
+                        "bad-request",
+                        "The blocked session id is invalid.",
+                        "Pass the blocked session id in params.session, or leave it out.",
+                    ));
+                }
+                None if policy.blocked.contains_key(session) => session.to_owned(),
+                None => {
+                    let candidates: Vec<_> = policy
+                        .blocked
+                        .keys()
+                        .filter(|blocked| ancestor(repo, blocked, session))
+                        .cloned()
+                        .collect();
+                    match candidates.as_slice() {
+                        [blocked] => blocked.clone(),
+                        _ => {
+                            return Err(refused(
+                                "confirmation-session",
+                                "This chat has no single blocked resume to confirm.",
+                                "Pass the blocked session id in params.session.",
+                            ));
+                        }
+                    }
+                }
+            };
+            if st.status != RunStatus::Open
+                || !policy.blocked.contains_key(&blocked)
+                || !ancestor(repo, &blocked, session)
+            {
                 return Err(refused(
                     "confirmation-session",
-                    "This session has no blocked resume for the open run.",
-                    "Call confirm with kind resume-run in the session whose start was refused.",
+                    "This session has no eligible blocked resume for the open run.",
+                    "Request the confirmation in the blocked session or an ancestor.",
                 ));
             }
+            params["session"] = json!(blocked);
+            ask_params["session"] = json!(blocked);
             let step = state::step_id(&dir, st.open).unwrap_or_else(|| "unknown".into());
             let detail = format!(
-                "Run: {}\nStep: {}\nResuming makes this session follow the existing run and its rules.\nBranch: {}\nRequest: {}\nReason: {shown_reason}",
+                "Run: {}\nStep: {}\nBlocked session: {}\nResuming makes that session follow the existing run and its rules.\nBranch: {}\nRequest: {}\nReason: {shown_reason}",
                 st.run,
                 step,
+                one_line(&blocked),
                 one_line(st.branch.as_deref().unwrap_or("detached")),
                 one_line(&st.request),
             );
             run = Some(st.run.clone());
-            snapshot = Some(policy.snapshot(&repo.common_dir, &st, session)?);
+            snapshot = Some(policy.snapshot(&repo.common_dir, &st, &blocked)?);
             (detail, "Yes, resume this run", "Do not resume")
         }
         crate::second_opinion_step::CONFIRM_KIND => {
@@ -1257,9 +1586,60 @@ pub(crate) fn request(
             ));
         }
     };
+    let detail = match &target {
+        Some(target) => format!(
+            "Worktree: {}\n{detail}",
+            one_line(&target.top.display().to_string())
+        ),
+        None => detail,
+    };
     let nonce = crate::ids::new_ticket_id()
         .trim_start_matches("T-")
         .to_string();
+    let ask_run = remote
+        .map(|remote| remote.run.clone())
+        .or_else(|| run.clone())
+        .or_else(|| run_id(obj, &ask_params).map(str::to_owned))
+        .or_else(|| {
+            let matches: Vec<_> = state::find_open_runs_of(&repo.common_dir, session)
+                .into_iter()
+                .filter(|st| st.session == session)
+                .collect();
+            match matches.as_slice() {
+                [st] => Some(st.run.clone()),
+                _ => None,
+            }
+        });
+    let text = format!("Confirmation C-{nonce}\n\n{detail}");
+    let mut ask = crate::engine::owner_ask::confirmation(
+        kind,
+        &ask_params,
+        ask_run.as_deref(),
+        &text,
+        yes,
+        no,
+        reason,
+    );
+    if let Some(q) = &agent_question {
+        crate::engine::owner_ask::agent_confirmation(
+            &mut ask,
+            q,
+            run.as_deref().unwrap_or_default(),
+            target.as_ref().map(|target| target.top.as_path()),
+        );
+    }
+    // A stop, an archive or a removal cannot be taken back from the page.
+    let destructive = matches!(kind, "stop" | "archive") || kind == crate::stopped_run_page::KIND;
+    let rendered = if agent_question.is_some() {
+        crate::agent_question::page(&ask)
+    } else {
+        page(&ask, destructive)
+    };
+    let question = if agent_question.is_some() {
+        crate::agent_question::form(&ask)
+    } else {
+        form(&ask)
+    };
     let ctx = adlc_paths::decide::StepContext {
         harness: "opencode".into(),
         root: repo.top.to_string_lossy().into(),
@@ -1269,28 +1649,9 @@ pub(crate) fn request(
         harness_owned: vec![],
         scratchpad: None,
     };
-    // A stop, an archive or a removal cannot be taken back from the page.
-    let destructive = matches!(kind, "stop" | "archive") || kind == crate::stopped_run_page::KIND;
-    let shown = |detail: &str| {
-        let text = format!("Confirmation C-{nonce}\n\n{detail}");
-        let rendered = match &agent_question {
-            Some(question) => {
-                crate::agent_question::page(&nonce, run.as_deref().unwrap_or_default(), question)
-            }
-            None => page(&text, yes, no, destructive),
-        };
-        let safe = adlc_paths::decide::decide(&ctx, "openchamber_render", &rendered)
-            == adlc_paths::decide::Decision::Allow;
-        (text, rendered, safe)
-    };
-    let (text, rendered, safe) = shown(&detail);
-    let question = match &agent_question {
-        Some(q) => crate::agent_question::form(&text, q),
-        None => {
-            json!({"questions":[{"header":HEADER,"question":text,"multiple":false,"options":[{"label":yes,"description":"Confirm this action."},{"label":no,"description":"Do not perform this action."}]}]})
-        }
-    };
-    if !safe {
+    if adlc_paths::decide::decide(&ctx, "openchamber_render", &rendered)
+        != adlc_paths::decide::Decision::Allow
+    {
         return Err(refused(
             "confirmation-content",
             "The confirmation cannot be shown safely.",
@@ -1307,10 +1668,14 @@ pub(crate) fn request(
         .ok_or_else(|| io_error("confirmation generation exhausted"))?;
     // Advance first: a failed pending write must not leave an older action valid.
     save_confirmation(&dir, &generation_name(session), &generation)?;
-    let pending = json!({"session":session,"generation":generation,"kind":kind,"params":params,"run":run,"snapshot":snapshot,"planDigest":plan_digest,"reviewDigest":review_digest,"binding":binding,"question":question,"page":rendered,"yes":yes,"no":no,"time":crate::engine::now_millis()});
+    let pending = json!({"session":session,"generation":generation,"kind":kind,"params":params,"run":run,"snapshot":snapshot,"planDigest":plan_digest,"reviewDigest":review_digest,"binding":binding,"targetWorktree":target.as_ref().map(|target| target.top.to_string_lossy().into_owned()),"remote":remote.is_some(),"remoteRun":remote.map(|remote| &remote.run),"remoteHolder":remote.map(|remote| &remote.holder),"remoteSubject":remote.map(|remote| &remote.subject),"reason":reason,"ask":ask,"question":question,"page":rendered,"yes":yes,"no":no,"time":crate::engine::now_millis()});
     save_confirmation(&dir, &name(session), &pending)?;
     drop(_lock);
-    let instruction = if matches!(kind, "stop" | "archive" | "skip-team-review") {
+    let instruction = if remote.is_some() {
+        format!(
+            "Ask the owner in this chat: call the question tool with confirmPrompt.args unchanged, or show confirmPage unchanged when no question tool is available. Only the owner's click or form choice confirms it; never relay words for this page. {REFUSED_PROMPT}"
+        )
+    } else if matches!(kind, "stop" | "archive" | "skip-team-review") {
         format!(
             "If the owner already gave a go-ahead for this exact action in chat, call confirm with kind {kind:?} and their words verbatim in reply. Otherwise ask the owner: call the question tool with confirmPrompt.args unchanged. Relay only a clear chat go-ahead for this current request, never your summary of a question form answer; if unsure, ask again. A child request must be answered by an eligible ancestor. {REFUSED_PROMPT} Show confirmPage unchanged only when no question tool is available."
         )
@@ -1324,7 +1689,7 @@ pub(crate) fn request(
         )
     };
     Ok(
-        json!({"ok":true,"confirmPrompt":{"tool":"question","args":pending["question"]},"confirmPage":pending["page"],"instruction":instruction}),
+        json!({"ok":true,"confirmPrompt":{"tool":"question","args":pending["question"]},"confirmPage":pending["page"],"ask":pending["ask"],"instruction":instruction}),
     )
 }
 
@@ -1389,24 +1754,33 @@ fn allowed_session_with_state(
         return false;
     }
     if let Some(run) = run {
+        let holder_or_ancestor = |st: &RunState| {
+            // A top-level leader's page belongs only to that chat, even when
+            // the holder or another ancestor also belongs to the run.
+            (requester == st.session || ancestry != state::Ancestry::Root || answerer == requester)
+                && ancestor(repo, &st.session, answerer)
+        };
         if let Some(st) = archive {
-            return ancestor(repo, &st.session, answerer);
+            return holder_or_ancestor(st);
         }
         let Ok(st) = state::load(&repo.common_dir, run) else {
             return false;
         };
         if pending["kind"] == "resume-run" {
             let dir = state::run_dir(&repo.common_dir, run);
+            let blocked = pending["params"]["session"].as_str().unwrap_or(requester);
             return st.status == RunStatus::Open
                 && crate::adoption::Policy::load(&dir)
-                    .is_ok_and(|policy| policy.blocked.contains_key(requester))
+                    .is_ok_and(|policy| policy.blocked.contains_key(blocked))
+                && ancestor(repo, blocked, requester)
+                && ancestor(repo, blocked, answerer)
                 && if child {
                     ancestor(repo, requester, answerer)
                 } else {
                     answerer == requester
                 };
         }
-        return ancestor(repo, &st.session, answerer);
+        return holder_or_ancestor(&st);
     }
     if child {
         ancestor(repo, requester, answerer)
@@ -1528,7 +1902,10 @@ pub(crate) fn prompt_refused(
         ));
     }
     let (pending, _) = read_pending(&path)?;
-    if pending["session"] != session || pending["kind"] != kind {
+    if pending["session"] != session
+        || (pending["kind"] != kind
+            && !(pending["remote"] == true && kind == crate::remote_run::KIND))
+    {
         return Err(refused(
             "confirmation-stale",
             "This confirmation is no longer current.",
@@ -1546,7 +1923,9 @@ pub(crate) fn prompt_refused(
         pending["no"].as_str().unwrap_or_default(),
     );
     let words = prompt_refusal_words(error);
-    let way_on = if matches!(kind, "stop" | "archive" | "skip-team-review") {
+    let relayable =
+        pending["remote"] != true && matches!(kind, "stop" | "archive" | "skip-team-review");
+    let way_on = if relayable {
         format!(
             "To go on, reply in chat with \"{yes}\" or \"{no}\". You can also ask for the confirmation page, which offers the same two choices."
         )
@@ -1558,7 +1937,7 @@ pub(crate) fn prompt_refused(
     let owner_text = format!(
         "Another installed plugin blocked the confirmation question before it reached you, so nothing was decided. It said: \"{words}\"\n\n{way_on}"
     );
-    let instruction = if matches!(kind, "stop" | "archive" | "skip-team-review") {
+    let instruction = if relayable {
         format!(
             "Show the owner ownerText word for word, then end your turn. Do not call the question tool again with this prompt, and do not show confirmPage unless the owner asks for the page. When the owner replies with a clear go-ahead, call confirm with kind {kind:?} and their words verbatim in reply. When the owner asks for the page, show confirmPage from the earlier confirm reply unchanged."
         )
@@ -1567,7 +1946,26 @@ pub(crate) fn prompt_refused(
             "Show the owner ownerText word for word, then end your turn. Do not call the question tool again with this prompt. When the owner asks for the page, show confirmPage from the earlier confirm reply unchanged for kind {kind:?}."
         )
     };
-    Ok(json!({"ok":true,"promptRefused":true,"ownerText":owner_text,"instruction":instruction}))
+    let ask = pending
+        .get("ask")
+        .filter(|ask| ask.is_object())
+        .cloned()
+        .unwrap_or_else(|| {
+            crate::engine::owner_ask::confirmation(
+                pending["kind"].as_str().unwrap_or(kind),
+                &pending["params"],
+                pending["run"].as_str(),
+                pending["question"]["questions"][0]["question"]
+                    .as_str()
+                    .unwrap_or(&owner_text),
+                yes,
+                no,
+                pending["reason"].as_str().unwrap_or("Confirm the action"),
+            )
+        });
+    Ok(
+        json!({"ok":true,"promptRefused":true,"ownerText":owner_text,"ask":ask,"instruction":instruction}),
+    )
 }
 
 pub(crate) fn relay(
@@ -1794,6 +2192,13 @@ fn unreadable_choice() -> Refusal {
 }
 
 fn relay_session_allowed(repo: &Repo, pending: &Value, answerer: &str) -> Result<bool, Refusal> {
+    if pending["remote"] == true {
+        return Err(refused(
+            "confirmation-kind",
+            "A remote confirmation does not accept relayed words.",
+            "Answer the current confirmation form or page in the leader chat.",
+        ));
+    }
     if pending["kind"] != "archive" {
         return Ok(allowed_session(repo, pending, answerer));
     }
@@ -1822,6 +2227,47 @@ fn agent_question_input(input: &Value) -> bool {
         || input["questions"][0]["question"]
             .as_str()
             .is_some_and(|text| text.contains(crate::agent_question::HEADING))
+}
+
+/// A page shown in an ancestor chat must not tell that chat to adopt the run.
+fn continue_in_holder(repo: &Repo, pending: &Value, answerer: &str, mut reply: Value) -> Value {
+    let run = pending["run"]
+        .as_str()
+        .or_else(|| pending["remoteRun"].as_str());
+    let holder = if pending["remote"] == true {
+        pending["remoteSubject"].as_str().map(str::to_owned)
+    } else if pending["kind"] == "resume-run" {
+        pending["params"]["session"].as_str().map(str::to_owned)
+    } else {
+        run.and_then(|run| state::load(&repo.common_dir, run).ok())
+            .filter(|st| st.status == RunStatus::Open && ancestor(repo, &st.session, answerer))
+            .map(|st| st.session)
+    };
+    if let Some(holder) = holder.filter(|holder| holder != answerer) {
+        if pending["remote"] != true && reply.get("text").is_some() {
+            return reply;
+        }
+        let next = format!(
+            "When ready, send `continue` to the child chat {holder}. Do not call next for this run here: that would move the run to this chat."
+        );
+        let original = reply["text"]
+            .as_str()
+            .unwrap_or("The confirmed action completed.");
+        let original = if pending["kind"] == crate::stopped_run_page::KIND {
+            original.replace("Call start again with the same request, or none.", "")
+        } else if pending["kind"] == crate::move_page::KIND {
+            "The confirmed move completed.".to_string()
+        } else {
+            original.to_string()
+        };
+        reply["text"] = json!(format!("{} {next}", original.trim()));
+        if pending["kind"] == crate::move_page::KIND && reply.get("next").is_some() {
+            reply["next"] = json!(next);
+        }
+    } else if reply.get("text").is_none() {
+        reply["text"] = json!("The confirmed action completed. Call next if the run remains open.");
+    }
+    reply
 }
 
 fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Refusal> {
@@ -1967,12 +2413,17 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
     } else {
         allowed_session(repo, &pending, answerer)
     };
-    if !allowed {
+    if !allowed
+        || (pending["remote"] == true && !crate::remote_run::allowed(repo, &pending, answerer))
+    {
         return Err(refused(
             "confirmation-session",
             "This session cannot confirm the request.",
             "Ask the owner in an eligible ancestor session.",
         ));
+    }
+    if pending["remote"] == true {
+        bound_repo(repo, &pending)?;
     }
     let archive_run = (pending["kind"] == "archive")
         .then_some(pending_run_id)
@@ -2042,6 +2493,8 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
     remove_confirmation(&dir, &path, identity, &paths)?;
     state::sync_dir(&dir);
     drop(lock);
+    let target = bound_repo(repo, &pending)?;
+    let repo = target.as_ref().unwrap_or(repo);
     #[cfg(test)]
     run_after_consume_hook();
     if matches!(&answer, Answer::Page { choice, picks, .. } if choice.is_none_or(|choice| choice == pending["no"]) || picks.iter().any(|pick| *pick == pending["no"]))
@@ -2064,7 +2517,8 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
             ..
         } = &answer
     {
-        return crate::agent_question::confirmed_form(repo, &pending, answerer, picks);
+        return crate::agent_question::confirmed_form(repo, &pending, answerer, picks)
+            .map(|reply| continue_in_holder(repo, &pending, answerer, reply));
     }
     let page_answer = if agent_kind {
         match &answer {
@@ -2089,7 +2543,8 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
                     "Request the page again and confirm an answer.",
                 )
             })?;
-            return crate::agent_question::confirmed(repo, &pending, answerer, data, note.as_ref());
+            return crate::agent_question::confirmed(repo, &pending, answerer, data, note.as_ref())
+                .map(|reply| continue_in_holder(repo, &pending, answerer, reply));
         }
         Some("stop") => {
             let run = pending_run(&pending)?.ok_or_else(|| io_error("missing run"))?;
@@ -2166,32 +2621,33 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
         }
         // The reply says how the holder chat continues the round.
         Some(crate::reopen_page::KIND) => {
-            return crate::reopen_page::confirmed(repo, &pending, answerer);
+            return crate::reopen_page::confirmed(repo, &pending, answerer)
+                .map(|reply| continue_in_holder(repo, &pending, answerer, reply));
         }
         Some(crate::remote_page::KIND) => {
-            return crate::remote_page::confirmed(repo, &pending, answerer);
+            return crate::remote_page::confirmed(repo, &pending, answerer)
+                .map(|reply| continue_in_holder(repo, &pending, answerer, reply));
         }
         Some(crate::grant_page::KIND) => {
-            return crate::grant_page::confirmed(repo, &pending, answerer);
+            return crate::grant_page::confirmed(repo, &pending, answerer)
+                .map(|reply| continue_in_holder(repo, &pending, answerer, reply));
         }
         Some(crate::repin_page::KIND) => {
-            return crate::repin_page::confirmed(repo, &pending, answerer);
+            return crate::repin_page::confirmed(repo, &pending, answerer)
+                .map(|reply| continue_in_holder(repo, &pending, answerer, reply));
         }
         Some(crate::move_page::KIND) => {
-            return crate::move_page::confirmed(repo, &pending, answerer);
+            return crate::move_page::confirmed(repo, &pending, answerer)
+                .map(|reply| continue_in_holder(repo, &pending, answerer, reply));
         }
         // The reply tells the agent to call start again.
         Some(crate::stopped_run_page::KIND) => {
-            return crate::stopped_run_page::confirmed(repo, &pending, answerer);
+            return crate::stopped_run_page::confirmed(repo, &pending, answerer)
+                .map(|reply| continue_in_holder(repo, &pending, answerer, reply));
         }
         _ => return Err(io_error("unknown confirmation kind")),
     };
-    let mut reply = result;
-    // An install reports what it did, including the restart it needs.
-    if reply.get("text").is_none() {
-        reply["text"] = json!("The confirmed action completed. Call next if the run remains open.");
-    }
-    Ok(reply)
+    Ok(continue_in_holder(repo, &pending, answerer, result))
 }
 
 fn resume_run(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value, Refusal> {
@@ -2205,10 +2661,11 @@ fn resume_run(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value, Ref
     let requester = pending["session"]
         .as_str()
         .ok_or_else(|| io_error("missing session"))?;
+    let blocked = pending["params"]["session"].as_str().unwrap_or(requester);
     if !allowed_session(repo, pending, answerer)
         || pending["snapshot"].as_str()
-            != Some(policy.snapshot(&repo.common_dir, &st, requester)?.as_str())
-        || !policy.blocked.contains_key(requester)
+            != Some(policy.snapshot(&repo.common_dir, &st, blocked)?.as_str())
+        || !policy.blocked.contains_key(blocked)
     {
         return Err(refused(
             "confirmation-stale",
@@ -2217,8 +2674,8 @@ fn resume_run(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value, Ref
         ));
     }
     check_generation(repo, pending)?;
-    state::append_log(&dir, &json!({"ts":crate::engine::now_millis(),"event":"session-resume-confirmed","session":requester,"by":answerer})).map_err(io_error)?;
-    policy.confirm(requester)?;
+    state::append_log(&dir, &json!({"ts":crate::engine::now_millis(),"event":"session-resume-confirmed","session":blocked,"by":answerer})).map_err(io_error)?;
+    policy.confirm(blocked)?;
     policy.save(&dir)?;
     Ok(json!({"ok":true,"run":run}))
 }
@@ -3022,7 +3479,28 @@ mod page_tests {
             (true, "Keep", r#"class="danger" data-choice="Stop""#),
             (false, "Stop", ""),
         ] {
-            let page = page(text, "Stop", "Keep", destructive);
+            let ask = crate::engine::owner_ask::confirmation(
+                "stop",
+                &json!({}),
+                None,
+                text,
+                "Stop",
+                "Keep",
+                "Confirm the action",
+            );
+            let prompt = form(&ask);
+            assert_eq!(prompt["questions"][0]["question"], ask["text"]);
+            for index in 0..2 {
+                assert_eq!(
+                    prompt["questions"][0]["options"][index]["label"],
+                    ask["options"][index]["label"]
+                );
+                assert_eq!(
+                    prompt["questions"][0]["options"][index]["description"],
+                    ask["options"][index]["effect"]
+                );
+            }
+            let page = page(&ask, destructive);
             let html = page["parameters"]["html"].as_str().unwrap();
             let lines: Vec<&str> = html.lines().collect();
             for line in [

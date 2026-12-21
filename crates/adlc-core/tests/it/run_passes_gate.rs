@@ -8620,6 +8620,89 @@ fn a_move_that_cannot_keep_the_evidence_refuses_and_changes_nothing() {
         assert_eq!(reply["refusal"]["code"], code, "{name}: {reply}");
         assert_eq!(reply["refusal"]["audience"], "owner", "{name}: {reply}");
         unmoved(&run, &head, chain, &state);
+        if name == "no verifier on the newer base" {
+            // Without an open handover, a refusal with owner text carries an ask block
+            // with options, and relays cleanly when the session cannot show prompts.
+            let holder = state["session"].as_str().unwrap().to_owned();
+            let linked = run.serve_as(
+                &holder,
+                json!({"id":"root","op":"tool-before","parentSession":null,"tool":"read","args":{}}),
+                &[],
+            );
+            assert_eq!(linked["ok"], true, "{linked}");
+            let standalone = run.serve_as(
+                &holder,
+                json!({"id":"move-standalone","op":"confirm","kind":"move","params":{"run":run.id},"reason":"Move onto the new base"}),
+                &[],
+            );
+            assert_eq!(
+                standalone["refusal"]["code"], "move-verifier",
+                "{standalone}"
+            );
+            assert_eq!(standalone["refusal"]["audience"], "owner", "{standalone}");
+            assert_eq!(standalone["ask"]["kind"], "refusal", "{standalone}");
+            let labels: Vec<&str> = standalone["ask"]["options"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|o| o["label"].as_str().unwrap())
+                .collect();
+            assert_eq!(
+                labels,
+                vec!["Move again", "Continue on current base", "Stop run"],
+                "{standalone}"
+            );
+            assert_eq!(
+                standalone["ask"]["options"][0]["leaderCall"]["params"]["kind"], "move",
+                "{standalone}"
+            );
+            assert_eq!(
+                standalone["ask"]["options"][2]["leaderCall"]["params"]["kind"], "stop",
+                "{standalone}"
+            );
+            let relayed = run.serve_as(
+                &holder,
+                json!({"id":"move-relayed","op":"confirm","kind":"move","params":{"run":run.id},"reason":"Move onto the new base","capabilities":{"questions":false}}),
+                &[],
+            );
+            assert_eq!(relayed["ask"], standalone["ask"], "{relayed}");
+            assert!(
+                relayed["instruction"]
+                    .as_str()
+                    .unwrap()
+                    .contains("parent agent"),
+                "{relayed}"
+            );
+
+            // With an open handover, both confirm and rebase repeat the open handover
+            // instead of turning the verifier's owner action into a different choice.
+            let mut open = state.clone();
+            open["questions"] = json!([{"id":"handover-build","text":"The build needs a decision.","options":["retry","continue"]}]);
+            open["waiting_for"] = json!("owner");
+            std::fs::write(run.dir().join("state.json"), open.to_string()).unwrap();
+            let shown = run.serve_as(&holder, json!({"id":"shown","op":"next"}), &[]);
+            assert_eq!(shown["ask"]["id"], "handover-build", "{shown}");
+            for req in [
+                json!({"id":"move","op":"confirm","kind":"move","params":{"run":run.id},"reason":"Move onto the new base"}),
+                json!({"id":"rebase","op":"rebase"}),
+            ] {
+                let refused = run.serve_as(&holder, req, &[]);
+                assert_eq!(refused["refusal"]["code"], "move-verifier", "{refused}");
+                assert_eq!(refused["ask"], shown["ask"], "{refused}");
+                assert!(
+                    !refused["refusal"]["next"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Ask the owner"),
+                    "{refused}"
+                );
+                assert!(
+                    refused["confirmPrompt"].is_null() && refused["confirmPage"].is_null(),
+                    "{refused}"
+                );
+            }
+            assert_eq!(run.state()["questions"], open["questions"]);
+        }
     }
 
     // A rebase by hand: the run refuses and names the commit that puts the branch back.

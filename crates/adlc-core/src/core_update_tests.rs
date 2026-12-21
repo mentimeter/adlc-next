@@ -346,6 +346,99 @@ fn cancel_and_a_superseded_page_change_nothing() {
     let stale = f.click(&first, super::YES);
     assert_ne!(stale["ok"], json!(true), "{stale}");
     assert_eq!(f.installed(), "adlc-next 0.1.0");
+
+    // Follow the update-core vector from a holder with no question UI to its leader's page.
+    let vector = adlc_conformance::vectors::load("planning/owner-ask.jsonl")
+        .unwrap()
+        .into_iter()
+        .find(|case| case.id() == "owner-ask.confirm-update-core")
+        .unwrap();
+    let linked = f.engine().handle(&json!({"op":"tool-before","session":"holder","parentSession":null,"leaderSession":"owner","tool":"read","args":{"filePath":"README.md"}}));
+    assert_eq!(linked["ok"], true, "{linked}");
+    let started = f
+        .engine()
+        .handle(&json!({"op":"start","session":"holder","request":"Add a note"}));
+    assert_eq!(started["ok"], true, "{started}");
+    let run = started["run"].as_str().unwrap();
+
+    // The vector's empty params are not an executable update target. Use a committed local
+    // clone, the fixture's fake executable and fake cargo; never ask gh for a release.
+    let clone = testutil::temp_repo("core-update-leader-clone");
+    std::fs::write(clone.join("note.txt"), "synthetic\n").unwrap();
+    testutil::git(&clone, &["add", "note.txt"]).unwrap();
+    testutil::git(&clone, &["commit", "-qm", "Add note"]).unwrap();
+    let params = json!({"target":"local","path":clone.canonicalize().unwrap()});
+    let real_exe = std::env::current_exe().unwrap().canonicalize().unwrap();
+    assert_ne!(real_exe, f.exe);
+    assert_eq!(crate::update::running_exe().unwrap(), f.exe);
+    let real_before = crate::update::sha256_file(&real_exe).ok().unwrap();
+    let fake_before = std::fs::read(&f.exe).unwrap();
+    let gh_before = std::fs::read(f.fix.join("gh.log")).ok();
+    let kind = vector.get("confirmation")["kind"].as_str().unwrap();
+    let child = testutil::serve_once(
+        &f.engine(),
+        &json!({
+            "op":"confirm","session":"holder","kind":kind,"params":params,
+            "reason":"Confirm the action","capabilities":{"questions":false}
+        }),
+    );
+    assert_eq!(child["ok"], true, "{child}");
+    assert!(child.get("confirmPage").is_none(), "{child}");
+    assert_eq!(child["ask"]["options"][1]["label"], super::NO, "{child}");
+    let mut expected = vector.get("expect")["options"][1]["leaderCall"].clone();
+    assert_eq!(expected["params"]["run"], "$run");
+    assert_eq!(expected["params"]["kind"], "$kind");
+    assert_eq!(expected["params"]["params"], "$params");
+    expected["params"]["run"] = json!(run);
+    expected["params"]["kind"] = json!(kind);
+    expected["params"]["params"] = params.clone();
+    let mut leader_call = child["ask"]["options"][1]["leaderCall"].clone();
+    assert_eq!(leader_call, expected, "{}: {child}", vector.at());
+    let action = leader_call
+        .as_object_mut()
+        .unwrap()
+        .remove("action")
+        .unwrap();
+    leader_call["op"] = action;
+    leader_call["session"] = json!("owner");
+
+    // Empty vector params refuse before a page, rather than selecting an installed binary.
+    let mut invalid = leader_call.clone();
+    invalid["params"]["params"] = vector.get("confirmation")["params"].clone();
+    let refused = testutil::serve_once(&f.engine(), &invalid);
+    assert_eq!(refused["refusal"]["code"], "bad-request", "{refused}");
+    assert!(refused.get("confirmPage").is_none(), "{refused}");
+
+    let prompt = testutil::serve_once(&f.engine(), &leader_call);
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    assert_eq!(prompt["ask"]["confirmKind"], kind, "{prompt}");
+    assert!(prompt["forward"].is_string(), "{prompt}");
+    let text = shown(&prompt);
+    assert!(
+        text.contains(&format!("Executable: {}\n", f.exe.display())),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("Runs cargo: {}", f.fix.join("cargo").display())),
+        "{text}"
+    );
+    let cancelled = f.click(&prompt, super::NO);
+    assert_eq!(
+        cancelled["refusal"]["code"], "confirmation-cancelled",
+        "{cancelled}"
+    );
+    let replay = f.click(&prompt, super::NO);
+    assert_ne!(
+        replay["refusal"]["code"], "confirmation-cancelled",
+        "{replay}"
+    );
+    assert_eq!(std::fs::read(&f.exe).unwrap(), fake_before);
+    assert_eq!(
+        crate::update::sha256_file(&real_exe).ok().unwrap(),
+        real_before
+    );
+    assert_eq!(std::fs::read(f.fix.join("gh.log")).ok(), gh_before);
+    assert!(!f.fix.join("cargo.args").exists());
 }
 
 #[test]

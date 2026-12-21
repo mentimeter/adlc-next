@@ -60,6 +60,33 @@ fn setting(repo: &Repo) -> Value {
     json!({"kind":"setting","params":{"key":"approval.express","value":current},"reason":"Keep the setting"})
 }
 
+fn leader_confirmation_vector(kind: &str, run: &str) -> Value {
+    let file = "planning/owner-ask.jsonl";
+    let id = format!("owner-ask.confirm-{kind}");
+    let mut cases = adlc_conformance::vectors::load(file)
+        .unwrap()
+        .into_iter()
+        .filter(|case| case.id() == id);
+    let vector = cases.next().expect("missing confirmation vector");
+    assert!(cases.next().is_none(), "duplicate confirmation vector");
+    adlc_conformance::schema::check_vector(file, &vector.value).unwrap();
+    let confirmation = vector.get("confirmation");
+    assert_eq!(confirmation["kind"], kind);
+    let mut request = vector.get("expect")["options"][0]["leaderCall"].clone();
+    assert_eq!(request["action"], "confirm");
+    assert_eq!(request["kind"], "remote-run");
+    assert_eq!(request["params"]["action"], "confirm");
+    assert_eq!(request["params"]["run"], "$run");
+    assert_eq!(request["params"]["kind"], "$kind");
+    assert_eq!(request["params"]["params"], "$params");
+    request["params"]["run"] = json!(run);
+    request["params"]["kind"] = confirmation["kind"].clone();
+    request["params"]["params"] = confirmation["params"].clone();
+    request["op"] = request.as_object_mut().unwrap().remove("action").unwrap();
+    request["session"] = json!("leader");
+    request
+}
+
 fn ask(repo: &Repo, mut value: Value) -> Value {
     value["op"] = json!("confirm");
     value["session"] = json!("owner");
@@ -466,6 +493,178 @@ fn expiry_expired_page_refuses_and_does_not_stop() {
     assert_eq!(
         std::fs::read(state::run_dir(&repo.common_dir, &run).join("state.json")).unwrap(),
         before
+    );
+
+    // A leader's page is bound to that chat and to the child's current link.
+    let engine = Engine::new(repo.top.clone(), steps::stubs());
+    report_root(&engine, "leader");
+    let link = |leader: Value| {
+        engine.handle(&json!({
+            "op":"tool-before", "session":"owner", "parentSession":null,
+            "leaderSession":leader, "tool":"read", "args":{"filePath":"README.md"}
+        }))
+    };
+    assert_eq!(link(json!("leader"))["ok"], true);
+    let request = json!({"op":"confirm","session":"leader","kind":"stop","params":{"run":run},"reason":"Stop"});
+    let prompt = testutil::serve_once(&engine, &request);
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let answer = |session: &str, prompt: &Value| {
+        chat(
+            &repo,
+            &json!({
+                "session":session,"tool":"openchamber_render","input":prompt["confirmPage"],
+                "data":{"button":STOP},"nonces":[prompt["forward"]]
+            }),
+        )
+    };
+    assert_eq!(
+        answer("owner", &prompt)["refusal"]["code"],
+        "confirmation-session"
+    );
+    assert_eq!(link(Value::Null)["ok"], true);
+    assert_eq!(
+        answer("leader", &prompt)["refusal"]["code"],
+        "confirmation-session"
+    );
+    assert_eq!(
+        state::load(&repo.common_dir, &run).unwrap().status,
+        RunStatus::Open
+    );
+    assert_eq!(link(json!("leader"))["ok"], true);
+    report_root(&engine, "unrelated");
+    for (name, session, params, code) in [
+        (
+            "unrelated",
+            "unrelated",
+            json!({"run":run,"action":"confirm","kind":"stop","params":{}}),
+            "confirmation-session",
+        ),
+        (
+            "recursive",
+            "leader",
+            json!({"run":run,"action":"confirm","kind":"remote-run","params":{}}),
+            "bad-request",
+        ),
+        (
+            "wrong run",
+            "leader",
+            json!({"run":run,"action":"confirm","kind":"stop","params":{"run":"invalid"}}),
+            "bad-request",
+        ),
+        (
+            "unknown field",
+            "leader",
+            json!({"run":run,"action":"confirm","kind":"stop","params":{},"extra":true}),
+            "bad-request",
+        ),
+    ] {
+        let reply = engine.handle(&json!({"op":"confirm","session":session,"kind":"remote-run","params":params,"reason":"Stop"}));
+        assert_eq!(reply["refusal"]["code"], code, "{name}: {reply}");
+    }
+    // A runless kind still binds the leader, run and child worktree.
+    let settings = setting(&repo);
+    let setting_request = json!({"op":"confirm","session":"leader","kind":"remote-run",
+        "params":{"run":run,"action":"confirm","kind":"setting","params":settings["params"]},"reason":"Keep the setting"});
+    let setting_prompt = testutil::serve_once(&engine, &setting_request);
+    assert_eq!(setting_prompt["ok"], true, "{setting_prompt}");
+    let chosen = chat(
+        &repo,
+        &json!({"session":"leader","tool":"openchamber_render",
+        "input":setting_prompt["confirmPage"],"data":{"button":CHANGE},"nonces":[setting_prompt["forward"]]}),
+    );
+    assert_eq!(chosen["ok"], true, "{chosen}");
+    assert!(
+        chosen["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("continue"),
+        "{chosen}"
+    );
+    let request = json!({"op":"confirm","session":"leader","kind":"remote-run",
+        "params":{"run":run,"action":"confirm","kind":"stop","params":{}},"reason":"Stop"});
+    let prompt = testutil::serve_once(&engine, &request);
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let refused = engine.handle(&json!({"op":"confirm","session":"leader","kind":"remote-run","promptRefused":"A synthetic tool refusal"}));
+    assert_eq!(refused["promptRefused"], true, "{refused}");
+    assert_eq!(refused["ask"], prompt["ask"], "{refused}");
+    assert!(
+        !refused["instruction"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("words verbatim"),
+        "{refused}"
+    );
+    let relayed =
+        engine.handle(&json!({"op":"confirm","session":"leader","kind":"stop","reply":"yes"}));
+    assert_eq!(relayed["refusal"]["code"], "confirmation-kind", "{relayed}");
+    assert_eq!(
+        answer("owner", &prompt)["refusal"]["code"],
+        "confirmation-session"
+    );
+    assert_eq!(answer("leader", &prompt)["ok"], true);
+    assert_eq!(
+        state::load(&repo.common_dir, &run).unwrap().status,
+        RunStatus::Stopped
+    );
+    // A stopped run can also be archived through its leader's page.
+    let archive = testutil::serve_once(
+        &engine,
+        &json!({"op":"confirm","session":"leader","kind":"remote-run",
+        "params":{"run":run,"action":"confirm","kind":"archive","params":{}},"reason":"Archive"}),
+    );
+    assert_eq!(archive["ok"], true, "{archive}");
+    let archived = chat(
+        &repo,
+        &json!({"session":"leader","tool":"openchamber_render",
+        "input":archive["confirmPage"],"data":{"button":ARCHIVE},"nonces":[archive["forward"]]}),
+    );
+    assert_eq!(archived["ok"], true, "{archived}");
+    assert!(
+        repo.common_dir
+            .join("adlc-next/archive")
+            .join(&run)
+            .join("state")
+            .is_dir()
+    );
+
+    // Exercise the vector's requests and real page clicks in a fresh child run.
+    drop(_settings);
+    let (_vector_scratch, repo, run, _vector_settings) = fixture();
+    let engine = Engine::new(repo.top.clone(), steps::stubs());
+    report_root(&engine, "leader");
+    let linked = engine.handle(&json!({"op":"tool-before","session":"owner",
+        "parentSession":null,"leaderSession":"leader","tool":"read","args":{}}));
+    assert_eq!(linked["ok"], true, "{linked}");
+    for (kind, button) in [("setting", CHANGE), ("stop", STOP), ("archive", ARCHIVE)] {
+        let request = leader_confirmation_vector(kind, &run);
+        let prompt = testutil::serve_once(&engine, &request);
+        assert_eq!(prompt["ok"], true, "{kind}: {prompt}");
+        let denied = chat(
+            &repo,
+            &json!({"session":"owner","tool":"openchamber_render",
+            "input":prompt["confirmPage"],"data":{"button":button},"nonces":[prompt["forward"]]}),
+        );
+        assert_eq!(denied["ok"], false, "{kind}: {denied}");
+        let accepted = chat(
+            &repo,
+            &json!({"session":"leader","tool":"openchamber_render",
+            "input":prompt["confirmPage"],"data":{"button":button},"nonces":[prompt["forward"]]}),
+        );
+        assert_eq!(accepted["ok"], true, "{kind}: {accepted}");
+        if kind != "archive" {
+            let saved = state::load(&repo.common_dir, &run).unwrap();
+            assert_eq!(saved.session, "owner");
+            if kind == "stop" {
+                assert_eq!(saved.status, RunStatus::Stopped);
+            }
+        }
+    }
+    assert!(
+        repo.common_dir
+            .join("adlc-next/archive")
+            .join(&run)
+            .join("state")
+            .is_dir()
     );
 }
 

@@ -74,10 +74,22 @@ impl Engine {
         let notifications = notifier::Transition::before(&dir, &st, notify);
         let original = st.clone();
         let was_open = original.status == state::RunStatus::Open;
-        let answers_before = original.answers.len();
+        let answers_before: Vec<_> = original
+            .answers
+            .iter()
+            .filter(|answer| answer.question == question)
+            .cloned()
+            .collect();
         let mut obj = Map::new();
         obj.insert("question".into(), json!(question));
         obj.insert("text".into(), json!(text));
+        if !exact_page
+            && request["source"] == "remote-page"
+            && request["kind"] == crate::remote_run::KIND
+            && let Some(reply) = request.get("reply")
+        {
+            obj.insert("reply".into(), reply.clone());
+        }
         let result = if exact_page {
             let index = st
                 .questions
@@ -136,11 +148,16 @@ impl Engine {
             Err(refusal) => refusal.to_json(),
         };
         let saved_answer = |st: &RunState| {
-            st.answers.len() > answers_before
-                && st
-                    .answers
-                    .last()
-                    .is_some_and(|answer| answer.question == question)
+            let current: Vec<_> = st
+                .answers
+                .iter()
+                .filter(|answer| answer.question == question)
+                .cloned()
+                .collect();
+            current != answers_before
+                && current
+                    .iter()
+                    .any(|answer| answer.by == state::AnswerBy::Owner)
         };
         let recorded = result.is_ok() && saved_answer(&st);
         if let Err(error) = notifications.persist(repo, &dir, &mut st, request, &mut reply, None) {

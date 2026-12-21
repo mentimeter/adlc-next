@@ -367,13 +367,26 @@ impl Policy {
             return Ok(false);
         }
         let caller = checked_chain(common, session)?;
-        for identity in &caller {
-            if self.blocked.contains_key(identity) {
+        let mut pending = vec![session.to_owned()];
+        let mut visited = BTreeSet::new();
+        let mut admitted = false;
+        while let Some(identity) = pending.pop() {
+            if !visited.insert(identity.clone()) {
+                continue;
+            }
+            if self.blocked.contains_key(&identity) {
                 return Ok(true);
             }
-            if self.granted.contains(identity) || identity == &st.session {
-                return Ok(false);
+            if self.granted.contains(&identity) || identity == st.session {
+                admitted = true;
+                continue;
             }
+            pending.extend(state::ancestor_links(common, &identity).map_err(|error| {
+                policy_error(format!("Cannot read session ancestry: {error}."))
+            })?);
+        }
+        if admitted {
+            return Ok(false);
         }
         for (blocked, block) in &self.blocked {
             if checked_chain(common, blocked)?
@@ -414,29 +427,10 @@ impl Policy {
 
 /// Read the complete recorded chain, refusing invalid links, loops and excess depth.
 pub fn checked_chain(common: &Path, session: &str) -> Result<Vec<String>, Refusal> {
-    let mut current = session.to_owned();
-    let mut seen = BTreeSet::new();
-    let mut chain = Vec::new();
-    for _ in 0..=adlc_paths::decide::MAX_SESSION_DEPTH {
-        if !valid_session(&current) || !seen.insert(current.clone()) {
-            return Err(policy_error(
-                "The session ancestry is invalid or contains a loop.",
-            ));
-        }
-        chain.push(current.clone());
-        match state::parent_checked(common, &current) {
-            Ok(Some(parent)) => current = parent,
-            Ok(None) => return Ok(chain),
-            Err(error) => {
-                return Err(policy_error(format!(
-                    "Cannot read session ancestry: {error}."
-                )));
-            }
-        }
-    }
-    Err(policy_error(
-        "The session ancestry exceeds the depth limit.",
-    ))
+    state::checked_ancestors(session, &mut |current| {
+        state::ancestor_links(common, current)
+    })
+    .map_err(|error| policy_error(format!("Cannot read session ancestry: {error}.")))
 }
 
 pub fn related(common: &Path, st: &RunState, session: &str) -> Result<bool, Refusal> {

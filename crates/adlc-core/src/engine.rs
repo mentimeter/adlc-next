@@ -25,6 +25,7 @@ mod dispatch;
 mod done;
 pub(crate) mod handover;
 mod notifier;
+pub(crate) mod owner_ask;
 mod packet;
 mod remote;
 mod session_titles;
@@ -422,7 +423,9 @@ impl Engine {
 
     /// Answers one request. The reply has no `id`; the caller adds it.
     pub fn handle(&self, req: &Value) -> Value {
-        self.handle_with_budget(req, &mut |_| ())
+        let mut reply = self.handle_with_budget(req, &mut |_| ());
+        owner_ask::relay_for_request(&mut reply, req);
+        reply
     }
 
     pub(crate) fn handle_with_budget(
@@ -514,6 +517,65 @@ impl Engine {
                     Ok(reply) => reply,
                     Err(refusal) => refusal.to_json(),
                 };
+                // Early refusals (including confirm and start) can occur before dispatch has
+                // built a packet. Preserve an open owner question for an unambiguous run of
+                // this session, and otherwise attach an ask block for owner-text refusals.
+                // Skip non-interactive hooks and relayed approve/chat-stop (already logged).
+                if self.eval.is_none()
+                    && !matches!(
+                        req["op"].as_str(),
+                        Some(
+                            "approve"
+                                | "chat-stop"
+                                | "turn-ended"
+                                | "tool-before"
+                                | "tool-after"
+                                | "usage"
+                                | "undo"
+                        )
+                    )
+                    && owner_ask::needs_refusal_ask(&reply)
+                    && let Ok(repo) = git::discover(&self.cwd)
+                {
+                    let target = req["run"]
+                        .as_str()
+                        .or_else(|| req["params"]["run"].as_str());
+                    let runs: Vec<_> = req["session"]
+                        .as_str()
+                        .map(|session| {
+                            state::find_open_runs_of(&repo.common_dir, session)
+                                .into_iter()
+                                .filter(|st| target.is_none_or(|id| st.run == id))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if let [st] = runs.as_slice() {
+                        owner_ask::open_question_refusal(st, &mut reply, false);
+                    }
+                    if reply.get("ask").is_none() {
+                        let run_id = target
+                            .map(str::to_owned)
+                            .or_else(|| match runs.as_slice() {
+                                [st] if !st.eval => Some(st.run.clone()),
+                                _ => None,
+                            })
+                            .or_else(|| {
+                                let open: Vec<_> = state::open_runs(&repo.common_dir)
+                                    .into_iter()
+                                    .filter(|st| !st.eval && st.branch == repo.branch)
+                                    .collect();
+                                match open.as_slice() {
+                                    [st] => Some(st.run.clone()),
+                                    _ => None,
+                                }
+                            });
+                        owner_ask::owner_refusal(
+                            &mut reply,
+                            run_id.as_deref(),
+                            req["op"].as_str(),
+                        );
+                    }
+                }
                 let remote = crate::remote_decision::take_notices();
                 if !remote.is_empty() && reply.is_object() {
                     reply["remoteDecisions"] = Value::Array(remote);
@@ -521,6 +583,95 @@ impl Engine {
                 reply
             })
         }))
+    }
+
+    fn note_leader(
+        repo: &Repo,
+        obj: &Map<String, Value>,
+        session: &str,
+        hook: bool,
+    ) -> Result<(), Refusal> {
+        if !obj.contains_key("leaderSession") {
+            return Ok(());
+        }
+        if !state::valid_session_id(session) {
+            return Err(bad_request(
+                "Invalid session id.",
+                "Pass a valid session id and retry.",
+            ));
+        }
+        if hook && (obj.get("tool").and_then(Value::as_str).is_none() || !obj.contains_key("args"))
+        {
+            return Err(bad_request(
+                "A tool call needs `tool` and `args`.",
+                "Pass the tool name and its raw arguments.",
+            ));
+        }
+        if hook {
+            match obj.get("parentSession") {
+                None | Some(Value::Null) => {}
+                Some(Value::String(parent))
+                    if state::valid_session_id(parent) && parent != session => {}
+                _ => {
+                    return Err(bad_request(
+                        "Invalid `parentSession`.",
+                        "Pass a different valid parent session id or null.",
+                    ));
+                }
+            }
+        }
+        let leader = match obj.get("leaderSession") {
+            None => return Ok(()),
+            Some(Value::Null) if hook => {
+                return state::clear_leader(&repo.common_dir, session)
+                    .map_err(|error| state_io(&state::sessions_dir(&repo.common_dir), &error));
+            }
+            Some(Value::Null) => return Ok(()),
+            Some(Value::String(leader)) if state::valid_session_id(leader) && leader != session => {
+                leader
+            }
+            Some(_) => {
+                return Err(bad_request(
+                    "`leaderSession` must name a different session.",
+                    "Pass a valid leader session id or omit `leaderSession`.",
+                ));
+            }
+        };
+        let common = &repo.common_dir;
+        if !hook {
+            let known = state::leader_checked(common, session)
+                .map_err(|error| state_io(&state::sessions_dir(common), &error))?;
+            if known.as_deref() != Some(leader) {
+                return Err(bad_request(
+                    "The leader is not recorded for this session.",
+                    "Use the harness's recorded session ancestry, then retry.",
+                ));
+            }
+            return Ok(());
+        }
+        state::checked_ancestors(session, &mut |id| {
+            if id == session {
+                let parent = match obj.get("parentSession") {
+                    Some(Value::String(parent)) => Some(parent.clone()),
+                    _ => state::parent_checked(common, id)?,
+                };
+                let mut links: Vec<String> = parent.into_iter().collect();
+                if !links.contains(leader) {
+                    links.push(leader.clone());
+                }
+                Ok(links)
+            } else {
+                state::ancestor_links(common, id)
+            }
+        })
+        .map_err(|error| {
+            bad_request(
+                &format!("Invalid session ancestry: {error}."),
+                "Fix the harness session links and retry.",
+            )
+        })?;
+        state::record_leader(common, session, leader)
+            .map_err(|error| state_io(&state::sessions_dir(common), &error))
     }
 
     /// Answers a tool call from `session`. The run is found by session, not by
@@ -1632,7 +1783,7 @@ impl Engine {
     /// A recorded descendant of the run's main session, not the main session itself.
     fn is_run_subagent(st: &RunState, repo: &Repo, session: &str) -> bool {
         let root = st.root_session.as_deref().unwrap_or(&st.session);
-        session != root && state::is_self_or_ancestor(&repo.common_dir, session, root)
+        session != root && state::is_self_or_parent_ancestor(&repo.common_dir, session, root)
     }
 
     /// The `next` action after opening a handover question. A builder or planner subagent
@@ -1839,6 +1990,7 @@ impl Engine {
             ));
         };
         let checked = Self::check_answer_options(&st.questions[index], text).and_then(|chosen| {
+            crate::answer_choice::check_reply(&st.questions[index], text, owner_words)?;
             crate::advisory_step::check_answer(id, &chosen.text, owner_words)?;
             Ok(chosen)
         });
@@ -2697,25 +2849,23 @@ fn question_surface(st: &RunState, capability: &str) -> bool {
 /// description holds the option's effect on users, when the planner gave one, and the
 /// recommended option says why (contract 7.2, "Packet field: `questions`").
 pub(crate) fn question_options(q: &Question) -> Vec<Value> {
-    let mut options: Vec<&str> = q.options.iter().map(String::as_str).collect();
-    if options.is_empty()
-        && let Some(recommended) = q.recommended.as_deref()
-    {
-        options.push(recommended);
-    }
+    let ask = owner_ask::question(q);
     let tag = recommendation_tag(q);
-    options
+    ask["options"]
+        .as_array()
+        .expect("ask options")
         .iter()
         .enumerate()
-        .map(|(i, label)| {
-            let effect = q.effects.get(i).map(String::as_str);
+        .map(|(i, option)| {
+            let label = option["label"].as_str().expect("option label");
+            let effect = option["effect"].as_str();
             let n = i + 1;
-            let description = match (Some(*label) == q.recommended.as_deref(), effect) {
-                (true, Some(effect)) => match q.reason.as_deref() {
+            let description = match (option["recommended"] == true, effect) {
+                (true, Some(effect)) => match ask["reason"].as_str() {
                     Some(reason) => format!("Option {n}, {tag}: {effect} Why: {reason}"),
                     None => format!("Option {n}, {tag}: {effect}"),
                 },
-                (true, None) => match q.reason.as_deref() {
+                (true, None) => match ask["reason"].as_str() {
                     Some(reason) => format!("Option {n}, {tag}: {reason}"),
                     None => format!("Option {n}, {tag}"),
                 },
@@ -2773,7 +2923,8 @@ fn question_prompt(st: &RunState) -> Option<Value> {
 /// One entry of the OpenCode `question` tool for a planner question. A `multiple` question
 /// lets the owner pick more than one option.
 pub(crate) fn form_entry(q: &Question) -> Value {
-    json!({"question": q.text, "header": q.id, "options": question_options(q), "multiple": q.multiple})
+    let ask = owner_ask::question(q);
+    json!({"question": ask["text"], "header": ask["id"], "options": question_options(q), "multiple": ask["multiple"]})
 }
 
 /// The page field for a planner question: a `Choice` for a question with options, which
@@ -2843,7 +2994,8 @@ fn question_page(st: &RunState, repo: &Repo) -> Option<Value> {
     let mut lines = Vec::new();
     for (i, q) in st.questions.iter().filter(|q| !q.in_chat).enumerate() {
         let name = format!("q{}", i + 1);
-        let mut text = q.text.clone();
+        let ask = owner_ask::question(q);
+        let mut text = ask["text"].as_str().expect("ask text").to_owned();
         if let Some(recommended) = q.recommended.as_deref() {
             let tag = if recommended_is_reported_earlier(q) {
                 "Earlier answer the agent reported"
@@ -3086,11 +3238,16 @@ fn log_relay_approval(
     dir: &Path,
     request: &Value,
     result: Result<Value, Refusal>,
+    eval: bool,
 ) -> Result<Value, Refusal> {
-    let reply = result
+    let mut reply = result
         .as_ref()
         .cloned()
         .unwrap_or_else(|error| error.to_json());
+    if !eval && reply["ok"] == false {
+        let run = dir.file_name().and_then(|name| name.to_str());
+        owner_ask::owner_refusal(&mut reply, run, request["op"].as_str());
+    }
     let known = adlc_evidence::known_from_env();
     let known: Vec<_> = known.iter().map(|value| value.trim()).collect();
     let mut logged_request = scrub_relay_log(request, &known, false);
@@ -4600,6 +4757,112 @@ mod tests {
         assert_eq!(reply["step"], "custom");
         assert_eq!(reply["questions"][0]["id"], "D1");
         assert_eq!(ask(&e, "status", json!({}))["flail"]["count"], 0);
+        fn expand(value: &mut Value, kind: &str, params: &Value, run: &str) {
+            match value {
+                Value::String(s) if s == "$kind" => *value = json!(kind),
+                Value::String(s) if s == "$params" => *value = params.clone(),
+                Value::String(s) if s == "$run" => *value = json!(run),
+                Value::Array(items) => items
+                    .iter_mut()
+                    .for_each(|item| expand(item, kind, params, run)),
+                Value::Object(fields) => fields
+                    .values_mut()
+                    .for_each(|item| expand(item, kind, params, run)),
+                _ => {}
+            }
+        }
+        let run = "T-00000000000000000000000001";
+        for case in adlc_conformance::vectors::load("planning/owner-ask.jsonl")
+            .unwrap()
+            .into_iter()
+            .filter(|case| case.str("scenario") == "confirmation")
+        {
+            adlc_conformance::schema::check_vector("planning/owner-ask.jsonl", &case.value)
+                .unwrap();
+            let input = case.get("confirmation");
+            let kind = input["kind"].as_str().unwrap();
+            let params = &input["params"];
+            let mut expected = case.get("expect").clone();
+            expand(&mut expected, kind, params, run);
+            let mut block = owner_ask::confirmation(
+                kind,
+                params,
+                Some(run),
+                "Confirmation C-vector",
+                "Yes",
+                "No",
+                "Confirm the action",
+            );
+            if let Some(question) = input.get("agentQuestion") {
+                let question: Question = serde_json::from_value(question.clone()).unwrap();
+                owner_ask::agent_confirmation(&mut block, &question, run, None);
+            }
+            assert_eq!(block, expected, "{}", case.at());
+        }
+        let mut standalone = Refusal::new(
+            "move-verifier",
+            "The verifier is unavailable.",
+            "Ask the owner to change the verifier.",
+        )
+        .for_owner()
+        .to_json();
+        owner_ask::owner_refusal(&mut standalone, Some(run), Some("confirm"));
+        assert_eq!(standalone["ask"]["kind"], "refusal", "{standalone}");
+        assert_eq!(
+            standalone["ask"]["id"], "refusal-move-verifier",
+            "{standalone}"
+        );
+        assert_eq!(
+            standalone["ask"]["options"][0]["label"], "Move again",
+            "{standalone}"
+        );
+        assert_eq!(
+            standalone["ask"]["options"][0]["leaderCall"]["params"]["kind"], "move",
+            "{standalone}"
+        );
+        assert_eq!(
+            standalone["ask"]["options"][1]["label"], "Continue on current base",
+            "{standalone}"
+        );
+        assert!(
+            standalone["ask"]["options"][1].get("leaderCall").is_none(),
+            "{standalone}"
+        );
+        assert_eq!(
+            standalone["ask"]["options"][2]["label"], "Stop run",
+            "{standalone}"
+        );
+        assert_eq!(
+            standalone["ask"]["options"][2]["leaderCall"]["params"]["kind"], "stop",
+            "{standalone}"
+        );
+        st.waiting_for = WaitingFor::Owner;
+        st.questions = vec![Question {
+            id: "handover-build".into(),
+            text: "The build needs a decision.".into(),
+            options: vec!["retry".into(), "continue".into()],
+            ..Default::default()
+        }];
+        let mut refusal = Refusal::new(
+            "move-verifier",
+            "The verifier is unavailable.",
+            "Ask the owner to change the verifier.",
+        )
+        .to_json();
+        owner_ask::open_question_refusal(&st, &mut refusal, false);
+        assert_eq!(refusal["ask"]["text"], st.questions[0].text, "{refusal}");
+        assert_eq!(refusal["ask"]["options"][0]["label"], "retry", "{refusal}");
+        assert_eq!(
+            refusal["ask"]["options"][1]["label"], "continue",
+            "{refusal}"
+        );
+        assert!(
+            !refusal["refusal"]["next"]
+                .as_str()
+                .unwrap()
+                .contains("Ask the owner"),
+            "{refusal}"
+        );
     }
 
     #[test]
