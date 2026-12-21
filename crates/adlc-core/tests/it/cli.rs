@@ -1304,7 +1304,7 @@ esac
                 String::from_utf8_lossy(&output.stdout),
                 stderr(&output)
             );
-            assert!(!text.contains("[y/N]"), "{args:?}: {text}");
+            assert!(!text.contains("[Y/n]"), "{args:?}: {text}");
             let log = bed.log();
             assert!(log.contains(&logged), "{args:?}: {log}");
             match refusal {
@@ -1359,7 +1359,7 @@ esac
         let text = shown(&output);
         assert!(
             text.contains(&format!(
-                "Install adlc-next v{NEW_VERSION} into {}? [y/N]",
+                "Install adlc-next v{NEW_VERSION} into {}? [Y/n]",
                 bed.installed.canonicalize().unwrap().display()
             )),
             "{text}"
@@ -1488,10 +1488,14 @@ esac
     }
 
     #[test]
-    fn on_a_terminal_the_installed_release_installs_again_only_on_yes() {
+    fn on_a_terminal_the_installed_release_installs_again_on_yes_or_enter_but_not_on_no() {
         let version = env!("CARGO_PKG_VERSION");
         let tag = format!("v{version}");
-        for (name, input, again) in [("same-yes", "Y\n", true), ("same-enter", "\n", false)] {
+        for (name, input, again) in [
+            ("same-yes", "Y\n", true),
+            ("same-enter", "\n", true),
+            ("same-no", "n\n", false),
+        ] {
             let bed = Bed::new(name);
             let assets = bed.archive_release(version);
             bed.releases(&[(version, &assets)]);
@@ -1501,7 +1505,7 @@ esac
             let text = String::from_utf8_lossy(&output.stdout);
             assert!(
                 text.contains(&format!(
-                    "adlc-next {version} is already installed. Install it again? [y/N]"
+                    "adlc-next {version} is already installed. Install it again? [Y/n]"
                 )),
                 "{text}"
             );
@@ -1571,7 +1575,7 @@ esac
             };
             let text = shown(&output);
             assert_eq!(output.status.code(), Some(0), "{args:?}: {text}");
-            assert!(!text.contains("[y/N]"), "{args:?}: {text}");
+            assert!(!text.contains("[Y/n]"), "{args:?}: {text}");
             assert!(!text.contains("Nothing changed"), "{args:?}: {text}");
             assert!(bed.replaced(), "{args:?}: {text}");
             let log = bed.log();
@@ -1605,7 +1609,7 @@ esac
             let text = shown(&output);
             assert_eq!(output.status.code(), Some(0), "{args:?}: {text}");
             assert!(!text.contains("update-older"), "{args:?}: {text}");
-            assert!(!text.contains("[y/N]"), "{args:?}: {text}");
+            assert!(!text.contains("[Y/n]"), "{args:?}: {text}");
             assert!(bed.replaced(), "{args:?}: {text}");
             let log = bed.log();
             assert!(log.contains(&format!("--rev {COMMIT}")), "{args:?}: {log}");
@@ -1642,7 +1646,7 @@ esac
             let text = shown(&output);
             assert_eq!(output.status.code(), Some(1), "{args:?}: {text}");
             assert!(text.contains("update-older"), "{args:?}: {text}");
-            assert!(!text.contains("[y/N]"), "{args:?}: {text}");
+            assert!(!text.contains("[Y/n]"), "{args:?}: {text}");
             assert!(bed.unchanged(), "{args:?}: {text}");
             let log = bed.log();
             assert!(log.contains(logged), "{args:?}: {log}");
@@ -1660,7 +1664,7 @@ esac
         };
         let text = String::from_utf8_lossy(&output.stdout);
         assert!(
-            text.contains("Install adlc-next from branch main at 01234567 (2026-11-22 19:33 UTC)?\r\nThis builds code that may not be reviewed. [y/N]"),
+            text.contains("Install adlc-next from branch main at 01234567 (2026-11-22 19:33 UTC)?\r\nThis builds code that may not be reviewed. [Y/n]"),
             "{text}"
         );
         assert!(text.contains("Answer y or n."), "{text}");
@@ -1679,17 +1683,27 @@ esac
     }
 
     #[test]
-    fn on_a_terminal_no_or_enter_builds_nothing() {
-        for (name, input) in [("branch-no", "No\n"), ("branch-enter", "\n")] {
-            let bed = Bed::new(name);
-            let Some(output) = bed.run_on_terminal(&["update", "main"], input) else {
-                return;
-            };
-            let text = String::from_utf8_lossy(&output.stdout);
-            assert!(text.contains("Nothing changed."), "{text}");
-            assert!(!bed.log().contains("cargo install"), "{}", bed.log());
-            assert!(bed.unchanged());
-        }
+    fn on_a_terminal_no_builds_nothing() {
+        let bed = Bed::new("branch-no");
+        let Some(output) = bed.run_on_terminal(&["update", "main"], "No\n") else {
+            return;
+        };
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(text.contains("Nothing changed."), "{text}");
+        assert!(!bed.log().contains("cargo install"), "{}", bed.log());
+        assert!(bed.unchanged());
+    }
+
+    #[test]
+    fn on_a_terminal_enter_builds_the_branch() {
+        let bed = Bed::new("branch-enter");
+        let Some(output) = bed.run_on_terminal(&["update", "main"], "\n") else {
+            return;
+        };
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(!text.contains("Nothing changed."), "{text}");
+        assert!(bed.log().contains("cargo install"), "{}", bed.log());
+        assert!(bed.replaced(), "{text}");
     }
 }
 

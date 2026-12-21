@@ -7675,8 +7675,9 @@ The version line comes from the `stats` section only, so the same record always 
 - `ADLC`, then the build of the last entry of `cores`. A branch build names its commit: the line shows a link of its
   first 7 digits to this project's repository. A release names no commit: the line shows its version, such as
   `ADLC 0.1.0-alpha.6`.
-- Then, in brackets, the day in UTC that the last step of the section ended: the start of its last round plus its wall
-  time.
+- Then, in brackets, the day in UTC that the core was built: the `commitTime` of that same entry of `cores`. When the
+  entry has no `commitTime`, the day is the day that the last step of the section ended: the start of its last round
+  plus its wall time. So a reviewer sees an old core, not the day of the run.
 
 The core publishes the run report after the check of the open pull request passes. Then it writes the description again
 with the linked line, best effort: a failed write is the artifact record's `descriptionLink` `failed`. A later check
@@ -9265,7 +9266,7 @@ Linux. It reads releases and commits through `gh`, so it needs the GitHub sign-i
 - A build without a terminal prints the branch, the short commit and its time, and that it builds code that may not be
   reviewed. It has no time limit; the agent may run it in the background.
 - Update refuses when the program was started under a name other than `adlc-next`, such as a link.
-- The question for a release is `Install adlc-next <tag> into <path>? [y/N]`, with the yes-or-no rules of a branch
+- The question for a release is `Install adlc-next <tag> into <path>? [Y/n]`, with the yes-or-no rules of a branch
   build. The installed release asks its own question instead (below).
 - An argument that starts with `v` and a digit is a release tag. Any other argument names a branch.
 - "Newest" counts pre-releases. Drafts do not count.
@@ -9287,7 +9288,7 @@ Linux. It reads releases and commits through `gh`, so it needs the GitHub sign-i
 - Every yes-or-no question reads the answer from the controlling terminal, `/dev/tty`, not from stdin. Without a
   controlling terminal, the answer is no.
 - When the chosen release has the installed version and the installed binary has no build info, update asks
-  `adlc-next <version> is already installed. Install it again? [y/N]`, with the yes-or-no rules of a branch build.
+  `adlc-next <version> is already installed. Install it again? [Y/n]`, with the yes-or-no rules of a branch build.
   A build without build info, such as a local `cargo build`, looks like the release of its version, so a person can
   replace it with the release.
 - A release older than the running core installs on a terminal, after the yes. Without a terminal it refuses
@@ -9297,8 +9298,8 @@ Linux. It reads releases and commits through `gh`, so it needs the GitHub sign-i
 
 - Update reads the branch's commit, then asks on two lines:
   `Install adlc-next from branch <branch> at <short commit> (<time>)?` and
-  `This builds code that may not be reviewed. [y/N]`
-- `y`, `yes`, `n` and `no` count in any case. Enter and end of input mean no. Other input asks again.
+  `This builds code that may not be reviewed. [Y/n]`
+- `y`, `yes`, `n` and `no` count in any case. Enter means yes. End of input means no. Other input asks again.
 - On yes, `cargo install --locked --git <repository> --rev <commit> adlc-core` builds exactly that commit. A push
   after the answer changes nothing.
 - Without a terminal, update builds without the question. A build older than the running core refuses
@@ -9470,6 +9471,21 @@ another commit than the run's base. `start` then says so.
 - A core without a build commit, a build commit that the checkout does not hold, and an eval run get no notice.
 - A run never rebuilds or replaces its own core. Updating the core stays reserved for the owner (§8, "Updating the
   core"). The guard's denial of an agent's core update names the same way to a core for the run's base.
+
+#### A core older than the newest build of its source
+
+A core can be old without any repository saying so. `start` then warns once, in its reply's `notice`. The run still
+starts.
+
+- A release core compares its release's date with the newest release. A branch core compares its build commit's time
+  with the newest commit of main. A newer build of that source gives the notice.
+- The notice says "This core is from <day>; <target> is from <day>. Run adlc-next update <target> --yes in the shell."
+  `<target>` is `main` or the newest release's tag. The days are in UTC, such as `Dec 18`.
+- A core without a known date, such as a local build, and a failed or unavailable answer from GitHub give no notice.
+  An eval run gives none. A core with an empty `ADLC_NEXT_REPOS` gives none: it neither asks GitHub nor writes the
+  file below, because that value turns the personal state folder off.
+- The core asks GitHub, through `gh`, with a time limit of 3 seconds. It keeps the answer, or its failure, for one hour
+  in a file in the personal state folder, so a run start asks at most once an hour on a computer.
 
 #### Report a problem: `adlc-next report`
 
@@ -14128,7 +14144,7 @@ round. Both forms give the same totals. `stats_over_two_commits_groups_by_step_m
 - `usageStatus` is `not-recorded` (the run has no `usage.jsonl`, so the harness usage is unknown) or `unreadable` (the
   usage files cannot be read; each step has `usage: null`). The usage of every other section is recorded.
 - `cores` lists the core builds that ran the run, in order, each with `version` and `build` as in run state's
-  `writer` (§13, "The run's writer"). The core reads it from the `core-changed` lines of the log:
+  `writer` (§13, "The run's writer"), and with `commitTime` when the writer has one. The core reads it from the `core-changed` lines of the log:
   - Without such a line, the list holds only the build that takes the section. Else it starts with the `from` of
     the first line, and each line adds its `to`.
   - A build that took over in the run also has `step`, the step that was open, and `round`, the feedback round it
