@@ -129,20 +129,55 @@ pub(crate) fn current_base_failures(top: &Path, run: &str) -> Vec<adlc_evidence:
 pub(crate) fn base_failure_lines(top: &Path, run: &str) -> Vec<String> {
     current_base_failures(top, run)
         .iter()
-        .map(|record| {
-            let tests = adlc_packs::base_failures::test_lines(record, 10).join(", ");
-            let base = record.base.get(..7).unwrap_or(&record.base);
-            if record.step == "mutation" {
-                format!(
-                    "⚠️ Mutation did not complete: its test command fails without mutants, only in tests that fail the same way on the run base `{base}`: {tests}."
-                )
-            } else {
-                format!(
-                    "⚠️ Build failed, only in tests that fail the same way on the run base `{base}`: {tests}. The core ran the same command there and compared the failures. The gate stays red until a fix on the base branch reaches this change."
-                )
-            }
-        })
+        .map(base_failure_line)
         .collect()
+}
+
+/// The tests that the line of a failed step names inline. The others follow in a folded list.
+const INLINE_TESTS: usize = 10;
+/// The most tests of a failed step that the description lists. The evidence lists them all.
+const LISTED_TESTS: usize = 200;
+
+/// The ADLC block line of one failed step: the step, the run base commit and each failed test.
+/// After [`INLINE_TESTS`] tests, a folded list holds the rest, up to [`LISTED_TESTS`] in all.
+pub(crate) fn base_failure_line(record: &adlc_evidence::BaseFailures) -> String {
+    let all = adlc_packs::base_failures::all_tests(record);
+    let (inline, rest) = all.split_at(all.len().min(INLINE_TESTS));
+    let mut tests = inline.join(", ");
+    if !rest.is_empty() {
+        tests.push_str(&format!(" and {} more, listed below", rest.len()));
+    }
+    let base = record.base.get(..7).unwrap_or(&record.base);
+    let mut line = if record.step == "mutation" {
+        format!(
+            "⚠️ Mutation did not complete: its test command fails without mutants, only in tests that fail the same way on the run base `{base}`: {tests}."
+        )
+    } else {
+        format!(
+            "⚠️ Build failed, only in tests that fail the same way on the run base `{base}`: {tests}. The core ran the same command there and compared the failures. The gate stays red until a fix on the base branch reaches this change."
+        )
+    };
+    if !rest.is_empty() {
+        let listed = rest.len().min(LISTED_TESTS - INLINE_TESTS);
+        line.push_str(&format!(
+            "\n\n<details><summary>{} more failed tests of `{}`</summary>\n\n",
+            rest.len(),
+            record.step
+        ));
+        for test in &rest[..listed] {
+            line.push_str(&format!("- {test}\n"));
+        }
+        if listed < rest.len() {
+            line.push_str(&format!(
+                "- and {} more: the `{}` evidence of the `{}` statement lists every one.\n",
+                rest.len() - listed,
+                adlc_evidence::BASE_FAILURES_EVIDENCE,
+                record.step
+            ));
+        }
+        line.push_str("\n</details>");
+    }
+    line
 }
 
 /// The latest mutation result after the current base boundary, when mutation was off for it

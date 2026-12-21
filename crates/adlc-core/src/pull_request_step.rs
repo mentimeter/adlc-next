@@ -192,6 +192,32 @@ fn kept_as_built(dir: &std::path::Path, ids: &[String], checks: &[HeldCheck]) ->
     ids_known && checks_known
 }
 
+/// The refusal of a ready pull request while the run leaves a decision for the owner: a design
+/// change, a changed check, or a failed step whose tests fail the same way on the run base. The
+/// owner can keep the first two as built at a feedback round, never the last (contract §6,
+/// "Tests that fail the same way on the run base").
+fn ready_refusal(
+    dir: &Path,
+    number: u64,
+    draft: bool,
+    ids: &[String],
+    checks: &[HeldCheck],
+    on_base: bool,
+) -> Option<(String, String)> {
+    if draft {
+        return None;
+    }
+    let what = decisions_text(ids, checks, on_base)?;
+    (on_base || !kept_as_built(dir, ids, checks)).then(|| {
+        (
+            format!(
+                "Pull request {number} is ready for review, but the run leaves {what} for the owner to decide."
+            ),
+            format!("Run `gh pr ready {number} --undo` to keep it a draft, then call done."),
+        )
+    })
+}
+
 /// The open decisions in words: the design changes by id, then the held checks, then the
 /// failed steps whose tests fail the same way on the run base (contract §6, "Tests that fail
 /// the same way on the run base"). `None` when the run leaves none.
@@ -1193,20 +1219,10 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
         // A failed step whose tests fail the same way on the run base holds the draft too
         // (contract §6, "Tests that fail the same way on the run base").
         let on_base = !crate::statements::current_base_failures(ctx.top, ctx.run).is_empty();
-        if !pr.draft
-            && let Some(what) = decisions_text(&ids, &checks, on_base)
-            && (on_base || !kept_as_built(ctx.state_dir, &ids, &checks))
+        if let Some((message, next)) =
+            ready_refusal(ctx.state_dir, pr.number, pr.draft, &ids, &checks, on_base)
         {
-            return Ok(not_ready(
-                format!(
-                    "Pull request {} is ready for review, but the run leaves {what} for the owner to decide.",
-                    pr.number,
-                ),
-                format!(
-                    "Run `gh pr ready {} --undo` to keep it a draft, then call done.",
-                    pr.number
-                ),
-            ));
+            return Ok(not_ready(message, next));
         }
         // Retroactive mode: the personal setting or the owner's answer in planning says whether
         // the run keeps the description that the branch's authors wrote (contract §6,
@@ -1967,6 +1983,36 @@ mod tests {
             let text = instruction(&dir, "Open it.".into(), setting, &[], &[], false);
             assert!(text.contains("--body-file <body file>`. Never"), "{text}");
             assert!(text.ends_with(kept), "{text}");
+        }
+        // A failed step whose tests fail the same way on the run base always holds the draft:
+        // the owner cannot keep it as built, also when a feedback round knew the design change.
+        // Each row: the failure, whether the pull request is a draft, whether done refuses it.
+        let ids = ["R1".to_string()];
+        for (on_base, draft, refused) in [
+            (true, false, true),
+            (true, true, false),
+            (false, false, false),
+        ] {
+            let text = instruction(&dir, "Open it.".into(), false, &[], &[], on_base);
+            assert_eq!(
+                text.contains("Leave it as a draft")
+                    && text.contains("a failed step whose tests fail the same way on the run base")
+                    && !text.contains(kept),
+                on_base,
+                "{text}"
+            );
+            let refusal = ready_refusal(&dir, 7, draft, &ids, &[], on_base);
+            assert_eq!(refusal.is_some(), refused, "{on_base} {draft}: {refusal:?}");
+            if let Some((message, next)) = refusal {
+                assert!(
+                    message.contains("fail the same way on the run base"),
+                    "{message}"
+                );
+                assert_eq!(
+                    next,
+                    "Run `gh pr ready 7 --undo` to keep it a draft, then call done."
+                );
+            }
         }
     }
 

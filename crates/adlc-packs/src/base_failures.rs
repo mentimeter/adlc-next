@@ -389,15 +389,25 @@ pub(crate) fn save_mutation(run_dir: &Path, record: &BaseFailures) -> Result<(),
     save(run_dir, record)
 }
 
-/// The failed tests of a record, as `` `<target>` `<name>` `` lines, at most `limit`.
-pub fn test_lines(record: &BaseFailures, limit: usize) -> Vec<String> {
-    let mut lines: Vec<String> = record
+/// Each failed test of a record once, as `` `<name>` in `<target>` ``, in command order.
+pub fn all_tests(record: &BaseFailures) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for test in record
         .commands
         .iter()
         .flat_map(|command| command.tests.iter())
-        .map(|test| format!("`{}` in `{}`", test.name, test.target))
-        .collect();
-    lines.dedup();
+    {
+        let line = format!("`{}` in `{}`", test.name, test.target);
+        if !lines.contains(&line) {
+            lines.push(line);
+        }
+    }
+    lines
+}
+
+/// The failed tests of a record, as `` `<name>` in `<target>` `` lines, at most `limit`.
+pub fn test_lines(record: &BaseFailures, limit: usize) -> Vec<String> {
+    let mut lines = all_tests(record);
     let more = lines.len().saturating_sub(limit);
     lines.truncate(limit);
     if more > 0 {
