@@ -6,14 +6,16 @@
       "question": "What should Enter do at the branch-install question of adlc-next update?",
       "answer": "default to Yes; Enter installs.",
       "by": "context",
-      "specSection": "Done when"
+      "specSection": null,
+      "noChange": true
     },
     {
       "id": "D2",
       "question": "Which gaps does this run cover?",
       "answer": "all three (update default, old-core warning at run start, build date in the version line).",
       "by": "context",
-      "specSection": "Intent"
+      "specSection": null,
+      "noChange": true
     }
   ],
   "id": "T-01MAC4KH5K7NRFE2FA8KZASGF9",
