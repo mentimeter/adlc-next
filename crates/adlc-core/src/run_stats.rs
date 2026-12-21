@@ -177,14 +177,6 @@ pub(crate) mod read {
             .as_array()
             .map_or(1, |rounds| rounds.len() as u64)
     }
-
-    /// The usage status of a section. A slim section leaves out `recorded`.
-    pub(crate) fn usage_status(stats: &Value) -> &str {
-        match stats.get("usageStatus") {
-            None => "recorded",
-            Some(value) => value.as_str().unwrap_or("unreadable"),
-        }
-    }
 }
 
 /// The repeat plan approvals that the log records, each with its cause and paths.
@@ -701,11 +693,6 @@ pub(crate) fn count(value: u64) -> String {
     }
 }
 
-/// A cost cell: dollars, with the lower-bound mark when a part is unknown.
-fn usd_cell(value: f64, complete: bool) -> String {
-    crate::lower_bound::usd(value, complete).unwrap_or_else(|| "–".to_owned())
-}
-
 /// A sum with the mark of a value that is not known.
 #[derive(Default)]
 struct Sum {
@@ -732,48 +719,26 @@ struct Row {
     wall: Sum,
     owner: Sum,
     core: Sum,
-    input: Sum,
-    output: Sum,
-    cost: f64,
-    cost_partial: bool,
     has_usage: bool,
-    /// Input and output tokens of each named model.
+    /// Input and output tokens of each named model. They only pick the main model of the row.
     models: BTreeMap<String, u64>,
     unnamed: bool,
 }
 
 impl Row {
-    fn add(&mut self, step: &Value, status: &str) {
+    fn add(&mut self, step: &Value) {
         self.wall.add(step["wallMs"].as_u64());
         self.owner.add(read::owner_wait(step));
         self.core.add(step["coreMs"].as_u64());
-        // Without the harness usage, or with an unreadable file, the sums are partial.
-        if status != "recorded" {
-            self.input.partial = true;
-            self.output.partial = true;
-            self.cost_partial = true;
-        }
         let Some(entries) = step["usage"].as_array() else {
             return;
         };
         for entry in entries {
             self.has_usage = true;
-            let token = |kind: &&str| entry["tokens"][*kind].as_u64().unwrap_or(0);
-            let complete = read::tokens_complete(entry);
-            let sums: [(&mut Sum, &[&str]); 2] = [
-                (&mut self.input, &["input", "cacheRead", "cacheWrite"]),
-                (&mut self.output, &["output", "reasoning"]),
-            ];
-            let mut tokens = 0u64;
-            for (sum, kinds) in sums {
-                let value: u64 = kinds.iter().map(token).sum();
-                tokens = tokens.saturating_add(value);
-                sum.value = sum.value.saturating_add(value);
-                sum.partial |= !complete;
-            }
-            let (cost, cost_complete) = read::cost(entry);
-            self.cost += cost;
-            self.cost_partial |= !cost_complete;
+            let tokens: u64 = ["input", "cacheRead", "cacheWrite", "output", "reasoning"]
+                .iter()
+                .map(|kind| entry["tokens"][*kind].as_u64().unwrap_or(0))
+                .fold(0, u64::saturating_add);
             match read::alias(entry) {
                 Some(alias) => {
                     let used = self.models.entry(alias.to_owned()).or_default();
@@ -804,25 +769,17 @@ impl Row {
         }
     }
 
-    fn cells(&self) -> [String; 6] {
-        let time = [
+    fn cells(&self) -> [String; 4] {
+        let model = if self.has_usage {
+            self.main_model()
+        } else {
+            "–".to_owned()
+        };
+        [
             self.wall.show(duration),
             self.owner.show(duration),
             self.core.show(duration),
-        ];
-        let [wall, owner, core] = time;
-        if !self.has_usage {
-            let dash = || "–".to_owned();
-            return [wall, owner, core, dash(), dash(), dash()];
-        }
-        let model = self.main_model();
-        [
-            wall,
-            owner,
-            core,
             model,
-            format!("{} / {}", self.input.show(count), self.output.show(count)),
-            usd_cell(self.cost, !self.cost_partial),
         ]
     }
 }
@@ -845,8 +802,8 @@ fn total_time(stats: &Value) -> (Sum, Sum) {
     (wall, owner)
 }
 
-/// The line that sums up the run's time, such as `⏱️ Duration: 4h 09m (2h 41m machine, 1h 28m
-/// waiting for you)`. Machine time is the wall time less the owner wait. `None` when the
+/// The line that sums up the run's time, such as `⏱️ Duration: 2h 41m machine + 1h 28m waiting
+/// for you = 4h 09m total`. Machine time is the wall time less the owner wait. `None` when the
 /// section has no step. The text is plain: it holds no markup.
 pub(crate) fn duration_line(stats: &Value) -> Option<String> {
     let has_step = stats["steps"]
@@ -861,10 +818,10 @@ pub(crate) fn duration_line(stats: &Value) -> Option<String> {
         partial: wall.partial || owner.partial,
     };
     Some(format!(
-        "⏱️ Duration: {} ({} machine, {} waiting for you)",
-        wall.show(duration),
+        "⏱️ Duration: {} machine + {} waiting for you = {} total",
         machine.show(duration),
-        owner.show(duration)
+        owner.show(duration),
+        wall.show(duration)
     ))
 }
 
@@ -875,7 +832,6 @@ pub(crate) fn duration_line(stats: &Value) -> Option<String> {
 /// `stats` is the record's `stats` value. Its `slowSettings` are the settings that added work to
 /// the run.
 pub fn block(stats: &Value) -> String {
-    let status = read::usage_status(stats);
     let mut rows: BTreeMap<u64, Row> = BTreeMap::new();
     let mut total = Row::default();
     for step in stats["steps"].as_array().into_iter().flatten() {
@@ -889,14 +845,14 @@ pub fn block(stats: &Value) -> String {
         else {
             continue;
         };
-        rows.entry(phase).or_default().add(step, status);
-        total.add(step, status);
+        rows.entry(phase).or_default().add(step);
+        total.add(step);
     }
     let Some(line) = duration_line(stats).filter(|_| !rows.is_empty()) else {
         return added_html(stats);
     };
     let mut text = format!(
-        "<section><h2>⏱️ Run time</h2><p>{}</p><div class=\"table\"><table><thead><tr><th>Phase</th><th class=\"num\">Wall</th><th class=\"num\">Waiting for you</th><th class=\"num\">Core</th><th>Model</th><th class=\"num\">Tokens in / out</th><th class=\"num\">Cost</th></tr></thead><tbody>",
+        "<section><h2>⏱️ Run time</h2><p>{}</p><div class=\"table\"><table><thead><tr><th>Phase</th><th class=\"num\">Wall</th><th class=\"num\">Waiting for you</th><th class=\"num\">Core</th><th>Model</th></tr></thead><tbody>",
         escape(&line)
     );
     for (phase, row) in &rows {
@@ -907,21 +863,21 @@ pub fn block(stats: &Value) -> String {
                 || format!("P{phase}"),
                 |(number, name)| format!("P{number} {name}"),
             );
-        let [wall, owner, core, model, tokens, cost] = row.cells();
+        let [wall, owner, core, model] = row.cells();
         // The model cell is escaped already; the other cells hold marks such as `<1s`.
-        let [wall, owner, core, tokens, cost] =
-            [wall, owner, core, tokens, cost].map(|c| escape(&c));
+        let [wall, owner, core] = [wall, owner, core].map(|c| escape(&c));
         text.push_str(&format!(
-            "<tr><td>{}</td><td class=\"num\">{wall}</td><td class=\"num\">{owner}</td><td class=\"num\">{core}</td><td>{model}</td><td class=\"num\">{tokens}</td><td class=\"num\">{cost}</td></tr>",
+            "<tr><td>{}</td><td class=\"num\">{wall}</td><td class=\"num\">{owner}</td><td class=\"num\">{core}</td><td>{model}</td></tr>",
             escape(&label)
         ));
     }
     text.push_str("</tbody>");
     // With more than one phase, a total row sums each column. It names no model.
     if rows.len() > 1 {
-        let [wall, owner, core, _, tokens, cost] = total.cells().map(|c| escape(&c));
+        let [wall, owner, core, _] = total.cells();
+        let [wall, owner, core] = [wall, owner, core].map(|c| escape(&c));
         text.push_str(&format!(
-            "<tfoot><tr><td>Total</td><td class=\"num\">{wall}</td><td class=\"num\">{owner}</td><td class=\"num\">{core}</td><td></td><td class=\"num\">{tokens}</td><td class=\"num\">{cost}</td></tr></tfoot>"
+            "<tfoot><tr><td>Total</td><td class=\"num\">{wall}</td><td class=\"num\">{owner}</td><td class=\"num\">{core}</td><td></td></tr></tfoot>"
         ));
     }
     text.push_str("</table></div>");
@@ -1025,29 +981,21 @@ fn rounds_html(stats: &Value) -> String {
             })
             .collect();
         let source = escape(&one_line(round["source"].as_str().unwrap_or("–"), 40));
-        let cost = match round.get("costUsd") {
-            None => "–".to_owned(),
-            Some(_) => {
-                let (value, complete) = read::cost(round);
-                usd_cell(value, complete)
-            }
-        };
         rows.push_str(&format!(
-            "<tr><td class=\"num\">{}</td><td>{source}</td><td>{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td></tr>",
+            "<tr><td class=\"num\">{}</td><td>{source}</td><td>{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td></tr>",
             n(round, "round"),
             items.join(", "),
             n(round, "adopted"),
             escape(&wall.show(duration)),
             escape(&owner.show(duration)),
-            escape(&core.show(duration)),
-            escape(&cost)
+            escape(&core.show(duration))
         ));
     }
     if rows.is_empty() {
         return rows;
     }
     format!(
-        "<h3>Feedback rounds</h3><div class=\"table\"><table><thead><tr><th class=\"num\">Round</th><th>Source</th><th>Items</th><th class=\"num\">Adopted commits</th><th class=\"num\">Wall</th><th class=\"num\">Waiting for you</th><th class=\"num\">Core</th><th class=\"num\">Cost</th></tr></thead><tbody>{rows}</tbody></table></div>"
+        "<h3>Feedback rounds</h3><div class=\"table\"><table><thead><tr><th class=\"num\">Round</th><th>Source</th><th>Items</th><th class=\"num\">Adopted commits</th><th class=\"num\">Wall</th><th class=\"num\">Waiting for you</th><th class=\"num\">Core</th></tr></thead><tbody>{rows}</tbody></table></div>"
     )
 }
 

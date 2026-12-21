@@ -835,20 +835,22 @@ mod tests {
                 Some(&added),
                 true,
                 format!(
-                    "⏱️ Duration: 1m 00s (1m 00s machine, 0s waiting for you)\n\n{note}\n\n{title}\n- `trust-root-change`: .github/workflows/check\\_a.yml\n- `wide-change`\n"
+                    "⏱️ Duration: 1m 00s machine + 0s waiting for you = 1m 00s total\n\n{note}\n\n{title}\n- `trust-root-change`: .github/workflows/check\\_a.yml\n- `wide-change`\n"
                 ),
             ),
             (
                 "a busy machine",
                 Some(&stats),
                 true,
-                format!("⏱️ Duration: 1m 00s (1m 00s machine, 0s waiting for you)\n\n{note}\n"),
+                format!(
+                    "⏱️ Duration: 1m 00s machine + 0s waiting for you = 1m 00s total\n\n{note}\n"
+                ),
             ),
             (
                 "a quiet machine",
                 Some(&stats),
                 false,
-                "⏱️ Duration: 1m 00s (1m 00s machine, 0s waiting for you)\n".to_owned(),
+                "⏱️ Duration: 1m 00s machine + 0s waiting for you = 1m 00s total\n".to_owned(),
             ),
             (
                 "a busy machine and no step",
