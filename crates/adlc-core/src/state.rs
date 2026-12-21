@@ -679,6 +679,20 @@ pub struct RunState {
     /// Replies saved with their effects, until their log entry is durable.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) pending_turns: BTreeMap<String, Vec<PendingTurn>>,
+    /// The last derived size observed for owner notices.
+    #[serde(
+        default,
+        rename = "observedSize",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub observed_size: Option<String>,
+    /// Size changes waiting for a packet to the main agent.
+    #[serde(
+        default,
+        rename = "pendingSizes",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub pending_sizes: Vec<String>,
     /// The signal engine's original diff boundaries, independent of signals.json.
     #[serde(default)]
     pub signal_base: Option<SignalBase>,
@@ -2140,6 +2154,8 @@ pub(crate) mod tests {
             turn_wakes: BTreeMap::new(),
             stop_repeats: BTreeMap::new(),
             pending_turns: BTreeMap::new(),
+            observed_size: None,
+            pending_sizes: Vec::new(),
             signal_base: None,
             minimal_head: None,
             minimal_head_advanced: false,
@@ -2350,6 +2366,49 @@ pub(crate) mod tests {
         let loaded = load(&common, &state.run).unwrap();
         assert_eq!(loaded.previous_signals_sha256, None);
         assert_eq!(loaded.signals_sha256, Some(hex(new)));
+
+        // A child can change the size before the main agent receives the next packet.
+        let mut state = loaded;
+        for (size, relay, expected) in [
+            (
+                "small",
+                true,
+                vec!["Size: minimal — no plan or build is needed."],
+            ),
+            ("minimal", true, vec![]),
+            ("bounded", false, vec![]),
+            ("standard", false, vec![]),
+            (
+                "standard",
+                true,
+                vec![
+                    "Size: bounded — requires a plan and security review, without premortem or a failing test first.",
+                    "Size: standard — requires a plan, person approval, and security review.",
+                ],
+            ),
+            ("standard", true, vec![]),
+            (
+                "deep",
+                true,
+                vec![
+                    "Size: deep — requires a plan, person approval, security review, and deeper checks.",
+                ],
+            ),
+        ] {
+            let signals =
+                json!({"base":null,"signals":[],"steps":[],"notRun":[],"reviewers":[],"size":size});
+            std::fs::write(dir.join("signals.json"), signals.to_string()).unwrap();
+            let mut reply = json!({"instruction":"Continue."});
+            crate::engine::size_notice::update(&dir, &mut state, &mut reply, relay).unwrap();
+            assert_eq!(
+                reply.get("sizeNotices").cloned().unwrap_or(json!([])),
+                json!(expected),
+                "{size}: {reply}"
+            );
+            assert!(reply.get("questions").is_none(), "{size}: {reply}");
+            save_atomic(&dir, &state).unwrap();
+            state = load(&common, &state.run).unwrap();
+        }
     }
 
     #[test]

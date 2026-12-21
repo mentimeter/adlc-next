@@ -32,7 +32,7 @@ pub struct RunSignals {
     pub signals: SignalSet,
     #[serde(flatten)]
     pub derived: RunSteps,
-    /// A new run may choose a provisional size once, when its plan is ready.
+    /// A provisional bounded run must check its scope when its plan is ready.
     #[serde(default, skip_serializing_if = "is_false")]
     pub bounded_pending: bool,
     /// Who answered the start judgment: `model` (a provider) or `harness` (an agent the run controls).
@@ -201,7 +201,10 @@ fn bounded_scope(top: &Path, base: Option<&str>, paths: &[String], rules: &RepoR
         paths,
         rules,
         &is_test,
-        |diff| adlc_signals::manifests(top, base, diff),
+        |diff| {
+            adlc_signals::mark_generated(top, base, diff);
+            adlc_signals::manifests(top, base, diff)
+        },
         |path| {
             !top.join(path).is_dir()
                 && !{
@@ -232,10 +235,12 @@ fn bounded_diff(
     adlc_signals::mark_generated(top, base, &mut diff);
     let manifests = adlc_signals::manifests(top, base, &diff);
     let is_test = test_path_matcher()?;
-    let counts = adlc_signals::wide_counts(&diff, rules, &is_test, manifests.as_ref());
-    Ok(counts.modules == Some(1)
-        && counts.lines <= 30
-        && adlc_signals::wide_signals(&diff, rules, &is_test, manifests.as_ref()).is_empty())
+    Ok(adlc_signals::steps::bounded_diff(
+        &diff,
+        rules,
+        &is_test,
+        manifests.as_ref(),
+    ))
 }
 
 fn test_packs() -> Result<&'static [adlc_packs::manifest::Pack], Refusal> {
@@ -530,6 +535,16 @@ pub(crate) fn check_existing_tests(
             derived.size = bounded.size;
             derived.steps = bounded.steps;
         }
+        if adlc_signals::steps::size_rank(&derived.size)
+            < adlc_signals::steps::size_rank(&run.derived.size)
+        {
+            derived = adlc_signals::steps::derive_at_least(
+                &run.signals,
+                &available(table, mode, &st.overrides)?,
+                false,
+                &run.derived.size,
+            );
+        }
         derived.steps =
             adlc_signals::steps::reschedule(&run.derived.steps, st.open, &derived.steps);
         run.derived = derived;
@@ -681,7 +696,10 @@ fn verified(
 ) -> Result<RunSignals, Refusal> {
     crate::saved_names::check(top, dir, st)?;
     let bytes = std::fs::read(dir.join("signals.json")).map_err(failure)?;
-    let run = serde_json::from_slice(&bytes).map_err(failure)?;
+    let run: RunSignals = serde_json::from_slice(&bytes).map_err(failure)?;
+    if adlc_signals::steps::size_rank(&run.derived.size).is_none() {
+        return Err(failure("unknown run size"));
+    }
     checked_base(dir, st, &run)?;
     let digest = adlc_evidence::lower_hex(&Sha256::digest(&bytes));
     if st.signals_sha256.is_none() {
@@ -980,6 +998,22 @@ fn checked_base<'a>(
         ));
     }
     Ok(base)
+}
+
+/// The protected size that the closing statement records.
+pub(crate) fn closing_size(
+    top: &Path,
+    dir: &Path,
+    st: &RunState,
+    table: &StepTable,
+) -> Result<Option<String>, Refusal> {
+    if !table.signal_driven() {
+        return Ok(None);
+    }
+    let run = verified(top, dir, st, &table.ids())?;
+    let requirements = adlc_signals::steps::size_requirements(&run.derived.size)
+        .ok_or_else(|| failure("unknown run size"))?;
+    Ok(Some(requirements.size.to_owned()))
 }
 
 pub fn check_state(
@@ -1807,7 +1841,6 @@ fn derive_run_steps(
         };
         derived.steps.insert(approval, "plan-approval".into());
     }
-    derived.reviewers = adlc_review::reviewers::select(signals);
     Ok(derived)
 }
 
@@ -2185,7 +2218,17 @@ pub(crate) fn start(
         request,
         Source::Request,
     )?);
-    let derived = derive_run_steps(&signals, table, mode, &st.overrides)?;
+    let mut derived = derive_run_steps(&signals, table, mode, &st.overrides)?;
+    let bounded_pending = st.retroactive.is_none()
+        && mode.is_none()
+        && adlc_signals::steps::bounded_signals(&signals);
+    if bounded_pending {
+        derived = adlc_signals::steps::derive_bounded(
+            &signals,
+            &available(table, mode, &st.overrides)?,
+            true,
+        );
+    }
     if mode.is_some() && derived.steps.iter().any(|step| step == "minimal") {
         return Err(Refusal::new(
             "eval-minimal",
@@ -2207,7 +2250,7 @@ pub(crate) fn start(
         start_head,
         signals,
         derived,
-        bounded_pending: st.retroactive.is_none(),
+        bounded_pending,
         judge: ((judge_request || judge_diff) && harness.is_none())
             .then(|| UNAVAILABLE_JUDGE.to_string()),
         start_judge,
@@ -3592,7 +3635,7 @@ pub(crate) fn after_with_eval(
             .map_err(|e| Refusal::new("evidence", e.message, e.next))?,
     );
     let mut derived = derive_run_steps(&run.signals, table, mode, &st.overrides)?;
-    let candidate = (step == "plan" && run.bounded_pending) || run.derived.size == "bounded";
+    let candidate = run.derived.size == "bounded";
     let plan_ungated = mode.is_none()
         && question_ids.is_empty()
         && !retracted_now(&run)
@@ -3638,6 +3681,16 @@ pub(crate) fn after_with_eval(
     }
     if step == "plan" {
         run.bounded_pending = false;
+    }
+    if adlc_signals::steps::size_rank(&derived.size)
+        < adlc_signals::steps::size_rank(&run.derived.size)
+    {
+        derived = adlc_signals::steps::derive_at_least(
+            &run.signals,
+            &available(table, mode, &st.overrides)?,
+            false,
+            &run.derived.size,
+        );
     }
     // A run that planned keeps `plan` and `build` when retractions leave it no signal. It never
     // falls back to `minimal` (contract §5, "Retracting a judgment signal").
@@ -3728,7 +3781,11 @@ pub(crate) fn after_with_eval(
     }
     run.derived.not_run = derived.not_run;
     run.derived.reviewers = derived.reviewers;
-    run.derived.size = derived.size;
+    if adlc_signals::steps::size_rank(&derived.size)
+        >= adlc_signals::steps::size_rank(&run.derived.size)
+    {
+        run.derived.size = derived.size;
+    }
     // The gate recomputes signals and unions them with statement signals. Ticket
     // fields describe planning; live requirements stay in signals.json after it.
     // A later approval must not refresh a ticket already used by checked steps,
@@ -4047,6 +4104,7 @@ mod existing_test_change_tests {
             base_links: vec![],
             base_rule_imports: vec![],
             base_paths: None,
+            generated_rename_sources: Default::default(),
             files: vec![FileChange {
                 path: path.into(),
                 status: Status::Modified,

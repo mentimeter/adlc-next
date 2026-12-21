@@ -1043,6 +1043,7 @@ pub(crate) fn render_for(top: &Path, dir: &Path, commit: &str) -> Option<String>
         handle.as_deref(),
         commit_url.as_deref(),
         pull.as_ref().map(|(number, url)| (*number, url.as_str())),
+        super::run_report::current_size(dir),
         link,
     ))
 }
@@ -1054,6 +1055,7 @@ pub(crate) fn render(
     handle: Option<&str>,
     commit_url: Option<&str>,
     pull: Option<(u64, &str)>,
+    size: Option<&str>,
     link: impl Fn(&str, u64, u64) -> Option<String>,
 ) -> String {
     let known = adlc_evidence::known_from_env();
@@ -1186,9 +1188,10 @@ pub(crate) fn render(
     let pull_link = pull.map_or_else(String::new, |(number, url)| {
         format!(" · <a href=\"{}\">Pull request #{number}</a>", e(url))
     });
+    let size = size.map_or_else(String::new, |size| format!(" · Size: {}", e(size)));
     let _ = write!(
         out,
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title}</title><style>{STYLE}{LAYOUT}</style></head><body><main><header><p class=\"kicker\">Architecture tour</p><h1>{title}</h1><p class=\"meta\">Commit {commit_link}{pull_link}</p><p class=\"lead\">{}</p><p class=\"ai\"><strong>Model-written explanation.</strong> The core checked paths and lines and drew the picture. It did not verify the claims. The run report, when published, holds recorded facts.</p></header>",
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title}</title><style>{STYLE}{LAYOUT}</style></head><body><main><header><p class=\"kicker\">Architecture tour</p><h1>{title}</h1><p class=\"meta\">Commit {commit_link}{pull_link}{size}</p><p class=\"lead\">{}</p><p class=\"ai\"><strong>Model-written explanation.</strong> The core checked paths and lines and drew the picture. It did not verify the claims. The run report, when published, holds recorded facts.</p></header>",
         e(&s(&graph["summary"]))
     );
     let _ = write!(
@@ -1604,6 +1607,7 @@ mod tests {
             Some("ABC-12"),
             Some(&commit_url),
             Some((7, "https://github.com/example/project/pull/7")),
+            Some("bounded"),
             |path, s, e| {
                 Some(format!(
                     "https://github.com/example/project/blob/{sha}/{path}#L{s}-L{e}"
@@ -1654,7 +1658,7 @@ mod tests {
         small["flows"] = json!([]);
         small["couplingNotes"] = json!([]);
         small["stops"] = json!([]);
-        let plain = render(&small, &sha, None, None, None, |_, _, _| None);
+        let plain = render(&small, &sha, None, None, None, None, |_, _, _| None);
         for absent in [
             "Code tour",
             "Flow details",
@@ -1664,7 +1668,7 @@ mod tests {
         ] {
             assert!(!plain.contains(absent), "unexpected {absent}");
         }
-        let plain_stop = render(&graph(), &sha, None, None, None, |_, _, _| None);
+        let plain_stop = render(&graph(), &sha, None, None, None, None, |_, _, _| None);
         assert!(plain_stop.contains("<code>src/drawer.ts:3-9</code>"));
         assert!(!plain_stop.contains("href="));
         for (state, label) in [("before", "gone"), ("after", "added"), ("both", "kept")] {
@@ -1672,7 +1676,7 @@ mod tests {
             looping["flows"] = json!([
                 {"from": "stage", "to": "stage", "label": "retry", "state": state}
             ]);
-            let page = render(&looping, &sha, None, None, None, |_, _, _| None);
+            let page = render(&looping, &sha, None, None, None, None, |_, _, _| None);
             assert!(page.contains(&format!("class=\"flow {state}\"><path")));
             assert!(page.contains(&format!("retry <span class=\"badge\">{label}</span>")));
         }
@@ -1720,6 +1724,10 @@ mod tests {
         write("src/a.rs", "fn a() { b() }\n");
         write("src/b.rs", "pub fn b() {}\n");
         write("notes.md", "# Notes\nNew text.\n");
+        write(
+            ".adlc/changes/T-0000000000000000000000000A/ticket.json",
+            r#"{"title":"Synthetic change","scope":["."],"size":"minimal","signals":[]}"#,
+        );
         commit("Synthetic build");
         let personal = repo.join(".git/personal-settings.json");
         std::fs::write(&personal, r#"{"pullRequest":{"artifacts":"every"}}"#).unwrap();
@@ -1780,6 +1788,58 @@ mod tests {
             assert!(html.contains(&format!("/blob/{sha}/notes.md?plain=1#L2-L2")));
             assert_eq!(html.contains(&format!("href=\"{url}\"")), linked);
         }
+        // The live derived size wins over the sealed ticket on every output surface.
+        // Missing, malformed and unknown older records do not invent a size.
+        for (saved, expected) in [
+            (Some("minimal"), Some("minimal")),
+            (Some("bounded"), Some("bounded")),
+            (Some("standard"), Some("standard")),
+            (Some("deep"), Some("deep")),
+            (Some("small"), Some("minimal")),
+            (Some("unknown"), None),
+            (Some("malformed"), None),
+            (None, None),
+        ] {
+            match saved {
+                Some("malformed") => std::fs::write(dir.join("signals.json"), "not json").unwrap(),
+                Some(size) => std::fs::write(
+                    dir.join("signals.json"),
+                    json!({"base":null,"signals":[],"steps":[],"notRun":[],"reviewers":[],"size":size}).to_string(),
+                )
+                .unwrap(),
+                None => std::fs::remove_file(dir.join("signals.json")).unwrap(),
+            }
+            let mut report = super::super::run_report::Report::read(&repo, &dir, ctx.run, sha);
+            assert_eq!(report.title, "Synthetic change");
+            let summary = report.render();
+            report.detail = true;
+            let detail = report.render();
+            let tour = render_for(&repo, &dir, sha).unwrap();
+            let body = super::super::guide::body_with_footer(
+                &repo,
+                &dir,
+                ctx.run,
+                Some(sha),
+                "Synthetic change.\n",
+                false,
+                &[],
+                None,
+            )
+            .unwrap();
+            for size in ["minimal", "bounded", "standard", "deep"] {
+                let line = format!("Size: {size}");
+                let stat = format!("<span>Size</span><strong>{size}</strong>");
+                assert_eq!(summary.contains(&line), expected == Some(size), "{saved:?}");
+                assert_eq!(detail.contains(&stat), expected == Some(size), "{saved:?}");
+                assert_eq!(tour.contains(&line), expected == Some(size), "{saved:?}");
+                assert_eq!(
+                    body.lines().any(|item| item == line),
+                    expected == Some(size),
+                    "{saved:?}"
+                );
+            }
+        }
+        assert!(super::super::run_report::current_size(&dir).is_none());
         std::fs::remove_file(dir.join("pull-request.json")).unwrap();
         // Review adds a commit that keeps the tree: the kept tour still covers it.
         commit("Synthetic review, no change");

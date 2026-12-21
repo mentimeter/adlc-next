@@ -29,6 +29,7 @@ fn signals(files: Vec<FileChange>) -> SignalSet {
         base_links: vec![],
         base_rule_imports: vec![],
         base_paths: None,
+        generated_rename_sources: Default::default(),
     };
     let mut signals = SignalSet::default();
     signals.merge(diff_rules(&diff, &RepoRules::default()).raised);

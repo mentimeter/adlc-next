@@ -36,23 +36,39 @@ fn required_steps(
     required_steps_for(signals, ticket, existing, false)
 }
 
+#[cfg(test)]
 fn required_steps_for(
     signals: &SignalSet,
     ticket: &Value,
     existing: bool,
     bounded: bool,
 ) -> Result<Vec<String>, Error> {
+    required_steps_for_size(signals, ticket, existing, bounded, Some("minimal"))
+}
+
+fn required_steps_for_size(
+    signals: &SignalSet,
+    ticket: &Value,
+    existing: bool,
+    bounded: bool,
+    size: Option<&str>,
+) -> Result<Vec<String>, Error> {
     // This is necessary, not sufficient: `bounded` also comes from the trusted diff and history.
     let bounded = bounded
         && ticket["size"] == "bounded"
         && ticket["tests"]["required"] == false
         && ticket["tests"]["skipReason"] == "bounded change";
-    let mut required: Vec<_> =
-        adlc_signals::steps::derive_bounded(signals, adlc_signals::steps::ORDER, bounded)
-            .steps
-            .into_iter()
-            .filter(|step| statement_kind(step) && !RECORDED_ONLY.contains(&step.as_str()))
-            .collect();
+    let derived = match size {
+        Some(size) => {
+            adlc_signals::steps::derive_at_least(signals, adlc_signals::steps::ORDER, bounded, size)
+        }
+        None => adlc_signals::steps::derive_legacy(signals, adlc_signals::steps::ORDER),
+    };
+    let mut required: Vec<_> = derived
+        .steps
+        .into_iter()
+        .filter(|step| statement_kind(step) && !RECORDED_ONLY.contains(&step.as_str()))
+        .collect();
     let steps: Vec<&str> = ticket["steps"]
         .as_array()
         .into_iter()
@@ -216,6 +232,17 @@ fn approved_before(statement: &Statement, since: &str) -> bool {
         && statement.predicate.time.as_str() < since
 }
 
+fn parse_run_size(bytes: &[u8]) -> Option<String> {
+    let record: Value = serde_json::from_slice(bytes).ok()?;
+    let object = record.as_object()?;
+    let size = object.get("size")?.as_str()?;
+    (object.len() == 2
+        && object.get("schema")?.as_str()? == adlc_signals::steps::RUN_SIZE_SCHEMA
+        && size != "small"
+        && adlc_signals::steps::size_rank(size).is_some())
+    .then(|| size.to_owned())
+}
+
 /// The signals that the gate computes from the diff alone, without a model call.
 pub(crate) fn diff_signals(
     view: &git::View,
@@ -352,7 +379,10 @@ fn bounded_ticket_scope(
         &paths,
         rules,
         is_test,
-        |diff| adlc_signals::manifests(top, base, diff),
+        |diff| {
+            adlc_signals::mark_generated(top, base, diff);
+            adlc_signals::manifests(top, base, diff)
+        },
         |path| scope_tree_file(top, base, head, path),
     )
 }
@@ -400,7 +430,7 @@ fn bounded_history(
             let manifests = adlc_signals::manifests(top, base, &diff);
             let counts =
                 adlc_signals::wide_counts(&diff, &policy.rules, is_test, manifests.as_ref());
-            if counts.lines > 30
+            if counts.lines > adlc_signals::steps::BOUNDED_MAX_LINES
                 || counts.modules.is_none_or(|modules| modules > 1)
                 || !adlc_signals::wide_signals(&diff, &policy.rules, is_test, manifests.as_ref())
                     .is_empty()
@@ -423,6 +453,48 @@ fn bounded_history(
             }]);
             adlc_signals::steps::bounded_signals(&historical)
         })
+}
+
+/// Later smaller diffs cannot erase a deep requirement from a checked tree.
+fn historical_deep(
+    top: &Path,
+    base: &str,
+    statements: &[Statement],
+    policy: &BasePolicy,
+    is_test: &dyn Fn(&str) -> bool,
+) -> Option<bool> {
+    let mut deep = false;
+    for statement in statements
+        .iter()
+        .filter(|s| bounded_history_step(&s.predicate.step))
+    {
+        let commit = statement
+            .subject
+            .iter()
+            .find(|s| s.name == "change")?
+            .digest
+            .git_commit
+            .as_str();
+        let mut diff = adlc_signals::diff_between(top, base, commit).ok()?;
+        adlc_signals::mark_generated(top, base, &mut diff);
+        let manifests = adlc_signals::manifests(top, base, &diff);
+        let outcome = adlc_signals::diff_rules(&diff, &policy.rules);
+        let mut signals = SignalSet::default();
+        signals.merge(outcome.raised);
+        signals.merge(outcome.undecided.into_iter().map(|signal| Signal {
+            id: signal.id,
+            from: Source::Diff,
+            reason: "Uncertain historical diff".into(),
+        }));
+        signals.merge(adlc_signals::wide_signals(
+            &diff,
+            &policy.rules,
+            is_test,
+            manifests.as_ref(),
+        ));
+        deep |= adlc_signals::steps::derive(&signals, adlc_signals::steps::ORDER).size == "deep";
+    }
+    Some(deep)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -519,7 +591,8 @@ pub(crate) fn check(
         .as_ref()
         .and_then(|base| adlc_signals::manifests(top, base, diff));
     let wide_test = |path: &str| packs.iter().any(|p| p.is_test(path));
-    let counts = adlc_signals::wide_counts(diff, &policy.rules, &wide_test, manifests.as_ref());
+    let diff_bounded =
+        adlc_signals::steps::bounded_diff(diff, &policy.rules, &wide_test, manifests.as_ref());
     let plan_ungated = git::file(top, head, &format!(".adlc/changes/{folder}/spec.md"))
         .ok()
         .flatten()
@@ -530,8 +603,7 @@ pub(crate) fn check(
             covered.changed_tests.is_none() && covered.outside_states.is_none()
         });
     let bounded = plan_ungated
-        && counts.modules == Some(1)
-        && counts.lines <= 30
+        && diff_bounded
         && merge.as_ref().is_some_and(|base| {
             bounded_ticket_scope(top, base, head, ticket, &policy.rules, &wide_test)
                 && bounded_history(top, base, &statements, policy, &wide_test)
@@ -551,7 +623,27 @@ pub(crate) fn check(
                 )
             })
         && ticket["decisions"].as_array().is_some_and(Vec::is_empty);
-    let required = required_steps_for(&signals, ticket, existing, bounded)?;
+    let size_name = adlc_signals::steps::RUN_SIZE_EVIDENCE;
+    let size_present = statements.iter().any(|statement| {
+        statement
+            .predicate
+            .evidence
+            .iter()
+            .any(|entry| entry.name == size_name)
+    });
+    let recorded_size = statements
+        .iter()
+        .rev()
+        .find(|statement| adlc_evidence::closing(&statement.predicate.step))
+        .and_then(|statement| evidence_blob(reader, top, id, statement, size_name))
+        .and_then(|bytes| parse_run_size(&bytes));
+    let required = required_steps_for_size(
+        &signals,
+        ticket,
+        existing,
+        bounded,
+        recorded_size.as_deref(),
+    )?;
     let verification = match (&policy.signing.signer, &policy.signing.domain) {
         _ if eval => Verify::Unsigned,
         (Signer::Git, Some(domain)) => Verify::Host(host, domain),
@@ -573,6 +665,21 @@ pub(crate) fn check(
     let ids: Vec<SignalId> = signals.iter().map(|signal| signal.id).collect();
     let approval_gates = adlc_signals::gates::approval_gates(&ids);
     let mut violations = vec![];
+    if size_present && recorded_size.is_none() {
+        violations.push("The closing run-size evidence is missing, malformed or unreadable; publish the original closing statement and evidence.".into());
+    }
+    if let Some(size) = recorded_size.as_deref() {
+        let mut floor =
+            adlc_signals::steps::derive_bounded(&signals, adlc_signals::steps::ORDER, bounded).size;
+        match merge.as_ref().and_then(|base| historical_deep(top, base, &statements, policy, &wide_test)) {
+            Some(true) => floor = "deep".into(),
+            Some(false) => {}
+            None => violations.push("Cannot verify the run's earlier diff sizes; restore the statement commits and retry verify.".into()),
+        }
+        if adlc_signals::steps::size_rank(size) < adlc_signals::steps::size_rank(&floor) {
+            violations.push(format!("The recorded run size is below the required {floor} size; finish the required steps and publish a new certificate."));
+        }
+    }
     // A grant opens its `grant` gates only when it holds (contract §10, "Run grants").
     let grant = run_grant(
         reader,
@@ -864,6 +971,55 @@ pub(crate) fn check(
         .iter()
         .map(|statement| (statement.predicate.step.as_str(), statement))
         .collect();
+    if let Some(size) = recorded_size.as_deref() {
+        let floor = adlc_signals::steps::derive_at_least(
+            &signals,
+            adlc_signals::steps::ORDER,
+            bounded,
+            size,
+        );
+        let requirements = adlc_signals::steps::size_requirements(&floor.size).unwrap();
+        if requirements.reviewers.iter().any(|reviewer| {
+            !latest.get("review").is_some_and(|statement| {
+                statement.predicate.result == StepResult::Pass
+                    && statement
+                        .predicate
+                        .reviewers
+                        .iter()
+                        .any(|entry| entry.id == *reviewer)
+            })
+        }) {
+            violations.push(
+                "The required security review is missing; run review and publish its certificate."
+                    .into(),
+            );
+        }
+        if !eval && requirements.steps.contains(&"plan-approval") {
+            let approval = statements
+                .iter()
+                .enumerate()
+                .skip(moved)
+                .rev()
+                .find(|(_, statement)| statement.predicate.step == "plan-approval");
+            let person = approval.is_some_and(|(index, statement)| {
+                statement.predicate.result == StepResult::Pass
+                    && report
+                        .signatures
+                        .commits
+                        .get(index)
+                        .is_some_and(|entry| entry.outcome == adlc_evidence::Outcome::Certified)
+                    && adlc_evidence::actor(top, &entries[index].0)
+                        .is_ok_and(|actor| actor == "person")
+                    && (ticket["size"] != "bounded"
+                        || statements[..index]
+                            .iter()
+                            .any(|s| s.predicate.step == "build"))
+            });
+            if !person {
+                violations.push("This size needs a person to approve the plan; obtain the approval and publish its certificate.".into());
+            }
+        }
+    }
     // A feedback round or a resolution round reopens the run. An earlier certificate does not
     // cover it: until the round's own certificate exists, the check fails (§10).
     if let Some(round) = statements
@@ -3591,12 +3747,55 @@ mod tests {
                 "{name}: {required:?}"
             );
         }
+        for (record, expected) in [
+            (
+                json!({"schema":"adlc.run-size/1","size":"bounded"}),
+                Some("bounded"),
+            ),
+            (json!({"schema":"adlc.run-size/1"}), None),
+            (json!({"schema":"adlc.run-size/1","size":"small"}), None),
+            (
+                json!({"schema":"adlc.run-size/1","size":"bounded","extra":true}),
+                None,
+            ),
+        ] {
+            assert_eq!(
+                parse_run_size(record.to_string().as_bytes()).as_deref(),
+                expected,
+                "{record}"
+            );
+        }
+        for (size, needs_test, needs_approval) in [
+            (None, true, false),
+            (Some("bounded"), false, false),
+            (Some("standard"), true, true),
+        ] {
+            let required =
+                required_steps_for_size(&behavior, &bounded_ticket, false, true, size).unwrap();
+            assert_eq!(
+                required.iter().any(|step| step == "test-first"),
+                needs_test,
+                "{size:?}"
+            );
+            assert_eq!(
+                required.iter().any(|step| step == "plan-approval"),
+                needs_approval,
+                "{size:?}"
+            );
+        }
         let repo = repo::Repo::new();
         for module in ["a", "b"] {
             std::fs::create_dir_all(repo.0.join(format!("{module}/src"))).unwrap();
             std::fs::write(repo.0.join(format!("{module}/Cargo.toml")), "").unwrap();
             std::fs::write(repo.0.join(format!("{module}/src/file.js")), "code\n").unwrap();
         }
+        std::fs::write(repo.0.join("b/src/generated.js"), "generated\n").unwrap();
+        std::fs::write(repo.0.join("b/src/unmarked.js"), "code\n").unwrap();
+        std::fs::write(
+            repo.0.join(".gitattributes"),
+            "b/src/generated.js linguist-generated\n",
+        )
+        .unwrap();
         repo::git(&repo.0, &["add", "."]);
         let blob = String::from_utf8(
             repo::output(&repo.0, &["hash-object", "-w", "--stdin"], b"target").stdout,
@@ -3621,6 +3820,11 @@ mod tests {
         for (name, scope, expected) in [
             ("one committed file", json!(["a/src/file.js"]), true),
             ("one new file", json!(["a/src/new.js"]), true),
+            (
+                "base generated file excluded",
+                json!(["a/src/file.js", "b/src/generated.js"]),
+                true,
+            ),
             (
                 "two modules",
                 json!(["a/src/file.js", "b/src/file.js"]),
@@ -3648,6 +3852,31 @@ mod tests {
                 "{name}"
             );
         }
+        std::fs::write(
+            repo.0.join(".gitattributes"),
+            "b/src/generated.js linguist-generated\nb/src/unmarked.js linguist-generated\n",
+        )
+        .unwrap();
+        repo::git(&repo.0, &["add", ".gitattributes"]);
+        repo::git(
+            &repo.0,
+            &[
+                "commit",
+                "--quiet",
+                "--no-gpg-sign",
+                "-m",
+                "branch attributes",
+            ],
+        );
+        let head = repo.head();
+        assert!(!bounded_ticket_scope(
+            &repo.0,
+            &base,
+            &head,
+            &json!({"scope":["a/src/file.js", "b/src/unmarked.js"]}),
+            &adlc_signals::RepoRules::default(),
+            &|_| false,
+        ));
         assert!(!bounded_ticket_scope(
             &repo.0,
             "missing",

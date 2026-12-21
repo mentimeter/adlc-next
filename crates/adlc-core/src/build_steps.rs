@@ -1800,6 +1800,7 @@ mod tests {
             (SignalId::OutsideDependency, true),
             (SignalId::DependencyChange, true),
             (SignalId::WideChange, true),
+            (SignalId::WideChangeDeep, true),
             (SignalId::LintIgnore, true),
             (SignalId::TestLintIgnore, true),
             (SignalId::GatePolicyChange, false),

@@ -1972,6 +1972,47 @@ fn generated_marks_come_from_the_base_only() {
     ];
     assert!(generated_paths(&top, &base, &only).is_empty());
     assert!(generated_paths(&top, "not-a-commit", &changed).is_empty());
+
+    // A rename has a separate generated mark on each path in the trusted base.
+    for (from, to, lines, files, modules) in [
+        ("dist/old.js", "src/new.js", 2, 1, 1),
+        ("src/old.js", "dist/new.js", 3, 1, 1),
+        ("dist/old.js", "dist/new.js", 0, 0, 0),
+        ("src/old.js", "src/new.js", 5, 2, 1),
+        ("gen/types.ts", "src/new.js", 5, 2, 2),
+        ("src/old.js", "gen/new.ts", 5, 2, 2),
+    ] {
+        let mut diff = Diff {
+            files: vec![FileChange {
+                path: to.into(),
+                status: Status::Renamed { from: from.into() },
+                old: Some("one\ntwo\nthree\n".into()),
+                new: Some("one\ntwo\nthree\n".into()),
+                binary: false,
+                mode_changed: false,
+                symlink_changed: false,
+                old_link: false,
+                new_link: false,
+                generated: false,
+            }],
+            ..Diff::default()
+        };
+        mark_generated(&top, &base, &mut diff);
+        let counts = wide_counts(
+            &diff,
+            &RepoRules::default(),
+            &|_| false,
+            Some(&std::collections::BTreeSet::new()),
+        );
+        assert_eq!(
+            (counts.lines, counts.files, counts.modules),
+            (lines, files, Some(modules)),
+            "{from} -> {to}"
+        );
+        mark_generated(&top, "not-a-commit", &mut diff);
+        assert!(diff.generated_rename_sources.is_empty());
+        assert!(!diff.files[0].generated);
+    }
 }
 
 #[test]

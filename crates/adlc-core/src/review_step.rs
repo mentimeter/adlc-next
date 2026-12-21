@@ -157,7 +157,7 @@ fn with_context<T>(
         .unwrap_or_else(|| adlc_packs::changes::base(ctx.state_dir).map_err(|e| e.to_string()))?;
     let reviewers = signals
         .as_ref()
-        .map(|s| adlc_review::reviewers::select(&s.signals))
+        .map(|s| s.derived.reviewers.clone())
         .unwrap_or_else(adlc_review::reviewers::by_signal);
     let config = crate::models::load_at_base(ctx.top, &base).map_err(|r| r.message)?;
     crate::signing::load(ctx.top).map_err(|r| r.message)?;
@@ -571,7 +571,7 @@ pub(crate) fn why(
                 .map_err(failure)?;
             let listed = signals
                 .as_ref()
-                .map(|s| adlc_review::reviewers::select(&s.signals))
+                .map(|s| s.derived.reviewers.clone())
                 .unwrap_or_else(adlc_review::reviewers::by_signal);
             let ids = signals.map_or_else(Vec::new, |s| s.signals.ids());
             // Preview builds Git objects with a temporary index so it uses the

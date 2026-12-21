@@ -216,6 +216,7 @@ mod tests {
             base_links: vec![],
             base_rule_imports: vec![],
             base_paths: None,
+            generated_rename_sources: Default::default(),
             files: vec![
                 file("biome.json", Status::Modified),
                 file(".adlc/changes/RUN-123/spec.md", Status::Added),

@@ -1850,6 +1850,15 @@ fn verifier_brief_requires_independent_code_and_command_checks() {
 /// The reviewers each signal vector must select. Change this list when the
 /// reviewer data changes on purpose.
 const STATED_REVIEWERS: &[(&str, &[&str])] = &[
+    (
+        "steps.diff-40-production-200-test",
+        &["correctness", "tests"],
+    ),
+    ("steps.diff-51-production", &["correctness", "tests"]),
+    (
+        "steps.diff-stories-and-new-path-owners",
+        &["correctness", "tests"],
+    ),
     ("steps.none-minimal", &[]),
     ("steps.tail-pull-request-last", &["correctness", "tests"]),
     ("steps.none-minimal-tail", &[]),
@@ -1970,15 +1979,23 @@ fn signal_vectors_and_review_select_the_stated_reviewers() {
             .map(|s| s.as_str().unwrap())
             .collect::<Vec<_>>();
         assert_eq!(
-            adlc_signals::steps::derive(&signals, &available).reviewers,
-            stated,
-            "signal steps for {id}"
-        );
-        assert_eq!(
             adlc_review::reviewers::select(&signals),
             stated,
             "review selection for {id}"
         );
+        let derived =
+            adlc_signals::steps::derive_bounded(&signals, &available, vector["bounded"] == true);
+        let mut expected = stated;
+        for reviewer in adlc_signals::steps::size_requirements(&derived.size)
+            .unwrap()
+            .reviewers
+        {
+            if !expected.iter().any(|id| id == reviewer) {
+                expected.push((*reviewer).into());
+            }
+        }
+        expected.sort();
+        assert_eq!(derived.reviewers, expected, "signal steps for {id}");
     }
     let stated = STATED_REVIEWERS
         .iter()

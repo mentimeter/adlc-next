@@ -120,9 +120,9 @@ published JSON Schema.
   planner cannot set it or remove it.
 - `retractions` lists the judgment signals that the planner retracted, each with its reason (§5, "Retracting a
   judgment signal"). The planner writes it.
-- `size` is an internal summary: `small`, `bounded`, `standard` or `deep`, in that order. Size can only grow during a
-  run. The core shows people the steps and the reasons, not the size. The ticket keeps its sealed planning value; later
-  requirements live in run signals and statements.
+- `size` is the core's summary: `minimal`, `bounded`, `standard` or `deep`, in that order. The core chooses it from
+  the signals and diff; a person or the planner cannot choose it. Size can only grow during a run. The ticket keeps
+  its sealed planning value; later requirements live in run signals and statements.
 - `decisions` holds each owner question with the recorded answer, word for word.
   - Each decision links its answer in one of three ways. Planning cannot finish while an answer has no link.
 
@@ -618,7 +618,7 @@ The spec is as long as the change needs. So the brief also gives a target for al
 
 | `size` | Target above `---` |
 |---|---|
-| `small` | 150 words |
+| `minimal` | 150 words |
 | `bounded` | 350 words |
 | `standard` | 350 words |
 | `deep` | 600 words |
@@ -1851,9 +1851,31 @@ it (§6). The vectors in `conformance/vectors/signals/` pin these rules.
 
 #### Bounded changes
 
-A behavior change can be `bounded` when it has no owner or security gate. At `plan`, each scope entry must name a
-concrete file, and the counted scope must cover one module. The diff confirms the bound when it has at most 30 counted
-lines in one module and no `wide-change`. The gate checks the scope against the committed trees and the diff again.
+A behavior change can be `bounded` when it has no signal that adds an owner step and no `sensitive-code` signal.
+At `plan`, each scope entry must name a concrete file, and the counted scope must cover one module. The diff confirms
+the bound when it has at most 50 counted lines in one module and no `wide-change`. The gate checks the scope against
+the committed trees and the diff again.
+
+At `start` and whenever the size grows, the core prints one line that names the size and the type of work. It asks no
+question about size. When a chain records a signed size, the gate derives the required size again from the diff and the
+statements; it refuses a run whose recorded size is smaller.
+
+A chain without a signed size record is a run of an older core. The gate applies the old rules, without the new size
+checks or size-based approval and reviewer requirements. It does not allow the bounded path. It keeps every check the
+old gate made, including `test-first` where applicable, and adds no proof requirement for `premortem`.
+
+Each size adds these steps and reviewers. [`steps.rs`](../crates/adlc-signals/src/steps.rs) holds the table.
+Signals can add more requirements.
+
+| Size | Always adds |
+|---|---|
+| `minimal` | Nothing |
+| `bounded` | `review` with `security` |
+| `standard` | Person `plan-approval`; `review` with `security` |
+| `deep` | Person `plan-approval`; `review` with `security` |
+
+When a bounded run grows to `standard` after build, the core reopens `plan-approval` by the late-signal rule. The gate
+requires the person's approval for `standard` and `deep`.
 
 - At planning, a bounded change omits `premortem` and `test-first`. Other signals can still add their own steps.
 - The ticket records `tests.required: false` and `tests.skipReason: "bounded change"`. The core derives these fields;
@@ -1881,9 +1903,10 @@ signal, alongside `wide-change`. It adds `premortem` and makes size `deep`.
 
 The core counts this way:
 
-- These do not count: tests (by the packs' `testFiles`), docs, lockfiles, generated files and exempt run data.
-- Stories, test support, configured `nonProduction` paths, translations and ignore-list-only edits do not count when
-  they meet the no-behavior rules in [Paths that change no behavior](#paths-that-change-no-behavior).
+- Only production code counts. Tests and test support, fixtures, stories, snapshots, docs, translations, lockfiles,
+  dependency-only files, generated files and exempt run data do not count.
+- Configured `nonProduction` paths, ignore-list-only edits, CODEOWNERS files and ownership or agent-instruction docs
+  do not count. The core uses the [no-behavior rules](#paths-that-change-no-behavior) for the matching paths.
 - Changed lines are the removed lines plus the added lines of each file. A newly added file counts half its lines,
   rounded up. In a modified file, only lines that differ count; unchanged lines between two edits do not. If a file has
   more than 2,000 such lines, the core counts every line between its first and last change. A binary file without text
@@ -2338,7 +2361,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `minimal` | Makes the change and commits it | The signals of the diff; new ones add steps; done requires a clean tree | No signal, or only signals that add no step other than `advisory-check`, and `review` for `existing-test-change` |
 | `plan` | Writes and commits the ticket and the spec | Rule checks: fields present, each done-when line has a check, checks can run and none repeats the test command or only lists a file that the run writes; no changed path in an evidence folder; run folder clean after core updates | Any signal |
 | `questions` | Relays the core's questions, each option's effect, the recommended answer and reason; submits the answers; commits plan files | Each planner question has exactly one recommended answer and a one-line reason; every answer is linked to a spec change or marked no change; run folder clean after core updates | `unclear-request`, or the planner needs a decision |
-| `plan-approval` | Shows the approval request; relays the owner's approval or requested changes; commits any changed plan files | A person's `plan-approval` statement, from the terminal or chat, whose digest matches the covered text; run folder clean after core updates | Approval signals; technical ones go to an engineer when the owner is not one |
+| `plan-approval` | Shows the approval request; relays the owner's approval or requested changes; commits any changed plan files | A person's `plan-approval` statement, from the terminal or chat, whose digest matches the covered text; run folder clean after core updates | `standard` and `deep` sizes, and approval signals; technical ones go to an engineer when the owner is not one |
 | `premortem` | Calls `done`; dispatches the premortem subagent when the core names one and commits its answer | A typed answer of at most 3 items, each an ambiguity or a failure cause; the core keeps the items for the builder | `behavior-change` except a bounded change, `sensitive-code`, `wide-change-deep` |
 | `design-loop` | Builds, shows a preview, takes tweaks, repeats | The owner says it looks right | Not built yet. `ui-change` |
 | `test-first` | Writes the failing test | The test command fails, no output line says a fixture did not run, format checks pass on changed tests, and opted-in static checks report no errors on them except those the pack allows; then the core locks the ticket | `behavior-change` except a bounded change; see also `test-first` after `build` |
@@ -2348,7 +2371,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `removal-check` | Deletes or rewrites new tests of removed behavior | No added test line uses a removed name or file, unless its test asserts the absence | `removal` |
 | `advisory-check` | Nothing | Known advisories of the dependency versions that the change adds (§5); critical and high ones refuse | `dependency-change` |
 | `mutation` | Strengthens tests that mutants survive | New tests pass lint; changed files pass static checks and lint; no surviving mutant on the changed lines, or each one is explained, for at most 10 mutants | `behavior-change`, including `base-proof` runs |
-| `review` | Dispatches the harness reviewers, then the verifier, the dismissal check or the fixer; commits their allowed changes | Validates reviewer answers; a verifier confirms or dismisses each finding; a dismissal check upholds or rejects each dismissal | By signal |
+| `review` | Dispatches the harness reviewers, then the verifier, the dismissal check or the fixer; commits their allowed changes | Validates reviewer answers; a verifier confirms or dismisses each finding; a dismissal check upholds or rejects each dismissal | `bounded` and larger sizes add `security`; signals can add reviewers |
 | `second-opinion` | Dispatches the `reviewer.second-opinion` subagent, then the verifier, the dismissal check or the fixer; commits their allowed changes | A model of a third family reviews; on a harness without `subagents` it does not run, and the statement says so | By signal |
 | `certificate` | Nothing. The core's closing action, not an agent step | Writes and signs the final statement, pushes the refs and the run's branch unless it is origin's default branch (§9.3) | Always (a minimal one with no signals) |
 | `pull-request` | Writes the title and the description by the guide file, checks the description with `done`, and opens the pull request with the body file | An open pull request at the certified commit has a description that passes the structure rules, and a title that matches the repository's title pattern; the tool never merges | Unless personal `pullRequest.hold` is true. After a held finish, also when the owner releases the hold (see "`pull-request`: a held pull request") |
@@ -7294,13 +7317,15 @@ The same size check applies when the core saves a new description or checks an o
 
 #### `pull-request`: the ADLC block
 
-The ADLC block is the last part of the footer block. It gives a reader of the pull request the run in up to six lines,
-and links the run report for the rest (see "`pull-request`: artifacts"):
+The ADLC block is the last part of the footer block. It gives a reader a short summary of the run and links the run
+report for the rest (see "`pull-request`: artifacts"):
 
 ```markdown
 ## 🧭 ADLC
 
 🟡 [ADLC follow-ups (5 low)](https://github.com/example/project/pull/7/artifacts/2)
+
+Size: bounded
 
 ⏱️ Duration: 4h 09m (2h 41m machine, 1h 28m waiting for you)
 
@@ -7332,6 +7357,8 @@ The next line is the follow-ups part. Its form depends on whether the run report
 The duration line sums the wall time and the owner wait of every step of the section, the feedback rounds included.
 Machine time is the wall time less the owner wait. The times have the form of §7.2, "Run stats", and `+` marks a
 partial value.
+
+The block also shows the current size as one short line, such as `Size: bounded`, without a reason.
 
 The heavy load line comes right after the duration line, and only when the block has that line. It reads
 `⚠️ Your machine was under heavy load during this run.` The line shows under the same rule as the note on the run
@@ -7530,6 +7557,7 @@ ADLC block of the description links (see "`pull-request`: the ADLC block"):
 
 | Summary part | Source |
 |---|---|
+| Size | The core's current run size |
 | Follow-ups: the hint, then one row for each follow-up with its id, severity, place and text | The review records, as the follow-up sections show them |
 | Questions (n): each answered question, folded under its id and text | Run state. See the rules below |
 | Run time: the duration line, one row for each phase, the settings that added work, the feedback rounds and a retroactive run | The `stats` section of the run record (§7.2, "Run stats") |
@@ -7793,8 +7821,8 @@ artifacts, tied to the certified commit.
 
 The core draws the page itself, as HTML and inline SVG. Modules sit in a grid, flows that the change adds or removes
 have their own marks, and modules with a coupling warning are shaded. Each tour stop links to its lines at the certified
-commit. The page says that a model wrote the explanation and that the core did not verify it. It escapes every value
-and loads nothing from outside. The tests are in [tour.rs](../crates/adlc-core/src/pull_request_step/tour.rs) and
+commit. The page shows the core's current run size. It says that a model wrote the explanation and that the core did
+not verify it. It escapes every value and loads nothing from outside. The tests are in [tour.rs](../crates/adlc-core/src/pull_request_step/tour.rs) and
 [pull_request_step.rs](../crates/adlc-core/src/pull_request_step.rs).
 
 #### `pull-request`: finishing the run
@@ -22931,6 +22959,8 @@ steps:
 4. Checks the chain:
    - It has a passing statement for every step the signals require, or a valid waiver of a `not-run` step (see
      "Waived steps" below).
+   - When the chain records a size, that size is at least the size derived from the diff and statements. A smaller size
+     fails the gate. A chain without a size uses the older rules (§5, "Bounded changes").
    - Its subject matches the pull request's change. One exception is in "Tests added during mutation" below.
    - `test-first` and `base-proof` changed a test when the run needs one (see "Tests of test-first at the gate" below).
    - Each `flaky-test` evidence entry matches its passing `build` or `static-checks` statement (see "Flaky passes"

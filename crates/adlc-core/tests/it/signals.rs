@@ -28,6 +28,13 @@ fn retroactive_signal_and_base_proof_have_explanations() {
     let run = Run::new("retroactive-explanations");
     let started = run.call(&["start", "Update docs"]);
     assert_eq!(started["ok"], true, "{started}");
+    assert_eq!(
+        started["sizeNotices"],
+        json!(["Size: minimal — no plan or build is needed."]),
+        "{started}"
+    );
+    let next = run.call(&["next"]);
+    assert!(next.get("sizeNotices").is_none(), "{next}");
     let signal = run.call(&["why", "retroactive"]);
     assert_eq!(signal["ok"], true, "{signal}");
     assert_eq!(signal["present"], false);
@@ -3720,14 +3727,28 @@ fn minimal_static_checks_escalate_a_later_code_edit_instead_of_finishing() {
     r.table = "builtin";
     let started = r.call(&["start", "Edit README.md"]);
     let id = started["run"].as_str().unwrap();
+    assert_eq!(
+        started["sizeNotices"],
+        json!(["Size: minimal — no plan or build is needed."]),
+        "{started}"
+    );
     std::fs::write(r.repo.join("README.md"), "First change\n").unwrap();
     r.commit_all();
-    assert_eq!(r.call(&["done"])["step"], "static-checks");
+    let unchanged = r.call(&["done"]);
+    assert_eq!(unchanged["step"], "static-checks");
+    assert!(unchanged.get("sizeNotices").is_none(), "{unchanged}");
     std::fs::write(r.repo.join("app.js"), "function answer() { return 42; }\n").unwrap();
     r.commit_all();
     let reply = r.call(&["done"]);
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(reply["step"], "plan", "{reply}");
+    assert_eq!(
+        reply["sizeNotices"],
+        json!(["Size: standard — requires a plan, person approval, and security review."]),
+        "{reply}"
+    );
+    let next = r.call(&["next"]);
+    assert!(next.get("sizeNotices").is_none(), "{next}");
     let saved = r.saved(id);
     assert!(
         saved["signals"]
@@ -5113,8 +5134,8 @@ fn a_judge_that_answers_records_no_unavailable_judge() {
     assert!(ticket_at(&r, &id).1.get("judge").is_none());
 
     for (label, lines, expected) in [
-        ("bounded-stays", 30, "bounded"),
-        ("bounded-grows", 31, "standard"),
+        ("bounded-stays", 50, "bounded"),
+        ("bounded-grows", 51, "standard"),
     ] {
         let mut r = Run::with_judge(
             label,
@@ -5130,6 +5151,7 @@ fn a_judge_that_answers_records_no_unavailable_judge() {
         r.commit_all();
         let started = r.call(&["start", "Improve the export"]);
         let id = started["run"].as_str().unwrap().to_string();
+        assert_eq!(r.saved(&id)["size"], "bounded", "{label}: {started}");
         support::planning::write_plan(&r.repo, &id);
         let folder = support::planning::folder(&r.repo, &id);
         std::fs::write(
@@ -5168,7 +5190,13 @@ fn a_judge_that_answers_records_no_unavailable_judge() {
             packet = r.call(&["done"]);
         }
         assert_eq!(r.saved(&id)["size"], expected, "{label}: {packet}");
-        if lines == 31 {
+        if lines == 51 {
+            assert_eq!(packet["step"], "plan-approval", "{label}: {packet}");
+            support::signing::approve_signal_plan(&r.repo, &id);
+            packet = r.call(&["done"]);
+            if packet["step"] == "premortem" {
+                packet = r.call(&["done"]);
+            }
             assert_eq!(packet["step"], "test-first", "{label}: {packet}");
             std::fs::create_dir_all(r.repo.join("tests")).unwrap();
             std::fs::write(r.repo.join("tests/export.rs"), "#[test]\nfn rows() {}\n").unwrap();

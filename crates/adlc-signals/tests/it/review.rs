@@ -6,6 +6,7 @@ fn deterministic_behavior(path: &str, old: &str, new: &str) {
             base_links: vec![],
             base_rule_imports: vec![],
             base_paths: None,
+            generated_rename_sources: Default::default(),
             files: vec![FileChange {
                 path: path.into(),
                 status: Status::Modified,

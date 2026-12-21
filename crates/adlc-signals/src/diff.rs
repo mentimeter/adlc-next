@@ -154,6 +154,7 @@ pub fn diff_between_matching(
         base_rule_imports: base_rule_imports(read, base.trim())?,
         base_links: base_links(read, base.trim())?,
         base_paths: base_paths(read, base.trim()),
+        generated_rename_sources: Default::default(),
     })
 }
 
@@ -259,9 +260,13 @@ fn base_rule_imports(
     Ok(found)
 }
 
-/// Sets [`FileChange::generated`] from the base's `linguist-generated` marks. Only the
-/// signal rules need it, so the diff readers leave it unset. A failed read marks nothing.
+/// Sets the generated marks for changed paths and rename sources from the base's
+/// `linguist-generated` attributes. The diff readers leave them unset. A failed read marks nothing.
 pub fn mark_generated(top: &Path, base: &str, diff: &mut Diff) {
+    diff.generated_rename_sources.clear();
+    for file in &mut diff.files {
+        file.generated = false;
+    }
     if let Ok(reader) = Git::new(top)
         && let Ok(rules) = CommittedRules::new(&reader, base)
     {
@@ -343,6 +348,7 @@ pub fn generated_paths(
         base_links: vec![],
         base_rule_imports: vec![],
         base_paths: None,
+        generated_rename_sources: Default::default(),
         files: paths
             .iter()
             .map(|path| FileChange {
@@ -768,6 +774,10 @@ impl CommittedRules {
         for file in &diff.files {
             paths.extend_from_slice(file.path.as_bytes());
             paths.push(0);
+            if let Some(from) = file.status.renamed_from() {
+                paths.extend_from_slice(from.as_bytes());
+                paths.push(0);
+            }
         }
         if paths.is_empty() {
             return;
@@ -775,6 +785,13 @@ impl CommittedRules {
         let Ok(generated) = self.generated(&paths) else {
             return;
         };
+        diff.generated_rename_sources = diff
+            .files
+            .iter()
+            .filter_map(|file| file.status.renamed_from())
+            .filter(|path| generated.contains(path.as_bytes()))
+            .map(str::to_owned)
+            .collect();
         for file in &mut diff.files {
             file.generated = generated.contains(file.path.as_bytes());
         }
@@ -1281,6 +1298,7 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
         base_rule_imports: base_rule_imports(git, base)?,
         base_links: base_links(git, base)?,
         base_paths: base_paths(git, base),
+        generated_rename_sources: Default::default(),
     })
 }
 

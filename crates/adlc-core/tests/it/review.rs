@@ -395,7 +395,7 @@ fn keyless_reviewer_dispatch_uses_family_rule_model() {
     assert_eq!(
         reply["mayWrite"],
         json!(
-            ["correctness", "security", "tests"]
+            ["correctness", "security", "spec-diff", "tests"]
                 .map(|id| format!(".adlc/changes/{run_folder}/review-r1-{id}.json"))
         )
     );
@@ -473,11 +473,12 @@ fn assert_harness_model_evidence(model_per_dispatch: bool, harness: Value, expec
     let reply = ask(&engine, "done");
     // One packet names every reviewer, each with its own title and model.
     let dispatches = reply["dispatches"].as_array().unwrap();
-    assert_eq!(dispatches.len(), 3, "{reply}");
+    assert_eq!(dispatches.len(), 4, "{reply}");
     assert_eq!(reply["dispatch"], dispatches[0], "{reply}");
     for ((id, words), dispatch) in [
         ("correctness", "Correctness"),
         ("security", "Security"),
+        ("spec-diff", "Spec diff"),
         ("tests", "Tests"),
     ]
     .into_iter()
@@ -503,7 +504,15 @@ fn assert_harness_model_evidence(model_per_dispatch: bool, harness: Value, expec
         .map(|(_, bytes)| serde_json::from_slice::<adlc_evidence::Statement>(bytes).unwrap())
         .find(|s| s.predicate.step == "review")
         .unwrap();
-    assert_eq!(review.predicate.reviewers.len(), 3);
+    assert_eq!(
+        review
+            .predicate
+            .reviewers
+            .iter()
+            .map(|reviewer| reviewer.id.as_str())
+            .collect::<Vec<_>>(),
+        ["correctness", "security", "spec-diff", "tests"]
+    );
     assert!(
         review
             .predicate
@@ -618,7 +627,7 @@ fn keyless_answer_needs_the_holders_subagent_call_where_the_harness_reports_it()
     commit(&repo);
     let reply = ask(&engine, "done");
     let dispatches = reply["dispatches"].as_array().unwrap().clone();
-    assert_eq!(dispatches.len(), 3, "{reply}");
+    assert_eq!(dispatches.len(), 4, "{reply}");
     // The main agent writes every answer itself.
     for path in reply["mayWrite"].as_array().unwrap() {
         repo.write(path.as_str().unwrap(), r#"{"findings":[],"complete":true}"#);
@@ -626,7 +635,7 @@ fn keyless_answer_needs_the_holders_subagent_call_where_the_harness_reports_it()
     commit(&repo);
     let refused = ask(&engine, "done");
     assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
-    for id in ["correctness", "security", "tests"] {
+    for id in ["correctness", "security", "spec-diff", "tests"] {
         assert!(
             refused["refusal"]["message"]
                 .as_str()
@@ -637,17 +646,17 @@ fn keyless_answer_needs_the_holders_subagent_call_where_the_harness_reports_it()
     }
     assert_eq!(
         refused["refusal"]["next"],
-        "Dispatch only reviewer.correctness, reviewer.security, reviewer.tests as given, commit their answers, then call done.",
+        "Dispatch only reviewer.correctness, reviewer.security, reviewer.spec-diff, reviewer.tests as given, commit their answers, then call done.",
         "{refused}"
     );
     // Parallel calls count as serial calls do: each names its own reviewer's packet, in any
-    // order. Two calls leave the third reviewer unproven.
+    // order. Three calls leave the security reviewer unproven.
     let call = |dispatch: &Value| {
         let brief = dispatch["brief"].as_str().unwrap();
         let call = engine.handle(&json!({"session":"review-fixture","op":"tool-before","parentSession":null,"tool":"task","args":{"description":dispatch["title"],"prompt":brief}}));
         assert_eq!(call["decision"], "allow", "{call}");
     };
-    for dispatch in [&dispatches[2], &dispatches[0]] {
+    for dispatch in [&dispatches[3], &dispatches[2], &dispatches[0]] {
         call(dispatch);
     }
     let refused = ask(&engine, "done");
@@ -655,6 +664,7 @@ fn keyless_answer_needs_the_holders_subagent_call_where_the_harness_reports_it()
     assert!(
         message.contains("the core saw no subagent call for reviewer.security")
             && !message.contains("reviewer.correctness")
+            && !message.contains("reviewer.spec-diff")
             && !message.contains("reviewer.tests"),
         "{refused}"
     );
@@ -2102,7 +2112,7 @@ fn reviewer_failure_exposes_scrubbed_reason_and_oversize_names_split_action() {
                 ),
                 next: "Check the provider configuration."
             });
-            3
+            4
         ]);
     let ctx = CheckCtx {
         eval: None,
@@ -2156,7 +2166,7 @@ fn review_signals(repo: &Repo, run: &str, steps: &[&str]) {
     std::fs::write(dir.join("signals.json"), json!({
         "base":repo.base,
         "signals":[{"id":"behavior-change","from":"request","reason":"Synthetic review signal"}],
-        "steps":steps, "notRun":[], "reviewers":["correctness","tests"], "size":"standard"
+        "steps":steps, "notRun":[], "reviewers":["correctness","security","tests"], "size":"standard"
     }).to_string()).unwrap();
 }
 
@@ -2600,7 +2610,7 @@ fn a_reviewer_cut_off_at_its_step_limit_hands_over_and_is_never_clean() {
     );
 }
 
-/// A keyless review whose round waits for `correctness`, `security` and `tests`.
+/// A keyless review without saved signals waits for every conservative fallback reviewer.
 fn keyless_round(repo: &Repo) -> (Engine, Value) {
     repo.write(
         ".adlc/config.json",
@@ -2618,7 +2628,7 @@ fn keyless_round(repo: &Repo) -> (Engine, Value) {
     repo.write("src/a.rs", "changed\n");
     commit(repo);
     let reply = ask(&engine, "done");
-    assert_eq!(reply["dispatches"].as_array().unwrap().len(), 3, "{reply}");
+    assert_eq!(reply["dispatches"].as_array().unwrap().len(), 4, "{reply}");
     (engine, reply)
 }
 
@@ -2638,32 +2648,48 @@ fn a_partial_set_of_reviewer_answers_waits_without_a_try() {
             &[][..],
             1,
             0,
-            "reviewer.correctness, reviewer.security, reviewer.tests",
+            "reviewer.correctness, reviewer.security, reviewer.spec-diff, reviewer.tests",
         ),
         (
-            "two of three",
-            &[("tests", empty), ("correctness", empty)][..],
+            "three of four",
+            &[
+                ("tests", empty),
+                ("spec-diff", empty),
+                ("correctness", empty),
+            ][..],
             1,
             0,
             "reviewer.security has not answered",
         ),
         (
-            "two of three, at the wait limit",
-            &[("tests", empty), ("correctness", empty)][..],
+            "three of four, at the wait limit",
+            &[
+                ("tests", empty),
+                ("spec-diff", empty),
+                ("correctness", empty),
+            ][..],
             10,
             0,
             "reviewer.security has not answered",
         ),
         (
-            "two of three, past the wait limit",
-            &[("tests", empty), ("correctness", empty)][..],
+            "three of four, past the wait limit",
+            &[
+                ("tests", empty),
+                ("spec-diff", empty),
+                ("correctness", empty),
+            ][..],
             11,
             1,
             "The reviewers have not written all their answers after many checks.",
         ),
         (
             "an invalid answer",
-            &[("tests", empty), ("correctness", "not JSON")][..],
+            &[
+                ("tests", empty),
+                ("spec-diff", empty),
+                ("correctness", "not JSON"),
+            ][..],
             1,
             1,
             "reviewer.correctness wrote invalid JSON",
@@ -2674,6 +2700,7 @@ fn a_partial_set_of_reviewer_answers_waits_without_a_try() {
                 ("tests", empty),
                 ("correctness", cut_off),
                 ("security", empty),
+                ("spec-diff", empty),
             ][..],
             1,
             1,
@@ -2713,9 +2740,9 @@ fn a_partial_set_of_reviewer_answers_waits_without_a_try() {
         if matches!(
             case,
             "none"
-                | "two of three"
-                | "two of three, at the wait limit"
-                | "two of three, past the wait limit"
+                | "three of four"
+                | "three of four, at the wait limit"
+                | "three of four, past the wait limit"
         ) {
             assert_eq!(causes["reviewer-not-answered"], dones, "{case}: {causes}");
         } else {
@@ -2727,6 +2754,6 @@ fn a_partial_set_of_reviewer_answers_waits_without_a_try() {
         // No answer was taken: the round still waits for every reviewer.
         let next = ask(&engine, "next");
         assert_eq!(next["waitingFor"], "agent", "{case}: {next}");
-        assert_eq!(next["dispatches"].as_array().unwrap().len(), 3, "{case}");
+        assert_eq!(next["dispatches"].as_array().unwrap().len(), 4, "{case}");
     }
 }

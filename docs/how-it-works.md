@@ -128,9 +128,10 @@ These changes raise no `behavior-change`, so they also take the `minimal` path:
 
 The exact rules are in [the contract](contract.md#paths-that-change-no-behavior).
 
-A **bounded change** changes behavior without an owner or security gate, and has a qualifying planned scope. The
-built diff must confirm at most 30 counted lines in one module. Its ticket records that a failing test is not required,
-with the reason `bounded change`.
+A **bounded change** changes behavior without an owner-gated signal or `sensitive-code`, and has a qualifying planned
+scope. The built diff must confirm at most 50 counted lines in one module. Its ticket records that a failing test is not
+required, with the reason `bounded change`. Bounded and larger runs always get a security review. Standard and deep
+runs also need a person's plan approval.
 
 A run's size only grows. When a bounded change grows after build, the core adds the larger change's requirements. If
 it adds `test-first`, the core uses the existing [rule for `test-first` after `build`](contract.md#test-first-after-build),

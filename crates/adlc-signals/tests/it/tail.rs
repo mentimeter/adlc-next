@@ -40,6 +40,30 @@ fn derive_without_tail_reports_no_not_run() {
     let run = steps::derive(&SignalSet::default(), &["minimal"]);
     assert_eq!(run.steps, ["minimal"]);
     assert!(run.not_run.is_empty());
+    for (size, rank) in [
+        ("small", Some(0)),
+        ("minimal", Some(0)),
+        ("bounded", Some(1)),
+        ("standard", Some(2)),
+        ("deep", Some(3)),
+        ("unknown", None),
+    ] {
+        assert_eq!(steps::size_rank(size), rank, "{size}");
+    }
+    for previous in ["bounded", "standard", "deep"] {
+        let run = steps::derive_at_least(
+            &SignalSet::default(),
+            &["plan", "plan-approval", "build", "review"],
+            false,
+            previous,
+        );
+        assert_eq!(run.size, previous);
+        assert!(run.steps.iter().any(|step| step == "review"));
+        assert!(run.reviewers.iter().any(|reviewer| reviewer == "security"));
+        if previous != "bounded" {
+            assert!(run.steps.iter().any(|step| step == "plan-approval"));
+        }
+    }
 }
 #[test]
 fn a_feedback_round_keeps_its_queued_pull_request_tail() {

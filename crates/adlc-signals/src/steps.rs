@@ -291,7 +291,7 @@ pub fn bounded_scope(
     paths: &[String],
     rules: &crate::RepoRules,
     is_test: &dyn Fn(&str) -> bool,
-    manifests: impl FnOnce(&crate::Diff) -> Option<std::collections::BTreeSet<String>>,
+    manifests: impl FnOnce(&mut crate::Diff) -> Option<std::collections::BTreeSet<String>>,
     valid_path: impl Fn(&str) -> bool,
 ) -> bool {
     if paths.is_empty()
@@ -306,7 +306,7 @@ pub fn bounded_scope(
     {
         return false;
     }
-    let diff = crate::Diff {
+    let mut diff = crate::Diff {
         files: paths
             .iter()
             .map(|path| crate::FileChange {
@@ -324,8 +324,21 @@ pub fn bounded_scope(
             .collect(),
         ..Default::default()
     };
-    let manifests = manifests(&diff);
+    let manifests = manifests(&mut diff);
     crate::wide_counts(&diff, rules, is_test, manifests.as_ref()).modules == Some(1)
+}
+
+/// Whether the counted diff confirms the provisional bounded limit.
+pub fn bounded_diff(
+    diff: &crate::Diff,
+    rules: &crate::RepoRules,
+    is_test: &dyn Fn(&str) -> bool,
+    manifests: Option<&std::collections::BTreeSet<String>>,
+) -> bool {
+    let counts = crate::wide_counts(diff, rules, is_test, manifests);
+    counts.modules == Some(1)
+        && counts.lines <= BOUNDED_MAX_LINES
+        && crate::wide_signals(diff, rules, is_test, manifests).is_empty()
 }
 
 /// Whether signals permit the provisional bounded path. Plan-only gates are checked by the caller.
@@ -333,14 +346,61 @@ pub fn bounded_signals(signals: &SignalSet) -> bool {
     signals.contains(SignalId::BehaviorChange)
         && !signals.contains(SignalId::WideChange)
         && !signals.contains(SignalId::WideChangeDeep)
+        && !signals.contains(SignalId::SensitiveCode)
         && !signals.iter().any(|signal| {
             added_by(signal.id).iter().any(|step| {
                 ["questions", "plan-approval", "second-opinion", "consent"].contains(step)
             })
         })
-        && !crate::reviewers::select(signals)
-            .iter()
-            .any(|reviewer| reviewer == "security")
+}
+
+/// Requirements that apply to every run of a size, independently of its signals.
+pub struct SizeRequirements {
+    pub size: &'static str,
+    pub steps: &'static [&'static str],
+    pub reviewers: &'static [&'static str],
+}
+
+pub const BOUNDED_MAX_LINES: u64 = 50;
+pub const RUN_SIZE_EVIDENCE: &str = "run-size";
+pub const RUN_SIZE_SCHEMA: &str = "adlc.run-size/1";
+
+pub const SIZE_REQUIREMENTS: &[SizeRequirements] = &[
+    SizeRequirements {
+        size: "minimal",
+        steps: &[],
+        reviewers: &[],
+    },
+    SizeRequirements {
+        size: "bounded",
+        steps: &["review"],
+        reviewers: &["security"],
+    },
+    SizeRequirements {
+        size: "standard",
+        steps: &["plan-approval", "review"],
+        reviewers: &["security"],
+    },
+    SizeRequirements {
+        size: "deep",
+        steps: &["plan-approval", "review"],
+        reviewers: &["security"],
+    },
+];
+
+pub fn size_requirements(size: &str) -> Option<&'static SizeRequirements> {
+    let size = if size == "small" { "minimal" } else { size };
+    SIZE_REQUIREMENTS
+        .iter()
+        .find(|requirements| requirements.size == size)
+}
+
+/// The ordering of recorded sizes. `small` is the historical name of `minimal`.
+pub fn size_rank(size: &str) -> Option<usize> {
+    let size = size_requirements(size)?.size;
+    SIZE_REQUIREMENTS
+        .iter()
+        .position(|requirements| requirements.size == size)
 }
 
 pub fn derive(signals: &SignalSet, available: &[&str]) -> RunSteps {
@@ -349,7 +409,34 @@ pub fn derive(signals: &SignalSet, available: &[&str]) -> RunSteps {
 
 /// `bounded` is provisional until a caller verifies the diff against the size limits.
 pub fn derive_bounded(signals: &SignalSet, available: &[&str], bounded: bool) -> RunSteps {
-    let bounded = bounded && bounded_signals(signals);
+    derive_at_least(signals, available, bounded, "minimal")
+}
+
+/// Derive the schedule without dropping an earlier size requirement.
+pub fn derive_at_least(
+    signals: &SignalSet,
+    available: &[&str],
+    bounded: bool,
+    previous: &str,
+) -> RunSteps {
+    derive_inner(signals, available, bounded, previous, true)
+}
+
+/// The signal-only schedule used for certificates from older cores.
+pub fn derive_legacy(signals: &SignalSet, available: &[&str]) -> RunSteps {
+    derive_inner(signals, available, false, "minimal", false)
+}
+
+fn derive_inner(
+    signals: &SignalSet,
+    available: &[&str],
+    bounded: bool,
+    previous: &str,
+    size_requirements_enabled: bool,
+) -> RunSteps {
+    let previous = size_requirements(previous).unwrap_or(&SIZE_REQUIREMENTS[3]);
+    let bounded =
+        bounded && bounded_signals(signals) && size_rank(previous.size) <= size_rank("bounded");
     let mut wanted = vec![];
     for s in signals.iter() {
         wanted.extend_from_slice(added_by(s.id));
@@ -361,25 +448,41 @@ pub fn derive_bounded(signals: &SignalSet, available: &[&str], bounded: bool) ->
     if bounded {
         wanted.retain(|step| !matches!(*step, "premortem" | "test-first"));
     }
-    let reviewers = crate::reviewers::select(signals);
+    let size = if signals.contains(SignalId::SensitiveCode)
+        || signals.contains(SignalId::TrustRootChange)
+        || signals.contains(SignalId::OwnershipChange)
+        || signals.contains(SignalId::WideChangeDeep)
+    {
+        "deep"
+    } else if minimal {
+        "minimal"
+    } else if bounded {
+        "bounded"
+    } else {
+        "standard"
+    };
+    let size = if size_rank(previous.size) > size_rank(size) {
+        previous.size
+    } else {
+        size
+    };
+    let minimal = minimal && size == "minimal";
+    let requirements = size_requirements(size).expect("derived size is known");
+    let mut reviewers = crate::reviewers::select(signals);
+    if size_requirements_enabled {
+        wanted.extend_from_slice(requirements.steps);
+        for reviewer in requirements.reviewers {
+            if !reviewers.iter().any(|selected| selected == reviewer) {
+                reviewers.push((*reviewer).into());
+            }
+        }
+    }
+    reviewers.sort();
     let mut out = RunSteps {
         steps: vec![],
         not_run: vec![],
         reviewers,
-        size: if signals.contains(SignalId::SensitiveCode)
-            || signals.contains(SignalId::TrustRootChange)
-            || signals.contains(SignalId::OwnershipChange)
-            || signals.contains(SignalId::WideChangeDeep)
-        {
-            "deep"
-        } else if minimal {
-            "small"
-        } else if bounded {
-            "bounded"
-        } else {
-            "standard"
-        }
-        .into(),
+        size: size.into(),
     };
     if minimal {
         out.steps.push("minimal".into());

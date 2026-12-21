@@ -1,5 +1,8 @@
 //! `wide-change`: the amount of work a diff holds, by changed lines, files and modules.
-use super::{dependency, docs, generated_exempt, ignored, non_production, signal, translations};
+use super::{
+    dependency, docs_type, fixture_path, ignored, is_codeowners, non_production, signal,
+    translations,
+};
 use crate::{Diff, FileChange, RepoRules, Signal, SignalId, Source, Status};
 use std::collections::BTreeSet;
 
@@ -24,12 +27,11 @@ pub fn wide_counts(
     is_test: &dyn Fn(&str) -> bool,
     manifests: Option<&BTreeSet<String>>,
 ) -> WideCounts {
-    let exempt = generated_exempt(diff);
     let mut files = 0u64;
     let mut lines = 0u64;
     let mut modules = BTreeSet::new();
     let mut add = |file: &FileChange| {
-        if counted(file, repo, exempt, is_test) {
+        if counted(file, repo, is_test) {
             files += 1;
             lines += changed_lines(file);
             if let Some(manifests) = manifests {
@@ -43,8 +45,7 @@ pub fn wide_counts(
             old.path = from.into();
             old.status = Status::Deleted;
             old.new = None;
-            // A rename records only the destination's generated mark.
-            old.generated = false;
+            old.generated = diff.generated_rename_sources.contains(from);
             let mut new = file.clone();
             new.status = Status::Added;
             new.old = None;
@@ -124,29 +125,47 @@ pub fn wide_signals(
     signals
 }
 
-fn counted(
-    file: &FileChange,
-    repo: &RepoRules,
-    generated_exempt: bool,
-    is_test: &dyn Fn(&str) -> bool,
-) -> bool {
-    let skipped_path = |path: &str| {
-        let name = path.rsplit('/').next().unwrap_or(path);
-        ignored(path)
-            || docs(path)
-            || dependency::LOCKFILES.contains(&name)
-            || is_test(path)
-            || (!file.mode_changed
-                && file.status != Status::ModeOnly
-                && non_production::non_production(path, repo))
-    };
-    let paths_skipped =
-        skipped_path(&file.path) && file.status.renamed_from().is_none_or(skipped_path);
-    let skipped = paths_skipped
-        || (generated_exempt && file.generated && file.status.renamed_from().is_none())
+fn counted(file: &FileChange, repo: &RepoRules, is_test: &dyn Fn(&str) -> bool) -> bool {
+    let path = &file.path;
+    let name = path.rsplit('/').next().unwrap_or(path);
+    // Reuse the documentation rule with a folded extension for instruction docs such as SKILL.MD.
+    let folded_extension = path
+        .rsplit_once('.')
+        .map(|(stem, extension)| format!("{stem}.{}", extension.to_ascii_lowercase()));
+    let document = docs_type(path)
+        || folded_extension.as_deref().is_some_and(docs_type)
+        || path
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("mdc"))
+        || [".cursorrules", ".windsurfrules"]
+            .iter()
+            .any(|rule| name.eq_ignore_ascii_case(rule));
+    if ignored(path)
+        || file.generated
+        || is_codeowners(path)
+        || document
+        || fixture_path(path)
+        || path
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("snap"))
+        || dependency::LOCKFILES.contains(&name)
+        || is_test(path)
+        || non_production::non_production(path, repo)
+    {
+        return false;
+    }
+    // Content-only exemptions do not hide mode or link changes to production files.
+    if file.mode_changed
+        || file.status == Status::ModeOnly
+        || file.symlink_changed
+        || file.old_link
+        || file.new_link
+    {
+        return true;
+    }
+    !(dependency::version_only(file)
         || non_production::ignore_list_only(file)
-        || translations::translation_only(file, repo);
-    !skipped
+        || translations::translation_only(file, repo))
 }
 
 fn changed_lines(file: &FileChange) -> u64 {

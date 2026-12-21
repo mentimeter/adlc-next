@@ -1627,6 +1627,14 @@ fn express_eligible(
     Ok(Some(covered))
 }
 
+fn size_needs_person(repo: &Repo, st: &state::RunState) -> Result<bool, Refusal> {
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    Ok(crate::signals::load(&dir)?.is_some_and(|run| {
+        adlc_signals::steps::size_requirements(&run.derived.size)
+            .is_none_or(|requirements| requirements.steps.contains(&"plan-approval"))
+    }))
+}
+
 /// Engine-only settlement of a newly opened approval, under the run lock.
 pub(crate) fn approve_express(
     repo: &Repo,
@@ -1636,7 +1644,7 @@ pub(crate) fn approve_express(
     let [question] = st.questions.as_slice() else {
         return Ok(false);
     };
-    if st.eval || !question.id.starts_with("approval-") {
+    if st.eval || !question.id.starts_with("approval-") || size_needs_person(repo, st)? {
         return Ok(false);
     }
     let Ok(settings) = crate::settings::Settings::load() else {
@@ -1730,7 +1738,7 @@ pub(crate) fn policy_approvable(
     table: &crate::steps::StepTable,
     policy: &crate::human_gates::Policy,
 ) -> Result<Option<(Covered, Vec<String>)>, Refusal> {
-    if st.retroactive.is_some() {
+    if st.retroactive.is_some() || size_needs_person(repo, st)? {
         return Ok(None);
     }
     let Some((covered, gates, signals)) = approvable_plan(repo, st, table)? else {
@@ -1759,7 +1767,7 @@ pub(crate) fn github_approvable(
     st: &state::RunState,
     table: &crate::steps::StepTable,
 ) -> Result<Option<Covered>, Refusal> {
-    if st.retroactive.is_none() {
+    if st.retroactive.is_none() || size_needs_person(repo, st)? {
         return Ok(None);
     }
     let Some((covered, gates, _)) = approvable_plan(repo, st, table)? else {

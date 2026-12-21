@@ -35,6 +35,8 @@ pub(crate) struct Report {
     pub commit_url: Option<String>,
     pub spec_url: Option<String>,
     pub issue: Option<(String, Option<String>)>,
+    /// The current core-derived size, not the size sealed in the ticket.
+    pub size: Option<&'static str>,
     pub scope: Vec<String>,
     /// The ticket or its scope could not be read.
     pub scope_missing: bool,
@@ -217,6 +219,18 @@ pub(crate) fn planned(path: &str, scope: &[String], folder: &str) -> bool {
     })
 }
 
+/// The run's current derived size. Older runs may not have readable signals.
+pub(crate) fn current_size(dir: &Path) -> Option<&'static str> {
+    let run = crate::signals::load(dir).ok()??;
+    match run.derived.size.as_str() {
+        "small" | "minimal" => Some("minimal"),
+        "bounded" => Some("bounded"),
+        "standard" => Some("standard"),
+        "deep" => Some("deep"),
+        _ => None,
+    }
+}
+
 fn git(top: &Path, args: &[&str]) -> Option<Vec<u8>> {
     let output =
         adlc_evidence::git_output(adlc_evidence::git_read_command(top).ok()?.args(args), &[])
@@ -312,6 +326,7 @@ impl Report {
             run: run.into(),
             handle: crate::state::readable_handle_in_dir(dir, run),
             commit: commit.into(),
+            size: current_size(dir),
             scope_missing: true,
             commit_url: commit_url(top, commit),
             issue: state
@@ -599,6 +614,9 @@ impl Report {
         if let Some(url) = self.spec_url.as_deref().filter(|url| web_url(url)) {
             let _ = write!(out, " · <a href=\"{}\">spec</a>", e(url));
         }
+        if let Some(size) = self.size {
+            let _ = write!(out, " · Size: {}", e(size));
+        }
         out.push_str("</p></header>");
 
         if self.heavy_load {
@@ -702,6 +720,13 @@ impl Report {
             }
         };
         out.push_str("<section class=\"stats\" aria-label=\"Change statistics\">");
+        if let Some(size) = self.size {
+            let _ = write!(
+                out,
+                "<div class=\"stat \"><span>Size</span><strong>{}</strong></div>",
+                e(size)
+            );
+        }
         for (label, value, tone) in [
             ("Files changed", stat(number(self.files.len() as u64)), ""),
             (

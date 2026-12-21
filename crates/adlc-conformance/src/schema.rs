@@ -2162,6 +2162,7 @@ pub const SPECS: &[Spec] = &[
         fields: &[
             req("signals", Ty::StrList),
             req("paths", Ty::StrList),
+            opt("listed", Ty::StrList),
             opt("config", Ty::Obj),
             opt("baseConfig", Ty::Obj),
             req("expect", Ty::Obj),
@@ -3815,20 +3816,73 @@ pub const SPECS: &[Spec] = &[
             req("signals", Ty::StrList),
             req("available", Ty::StrList),
             opt("bounded", Ty::Bool),
+            opt("diffFacts", Ty::Obj),
             req("expect", Ty::Obj),
         ],
         check: |v| {
             check_signal_ids(&v["signals"])?;
+            if let Some(facts) = v.get("diffFacts") {
+                if v.get("bounded").is_some() {
+                    return Err("diffFacts and bounded cannot both be set".into());
+                }
+                check_fields(
+                    facts,
+                    &[
+                        req("files", Ty::List),
+                        req("tests", Ty::StrList),
+                        req("manifests", Ty::StrList),
+                        opt("basePaths", Ty::StrList),
+                        opt("config", Ty::Obj),
+                        opt("baseConfig", Ty::Obj),
+                    ],
+                    "diffFacts",
+                )?;
+                for file in facts["files"].as_array().unwrap() {
+                    check_fields(
+                        file,
+                        &[
+                            req("path", Ty::NonEmptyStr),
+                            req("status", Ty::OneOf(&["A", "M", "D"])),
+                            opt("old", Ty::Str),
+                            opt("new", Ty::Str),
+                        ],
+                        "diffFacts.files[]",
+                    )?;
+                    if (file["status"] != "A" && !file["old"].is_string())
+                        || (file["status"] != "D" && !file["new"].is_string())
+                    {
+                        return Err("diffFacts file needs the text on each present side".into());
+                    }
+                }
+            }
             check_fields(
                 &v["expect"],
                 &[
                     req("steps", Ty::StrList),
                     req("notRun", Ty::List),
-                    req("size", Ty::OneOf(&["small", "bounded", "standard", "deep"])),
+                    req(
+                        "size",
+                        Ty::OneOf(&["minimal", "bounded", "standard", "deep"]),
+                    ),
                     opt("reviewers", Ty::StrList),
+                    opt("diffCounts", Ty::Obj),
                 ],
                 "expect",
             )?;
+            if let Some(counts) = v["expect"].get("diffCounts") {
+                if v.get("diffFacts").is_none() {
+                    return Err("expect.diffCounts needs diffFacts".into());
+                }
+                check_fields(
+                    counts,
+                    &[
+                        req("lines", Ty::Count),
+                        req("files", Ty::Count),
+                        req("modules", Ty::Count),
+                    ],
+                    "expect.diffCounts",
+                )?;
+            }
             for item in v["expect"]["notRun"].as_array().unwrap() {
                 check_fields(
                     item,
@@ -4176,12 +4230,16 @@ fn check_signal_rules(v: &Value) -> Result<(), String> {
                 opt("binary", Ty::Bool),
                 opt("mode", Ty::Bool),
                 opt("generated", Ty::Bool),
+                opt("generatedFrom", Ty::Bool),
                 opt("link", Ty::OneOf(&["old", "new", "both"])),
             ],
             "files[]",
         )?;
         if f["status"] == "R" && !f["from"].is_string() {
             return Err("rename needs from".into());
+        }
+        if f.get("generatedFrom").is_some() && f["status"] != "R" {
+            return Err("generatedFrom needs a rename".into());
         }
     }
     for link in v["baseLinks"].as_array().into_iter().flatten() {
@@ -5283,6 +5341,29 @@ mod tests {
         let mut unknown = base;
         unknown["expect"]["signals"][0]["from"] = serde_json::json!("future-source");
         assert!(super::check_vector(file, &unknown).is_err());
+        let file = "signals/steps.jsonl";
+        let base = serde_json::json!({"id":"steps.schema","section":"5","signals":[],"available":[],"diffFacts":{"files":[{"path":"src/a.ts","status":"M","old":"","new":"a"}],"tests":[],"manifests":[],"basePaths":[]},"expect":{"steps":[],"notRun":[],"size":"minimal"}});
+        super::check_vector(file, &base).unwrap();
+        for (field, bad) in [
+            ("files", serde_json::json!("not files")),
+            ("tests", serde_json::json!([1])),
+            ("basePaths", serde_json::json!("src")),
+            (
+                "files",
+                serde_json::json!([{"path":"a","status":"M","new":"a"}]),
+            ),
+            (
+                "files",
+                serde_json::json!([{"path":"a","status":"A","new":"a","extra":true}]),
+            ),
+        ] {
+            let mut vector = base.clone();
+            vector["diffFacts"][field] = bad;
+            assert!(super::check_vector(file, &vector).is_err(), "{vector}");
+        }
+        let mut conflicting = base;
+        conflicting["bounded"] = serde_json::json!(true);
+        assert!(super::check_vector(file, &conflicting).is_err());
     }
 
     #[test]
@@ -5371,6 +5452,17 @@ mod tests {
         );
         vector["expect"] = json!({"reviewers":[]});
         check_vector(spec, &vector).unwrap();
+        for (listed, valid) in [
+            (json!([]), true),
+            (json!(["security", "unknown"]), true),
+            (json!("security"), false),
+            (json!(["security", 1]), false),
+            (json!(null), false),
+        ] {
+            vector["listed"] = listed;
+            assert_eq!(check_vector(spec, &vector).is_ok(), valid, "{vector}");
+        }
+        vector.as_object_mut().unwrap().remove("listed");
         vector["expect"]["reasons"] = json!({"contract":[{"by":"path","rule":"**/*.proto","source":"built-in","path":"schema.proto"}]});
         check_vector(spec, &vector).unwrap();
         vector["expect"]["reasons"]["contract"][0]["source"] = json!("unknown");

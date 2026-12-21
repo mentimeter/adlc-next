@@ -481,6 +481,8 @@ pub struct Diff {
     pub base_rule_imports: Vec<String>,
     /// Every path tracked at the base, or `None` when the tree was not read in full.
     pub base_paths: Option<Vec<String>>,
+    /// Rename source paths that the run's base marks `linguist-generated`.
+    pub generated_rename_sources: std::collections::BTreeSet<String>,
 }
 #[derive(Debug, Clone)]
 pub struct Undecided {
