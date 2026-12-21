@@ -58,7 +58,9 @@ impl BuilderRun {
         std::fs::write(spec, format!("# Ready\n\n## Intent\nReturn true when ready.\n\n## Done when\nReady is true.\nThe package stays valid.\n\n## Out of scope\n- Other behavior.\n\n{changed_tests}---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\nCheck 2: `git rev-parse --is-inside-work-tree`\n")).unwrap();
         commit(&fixture.top);
         let mut planned = fixture.ask("s", "done", json!({}));
-        if second_signal || !changed_tests.is_empty() {
+        // A full run waits for a person's plan approval (contract §6), as does a second
+        // signal or a changed test.
+        if test_first || second_signal || !changed_tests.is_empty() {
             assert_eq!(planned["step"], "plan-approval", "{planned}");
             support::signing::approve_signal_plan(&fixture.top, &fixture.run);
             planned = fixture.ask("s", "done", json!({}));
@@ -298,11 +300,11 @@ fn check_changed_test_at_build(changed_tests: &str) {
         checked["questions"].is_null() || checked["questions"] == json!([]),
         "{checked}"
     );
-    // The signal adds review, and never a new plan approval.
+    // The signal adds review, and never a new plan approval: the full run keeps its one.
     let saved = saved_signals(&f);
     let steps = saved["steps"].as_array().unwrap();
     let approvals = steps.iter().filter(|step| *step == "plan-approval").count();
-    assert_eq!(approvals, usize::from(!changed_tests.is_empty()), "{saved}");
+    assert_eq!(approvals, 1, "{saved}");
     assert!(steps.iter().any(|step| step == "review"), "{saved}");
     assert!(existing_test_signal(&f));
 }
