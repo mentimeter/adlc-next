@@ -9324,7 +9324,8 @@ starts.
 - The notice says "This core is from <day>; <target> is from <day>. Run adlc-next update <target> --yes in the shell."
   `<target>` is `main` or the newest release's tag. The days are in UTC, such as `Dec 18`.
 - A core without a known date, such as a local build, and a failed or unavailable answer from GitHub give no notice.
-  An eval run gives none.
+  An eval run gives none. A core with an empty `ADLC_NEXT_REPOS` gives none: it neither asks GitHub nor writes the
+  file below, because that value turns the personal state folder off.
 - The core asks GitHub, through `gh`, with a time limit of 3 seconds. It keeps the answer, or its failure, for one hour
   in a file in the personal state folder, so a run start asks at most once an hour on a computer.
 

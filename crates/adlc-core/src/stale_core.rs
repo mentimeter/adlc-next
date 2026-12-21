@@ -369,13 +369,17 @@ fn short_day(seconds: i64) -> Option<String> {
 }
 
 /// The `start` notice when a newer build of this core's own source exists. The run still starts.
-/// GitHub is asked at most once an hour on this computer; any failure gives no notice. An eval run
-/// and a core that runs under cargo, such as a test, never ask.
+/// GitHub is asked at most once an hour on this computer; any failure gives no notice. An eval run,
+/// a core with an empty `ADLC_NEXT_REPOS` and a core that runs under cargo, such as a test, never
+/// ask.
 pub(crate) fn old_core_start_notice(
     repo: &crate::git::Repo,
     st: &crate::state::RunState,
 ) -> Option<String> {
-    if st.eval || std::env::var_os("CARGO_MANIFEST_DIR").is_some() {
+    // An empty `ADLC_NEXT_REPOS` turns the personal state folder off, as test harnesses and
+    // adapter drivers do, so the check neither writes its file nor asks GitHub.
+    let state_off = std::env::var_os("ADLC_NEXT_REPOS").is_some_and(|path| path.is_empty());
+    if st.eval || state_off || std::env::var_os("CARGO_MANIFEST_DIR").is_some() {
         return None;
     }
     let core = adlc_packs::binary_version();
