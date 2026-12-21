@@ -352,7 +352,20 @@
         "missing": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "fix": { "type": "string", "minLength": 1 },
         "packageFile": { "type": "string", "minLength": 1 },
-        "dependencies": { "type": "string", "minLength": 1 }
+        "dependencies": { "type": "string", "minLength": 1 },
+        "bins": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["tool", "manifest", "name"],
+            "properties": {
+              "tool": { "type": "string", "minLength": 1 },
+              "manifest": { "type": "string", "minLength": 1 },
+              "name": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
       }
     },
     "grammars": {

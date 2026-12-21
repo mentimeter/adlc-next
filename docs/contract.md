@@ -8599,6 +8599,8 @@ pin, the effort, and any family advice.
 - It looks for `setup.tools` under the root. With `setup.packageFile`, a tool in any folder below the root that holds
   `packageFile` also counts. The scan skips hidden folders and `setup.dependencies`, follows no link, and stops at depth
   4 and at 2,000 folders.
+- A missing tool that a `setup.bins` entry finds in a folder counts, by the same rule as the checks (§11.1, "Tool
+  setup").
 - When a tool is missing and a nested package declares the pack's detection dependency (§11.1, `init`), the fix names
   that folder and says to install there, not at the root.
 - It resolves the programs of `syntaxCheck` and of the shipped command-based static checks.
@@ -26001,7 +26003,7 @@ cover replacements for `test.command` or mutation commands.
 
 #### Tool setup
 
-A pack may supply `setup: {tools, missing, fix, packageFile}`, and also `setup.dependencies`:
+A pack may supply `setup: {tools, missing, fix, packageFile}`, and also `setup.dependencies` and `setup.bins`:
 
 | Field | Meaning |
 |---|---|
@@ -26010,6 +26012,7 @@ A pack may supply `setup: {tools, missing, fix, packageFile}`, and also `setup.d
 | `fix` | How the reader installs the tools. |
 | `packageFile` | Optional. The file name that marks a package folder, such as `package.json`. |
 | `dependencies` | Optional; needs `packageFile`. The folder name next to `packageFile` that holds the installed dependencies, such as `node_modules`. `base-proof` copies it into each base export (§6). |
+| `bins` | Optional. A list of `{tool, manifest, name}`. Each entry says where the core finds `tool`, a path of `tools`, when a package installs it under another file name. `manifest` is the package file, relative to the same folder as `tool`. `name` is the name of the entry in its `bin` field. |
 
 At `static-checks` and during mutation `syntaxCheck`, the core checks shipped commands before they run. When a word
 of a shipped command is a missing tool, the core refuses as `setup`. The core does not preflight repository
@@ -26031,6 +26034,26 @@ folder holds it, the nearest package is the repository root.
    A shipped static check runs the same way.
 4. When no folder holds the tools, the core refuses as `setup`. The message names the file and its nearest package.
    The next action names the nearest package as the folder for the install.
+
+**Tools under another file name.** A package can install a tool under another file name, for example through a
+package alias. When `tool` is missing in a folder and a `setup.bins` entry is for it, the core reads the `bin` field
+of `manifest` in that folder:
+
+1. A `bin` object maps names to paths. A `bin` string is one entry, named after the package's `name` without its
+   scope.
+2. The core uses the entry named `name`. Without one, it uses the only entry whose name starts with `name`.
+3. The path must be relative, with no `..` part, `\`, `:`, quote or space. It must name a regular file inside the
+   folder of `manifest`, also after links are resolved.
+4. The core puts that file in the command in place of `tool`, and the command runs as before. The reply names the
+   file in a `notice`, once per run.
+
+When `manifest` is missing, has no `bin` field, has no matching entry, has more than one entry that starts with `name`,
+or names a path that breaks rule 3, the tool is missing. The `setup` refusal then names the reason. The core never reads
+the package manager's folder of links, such as `node_modules/.bin`, so a second installed version of the tool cannot
+take the place of the first.
+
+The rule applies wherever the core finds a tool: the root preflight, the nested package rule, mutation `syntaxCheck`,
+the type check of the switched build (§6, "Mutation: switched build") and `doctor`.
 
 The core scans the output of failing commands for missing tools. The scan covers:
 

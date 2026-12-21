@@ -18,6 +18,7 @@ fn pack() -> Pack {
         fix: "Install the checker in the package.".into(),
         package_file: Some("package.json".into()),
         dependencies: None,
+        bins: Vec::new(),
     });
     pack
 }
@@ -45,6 +46,7 @@ fn run(dir: &str, files: &[&str]) -> SyntaxRun {
     SyntaxRun {
         dir: dir.into(),
         files: files.iter().map(|file| (*file).to_owned()).collect(),
+        command: COMMAND.into(),
     }
 }
 
@@ -184,4 +186,124 @@ fn a_package_linked_from_outside_the_repository_never_hosts_a_run() {
         runs(&top, &pack(), &["pkg/a.ts"]).unwrap(),
         [run("", &["pkg/a.ts"])]
     );
+}
+
+/// A pack whose missing tool a `setup.bins` entry may find under another file name.
+fn pack_with_bins() -> Pack {
+    let mut pack = pack();
+    pack.setup.as_mut().unwrap().bins = vec![manifest::Bin {
+        tool: TOOL.into(),
+        manifest: "vendor/checker/package.json".into(),
+        name: "check".into(),
+    }];
+    pack
+}
+
+#[test]
+fn a_missing_tool_runs_from_the_file_that_the_bin_field_names_or_refuses() {
+    /// What the run does: the command it runs, or text that the refusal holds.
+    enum Then {
+        Runs(&'static str),
+        Refuses(&'static str),
+    }
+    // (case, package file or none, files to write in the package, then)
+    let cases: [(&str, Option<&str>, &[&str], Then); 11] = [
+        (
+            "the tool itself",
+            Some(r#"{"bin":{"check":"bin/check"}}"#),
+            &["bin/check"],
+            Then::Runs(COMMAND),
+        ),
+        (
+            "one entry that starts with the name",
+            Some(r#"{"name":"@example/checker6","bin":{"check6":"bin/check6"}}"#),
+            &["bin/check6"],
+            Then::Runs("runner vendor/checker/bin/check6 --syntax"),
+        ),
+        (
+            "the exact name wins over a longer one",
+            Some(r#"{"bin":{"check7":"bin/check7","check":"./lib/run.js"}}"#),
+            &["bin/check7", "lib/run.js"],
+            Then::Runs("runner vendor/checker/lib/run.js --syntax"),
+        ),
+        (
+            "a string bin is named after the package without its scope",
+            Some(r#"{"name":"@example/check6","bin":"bin/check6"}"#),
+            &["bin/check6"],
+            Then::Runs("runner vendor/checker/bin/check6 --syntax"),
+        ),
+        (
+            "two entries start with the name",
+            Some(r#"{"bin":{"check6":"bin/check6","check7":"bin/check7"}}"#),
+            &["bin/check6", "bin/check7"],
+            Then::Refuses("more than one entry starting with `check`: check6, check7"),
+        ),
+        (
+            "a path that leaves the package",
+            Some(r#"{"bin":{"check6":"../other/bin/check6"}}"#),
+            &[],
+            Then::Refuses("not a relative path inside the package"),
+        ),
+        (
+            "an absolute path",
+            Some(r#"{"bin":{"check6":"/bin/check6"}}"#),
+            &[],
+            Then::Refuses("not a relative path inside the package"),
+        ),
+        (
+            "a backslash",
+            Some(r#"{"bin":{"check6":"bin\\check6"}}"#),
+            &[],
+            Then::Refuses("not a relative path inside the package"),
+        ),
+        (
+            "a file that is not there",
+            Some(r#"{"bin":{"check6":"bin/check6"}}"#),
+            &[],
+            Then::Refuses("not a regular file inside the package"),
+        ),
+        (
+            "no entry for the name",
+            Some(r#"{"bin":{"other":"bin/other"}}"#),
+            &["bin/other"],
+            Then::Refuses("has no entry named `check` or starting with it"),
+        ),
+        (
+            "no package file",
+            None,
+            &[],
+            Then::Refuses("`vendor/checker/package.json` is missing."),
+        ),
+    ];
+    for (case, manifest, files, then) in cases {
+        let top = Scratch::temp("syntax-bins");
+        write(&top, "package.json");
+        if let Some(manifest) = manifest {
+            fs::create_dir_all(top.join("vendor/checker")).unwrap();
+            fs::write(top.join("vendor/checker/package.json"), manifest).unwrap();
+        }
+        for file in files {
+            write(&top, &format!("vendor/checker/{file}"));
+        }
+        take_bin_notices();
+        let planned = runs(&top, &pack_with_bins(), &["src/a.ts"]);
+        let notices = take_bin_notices();
+        match then {
+            Then::Runs(command) => {
+                let planned = planned.unwrap_or_else(|error| panic!("{case}: {error:?}"));
+                assert_eq!(planned.len(), 1, "{case}");
+                assert_eq!(planned[0].command, command, "{case}");
+                // A found file is named in a notice; the tool itself is not.
+                assert_eq!(notices.len(), usize::from(command != COMMAND), "{case}");
+            }
+            Then::Refuses(text) => {
+                let error = planned
+                    .err()
+                    .unwrap_or_else(|| panic!("{case}: no refusal"));
+                assert_eq!(error.kind, crate::ErrorKind::Setup, "{case}");
+                assert!(error.message.contains(text), "{case}: {}", error.message);
+                assert!(notices.is_empty(), "{case}");
+            }
+        }
+    }
 }

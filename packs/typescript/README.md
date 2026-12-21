@@ -20,6 +20,11 @@ npm install --save-dev typescript @types/node
 - The type check and mutation run `syntaxCheck` from the nearest folder with a `package.json` that has TypeScript installed. So in a
   repository whose packages live in subfolders, run `npm ci` in the package folder. The
   [contract](../../docs/contract.md) states the rule under Tool setup.
+- Some TypeScript builds install under the `typescript` name through a package alias, and ship the compiler under
+  another file name, such as `bin/tsc6`. The pack's `setup.bins` entry then finds the compiler through the `bin` field
+  of `node_modules/typescript/package.json`: the entry `tsc`, or else the only entry whose name starts with `tsc`. The
+  reply names the file that runs. When two entries start with `tsc`, the step refuses with `setup`. Replace the
+  command under `staticChecks` in `.adlc/config.json`, or install one compiler under the `typescript` name.
 - If you cannot install the tools, tell the owner. After a handover, the owner can fix the setup and reply `retry`.
 
 The security lint needs no Node and no lint tool. It runs inside the core.

@@ -83,6 +83,22 @@ pub struct Setup {
     /// The folder next to `package_file` where the package's dependencies are
     /// installed. Base-proof exports get a copy of it from the checkout.
     pub dependencies: Option<String>,
+    /// Where the core finds a tool of `tools` that a package installs under another file
+    /// name (contract §11, "Tool setup").
+    pub bins: Vec<Bin>,
+}
+
+/// One `setup.bins` entry: when `tool` is missing, the core reads the `bin` field of the
+/// package file `manifest` and uses the entry `name`, or the only entry whose name starts
+/// with `name`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bin {
+    /// A path of `setup.tools`.
+    pub tool: String,
+    /// The package file, relative to the same folder as `tool`.
+    pub manifest: String,
+    /// The name of the entry in the `bin` field.
+    pub name: String,
 }
 /// A tool that doctor checks with `<program> --version`, as `versionChecks` declares it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1048,7 +1064,34 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
         fix: setup["fix"].as_str().unwrap().to_owned(),
         package_file: setup["packageFile"].as_str().map(String::from),
         dependencies: setup["dependencies"].as_str().map(String::from),
+        bins: setup["bins"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|bin| Bin {
+                tool: bin["tool"].as_str().unwrap_or_default().into(),
+                manifest: bin["manifest"].as_str().unwrap_or_default().into(),
+                name: bin["name"].as_str().unwrap_or_default().into(),
+            })
+            .collect(),
     });
+    if let Some(setup) = &setup {
+        let relative = |path: &str| {
+            !path.contains(['\\', ':'])
+                && !path.split('/').any(|part| matches!(part, "" | "." | ".."))
+        };
+        for bin in &setup.bins {
+            if !setup.tools.contains(&bin.tool)
+                || !relative(&bin.manifest)
+                || bin.name.is_empty()
+                || bin.name.contains(['/', '\\', ':'])
+            {
+                return Err(error(
+                    "/setup/bins entries must name a path of /setup/tools, a relative package file with forward slashes, and a plain entry name.".into(),
+                ));
+            }
+        }
+    }
     if let Some(setup) = &setup
         && setup.tools.iter().any(|tool| {
             tool.contains(['\\', ':'])

@@ -269,7 +269,12 @@ pub fn pack_tools_with(
                     setup.dependencies.as_deref(),
                 ));
             }
-            let holds = |folder: &str, tool: &String| is_file(&top.join(folder).join(tool));
+            // A tool that `setup.bins` finds under another file name counts, as the checks
+            // run it (contract §11, "Tool setup").
+            let holds = |folder: &str, tool: &String| {
+                is_file(&top.join(folder).join(tool))
+                    || adlc_packs::tool_file(top, folder, setup, tool).is_ok()
+            };
             missing.extend(
                 setup
                     .tools
