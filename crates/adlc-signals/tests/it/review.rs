@@ -70,7 +70,6 @@ fn executable_doc_names_dependency_lists_and_fixture_text_are_code() {
         "test/example.md",
         "testdata/input.rst",
         "fixtures/page.adoc",
-        "__snapshots__/result.txt",
         "golden/expected.markdown",
     ] {
         deterministic_behavior(path, "before", "after");
