@@ -508,6 +508,27 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "run-state/blocker-report.jsonl",
+        id_prefix: "blocker-report.",
+        fields: &[
+            // The blocker report that the agent sends in `reason` with `done`.
+            req("reason", Ty::NonEmptyStr),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    // Whether the core accepts the report and asks the owner.
+                    req("accepted", Ty::Bool),
+                    opt("messageIncludes", Ty::StrList),
+                    opt("nextIncludes", Ty::StrList),
+                ],
+                "expect",
+            )
+        },
+    },
+    Spec {
         file: "run-state/handover-text.jsonl",
         id_prefix: "handover-text.",
         fields: &[
@@ -962,8 +983,15 @@ pub const SPECS: &[Spec] = &[
             opt("certifiedCommits", Ty::StrList),
             // Whether a stop may commit the record on the run branch. Needs the two fields above.
             opt("stopCommits", Ty::Bool),
+            // The step of a passing `done` (§7.2, "Folded run files").
+            opt("doneStep", Ty::NonEmptyStr),
+            // Whether that `done` folds the run files at the branch tip. Needs `doneStep`.
+            opt("foldsAfterDone", Ty::Bool),
         ],
         check: |v| {
+            if v.get("doneStep").is_some() != v.get("foldsAfterDone").is_some() {
+                return Err("`doneStep` and `foldsAfterDone` come together.".into());
+            }
             let stop_fields = ["branchTip", "certifiedCommits", "stopCommits"]
                 .iter()
                 .filter(|field| v.get(**field).is_some())

@@ -12,8 +12,22 @@ use std::path::Path;
 const FILE: &str = "early-draft.json";
 const SCHEMA: &str = "adlc.early-draft/1";
 
-/// The interim description. The `pull-request` step replaces it.
-pub(crate) const INTERIM_BODY: &str = "This draft opened before review, so that CI and reviewers can see the change early. Review is still running. The run replaces this description when it ends.";
+/// The sentence of the banner at the top of the early draft description. The check of the
+/// `pull-request` step refuses a description that still holds it.
+pub(crate) const BANNER_TEXT: &str = "This pull request is a draft. Review is still running, and the run replaces this description when it ends.";
+
+/// The headings of the description when the run base has no single template, as the body
+/// guide names them.
+const PARTS: &[&str] = &[
+    "Why",
+    "What it solves",
+    "What changes",
+    "Evidence",
+    "Unknowns",
+];
+
+/// The text under a heading that the run writes only when review ends.
+const LATER: &str = "The run writes this part when review ends.";
 
 /// The steps before which the core opens the early draft: the first review step of the run.
 const BEFORE: &[&str] = &["review", "second-opinion"];
@@ -90,16 +104,84 @@ pub(crate) fn interim_title(
     Ok(title.to_owned())
 }
 
-/// The interim description, with the spec at `commit` when the host has a URL for it.
+/// The early draft description, in the shape of the final one (contract §6, "`pull-request`:
+/// the early draft"): the banner, then each heading of the template, or of the body guide when
+/// the run base has no single template. The spec at `commit` fills the parts it can.
 fn interim_body(top: &Path, dir: &Path, run: &str, commit: &str) -> String {
-    let spec = super::guide::spec_path(&crate::state::folder_in_dir(dir, run));
-    match super::commit_has(top, commit, &spec)
-        .then(|| super::blob_url(top, commit, &spec))
-        .flatten()
-    {
-        Some(url) => format!("{INTERIM_BODY}\n\nSpec: {url}"),
-        None => INTERIM_BODY.to_owned(),
+    let spec_path = super::guide::spec_path(&crate::state::folder_in_dir(dir, run));
+    let spec_text = super::commit_has(top, commit, &spec_path)
+        .then(|| {
+            let mut command = adlc_evidence::git_read_command(top).ok()?;
+            command.args(["cat-file", "blob", &format!("{commit}:{spec_path}")]);
+            let output = adlc_evidence::git_output(&mut command, &[]).ok()?;
+            output
+                .status
+                .success()
+                .then(|| String::from_utf8(output.stdout).ok())
+                .flatten()
+        })
+        .flatten();
+    let url = spec_text
+        .is_some()
+        .then(|| super::blob_url(top, commit, &spec_path))
+        .flatten();
+    let template = adlc_packs::changes::base(dir)
+        .ok()
+        .and_then(|base| adlc_packs::team_rules::pull_request_template(top, &base).ok())
+        .and_then(|template| template.file)
+        .map(|(_, text)| super::body::template_headings(&text));
+    draft_body(template.as_deref(), spec_text.as_deref(), url.as_deref())
+}
+
+/// The early draft description from the template's headings, the spec text and the spec's
+/// URL. No model writes it.
+pub(crate) fn draft_body(
+    template: Option<&[String]>,
+    spec: Option<&str>,
+    spec_url: Option<&str>,
+) -> String {
+    use adlc_ticket::spec::Section;
+    let spec = spec.and_then(|text| adlc_ticket::spec::parse(text).ok());
+    let section = |part: Section| {
+        spec.as_ref()
+            .and_then(|spec| spec.section(part))
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    };
+    let headings: Vec<String> = match template {
+        Some(headings) if !headings.is_empty() => headings.to_vec(),
+        _ => PARTS.iter().map(|part| (*part).to_owned()).collect(),
+    };
+    let mut body = format!("> [!WARNING]\n> {BANNER_TEXT}\n");
+    for (index, heading) in headings.iter().enumerate() {
+        let key = super::body::heading_key(heading);
+        let mut part = match key.as_str() {
+            "why" => section(Section::Intent),
+            "what it solves" => section(Section::DoneWhen),
+            "what changes" => section(Section::BehaviorChoices),
+            _ => None,
+        };
+        // The first part leads with the intent when no heading of its own takes it, and
+        // links the spec as the guide asks.
+        if index == 0 {
+            if part.is_none()
+                && !headings
+                    .iter()
+                    .any(|h| super::body::heading_key(h) == "why")
+            {
+                part = section(Section::Intent);
+            }
+            let text = part.unwrap_or_else(|| LATER.to_owned());
+            part = Some(match spec_url {
+                Some(url) => format!("{text}\n\n- See [spec]({url})."),
+                None => text,
+            });
+        }
+        let text = part.unwrap_or_else(|| LATER.to_owned());
+        body.push_str(&format!("\n## {heading}\n\n{text}\n"));
     }
+    body
 }
 
 /// The title of the early draft, from the plan and the config of the run base.
@@ -295,10 +377,15 @@ mod tests {
         git(&dir, &["push", "--quiet", "origin", "main"]);
         git(&dir, &["remote", "set-head", "origin", "main"]);
         git(&dir, &["switch", "--quiet", "-c", "change"]);
-        git(
-            &dir,
-            &["commit", "--quiet", "--allow-empty", "-m", "feat: work"],
-        );
+        let folder = dir.join(".adlc/changes/T-1");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("spec.md"),
+            "# Keep drafts\n\n## Intent\n\nOffline saves keep the draft.\n\n## Done when\n\n1. A lost network keeps the text.\n\n## Out of scope\n\n---\n\n## Appendix\n\n### Checks\n\nCheck 1: `true`\n",
+        )
+        .unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "--quiet", "-m", "feat: work"]);
         let repo = crate::git::discover(&dir).unwrap();
         let st: RunState = serde_json::from_value(json!({
             "run": "T-1", "request": "Synthetic request", "session": "s-1", "open": 0,
@@ -361,6 +448,24 @@ mod tests {
         assert_eq!(created["draft"], true, "{created}");
         assert_eq!(created["base"], "main", "{created}");
         assert_eq!(created["title"], "feat(core): early", "{created}");
+        // The description has the final shape under the banner, and the final check refuses it.
+        let body = created["body"].as_str().unwrap();
+        assert!(
+            body.starts_with(&format!("> [!WARNING]\n> {BANNER_TEXT}\n")),
+            "{body}"
+        );
+        let headings: Vec<&str> = body
+            .lines()
+            .filter_map(|line| line.strip_prefix("## "))
+            .collect();
+        assert_eq!(headings, PARTS, "{body}");
+        assert!(body.contains("Offline saves keep the draft."), "{body}");
+        assert!(body.contains("1. A lost network keeps the text."), "{body}");
+        let report = super::super::body::check(body, &super::super::body::Rules::default());
+        assert!(
+            report.refusals.iter().any(|p| p.rule == "draft-banner"),
+            "{report:?}"
+        );
         // One try per run: a later review step opens nothing new.
         let before = server.requests.lock().unwrap().len();
         assert!(call("second-opinion", false).get("earlyDraft").is_none());

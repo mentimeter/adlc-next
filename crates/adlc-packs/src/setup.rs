@@ -189,11 +189,27 @@ fn error(
     static_check: bool,
     folder: Option<&str>,
 ) -> PackError {
+    error_with(pack, message, static_check, folder, None)
+}
+
+/// [`error`] with a local fix to try first, such as a copy of a tool that the package ships
+/// under another name.
+fn error_with(
+    pack: Option<&Pack>,
+    message: String,
+    static_check: bool,
+    folder: Option<&str>,
+    workaround: Option<String>,
+) -> PackError {
     let mut next = "To fix setup, install the missing tools.".to_owned();
     match folder {
         Some("") => next.push_str(" Install them in the repository root folder."),
         Some(folder) => next.push_str(&format!(" Install them in the `{folder}` folder.")),
         None => {}
+    }
+    if let Some(workaround) = workaround {
+        next.push(' ');
+        next.push_str(&workaround);
     }
     if let Some(pack) = pack {
         if let Some(setup) = &pack.setup {
@@ -210,10 +226,34 @@ fn error(
             " Or replace the command under staticChecks in .adlc/config.json before restarting the run.",
         );
     }
-    next.push_str(" If you cannot install the tools, tell the owner. Otherwise call done.");
+    next.push_str(" Try each fix that the step allows before you report a blocker. A fix to local, untracked tool setup, such as `node_modules`, links or caches, is allowed. A change to a tracked file outside the step's write list is not. If no fix works, call done with a blocker report in `reason` that says what you tried. Otherwise call done.");
     let mut error = PackError::new(message, next).with_cause("setup");
     error.kind = ErrorKind::Setup;
     error
+}
+
+/// The fix for a missing `tool` in `folder` when its package ships the tool under another
+/// name that starts with the same name, such as `bin/tsc6` for `bin/tsc`. It names both files
+/// and the copy that makes the check run.
+fn other_name(top: &Path, folder: &str, tool: &str) -> Option<String> {
+    let (dir, name) = tool.rsplit_once('/')?;
+    let mut found: Vec<String> = fs::read_dir(top.join(join(folder, dir)))
+        .ok()?
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|other| other.len() > name.len() && other.starts_with(name))
+        .collect();
+    found.sort();
+    let other = found.first()?;
+    let place = if folder.is_empty() {
+        "the repository root folder".to_owned()
+    } else {
+        format!("the `{folder}` folder")
+    };
+    Some(format!(
+        "The package ships `{dir}/{other}` but not `{tool}`. Try this first: in {place}, run `cp {dir}/{other} {tool}`, or link it with `ln -s {other} {tool}`, then call done."
+    ))
 }
 
 /// `command` as it runs at the repository root: each missing tool that it names is replaced
@@ -252,7 +292,13 @@ pub(crate) fn preflight(
                     message.push_str(&why);
                 }
                 crate::trace::command(limits, Duration::ZERO, None);
-                return Err(error(Some(pack), message, static_check, Some("")));
+                return Err(error_with(
+                    Some(pack),
+                    message,
+                    static_check,
+                    Some(""),
+                    other_name(top, "", tool),
+                ));
             }
         }
     }
@@ -438,7 +484,13 @@ pub(crate) fn syntax_runs(
                 message.push_str(&why);
             }
             crate::trace::command(limits, Duration::ZERO, None);
-            return Err(error(Some(pack), message, static_check, Some(nearest)));
+            return Err(error_with(
+                Some(pack),
+                message,
+                static_check,
+                Some(nearest),
+                other_name(top, nearest, tool),
+            ));
         };
         let relative = if dir.is_empty() {
             file.clone()

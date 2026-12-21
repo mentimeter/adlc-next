@@ -1229,6 +1229,8 @@ for each of them.
 - The check is soft. It never refuses a plan and never adds a round. When a plan refusal happens for another reason,
   its next action ends with a hint. The hint names each internal word in the spec above `---` and in
   `questions.json`, outside code, with its plain phrase.
+- A blocker report after planning is the exception: the core refuses one that uses an internal word outside code
+  (§7.2, "Refusals").
 
 #### The spec of a retroactive run
 
@@ -7170,8 +7172,23 @@ After a `done` that leaves `review` open, or `second-opinion` when the run has n
    with a stack base (§3, "The stack base") opens it against the parent branch while HEAD still carries the parent's
    tip. The `pull-request` instruction then names `gh pr create --base <parent branch>` the same way.
 
-The interim title is the plan title. The interim description says that review still runs, and links the spec at the
-pushed commit. No model writes either one.
+The interim title is the plan title. The interim description has the shape of the final description. No model writes
+either one. The core builds the description this way ([`early_draft.rs`](../crates/adlc-core/src/pull_request_step/early_draft.rs)):
+
+1. It starts with this banner:
+
+   ```
+   > [!WARNING]
+   > This pull request is a draft. Review is still running, and the run replaces this description when it ends.
+   ```
+
+2. Then it has one `##` section for each visible heading of the run base's template, in order. Without a single
+   template, it has the five parts of the body guide, [guide.md](../crates/adlc-core/src/pull_request_step/guide.md):
+   Why, What it solves, What changes, Evidence, Unknowns.
+3. The spec at the pushed commit fills these parts. Why holds the Intent, What it solves holds the Done-when
+   outcomes, and What changes holds the Behavior choices. The first section holds the Intent when no Why heading
+   takes it, and the `- See [spec](url).` line.
+4. Each other section says that the run writes it when review ends.
 
 The core tries once per run, and never when any of these hold:
 
@@ -7187,7 +7204,8 @@ step's result. The `pull-request` step then opens the pull request with `gh pr c
 At `pull-request`, the instruction names the draft. The agent writes the title and the description by the guide, and
 runs `gh pr edit <number> --body-file <body file>`. Then personal `pullRequest.draft` decides: `false` names
 `gh pr ready <number>`, and `true` leaves the draft. An open design change always leaves the draft (§6, "Review:
-design changes"). The check of the step does not change.
+design changes"). The check of the step refuses a description that still holds the banner, with the structure rule
+`draft-banner` (see "`pull-request`: the description check").
 `the_core_opens_one_draft_before_review_and_pull_request_reuses_it` in
 [`early_draft.rs`](../crates/adlc-core/src/pull_request_step/early_draft.rs) pins the rule.
 
@@ -7301,6 +7319,7 @@ in the reply of `done` with `text`; the check of the open pull request does not 
 | `lead` | The first visible line that is not a heading is not prose: a list item, a table, a quote, a fence or HTML. |
 | `relative-link` | A visible link target does not start with `https:`, `http:`, `mailto:` or `#`. |
 | `unclosed-details` | A `<details>` block never closes. |
+| `draft-banner` | A visible line holds the sentence of the early draft banner (see "`pull-request`: the early draft"). |
 | `test-command` | A visible code span or fence line runs tests: `pnpm`, `npm`, `npx`, `yarn`, `bun`, `node`, `vitest`, `jest` or `pytest` with an argument, or `go test`, `cargo test`, `cargo nextest` or `make test`. Environment assignments and a `cd … &&` before it do not count. |
 | `test-file-list` | More than two distinct test file names are under a Testing or Evidence heading. A line that names a review finding id does not count. |
 | `evidence` | The spec at the certified commit has an evidence check (§4, "Evidence checks"), and no visible heading whose whole text is its record has content under it. Headings match as above. Content is a line with a letter or a digit outside tags and a `<summary>` label. A folded block counts; a comment, a rule or a fence line does not. The refusal names each missing record. |
@@ -13709,7 +13728,7 @@ know about a run. Only the core writes it, from run state and the run folder. It
 | `runFiles` | The run files that a record commit folded in |
 | `stats` | The run's measurements, once the run has finished |
 
-- `questions.json` stays the planner's list of questions while the run is open. The record keeps a copy once a
+- `questions.json` stays the planner's list of questions until plan approval. The record keeps a copy once a
   record commit folds it (see "Folded run files").
 - `decisions.json` in the run's state folder holds section-hash baselines. It is a different file.
 
@@ -13781,8 +13800,9 @@ Related tests in the record:
 
 Folded run files:
 
-The record commit folds the run's other files into the record, so the branch, and `main` after the merge, keep only
-`ticket.json`, `spec.md` and `run-record.json` in the run folder.
+A record commit folds the run's other files into the record, so the branch, and `main` after the merge, keep only
+`ticket.json`, `spec.md` and `run-record.json` in the run folder. The core makes one at each `done` that accepts a
+run file, so the branch has this shape from the start (see "When the core writes the record").
 
 - The commit reads each file of the run folder at the branch tip whose name the patch id leaves out (§9.2), other than
   these three. Each must be a regular file.
@@ -13791,18 +13811,25 @@ The record commit folds the run's other files into the record, so the branch, an
   only non-empty field is `schema` is empty.
 - It deletes each of those files in the same commit, also an empty one.
 - `runFiles` keeps what earlier record commits folded. A file of the same name replaces the earlier copy.
-- While the run is open, nothing changes: subagents write the files, and the core reads them from commits.
+- Subagents still write and commit the files, and the core reads them from commits until the step passes.
+- At `plan` and `questions`, a passing `done` folds nothing: the planner edits `questions.json` until plan approval.
+  From `plan-approval` on, each passing `done` folds the files at the branch tip. The [run-record
+  vectors](../conformance/vectors/run-state/run-record.jsonl) `run-record.done-at-*` pin the steps, and
+  `the_record_commit_folds_the_run_files_deletes_them_and_undo_brings_them_back` in
+  [`run_record.rs`](../crates/adlc-core/src/run_record.rs) pins the commit.
+- So a run that stops or is abandoned after any step leaves no other run file on the branch.
 - When the checkout's copy of a folded file, in the working tree or the index, differs from the branch tip, the core
   makes no commit. A finish refuses `run-record-write`, and the next action commits or restores the file.
 - `runFiles` joins the record as one more optional key, and the version stays 2.
 
-A reader that finds no file reads the copy in the record of the run folder:
+A reader that finds no file reads the copy in the record of the run folder, with `read_run_file` in
+[`run_data.rs`](../crates/adlc-evidence/src/run_data.rs). Its behaviour does not change:
 
 | File | Reader |
 |---|---|
 | `premortem-cover.json` | The `build` step of a feedback round checks the cover record there, as it checks a file |
 | `mutation.json` | The `mutation` step keeps the folded explanations. A new `mutation.json` adds to them, and its own explanation of a mutant comes first |
-| `questions.json` | Plan checks, the shown-question check, the `unclear-request` signal and the lost-path check of a move onto a newer base |
+| `questions.json` | Plan checks, the shown-question check, the `unclear-request` signal, the lost-path check of a move onto a newer base, the question ids of the start context and of a retroactive run, the agent's own questions and the plain-words hint |
 
 The helpers are [`run_data::folds`, `folded_value` and `read_run_file`](../crates/adlc-evidence/src/run_data.rs).
 
@@ -14044,8 +14071,10 @@ When the core writes the record:
 |---|---|
 | The run finishes | At `done` for the closing step, after the step's check and clean-tree check and before the certificate, the core takes the run's `stats` and commits the record. So the certificate's subject and the pushed branch hold it. The checked statements keep the commit before it, with the same patch id. |
 | The owner or the policy stops the run | After the core saves the stopped state, it commits the record with the stop entry and saves the state again. It does this only when the run branch already holds a file in the run folder and its tip is not a certified commit (see "Answers after certification"). |
+| A `done` accepts a run file | After a passing `done` that does not close the run, when the branch tip holds a run file to fold (see "Folded run files"), the core commits the record with the folded files and saves the state. It skips a certified tip, as a stop does. A failed or skipped write never changes the step's result: the log keeps the reason, and the next passing `done` folds the files. A refusal later in the same `done` keeps the commit, and run state keeps naming it. |
 
 - An eval run never writes the record. A finished run writes it, as its `stats` count as an entry.
+- The record that a passing `done` writes holds the decisions so far. The finish writes it again with the rest.
 - A record with no decision and no finding holds `stats` only. The core writes it only when the run branch already holds
   a file in the run folder, so a run with no plan files gets none. A failed write of such a record does not stop the
   finish: the log gets a `run-record` event with `outcome: failed` or `skipped` and the reason, and the run has
@@ -14090,9 +14119,9 @@ How the core commits the record:
   there. So that tree stays clean.
 - When the branch tip already holds the same bytes, the core makes no commit. A retried `done` or a restarted core
   makes at most one commit for the same record.
-- Each write logs a `run-record` event with `moment` (`finish` or `stop`) and `outcome`: `written`, `unchanged`,
-  `skipped`, `failed` or `undone`. A written or unchanged record also has `commit`. A skipped or failed write has
-  `reason`.
+- Each write logs a `run-record` event with `moment` (`finish`, `stop`, or `done` with its `step`) and `outcome`:
+  `written`, `unchanged`, `skipped`, `failed` or `undone`. A written or unchanged record also has `commit`. A skipped
+  or failed write has `reason`.
 - Run state `runRecord` keeps `commit` and `sha256`, the digest of the written bytes. Older runs and runs with no
   written record have none.
 - A run that a feedback round reopens writes the record again at its next finish.
@@ -15820,9 +15849,25 @@ A **refusal** always names the next action and its audience:
   automatic retry").
 - When the agent cannot finish a step after planning without an owner decision or action, it calls `done` with a short
   blocker report in `reason`, instead of asking the owner itself. The builder briefs say this too.
+- Before the agent reports a blocker, it tries each fix that the step allows. A fix to local, untracked tool setup,
+  such as `node_modules`, links or caches, is allowed. A change to a tracked file outside the step's write list is not.
+  The builder briefs and the setup refusals say this.
+- The report holds, in this order:
+  - What stopped the run, in one sentence.
+  - What the agent tried.
+  - One command for the owner in a `bash` code block, with the folder to run it in. Or a line that starts with
+    `Decide:` and names the choice.
+  - What the command changes, and how to undo it.
+  - Which reply to send next: `retry` or `stop`.
+- The core refuses a report with no `bash`, `sh` or `shell` code block that holds a command and no `Decide:` line. Its
+  next action names the parts above.
+- The core refuses a report that uses an internal word of
+  [`owner_words.rs`](../crates/adlc-ticket/src/owner_words.rs) outside code ("Plain words for the owner"). Its next
+  action gives the plain phrase for each word.
 - The report is nonempty text of at most 2000 bytes. It cannot accompany `text` or `question`, and an interrupted check
   must be resolved first. The core refuses control characters other than newline, and bidirectional formatting
-  characters. Invalid reports get `bad-request`. An eval run cannot ask a person, so it refuses a blocker report.
+  characters. Invalid reports get `bad-request`, as do the refused reports above. An eval run cannot ask a person, so
+  it refuses a blocker report.
 - The core omits the report from each logged request, even when it refuses the report. It removes known secrets from
   the report that it puts in the question. It opens `handover-<step>` with `retry` and `stop`; no human gate policy
   answers it or stops the run. It runs no step check, advances no step, spends no try, and does not publish the branch
@@ -16465,7 +16510,9 @@ At `done` for any planning step, and before refreshing plan approval on `next`, 
 for:
 
 - files not in [`run_data::listed`](../crates/adlc-evidence/src/run_data.rs);
-- `run-record.json`, which only the core writes (see "The run record");
+- `run-record.json`, which only the core writes (see "The run record"), unless it holds the bytes of the record that
+  the core last committed (run state `runRecord`). A passing `done` from `plan-approval` on commits that record (see
+  "Folded run files"), and a planning step can run again after it;
 - symlinks and other non-regular artifacts.
 
 Rules:
