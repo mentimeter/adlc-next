@@ -3491,6 +3491,12 @@ A failed test command in any step keeps its failed tests, so nobody has to run a
   `test <name> ... FAILED`, each once, at most 200 per command. A name with a backtick or a control character is left
   out. Output with no such line names no test, and the refusal says so.
 - The refusal names the failed tests of each command and the record.
+- At the mutation baseline, when no failed test is a test of the run, the next action says that the failure is
+  outside the change. It says to call done once more, as such a failure can be flaky, and to ask the owner when the
+  same tests fail again. It does not ask to change a test or the implementation. A test of the run is a test that a
+  changed or frozen file defines, matched by name as at `test-first` ("`test-first`: only a run test is proof").
+- The one-off mutation reply of `conformance mutate` writes the record only when its request names the run folder in
+  `runDir`. The changed files of the request are then the run's files.
 - When a failed test has the name of a test that failed at `test-first` ("Tests that failed before the change"), the
   refusal says `Base failure:` and names it. The match is by name only, so a test of the same name in another target
   matches too. The refusal also gives the result of the base test run, when the run has one ("The base test run").
@@ -3501,7 +3507,9 @@ A failed test command in any step keeps its failed tests, so nobody has to run a
 
 The pinning tests are `the_failed_test_record_names_only_failed_test_lines` and
 `a_failed_test_that_failed_before_the_change_is_a_base_failure` in
-[`failed_tests.rs`](../crates/adlc-packs/src/failed_tests.rs).
+[`failed_tests.rs`](../crates/adlc-packs/src/failed_tests.rs), and
+`a_failed_selected_baseline_names_its_failed_tests_and_whether_they_are_the_runs` in
+[`command_runner_tests.rs`](../crates/adlc-packs/src/mutation/command_runner_tests.rs).
 
 #### The base test run
 
@@ -4199,7 +4207,13 @@ path decides (see "Mutation: switched build"). The switched build never uses the
   test run as the classic baseline"). When one matches, that run is the classic baseline, and the rules below about
   when it runs do not apply.
 - When no pack of the change has a switch form, the classic baseline runs after mutant generation on a call with a
-  new cache key.
+  new cache key. The result is saved only after the related baselines, so a passed classic baseline is kept at once in
+  `passed-baseline.json` in the mutation state folder, with the key
+  ([`passed_baseline.rs`](../crates/adlc-packs/src/mutation/passed_baseline.rs)). A later call of the same key that
+  finds no baseline in `result.json` reuses it. So a call that stops before it saves its result does not run the
+  baseline again. A record of another key or schema, or one that lacks a part, gives nothing.
+  `the_first_mutation_call_uses_the_build_test_run_only_on_the_same_tree` in
+  [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs) pins this.
 - Otherwise it runs after the stages of the switched build, before the coverage measurement, when any of these holds:
   the switched build is not ready or not used, a pending mutant has no switch in the build, a mutant holds an outcome
   that the switched build did not decide under this key, such as a carried kill, or an earlier call of the key owed it.
@@ -6183,7 +6197,8 @@ The checks are `each_earlier_survivor_gets_one_transition`,
 - **Several scopes and the whole suite.** When a change selects several scopes, the selected command is still
   `test.command`. Its baseline runs one time per key, the per-mutant limit comes from it, and a classic kill needs it.
   So the change runs the whole suite one time per key, not one time per mutant. Each mutant runs its scope's command or
-  that command's related form.
+  that command's related form. With `test.broadTests: "ci"`, the chain of the scope commands replaces `test.command`
+  ("Broad tests in CI"), so no whole suite runs.
 - **Files outside Git.** The copy holds no ignored file. A test command that needs one fails on the copy, and then
   every mutant runs the classic path.
 - **The toolchain and reuse.** The `inputs` of a switched build do not hold the toolchain or files outside the copy. A
@@ -24972,8 +24987,10 @@ Several selected commands count as one command. The selection passes when every 
 first command that fails. A proof run stops at that command. `build` runs every command.
 
 The core does not save the choice in run state. Mutation selects from the same snapshot that its cache key hashes.
-Mutation's selected command is the one selected command, or `test.command` when several are selected. A derived
-related-test command (rule 7) also gives `test.command`, so that mutation can apply its own related tests per file.
+Mutation's selected command is the one selected command, or `test.command` when several are selected. With
+`test.broadTests: "ci"`, the chain of the scope commands of "Mutation: scope commands" replaces `test.command` there,
+so the classic baseline runs those commands in order and never the whole suite. A derived related-test command (rule
+7) also gives `test.command`, so that mutation can apply its own related tests per file.
 The selected command is part of the key, and its baseline runs as described in "Mutation: the per-mutant limit and
 the cache". With `test.selection: "related"`, mutation selects build's related
 selection instead ("One selection per tree").
@@ -25482,6 +25499,9 @@ Repository `test.broadTests` sets where the broad tests run. The value is `local
 - The limit holds for each `build` run: the first one, the scoped build after review, and the build checks that
   `static-checks` runs on a moved tree. The base proof runs its commands as configured. Mutation follows "Scoped
   test commands", or the kept selection of "One selection per tree".
+- Mutation with `ci` selects the chain of its scope commands in place of `test.command`, when it has scope commands
+  ("Scoped test commands"). So its classic baseline runs the same package commands as the mutants, and a file whose
+  scope baseline fails runs that chain.
 - With `test.selection: "related"`, the related-test plan replaces this limit ("Related test selection").
 
 `ci` needs `test.ciChecks`: a list of 1 to 16 different CI check names, such as `"tests (ubuntu-latest)"`. A name is
@@ -25491,8 +25511,10 @@ missing list with `ci`.
 The run reads both keys from its config (§6, "The run's config"). The `build`, `static-checks` and `certificate`
 statements then record `broad-tests` evidence (§9), which names the CI checks.
 
-The check is `build_limits_cargo_to_the_changed_tests_only_when_ci_runs_the_broad_tests` in
-[`steps.rs`](../crates/adlc-packs/tests/it/steps.rs).
+The checks are `build_limits_cargo_to_the_changed_tests_only_when_ci_runs_the_broad_tests` in
+[`steps.rs`](../crates/adlc-packs/tests/it/steps.rs) and
+`the_mutation_baseline_runs_the_selected_scopes_when_ci_runs_the_broad_tests` in
+[`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs).
 
 #### Detect broad tests in CI
 

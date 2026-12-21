@@ -1727,35 +1727,48 @@ fn resumed_mutation_reuses_only_a_syntax_baseline_that_passed_under_the_key() {
 #[test]
 fn the_first_mutation_call_uses_the_build_test_run_only_on_the_same_tree() {
     type Change = fn(&Path, &Path);
-    let cases: [(&str, Change, bool); 6] = [
-        ("the same tree", |_, _| {}, true),
+    // Each row: the case, the change after build, whether mutation uses build's run, and
+    // whether a call stopped before it saved its result, so the next call repeats it.
+    let cases: [(&str, Change, bool, bool); 7] = [
+        ("the same tree", |_, _| {}, true, false),
         (
             "an added test",
             |top, _| fs::write(top.join("tests/more.rs"), "// More tests.\n").unwrap(),
+            false,
             false,
         ),
         (
             "another command",
             |_, state| edit_build_baseline(state, |v| v["runs"][0]["command"] = json!("other")),
             false,
+            false,
         ),
         (
             "another binary",
             |_, state| edit_build_baseline(state, |v| v["binaryVersion"] = json!("0.0.0")),
+            false,
             false,
         ),
         (
             "another schema",
             |_, state| edit_build_baseline(state, |v| v["schema"] = json!("other")),
             false,
+            false,
         ),
         (
             "no record",
             |_, state| fs::remove_file(state.join("build-baseline.json")).unwrap(),
             false,
+            false,
+        ),
+        (
+            "a call that stopped after its passed baseline",
+            |_, state| fs::remove_file(state.join("build-baseline.json")).unwrap(),
+            false,
+            true,
         ),
     ];
-    for (case, change, from_build) in cases {
+    for (case, change, from_build, stopped) in cases {
         let command = format!("./.git/helper{}", std::env::consts::EXE_SUFFIX);
         // Each run on the unmutated source logs a baseline. A mutant fails as a reported test.
         let scenario = Scenario::with_helper(
@@ -1792,17 +1805,35 @@ fn main() {
             .unwrap()
             .clone();
         pack.syntax_check = Some("git diff --no-index --quiet -- .git/green .git/green".into());
-        let verdict = check_with_packs(
-            &scenario.ctx(),
-            std::slice::from_ref(&pack),
-            |pack, name| Ok(manifest::builtin_file(&pack.id, name).unwrap().to_vec()),
-        );
+        if stopped {
+            // Without a switch form, the classic baseline runs before the related baselines,
+            // and so before the first save of the result.
+            for form in &mut pack.mutation.related {
+                form.switch = None;
+            }
+        }
+        let check = || {
+            check_with_packs(
+                &scenario.ctx(),
+                std::slice::from_ref(&pack),
+                |pack, name| Ok(manifest::builtin_file(&pack.id, name).unwrap().to_vec()),
+            )
+        };
+        let mut verdict = check();
+        if stopped {
+            // The call stopped before it saved its result. The next call on the same tree
+            // reuses the baseline that passed.
+            assert_eq!(verdict, Verdict::Pass, "{case}");
+            fs::remove_file(scenario.state.join("mutation/result.json")).unwrap();
+            fs::remove_file(top.join(".git/baselines")).unwrap();
+            verdict = check();
+        }
         assert_eq!(verdict, Verdict::Pass, "{case}");
         let report = scenario.report();
         assert_eq!(report["baselineFromBuild"], from_build, "{case}: {report}");
         assert_eq!(
             top.join(".git/baselines").exists(),
-            !from_build,
+            !from_build && !stopped,
             "{case}: {report}"
         );
         assert!(report["baselineMs"].is_u64(), "{case}: {report}");
@@ -3035,4 +3066,104 @@ fn counts_add_up_when_a_call_reuses_outcomes_of_the_same_build() {
         .map(|k| totals[k].as_u64().unwrap())
         .sum();
     assert_eq!(sum, totals["selected"].as_u64().unwrap());
+}
+
+/// With `test.broadTests: "ci"`, the selected command of mutation, which its classic baseline
+/// runs, is the chain of the selected scope commands, never `test.command`. Run data in the
+/// change selects nothing.
+#[test]
+fn the_mutation_baseline_runs_the_selected_scopes_when_ci_runs_the_broad_tests() {
+    let full = "pnpm run test:affected";
+    let derived = "pnpm --silent --filter alpha test && pnpm --silent --filter beta test";
+    // Each row: the name, the `test` config beyond the command, and the selected command.
+    let rows: [(&str, Value, &str); 2] = [
+        ("the broad tests run locally", json!({}), full),
+        (
+            "CI runs the broad tests",
+            json!({"broadTests":"ci","ciChecks":["test"]}),
+            derived,
+        ),
+    ];
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for (row, extra, expected) in rows {
+        let scratch = Scratch::new(&root.join("target/tmp"), "ci-baseline-scopes").unwrap();
+        let top = &scratch.path;
+        let mut test = json!({"command":full});
+        test.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        for (path, text) in [
+            (
+                "package.json",
+                r#"{"name":"root","scripts":{"test":"vitest run","test:affected":"turbo run test --affected"}}"#.to_owned(),
+            ),
+            ("pnpm-workspace.yaml", "packages:\n  - 'packages/*'\n".to_owned()),
+            (
+                "packages/alpha/package.json",
+                r#"{"name":"alpha","scripts":{"test":"vitest run"}}"#.to_owned(),
+            ),
+            (
+                "packages/beta/package.json",
+                r#"{"name":"beta","scripts":{"test":"vitest run"}}"#.to_owned(),
+            ),
+            ("packages/alpha/src/value.ts", "export const value = 1;\n".to_owned()),
+            ("packages/beta/src/value.ts", "export const value = 1;\n".to_owned()),
+            (".adlc/config.json", json!({"test":test}).to_string()),
+        ] {
+            let path = top.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        for args in [
+            vec!["init", "--quiet", "--initial-branch=master"],
+            vec!["add", "."],
+            vec![
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--quiet",
+                "-m",
+                "fixture",
+            ],
+        ] {
+            assert!(
+                adlc_conformance::test_env::git()
+                    .args(args)
+                    .current_dir(top)
+                    .status()
+                    .unwrap()
+                    .success(),
+                "{row}"
+            );
+        }
+        let state = top.join(".git/run");
+        fs::create_dir_all(&state).unwrap();
+        changes::record_base(top, &state).unwrap();
+        let ctx = Ctx {
+            top,
+            run: RUN,
+            folder: RUN,
+            run_dir: &state,
+            deadline: Instant::now() + crate::steps::STEP_BUDGET,
+            tests_required: true,
+            config_only_no_test: false,
+            frozen_at: None,
+            frozen_base: None,
+            built_tree: None,
+            retroactive: None,
+        };
+        // Both packages and the committed run folder changed.
+        let before = json!({"files":[
+            {"path":format!(".adlc/changes/{RUN}/spec.md")},
+            {"path":"packages/alpha/src/value.ts"},
+            {"path":"packages/beta/src/value.ts"},
+        ]});
+        let chosen = crate::mutation::choose_command(&ctx, &before).unwrap();
+        assert_eq!(chosen.choice.command, expected, "{row}");
+        assert_eq!(chosen.choice.scopes.len(), 2, "{row}");
+    }
 }

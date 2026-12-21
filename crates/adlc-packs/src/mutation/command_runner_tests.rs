@@ -577,3 +577,86 @@ fn a_kept_chain_stops_in_the_part_that_printed_the_line_and_runs_the_test_alone_
         assert!(calls.lines().any(|line| line == *alone), "{name}: {calls}");
     }
 }
+
+/// A failed selected baseline of the one-off reply names its failed tests and keeps them in
+/// the run folder that the request names. A failure only in tests outside the run's files
+/// says so, and never asks to change new tests or the implementation.
+#[cfg(unix)]
+#[test]
+fn a_failed_selected_baseline_names_its_failed_tests_and_whether_they_are_the_runs() {
+    use std::os::unix::fs::PermissionsExt;
+    // Each row: the name, the failed-test line, whether the request names a run folder, and
+    // whether the next action treats the failure as outside the change.
+    let rows: [(&str, &str, bool, bool); 3] = [
+        (
+            "a test of the run fails",
+            "test it::mine ... FAILED",
+            true,
+            false,
+        ),
+        (
+            "only a test outside the run fails",
+            "test other::slow ... FAILED",
+            true,
+            true,
+        ),
+        (
+            "no run folder keeps no record",
+            "test other::slow ... FAILED",
+            false,
+            false,
+        ),
+    ];
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for (row, line, with_run, outside) in rows {
+        let scratch = adlc_conformance::fixture::Scratch::new(
+            &root.join("target/tmp"),
+            "failed-selected-baseline",
+        )
+        .unwrap();
+        let top = &scratch.path;
+        let run_dir = top.join(".git/run");
+        fs::create_dir_all(top.join("tests")).unwrap();
+        fs::create_dir_all(&run_dir).unwrap();
+        fs::write(top.join("tests/it.rs"), "#[test]\nfn mine() {}\n").unwrap();
+        let script = top.join("check");
+        fs::write(&script, format!("#!/bin/sh\necho '{line}'\nexit 1\n")).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut input = json!({"repo":top,"pack":"rust","testCommand":"./check",
+            "changed":[{"file":"tests/it.rs","lines":null}]});
+        if with_run {
+            input["runDir"] = json!(run_dir);
+        }
+        let reply = mutate_reply(&input);
+        let message = reply["error"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{row}: {reply}"));
+        let next = reply["next"].as_str().unwrap();
+        let name = line
+            .strip_prefix("test ")
+            .and_then(|rest| rest.strip_suffix(" ... FAILED"))
+            .unwrap();
+        let record = fs::read(run_dir.join(crate::failed_tests::FILE)).ok();
+        assert_eq!(record.is_some(), with_run, "{row}: {reply}");
+        assert_eq!(
+            message.contains(&format!("`{name}`")),
+            with_run,
+            "{row}: {message}"
+        );
+        if let Some(record) = record {
+            let record: Value = serde_json::from_slice(&record).unwrap();
+            assert_eq!(record["step"], "mutation", "{row}");
+            assert_eq!(record["commands"][0]["tests"], json!([name]), "{row}");
+        }
+        assert_eq!(
+            next.contains("restore the implementation") || next.contains("new test file"),
+            !outside,
+            "{row}: {next}"
+        );
+        assert_eq!(
+            next.contains("outside the change"),
+            outside,
+            "{row}: {next}"
+        );
+    }
+}
