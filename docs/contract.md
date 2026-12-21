@@ -3402,6 +3402,10 @@ the change").
 - When the copied run did not pass, `start` adds a notice. It names the command, how long it took, the failed
   targets and at most ten failed tests, or that the run stopped at its time limit. It tells the agent to tell the
   owner before build work.
+- The notice also names the source and scope of the evidence:
+  - the source: `doctor --run-base-tests` on this machine, and the commit that the record ran on;
+  - the scope: a whole run of the test command, or a run of the test command for a change to the `paths` only. A
+    scoped notice says that the record does not show whether other tests fail on the base.
 - The `build` handover of "A test outside the change fails" reads the run folder's copy. Without one, it reads the
   shared record when that record ran on the run base's commit, such as one recorded after `start`. It says one of
   these:
