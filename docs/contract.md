@@ -25877,7 +25877,7 @@ packages and the tested packages that depend on them`.
 
 **Data files.** A test of the selected command can read a data file only through a package that holds the file or
 that names its path. So the core counts these packages for each data file
-([`data_packages`](../crates/adlc-packs/src/mutation/related.rs)):
+([`related_data.rs`](../crates/adlc-packs/src/related_data.rs)):
 
 - The package whose folder holds the file. This is the nearest `Cargo.toml` above the file that is not only a
   workspace manifest. A manifest is only a workspace manifest when it has a `[workspace]` line and no line that starts

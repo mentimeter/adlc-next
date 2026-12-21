@@ -1382,12 +1382,7 @@ fn build_selects_the_packages_of_rust_changes_or_asks_an_agent() {
     );
     // The search for readers runs Git in the fixture.
     fn git_repo(top: &Path) {
-        let ran = std::process::Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(top)
-            .status()
-            .unwrap();
-        assert!(ran.success());
+        adlc_conformance::test_env::init_repo(top);
     }
     fn append(top: &Path, file: &str, text: &str) {
         let path = top.join(file);
