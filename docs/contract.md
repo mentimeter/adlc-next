@@ -720,6 +720,8 @@ approval voids the approval.
 
 Rules for the approval:
 
+- The digest does not cover the run's signals. So a signal raised after the approval does not void it (§5, "Signals
+  after approval").
 - An edit in the Appendix or the title does not void the approval. An edit to a covered section or to an evidence
   check voids it.
 - After such an edit, the next approval request shows only what changed.
@@ -1351,7 +1353,7 @@ Rules for the scope scan:
 
 - The scan runs the request path rules, without a judge, over the `scope` entries of `ticket.json`. So a plan that
   lists `AGENTS.md` raises `trust-root-change` at `plan`. The first plan approval then records it, and a build that
-  edits that file does not reopen the approval.
+  edits that file is no late signal.
 - The scan skips an entry that is empty, `.`, `./`, absolute, has a `..` part, or is under `.adlc/changes/`.
 - A **folder or glob entry** ends in `/`, names a folder in the working tree or in the run base, or holds a glob
   character (`*`, `?`, `[` or `{`). The scan expands it to the files that the run base tracks under it. A glob
@@ -1362,12 +1364,12 @@ Rules for the scope scan:
 - Any other entry names one file. The scan runs the rules over the entry as written, also when the run base does not
   have the file yet.
 - The diff check keeps every path that the scan leaves out. A file that the build adds under a folder or glob entry
-  is not in the run base, so it can still reopen the approval.
+  is not in the run base, so it can still raise a late signal.
 - Path matches record `from: request`, as for the spec scan. The scan adds a signal and never removes one, so a planned
   file that the build leaves alone keeps its signal.
 - The approval request names the file that raised each signal, not the entry.
-- An approval covers a signal, not a path (§9.3). A trust-root file that is not in `scope` still reopens the approval
-  when the run has no recorded `trust-root-change`.
+- An approval records a signal, not a path (§9.3). A trust-root file that is not in `scope` raises a late
+  `trust-root-change` when the approval does not record one (§5, "Signals after approval").
 - The vectors in `conformance/vectors/signals/rules.jsonl` with `phase: "scope"` pin these rules. Their `tracked`
   list holds the files of the run base.
 
@@ -1377,18 +1379,11 @@ General rules:
 - An unreadable base or base config can refuse `base-config-unreadable` at `plan` and `questions`.
 - During a run, a signal can be added, never dropped. The one exception is a planner retraction (see "Retracting a
   judgment signal" below).
-- A plan approval covers `trust-root-change`, `instruction-change`, `ownership-change`, `sensitive-code` and `gate-policy-change` only when
-  its statement records them (§9.3).
-- When the run has such a signal that the latest passing plan approval does not record, the core reopens
-  `plan-approval` as the next step. This happens, for example, when the build writes a trust-root path.
-- A policy decision that a capped or floor path, changed since, no longer allows also reopens `plan-approval` (§7.2,
-  "Policy answers").
-- The reopened approval request names each such signal and the changed paths that raised it, under
-  `Raised after the last approval`. The owner approves again. The new approval records the signal. The approval prompt
-  says why the request reopened and links a changes file (§7.2, "Packet field: `approvalPrompt`").
-- Each reopening adds one `approval-reopened` line to the run log for each such signal, with `cause` and `paths`. A
-  reopening for a lapsed policy decision has the cause `gate-lapsed`. The run stats read these lines (§7.2, "Run
-  stats").
+- A plan approval records the run's signals in its statement (§9.3). A signal raised after it does not reopen
+  `plan-approval` (see "Signals after approval" below).
+- A policy decision that a capped or floor path, changed since, no longer allows reopens `plan-approval` (§7.2,
+  "Policy answers"). The reopening adds one `approval-reopened` line to the run log, with the cause `gate-lapsed`. The
+  run stats read these lines (§7.2, "Run stats").
 - The core merges the signals from the checked statement chain into the run before it derives the run's steps.
 - When the classifier is unsure, it adds the signal. Not built yet: it also writes the case as a lesson record (§14).
 - A repository can add paths to `sensitive-code` and `trust-root-change`, lower the `wide-change` limits, and set the
@@ -1398,6 +1393,34 @@ General rules:
   A harness judge makes it (see "The judge through the harness" below).
 - A judgment only decides the signals that rules left undecided. It never removes a signal that a rule added.
 - The core makes no model call for a signal judgment.
+
+#### Signals after approval
+
+A person approves the plan of a run once. The approval carries over until the plan changes. A **late signal** is a
+signal that the run raises after a passing `plan-approval` statement, from the diff, from review, from a trust root or
+from anything else.
+
+- A late signal never reopens `plan-approval`. It still adds its steps and reviewers, such as `second-opinion`,
+  `premortem` and the `security` reviewer, and raises the run's level (§6).
+- Only a plan change asks the person again: the planner changes a covered part of the approved spec or ticket (§4,
+  "What the approval covers"). The approval digest then differs, so the old approval no longer covers the plan.
+- A run with no passing `plan-approval` statement yet, such as a run that planned no approval, asks for one approval
+  when a signal adds `plan-approval`. That approval records every signal of the run.
+- A policy decision that no longer holds is not a person's approval. It still reopens `plan-approval` (§7.2, "Policy
+  answers").
+- The core logs one `signal-after-approval` line for each late signal that the latest passing approval does not
+  record, with `signal` and a short `reason`: the changed paths that raised it, at most three and a count of the rest,
+  or the signal's own reason. The run stats list each signal once (§7.2, "Run stats").
+- The description's ADLC block and the run report list each late signal under "Added after approval", one line for
+  each, with its id and short reason (§6, "`pull-request`: the ADLC block" and "`pull-request`: artifacts").
+- An approval request for a plan change names each late signal and its paths under `Raised after the last
+  approval`. Approving records them.
+
+The vectors in [`approval.jsonl`](../conformance/vectors/signals/approval.jsonl) pin which signals an approval does not
+record and the schedule after a late signal. The checks are `approval_vectors_pass` in
+[`vectors.rs`](../crates/adlc-signals/tests/it/vectors.rs) and
+`a_late_signal_keeps_the_plan_approval_and_run_passes_verify` in
+[`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
 
 #### The judge through the harness
 
@@ -2150,7 +2173,8 @@ derived steps in run state, and the last core-sealed `tests.required`. A planner
 - A rewrite cannot remove an existing signal or a scheduled occurrence of a step.
 - `tests.required` may change from `false` to `true`, never from `true` to `false`.
 - A rejected write leaves the ticket unchanged and names the next action.
-- Late signals add requirements and may trigger re-approval. They never refresh the locked planning ticket.
+- Late signals add requirements and never reopen the approval (§5, "Signals after approval"). They never refresh the
+  locked planning ticket.
 - At the second plan change after the run's first review, the core asks the settle question before the approval
   request (§7.1, "The settle question").
 
@@ -2249,8 +2273,8 @@ place of `trust-root-change` only when it adds lines without changing or removin
 - A mode change, rename, link, binary or unreadable file keeps `trust-root-change`. So does a path that another
   built-in root or repository setting protects.
 - The request, spec and scope scans keep their path rules. They can raise `trust-root-change` before the diff exists.
-- `instruction-change` adds a person's `plan-approval`, not `second-opinion`. It is not deep by itself. A late signal
-  reopens approval when the last approval did not record it.
+- `instruction-change` adds a person's `plan-approval`, not `second-opinion`. It is not deep by itself. A late
+  `instruction-change` keeps the approval of the same plan (§5, "Signals after approval").
 - An additive `REVIEW.md` change also raises `team-rule-change`. That signal adds review to record the review eval that
   team rule changes need (§11.2).
 
@@ -7343,6 +7367,10 @@ Run: light
 ```
 
 - The heading is `ADLC`. It starts with 🧭 when no follow-up section comes before it.
+- After the heavy load line comes the "Added after approval" part, when the `stats` section has `addedAfterApproval`
+  (§5, "Signals after approval"). Its first line is `➕ Added after approval (the plan approval carries over, these
+  signals only added steps):`. Then one line for each signal: ``- `<signal>`: <reason>``, or ``- `<signal>` `` without
+  a reason. The reason is escaped as plain text.
 - The core reads the run record at `HEAD` for the `stats` section (§7.2, "Run stats").
 - Each line shows only when it has a source. A block with no line is left out.
 
@@ -7570,6 +7598,7 @@ ADLC block of the description links (see "`pull-request`: the ADLC block"):
 | Questions (n): each answered question, folded under its id and text | Run state. See the rules below |
 | Run time: the duration line, one row for each phase, the settings that added work, the feedback rounds and a retroactive run | The `stats` section of the run record (§7.2, "Run stats") |
 | Review: the findings by reviewer and the planned scope | The `stats` section of the run record |
+| Added after approval: one line for each signal that the run raised after the plan approval, with its id and short reason | `addedAfterApproval` in the `stats` section of the run record (§5, "Signals after approval"). The page shows it even when the section has no step |
 | The version line of the ADLC block, at the end of the page | The `stats` section of the run record |
 
 The questions are the planner's questions, the core's planning questions and the settle question that the run
@@ -10449,8 +10478,8 @@ After review, each plan change costs a new approval, new code and another review
 after the run's first `review` statement, the core asks the owner one question before the approval request: settle
 what is still undecided first, or go on.
 
-A **plan change** is a new approval request after a passing `plan-approval` statement, such as one that a late signal
-or the owner's `change` opens. The core counts them in the run's chain:
+A **plan change** is a new approval request after a passing `plan-approval` statement, such as one that the owner's
+`change` opens. A late signal never opens one (§5, "Signals after approval"). The core counts them in the run's chain:
 
 - Each passing `plan-approval` after the first `review` statement is one plan change.
 - The first `plan-approval` after a `base-move` statement is not a plan change. A move onto a newer base (§7.1) waits
@@ -13700,7 +13729,8 @@ each step on one line.
     {"version":"0.3.0","build":"0.3.0+commit.<sha>"},
     {"version":"0.3.1","build":"0.3.1+commit.<sha>","step":"build","after":{"refusal":"not-ready","cause":"test-failed"}}
   ],
-  "reapprovals": [{"cause": "trust-root-change", "paths": ["docs/a.md"]}],
+  "reapprovals": [{"cause": "gate-lapsed", "paths": []}],
+  "addedAfterApproval": [{"signal": "trust-root-change", "reason": ".github/workflows/check.yml"}],
   "slowSettings": [{"key": "planReview.diagram", "level": "most"}],
   "retroactive": {"commits": 3, "intent": "pull-request", "owner": "pr-approvers"},
   "scope": {"changed": 5, "unplanned": 1, "unplannedPaths": ["Cargo.toml"]},
@@ -13718,6 +13748,7 @@ each step on one line.
 | `coveredUntil` | It is `finish`, its only value |
 | `usageStatus` | It is `recorded` |
 | `reapprovals` | It is empty |
+| `addedAfterApproval` | It is empty |
 | `step`, `round` and `after` of a `cores` entry | The build ran the run from its start, the change was not in a feedback round, or the step had no refusal or stop before the change |
 | `slowSettings` | No setting that can add time is on for the run |
 | `retroactive` | The run is not a retroactive run |
@@ -13790,10 +13821,13 @@ round. Both forms give the same totals. `stats_over_two_commits_groups_by_step_m
   - `after` is the last refusal or stop of that step before the change: `{refusal, cause}` with the refusal code and
     the log line's cause, or `{stopped: true}`. An accepted reply that opens another step clears it. So it shows
     whether a person updated adlc-next after a refusal or a stop, and then retried.
-- `reapprovals` lists each repeat plan approval, in order. It has `cause`, a signal id such as `trust-root-change` or
-  `gate-lapsed`, and `paths`, the changed paths that raised the signal. It holds at most 20 paths for each approval.
-  The core logs one `approval-reopened` line for each cause when a signal that the last approval does not record
-  reopens `plan-approval`. The section reads these lines.
+- `reapprovals` lists each repeat plan approval that the core reopened, in order. It has `cause` and `paths`, at most
+  20 for each approval. The core logs one `approval-reopened` line when a lapsed policy decision reopens
+  `plan-approval`, with the cause `gate-lapsed` and no path. Older logs also name a signal id, such as
+  `trust-root-change`, with the paths that raised it. The section reads these lines.
+- `addedAfterApproval` lists each signal that the run raised after a passing plan approval, once, in log order. It
+  has `signal` and `reason`, the first logged reason on one line, at most 160 characters. The section reads the
+  `signal-after-approval` lines (§5, "Signals after approval").
 - `slowSettings` lists each setting that can add time to the run and was on for it, with `key` and `level`:
   `planReview.diagram` (§7.2, "Packet field: `planDiagram`") and `pullRequest.artifacts` (§6, "`pull-request`:
   artifacts"), each when its level is not `off`. Before it takes the section, the finishing `done` logs one
@@ -15464,7 +15498,8 @@ Its shape is `{"tool": "question", "id": "<prompt id>", "args": {"questions": [{
 - The question of a repeat approval has a plain paragraph, bullets and links. It starts with
   `Approve again?`, then `The plan did not change.` when the covered digest equals the digest of the latest passing
   plan approval, or `The plan changed since the last approval.`, then one sentence that says why it reopened, such as
-  `The build edited a file that the last approval did not cover.` The bullets are, in order:
+  `A policy decision no longer holds, so the last approval does not count.` A late signal alone never reopens it (§5,
+  "Signals after approval"). The bullets are, in order:
   - each changed path that raised a signal, with `+N −M` and `in commit` and the short commit that changed it last, or
     `not committed yet`; at most five paths, then a bullet that counts the rest;
   - each signal id with a plain reason, such as that files that steer agents and the gate need a person again;
@@ -22421,10 +22456,10 @@ records.
 - An approval written before `approved-checks` existed has only `approved-plan`. An approval written before
   `approval-schema` existed has `approved-plan` and `approved-checks`. Both older shapes stay valid. Any other evidence
   shape is not a plan approval of the current text.
-- The approval's `signals` field records the run's signals at approval. These are the signals that the approval
-  covers. An retroactive approval always records `retroactive`.
-- An older approval records only `retroactive`, or no signal. So it covers no `trust-root-change` or
-  `sensitive-code` signal (§10, "Signals after approval").
+- The approval's `signals` field records the run's signals at approval. A signal that it does not record is a late
+  signal: the approval of the same plan still covers it (§5, "Signals after approval"). A retroactive approval always
+  records `retroactive`.
+- An older approval records only `retroactive`, or no signal. It still covers its plan.
 
 A `not-run-waiver` carries `Adlc-Actor: person` and `Adlc-Approval-Source: terminal`. The owner's signer signs it, as
 for plan approval.
@@ -22979,8 +23014,8 @@ steps:
      commit (see "Broad tests in CI at the gate" below).
    - The latest plan approval records the Appendix checks (see "Approved checks" below).
    - The head `spec.md` holds no hidden character above the `---` line (§4, "Hidden characters above the line").
-   - The latest plan approval records each `trust-root-change`, `sensitive-code` and `gate-policy-change` signal of
-     the chain (see "Signals after approval" below).
+   - The latest plan approval covers the current plan. A signal raised after it needs no new approval (see "Signals
+     after approval at the gate" below).
    - No statement seen before is missing. Not built yet: this check (§9.5). The gate reports it as `not-checked`.
 5. Reports.
 
@@ -23731,32 +23766,24 @@ The pinning tests are `approved_checks_that_match_the_head_spec_pass_contract`,
 `an_older_approval_without_approved_checks_passes_with_a_note_contract` and
 `approval_evidence_of_another_shape_fails_contract` in [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs).
 
-#### Signals after approval
+#### Signals after approval at the gate
 
 The gate reads the signals of the chain: the signals it computes from the diff, the ticket's signals and every
-statement's signals. The latest passing `plan-approval` statement must record each `trust-root-change`,
-`sensitive-code` and `gate-policy-change` signal among them in its `signals` field (§9.3).
+statement's signals. It needs one passing `plan-approval` statement whose approval digest covers the current plan
+(§4, "What the approval covers"). It does not need one for each signal.
 
-- For each such signal that the approval does not record, the gate gives one finding. The chain is not certified.
-- The approval's time does not matter. An older approval records no such signal, so a chain with one of these signals
-  and an older approval fails. The owner approves the plan again in a run of the current tool.
-- A chain without these signals is not affected.
-- Other signals that add `plan-approval` do not need to be recorded. The approved plan text covers them.
+- A signal that the latest plan approval does not record is a late signal (§5, "Signals after approval"). The approval
+  still covers it. The steps that the signal adds, such as `second-opinion`, must pass as for any other signal.
+- A plan change after the approval gives the finding `Plan approval does not cover the current spec and decisions`.
+  The owner approves the changed plan.
+- The approval's time does not matter. An older approval records no signal, and it still covers its plan.
+- A human gate policy approval and an express approval are checked against every signal of the chain, late signals
+  included (see "Human gate decisions" and "Express approvals").
 
-The finding is:
-
-```text
-The latest plan approval does not record the <signal> signal; ask the owner to approve the plan again in the run, so that the approval covers it.
-```
-
-The rule is in [`not_approved`](../crates/adlc-signals/src/steps.rs). The vectors in
-`conformance/vectors/signals/approval.jsonl` pin it. The pinning tests are
-`a_trust_root_change_after_approval_fails_the_gate_contract`,
-`an_approval_that_records_the_trust_root_change_passes_contract`,
-`a_sensitive_change_after_approval_fails_the_gate_contract`,
-`an_older_approval_does_not_cover_a_trust_root_change_contract` and
-`an_older_approval_still_passes_without_a_gated_signal_contract` in [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs), and
-`late_signal_reopens_approval_without_dirtying_the_ticket_and_run_passes_verify` in
+The vectors in `conformance/vectors/signals/approval.jsonl` pin which signals the approval does not record. The pinning
+tests are `a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract` and
+`a_codeowners_change_after_approval_keeps_the_approval` in [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs), and
+`a_late_signal_keeps_the_plan_approval_and_run_passes_verify` in
 [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
 
 #### Tests of test-first at the gate

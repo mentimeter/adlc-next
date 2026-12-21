@@ -2009,11 +2009,6 @@ fn verify_chain(args: &[String], eval_mode: Option<&crate::eval::EvalMode>) -> R
                         "The eval approval covers other text than the current plan. Restore the approved spec and decisions, or run the eval again.",
                     ));
                 }
-                ApprovalCoverage::LateSignals => {
-                    return Err(usage(
-                        "The eval approval does not record a trust-root-change or sensitive-code signal of the run. Run the eval again so that the approval records it.",
-                    ));
-                }
                 ApprovalCoverage::PolicyLapsed => {
                     return Err(usage(
                         "A human gate policy approval does not hold for the run's current change. A person must approve the plan.",

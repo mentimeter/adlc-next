@@ -2715,8 +2715,9 @@ pub(crate) fn after_judgment(
     Ok(added)
 }
 
-/// A signal that needs approval and that the latest plan approval does not
-/// record reopens `plan-approval` as the next step (contract §5).
+/// A policy decision that no longer holds reopens `plan-approval` as the next step
+/// (contract §5). A signal raised after a passing approval never does: the approval of
+/// the same plan carries over, and the signal only adds its steps.
 fn reopens_approval(
     repo: &Repo,
     st: &RunState,
@@ -2738,11 +2739,8 @@ fn reopens_approval(
     {
         return Ok(false);
     }
-    if !late_signals(repo, st, run)?.is_empty() {
-        return Ok(true);
-    }
     // A policy decision that a capped or floor path, changed since, no longer covers
-    // reopens the approval too, so a person sees it before the end gate does.
+    // reopens the approval, so a person sees it before the end gate does.
     let ids: Vec<SignalId> = run.signals.iter().map(|signal| signal.id).collect();
     Ok(crate::human_gates::lapsed(repo, st, &ids).is_some())
 }
@@ -2946,14 +2944,12 @@ fn latest_approval_is_schema_2(repo: &Repo, st: &RunState, dir: &Path) -> Result
     Ok(request.is_some_and(|request| request.get("schema").is_none() && request["hash"] == digest))
 }
 
-/// The run's signals that need approval and that the latest passing plan
-/// approval does not record. Without a passing approval there are none.
-pub(crate) fn late_signals(
+/// The latest passing `plan-approval` statement of the run, if any.
+fn latest_approval(
     repo: &Repo,
     st: &RunState,
-    run: &RunSignals,
-) -> Result<Vec<SignalId>, Refusal> {
-    let approval = adlc_evidence::read_chain(&repo.top, &st.run)
+) -> Result<Option<adlc_evidence::Statement>, Refusal> {
+    Ok(adlc_evidence::read_chain(&repo.top, &st.run)
         .map_err(|e| Refusal::new("evidence", e.message, e.next))?
         .into_iter()
         .rev()
@@ -2961,7 +2957,17 @@ pub(crate) fn late_signals(
         .find(|statement| {
             statement.predicate.step == "plan-approval"
                 && statement.predicate.result == adlc_evidence::StepResult::Pass
-        });
+        }))
+}
+
+/// The run's signals that need approval and that the latest passing plan
+/// approval does not record. Without a passing approval there are none.
+pub(crate) fn late_signals(
+    repo: &Repo,
+    st: &RunState,
+    run: &RunSignals,
+) -> Result<Vec<SignalId>, Refusal> {
+    let approval = latest_approval(repo, st)?;
     Ok(approval.map_or_else(Vec::new, |approval| {
         adlc_signals::steps::not_approved(
             run.signals.iter().map(|signal| signal.id),
@@ -2998,8 +3004,19 @@ fn late_causes_for_run(
     run: &RunSignals,
 ) -> Result<Vec<LateCause>, Refusal> {
     let late = late_signals(repo, st, run)?;
+    Ok(causes(repo, st, dir, run, late))
+}
+
+/// Each signal of `late` with the changed paths that raised it.
+fn causes(
+    repo: &Repo,
+    st: &RunState,
+    dir: &Path,
+    run: &RunSignals,
+    late: Vec<SignalId>,
+) -> Vec<LateCause> {
     if late.is_empty() {
-        return Ok(vec![]);
+        return vec![];
     }
     let base = st
         .signal_base
@@ -3018,8 +3035,7 @@ fn late_causes_for_run(
                 .ok()
                 .map(|()| diff)
         });
-    Ok(late
-        .into_iter()
+    late.into_iter()
         .map(|id| {
             let paths = match (&diff, &rules) {
                 (Some(diff), Some(rules)) => adlc_signals::paths_raising(diff, rules, id),
@@ -3046,25 +3062,69 @@ fn late_causes_for_run(
                     .map_or_else(String::new, |signal| signal.reason.clone()),
             }
         })
-        .collect())
+        .collect()
 }
 
-/// Logs why `plan-approval` reopens for the run stats (contract §7.2, "Run stats").
-/// A reopening for a lapsed policy decision names the cause `gate-lapsed`.
-/// A log that cannot be written leaves the reopening as it is.
-fn log_reopened_approval(repo: &Repo, st: &RunState, dir: &Path, run: &RunSignals) {
-    let late = late_causes_for_run(repo, st, dir, run).unwrap_or_default();
-    let causes: Vec<(String, Vec<String>)> = if late.is_empty() {
-        vec![("gate-lapsed".into(), Vec::new())]
-    } else {
-        late.into_iter()
-            .map(|cause| (cause.id.as_str().to_owned(), cause.paths))
-            .collect()
+/// Logs why `plan-approval` reopens for the run stats (contract §7.2, "Run stats"). Only a
+/// lapsed policy decision reopens it, with the cause `gate-lapsed`. A log that cannot be
+/// written leaves the reopening as it is.
+fn log_reopened_approval(dir: &Path) {
+    let _ = state::append_log(
+        dir,
+        &json!({"ts": crate::engine::now_millis(), "event": "approval-reopened", "cause": "gate-lapsed", "paths": []}),
+    );
+}
+
+/// The most paths that the reason of a signal added after approval names.
+const ADDED_PATHS: usize = 3;
+
+/// Logs each signal that this check added after a passing plan approval, with a short
+/// reason, for the "Added after approval" lists of the description and the run report
+/// (contract §5, "Signals after approval"). `earlier` holds the run's signals before the
+/// check. A run without a passing approval logs nothing: its first approval covers them.
+/// A log that cannot be written changes nothing else.
+fn log_added_after_approval(
+    repo: &Repo,
+    st: &RunState,
+    dir: &Path,
+    run: &RunSignals,
+    earlier: &[SignalId],
+) {
+    let added: Vec<SignalId> = run
+        .signals
+        .iter()
+        .map(|signal| signal.id)
+        .filter(|id| !earlier.contains(id))
+        .collect();
+    if added.is_empty() {
+        return;
+    }
+    let Ok(Some(approval)) = latest_approval(repo, st) else {
+        return;
     };
-    for (cause, paths) in causes {
+    let added: Vec<SignalId> = added
+        .into_iter()
+        .filter(|id| {
+            !approval
+                .predicate
+                .signals
+                .iter()
+                .any(|name| name == id.as_str())
+        })
+        .collect();
+    for cause in causes(repo, st, dir, run, added) {
+        let reason = if cause.paths.is_empty() {
+            cause.reason
+        } else {
+            let mut named: Vec<String> = cause.paths.iter().take(ADDED_PATHS).cloned().collect();
+            if cause.paths.len() > ADDED_PATHS {
+                named.push(format!("{} more", cause.paths.len() - ADDED_PATHS));
+            }
+            named.join(", ")
+        };
         let _ = state::append_log(
             dir,
-            &json!({"ts": crate::engine::now_millis(), "event": "approval-reopened", "cause": cause, "paths": paths}),
+            &json!({"ts": crate::engine::now_millis(), "event": "signal-after-approval", "signal": cause.id.as_str(), "reason": reason}),
         );
     }
 }
@@ -3093,7 +3153,7 @@ pub(crate) fn late_signal_notice(repo: &Repo, st: &RunState) -> Result<String, R
         })
         .collect();
     Ok(format!(
-        "\n\n#### Raised after the last approval\nThe last approval does not cover these signals. Approve again to cover them.\n{}",
+        "\n\n#### Raised after the last approval\nThe last approval does not record these signals. They added their steps to the run. Approving records them.\n{}",
         lines.join("\n")
     ))
 }
@@ -3629,6 +3689,7 @@ pub(crate) fn after_with_eval(
     {
         added.push(existing_test_signal());
     }
+    let earlier: Vec<SignalId> = run.signals.iter().map(|signal| signal.id).collect();
     run.signals.merge(added);
     run.signals.merge_chain(
         adlc_evidence::chain_signals(&repo.top, &st.run)
@@ -3773,8 +3834,11 @@ pub(crate) fn after_with_eval(
             true,
         );
     }
+    if !matches!(step, "plan" | "questions" | "plan-approval") {
+        log_added_after_approval(repo, st, &dir, &run, &earlier);
+    }
     if reopens_approval(repo, st, table, &run, &derived.steps)? {
-        log_reopened_approval(repo, st, &dir, &run);
+        log_reopened_approval(&dir);
         run.derived
             .steps
             .insert(st.open + 1, "plan-approval".into());

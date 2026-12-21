@@ -801,11 +801,11 @@ impl Run {
             ],
         );
     }
-    /// A trust-root path written at build reopens plan approval (contract §5).
-    fn reapprove_late_signal(&self) {
+    /// A trust-root path written at build adds its steps and keeps the plan approval
+    /// (contract §5, "Signals after approval"). The run goes on to `static-checks`.
+    fn carry_late_signal(&self) {
         let packet = self.call(&["done"]);
-        assert_eq!(packet["step"], "plan-approval", "{packet}");
-        support::signing::approve_signal_plan(&self.repo.0, &self.id);
+        assert_eq!(packet["step"], "static-checks", "{packet}");
     }
     fn chain(&self) -> Vec<(String, Statement)> {
         adlc_evidence::read_chain(&self.repo.0, &self.id)
@@ -3009,79 +3009,48 @@ fn check_that_touches_the_tree_writes_no_statement() {
 }
 
 #[test]
-fn late_signal_reopens_approval_without_dirtying_the_ticket_and_run_passes_verify() {
+fn a_late_signal_keeps_the_plan_approval_and_run_passes_verify() {
     if fixture::isolated(
-        "run_passes_gate::late_signal_reopens_approval_without_dirtying_the_ticket_and_run_passes_verify",
+        "run_passes_gate::a_late_signal_keeps_the_plan_approval_and_run_passes_verify",
     ) {
         return;
     }
-    // A planner question that the owner answered needs no ticket write when approval reopens.
+    // The approval of the same plan carries over a signal raised after it (contract §5,
+    // "Signals after approval"). A planner question that the owner answered changes nothing.
     for (label, open) in [
         ("no planner question", Run::build_open as fn() -> Run),
         ("an answered planner question", Run::answered_open),
     ] {
         let run = open();
         let at_build = Snapshot::take(&run);
+        let approvals = |run: &Run| {
+            run.chain()
+                .into_iter()
+                .filter(|(_, st)| st.predicate.step == "plan-approval")
+                .count()
+        };
 
-        // A late ownership change asks a person, without a second opinion.
+        // A late ownership change asks no new approval and adds no second opinion.
         std::fs::create_dir_all(run.repo.0.join(".github")).unwrap();
         run.repo
             .commit(".github/CODEOWNERS", "* @example/synthetic-owners\n");
         let late = run.call(&["done"]);
-        // The earlier approval did not cover the ownership change, so a person approves again.
-        assert_eq!(late["step"], "plan-approval", "{label}: {late}");
-        let question = late["questions"][0]["text"].as_str().unwrap_or_default();
-        assert!(
-            question.contains("`ownership-change`: `.github/CODEOWNERS`"),
-            "{label}: {late}"
-        );
-        assert!(!question.contains("`trust-root-change`"), "{label}: {late}");
-        let why = question
-            .split("#### Why a person decides")
-            .nth(1)
-            .unwrap_or_else(|| panic!("{label}: no Why a person decides block: {late}"));
-        for part in [
-            "`ownership-change`",
-            "`ownershipChange` needs a person",
-            "The second opinion does not run",
-            "`humanGates.gates.ownershipChange`",
-            "`signals.trust-root-change.paths`",
-            "`.adlc/config.json`",
-        ] {
-            assert!(why.contains(part), "{label}: {part}: {late}");
-        }
-        support::signing::approve_signal_plan(&run.repo.0, &run.id);
-        let approval = run
-            .chain()
-            .into_iter()
-            .rfind(|(_, st)| st.predicate.step == "plan-approval")
-            .unwrap()
-            .1;
-        assert!(
-            approval
-                .predicate
-                .signals
-                .iter()
-                .any(|id| id == "ownership-change"),
-            "{:?}",
-            approval.predicate.signals
-        );
-        // A person approved; the schedule holds no second opinion for an ownership-only run.
+        assert_eq!(late["ok"], true, "{label}: {late}");
+        assert_ne!(late["step"], "plan-approval", "{label}: {late}");
+        assert!(late["questions"].is_null(), "{label}: {late}");
+        assert_eq!(approvals(&run), 1, "{label}");
         let steps = step_ids(&run);
-        assert!(
-            steps.iter().any(|step| step == "plan-approval"),
+        assert_eq!(
+            steps.iter().filter(|step| *step == "plan-approval").count(),
+            1,
             "{label}: {steps:?}"
         );
         assert!(
             !steps.iter().any(|step| step == "second-opinion"),
             "{label}: {steps:?}"
         );
-        let packet = run.call(&["done"]);
-        assert_eq!(packet["ok"], true, "{label}: {packet}");
-        assert_ne!(packet["step"], "plan-approval", "{label}: {packet}");
-        assert_ne!(packet["step"], "second-opinion", "{label}: {packet}");
 
-        // A late trust-root change reopens approval and adds a second opinion.
+        // A late trust-root change asks no new approval and adds a second opinion.
         at_build.restore(&run);
         std::fs::create_dir_all(run.repo.0.join(".github/workflows")).unwrap();
         run.repo.commit(
@@ -3093,76 +3062,26 @@ fn late_signal_reopens_approval_without_dirtying_the_ticket_and_run_passes_verif
             adlc_evidence::run_folder::name(&run.id, None)
         ));
         let original = std::fs::read(&ticket).unwrap();
-        // The adapter of this run shows the approval in the harness prompt.
-        let mut state = run.state();
-        state["capabilities"]["approvalPrompt"] = json!(true);
-        std::fs::write(run.dir().join("state.json"), state.to_string()).unwrap();
         let late = run.call(&["done"]);
-        // The earlier approval did not cover the trust-root change, so it reopens.
-        assert_eq!(late["step"], "plan-approval", "{label}: {late}");
-        let question = late["questions"][0]["text"].as_str().unwrap_or_default();
-        assert!(
-            question.contains("Raised after the last approval")
-                && question.contains("`trust-root-change`: `.github/workflows/README.md`"),
-            "{label}: {late}"
+        assert_eq!(late["step"], "static-checks", "{label}: {late}");
+        assert!(late["questions"].is_null(), "{label}: {late}");
+        assert_eq!(approvals(&run), 1, "{label}");
+        let steps = step_ids(&run);
+        assert_eq!(
+            steps.iter().filter(|step| *step == "plan-approval").count(),
+            1,
+            "{label}: {steps:?}"
         );
-        // The prompt explains the repeat itself, links its changes file and has its own id.
-        let prompt = late["approvalPrompt"]["args"]["questions"][0]["question"]
-            .as_str()
-            .unwrap_or_else(|| panic!("{label}: {late}"));
-        for part in [
-            "Approve again? The plan did not change. The build edited a file that the last approval did not cover.",
-            "- `.github/workflows/README.md` +1 −0 in commit `",
-            "- `trust-root-change`: Files that steer agents and the gate",
-            "- Approving signs this plan again and records the signals above",
-            "[See changes](",
-            ") | [See full spec](",
-        ] {
-            assert!(prompt.contains(part), "{label}: {part}: {prompt}");
-        }
-        let changes = late["openSpec"]["path"].as_str().unwrap();
         assert!(
-            changes.ends_with("approval-2-changes.md"),
-            "{label}: {late}"
+            steps.iter().any(|step| step == "second-opinion"),
+            "{label}: {steps:?}"
         );
-        assert!(prompt.contains(changes), "{label}: {prompt}");
-        let file = std::fs::read_to_string(changes).unwrap();
-        for part in [
-            "The plan did not change.",
-            "## `trust-root-change`",
-            "### `.github/workflows/README.md` +1 −0 in commit `",
-            "+# Synthetic workflow documentation",
-        ] {
-            assert!(file.contains(part), "{label}: {part}: {file}");
-        }
-        let id = late["approvalPrompt"]["id"].as_str().unwrap();
-        assert!(id.ends_with("-2"), "{label}: {id}");
-        assert_eq!(git(&run.repo.0, &["status", "--porcelain"]), "");
         assert_eq!(
             std::fs::read(&ticket).unwrap(),
             original,
             "{label}: execution must not refresh the committed ticket"
         );
         assert_eq!(git(&run.repo.0, &["status", "--porcelain"]), "");
-        support::signing::approve_signal_plan(&run.repo.0, &run.id);
-        let approvals: Vec<_> = run
-            .chain()
-            .into_iter()
-            .filter(|(_, st)| st.predicate.step == "plan-approval")
-            .map(|(_, st)| st.predicate.signals)
-            .collect();
-        assert_eq!(approvals.len(), 2, "{label}: {approvals:?}");
-        assert!(
-            !approvals[0].iter().any(|id| id == "trust-root-change"),
-            "{label}: {approvals:?}"
-        );
-        assert!(
-            approvals[1].iter().any(|id| id == "trust-root-change"),
-            "{label}: {approvals:?}"
-        );
-        let packet = run.call(&["done"]);
-        assert_eq!(packet["step"], "static-checks", "{label}: {packet}");
-        assert!(packet["questions"].is_null(), "{label}: {packet}");
         let packet = run.call(&["done"]);
         assert_eq!(packet["step"], "second-opinion", "{label}: {packet}");
         let packet = run.call(&["done"]);
@@ -3184,15 +3103,20 @@ fn late_signal_reopens_approval_without_dirtying_the_ticket_and_run_passes_verif
         );
         assert_eq!(packet["ok"], true, "{label}: {packet}");
         assert!(packet["step"].is_null(), "{label}: {packet}");
+        assert_eq!(approvals(&run), 1, "{label}");
         assert_eq!(std::fs::read(&ticket).unwrap(), original);
         assert_eq!(git(&run.repo.0, &["status", "--porcelain"]), "");
         assert_eq!(run.chain().last().unwrap().1.predicate.step, "certificate");
-        // The record names the repeat approval with its cause and the path that raised it.
+        // The record lists the signal under "Added after approval", with the path that
+        // raised it, and names no repeat approval.
+        let stats = &committed_record(&run)["stats"];
+        assert!(stats.get("reapprovals").is_none(), "{label}: {stats}");
         assert_eq!(
-            committed_record(&run)["stats"]["reapprovals"],
-            json!([{"cause": "trust-root-change", "paths": [".github/workflows/README.md"]}]),
-            "{label}"
+            stats["addedAfterApproval"],
+            json!([{"signal": "trust-root-change", "reason": ".github/workflows/README.md"}]),
+            "{label}: {stats}"
         );
+        // The gate accepts the one approval of the plan.
         let output = run.verify();
         assert!(
             output.status.success(),
@@ -4490,11 +4414,9 @@ fn mutation_added_test_does_not_reopen_build_after_second_opinion() {
     std::fs::create_dir_all(run.repo.0.join(".github/workflows")).unwrap();
     run.repo
         .commit(".github/workflows/README.md", "# Workflow\n");
-    run.reapprove_late_signal();
-    for step in ["static-checks", "mutation"] {
-        let packet = run.call(&["done"]);
-        assert_eq!(packet["step"], step, "{packet}");
-    }
+    run.carry_late_signal();
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "mutation", "{packet}");
     let final_head = run.repo.commit(
         "tests/extra.rs",
         "#[test]\nfn extra() { assert_eq!(synthetic_answer::answer(), 42); }\n",
@@ -4596,11 +4518,9 @@ fn second_opinion_reruns_the_checks_after_a_change() {
     std::fs::create_dir_all(run.repo.0.join(".github/workflows")).unwrap();
     run.repo
         .commit(path, "# Synthetic workflow documentation\n");
-    run.reapprove_late_signal();
-    for next in ["static-checks", "second-opinion"] {
-        let packet = run.call(&["done"]);
-        assert_eq!(packet["step"], next, "{packet}");
-    }
+    run.carry_late_signal();
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "second-opinion", "{packet}");
     let at_opinion = Snapshot::take(&run);
 
     // A change committed before the second opinion, without a fix.
@@ -4708,8 +4628,8 @@ fn second_opinion_change_breaking_a_static_check_is_refused() {
     let path = ".github/workflows/README.md";
     std::fs::create_dir_all(run.repo.0.join(".github/workflows")).unwrap();
     run.repo.commit(path, "# Workflow\n");
-    run.reapprove_late_signal();
-    for step in ["static-checks", "mutation", "review", "second-opinion"] {
+    run.carry_late_signal();
+    for step in ["mutation", "review", "second-opinion"] {
         let packet = run.call(&["done"]);
         assert_eq!(packet["step"], step, "{packet}");
     }

@@ -3800,12 +3800,27 @@ pub const SPECS: &[Spec] = &[
         fields: &[
             req("signals", Ty::StrList),
             req("approved", Ty::StrList),
+            // The run's schedule when the signals arrive, its open step and the step table.
+            opt("schedule", Ty::StrList),
+            opt("open", Ty::Count),
+            opt("available", Ty::StrList),
             req("expect", Ty::Obj),
         ],
         check: |v| {
             check_signal_ids(&v["signals"])?;
             check_signal_ids(&v["approved"])?;
-            check_fields(&v["expect"], &[req("notApproved", Ty::StrList)], "expect")?;
+            let scheduled = ["schedule", "open", "available"].map(|key| v.get(key).is_some());
+            if scheduled.iter().any(|&set| set) != scheduled.iter().all(|&set| set) {
+                return Err("schedule, open and available come together".into());
+            }
+            check_fields(
+                &v["expect"],
+                &[req("notApproved", Ty::StrList), opt("steps", Ty::StrList)],
+                "expect",
+            )?;
+            if v["expect"].get("steps").is_some() != scheduled[0] {
+                return Err("expect.steps comes with a schedule".into());
+            }
             check_signal_ids(&v["expect"]["notApproved"])
         },
     },
