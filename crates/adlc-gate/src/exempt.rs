@@ -6,8 +6,9 @@ use adlc_signals::{Diff, SignalId};
 use std::collections::BTreeSet;
 
 /// Signals that always keep the normal rules, whatever the paths.
-const BLOCKING: [SignalId; 4] = [
+const BLOCKING: [SignalId; 5] = [
     SignalId::TrustRootChange,
+    SignalId::InstructionChange,
     SignalId::GatePolicyChange,
     SignalId::OwnershipChange,
     SignalId::SensitiveCode,

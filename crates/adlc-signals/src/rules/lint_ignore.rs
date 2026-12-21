@@ -127,5 +127,188 @@ mod tests {
         assert!(!added_marker(&format!("x\n{line}"), "x\n"));
         assert!(added_marker("", "x = 1  # NOQA: E501\n"));
         assert!(added_marker("", "x = f()  # type:ignore[call]\n"));
+
+        use crate::{Diff, FileChange, RepoRules, SignalId, SignalSet, Source, Status};
+        let file = |path: &str, status, old: Option<&str>, new: Option<&str>| FileChange {
+            path: path.into(),
+            status,
+            old: old.map(str::to_owned),
+            new: new.map(str::to_owned),
+            binary: false,
+            mode_changed: false,
+            symlink_changed: false,
+            old_link: false,
+            new_link: false,
+            generated: false,
+        };
+        let test = || file("src/fee.test.ts", Status::Added, None, Some(line));
+        let production = || file("src/fee.ts", Status::Modified, Some("run();\n"), Some(line));
+        let config = || {
+            file(
+                ".adlc/config.json",
+                Status::Modified,
+                Some("{}"),
+                Some(r#"{"lint":{"ignore":[{"rules":["r"]}]}}"#),
+            )
+        };
+        for (files, want_test, want_production) in [
+            (vec![test()], true, false),
+            (
+                vec![file(
+                    "tests/fee.rs",
+                    Status::Modified,
+                    Some("run();\n"),
+                    Some(line),
+                )],
+                true,
+                false,
+            ),
+            (vec![production()], false, true),
+            (
+                vec![file(
+                    "src/__mocks__/fee.ts",
+                    Status::Added,
+                    None,
+                    Some(line),
+                )],
+                false,
+                true,
+            ),
+            (vec![config()], false, true),
+            (vec![test(), production()], true, true),
+            (vec![production(), test()], true, true),
+            (vec![test(), config()], true, true),
+            (
+                vec![{
+                    let mut binary = test();
+                    binary.binary = true;
+                    binary
+                }],
+                true,
+                false,
+            ),
+            (
+                vec![{
+                    let mut link = test();
+                    link.symlink_changed = true;
+                    link
+                }],
+                false,
+                false,
+            ),
+            (
+                vec![
+                    {
+                        let mut generated = test();
+                        generated.generated = true;
+                        generated
+                    },
+                    file("README.md", Status::Modified, Some("before"), Some("after")),
+                ],
+                false,
+                false,
+            ),
+            (
+                vec![file(
+                    "src/fee.test.ts",
+                    Status::Modified,
+                    Some(line),
+                    Some(line),
+                )],
+                false,
+                false,
+            ),
+            (
+                vec![file(
+                    "src/fee.test.ts",
+                    Status::Renamed {
+                        from: "src/fee.ts".into(),
+                    },
+                    Some("run();\n"),
+                    Some(line),
+                )],
+                false,
+                true,
+            ),
+            (
+                vec![file(
+                    "src/fee.ts",
+                    Status::Renamed {
+                        from: "src/fee.test.ts".into(),
+                    },
+                    Some("run();\n"),
+                    Some(line),
+                )],
+                false,
+                true,
+            ),
+        ] {
+            let outcome = crate::diff_rules(
+                &Diff {
+                    files,
+                    ..Diff::default()
+                },
+                &RepoRules::default(),
+            );
+            let mut signals = SignalSet::default();
+            signals.merge(outcome.raised);
+            assert_eq!(
+                signals.contains(SignalId::TestLintIgnore),
+                want_test,
+                "{:?}",
+                signals.ids()
+            );
+            assert_eq!(
+                signals.contains(SignalId::LintIgnore),
+                want_production,
+                "{:?}",
+                signals.ids()
+            );
+            if want_test {
+                let recorded: SignalSet =
+                    serde_json::from_str(&serde_json::to_string(&signals).unwrap()).unwrap();
+                assert!(
+                    recorded
+                        .iter()
+                        .any(|s| s.id == SignalId::TestLintIgnore && s.from == Source::Diff)
+                );
+                let steps = crate::steps::derive(&recorded, crate::steps::ORDER);
+                assert!(steps.reviewers.iter().any(|reviewer| reviewer == "tests"));
+                if !want_production && recorded.ids() == ["test-lint-ignore"] {
+                    assert!(steps.steps.iter().any(|step| step == "minimal"));
+                    assert_eq!(steps.reviewers, ["tests"]);
+                }
+                if want_production {
+                    for reviewer in ["correctness", "security"] {
+                        assert!(steps.reviewers.iter().any(|found| found == reviewer));
+                    }
+                }
+            }
+        }
+        let test_ignore = crate::Signal {
+            id: SignalId::TestLintIgnore,
+            from: Source::Diff,
+            reason: "A test adds an ignore.".into(),
+        };
+        for other in SignalId::ALL {
+            let mut signals = SignalSet::default();
+            signals.merge([crate::Signal {
+                id: other,
+                from: Source::Diff,
+                reason: "Synthetic signal.".into(),
+            }]);
+            let before = crate::steps::derive(&signals, crate::steps::ORDER);
+            signals.merge([test_ignore.clone()]);
+            let after = crate::steps::derive(&signals, crate::steps::ORDER);
+            for step in &before.steps {
+                assert!(
+                    step == "minimal" || after.steps.contains(step),
+                    "{other:?}: {step}"
+                );
+            }
+            for reviewer in &before.reviewers {
+                assert!(after.reviewers.contains(reviewer), "{other:?}: {reviewer}");
+            }
+        }
     }
 }

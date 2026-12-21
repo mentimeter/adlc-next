@@ -46,6 +46,7 @@ fn config_only_vectors_pass() {
         let diff = Diff {
             base_links: vec![],
             base_rule_imports: vec![],
+            base_paths: None,
             files: case
                 .get("files")
                 .as_array()

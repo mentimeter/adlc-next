@@ -3,8 +3,8 @@
   "id": "typescript",
   "files": ["**/*.ts", "**/*.tsx"],
   "testFiles": ["**/*.test.ts", "**/*.spec.ts", "**/*.test.tsx", "**/*.spec.tsx", "**/*.test.js", "**/*.spec.js", "**/*.test.jsx", "**/*.spec.jsx", "**/*.test.mjs", "**/*.spec.mjs", "**/*.test.cjs", "**/*.spec.cjs", "**/__tests__/**"],
-  "testSupport": ["**/__mocks__/**", "**/__fixtures__/**", "**/setupTests.*"],
-  "ignoreLists": ["**/.prettierignore", "**/.eslintignore", "**/.stylelintignore", "**/.markdownlintignore", "**/.oxlintignore"],
+  "testSupport": ["**/__mocks__/**", "**/__fixtures__/**", "**/setupTests.*", "**/e2e/**", "**/__snapshots__/**"],
+  "ignoreLists": ["**/.prettierignore", "**/.eslintignore", "**/.stylelintignore", "**/.markdownlintignore", "**/.oxlintignore", "**/.gitignore"],
   "ignorePatternConfigs": ["**/.oxfmtrc.json", "**/.oxlintrc.json", "**/.eslintrc.json"],
   "testFocusSkipMarkers": [".only", ".skip", ".fixme", ".skipIf", ".runIf", "xit", "fit", "xtest", "xdescribe", "fdescribe"],
   "mutation": {

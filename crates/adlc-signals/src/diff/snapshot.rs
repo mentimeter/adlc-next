@@ -187,6 +187,10 @@ fn plain_snapshot(reader: &Git, base: &str) -> io::Result<Option<DiffSnapshot>> 
             files,
             base_links: vec![],
             base_rule_imports: vec![],
+            base_paths: blobs
+                .keys()
+                .map(|path| String::from_utf8(path.clone()).ok())
+                .collect(),
         },
         plain: Some(PlainSnapshot {
             blobs,

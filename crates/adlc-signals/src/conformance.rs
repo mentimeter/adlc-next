@@ -81,6 +81,12 @@ pub fn rules_reply(v: &Value) -> Value {
             .flatten()
             .filter_map(|path| path.as_str().map(String::from))
             .collect(),
+        base_paths: v["basePaths"].as_array().and_then(|paths| {
+            paths
+                .iter()
+                .map(|path| path.as_str().map(String::from))
+                .collect()
+        }),
     };
     let request = v["request"].as_str().unwrap_or("");
     let mut outcome = match v["phase"].as_str() {

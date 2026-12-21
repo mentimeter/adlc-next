@@ -39,8 +39,7 @@ pub(crate) fn check(
         return;
     }
     let Some(review) = latest_review(statements) else {
-        // A change to REVIEW.md or a file it imports raises trust-root-change, so
-        // its run has a second-opinion statement to carry the eval.
+        // A team-rule change needs a review or second-opinion statement to carry the eval.
         findings.push(
             "review-eval-missing: This pull request changes team rules, but its chain has no passing review or second-opinion statement with a review eval; finish the run's review steps with a current adlc-next.".into(),
         );

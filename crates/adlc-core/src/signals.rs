@@ -3991,6 +3991,7 @@ mod existing_test_change_tests {
         Diff {
             base_links: vec![],
             base_rule_imports: vec![],
+            base_paths: None,
             files: vec![FileChange {
                 path: path.into(),
                 status: Status::Modified,

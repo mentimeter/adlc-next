@@ -533,6 +533,7 @@ mod tests {
             files,
             base_links: vec![],
             base_rule_imports: vec![],
+            base_paths: None,
         };
         diff.files.iter().any(|file| reason(&diff, file).is_some())
     }

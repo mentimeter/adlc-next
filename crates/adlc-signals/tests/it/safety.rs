@@ -90,6 +90,7 @@ fn rule_signal_is_never_asked_or_dropped() {
     let diff = Diff {
         base_links: vec![],
         base_rule_imports: vec![],
+        base_paths: None,
         files: vec![
             FileChange {
                 path: "x.rs".into(),
