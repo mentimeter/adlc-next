@@ -8027,10 +8027,13 @@ The [reopen vectors](../conformance/vectors/feedback/reopen.jsonl) pin the item 
 
 #### Set up a repository: `adlc-next init`
 
-`adlc-next init [--learn-ci [--unsigned]] [--verify-ci]` adds the missing repository test, signing and model settings (§12). It
-reads them from the root manifests and the git identity.
+`adlc-next init [--learn-ci [--unsigned]] [--verify-ci] [--apply-proposals]` adds missing repository settings (§12).
+It reads the root manifests and git identity. It also proposes signal settings and the `storybook` pack.
 
-- It reports the packs it detects. No configuration key selects packs.
+- It reports the packs it detects.
+- Without `--apply-proposals`, it shows the proposals without applying them. After review, the owner can run
+  `init --apply-proposals` to apply the available proposals. Init detects them again on that run, so review any changes
+  to the source files and tracked paths before applying.
 - Outside a git working tree, it refuses `no-repo` and names the next action.
 - Any other argument is a usage error.
 - With `--learn-ci`, it also adds the learn job workflow. With `--unsigned` as well, the workflow has no signing job.
@@ -8106,6 +8109,14 @@ voids the approval. So `.adlc/changes/` must stay out of each formatter.
 [`formatter-ignore.jsonl`](../conformance/vectors/planning/formatter-ignore.jsonl) holds the cases.
 
 #### Check the setup: `adlc-next doctor`
+
+[`doctor`](../crates/adlc-core/src/doctor.rs) reads the working repository config for these optional notes. It skips a
+note when it cannot read the setting:
+
+- When `.adlc/critical-routes.json` or `.adlc/critical-routes.md` exists and `signals.sensitive-code.paths` is empty,
+  it names the files and asks the owner to review the routes.
+- When `.storybook/` exists and the `storybook` pack is off, it names the missing pack and its required build command.
+- These notes do not fail doctor.
 
 `adlc-next doctor` checks these prerequisites: the git signing configuration, `AI_GATEWAY_API_KEY` and GitHub
 access. It never shows a key, a token or the authentication output. Each prerequisite prints one of two lines:
@@ -26860,22 +26871,24 @@ warning (§7.1), not a refusal. Runs of the current repository still appear.
 
 #### `init`
 
-`init` owns only the top-level keys `test`, `signing`, `models` and `packs`.
+`init` fills missing `test`, `signing`, `models` and `packs` settings. It can also propose repository signal settings.
 
-- It keeps a present key and never changes it.
-- It never writes gate, policy, static checks, review or signals.
+- It keeps present test, signing and model settings. It keeps present pack and signal settings unless the owner applies
+  a proposal with `--apply-proposals`.
+- It never writes gate, policy, static checks or review settings.
 - It edits the root `.gitignore` only for the run-document lines of §7.1.
 - It edits `.prettierignore` only to add `.adlc/changes/` (§7.1, "Formatters and run documents").
 - With `--learn-ci`, it creates `.github/workflows/adlc-learn.yml` when the file is missing (§7.1). With `--unsigned`
   as well, the file has no signing job and holds the unsigned mark. It never changes a present file, and it refuses
   a `.github` or `workflows` folder that is a symlink.
 - With `--verify-ci`, it creates `.github/workflows/adlc-verify.yml` the same way (§7.1).
-- It appends missing sections as text. It preserves the bytes, order, indentation and line endings of existing
-  members.
+- It appends missing sections as text. It preserves the bytes, order, indentation and line endings of unrelated
+  members. An applied proposal changes only the members it names.
 - A second run with nothing to add performs no write.
 - It never stages or commits. The owner reviews and commits `.adlc/config.json` before a run.
 
-Before it writes, `init` validates the kept and merged owned settings. It refuses these without changing them:
+Before it writes, `init` validates the kept and merged settings that it owns, and the repository signal settings. It
+refuses these without changing them:
 
 - invalid JSON;
 - a non-object;
@@ -26901,6 +26914,22 @@ Before it writes, `init` validates the kept and merged owned settings. It refuse
 - `packs` gets `use` with the recommended set of rule packs (§11.2). `init` reports it as `rule packs`.
 - When `init` adds `test` and finds CI checks that run the tests on each pull request, `test` also gets
   `broadTests: "ci"` and `ciChecks` (§11.1, "Detect broad tests in CI").
+
+[`init`](../crates/adlc-core/src/init.rs) proposes settings from repository files. It applies them only with
+`--apply-proposals`:
+
+- It reads `.adlc/critical-routes.json`, or `.adlc/critical-routes.md` when the JSON file is absent. The Markdown file
+  needs the `<!-- adlc-or-bypass:routes -->` marker and one `json` fenced block after it. The object has `version: 1`
+  and a `critical` list of routes with `id`, `level`, `globs`, `tokens` and `why`.
+- It proposes valid path globs from routes whose `level` is `always` for `signals.sensitive-code.paths`. It keeps the
+  existing paths and removes duplicates. It reports the counts of skipped `content` routes, tokens and invalid globs.
+  An unreadable or invalid routes file produces a warning, not a proposal.
+- It proposes tracked flag registry and analytics helper files for `signals.behavior-change.judgePaths`. It excludes
+  test and fixture folders and adds at most 20 candidates per run. It keeps the existing paths.
+- A `.storybook/` folder proposes the `storybook` pack. When the root `package.json` has a `build-storybook` script,
+  applying the proposal adds the pack and the package manager's build command. Otherwise the owner must set the build
+  command and enable the pack manually.
+- Init does not propose `signals.behavior-change.nonProduction` paths.
 
 #### Repository `test` settings
 
@@ -27074,6 +27103,8 @@ branch after `done` (§9.1, "The run branch at done").
 - Patterns use the path globs.
 - Listed paths only add. Built-in trust roots cannot be removed.
 - The core uses both the config at the run's base and the config of the working tree.
+- `init` can propose sensitive paths from critical routes and judge paths from tracked files. The owner reviews and
+  applies these proposals as described in §12, [`init`](#init).
 
 `signals` may also hold `"wide-change": {"lines": 500, "files": 20, "modules": 3}`. Each value is optional. Each is
 an integer from 1 to 100000. The lowest of the base, working and built-in values applies.

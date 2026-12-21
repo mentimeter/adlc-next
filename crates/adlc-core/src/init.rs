@@ -6,6 +6,8 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod proposals;
+
 pub use adlc_models::DEFAULT_MODELS;
 
 fn refused(message: impl Into<String>) -> Refusal {
@@ -254,6 +256,7 @@ pub fn run(
     out: &mut impl Write,
     learn_ci: Option<crate::learn::ci::Signing>,
     verify_ci: bool,
+    apply_proposals: bool,
 ) -> i32 {
     let result = std::env::current_dir()
         .map_err(|e| {
@@ -266,6 +269,7 @@ pub fn run(
                 &cwd,
                 learn_ci,
                 verify_ci.then_some(&crate::verify_release::GitHubReleases as _),
+                apply_proposals,
             )
         });
     match result {
@@ -513,6 +517,7 @@ fn initialize(
     cwd: &Path,
     learn_ci: Option<crate::learn::ci::Signing>,
     verify_ci: Option<&dyn crate::verify_release::ReleaseLister>,
+    apply_proposals: bool,
 ) -> Result<Vec<String>, Refusal> {
     let repo = crate::git::discover(cwd)?;
     let folder = repo.top.join(".adlc");
@@ -534,6 +539,8 @@ fn initialize(
         .ok_or_else(|| refused(".adlc/config.json must be an object."))?;
     crate::settings::repository_plan_review(&value)?;
     validate(original.as_deref().unwrap_or("{}"))?;
+    let rules = adlc_signals::RepoRules::from_config_json(original.as_deref())
+        .map_err(|e| refused(e.to_string()))?;
     let found = detect(&repo.top)?;
     let verify_version = match verify_ci {
         Some(releases) => verify_ci_version(&repo.top, releases)?,
@@ -571,6 +578,7 @@ fn initialize(
     for dependency in &found.missing_dependencies {
         lines.push(format!("{dependency}: warning: no {dependency} dependency found. Fix: add {dependency} to devDependencies with your package manager."));
     }
+    let proposals = proposals::detect(&repo.top, &value, &rules);
     let mut additions = Vec::new();
     if let Some(test) = object.get("test") {
         lines.push("test: kept".into());
@@ -629,13 +637,49 @@ fn initialize(
         lines.push(format!("rule packs: added ({})", recommended.join(", ")));
         additions.push(("packs", json!({"use": recommended})));
     }
-    if !additions.is_empty() {
-        let merged = append(
+    let mut merged = if additions.is_empty() {
+        original.as_deref().unwrap_or("{\n}\n").to_owned()
+    } else {
+        append(
             original.as_deref().unwrap_or("{\n}\n"),
             !object.is_empty(),
             &additions,
-        );
+        )
+    };
+    let applied = if apply_proposals {
+        proposals.apply(&mut merged)
+    } else {
+        Vec::new()
+    };
+    for line in &proposals.lines {
+        let applied_line = (line.starts_with("proposal: signals.sensitive-code")
+            && applied.contains(&"signals.sensitive-code.paths"))
+            || (line.starts_with("proposal: signals.behavior-change")
+                && applied.contains(&"signals.behavior-change.judgePaths"))
+            || (line.starts_with("proposal: Storybook") && applied.contains(&"packs.storybook"));
+        lines.push(if applied_line {
+            line.replace(
+                "review and apply; not written",
+                "applied with --apply-proposals",
+            )
+        } else {
+            line.clone()
+        });
+    }
+    if !applied.is_empty() {
+        lines.push(format!("proposals: applied ({})", applied.join(", ")));
+    } else if !apply_proposals
+        && proposals
+            .lines
+            .iter()
+            .any(|line| line.starts_with("proposal:"))
+    {
+        lines.push("proposals: review these, then run adlc-next init --apply-proposals to apply the available proposals. Init detects them again, so review changes to the source files and tracked paths before applying".into());
+    }
+    if original.as_deref() != Some(merged.as_str()) {
         validate(&merged)?;
+        adlc_signals::RepoRules::from_config_json(Some(&merged))
+            .map_err(|e| refused(e.to_string()))?;
         write_file(
             &folder,
             &path,
@@ -648,17 +692,12 @@ fn initialize(
         .keys()
         .filter(|key| !["test", "signing", "models", "packs"].contains(&key.as_str()))
         .count();
-    let action = if additions.is_empty() {
+    let action = if additions.is_empty() && applied.is_empty() {
         "unchanged".into()
     } else {
-        format!(
-            "added {}",
-            additions
-                .iter()
-                .map(|(key, _)| *key)
-                .collect::<Vec<_>>()
-                .join(", ")
-        )
+        let mut changes = additions.iter().map(|(key, _)| *key).collect::<Vec<_>>();
+        changes.extend(applied.iter().copied());
+        format!("added {}", changes.join(", "))
     };
     lines.push(format!(
         ".adlc/config.json: {action}; kept {other_keys} other keys"
