@@ -102,12 +102,27 @@ pub const SCOPE_BOUNDARY_ITEMS: usize = 6;
 /// a scope limit, such as an `Out of scope` or `Non-goals` heading, a `Scope:` line or a `Scope`
 /// heading. Fenced code does not count, and neither do the items under a `Decisions` or
 /// `Agreed decisions` label or heading. The start `context` counts only for its scope-limit
-/// lines: its own list items are not request items.
-pub fn needs_scope_boundary(request: &str, context: &str) -> bool {
-    match (scan_scope(request), scan_scope(context)) {
-        (Some(items), Some(_)) => items >= SCOPE_BOUNDARY_ITEMS,
-        _ => false,
+/// lines: its own list items are not request items. When `issue_body` is present, its items and
+/// scope-limit lines count too — except when the request asks to build that named issue as
+/// planned, `issue_body` has a `Done when` heading with items, and the request itself has fewer
+/// than [`SCOPE_BOUNDARY_ITEMS`] list items.
+pub fn needs_scope_boundary(request: &str, context: &str, issue_body: Option<&str>) -> bool {
+    let (Some(request_items), Some(_)) = (scan_scope(request), scan_scope(context)) else {
+        return false;
+    };
+    let Some(body) = issue_body else {
+        return request_items >= SCOPE_BOUNDARY_ITEMS;
+    };
+    let Some(issue_items) = scan_scope(body) else {
+        return false;
+    };
+    if request_items < SCOPE_BOUNDARY_ITEMS
+        && crate::issue_done_when::has_done_when(body)
+        && crate::issue_done_when::request_builds_named_issue_as_planned(request)
+    {
+        return false;
     }
+    request_items + issue_items >= SCOPE_BOUNDARY_ITEMS
 }
 
 /// The count of request list items in `text`, or `None` when a line states a scope limit.
@@ -810,11 +825,26 @@ fn check_with_ticket_write(
         };
     }
     // A config that cannot be read is refused where the test command runs; this rule only skips it.
-    let repeated = repeated_test_checks(ctx.top, ctx.folder).unwrap_or_default();
+    let mut extra_problems = repeated_test_checks(ctx.top, ctx.folder).unwrap_or_default();
+    if approved_digest.is_none() {
+        extra_problems.extend(crate::issue_done_when::check_plan(
+            ctx.top,
+            ctx.folder,
+            ctx.state_dir,
+            ctx.eval.is_some(),
+        ));
+    }
     let checked = match checked {
-        Ok(Progress::Pass) if !repeated.is_empty() => Err(repeated),
+        Ok(Progress::Pass) if !extra_problems.is_empty() => Err(extra_problems),
+        Ok(Progress::Ask(ref questions))
+            if is_approval
+                && !extra_problems.is_empty()
+                && questions.iter().any(|q| q.id.starts_with("approval-")) =>
+        {
+            Err(extra_problems)
+        }
         Err(mut problems) => {
-            problems.extend(repeated);
+            problems.extend(extra_problems);
             Err(problems)
         }
         progress => progress,

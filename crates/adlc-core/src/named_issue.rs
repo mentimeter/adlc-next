@@ -590,6 +590,42 @@ fn lookup_reason(error: adlc_evidence::Error) -> String {
     )
 }
 
+/// Extracts the unwrapped `Body` text from a core-written `issue.md` file.
+///
+/// `write_context` quotes each top-level section as `<Label>:\n<fence>\n<text>\n<fence>\n`,
+/// choosing a fence longer than any backtick run in `<text>`. Tracking the exact fence length
+/// prevents earlier sections from spoofing `Body:` and keeps nested code fences inside the
+/// body intact. Comments follow `Body:` and are excluded.
+pub(crate) fn body(markdown: &str) -> Option<String> {
+    let mut lines = markdown.lines();
+    let mut expect_body = false;
+    while let Some(line) = lines.next() {
+        let trimmed = line.trim();
+        if let Some(fence_len) = backtick_fence_len(trimmed) {
+            let mut collected = expect_body.then(Vec::new);
+            for inner in lines.by_ref() {
+                if backtick_fence_len(inner.trim()) == Some(fence_len) {
+                    if let Some(collected) = collected {
+                        return Some(collected.join("\n"));
+                    }
+                    break;
+                }
+                if let Some(collected) = collected.as_mut() {
+                    collected.push(inner);
+                }
+            }
+            expect_body = false;
+        } else if !trimmed.is_empty() {
+            expect_body = trimmed == "Body:";
+        }
+    }
+    None
+}
+
+fn backtick_fence_len(trimmed: &str) -> Option<usize> {
+    (trimmed.len() >= 3 && trimmed.bytes().all(|b| b == b'`')).then_some(trimmed.len())
+}
+
 fn quote(label: &str, text: &str) -> String {
     let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     let fence = "`".repeat(3.max(longest + 1));

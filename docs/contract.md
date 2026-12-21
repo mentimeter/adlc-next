@@ -1114,7 +1114,11 @@ The first `plan` brief adds one rule when the request has at least
   `Scope`.
 - List items under a label or heading named `Decisions` or `Agreed decisions` do not count. The list ends at the next
   line that is not indented and is not a list item.
-- The text of the request includes `issue.md`, when `start` read a named issue.
+- The text of the request includes the `Body:` section of `issue.md`, when `start` read a named issue.
+- The rule does not apply when all of these hold:
+  - the request names an issue and asks to build it as planned (a bare issue reference, a build verb such as `implement`, `build`, `fix`, `do`, `close` or `resolve`, or a phrase such as `as planned` or `as the issue plans`, with no partial-slice cue such as `slice`, `subset`, `first version`, `mvp`, `split` or `part of`);
+  - the `Body:` section of `issue.md` holds a `Done when` or `Done-when` heading with at least one list item;
+  - the request itself lists fewer than [`SCOPE_BOUNDARY_ITEMS`](../crates/adlc-core/src/planning.rs) items.
 - The start context (§7.2, "The start context") counts only for the lines that state a limit. Its list items are not
   request items.
 - The rule asks the planner to ask one question about the first-version boundary: which items this run ships and
@@ -2558,6 +2562,21 @@ The planner brief tells the planner where each `## Done when` item of the issue 
 outcome, with a command check or an evidence check (§4, "Evidence checks"), or to `## Out of scope` with a reason. It
 never goes to `## Behavior choices`. When the brief is over its word limit after every other cut, the core leaves
 out this rule. The Done-when refusal at `plan` still names the evidence check form.
+
+At `plan`, `questions`, and unapproved `plan-approval`, the core checks that mapping when `issue.md` has a `Body:`
+section with list items under a `Done when` or `Done-when` heading:
+
+- Eval runs and retroactive runs skip the check, and an already approved plan keeps its approval.
+- Each top-level list item under the issue's `Done when` heading needs its own distinct target in `spec.md`:
+  - a spec `## Done when` outcome with a command check (`Check N: \`<command>\``),
+  - a spec `## Done when` outcome with an evidence check (`Check N: pull-request: <record>`), or
+  - an `## Out of scope` line that states a reason (after `: `, ` — `, ` – `, ` - `, `; `, `because`, `since`, or a
+    parenthetical with two or more words).
+- Lines in `## Behavior choices` or under `## Appendix` alone do not count. Folding several issue items into fewer spec
+  items does not count.
+- Without a match, the step refuses `not-ready` and names each missing issue item.
+
+[`issue-done-when.jsonl`](../conformance/vectors/planning/issue-done-when.jsonl) holds the cases.
 
 The start judge reads the issue text too (§7.2, "The start context"):
 

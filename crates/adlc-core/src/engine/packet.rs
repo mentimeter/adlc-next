@@ -616,14 +616,17 @@ impl Engine {
             Some("planner") => {
                 let line = team_rules_line(&repo.top, &state_dir)?;
                 // A long request with no stated scope limit (contract §4, "The first-version
-                // boundary"). The issue that the request names counts as request text; the
-                // start context counts only for the scope limit it states.
+                // boundary"). The issue body that the request names counts as request text,
+                // unless the request asks to build the issue as planned and the issue has a
+                // Done-when heading. The start context counts only for the scope limit it states.
                 let issue = std::fs::read_to_string(state_dir.join("issue.md")).unwrap_or_default();
+                let issue_body = crate::named_issue::body(&issue);
                 let context = crate::start_context::read(&state_dir).unwrap_or_default();
                 if step == "plan"
                     && crate::planning::needs_scope_boundary(
-                        &format!("{}\n{issue}", st.request),
+                        &st.request,
                         &context,
+                        issue_body.as_deref(),
                     )
                 {
                     format!("{line}\n{}", crate::planning::SCOPE_BOUNDARY_RULE)

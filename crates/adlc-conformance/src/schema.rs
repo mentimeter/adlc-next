@@ -1336,10 +1336,37 @@ pub const SPECS: &[Spec] = &[
             req("request", Ty::NonEmptyStr),
             // The start context that the agent passes with the request.
             opt("context", Ty::NonEmptyStr),
+            // The unwrapped body of a named issue saved in `issue.md`.
+            opt("issueBody", Ty::NonEmptyStr),
             // The first planner brief holds the first-version boundary rule.
             req("expect", Ty::Bool),
         ],
         check: |_| Ok(()),
+    },
+    Spec {
+        file: "planning/issue-done-when.jsonl",
+        id_prefix: "issue-done-when.",
+        fields: &[
+            // The unwrapped body of the named issue saved in `issue.md`.
+            req("issueBody", Ty::NonEmptyStr),
+            // The `spec.md` text that the planner commits at `plan`.
+            req("spec", Ty::NonEmptyStr),
+            // Whether `plan` accepts the mapping or refuses it.
+            req("expect", Ty::OneOf(&["accept", "refuse"])),
+            // Phrases that the refusal message must contain when `expect` is `refuse`.
+            opt("missingIncludes", Ty::StrList),
+        ],
+        check: |v| {
+            let refuse = v["expect"].as_str() == Some("refuse");
+            let has_missing = v.get("missingIncludes").is_some();
+            if refuse && !has_missing {
+                return Err("refuse requires missingIncludes".into());
+            }
+            if !refuse && has_missing {
+                return Err("accept must not carry missingIncludes".into());
+            }
+            Ok(())
+        },
     },
     Spec {
         file: "planning/formatter-ignore.jsonl",

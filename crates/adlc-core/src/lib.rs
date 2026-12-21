@@ -54,6 +54,7 @@ pub mod human_output;
 pub mod ids;
 mod ignore_baseline;
 pub mod init;
+pub mod issue_done_when;
 pub mod launch_env;
 pub mod learn;
 mod links;
