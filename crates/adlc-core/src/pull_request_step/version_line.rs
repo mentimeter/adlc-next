@@ -1,10 +1,11 @@
 //! The small line that ends the ADLC block and the run report: the core build and the date of
-//! the run, such as `ADLC 03ca49e (Dec 20, 2026)` for a branch build or
+//! the run or of the build, such as `ADLC 03ca49e (Dec 20, 2026)` for a branch build or
 //! `ADLC 0.1.0-alpha.6 (Dec 20, 2026)` for a release (contract §6, "`pull-request`: the ADLC
 //! block").
 //!
 //! It comes from the `stats` section of the run record only, so the same record always gives
-//! the same line: the last core build that the section names, and the end of its last step.
+//! the same line: the last core build that the section names, and the day of that build. A build
+//! with no known day shows the end of the run's last step.
 use serde_json::Value;
 
 /// The parts of the line.
@@ -14,18 +15,20 @@ pub(crate) struct VersionLine {
     pub(crate) version: String,
     /// The full build commit, when the build names one.
     pub(crate) commit: Option<String>,
-    /// The day that the run's last step ended, in UTC, such as `Dec 20, 2026`.
+    /// The day that the core was built, when the record knows it, else the day that the run's last
+    /// step ended, in UTC, such as `Dec 20, 2026`.
     pub(crate) date: Option<String>,
 }
 
 impl VersionLine {
     /// The line of the record's `stats` section, or `None` when it names no core build.
     pub(crate) fn read(stats: &Value) -> Option<Self> {
-        let build = stats["cores"]
+        let core = stats["cores"]
             .as_array()?
             .iter()
             .rev()
-            .find_map(|core| core["build"].as_str())?;
+            .find(|core| core["build"].is_string())?;
+        let build = core["build"].as_str()?;
         let (version, rest) = build.split_once('+').unwrap_or((build, ""));
         let commit = rest
             .strip_prefix("commit.")
@@ -42,7 +45,7 @@ impl VersionLine {
         Some(Self {
             version: version.to_owned(),
             commit,
-            date: last_end(stats).and_then(short_date),
+            date: build_day(core).or_else(|| last_end(stats).and_then(short_date)),
         })
     }
 
@@ -85,6 +88,12 @@ impl VersionLine {
     }
 }
 
+/// The day that the core was built, from its `commitTime` in Unix seconds, when it has one.
+fn build_day(core: &Value) -> Option<String> {
+    let seconds = u64::try_from(core["commitTime"].as_i64()?).ok()?;
+    short_date(seconds.checked_mul(1000)?)
+}
+
 /// The latest time, in Unix milliseconds, that a step of the section ended: the start of a
 /// round plus its wall time, over the steps and the feedback rounds.
 fn last_end(stats: &Value) -> Option<u64> {
@@ -121,7 +130,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn the_line_names_the_last_build_and_the_day_of_the_last_step() {
+    fn the_line_names_the_last_build_and_its_day_or_the_day_of_the_last_step() {
         let sha = "03ca49e0cd6d312facc0f5382b0fcebc6bea6445";
         let url = format!("https://github.com/mentimeter/adlc-next/commit/{sha}");
         // (stats, markdown or None)
@@ -144,6 +153,35 @@ mod tests {
             ),
             (json!({"cores": [{"build": "bad version"}]}), None),
             (json!({"steps": []}), None),
+            // The build's own day stands in for the day of the run, in UTC.
+            (
+                json!({"cores": [{"build": format!("0.1.0-alpha.6+commit.{sha}"), "commitTime": 1_797_551_999_u64}],
+                    "steps": [{"rounds": [{"startedAt": 1_797_800_000_000_u64, "wallMs": 5}]}]}),
+                Some(format!("<sub>ADLC [03ca49e]({url}) (Dec 17, 2026)</sub>")),
+            ),
+            (
+                json!({"cores": [{"build": format!("0.1.0-alpha.6+commit.{sha}"), "commitTime": 1_797_552_000_u64}],
+                    "steps": [{"rounds": [{"startedAt": 1_797_800_000_000_u64, "wallMs": 5}]}]}),
+                Some(format!("<sub>ADLC [03ca49e]({url}) (Dec 18, 2026)</sub>")),
+            ),
+            // The last core's time counts, and the build day shows without any step.
+            (
+                json!({"cores": [{"build": "0.1.0+commit.f9c03a9", "commitTime": 1_797_000_000_u64}, {"build": "0.1.0-alpha.6+binary.3f2a", "commitTime": 1_797_540_000_u64}],
+                    "steps": []}),
+                Some("<sub>ADLC 0.1.0-alpha.6 (Dec 17, 2026)</sub>".to_owned()),
+            ),
+            // A last core without a time keeps the day of the run.
+            (
+                json!({"cores": [{"build": "0.1.0+commit.f9c03a9", "commitTime": 1_797_000_000_u64}, {"build": "0.1.0-alpha.6+binary.3f2a"}],
+                    "steps": [{"rounds": [{"startedAt": 1_797_800_000_000_u64, "wallMs": 5}]}]}),
+                Some("<sub>ADLC 0.1.0-alpha.6 (Dec 20, 2026)</sub>".to_owned()),
+            ),
+            // A time that is not a count of seconds is not a build day.
+            (
+                json!({"cores": [{"build": "0.1.0-alpha.6+binary.3f2a", "commitTime": "soon"}],
+                    "steps": [{"rounds": [{"startedAt": 1_797_800_000_000_u64, "wallMs": 5}]}]}),
+                Some("<sub>ADLC 0.1.0-alpha.6 (Dec 20, 2026)</sub>".to_owned()),
+            ),
         ];
         for (stats, want) in cases {
             let got = VersionLine::read(&stats).map(|line| line.markdown());

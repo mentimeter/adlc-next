@@ -48,9 +48,16 @@ fn item_kind(id: &str) -> &str {
 /// The core builds that ran the run, in order, from the `core-changed` lines of the log.
 /// `current` is the build that takes the section. Each build has `version` and `build`. A
 /// build that took over in the run also has `step`, the step that was open, `round`, the
-/// feedback round it was in, and `after`, the last refusal or stop of that step before it.
+/// feedback round it was in, and `after`, the last refusal or stop of that step before it. A
+/// build whose writer has a `commitTime` keeps it.
 pub(super) fn cores(entries: &[Value], current: &Value) -> Vec<Value> {
-    let build = |writer: &Value| json!({"version": writer["version"], "build": writer["build"]});
+    let build = |writer: &Value| {
+        let mut core = json!({"version": writer["version"], "build": writer["build"]});
+        if writer["commitTime"].is_i64() {
+            core["commitTime"] = writer["commitTime"].clone();
+        }
+        core
+    };
     let mut cores = Vec::new();
     let mut step: Option<&str> = None;
     let mut round = 0;

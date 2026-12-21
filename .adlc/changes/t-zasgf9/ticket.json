@@ -1,0 +1,101 @@
+{
+  "decisions": [
+    {
+      "answer": "default to Yes; Enter installs.",
+      "by": "context",
+      "id": "D1",
+      "noChange": true,
+      "question": "What should Enter do at the branch-install question of adlc-next update?",
+      "specSection": null
+    },
+    {
+      "answer": "all three (update default, old-core warning at run start, build date in the version line).",
+      "by": "context",
+      "id": "D2",
+      "noChange": true,
+      "question": "Which gaps does this run cover?",
+      "specSection": null
+    },
+    {
+      "answer": "Enter installs everywhere",
+      "by": "owner",
+      "id": "D3",
+      "question": "The release question and the reinstall question of adlc-next update follow the branch question's yes-or-no rules today, with Enter as no. Should they change too?",
+      "specSection": "Done when"
+    },
+    {
+      "answer": "Any newer build",
+      "by": "owner",
+      "id": "D4",
+      "question": "How much older than its newer source must the core be before the run-start warning shows?",
+      "specSection": "Done when"
+    },
+    {
+      "answer": "Its own source",
+      "by": "owner",
+      "id": "D5",
+      "question": "What should the run-start check compare the core with?",
+      "specSection": "Done when"
+    },
+    {
+      "answer": "Always show build day",
+      "by": "owner",
+      "id": "D6",
+      "question": "How should the version line in the pull request and run report show an old core?",
+      "specSection": "Done when"
+    }
+  ],
+  "id": "T-01MAC4KH5K7NRFE2FA8KZASGF9",
+  "links": {
+    "issue": null,
+    "stack": {
+      "parent": null
+    }
+  },
+  "request": {
+    "source": {
+      "kind": "text",
+      "ref": null
+    },
+    "text": "Close three gaps that let an owner run adlc-next on an old core without noticing:\n\n1. `adlc-next update main` (and the other branch installs in crates/adlc-core/src/update.rs, install_branch) asks \"Install adlc-next from branch main at <sha> (<time>)? This builds code that may not be reviewed. [y/N]\". Enter means No and prints only \"Nothing changed.\", so an owner who typed the command and pressed Enter thinks the core is updated. Make the default Yes ([Y/n]): an empty answer installs. \"n\"/\"no\" still cancels, and end of input (no answer at all) still installs nothing.\n2. Nothing tells the owner that the running core is old. The stale-core check (crates/adlc-core/src/stale_core.rs) only compares the core with the repository's config. At run start, warn once when the core build is older than the newest adlc-next release or main by a clear margin (for example: \"This core is from Dec 18; main is from Dec 21. Run adlc-next update main --yes\"). Name the update route. Do not block the run, and do not fail when the network is unavailable.\n3. The version line in the pull request's ADLC block and run report (crates/adlc-core/src/pull_request_step/version_line.rs) shows the day the run ended, not the day the core was built. A three-day-old build looks current. Show the build's own date, or mark a build that is older than the run, so a reviewer can see an old core.\n\nContext to pass to start:\nPurpose: an owner ran a full run on a three-day-old core, believing they had updated, because the update prompt defaulted to No and nothing warned about the old build. The pull request then used an older description format.\nDecisions:\n- D1 What should Enter do at the branch-install question of adlc-next update? Owner: default to Yes; Enter installs.\n- D2 Which gaps does this run cover? Owner: all three (update default, old-core warning at run start, build date in the version line)."
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "crates/adlc-core/src/update.rs",
+    "crates/adlc-core/src/stale_core.rs",
+    "crates/adlc-core/src/engine/start.rs",
+    "crates/adlc-core/src/pull_request_step/version_line.rs",
+    "crates/adlc-core/src/run_stats/parts.rs",
+    "conformance/vectors/run-state/run-stats.jsonl",
+    "docs/contract.md"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "harness judge: The request changes update prompt defaults, adds a run-start warning, and changes the version date shown."
+    },
+    {
+      "from": "request",
+      "id": "unclear-request",
+      "reason": "The planner has open questions or low confidence"
+    }
+  ],
+  "size": "full",
+  "steps": [
+    "plan",
+    "questions",
+    "plan-approval",
+    "premortem",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Show the owner and reviewers when a run uses an old core"
+}
