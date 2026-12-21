@@ -7100,7 +7100,7 @@ The pinning tests are in [`provenance.rs`](../crates/adlc-review/tests/it/proven
 [`review.rs`](../crates/adlc-core/tests/it/review.rs). The finished-answer rule is pinned by the vectors in
 [`harness-answers.jsonl`](../conformance/vectors/review/harness-answers.jsonl), run by `harness_answer_vectors_pass` in
 [`harness.rs`](../crates/adlc-review/tests/it/harness.rs), and by
-`a_reviewer_cut_off_at_its_step_limit_hands_over_and_is_never_clean` in
+`a_reviewer_cut_off_at_its_step_limit_ends_the_run_and_is_never_clean` in
 [`review.rs`](../crates/adlc-core/tests/it/review.rs).
 
 #### Review: fixes

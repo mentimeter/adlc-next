@@ -172,7 +172,7 @@ fn a_mutation_run_over_the_runaway_limit_asks_the_owner_without_a_try() {
 }
 
 #[test]
-fn handover_after_invalid_notes_names_the_problem_and_retry_grants_fresh_tries() {
+fn invalid_notes_end_the_run_with_the_problem_after_the_automatic_retry() {
     let mut s = prepared("mutation-invalid-notes-handover");
     std::fs::write(
         s.top.join(format!(
@@ -190,56 +190,34 @@ fn handover_after_invalid_notes_names_the_problem_and_retry_grants_fresh_tries()
     let packet = s.ask("next", json!({}));
     assert_eq!(packet["waitingFor"], "agent", "{packet}");
     assert_eq!(s.ask("status", json!({}))["flail"]["count"], 0);
-    for round in 0..2 {
-        for count in 1..=FLAIL_LIMIT {
-            let reply = s.done();
-            assert_refusal(&reply, "not-ready");
-            let status = s.ask("status", json!({}));
+    // The second set ends the run with no question (contract §7.2, "Rules for `done`: an
+    // unresolved end").
+    for count in 1..=FLAIL_LIMIT {
+        let reply = s.done();
+        assert_refusal(&reply, "not-ready");
+        let next = reply["refusal"]["next"].as_str().unwrap();
+        assert!(!next.contains("answer handover-"), "{reply}");
+        let status = s.ask("status", json!({}));
+        if count < FLAIL_LIMIT {
             assert_eq!(status["flail"]["count"], count, "{status}");
             let packet = s.ask("next", json!({}));
-            if count < FLAIL_LIMIT {
-                assert_eq!(packet["waitingFor"], "agent", "{packet}");
-                assert!(packet["questions"].is_null(), "{packet}");
-                assert!(
-                    !reply["refusal"]["next"]
-                        .as_str()
-                        .unwrap()
-                        .contains("answer handover-"),
-                    "{reply}"
-                );
-            } else {
-                assert_eq!(
-                    reply["refusal"]["message"],
-                    "mutation.json needs schema adlc.mutation-notes/1.",
-                    "{reply}"
-                );
-                assert_eq!(packet["waitingFor"], "owner", "{packet}");
-                assert_eq!(packet["questions"][0]["id"], "handover-mutation");
-                assert_eq!(packet["questions"][0]["options"], json!(["retry", "stop"]));
-                let text = packet["questions"][0]["text"].as_str().unwrap();
-                assert!(
-                    text.contains(&format!(
-                        "\n- `retry`: give the agent {FLAIL_LIMIT} more tries."
-                    )),
-                    "{text}"
-                );
-                // The owner's question holds the problem, not the agent's fix.
-                let next = reply["refusal"]["next"].as_str().unwrap();
-                for text in [text, next] {
-                    assert!(text.contains("adlc.mutation-notes/1"), "{text}");
-                    assert!(!text.contains("{mutant, reason}"), "{text}");
-                }
-            }
+            assert_eq!(packet["waitingFor"], "agent", "{packet}");
+            assert!(packet["questions"].is_null(), "{packet}");
+            continue;
         }
-        if round == 0 {
-            let reply = s.ask(
-                "answer",
-                json!({"question":"handover-mutation","text":"retry"}),
-            );
-            assert_eq!(reply["ok"], true, "{reply}");
-            assert_eq!(reply["waitingFor"], "agent", "{reply}");
-            assert_eq!(s.ask("status", json!({}))["flail"]["count"], 0);
+        assert_eq!(
+            reply["refusal"]["message"], "mutation.json needs schema adlc.mutation-notes/1.",
+            "{reply}"
+        );
+        assert_eq!(status["status"], "stopped", "{status}");
+        assert_eq!(status["stopped"]["by"], "core", "{status}");
+        // The owner's report holds the problem, not the agent's fix, and offers no choice.
+        let report = status["stopped"]["report"].as_str().unwrap();
+        for text in [report, next] {
+            assert!(text.contains("adlc.mutation-notes/1"), "{text}");
+            assert!(!text.contains("{mutant, reason}"), "{text}");
         }
+        assert!(!report.contains("`retry`"), "{report}");
     }
 }
 

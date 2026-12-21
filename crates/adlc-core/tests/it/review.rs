@@ -1282,10 +1282,10 @@ fn a_waiting_verifier_keeps_an_earlier_count() {
     for _ in 0..adlc_core::engine::FLAIL_LIMIT {
         refuse_invalid();
     }
-    assert_eq!(
-        review_handover(&ask(&engine, "next"))["options"],
-        json!(["retry", "stop"])
-    );
+    // The next set ends the run with no question.
+    let status = ask(&engine, "status");
+    assert_eq!(status["status"], "stopped", "{status}");
+    assert_eq!(status["stopped"]["by"], "core", "{status}");
 }
 
 #[test]
@@ -1391,7 +1391,7 @@ fn waits_past_the_limit_count_as_tries() {
             assert_eq!(ask(&engine, "status")["flail"]["count"], 0);
         };
         // The first set of tries ends in the automatic retry, which also clears the waits.
-        // The second set ends in the handover.
+        // The second set ends the run with no question.
         for set in 0..2 {
             for _ in 0..10 {
                 wait_without_a_try();
@@ -1407,25 +1407,24 @@ fn waits_past_the_limit_count_as_tries() {
                     "{reply}"
                 );
                 let retried = set == 0 && count == adlc_core::engine::FLAIL_LIMIT;
+                if set == 1 && count == adlc_core::engine::FLAIL_LIMIT {
+                    break;
+                }
                 assert_eq!(
                     ask(&engine, "status")["flail"]["count"],
                     if retried { 0 } else { count }
                 );
                 let next = ask(&engine, "next");
-                if count < adlc_core::engine::FLAIL_LIMIT || retried {
-                    assert_eq!(next["waitingFor"], "agent", "{next}");
-                    assert!(next["questions"].is_null(), "{next}");
-                } else {
-                    assert_eq!(review_handover(&next)["options"], json!(["retry", "stop"]));
-                }
+                assert_eq!(next["waitingFor"], "agent", "{next}");
+                assert!(next["questions"].is_null(), "{next}");
             }
             assert_eq!(crate::support::auto_retries(&repo.top, &run, "review"), 1);
         }
 
-        assert_eq!(answer_review(&engine, "retry")["waitingFor"], "agent");
-        wait_without_a_try();
-        verdict(&repo, &run, "confirmed");
-        assert_eq!(ask(&engine, "done")["dispatch"]["role"], "fixer");
+        // The run ended with no question (contract §7.2, "Rules for `done`: an unresolved end").
+        let status = ask(&engine, "status");
+        assert_eq!(status["status"], "stopped", "{status}");
+        assert_eq!(status["stopped"]["by"], "core", "{status}");
     }
 }
 
@@ -1719,7 +1718,7 @@ fn write_decision(engine: &Engine, repo: &Repo, path: &str) -> Value {
 }
 
 #[test]
-fn an_empty_fix_hands_over_after_three_tries() {
+fn an_empty_fix_ends_the_run_after_the_automatic_retry() {
     let repo = Repo::default();
     let engine = engine(&repo);
     let run = start(&repo, &engine);
@@ -1750,21 +1749,14 @@ fn an_empty_fix_hands_over_after_three_tries() {
     empty_fix(2);
     let third = ask(&engine, "done");
     assert_eq!(third["refusal"]["code"], "not-ready", "{third}");
-    assert!(
-        third["refusal"]["next"]
-            .as_str()
-            .unwrap()
-            .contains("handover-review"),
-        "{third}"
-    );
+    let next_action = third["refusal"]["next"].as_str().unwrap();
+    assert!(!next_action.contains("handover-review"), "{third}");
+    assert!(next_action.contains("made no change"), "{third}");
     let next = ask(&engine, "next");
-    assert_eq!(next["waitingFor"], "owner", "{next}");
-    assert_eq!(next["questions"][0]["id"], "handover-review", "{next}");
-    assert_eq!(
-        next["questions"][0]["options"],
-        json!(["retry", "stop"]),
-        "{next}"
-    );
+    assert!(next["questions"].is_null(), "{next}");
+    let status = ask(&engine, "status");
+    assert_eq!(status["status"], "stopped", "{status}");
+    assert_eq!(status["stopped"]["by"], "core", "{status}");
 }
 
 fn failing_origin(repo: &Repo, run: &str) -> (String, String) {
@@ -2564,7 +2556,7 @@ fn why_reviewer_contract_names_the_path_rule() {
 /// (contract §6, "Review: proof of reviewer answers and verdicts"). Each `done` refuses it and
 /// spends a try. After the last try the run hands over, and no statement records a pass.
 #[test]
-fn a_reviewer_cut_off_at_its_step_limit_hands_over_and_is_never_clean() {
+fn a_reviewer_cut_off_at_its_step_limit_ends_the_run_and_is_never_clean() {
     let repo = Repo::default();
     let (engine, packet) = keyless_round(&repo);
     let run = ask(&engine, "status")["run"].as_str().unwrap().to_string();
@@ -2578,7 +2570,8 @@ fn a_reviewer_cut_off_at_its_step_limit_hands_over_and_is_never_clean() {
         repo.write(path, text);
     }
     commit(&repo);
-    // The first set of tries ends in the automatic retry, the second in the handover.
+    // The first set of tries ends in the automatic retry, the second ends the run with no
+    // question.
     for set in 0..2 {
         for _ in 0..3 {
             let refused = ask(&engine, "done");
@@ -2596,11 +2589,10 @@ fn a_reviewer_cut_off_at_its_step_limit_hands_over_and_is_never_clean() {
             assert_eq!(ask(&engine, "next")["waitingFor"], "agent");
         }
     }
-    let question = review_handover(&ask(&engine, "next")).clone();
-    assert!(
-        question.to_string().contains("reviewer.correctness"),
-        "{question}"
-    );
+    let status = ask(&engine, "status");
+    assert_eq!(status["status"], "stopped", "{status}");
+    let report = status["stopped"]["report"].as_str().unwrap();
+    assert!(report.contains("reviewer.correctness"), "{report}");
     assert!(
         !review_results(&repo, &run).contains(&adlc_evidence::StepResult::Pass),
         "a cut-off reviewer must never pass the review"

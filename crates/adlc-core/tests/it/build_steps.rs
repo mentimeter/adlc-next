@@ -154,7 +154,8 @@ fn builder_handover_refusal_tells_the_builder_to_return_to_the_main_agent() {
             "try {attempt} should not hand back early: {refused}"
         );
     }
-    // Try 3 opens handover-test-first and immediately tells the builder to return.
+    // Try 3 ends the run with no question and tells the builder to return (contract §7.2,
+    // "Rules for `done`: an unresolved end").
     let third = builder_request(&engine, "child-builder", "done");
     assert_eq!(third["ok"], false, "{third}");
     let third_next = third["refusal"]["next"].as_str().unwrap();
@@ -166,20 +167,19 @@ fn builder_handover_refusal_tells_the_builder_to_return_to_the_main_agent() {
         !third_next.contains("answer handover-test-first"),
         "builder must not be told to answer handover questions: {third}"
     );
-    // A follow-up done from the builder while waiting for the owner also hands back.
+    // A follow-up done from the builder finds the run stopped.
     let fourth = builder_request(&engine, "child-builder", "done");
-    assert_eq!(fourth["refusal"]["code"], "waiting-for-owner", "{fourth}");
+    assert_eq!(fourth["refusal"]["code"], "run-stopped", "{fourth}");
+    // The main agent's packet holds the report for the owner, and no question.
+    let main = builder_request(&engine, "builder-scenario", "next");
+    assert!(main["questions"].is_null(), "{main}");
     assert!(
-        fourth["refusal"]["next"]
+        main["instruction"]
             .as_str()
             .unwrap()
-            .starts_with("Return to the main agent now"),
-        "waiting-for-owner must hand back to the main agent: {fourth}"
+            .contains("The run ended at step `test-first`."),
+        "{main}"
     );
-    // The main agent sees the open handover question as usual.
-    let main = builder_request(&engine, "builder-scenario", "next");
-    assert_eq!(main["waitingFor"], "owner", "{main}");
-    assert_eq!(main["questions"][0]["id"], "handover-test-first", "{main}");
 
     // A blocker report never runs the check or advances the step. The core asks the owner;
     // a builder subagent returns to the holder instead of presenting the question itself.
