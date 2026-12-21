@@ -514,7 +514,7 @@ fn fetch(top: &std::path::Path, slug: &str, number: u64, limit: Duration) -> Res
     })
 }
 
-fn gh_api(
+pub(crate) fn gh_api(
     top: &std::path::Path,
     explicit: Option<&std::path::Path>,
     path: &str,

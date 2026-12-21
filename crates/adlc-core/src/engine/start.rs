@@ -1557,6 +1557,8 @@ impl Engine {
             let core_notice = crate::stale_core::start_notice(repo, &st, claude_code);
             // A core built from another commit than the run's base.
             let build_notice = crate::stale_core::build_base_notice(repo, &st, claude_code);
+            // A newer build of this core's own source: a release, or main.
+            let old_core_notice = crate::stale_core::old_core_start_notice(repo, &st);
             for notice in [
                 base_notice,
                 base_tests_notice,
@@ -1566,6 +1568,7 @@ impl Engine {
                 route_notice,
                 core_notice,
                 build_notice,
+                old_core_notice,
                 worktree_notice.map(|why| {
                     format!("Could not prepare a worktree ({why}). The request runs here.")
                 }),
