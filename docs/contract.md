@@ -6355,14 +6355,16 @@ Each finding is in one group:
 
 | Group | Name | Holds |
 | --- | --- | --- |
-| `notFixed` | Not fixed | Confirmed findings that the run did not fix, also those that the fixer left for the owner, and design changes (see "Review: design changes"). |
+| `notFixed` | Not fixed | Confirmed findings that the run did not fix, also those that the fixer left for the owner, design changes (see "Review: design changes"), and the findings that a stop kept before a review round checked them. |
 | `disputed` | Disputed | Findings that the verifier dismissed and whose dismissal stands, with the verifier's reason. |
 | `followUps` | Follow-ups | Findings below the run's autofix level. |
 
 Each entry has `id`, `step`, `severity`, `reviewer`, `path`, `line` and `text`. A disputed entry also has `reason`: the
 verifier's reason. A not-fixed entry whose fix the core reverted also has `reason`: the check that the fix failed (see
 "Review: a fix that fails its checks"). A not-fixed entry that the fixer left for the owner has `reason`
-`needs-owner: <detail>` (see "Review: fixes"). A not-fixed design change has `reason` `design-change: <verifier reason>`, or
+`needs-owner: <detail>` (see "Review: fixes"). A not-fixed entry that a stop kept, because no review round checked it,
+has `reason` `stopped: the run stopped before a review round checked this finding` (§7.1, "Stop a run:
+`adlc-next stop`"). A not-fixed design change has `reason` `design-change: <verifier reason>`, or
 `design-change witness not accepted: <problem>`. Each design change has `designChange: true`. Only a design change
 with an accepted witness also has `decision`, with `approved`, `observed`, `remedy` and `consequence`. An entry whose
 finding has a risk kind also has `risk` (see "Review: duplicate findings"). In each group, `review` comes first, then
@@ -11385,10 +11387,31 @@ With `--json`, the reply is:
   guard them.
 - `notice` says that stopping keeps the commits and the run folder. It says that stopping removes nothing and
   certifies nothing.
-- When the run's branch holds the run folder `.adlc/changes/<run>/`, `notice` names the `confirm` kind
-  `remove-stopped-run` (§7.2, "Stopped-run folders from chat") with the run id. It says that the folder keeps a check
-  that accepts one run folder failing, and that a new run cannot check the earlier commits while the folder is in the
-  branch. When the branch holds no run folder, `notice` says nothing about the folder.
+- When the run's branch holds the run folder `.adlc/changes/<run>/`, `notice` says what the pull request check does
+  with the folder. It reads the gate mode of the run's trusted base (§10):
+
+  | Gate mode | What `notice` says |
+  |---|---|
+  | `enforce` | The check accepts only one run folder, so it fails while the folder is in the branch. |
+  | `warn` or `off` | The check reports the folder and does not fail. |
+  | The core cannot read it | Both: the check fails in enforce mode, and reports and does not fail in warn or off mode. |
+
+- `notice` then says that a new run cannot check the earlier commits while the folder is in the branch. It names the
+  two removal routes, which are the same in the `retroactive-stopped-run` refusal (§7.2, "Retroactive mode: entry
+  refusals") and in the `confirmation-kind` refusal of relayed words for `remove-stopped-run` (§7.2, "Stopped-run
+  folders from chat"):
+  1. In a session that can show the core's page: the `confirm` kind `remove-stopped-run` with the run id.
+  2. In a session that cannot show the page: the owner's own commit, `git rm -r -- <folder>`, then
+     `git commit -m "chore: remove stopped run <run>" -- <folder>`.
+- When the branch holds no run folder, `notice` says nothing about the folder.
+- `keptFindings` is present when reviewers returned findings before the stop that no review round checked: the
+  answers of a pre-review that `review` has not read (§6, "`mutation`: pre-review"), and the findings of an open
+  `review` or `second-opinion` round that have no stable id. The core keeps each one as a not-fixed finding (§6,
+  "Review: findings the run does not fix"). `keptFindings` is `{"count":n,"file":"…","record":"…"}`. `file` is the
+  file in the run's state folder that keeps them, `stopped-findings.json`. `record` is the run record that lists them
+  under `followUps`, and is present only when the run's branch holds the run folder. `notice` gives the count and the
+  same place. A pre-review answer counts only when it passes the checks of a round-1 answer, other than the proof of
+  its call.
 - The step packet of a stopped run says the same about the folder, so every stop route names it: an answer `stop`
   and a policy stop too.
 - `restoredMutant` names the file that stop restored from the mutant journal. It is absent when stop restored no file.
@@ -13133,6 +13156,9 @@ otherwise write by hand.
 - `params` holds only `run`, a run id. Any other field refuses `bad-request`, so the agent cannot name a path.
 - Only a top-level chat can ask, and only the chat that asked can click. The relay path does not accept this kind.
   Away answers must be off, and eval runs and eval processes refuse.
+- Relayed words for this kind refuse `confirmation-kind`. A session that relays words may show no page, so the next
+  action names both removal routes of the stop notice (§7.1, "Stop a run: `adlc-next stop`"). It names the run's
+  folder in the two commands of the owner's own commit when the core can read the run in `params.run`.
 - The request checks the requesting checkout. It refuses `stopped-run-folder` before a page unless all of these hold:
   the run's state is readable and stopped, the branch has one merge-base with origin's default branch, a commit since
   that merge-base adds or changes the run's `ticket.json`, and HEAD holds the folder `.adlc/changes/<run>/`. A
@@ -13765,6 +13791,8 @@ Follow-ups in the record:
   the finding has a risk kind. A design
   change also has `reason` and, when its witness was accepted, `decision` (§6, "Review: design changes"). `line` is the
   line that the reviewers saw, not a line at the certified commit.
+- At a stop, the list also holds the findings that reviewers returned before the stop and that no review round
+  checked (§7.1, "Stop a run: `adlc-next stop`").
 - The core refreshes the list from its review records each time it writes the record. At a finish, it leaves out the
   findings that the run's pending feedback round picked, as that round's certificate does. So the committed record
   names only the findings that are still open at the certified commit.
@@ -14769,9 +14797,10 @@ The next actions marked "See below" are:
 - `retroactive-on-default-branch`: "Move them to a branch with `git switch -c <name>`, then call start again."
   `<name>` is the [worktree name](#new-work-in-a-worktree) of the newest commit's subject, such as `abc-12-export-rows`.
   It stays `<name>` when the subject gives none. The core never creates the branch.
-- `retroactive-stopped-run`: ask the owner to remove that run folder. The next action names `confirm` kind
-  `remove-stopped-run` with the run id ([stopped-run folders from chat](#stopped-run-folders-from-chat)). Without
-  the page, it names the commit by hand:
+- `retroactive-stopped-run`: ask the owner to remove that run folder. The next action names the two removal routes
+  of the stop notice (§7.1, "Stop a run: `adlc-next stop`"): `confirm` kind `remove-stopped-run` with the run id in a
+  session that can show the page ([stopped-run folders from chat](#stopped-run-folders-from-chat)), and in a session
+  that cannot, the owner's own commit:
   `git rm -r -- <folder>`, then `git commit -m "chore: remove stopped run <run>" -- <folder>`. Then call `start`
   again to check every commit since the merge-base.
 - `retroactive-has-ticket`: resume that run, or remove its folder in a commit.
