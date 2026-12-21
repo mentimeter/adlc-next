@@ -269,7 +269,7 @@ fn started_as_core() -> bool {
 /// Ask before a release that the person named or did not pick.
 fn confirm_release(installed: &Installed, release: &Release) -> bool {
     let question = format!(
-        "Install adlc-next {} into {}? [y/N] ",
+        "Install adlc-next {} into {}? [Y/n] ",
         release.tag,
         installed.path.display()
     );
@@ -418,7 +418,7 @@ fn install_release(
             return Ok(0);
         }
         let question =
-            format!("adlc-next {version} is already installed. Install it again? [y/N] ");
+            format!("adlc-next {version} is already installed. Install it again? [Y/n] ");
         if !ask_person(&question) {
             println!("Nothing changed.");
             return Ok(0);
@@ -841,8 +841,8 @@ fn ask_person(question: &str) -> bool {
     ask(&mut io::BufReader::new(tty), &mut output, question).unwrap_or(false)
 }
 
-/// Ask until the answer is yes or no. `y`, `yes`, `n` and `no` count in any case; Enter and end of input
-/// mean no.
+/// Ask until the answer is yes or no. `y`, `yes`, `n` and `no` count in any case; Enter means yes, and end of
+/// input means no. The questions show `[Y/n]`.
 pub(crate) fn ask(
     input: &mut impl BufRead,
     output: &mut impl Write,
@@ -857,8 +857,8 @@ pub(crate) fn ask(
             return Ok(false);
         }
         match line.trim().to_ascii_lowercase().as_str() {
-            "y" | "yes" => return Ok(true),
-            "" | "n" | "no" => return Ok(false),
+            "" | "y" | "yes" => return Ok(true),
+            "n" | "no" => return Ok(false),
             _ => writeln!(output, "Answer y or n.")?,
         }
     }
@@ -875,7 +875,7 @@ fn install_branch(
     let time = build_info::local_time(commit.time, &build_info::local_zone());
     if terminal {
         let question = format!(
-            "Install adlc-next from branch {branch} at {} ({time})?\nThis builds code that may not be reviewed. [y/N] ",
+            "Install adlc-next from branch {branch} at {} ({time})?\nThis builds code that may not be reviewed. [Y/n] ",
             &commit.sha[..8]
         );
         if !ask_person(&question) {

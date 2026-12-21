@@ -24,11 +24,16 @@ fn environment_path() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("ADLC_NEXT_REPOS") {
         return (!path.is_empty()).then(|| PathBuf::from(path));
     }
+    state_folder().map(|folder| folder.join("repos.json"))
+}
+
+/// The personal state folder of adlc-next, such as `~/.local/state/adlc`.
+pub(crate) fn state_folder() -> Option<PathBuf> {
     #[cfg(windows)]
     {
         std::env::var_os("LOCALAPPDATA")
             .filter(|s| !s.is_empty())
-            .map(|p| PathBuf::from(p).join("adlc/repos.json"))
+            .map(|p| PathBuf::from(p).join("adlc"))
     }
     #[cfg(not(windows))]
     {
@@ -40,7 +45,7 @@ fn environment_path() -> Option<PathBuf> {
                     .filter(|s| !s.is_empty())
                     .map(|p| PathBuf::from(p).join(".local/state"))
             })
-            .map(|p| p.join("adlc/repos.json"))
+            .map(|p| p.join("adlc"))
     }
 }
 

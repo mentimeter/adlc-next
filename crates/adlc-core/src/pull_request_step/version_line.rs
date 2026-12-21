@@ -1,10 +1,11 @@
 //! The small line that ends the ADLC block and the run report: the core build and the date of
-//! the run, such as `ADLC 03ca49e (Dec 20, 2026)` for a branch build or
+//! the run or of the build, such as `ADLC 03ca49e (Dec 20, 2026)` for a branch build or
 //! `ADLC 0.1.0-alpha.6 (Dec 20, 2026)` for a release (contract §6, "`pull-request`: the ADLC
 //! block").
 //!
 //! It comes from the `stats` section of the run record only, so the same record always gives
-//! the same line: the last core build that the section names, and the end of its last step.
+//! the same line: the last core build that the section names, and the day of that build. A build
+//! with no known day shows the end of the run's last step.
 use serde_json::Value;
 
 /// The parts of the line.
@@ -14,18 +15,20 @@ pub(crate) struct VersionLine {
     pub(crate) version: String,
     /// The full build commit, when the build names one.
     pub(crate) commit: Option<String>,
-    /// The day that the run's last step ended, in UTC, such as `Dec 20, 2026`.
+    /// The day that the core was built, when the record knows it, else the day that the run's last
+    /// step ended, in UTC, such as `Dec 20, 2026`.
     pub(crate) date: Option<String>,
 }
 
 impl VersionLine {
     /// The line of the record's `stats` section, or `None` when it names no core build.
     pub(crate) fn read(stats: &Value) -> Option<Self> {
-        let build = stats["cores"]
+        let core = stats["cores"]
             .as_array()?
             .iter()
             .rev()
-            .find_map(|core| core["build"].as_str())?;
+            .find(|core| core["build"].is_string())?;
+        let build = core["build"].as_str()?;
         let (version, rest) = build.split_once('+').unwrap_or((build, ""));
         let commit = rest
             .strip_prefix("commit.")
@@ -42,7 +45,7 @@ impl VersionLine {
         Some(Self {
             version: version.to_owned(),
             commit,
-            date: last_end(stats).and_then(short_date),
+            date: build_day(core).or_else(|| last_end(stats).and_then(short_date)),
         })
     }
 
@@ -83,6 +86,12 @@ impl VersionLine {
         });
         format!("<p class=\"muted\"><small>{line}</small></p>")
     }
+}
+
+/// The day that the core was built, from its `commitTime` in Unix seconds, when it has one.
+fn build_day(core: &Value) -> Option<String> {
+    let seconds = u64::try_from(core["commitTime"].as_i64()?).ok()?;
+    short_date(seconds.checked_mul(1000)?)
 }
 
 /// The latest time, in Unix milliseconds, that a step of the section ended: the start of a
