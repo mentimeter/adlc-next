@@ -20719,7 +20719,7 @@ The guard allows the call only when:
 
 Then:
 
-- A protected listed path denies the call, and the next action asks the owner.
+- A protected listed path denies the call. The next action tells the agent to report the blocker with `done`; the core asks the owner.
 - Any other call gets the normal decision.
 
 #### `pushd` and `popd`
