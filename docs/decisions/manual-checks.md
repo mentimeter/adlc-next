@@ -28,10 +28,11 @@ reviewer reads the method to judge whether it proves the outcome.
 | Result | Meaning | What happens |
 |---|---|---|
 | `seen` | The builder saw the expected result. | Nothing more. |
-| `differs` | The check ran and showed a problem. | A finding: `done` refuses, and the builder fixes the code and verifies again in `P4 Build`, with the step's usual tries. If the tries run out, the existing rule for [findings the run does not fix](../contract.md#review-findings-the-run-does-not-fix) applies. |
+| `differs` | The check ran and showed a problem. | A finding: `done` refuses, and the builder fixes the code and verifies again in `P4 Build`, with the step's usual tries. When the tries run out, the step does not hand over. The run records the unmet check as a finding that it did not fix, with its after screenshot in the tour. It finishes all other work and opens the pull request as a draft that names the unmet check, like an open [design change](../contract.md#review-design-changes). |
 | `not-run` | No check ran, with the reason `no way found` or `failed to open`, such as a story or a browser that did not start. | The pull request stays ready. It says that the change needs a person to verify it visually, with the steps. `failed to open` adds that automated verification failed. |
 
-A manual check adds no new owner wait, and it never holds the pull request a draft.
+A manual check adds no owner wait. Only a lasting `differs`, an approved outcome that is visibly not met, holds the
+pull request a draft.
 
 **Visual proof.** When the builder verified a check visually, it saves a before and an after screenshot. The run's
 evidence ref keeps them by digest, as it keeps the shots of `visual-check`. They go in the architecture tour artifact
@@ -61,6 +62,6 @@ request for the owner, not to a wait in the run.
 
 1. The `manual:` form, its planning rules, the approval digest in the core and the gate, and the planner brief.
 2. The `tests` reviewer rules.
-3. `verify.tools`, the results and methods at `build`, `differs` as a build finding, the `not-run` line in the
+3. `verify.tools`, the results and methods at `build`, `differs` as a build finding with its draft hold, the `not-run` line in the
    footer and the gate notice.
 4. The screenshots in the evidence ref and the tour, including a tour that holds only them.
