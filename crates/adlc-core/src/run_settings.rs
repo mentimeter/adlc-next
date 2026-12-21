@@ -96,9 +96,10 @@ const KEYS: &[Key] = &[
         values: &["high", "medium", "low"],
         until: Until::Review,
     },
+    // Only off: turning mutation on requires a personal or repository setting.
     Key {
         key: "mutation.mode",
-        values: &["off", "on"],
+        values: &["off"],
         until: Until::PlanApproval,
     },
     Key {
