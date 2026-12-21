@@ -682,6 +682,9 @@ impl Engine {
                     "Remove control and bidirectional formatting characters, then call done again.",
                 ));
             }
+            if let Err((message, next)) = crate::blocker_report::check(report) {
+                return Err(bad_request(&message, next));
+            }
             let report = adlc_review::scrub::evidence_text(report.trim());
             let report = handover::text_block(&report);
             let text = format!(
