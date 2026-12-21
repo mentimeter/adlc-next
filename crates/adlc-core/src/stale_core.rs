@@ -332,6 +332,165 @@ pub(crate) fn base_route(claude_code: bool) -> &'static str {
     }
 }
 
+/// How long an answer from GitHub counts, in seconds.
+const CHECK_EVERY: i64 = 3600;
+
+/// How long the run-start check waits for GitHub.
+const CHECK_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// The notice that this core is older than the newest build of its own source. `core_time` is the
+/// core's build time in Unix seconds. `newest` is the update target of the same source, `main` for a
+/// branch core or the tag of the newest release for a release core, with that build's time. Any newer
+/// build gives the notice. Without either time there is none.
+pub(crate) fn old_core_notice(
+    core_time: Option<i64>,
+    newest: Option<(&str, i64)>,
+) -> Option<String> {
+    let core = core_time?;
+    let (target, time) = newest?;
+    if time <= core {
+        return None;
+    }
+    Some(format!(
+        "This core is from {}; {target} is from {}. Run adlc-next update {target} --yes in the shell.",
+        short_day(core)?,
+        short_day(time)?
+    ))
+}
+
+/// `seconds` as a short day in UTC, such as `Dec 18`.
+fn short_day(seconds: i64) -> Option<String> {
+    let time = jiff::Timestamp::from_second(seconds).ok()?;
+    Some(
+        time.to_zoned_datetime(jiff::tz::TimeZone::UTC)
+            .strftime("%b %-d")
+            .to_string(),
+    )
+}
+
+/// The `start` notice when a newer build of this core's own source exists. The run still starts.
+/// GitHub is asked at most once an hour on this computer; any failure gives no notice. An eval run,
+/// a core with an empty `ADLC_NEXT_REPOS` and a core that runs under cargo, such as a test, never
+/// ask.
+pub(crate) fn old_core_start_notice(
+    repo: &crate::git::Repo,
+    st: &crate::state::RunState,
+) -> Option<String> {
+    // An empty `ADLC_NEXT_REPOS` turns the personal state folder off, as test harnesses and
+    // adapter drivers do, so the check neither writes its file nor asks GitHub.
+    let state_off = std::env::var_os("ADLC_NEXT_REPOS").is_some_and(|path| path.is_empty());
+    if st.eval || state_off || std::env::var_os("CARGO_MANIFEST_DIR").is_some() {
+        return None;
+    }
+    let core = adlc_packs::binary_version();
+    let now = jiff::Timestamp::now().as_second();
+    let file = crate::dashboard::repos::state_folder()?.join("update-check.json");
+    let dates = match read_check(&file, core, now) {
+        Some(dates) => dates,
+        None => {
+            let dates = fetch_dates(&repo.top);
+            write_check(&file, core, now, &dates);
+            dates
+        }
+    };
+    old_core_notice(
+        dates.core_time,
+        dates
+            .newest
+            .as_ref()
+            .map(|(target, time)| (target.as_str(), *time)),
+    )
+}
+
+/// The dates that the check compares.
+struct Dates {
+    core_time: Option<i64>,
+    newest: Option<(String, i64)>,
+}
+
+fn read_check(file: &Path, core: &str, now: i64) -> Option<Dates> {
+    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+    let checked = value["checkedAt"].as_i64()?;
+    if value["core"].as_str()? != core || !(0..CHECK_EVERY).contains(&(now - checked)) {
+        return None;
+    }
+    let newest = match (value["target"].as_str(), value["newest"].as_i64()) {
+        (Some(target), Some(time)) => Some((target.to_owned(), time)),
+        _ => None,
+    };
+    Some(Dates {
+        core_time: value["coreTime"].as_i64(),
+        newest,
+    })
+}
+
+fn write_check(file: &Path, core: &str, now: i64, dates: &Dates) {
+    let value = serde_json::json!({
+        "core": core,
+        "checkedAt": now,
+        "coreTime": dates.core_time,
+        "target": dates.newest.as_ref().map(|(target, _)| target),
+        "newest": dates.newest.as_ref().map(|(_, time)| time),
+    });
+    if let Some(folder) = file.parent()
+        && std::fs::create_dir_all(folder).is_ok()
+    {
+        let _ = adlc_evidence::write_atomic(file, value.to_string().as_bytes());
+    }
+}
+
+/// Ask GitHub for the newest build of the core's own source, and for the core's own date when the
+/// build does not hold it. A branch core compares with main. A release core, which has no build
+/// commit, compares with the newest release.
+fn fetch_dates(top: &Path) -> Dates {
+    let none = Dates {
+        core_time: None,
+        newest: None,
+    };
+    let Ok(explicit) = crate::github_token::explicit_gh() else {
+        return none;
+    };
+    let deadline = std::time::Instant::now() + CHECK_LIMIT;
+    let get =
+        |path: &str| crate::named_issue::gh_api(top, explicit.as_deref(), path, deadline).ok();
+    let repository = crate::build_info::REPOSITORY;
+    match crate::build_info::Build::current() {
+        Some(build) => {
+            let Some(core_time) = build.time else {
+                return none;
+            };
+            let newest = get(&format!("repos/{repository}/branches/main"))
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                .and_then(|value| {
+                    value["commit"]["commit"]["committer"]["date"]
+                        .as_str()?
+                        .parse::<jiff::Timestamp>()
+                        .ok()
+                })
+                .map(|time| ("main".to_owned(), time.as_second()));
+            Dates {
+                core_time: Some(core_time),
+                newest,
+            }
+        }
+        None => {
+            let releases = get(&format!("repos/{repository}/releases?per_page=20"))
+                .and_then(|bytes| crate::update::releases_from_json(&bytes))
+                .unwrap_or_default();
+            let tag = format!("v{VERSION}");
+            Dates {
+                core_time: releases
+                    .iter()
+                    .find(|release| release.tag == tag)
+                    .and_then(|release| release.published),
+                newest: releases
+                    .first()
+                    .and_then(|release| Some((release.tag.clone(), release.published?))),
+            }
+        }
+    }
+}
+
 /// Doctor's `core` line when the checkout proves that this core is older.
 pub(crate) fn doctor_line(top: &Path, claude_code: bool) -> Option<String> {
     match compare_current(top) {
@@ -500,5 +659,77 @@ mod tests {
             compare(dir, "0.1.0-alpha.6", Some(&second)),
             Order::NotOlder
         );
+    }
+
+    // `old_core_notice(core_time, newest)`: the core's build time, and the update target of its
+    // own source with that target's time, both in Unix seconds. The target is `main` for a
+    // branch core and the newest release's tag for a release core. Dates show in UTC.
+    type Words = Option<&'static [&'static str]>;
+    type Newest = Option<(&'static str, i64)>;
+    const DEC_18: i64 = 1_797_595_200;
+    const DEC_21: i64 = 1_797_854_400;
+
+    #[test]
+    fn old_core_notice_names_dates_and_route() {
+        // (core time, newest target and time, words of the notice or no notice)
+        let cases: [(i64, (&str, i64), Words); 6] = [
+            (
+                DEC_18,
+                ("main", DEC_21),
+                Some(&[
+                    "This core is from Dec 18",
+                    "main is from Dec 21",
+                    "adlc-next update main --yes",
+                ]),
+            ),
+            (
+                DEC_18,
+                ("v0.2.0", DEC_21),
+                Some(&[
+                    "This core is from Dec 18",
+                    "v0.2.0 is from Dec 21",
+                    "adlc-next update v0.2.0 --yes",
+                ]),
+            ),
+            // Any newer build counts, however small the margin.
+            (
+                DEC_21,
+                ("main", DEC_21 + 1),
+                Some(&["This core is from Dec 21", "main is from Dec 21"]),
+            ),
+            (DEC_21, ("main", DEC_21), None),
+            (DEC_21, ("v0.2.0", DEC_21), None),
+            // A core from after the newest build of its source is not old.
+            (DEC_21, ("main", DEC_18), None),
+        ];
+        for (core, (target, newest), words) in cases {
+            let got = old_core_notice(Some(core), Some((target, newest)));
+            match words {
+                Some(words) => {
+                    let notice = got.unwrap_or_else(|| panic!("{core} {target} {newest}"));
+                    for word in words {
+                        assert!(notice.contains(word), "{word}: {notice}");
+                    }
+                    assert!(!notice.contains('\n'), "{notice}");
+                }
+                None => assert_eq!(got, None, "{core} {target} {newest}"),
+            }
+        }
+    }
+
+    #[test]
+    fn old_core_notice_is_silent_without_dates() {
+        // (core time, newest target and time)
+        let cases: [(Option<i64>, Newest); 4] = [
+            // A core without a known date, such as a local build.
+            (None, Some(("main", DEC_21))),
+            (None, Some(("v0.2.0", DEC_21))),
+            // No answer from GitHub: no network, no `gh`, or a slow reply.
+            (Some(DEC_18), None),
+            (None, None),
+        ];
+        for (core, newest) in cases {
+            assert_eq!(old_core_notice(core, newest), None, "{core:?} {newest:?}");
+        }
     }
 }

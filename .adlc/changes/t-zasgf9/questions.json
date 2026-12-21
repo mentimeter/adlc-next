@@ -1,0 +1,44 @@
+[
+  {
+    "id": "D3",
+    "text": "The release question and the reinstall question of adlc-next update follow the branch question's yes-or-no rules today, with Enter as no. Should they change too?",
+    "options": [
+      {"label": "Keep Enter as no", "effect": "Only the branch install question changes to [Y/n]. The release and reinstall questions stay [y/N]."},
+      {"label": "Enter installs everywhere", "effect": "All three update questions change to [Y/n]."}
+    ],
+    "recommended": "Keep Enter as no",
+    "reason": "The request names only branch installs, and a reinstall of the same version by accident wastes a build."
+  },
+  {
+    "id": "D4",
+    "text": "How much older than its newer source must the core be before the run-start warning shows?",
+    "options": [
+      {"label": "More than one day", "effect": "A core built more than 24 hours before the newest main commit or release gets the warning."},
+      {"label": "More than two days", "effect": "Fewer warnings; a core one or two days behind gets none."},
+      {"label": "Any newer build", "effect": "Every start on a core behind main warns, often several times a day."}
+    ],
+    "recommended": "More than one day",
+    "reason": "Main changes most days, so one day is a clear gap that still caught the three-day-old core."
+  },
+  {
+    "id": "D5",
+    "text": "What should the run-start check compare the core with?",
+    "options": [
+      {"label": "Its own source", "effect": "A release core compares with the newest release. A branch core compares with main."},
+      {"label": "Newest of both", "effect": "Every core compares with the newest release and main, so release users are told to build main."}
+    ],
+    "recommended": "Its own source",
+    "reason": "Comparing a release core with main would push release users toward code that may not be reviewed."
+  },
+  {
+    "id": "D6",
+    "text": "How should the version line in the pull request and run report show an old core?",
+    "options": [
+      {"label": "Add build day when older", "effect": "An old build shows `ADLC 03ca49e (built Dec 18, 2026; run Dec 21, 2026)`. A build from the run's day keeps today's line."},
+      {"label": "Always show build day", "effect": "The line shows the build day in place of the run day, when the build day is known."},
+      {"label": "Add an old-build mark", "effect": "The line keeps the run day and adds `old build`, without the build day."}
+    ],
+    "recommended": "Add build day when older",
+    "reason": "A reviewer sees both days for an old core, and current runs keep the line they have today."
+  }
+]

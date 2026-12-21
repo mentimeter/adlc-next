@@ -1514,7 +1514,7 @@ fn done_with_text_adds_the_core_sections_for_the_findings_the_run_did_not_fix() 
     // The record that the finish committed holds the run's stats.
     let sha = "0123456789abcdef".repeat(3)[..40].to_owned();
     let stats = json!({"coveredUntil": "finish", "usageStatus": "not-recorded", "reapprovals": [],
-        "cores": [{"build": format!("0.1.0+commit.{sha}")}], "steps": [
+        "cores": [{"build": format!("0.1.0+commit.{sha}"), "commitTime": 1_797_540_000_u64}], "steps": [
         {"step": "plan", "phase": 1, "wallMs": 2000, "ownerWaitMs": 0, "agentMs": 1950, "coreMs": 50, "refusals": {}, "rounds": [], "usage": []},
     ]});
     commit_file(
@@ -1552,7 +1552,7 @@ fn done_with_text_adds_the_core_sections_for_the_findings_the_run_did_not_fix() 
     assert_eq!(
         std::fs::read_to_string(dir.join("pull-request-body.md")).unwrap(),
         format!(
-            "{}\n\n<!-- adlc-next:footer -->\n\n---\n\n## 🧭 ADLC: disputed\n\n<details><summary>ADLC: disputed (🔴 1 high)</summary>\n\n- **R2** (🔴 high): src/lib.rs:3\n    - Name the &lt;limit&gt;. Verifier reason: Locked.\n\n</details>\n\n## ADLC\n\n<details><summary>ADLC follow-ups (🟡 1 low)</summary>\n\n<small>To act on a follow-up, ask your agent to \"fix R1\".</small>\n\n- **R1** (🟡 low): src/lib.rs:3\n    - Name the &lt;limit&gt;.\n\n</details>\n\n⏱️ Duration: 2s (2s machine, 0s waiting for you)\n\n<sub>ADLC [0123456](https://github.com/mentimeter/adlc-next/commit/{sha})</sub>\n\n<!-- /adlc-next:footer -->\n",
+            "{}\n\n<!-- adlc-next:footer -->\n\n---\n\n## 🧭 ADLC: disputed\n\n<details><summary>ADLC: disputed (🔴 1 high)</summary>\n\n- **R2** (🔴 high): src/lib.rs:3\n    - Name the &lt;limit&gt;. Verifier reason: Locked.\n\n</details>\n\n## ADLC\n\n<details><summary>ADLC follow-ups (🟡 1 low)</summary>\n\n<small>To act on a follow-up, ask your agent to \"fix R1\".</small>\n\n- **R1** (🟡 low): src/lib.rs:3\n    - Name the &lt;limit&gt;.\n\n</details>\n\n⏱️ Duration: 2s (2s machine, 0s waiting for you)\n\n<sub>ADLC [0123456](https://github.com/mentimeter/adlc-next/commit/{sha}) (Dec 17, 2026)</sub>\n\n<!-- /adlc-next:footer -->\n",
             text.trim_end(),
         )
     );
