@@ -159,7 +159,8 @@ fn the_signal_adds_review_by_the_tests_reviewer_and_drops_no_step() {
     with.merge([signal(SignalId::TestSetupChange)]);
     let alone = adlc_signals::steps::derive(&with, adlc_signals::steps::ORDER);
     assert!(alone.steps.iter().any(|step| step == "review"));
-    assert_eq!(alone.reviewers, ["tests"]);
+    // A `light` run also gets the `security` reviewer (contract §6).
+    assert_eq!(alone.reviewers, ["security", "tests"]);
     assert_eq!(
         adlc_signals::steps::added_by(SignalId::TestSetupChange),
         ["review"]

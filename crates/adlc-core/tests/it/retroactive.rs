@@ -609,9 +609,15 @@ fn start_without_request_asks_nothing() {
     assert_eq!(reply["step"], "plan", "{reply}");
     assert!(reply["questions"].is_null(), "{reply}");
     assert!(reply["dispatch"].is_null(), "{reply}");
+    // The start also relays the run's size notice (contract §6).
     assert_eq!(
         reply["instruction"],
-        "Call done: the core reads the pull request and the commit messages first."
+        "Call done: the core reads the pull request and the commit messages first. Post each notice in sizeNotices to the owner, word for word, with its line breaks. Do not ask the owner to choose a size."
+    );
+    assert_eq!(
+        reply["sizeNotices"].as_array().map(Vec::len),
+        Some(1),
+        "{reply}"
     );
     let run = reply["run"].as_str().unwrap();
     let state = f.state(run);
@@ -1192,8 +1198,10 @@ fn retroactive_always_needs_plan_approval() {
 #[test]
 fn a_github_approval_of_the_head_settles_the_plan_approval_only_where_the_base_allows_it() {
     // (label, config keys beside signing and test, whether the GitHub approval settles it)
+    // A retroactive run is `full`, and a full run needs a person's approval (contract §6), so
+    // the GitHub approval no longer settles it, even with the default policy.
     let rows = [
-        ("existing-github-default", json!({}), true),
+        ("existing-github-default", json!({}), false),
         (
             "existing-github-person",
             json!({"humanGates":{"gates":{"planApproval.retroactive":"person"}}}),
