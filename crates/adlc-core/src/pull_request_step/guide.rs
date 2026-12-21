@@ -1180,6 +1180,19 @@ mod tests {
                     "{name}: {caveats:?}"
                 );
             }
+            if name == "current tool error" {
+                let review = serde_json::json!({
+                    "schema": "adlc.review/1", "round": 1, "phase": "passed", "from": "a", "to": "b",
+                    "documents_from": "b", "reviewers": ["review"], "may_write": [], "frozen": [],
+                    "results": [], "history": [], "verdicts": [], "follow_ups": [], "confirmed": [],
+                    "evidence": [], "last_id": 1,
+                    "unfixed": [{"id": "R1", "group": "follow-up", "finding": {
+                        "id": "F-1", "reviewer": "review", "severity": "low",
+                        "path": "src/lib.rs", "line": 3, "text": "Name the limit."
+                    }}],
+                });
+                std::fs::write(dir.join("review.json"), review.to_string()).unwrap();
+            }
             let facts = Facts::read(&repo, &dir, run);
             if author_caveat == "completed" {
                 let line = caveats
@@ -1241,6 +1254,12 @@ mod tests {
                 Err(refusal) => problems.push(format!("{name}: unexpected refusal {refusal:?}")),
                 Ok(_) => {
                     let body = std::fs::read_to_string(&path).unwrap();
+                    if name == "current tool error" {
+                        let status = body.find("⚠️ Mutation did not complete:").unwrap();
+                        let finding = body.find("- **R1**").unwrap();
+                        assert!(status < finding, "{name}: {body}");
+                        assert!(!author.contains("R1"), "{name}: {author}");
+                    }
                     let positions: Vec<_> = ["## Why", "## Testing", "## Unknowns"]
                         .iter()
                         .map(|heading| body.find(heading))

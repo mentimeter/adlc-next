@@ -348,7 +348,8 @@ fn line_states(lines: &[&str]) -> (Vec<LineState>, Option<usize>) {
             fence = Some(opened);
             continue;
         }
-        for token in DETAILS.find_iter(&text) {
+        let tags = without_inline_code(&text);
+        for token in DETAILS.find_iter(&tags) {
             if token.as_str().starts_with("</") {
                 if let Some((start, true)) = details.pop() {
                     closed.push((start, index));
@@ -655,14 +656,26 @@ fn core_lines(visible: &[&str]) -> Vec<bool> {
     lines
 }
 
-/// The entry IDs in the core's own folded group, not in other folded content.
+/// The entry IDs in the core's own folded group, not in other folded content. Status lines and
+/// other top-level folds may come before the group, but a nested group does not count.
 fn folded_core_ids(states: &[LineState]) -> Vec<&str> {
     let mut pending = None;
     let mut inside = false;
+    let mut depth = 0_usize;
     let mut entries = Vec::new();
     for state in states {
         if state.fence || state.fence_marker {
             continue;
+        }
+        let text = state.text.trim();
+        let tags = without_inline_code(text);
+        let outermost = depth == 0;
+        for tag in DETAILS.find_iter(&tags) {
+            if tag.as_str().starts_with("</") {
+                depth = depth.saturating_sub(1);
+            } else {
+                depth += 1;
+            }
         }
         let visible = visible_line(state);
         if let Some((_, title)) = heading(visible) {
@@ -672,23 +685,25 @@ fn folded_core_ids(states: &[LineState]) -> Vec<&str> {
             inside = false;
             continue;
         }
-        let text = state.text.trim();
         if let Some(group) = pending {
-            if text.is_empty() {
-                continue;
-            }
             let prefix = format!(
                 "<details><summary>{} (",
                 super::follow_ups::folded_title(group)
             );
-            inside = state.hidden && text.starts_with(&prefix) && text.ends_with(")</summary>");
-            pending = None;
+            if outermost
+                && state.hidden
+                && text.starts_with(&prefix)
+                && text.ends_with(")</summary>")
+            {
+                inside = true;
+                pending = None;
+            }
             continue;
         }
         if inside {
             // Core entries escape tags. Any other details tag ends recognition, so a nested
             // or later hidden block cannot supply an ID.
-            if DETAILS.is_match(text) {
+            if DETAILS.is_match(&tags) {
                 inside = false;
             } else if state.hidden
                 && let Some((id, _)) = text
@@ -1561,6 +1576,48 @@ mod tests {
                 format!("{}\n\n## ADLC: disputed\n\n<details><summary>ADLC: disputed (🔴 1 high, 🟡 1 low)</summary>\n\n- **R1** (high) a:1: Text. Verifier reason: Done.\n- **S2** (low) b:2: Text.\n\n</details>\n\n<small>Fix R1.</small>\n", good()),
                 with_ids(&["R1", "S2"]),
                 &[],
+                &[],
+            ),
+            (
+                "folded follow-ups after mutation off name the finding",
+                format!("{}\n\n## ADLC\n\n🧬 Mutation testing did not run (off).\n\n<details><summary>ADLC follow-ups (🟡 1 low)</summary>\n\n- **R1** (low) a:1: Text.\n\n</details>\n", good()),
+                with_ids(&["R1"]),
+                &[],
+                &[],
+            ),
+            (
+                "folded follow-ups after a separate failed-tests fold name the finding",
+                format!("{}\n\n## ADLC\n\n⚠️ Build failed on the base.\n\n<details><summary>More failed tests</summary>\n\n- test one\n\n</details>\n\n<details><summary>ADLC follow-ups (🟡 1 low)</summary>\n\n- **R1** (low) a:1: Text.\n\n</details>\n", good()),
+                with_ids(&["R1"]),
+                &[],
+                &[],
+            ),
+            (
+                "a group nested in another fold does not name an ID",
+                format!("{}\n\n## ADLC\n\n<details><summary>Other</summary>\n\n<details><summary>ADLC follow-ups (🟡 1 low)</summary>\n\n- **R1** (low) a:1: Hidden.\n\n</details>\n</details>\n", good()),
+                with_ids(&["R1"]),
+                &["review-findings"],
+                &[],
+            ),
+            (
+                "inline code does not close an unrelated fold",
+                format!("{}\n\n## ADLC\n\n<details><summary>Other</summary>\n\n`</details>`\n\n<details><summary>ADLC follow-ups (🟡 1 low)</summary>\n\n- **R1** (low) a:1: Hidden.\n\n</details>\n</details>\n", good()),
+                with_ids(&["R1"]),
+                &["review-findings"],
+                &[],
+            ),
+            (
+                "inline code does not open a fold before follow-ups",
+                format!("{}\n\n## ADLC\n\nUse `<details>` for more.\n\n<details><summary>ADLC follow-ups (🟡 1 low)</summary>\n\n- **R1** (low) a:1: Text.\n\n</details>\n", good()),
+                with_ids(&["R1"]),
+                &[],
+                &[],
+            ),
+            (
+                "a group after another heading does not name an ID",
+                format!("{}\n\n## ADLC\n\n🧬 Mutation testing did not run (off).\n\n## Other\n\n<details><summary>ADLC follow-ups (🟡 1 low)</summary>\n\n- **R1** (low) a:1: Hidden.\n\n</details>\n", good()),
+                with_ids(&["R1"]),
+                &["review-findings"],
                 &[],
             ),
             (
