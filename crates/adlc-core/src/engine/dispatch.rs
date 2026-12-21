@@ -1221,7 +1221,7 @@ impl Engine {
         // Approval refresh can return a packet without entering done(). Check first,
         // before probing the revised plan or publishing it for team review.
         let approval_hygiene = if refresh_approval {
-            crate::plan_hygiene::check(&repo.top, st.folder()).err()
+            crate::plan_hygiene::check(&repo.top, st.folder(), st.run_record.as_ref()).err()
         } else {
             None
         };
@@ -1548,6 +1548,10 @@ impl Engine {
             st.signals_sha256 = saved.signals_sha256;
             st.previous_signals_sha256 = saved.previous_signals_sha256;
             st.retroactive = saved.retroactive;
+            // A record commit that a passing done made stays on the branch, so the state keeps
+            // naming it (contract §7.2, "Folded run files").
+            st.run_record = saved.run_record;
+            st.run_files = saved.run_files;
             if st
                 .retroactive
                 .as_ref()
