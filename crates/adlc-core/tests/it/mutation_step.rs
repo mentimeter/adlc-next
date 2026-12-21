@@ -108,16 +108,27 @@ fn assert_ticket_frozen(reply: &Value, run: &str) {
 
 #[test]
 fn a_mutation_run_over_the_runaway_limit_asks_the_owner_without_a_try() {
-    // Each row: the owner's answer, which the run saves for every key, and whether it saves
-    // the accepted estimate with it.
-    for (choice, accepts) in [("retry", true), ("continue", false)] {
+    // Each row: the owner's answer, whether it saves the accepted estimate, and whether
+    // invalid mutation notes must still leave the fixed table's pause available.
+    for (choice, accepts, invalid_notes) in [
+        ("retry", true, false),
+        ("continue", false, false),
+        ("retry", true, true),
+    ] {
         let mut s = prepared_with_files(
-            &format!("mutation-runaway-handover-{choice}"),
+            &format!("mutation-runaway-handover-{choice}-{invalid_notes}"),
             &[(
                 ".adlc/config.json",
                 r#"{"test":{"command":"cargo test --offline"},"mutation":{"mode":"on","runawayMinutes":0}}"#,
             )],
         );
+        if invalid_notes {
+            let notes = s.top.join(format!(
+                ".adlc/changes/{}/mutation.json",
+                adlc_evidence::run_folder::name(&s.run, None)
+            ));
+            std::fs::write(notes, json!({"invalid":"synthetic"}).to_string()).unwrap();
+        }
         let paused = s.done();
         assert_refusal(&paused, "not-ready");
         let status = s.ask("status", json!({}));
@@ -150,6 +161,16 @@ fn a_mutation_run_over_the_runaway_limit_asks_the_owner_without_a_try() {
         assert_eq!(recorded["acceptedMs"].is_u64(), accepts, "{recorded}");
         let resumed = s.done();
         assert_refusal(&resumed, "not-ready");
+        if invalid_notes {
+            assert!(
+                resumed["refusal"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("adlc.mutation-notes/1"),
+                "{resumed}"
+            );
+            continue;
+        }
         assert!(
             resumed["refusal"]["message"]
                 .as_str()

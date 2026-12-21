@@ -15,7 +15,13 @@ use adlc_evidence::{
     MutationToolErrorKind, MutationToolErrorStage,
 };
 use serde_json::Value;
-use std::{cell::Cell, fs, io::ErrorKind, path::Path, time::Instant};
+use std::{
+    cell::Cell,
+    fs,
+    io::{ErrorKind, Read},
+    path::Path,
+    time::Instant,
+};
 
 /// What a mutation check gives when it does not refuse.
 #[derive(Debug, Clone, PartialEq)]
@@ -254,10 +260,159 @@ pub(super) fn failed(
 
 /// Whether explained.json in `state` holds exactly what a passing check writes for
 /// `explained`. Such a check writes no file for an empty list.
+fn list_matches(bytes: Option<&[u8]>, explained: &[Value]) -> bool {
+    match bytes {
+        Some(bytes) => !explained.is_empty() && bytes == explained_text(explained).as_bytes(),
+        None => explained.is_empty(),
+    }
+}
+
 fn lists(state: &Path, explained: &[Value]) -> bool {
     match fs::read(state.join("explained.json")) {
-        Ok(bytes) => !explained.is_empty() && bytes == explained_text(explained).as_bytes(),
-        Err(e) => explained.is_empty() && e.kind() == ErrorKind::NotFound,
+        Ok(bytes) => list_matches(Some(&bytes), explained),
+        Err(e) if e.kind() == ErrorKind::NotFound => list_matches(None, explained),
+        Err(_) => false,
+    }
+}
+
+/// Saved mutation evidence. The check rejects symlinks and never writes these files.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct SavedRecords {
+    result: Option<Vec<u8>>,
+    explained: Option<Vec<u8>>,
+}
+
+impl SavedRecords {
+    pub(super) fn read(state: &Path) -> Result<Self, PackError> {
+        match fs::symlink_metadata(state) {
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                return Ok(Self {
+                    result: None,
+                    explained: None,
+                });
+            }
+            Ok(metadata) if metadata.file_type().is_dir() => {}
+            Ok(_) => {
+                return Err(super::error(
+                    "The mutation state is not a regular directory.",
+                ));
+            }
+            Err(error) => {
+                return Err(super::error(format!(
+                    "Cannot inspect mutation state: {error}."
+                )));
+            }
+        }
+        fn read_one(state: &Path, name: &str) -> Result<Option<Vec<u8>>, PackError> {
+            let path = state.join(name);
+            match fs::symlink_metadata(&path) {
+                Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+                Ok(metadata) if metadata.file_type().is_file() => {
+                    const MAX_BYTES: u64 = 32 * 1024 * 1024;
+                    if metadata.len() > MAX_BYTES {
+                        return Err(super::error(format!(
+                            "Saved mutation {name} is too large to verify safely."
+                        )));
+                    }
+                    let file = fs::File::open(&path).map_err(|error| {
+                        super::error(format!("Cannot read saved mutation {name}: {error}."))
+                    })?;
+                    let mut bytes = Vec::new();
+                    file.take(MAX_BYTES + 1)
+                        .read_to_end(&mut bytes)
+                        .map_err(|error| {
+                            super::error(format!("Cannot read saved mutation {name}: {error}."))
+                        })?;
+                    if bytes.len() as u64 > MAX_BYTES {
+                        return Err(super::error(format!(
+                            "Saved mutation {name} is too large to verify safely."
+                        )));
+                    }
+                    Ok(Some(bytes))
+                }
+                Ok(_) => Err(super::error(format!(
+                    "Saved mutation {name} is not a regular file."
+                ))),
+                Err(error) => Err(super::error(format!(
+                    "Cannot inspect saved mutation {name}: {error}."
+                ))),
+            }
+        }
+        Ok(Self {
+            result: read_one(state, "result.json")?,
+            explained: read_one(state, "explained.json")?,
+        })
+    }
+
+    pub(super) fn any(&self) -> bool {
+        self.result.is_some() || self.explained.is_some()
+    }
+
+    pub(super) fn unchanged(&self, state: &Path) -> Result<(), PackError> {
+        if Self::read(state)? != *self {
+            return Err(PackError::new(
+                "The saved mutation result or explanations changed during preflight.",
+                "Inspect and restore the original mutation evidence before continuing.",
+            )
+            .with_cause("mutation-evidence-changed"));
+        }
+        Ok(())
+    }
+
+    /// The same saved-result and explanation rules as a confirmed tool error, without
+    /// accepting any unexplained survivor or an ordinary not-run condition.
+    pub(super) fn validate(&self, ctx: &Ctx, state: &Path) -> Result<(), PackError> {
+        for name in ["mutation.json", adlc_evidence::run_data::RUN_RECORD] {
+            let path = format!(".adlc/changes/{}/{name}", ctx.folder);
+            crate::test_record::no_symlink(ctx.top, &path)?;
+            match fs::symlink_metadata(ctx.top.join(&path)) {
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Ok(metadata) if metadata.file_type().is_file() => {}
+                Ok(_) => {
+                    return Err(super::error(format!(
+                        "Run data `{path}` is not a regular file."
+                    )));
+                }
+                Err(error) => {
+                    return Err(super::error(format!(
+                        "Cannot inspect run data `{path}`: {error}."
+                    )));
+                }
+            }
+        }
+        let notes = explanations(ctx)?;
+        let mut explained = Vec::new();
+        if let Some(bytes) = &self.result {
+            let saved: Value = serde_json::from_slice(bytes)
+                .map_err(|error| super::error(format!("Invalid mutation result: {error}.")))?;
+            if !well_formed(&saved) {
+                return Err(super::error(
+                    "The saved mutation result is not well formed.",
+                ));
+            }
+            if !unexplained(ctx, &saved)?.is_empty() {
+                return Err(PackError::new(
+                    "The saved mutation result has unexplained survivors.",
+                    "Add tests or valid explanations, then call done again.",
+                )
+                .with_cause("mutants-survived"));
+            }
+            if let Some(reason) = ordinary_not_run(&saved) {
+                return Err(PackError::new(
+                    format!("The saved mutation result did not run: {reason}"),
+                    "Resolve the original not-run condition before retrying mutation.",
+                ));
+            }
+            explained = super::explained(&notes, &saved);
+            explained_within_cap(&explained)?;
+        }
+        if !list_matches(self.explained.as_deref(), &explained) {
+            return Err(PackError::new(
+                "The saved mutation explanations do not match the result and mutation notes.",
+                "Inspect and restore the original mutation evidence before continuing.",
+            ));
+        }
+        self.unchanged(state)
     }
 }
 

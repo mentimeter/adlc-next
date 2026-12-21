@@ -526,7 +526,7 @@ impl Run {
                 std::fs::write(run.dir().join("state.json"), state.to_string()).unwrap();
             }
             let asked = run.call(&["done"]);
-            assert_eq!(asked["step"], "plan-approval");
+            assert_eq!(asked["step"], "plan-approval", "{asked}");
             if start == Start::ScopedRoot {
                 FIRST_APPROVAL.with(|first| *first.borrow_mut() = Some(asked));
             }
@@ -6202,6 +6202,35 @@ fn fixture_mutation_tool_outcome(ctx: &adlc_core::steps::CheckCtx) -> adlc_core:
         );
     }
     match case.as_str() {
+        "not-run" => Outcome::MutationPassed {
+            totals: json!({"notRun":"Synthetic mutation exceeded its time limit."}),
+        },
+        "runaway" => {
+            adlc_packs::trace::cause(adlc_packs::mutation::RUNAWAY_CAUSE);
+            Outcome::NotReady {
+                message: "Synthetic mutation exceeded its time limit.".into(),
+                next: "Call done to continue.".into(),
+            }
+        }
+        "fresh exhausted" => Outcome::NotReady {
+            message: "Surviving mutants: synthetic blocker.".into(),
+            next: "Fix the problem, then call done.".into(),
+        },
+        "source blocker" | "mixed source blocker" => {
+            if case == "mixed source blocker" {
+                adlc_packs::trace::cause("lint-failed");
+            }
+            adlc_packs::trace::cause("code-changed");
+            Outcome::NotReady {
+                message: "Restore the synthetic source.".into(),
+                next: "Restore the source, then call done.".into(),
+            }
+        }
+        "evidence blocker" => Outcome::Refused(adlc_core::refusal::Refusal::new(
+            "evidence",
+            "Synthetic evidence could not be published.",
+            "Restore evidence access, then call done.",
+        )),
         "test failure" | "lint failure" | "surviving mutant" => Outcome::NotReady {
             message: format!("Synthetic {case}."),
             next: "Fix the problem, then call done.".into(),
@@ -6368,6 +6397,775 @@ fn signal_driven_mutation_tool_error_rows() {
     assert!(!lower.contains("approve --waive"), "{text}");
 }
 
+fn signal_driven_runaway_rows() {
+    for (name, question, action, case) in [
+        ("fresh", None, "done", "runaway"),
+        ("ordinary not-run", None, "done", "not-run"),
+        (
+            "saved runaway",
+            Some(
+                json!({"id":"handover-mutation","text":"Mutation paused.","options":["retry","continue"]}),
+            ),
+            "next",
+            "runaway",
+        ),
+        (
+            "saved not-run",
+            Some(
+                json!({"id":"not-run-mutation","text":"Mutation did not run.","options":["continue","stop"]}),
+            ),
+            "done",
+            "not-run",
+        ),
+    ] {
+        let run = scoped_mutation_open(Run::default_static_checks());
+        let table = adlc_core::steps::builtin_with_mutation_check(fixture_mutation_tool_outcome);
+        let engine = support::held_engine(run.repo.0.clone(), table);
+        std::fs::write(run.dir().join("synthetic-mutation-case"), case).unwrap();
+        let saved_result = (name == "saved runaway").then(|| {
+            let path = run.dir().join("mutation/result.json");
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let bytes = json!({"schema":"adlc.mutation-result/1","key":"synthetic-key",
+                "mutants":[{"id":"pending-mutant","file":"src/lib.rs","outcome":"pending"}],"skipped":[]}).to_string().into_bytes();
+            std::fs::write(&path, &bytes).unwrap();
+            (path, bytes)
+        });
+        if let Some(question) = question {
+            let path = run.dir().join("state.json");
+            let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            state["questions"] = json!([question]);
+            state["waiting_for"] = json!("owner");
+            std::fs::write(path, state.to_string()).unwrap();
+        }
+        let call = |op| support::handle(&engine, &json!({"session":"cli","op":op}));
+        let first = call(action);
+        if action == "next" {
+            assert_eq!(first["waitingFor"], "agent", "{name}: {first}");
+            assert!(first["questions"].is_null(), "{name}: {first}");
+        }
+        let reply = if action == "next" {
+            call("done")
+        } else {
+            first
+        };
+        assert_eq!(reply["step"], "review", "{name}: {reply}");
+        assert_eq!(reply["waitingFor"], "agent", "{name}: {reply}");
+        assert!(reply["questions"].is_null(), "{name}: {reply}");
+        let state: Value =
+            serde_json::from_slice(&std::fs::read(run.dir().join("state.json")).unwrap()).unwrap();
+        assert!(
+            !state["answers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|answer| answer["question"] == "handover-mutation"
+                    || answer["question"] == "not-run-mutation"),
+            "{name}: {state}"
+        );
+        let chain = adlc_evidence::checked_chain(&run.repo.0, &run.id).unwrap();
+        let (commit, bytes) = chain.last().unwrap();
+        let statement: Statement = serde_json::from_slice(bytes).unwrap();
+        assert_eq!(statement.predicate.step, "mutation");
+        assert_eq!(
+            statement.predicate.result,
+            StepResult::NotRun {
+                reason: if name == "saved runaway" {
+                    "Mutation paused before completion."
+                } else {
+                    "Synthetic mutation exceeded its time limit."
+                }
+                .into()
+            }
+        );
+        assert!(
+            statement.predicate.evidence.is_empty(),
+            "{name}: {statement:?}"
+        );
+        assert!(adlc_evidence::has_signature(&run.repo.0, commit).unwrap());
+        if let Some((path, bytes)) = saved_result {
+            assert_eq!(std::fs::read(path).unwrap(), bytes, "{name}");
+        }
+        let finished = run.call(&["done"]);
+        assert_eq!(finished["ok"], true, "{name}: {finished}");
+        let output = run.verify();
+        assert!(
+            !output.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
+}
+
+fn signal_driven_runaway_guard_rows() {
+    // Exercise the real mutation preflight before the runaway result.
+    EXTRA_CONFIG.with(|extra| {
+        extra
+            .borrow_mut()
+            .insert("mutation".into(), json!({"mode":"on","runawayMinutes":0}))
+    });
+    let run = scoped_mutation_open(Run::default_static_checks());
+    EXTRA_CONFIG.with(|extra| extra.borrow_mut().clear());
+    run.repo
+        .commit("tests/extra.rs", &format!("// {}/{}\n", ".adlc", "changes"));
+    let before = adlc_evidence::checked_chain(&run.repo.0, &run.id).unwrap();
+    let lint = run.call(&["done"]);
+    assert_eq!(lint["refusal"]["code"], "not-ready", "{lint}");
+    assert!(lint.to_string().contains("run-data-reference"), "{lint}");
+    assert_eq!(
+        adlc_evidence::checked_chain(&run.repo.0, &run.id).unwrap(),
+        before
+    );
+    run.repo
+        .commit("tests/extra.rs", "// Additional test coverage.\n");
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["step"], "review", "{reply}");
+    assert!(reply["questions"].is_null(), "{reply}");
+    let chain = adlc_evidence::checked_chain(&run.repo.0, &run.id).unwrap();
+    let (commit, bytes) = chain.last().unwrap();
+    let statement: Statement = serde_json::from_slice(bytes).unwrap();
+    assert_eq!(statement.predicate.step, "mutation");
+    assert!(matches!(
+        statement.predicate.result,
+        StepResult::NotRun { .. }
+    ));
+    assert!(adlc_evidence::has_signature(&run.repo.0, commit).unwrap());
+    assert!(!run.dir().join("mutation/restore.json").exists());
+    assert_eq!(run.call(&["done"])["ok"], true);
+    assert!(!run.verify().status.success());
+
+    // Signal-driven runs must still reject invalid evidence at a runaway pause.
+    EXTRA_CONFIG.with(|extra| {
+        extra
+            .borrow_mut()
+            .insert("mutation".into(), json!({"mode":"on","runawayMinutes":0}));
+    });
+    let run = scoped_mutation_open(Run::default_static_checks());
+    EXTRA_CONFIG.with(|extra| extra.borrow_mut().clear());
+    run.repo.commit(
+        &format!(
+            ".adlc/changes/{}/mutation.json",
+            adlc_evidence::run_folder::name(&run.id, None)
+        ),
+        &json!({"invalid":"synthetic"}).to_string(),
+    );
+    let before = adlc_evidence::checked_chain(&run.repo.0, &run.id).unwrap();
+    let refused = run.call(&["done"]);
+    assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+    assert!(
+        refused.to_string().contains("adlc.mutation-notes/1"),
+        "{refused}"
+    );
+    assert_eq!(
+        adlc_evidence::checked_chain(&run.repo.0, &run.id).unwrap(),
+        before
+    );
+    assert!(run.state()["pendingMutationSkip"].is_null());
+
+    // Rechecking an old question cannot bypass a new preflight failure.
+    let run = scoped_mutation_open(Run::default_static_checks());
+    let table = adlc_core::steps::builtin_with_mutation_check(fixture_mutation_tool_outcome);
+    let engine = support::held_engine(run.repo.0.clone(), table);
+    run.repo
+        .commit("tests/extra.rs", &format!("// {}/{}\n", ".adlc", "changes"));
+    let path = run.dir().join("state.json");
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    state["questions"] = json!([{"id":"handover-mutation","text":"Mutation paused.","options":["retry","continue"]}]);
+    state["waiting_for"] = json!("owner");
+    std::fs::write(path, state.to_string()).unwrap();
+    let before = adlc_evidence::checked_chain(&run.repo.0, &run.id).unwrap();
+    let reply = support::handle(&engine, &json!({"session":"cli","op":"done"}));
+    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+    assert!(reply.to_string().contains("run-data-reference"), "{reply}");
+    assert_eq!(
+        adlc_evidence::checked_chain(&run.repo.0, &run.id).unwrap(),
+        before
+    );
+
+    // Unsafe or unrecognized handovers still wait for the owner.
+    for question in [
+        json!({"id":"handover-mutation","text":"Restore the source.","options":["retry","stop"]}),
+        json!({"id":"handover-mutation","text":"The builder is blocked.","options":["retry","stop"],"ownerRequired":true}),
+        json!({"id":"handover-mutation","text":"The agent cannot finish step `mutation` without a decision or action. Its report is below.\n\nReply `retry` or `stop`.\n\nReply with one choice:","options":["retry","stop"],"ownerRequired":true}),
+        json!({"id":"handover-mutation","text":"Files outside this step's commit scope are still changed.","options":["retry","stop"]}),
+        json!({"id":"handover-mutation","text":"The agent could not finish step `mutation` after 3 tries: the change touched files that this step must not change.","options":["retry","stop"]}),
+        json!({"id":"handover-mutation","text":"The agent could not finish step `mutation` after 3 tries: the core could not publish the run's evidence to origin.","options":["retry","stop"]}),
+        json!({"id":"handover-mutation","text":"Accept tool-owned ignore files?","options":["accept","stop"]}),
+    ] {
+        let path = run.dir().join("state.json");
+        let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        state["questions"] = json!([question]);
+        state["waiting_for"] = json!("owner");
+        state["pendingMutationSkip"] = Value::Null;
+        std::fs::write(path, state.to_string()).unwrap();
+        let reply = support::handle(&engine, &json!({"session":"cli","op":"next"}));
+        assert_eq!(reply["waitingFor"], "owner", "{reply}");
+        assert_eq!(reply["questions"][0]["id"], "handover-mutation", "{reply}");
+        assert_eq!(
+            adlc_evidence::checked_chain(&run.repo.0, &run.id).unwrap(),
+            before
+        );
+    }
+    git(&run.repo.0, &["reset", "--hard", "HEAD~1"]);
+    let saved_result = run.dir().join("mutation/result.json");
+    std::fs::create_dir_all(saved_result.parent().unwrap()).unwrap();
+    std::fs::write(&saved_result, b"synthetic saved evidence").unwrap();
+    let path = run.dir().join("state.json");
+    let mut state = run.state();
+    state["questions"] = json!([{"id":"handover-mutation","text":"The agent could not finish step `mutation` after 3 tries.\n\n- mutation.json needs schema adlc.mutation-notes/1.","options":["retry","stop"]}]);
+    state["waiting_for"] = json!("owner");
+    std::fs::write(path, state.to_string()).unwrap();
+    let reply = support::handle(&engine, &json!({"session":"cli","op":"next"}));
+    assert_eq!(reply["waitingFor"], "agent", "{reply}");
+    let refused = support::handle(&engine, &json!({"session":"cli","op":"done"}));
+    assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+    assert!(
+        refused.to_string().contains("Invalid mutation result"),
+        "{refused}"
+    );
+    assert_eq!(run.state()["questions"][0]["id"], "handover-mutation");
+    assert_eq!(
+        run.state()["questions"][0]["text"],
+        "The agent could not finish step `mutation` after 3 tries.\n\n- mutation.json needs schema adlc.mutation-notes/1."
+    );
+    assert_eq!(
+        run.state()["questions"][0]["options"],
+        json!(["retry", "stop"])
+    );
+    for _ in 0..2 {
+        let again = support::handle(&engine, &json!({"session":"cli","op":"next"}));
+        assert_eq!(again["waitingFor"], "owner", "{again}");
+        assert_eq!(
+            again["questions"][0]["text"],
+            run.state()["questions"][0]["text"]
+        );
+    }
+    // A separate safety handover with the same id must not discard the held original.
+    let path = run.dir().join("state.json");
+    let mut state = run.state();
+    state["questions"] =
+        json!([{"id":"handover-mutation","text":"Restore the source.","options":["retry","stop"]}]);
+    std::fs::write(&path, state.to_string()).unwrap();
+    let safety_answer = support::handle(
+        &engine,
+        &json!({"session":"cli","op":"answer","question":"handover-mutation","text":"retry"}),
+    );
+    assert_eq!(safety_answer["ok"], true, "{safety_answer}");
+    assert_eq!(safety_answer["waitingFor"], "owner", "{safety_answer}");
+    assert_eq!(
+        safety_answer["questions"][0]["text"],
+        "The agent could not finish step `mutation` after 3 tries.\n\n- mutation.json needs schema adlc.mutation-notes/1."
+    );
+    let answered = support::handle(
+        &engine,
+        &json!({"session":"cli","op":"answer","question":"handover-mutation","text":"retry"}),
+    );
+    assert_eq!(answered["ok"], true, "{answered}");
+    assert_eq!(answered["waitingFor"], "agent", "{answered}");
+    assert!(run.state()["pendingMutationSkip"].is_null());
+    assert_eq!(
+        std::fs::read(&saved_result).unwrap(),
+        b"synthetic saved evidence"
+    );
+    assert_eq!(
+        adlc_evidence::checked_chain(&run.repo.0, &run.id).unwrap(),
+        before
+    );
+    let path = run.dir().join("state.json");
+    let mut state = run.state();
+    state["questions"] = json!([{"id":"not-run-mutation","text":"Mutation did not run.","options":["continue","stop"]}]);
+    state["waiting_for"] = json!("owner");
+    state["pendingMutationSkip"] = Value::Null;
+    std::fs::write(path, state.to_string()).unwrap();
+    let reply = support::handle(&engine, &json!({"session":"cli","op":"next"}));
+    assert_eq!(reply["waitingFor"], "owner", "{reply}");
+    assert_eq!(reply["questions"][0]["id"], "not-run-mutation", "{reply}");
+    assert_eq!(
+        std::fs::read(saved_result).unwrap(),
+        b"synthetic saved evidence"
+    );
+}
+
+fn mutation_blocker_preflight_rows() {
+    // A blocker cannot hide lint failures, and its pending skip is bound to the old tree.
+    let run = scoped_mutation_open(Run::default_static_checks());
+    let table = adlc_core::steps::builtin_with_mutation_check(fixture_mutation_tool_outcome);
+    let engine = support::held_engine(run.repo.0.clone(), table);
+    let reason = "Synthetic mutation blocker: the required test cannot be written.";
+    let report_text = format!("{reason}\nTried the local fix.\nReply `retry` or `stop`.");
+    run.repo
+        .commit("tests/extra.rs", &format!("// {}/{}\n", ".adlc", "changes"));
+    let before = adlc_evidence::checked_chain(&run.repo.0, &run.id).unwrap();
+    let report = || {
+        support::handle(
+            &engine,
+            &json!({"session":"cli","op":"done","reason":report_text}),
+        )
+    };
+    for name in ["explained.json", "result.json"] {
+        let saved = run.dir().join("mutation").join(name);
+        std::fs::create_dir_all(saved.parent().unwrap()).unwrap();
+        std::fs::write(&saved, b"synthetic saved evidence").unwrap();
+        let refused = report();
+        assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+        assert!(
+            refused.to_string().contains("cannot be protected"),
+            "{refused}"
+        );
+        assert_eq!(std::fs::read(&saved).unwrap(), b"synthetic saved evidence");
+        assert_eq!(
+            adlc_evidence::checked_chain(&run.repo.0, &run.id).unwrap(),
+            before
+        );
+        assert!(run.state()["pendingMutationSkip"].is_null());
+        std::fs::remove_file(saved).unwrap();
+    }
+    let source = run.repo.0.join("src/lib.rs");
+    let original = std::fs::read(&source).unwrap();
+    #[cfg(unix)]
+    {
+        let journal = run.dir().join("mutation/restore.json");
+        std::os::unix::fs::symlink("missing-synthetic-journal", &journal).unwrap();
+        let refused = report();
+        assert_eq!(refused["refusal"]["code"], "mutant-leftover", "{refused}");
+        assert!(
+            std::fs::symlink_metadata(&journal)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+        assert_eq!(
+            adlc_evidence::checked_chain(&run.repo.0, &run.id).unwrap(),
+            before
+        );
+        std::fs::remove_file(journal).unwrap();
+    }
+    std::fs::write(&source, b"dirty synthetic source\n").unwrap();
+    let dirty = report();
+    assert_eq!(dirty["refusal"]["code"], "uncommitted-changes", "{dirty}");
+    assert_eq!(
+        adlc_evidence::checked_chain(&run.repo.0, &run.id).unwrap(),
+        before
+    );
+    std::fs::write(&source, &original).unwrap();
+    // A leftover mutant is restored before the blocker preflight reads the checkout.
+    use sha2::{Digest, Sha256};
+    let mutant = String::from_utf8(original.clone())
+        .unwrap()
+        .replacen("42", "43", 1)
+        .into_bytes();
+    assert_ne!(mutant, original);
+    let mutation_dir = run.dir().join("mutation");
+    std::fs::write(mutation_dir.join("restore.bin"), &original).unwrap();
+    std::fs::write(
+        mutation_dir.join("restore.json"),
+        json!({
+            "file":"src/lib.rs",
+            "originalSha256":adlc_evidence::lower_hex(&Sha256::digest(&original)),
+            "mutantSha256":adlc_evidence::lower_hex(&Sha256::digest(&mutant))
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(&source, &mutant).unwrap();
+    let reply = report();
+    assert_eq!(std::fs::read(&source).unwrap(), original);
+    assert!(!mutation_dir.join("restore.json").exists());
+    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+    assert!(reply.to_string().contains("run-data-reference"), "{reply}");
+    assert_eq!(
+        adlc_evidence::checked_chain(&run.repo.0, &run.id).unwrap(),
+        before
+    );
+    assert!(run.state()["pendingMutationSkip"].is_null());
+    // A refused preflight does not trap the run: the next done uses mutation's normal check.
+    std::fs::write(
+        run.dir().join("synthetic-mutation-case"),
+        "surviving mutant",
+    )
+    .unwrap();
+    let ordinary = support::handle(&engine, &json!({"session":"cli","op":"done"}));
+    assert_eq!(ordinary["refusal"]["code"], "not-ready", "{ordinary}");
+    assert!(
+        ordinary.to_string().contains("Synthetic surviving mutant"),
+        "{ordinary}"
+    );
+    assert!(run.state()["pendingMutationSkip"].is_null());
+    assert_eq!(
+        adlc_evidence::checked_chain(&run.repo.0, &run.id).unwrap(),
+        before
+    );
+
+    // A skip that has not refused still cannot be used on a different tree.
+    let old_tree = git(&run.repo.0, &["rev-parse", "HEAD^{tree}"]);
+    let path = run.dir().join("state.json");
+    let mut state = run.state();
+    state["pendingMutationSkip"] =
+        json!({"position":state["open"],"tree":old_tree,"reason":reason});
+    std::fs::write(path, state.to_string()).unwrap();
+    run.repo
+        .commit("tests/extra.rs", "// Additional test coverage.\n");
+    let stale = support::handle(&engine, &json!({"session":"cli","op":"done"}));
+    assert_eq!(stale["refusal"]["code"], "mutation-skip-stale", "{stale}");
+    assert!(run.state()["pendingMutationSkip"].is_null());
+    assert_eq!(
+        adlc_evidence::checked_chain(&run.repo.0, &run.id).unwrap(),
+        before
+    );
+    let reply = report();
+    assert_eq!(reply["step"], "review", "{reply}");
+    assert!(reply["questions"].is_null(), "{reply}");
+    assert!(run.state()["pendingMutationSkip"].is_null());
+    let chain = adlc_evidence::checked_chain(&run.repo.0, &run.id).unwrap();
+    let (commit, bytes) = chain.last().unwrap();
+    let statement: Statement = serde_json::from_slice(bytes).unwrap();
+    assert_eq!(
+        statement.predicate.result,
+        StepResult::NotRun {
+            reason: reason.into()
+        }
+    );
+    assert!(statement.predicate.evidence.is_empty());
+    let StepResult::NotRun {
+        reason: signed_reason,
+    } = &statement.predicate.result
+    else {
+        panic!("expected not-run");
+    };
+    assert!(!signed_reason.contains("`retry`"), "{signed_reason}");
+    assert!(!signed_reason.contains("`stop`"), "{signed_reason}");
+    assert!(adlc_evidence::has_signature(&run.repo.0, commit).unwrap());
+    assert!(!run.dir().join("mutation/restore.json").exists());
+    assert!(!run.dir().join("mutation/result.json").exists());
+
+    // The off-mode preflight must still run static checks on files added after build.
+    let run = scoped_mutation_open(json!({
+        "rust/format":"sh -c 'test ! -f tests/extra.rs'",
+        "rust/clippy":"git --version"
+    }));
+    let table = adlc_core::steps::builtin_with_mutation_check(fixture_mutation_tool_outcome);
+    let engine = support::held_engine(run.repo.0.clone(), table);
+    run.repo.commit("tests/extra.rs", "// Added test file.\n");
+    let path = run.dir().join("state.json");
+    let mut state = run.state();
+    state["flail"]["mutation"] = json!(adlc_core::engine::FLAIL_LIMIT - 1);
+    state["auto_retried"] = json!(["mutation"]);
+    std::fs::write(path, state.to_string()).unwrap();
+    let before = adlc_evidence::checked_chain(&run.repo.0, &run.id).unwrap();
+    let reply = support::handle(
+        &engine,
+        &json!({"session":"cli","op":"done","reason":reason}),
+    );
+    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+    assert_eq!(run.state()["waiting_for"], "agent");
+    assert!(run.state()["questions"].as_array().unwrap().is_empty());
+    assert_eq!(
+        run.state()["flail"]["mutation"],
+        adlc_core::engine::FLAIL_LIMIT - 1
+    );
+    assert_eq!(
+        adlc_evidence::checked_chain(&run.repo.0, &run.id).unwrap(),
+        before
+    );
+    assert!(run.state()["pendingMutationSkip"].is_null());
+    std::fs::write(
+        run.dir().join("synthetic-mutation-case"),
+        "surviving mutant",
+    )
+    .unwrap();
+    let ordinary = support::handle(&engine, &json!({"session":"cli","op":"done"}));
+    assert_eq!(ordinary["refusal"]["code"], "not-ready", "{ordinary}");
+    assert!(
+        ordinary.to_string().contains("Synthetic surviving mutant"),
+        "{ordinary}"
+    );
+    assert_eq!(
+        adlc_evidence::checked_chain(&run.repo.0, &run.id).unwrap(),
+        before
+    );
+
+    // Older generic and explicit handovers release only themselves; another question remains.
+    for (question_text, owner_required, cause) in [
+        (
+            "The agent could not finish step `mutation` after 3 tries.\n\n- mutation.json needs schema adlc.mutation-notes/1.\n\nReply with one choice:\n\n- `retry`: give the agent 3 more tries.\n- `stop`: end the run.",
+            false,
+            "mutation.json needs schema adlc.mutation-notes/1.",
+        ),
+        (
+            "The agent cannot finish step `mutation` without a decision or action. Its report is below.\n\n```text\nSynthetic blocker report.\nReply `retry` or `stop`.\n```\n\nReply with one choice:\n\n- `retry`: let the agent continue after you resolve the blocker.\n- `stop`: end the run.",
+            true,
+            "Synthetic blocker report.",
+        ),
+    ] {
+        let run = scoped_mutation_open(Run::default_static_checks());
+        let table = adlc_core::steps::builtin_with_mutation_check(fixture_mutation_tool_outcome);
+        let engine = support::held_engine(run.repo.0.clone(), table);
+        let mutation = run.dir().join("mutation");
+        std::fs::create_dir_all(&mutation).unwrap();
+        let mut saved = json!({
+            "schema":"adlc.mutation-result/1","key":"synthetic-key",
+            "mutants":[{"id":"synthetic-mutant","file":"src/lib.rs","outcome":"pending"}],
+            "skipped":[]
+        });
+        if owner_required {
+            saved["mutants"][0] = json!({
+                "id":"synthetic-mutant","file":"src/lib.rs","outcome":"survived",
+                "line":1,"original":"42","replacement":"43"
+            });
+            run.repo.commit(
+                &format!(
+                    ".adlc/changes/{}/mutation.json",
+                    adlc_evidence::run_folder::name(&run.id, None)
+                ),
+                &json!({"schema":"adlc.mutation-notes/1","explanations":[{
+                    "mutant":"synthetic-mutant","reason":"Synthetic explanation."
+                }]})
+                .to_string(),
+            );
+            std::fs::write(
+                mutation.join("explained.json"),
+                json!([{
+                    "mutant":"synthetic-mutant","path":"src/lib.rs","line":1,
+                    "original":"42","replacement":"43","reason":"Synthetic explanation."
+                }])
+                .to_string(),
+            )
+            .unwrap();
+        }
+        std::fs::write(mutation.join("result.json"), saved.to_string()).unwrap();
+        let result_before = std::fs::read(mutation.join("result.json")).unwrap();
+        let explained_before = std::fs::read(mutation.join("explained.json")).ok();
+        let path = run.dir().join("state.json");
+        let mut state = run.state();
+        state["questions"] = json!([
+            {"id":"handover-mutation","text":question_text,"options":["retry","stop"],"ownerRequired":owner_required},
+            {"id":"synthetic-other","text":"Another decision?","options":["yes","no"]}
+        ]);
+        state["waiting_for"] = json!("owner");
+        std::fs::write(&path, state.to_string()).unwrap();
+        let reply = support::handle(&engine, &json!({"session":"cli","op":"next"}));
+        assert_eq!(reply["waitingFor"], "owner", "{reply}");
+        assert_eq!(reply["questions"][0]["id"], "synthetic-other", "{reply}");
+        if !owner_required {
+            // An older pending skip stored the whole question as its reason.
+            let mut old = run.state();
+            old["pendingMutationSkip"]["reason"] = json!(question_text);
+            std::fs::write(&path, old.to_string()).unwrap();
+        }
+        let blocked = support::handle(&engine, &json!({"session":"cli","op":"done"}));
+        assert_eq!(blocked["refusal"]["code"], "waiting-for-owner", "{blocked}");
+        assert_eq!(run.state()["questions"].as_array().unwrap().len(), 1);
+        let mut state = run.state();
+        assert_eq!(state["pendingMutationSkip"]["reason"], cause);
+        assert!(
+            !state["answers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|answer| answer["question"] == "handover-mutation")
+        );
+        // Model the unrelated question being resolved separately, without an invented answer.
+        state["questions"] = json!([]);
+        state["waiting_for"] = json!("agent");
+        std::fs::write(&path, state.to_string()).unwrap();
+        if !owner_required {
+            // A changed tree cannot use the saved skip. The old question remains available.
+            run.repo.commit("tests/later.rs", "// Later test.\n");
+            let stale = support::handle(&engine, &json!({"session":"cli","op":"done"}));
+            assert_eq!(stale["refusal"]["code"], "mutation-skip-stale", "{stale}");
+            let state = run.state();
+            assert_eq!(state["pendingMutationSkip"]["reason"], cause);
+            assert_eq!(state["questions"][0]["text"], question_text);
+            let next = support::handle(&engine, &json!({"session":"cli","op":"next"}));
+            assert_eq!(next["waitingFor"], "owner", "{next}");
+            git(&run.repo.0, &["reset", "--hard", "HEAD~1"]);
+            let next = support::handle(&engine, &json!({"session":"cli","op":"next"}));
+            assert_eq!(next["waitingFor"], "owner", "{next}");
+            assert_eq!(next["questions"][0]["text"], question_text, "{next}");
+            let answer = support::handle(
+                &engine,
+                &json!({"session":"cli","op":"answer","question":"handover-mutation","text":"retry"}),
+            );
+            assert_eq!(answer["ok"], true, "{answer}");
+            assert_eq!(answer["waitingFor"], "agent", "{answer}");
+            assert!(run.state()["pendingMutationSkip"].is_null());
+        }
+        let reply = if owner_required {
+            support::handle(&engine, &json!({"session":"cli","op":"done"}))
+        } else {
+            support::handle(
+                &engine,
+                &json!({"session":"cli","op":"done","reason":cause}),
+            )
+        };
+        assert_eq!(reply["step"], "review", "{reply}");
+        let chain = adlc_evidence::checked_chain(&run.repo.0, &run.id).unwrap();
+        let (commit, bytes) = chain.last().unwrap();
+        let statement: Statement = serde_json::from_slice(bytes).unwrap();
+        assert_eq!(
+            statement.predicate.result,
+            StepResult::NotRun {
+                reason: cause.into()
+            }
+        );
+        let StepResult::NotRun { reason } = &statement.predicate.result else {
+            panic!("expected not-run");
+        };
+        assert!(!reason.contains("`retry`"), "{reason}");
+        assert!(!reason.contains("`stop`"), "{reason}");
+        assert!(!reason.contains("Reply with one choice"), "{reason}");
+        assert!(adlc_evidence::has_signature(&run.repo.0, commit).unwrap());
+        assert!(run.state()["pendingMutationSkip"].is_null());
+        assert_eq!(
+            std::fs::read(mutation.join("result.json")).unwrap(),
+            result_before
+        );
+        assert_eq!(
+            std::fs::read(mutation.join("explained.json")).ok(),
+            explained_before
+        );
+        assert_eq!(run.call(&["done"])["ok"], true);
+        assert!(!run.verify().status.success());
+    }
+}
+
+fn fresh_mutation_exhaustion_rows() {
+    use adlc_core::engine::FLAIL_LIMIT;
+    for unresolved in [false, true] {
+        let run = scoped_mutation_open(Run::default_static_checks());
+        let table = adlc_core::steps::builtin_with_mutation_check(fixture_mutation_tool_outcome);
+        let engine = support::held_engine(run.repo.0.clone(), table);
+        std::fs::write(run.dir().join("synthetic-mutation-case"), "fresh exhausted").unwrap();
+        let saved = unresolved.then(|| {
+            let path = run.dir().join("mutation/result.json");
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let bytes = json!({"schema":"adlc.mutation-result/1","key":"synthetic-key",
+                "mutants":[{"id":"survivor","file":"src/lib.rs","outcome":"survived"}],"skipped":[]}).to_string().into_bytes();
+            std::fs::write(&path, &bytes).unwrap();
+            (path, bytes)
+        });
+        let path = run.dir().join("state.json");
+        let mut state = run.state();
+        state["flail"]["mutation"] = json!(FLAIL_LIMIT - 1);
+        state["auto_retried"] = json!(["mutation"]);
+        std::fs::write(path, state.to_string()).unwrap();
+        let before = adlc_evidence::checked_chain(&run.repo.0, &run.id).unwrap();
+        let call = |op| support::handle(&engine, &json!({"session":"cli","op":op}));
+        let refused = call("done");
+        assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+        let next = refused["refusal"]["next"].as_str().unwrap();
+        assert!(next.contains("Call done"), "{refused}");
+        assert!(!next.contains("handover-mutation"), "{refused}");
+        assert!(!next.contains("owner"), "{refused}");
+        let state = run.state();
+        assert_eq!(state["waiting_for"], "agent", "{state}");
+        assert!(state["questions"].as_array().unwrap().is_empty(), "{state}");
+        assert_eq!(
+            state["pendingMutationSkip"]["reason"],
+            "Surviving mutants: synthetic blocker."
+        );
+        assert!(state["pendingMutationSkip"]["question"].is_null());
+        assert!(
+            !state["answers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|answer| answer["question"] == "handover-mutation")
+        );
+        assert_eq!(
+            adlc_evidence::checked_chain(&run.repo.0, &run.id).unwrap(),
+            before
+        );
+        let next = call("next");
+        assert_eq!(next["waitingFor"], "agent", "{next}");
+        assert!(next["questions"].is_null(), "{next}");
+        let reply = call("done");
+        if let Some((path, bytes)) = saved {
+            assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+            assert!(
+                reply.to_string().contains("unexplained survivors"),
+                "{reply}"
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            assert_eq!(
+                adlc_evidence::checked_chain(&run.repo.0, &run.id).unwrap(),
+                before
+            );
+            let state = run.state();
+            assert_eq!(state["waiting_for"], "agent", "{state}");
+            assert!(state["questions"].as_array().unwrap().is_empty(), "{state}");
+            assert!(state["pendingMutationSkip"].is_null(), "{state}");
+            let ordinary = call("done");
+            assert_eq!(ordinary["refusal"]["code"], "not-ready", "{ordinary}");
+            assert!(
+                ordinary
+                    .to_string()
+                    .contains("Surviving mutants: synthetic blocker"),
+                "{ordinary}"
+            );
+            assert_eq!(std::fs::read(path).unwrap(), bytes);
+            assert_eq!(
+                adlc_evidence::checked_chain(&run.repo.0, &run.id).unwrap(),
+                before
+            );
+        } else {
+            assert_eq!(reply["step"], "review", "{reply}");
+            let chain = adlc_evidence::checked_chain(&run.repo.0, &run.id).unwrap();
+            let (commit, bytes) = chain.last().unwrap();
+            let statement: Statement = serde_json::from_slice(bytes).unwrap();
+            assert_eq!(statement.predicate.step, "mutation");
+            assert_eq!(
+                statement.predicate.result,
+                StepResult::NotRun {
+                    reason: "Surviving mutants: synthetic blocker.".into()
+                }
+            );
+            assert!(adlc_evidence::has_signature(&run.repo.0, commit).unwrap());
+            assert_eq!(run.call(&["done"])["ok"], true);
+            assert!(!run.verify().status.success());
+        }
+    }
+
+    // Exhausted source and evidence errors do not become pending skips. Source failures
+    // end the run after the automatic retry; evidence publication still needs the owner.
+    for name in ["source blocker", "mixed source blocker", "evidence blocker"] {
+        // A stopped run may commit its record, so each row needs its own repository.
+        let run = scoped_mutation_open(Run::default_static_checks());
+        let table = adlc_core::steps::builtin_with_mutation_check(fixture_mutation_tool_outcome);
+        let engine = support::held_engine(run.repo.0.clone(), table);
+        let path = run.dir().join("state.json");
+        let before = adlc_evidence::checked_chain(&run.repo.0, &run.id).unwrap();
+        std::fs::write(run.dir().join("synthetic-mutation-case"), name).unwrap();
+        let mut state = run.state();
+        state["flail"]["mutation"] = json!(FLAIL_LIMIT - 1);
+        state["auto_retried"] = json!(["mutation"]);
+        std::fs::write(&path, state.to_string()).unwrap();
+        let reply = support::handle(&engine, &json!({"session":"cli","op":"done"}));
+        assert_eq!(reply["ok"], false, "{name}: {reply}");
+        let state = run.state();
+        if name == "evidence blocker" {
+            assert_eq!(state["waiting_for"], "owner", "{name}: {state}");
+            assert_eq!(
+                state["questions"][0]["id"], "handover-mutation",
+                "{name}: {state}"
+            );
+        } else {
+            assert_eq!(state["status"], "stopped", "{name}: {state}");
+            assert_eq!(state["stopped"]["by"], "core", "{name}: {state}");
+            assert_eq!(state["stopped"]["policy"], "unresolved", "{name}: {state}");
+            assert!(
+                state["questions"].as_array().unwrap().is_empty(),
+                "{name}: {state}"
+            );
+        }
+        assert!(state["pendingMutationSkip"].is_null(), "{name}: {state}");
+        assert_eq!(
+            adlc_evidence::checked_chain(&run.repo.0, &run.id).unwrap(),
+            before
+        );
+    }
+}
+
 fn signal_driven_late_mutation_journal_rows() {
     let mut problems = Vec::new();
     for name in ["restored journal", "mutant journal"] {
@@ -6469,6 +7267,47 @@ fn mutation_without_mutants_passes_with_a_notice_after_a_failing_test() {
     assert_eq!(recorded, [StepResult::Pass], "{recorded:?}");
     signal_driven_mutation_tool_error_rows();
     signal_driven_late_mutation_journal_rows();
+}
+
+#[cfg(unix)]
+#[test]
+fn signal_driven_mutation_runaway_continues_without_owner_question() {
+    if fixture::isolated(
+        "run_passes_gate::signal_driven_mutation_runaway_continues_without_owner_question",
+    ) {
+        return;
+    }
+    signal_driven_runaway_rows();
+}
+
+#[cfg(unix)]
+#[test]
+fn signal_driven_mutation_runaway_guards_preflight_and_unsafe_handovers() {
+    if fixture::isolated(
+        "run_passes_gate::signal_driven_mutation_runaway_guards_preflight_and_unsafe_handovers",
+    ) {
+        return;
+    }
+    signal_driven_runaway_guard_rows();
+}
+
+#[cfg(unix)]
+#[test]
+fn mutation_blocker_preflight_protects_source_and_evidence() {
+    if fixture::isolated("run_passes_gate::mutation_blocker_preflight_protects_source_and_evidence")
+    {
+        return;
+    }
+    mutation_blocker_preflight_rows();
+}
+
+#[cfg(unix)]
+#[test]
+fn fresh_mutation_exhaustion_defers_recognized_blockers() {
+    if fixture::isolated("run_passes_gate::fresh_mutation_exhaustion_defers_recognized_blockers") {
+        return;
+    }
+    fresh_mutation_exhaustion_rows();
 }
 
 /// With mutation off, the step runs no mutant, records a not-run statement with its

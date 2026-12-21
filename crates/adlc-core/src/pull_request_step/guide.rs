@@ -41,7 +41,7 @@ pub(crate) struct Facts {
     /// What the description records for each evidence check of the certified spec, in
     /// outcome order (contract §4, "Evidence checks").
     pub evidence: Vec<String>,
-    /// Whether the latest mutation result is a verified tool-error not-run.
+    /// Whether the latest mutation result is incomplete, rather than off.
     pub mutation_incomplete: bool,
     /// Whether an earlier tool error was replaced by a later result or base move.
     pub mutation_error_superseded: bool,
@@ -87,8 +87,9 @@ impl Facts {
             Err(error) => facts.notices.push(error.message),
         }
         facts.certified = super::certified_commit(top, run);
-        facts.mutation_incomplete =
-            crate::statements::current_mutation_tool_error(top, run).is_some();
+        facts.mutation_incomplete = crate::statements::current_mutation_tool_error(top, run)
+            .is_some()
+            || crate::statements::current_mutation_incomplete(top, run).is_some();
         facts.mutation_error_superseded =
             crate::statements::mutation_tool_error_superseded(top, run);
         facts.mutation_other_not_run = facts.mutation_error_superseded
@@ -282,6 +283,12 @@ pub(crate) fn caveats(top: &Path, dir: &Path, run: &str, without_you: Option<&st
     lines
 }
 
+/// Keep a recorded reason on one line and outside Markdown markup.
+fn plain_reason(reason: &str) -> String {
+    let scrubbed = adlc_review::scrub::scrub(reason);
+    super::follow_ups::plain(&scrubbed.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
 /// The caveats of the run's checks: steps that passed without proof or did not run, missing
 /// capabilities, and a mutation step or advisory check that checked nothing.
 pub(crate) fn check_caveats(top: &Path, dir: &Path, run: &str) -> Vec<String> {
@@ -320,28 +327,20 @@ pub(crate) fn check_caveats(top: &Path, dir: &Path, run: &str) -> Vec<String> {
                 "Step `{step}` passed on the exit code of the test command. The core did not prove that the tests of test-first ran."
             ));
         }
-        let tool_error = statement
-            .predicate
-            .evidence
-            .iter()
-            .any(|entry| entry.name == adlc_evidence::MUTATION_TOOL_ERROR_EVIDENCE);
         // A mutation step with mutation off gets its one line below, with the preview's counts.
         let off = step == "mutation"
             && matches!(&statement.predicate.result,
                 adlc_evidence::StepResult::NotRun { reason } if reason == adlc_evidence::MUTATION_OFF_REASON);
         if let adlc_evidence::StepResult::NotRun { reason } = &statement.predicate.result
             && !off
-            && (!tool_error || latest_mutation.is_some_and(|(latest, _)| latest == index))
+            && (step != "mutation" || latest_mutation.is_some_and(|(latest, _)| latest == index))
         {
-            let result = if tool_error {
+            let result = if step == "mutation" {
                 "did not complete"
             } else {
                 "did not run"
             };
-            lines.push(format!(
-                "Step `{step}` {result}: {}",
-                adlc_review::scrub::scrub(reason)
-            ));
+            lines.push(format!("Step `{step}` {result}: {}", plain_reason(reason)));
         }
         for value in &statement.predicate.missing_capabilities {
             if !capabilities.contains(value) {
@@ -356,7 +355,7 @@ pub(crate) fn check_caveats(top: &Path, dir: &Path, run: &str) -> Vec<String> {
     );
     // The one line of a run with mutation off (contract §6, "Mutation: preview").
     lines.extend(crate::statements::mutation_off_line(top, dir, run));
-    if crate::statements::current_mutation_tool_error(top, run).is_none()
+    if !mutation_incomplete
         && let Some(totals) = adlc_packs::mutation::totals(dir)
         && totals["run"] == 0
         && totals["carriedOver"] == 0
@@ -604,6 +603,11 @@ pub(crate) fn body_with_footer(
         incomplete.push(format!(
             "⚠️ Mutation did not complete: {}",
             adlc_evidence::MUTATION_TOOL_ERROR_REASON
+        ));
+    } else if let Some(reason) = crate::statements::current_mutation_incomplete(top, run) {
+        incomplete.push(format!(
+            "⚠️ Mutation did not complete: {}",
+            plain_reason(&reason)
         ));
     }
     let mutation_off = crate::statements::mutation_off_line(top, dir, run);
@@ -930,6 +934,12 @@ mod tests {
             ("stale author caveat after move", "move", false, "current"),
             ("later ordinary not-run", "ordinary", false, "ordinary"),
             (
+                "ordinary not-run cannot claim a pass",
+                "ordinary",
+                true,
+                "none",
+            ),
+            (
                 "stale error after ordinary not-run",
                 "ordinary",
                 false,
@@ -1168,6 +1178,9 @@ mod tests {
                 }),
                 "{name}: {mutation_results:?}"
             );
+            if later == "ordinary" {
+                assert_eq!(mutation_results.last(), Some(&"incomplete"), "{name}");
+            }
             assert_eq!(
                 caveats
                     .iter()
@@ -1291,15 +1304,21 @@ mod tests {
                     } else {
                         for line in body.lines() {
                             let lower = line.to_lowercase();
+                            let current_ordinary = later == "ordinary"
+                                && line.contains("Code uses a changed test file.");
                             if (line.contains(MUTATION_TOOL_ERROR_REASON)
                                 || lower.contains("mutation did not complete")
                                 || lower.contains("mutation is incomplete"))
+                                && !current_ordinary
                                 && !["earlier", "previous", "prior", "historical"]
                                     .iter()
                                     .any(|word| lower.contains(word))
                             {
                                 problems.push(format!("{name}: old error looks current: {body}"));
                             }
+                        }
+                        if later == "ordinary" && !body.contains("Code uses a changed test file.") {
+                            problems.push(format!("{name}: incomplete result missing: {body}"));
                         }
                     }
                 }
@@ -1310,6 +1329,18 @@ mod tests {
 
     #[test]
     fn the_guide_holds_the_recorded_caveats_the_template_and_the_rules() {
+        for (reason, expected) in [
+            (
+                "A blocked mutation.\n\n## Forged",
+                "A blocked mutation. ## Forged",
+            ),
+            (
+                "Use <details> and `text`.",
+                "Use &lt;details&gt; and \\`text\\`.",
+            ),
+        ] {
+            assert_eq!(plain_reason(reason), expected);
+        }
         if std::env::var_os("ADLC_TEST_PR_MUTATION_BODY_CHILD").is_some() {
             mutation_tool_error_body_rows();
             return;

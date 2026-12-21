@@ -346,6 +346,7 @@ fn mutation_new_test_lint_error_refuses() {
     };
     assert!(message.contains("run-data-reference"), "{message}");
     assert!(trace.causes.contains(&"lint-failed"), "{:?}", trace.causes);
+    tool_error_steps::skip_preflight_rows();
 }
 
 fn replaced_lint_scenario() -> Scenario {
@@ -1498,6 +1499,43 @@ fn mutation_pauses_before_the_first_mutant_when_the_estimate_is_too_long() {
             "{resumed}"
         );
     }
+
+    // A later runaway with an unresolved survivor refuses instead of becoming not-run,
+    // and it never clears a saved explanation list while reporting that problem.
+    let scenario = Scenario::with_config(
+        true,
+        json!({
+            "test":{"command":"git diff --no-index --quiet -- .git/green .git/green"},
+            "mutation":{"runawayMinutes":0}
+        }),
+        None,
+        None,
+    );
+    let (first, trace) = crate::trace::recording(|| scenario.check(true));
+    assert!(matches!(first, Verdict::NotReady { .. }), "{first:?}");
+    assert!(trace.causes.contains(&"mutation-runaway"));
+    let mut result = scenario.report();
+    assert!(result["mutants"].as_array().unwrap().len() > 1, "{result}");
+    result["mutants"][0]["outcome"] = json!("survived");
+    result["runawayAllowedMs"] = Value::Null;
+    result["ms"] = json!(60_000);
+    fs::write(
+        scenario.state.join("mutation/result.json"),
+        result.to_string(),
+    )
+    .unwrap();
+    let explained = scenario.state.join("mutation/explained.json");
+    fs::write(&explained, b"synthetic saved evidence").unwrap();
+    let source = changes::snapshot(&scenario.scratch.path, &scenario.state).unwrap();
+    let (verdict, trace) = crate::trace::recording(|| scenario.check(true));
+    assert!(matches!(verdict, Verdict::NotReady { .. }), "{verdict:?}");
+    assert!(trace.causes.contains(&"mutants-survived"), "{trace:?}");
+    assert!(!trace.causes.contains(&"mutation-runaway"), "{trace:?}");
+    assert_eq!(fs::read(explained).unwrap(), b"synthetic saved evidence");
+    assert_eq!(
+        changes::snapshot(&scenario.scratch.path, &scenario.state).unwrap(),
+        source
+    );
 }
 
 #[test]
@@ -2545,7 +2583,7 @@ fn resumed_call_that_finishes_a_mutant_reports_progress() {
         ),
         Verdict::Progressed {
             message: format!(
-                "Ran 2 of {} mutants; call done to continue. Estimated time left: about 1 min for 1 pending mutants at about 1 s each (the baseline test run, without rebuilds), over about 1 more done calls.",
+                "Ran 2 of {} mutants; call done to continue. Estimated time left: about 1 min for 1 pending mutants at about 1 s each (upper bound from the baseline test run, without rebuilds), over about 1 more done calls.",
                 mutants.len()
             ),
             next: "Call done to continue the saved mutation run.".into(),
@@ -2579,7 +2617,7 @@ fn progress_estimates_the_time_left_from_the_mutants_that_finished() {
         crate::mutation::pending_result(&first, false, 0, crate::steps::STEP_BUDGET).unwrap_err();
     assert!(
         error.message.ends_with(
-            " Estimated time left: about 4 min for 43 pending mutants at about 5 s each (the baseline test run, without rebuilds), over about 1 more done calls."
+            " Estimated time left: about 4 min for 43 pending mutants at about 5 s each (upper bound from the baseline test run, without rebuilds), over about 1 more done calls."
         ),
         "{}",
         error.message
@@ -2605,7 +2643,7 @@ fn fresh_call_that_leaves_mutants_pending_counts() {
             ),
             Verdict::NotReady {
                 message: format!(
-                    "Ran 1 of {} mutants; call done to continue. Estimated time left: about 1 min for 2 pending mutants at about 1 s each (the baseline test run, without rebuilds), over about 1 more done calls.",
+                    "Ran 1 of {} mutants; call done to continue. Estimated time left: about 1 min for 2 pending mutants at about 1 s each (upper bound from the baseline test run, without rebuilds), over about 1 more done calls.",
                     mutants.len()
                 ),
                 next: "Call done to continue the saved mutation run.".into(),

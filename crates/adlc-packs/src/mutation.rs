@@ -216,6 +216,24 @@ pub use tool_error::MutationOutcome;
 pub(crate) mod workspace;
 pub use switched::verdict_reply as switch_verdict_reply;
 
+thread_local! {
+    // Standalone callers retain the checked pause; the engine scopes this to its step table.
+    static VALIDATE_RUNAWAY: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// Select whether a mutation call validates the saved evidence before its runaway pause.
+/// Fixed tables keep their retry/continue handover; signal-driven runs validate before skipping.
+pub fn with_runaway_validation<T>(enabled: bool, f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            VALIDATE_RUNAWAY.with(|value| value.set(self.0));
+        }
+    }
+    let _restore = Restore(VALIDATE_RUNAWAY.with(|value| value.replace(enabled)));
+    f()
+}
+
 /// True when a failed test command's captured output reports a test failure that proves
 /// the mutant loaded, so the outcome needs no `syntaxCheck`.
 pub fn reports_test_failure(output: &str) -> bool {
@@ -2263,8 +2281,24 @@ pub enum Mode {
 /// comes before the mutants, writes the preview and passes with `off` in its totals.
 pub fn check_with_mode(ctx: &Ctx, mode: &Mode) -> Result<MutationOutcome, Verdict> {
     let packs = manifest::builtin().map_err(Verdict::from)?;
-    check_inner_mode(ctx, packs, &mut builtin_asset, true, mode)
+    check_inner_mode(ctx, packs, &mut builtin_asset, true, mode, false)
         .map(Checked::outcome)
+        .map_err(Verdict::from)
+}
+
+/// Run mutation's guards, lint and static checks without running or passing mutants.
+/// Saved result and explanation bytes are never written by this check.
+pub fn check_skip_preflight(ctx: &Ctx) -> Result<(), Verdict> {
+    if !adlc_evidence::run_folder::valid(ctx.folder)
+        || !adlc_evidence::run_folder::belongs(ctx.folder, ctx.run)
+    {
+        return Err(Verdict::from(error(
+            "The mutation run folder does not belong to this run.",
+        )));
+    }
+    let packs = manifest::builtin().map_err(Verdict::from)?;
+    check_inner_mode(ctx, packs, &mut builtin_asset, true, &Mode::On, true)
+        .and_then(|checked| checked.totals().map(|_| ()))
         .map_err(Verdict::from)
 }
 
@@ -2322,10 +2356,10 @@ fn reuse_outcome(mutant: &mut adlc_mutator::Mutant, old: &Value) -> Result<(), P
     Ok(())
 }
 /// The time left for the pending mutants, so the agent and the owner can plan around it.
-/// Each pending mutant counts at the mean time of the mutants that this result finished.
-/// Before any finished, it counts at the selected baseline, which leaves out the rebuild.
+/// Each pending mutant counts at the mean time of the mutants that this run finished.
+/// Before any finished, it counts at the selected baseline as an upper bound, without rebuilds.
 pub(crate) fn estimate(result: &Value, pending: usize, budget: Duration) -> String {
-    let (total, each, basis) = remaining_ms(result, pending);
+    let (total, each, basis, _) = remaining_ms(result, pending);
     // The work after the mutants keeps a 60 s reserve in each call.
     let per_call = u64::try_from(budget.as_millis())
         .unwrap_or(u64::MAX)
@@ -2339,41 +2373,90 @@ pub(crate) fn estimate(result: &Value, pending: usize, budget: Duration) -> Stri
     )
 }
 
-/// The time left for `pending` mutants, as [`estimate`] counts it: the total, the time of
-/// each, and what that time comes from.
-fn remaining_ms(result: &Value, pending: usize) -> (u64, u64, String) {
-    let finished = result["mutants"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|m| m["outcome"] != "pending" && m["carried"] != true && m["command"].is_string())
-        .filter_map(|m| m["ms"].as_u64())
-        .collect::<Vec<_>>();
-    let (each, basis) = if finished.is_empty() {
-        let (ms, classic) = baseline_of(result);
-        (
-            ms,
-            if classic {
-                "the baseline test run, without rebuilds"
-            } else {
-                "the baseline on the switched copy, without rebuilds"
-            }
-            .to_owned(),
-        )
+/// The count and total milliseconds of mutants that finished in `result` itself, carried
+/// mutants left out.
+fn finished_in_result(result: &Value) -> (u64, u64) {
+    let mut count = 0u64;
+    let mut total_ms = 0u64;
+    for mutant in result["mutants"].as_array().into_iter().flatten() {
+        if mutant["outcome"] != "pending"
+            && mutant["carried"] != true
+            && mutant["command"].is_string()
+            && let Some(ms) = mutant["ms"].as_u64()
+        {
+            count = count.saturating_add(1);
+            total_ms = total_ms.saturating_add(ms);
+        }
+    }
+    (count, total_ms)
+}
+
+/// The finished mutant count and total milliseconds from earlier cache keys of this run,
+/// saved in `priorFinished` of `result.json`.
+fn prior_finished_in(result: &Value) -> (u64, u64) {
+    match (
+        result["priorFinished"]["count"].as_u64(),
+        result["priorFinished"]["ms"].as_u64(),
+    ) {
+        (Some(count), Some(ms)) if count > 0 => (count, ms),
+        _ => (0, 0),
+    }
+}
+
+/// Carries forward the finished mutant timing of earlier cache keys of the run.
+/// Resuming the same key keeps its saved `priorFinished`; starting a new key adds the
+/// mutants that finished in the previous saved result.
+pub(crate) fn prior_finished_from(cached: Option<&Value>, reuse: bool) -> Option<(u64, u64)> {
+    let cached = cached?;
+    let (prior_count, prior_ms) = prior_finished_in(cached);
+    let (count, ms) = if reuse {
+        (prior_count, prior_ms)
     } else {
-        let count = u64::try_from(finished.len()).unwrap_or(u64::MAX);
+        let (done_count, done_ms) = finished_in_result(cached);
         (
-            finished
-                .iter()
-                .fold(0u64, |sum, ms| sum.saturating_add(*ms))
-                / count,
-            format!("the mean of {} finished mutants", finished.len()),
+            prior_count.saturating_add(done_count),
+            prior_ms.saturating_add(done_ms),
         )
+    };
+    (count > 0).then_some((count, ms))
+}
+
+/// The finished mutant count and total milliseconds across this run: earlier keys of the run
+/// plus the mutants finished in `result`.
+fn finished_mutants(result: &Value) -> (u64, u64) {
+    let (prior_count, prior_ms) = prior_finished_in(result);
+    let (current_count, current_ms) = finished_in_result(result);
+    (
+        prior_count.saturating_add(current_count),
+        prior_ms.saturating_add(current_ms),
+    )
+}
+
+/// The time left for `pending` mutants, as [`estimate`] counts it: the total, the time of
+/// each, what that time comes from, and whether it is a baseline upper bound.
+fn remaining_ms(result: &Value, pending: usize) -> (u64, u64, String, bool) {
+    let (count, total_ms) = finished_mutants(result);
+    let (each, basis, from_baseline) = match total_ms.checked_div(count) {
+        Some(mean) => (mean, format!("the mean of {count} finished mutants"), false),
+        None => {
+            let (ms, classic) = baseline_of(result);
+            (
+                ms,
+                if classic {
+                    "upper bound from the baseline test run, without rebuilds"
+                } else {
+                    "upper bound from the baseline on the switched copy, without rebuilds"
+                }
+                .to_owned(),
+                true,
+            )
+        }
     };
     (
         each.saturating_mul(u64::try_from(pending).unwrap_or(u64::MAX)),
         each,
         basis,
+        from_baseline,
     )
 }
 
@@ -2513,19 +2596,25 @@ pub fn record_owner_answer(run_dir: &Path, choice: &str) -> Result<(), PackError
 }
 
 impl Runaway {
-    /// The refusal that pauses the run, or `None`. Either way, `result` gets the wall time that
-    /// the key may reach before the next pause: the time spent, the time that the estimate
-    /// leaves and one more limit.
-    fn check(&self, result: &mut Value, budget: Duration) -> Option<PackError> {
+    /// The refusal that pauses the run and its accepted estimate, or `None`. Either way,
+    /// `result` gets the wall time that the key may reach before the next pause: the time
+    /// spent, the time that the estimate leaves and one more limit.
+    fn check(&self, result: &mut Value, budget: Duration) -> Option<(PackError, u64)> {
         let mutants = result["mutants"].as_array().cloned().unwrap_or_default();
         let total = mutants.len();
         let pending = mutants.iter().filter(|m| m["outcome"] == "pending").count();
-        let left_ms = remaining_ms(result, pending).0;
+        let (left_ms, _, _, _) = remaining_ms(result, pending);
+        let (finished_count, _) = finished_mutants(result);
+        let (first_estimate_ms, first_from_baseline) = if finished_count > 0 {
+            (left_ms, false)
+        } else {
+            (self.estimate_ms, true)
+        };
         let (pause, projected_ms) = match self.allowed_ms {
             // The first check of the key: the estimate decides.
             None => (
-                self.limit_ms == 0 || self.estimate_ms > self.limit_ms,
-                self.estimate_ms,
+                self.limit_ms == 0 || first_estimate_ms > self.limit_ms,
+                first_estimate_ms,
             ),
             // A later call: the wall time decides. A limit of 0 asked before the first
             // mutant, and asks no more.
@@ -2538,12 +2627,13 @@ impl Runaway {
                 Owner::Continue => false,
                 Owner::Retry { accepted_ms } => {
                     self.allowed_ms.is_some()
-                        || self.estimate_ms > accepted_ms.saturating_add(self.limit_ms)
+                        || first_estimate_ms > accepted_ms.saturating_add(self.limit_ms)
                 }
             };
+        let pause_estimate_ms = projected_ms.max(left_ms);
         result["runawayAllowedMs"] = json!(
             self.spent_ms
-                .saturating_add(projected_ms.max(left_ms))
+                .saturating_add(pause_estimate_ms)
                 .saturating_add(self.limit_ms)
         );
         if !pause {
@@ -2552,10 +2642,17 @@ impl Runaway {
         let minutes = |ms: u64| ms.div_ceil(MS_PER_MINUTE);
         let limit_minutes = self.limit_ms as f64 / MS_PER_MINUTE as f64;
         let progress = if self.allowed_ms.is_none() {
-            format!(
-                "Mutation paused before running {pending} pending mutants. Estimated time: {} min; limit: {limit_minutes:.2} min.",
-                minutes(self.estimate_ms)
-            )
+            if first_from_baseline {
+                format!(
+                    "Mutation paused before running {pending} pending mutants. Estimated time (upper bound from baseline): about {} min; limit: {limit_minutes:.2} min.",
+                    minutes(first_estimate_ms)
+                )
+            } else {
+                format!(
+                    "Mutation paused before running {pending} pending mutants. Estimated time: about {} min (mean of {finished_count} finished mutants); limit: {limit_minutes:.2} min.",
+                    minutes(first_estimate_ms)
+                )
+            }
         } else {
             format!(
                 "Mutation paused after about {} min of wall time, with {} of {total} mutants done and {pending} pending; limit: {limit_minutes:.2} min beyond the estimate.",
@@ -2563,40 +2660,48 @@ impl Runaway {
                 total - pending
             )
         };
-        Some(
+        let mut message = format!(
+            "{progress}\n{}",
+            estimate(result, pending, budget).trim_start()
+        );
+        let reasons = slow_reasons(result);
+        if !reasons.is_empty() {
+            message.push_str("\nWhy it is slow:");
+            for reason in reasons {
+                message.push_str(&format!("\n- {reason}"));
+            }
+        }
+        Some((
             PackError::new(
-                format!(
-                    "{progress}{}{}",
-                    slow_reasons(result),
-                    estimate(result, pending, budget)
-                ),
+                message,
                 "Decide whether the estimated time is acceptable before retrying.",
             )
             .with_cause(RUNAWAY_CAUSE),
-        )
+            pause_estimate_ms,
+        ))
     }
 }
 
 /// Why the paths that choose the tests of a mutant were not used, each with its fix, for the
 /// runaway pause. Empty when every path was used or none was tried.
-fn slow_reasons(result: &Value) -> String {
-    let mut text = String::new();
+fn slow_reasons(result: &Value) -> Vec<String> {
+    let mut reasons = Vec::new();
     if result["switched"]["status"] == "unavailable"
         && let Some(note) = result["switched"]["note"].as_str()
     {
-        text.push_str(&format!(" Switched build not used: {note}"));
+        reasons.push(format!("Switched build not used: {note}"));
     }
     for (command, record) in result["coverage"].as_object().into_iter().flatten() {
         if record["status"] == "unavailable"
             && let Some(note) = record["note"].as_str()
         {
-            text.push_str(&format!(" Covering tests not used for `{command}`: {note}"));
+            reasons.push(format!("Covering tests not used for `{command}`: {note}"));
         }
     }
     if let Some(reason) = result["relatedUnavailable"].as_str() {
-        text.push_str(&format!(" Related tests unavailable: {reason}."));
+        reasons.push(format!("Related tests unavailable: {reason}."));
     }
-    text
+    reasons
 }
 
 pub(crate) fn pending_result(
@@ -3132,7 +3237,7 @@ fn check_inner(
     read: &mut impl FnMut(&Pack, &str) -> Result<Vec<u8>, PackError>,
     builtin: bool,
 ) -> Result<Checked, PackError> {
-    check_inner_mode(ctx, packs, read, builtin, &Mode::On)
+    check_inner_mode(ctx, packs, read, builtin, &Mode::On, false)
 }
 
 fn check_inner_mode(
@@ -3141,13 +3246,14 @@ fn check_inner_mode(
     read: &mut impl FnMut(&Pack, &str) -> Result<Vec<u8>, PackError>,
     builtin: bool,
     mode: &Mode,
+    skip_preflight: bool,
 ) -> Result<Checked, PackError> {
     // The snapshots of a mutation call share the reads that a full object id keys, also
     // when no request opened a scope. Inside a request this scope is the request's own.
     // Each mutant's command starts after a check boundary, so every other read is fresh.
     adlc_evidence::reuse_object_reads(|| {
         crate::steps::removing_check_outputs(ctx, || {
-            mutation_check(ctx, packs, read, builtin, mode)
+            mutation_check(ctx, packs, read, builtin, mode, skip_preflight)
         })
     })
 }
@@ -3336,9 +3442,17 @@ fn mutation_check(
     read: &mut impl FnMut(&Pack, &str) -> Result<Vec<u8>, PackError>,
     builtin: bool,
     mode: &Mode,
+    skip_preflight: bool,
 ) -> Result<Checked, PackError> {
-    let keeps_list = std::cell::Cell::new(false);
-    let checked = mutation_checked(ctx, packs, read, builtin, &keeps_list, mode);
+    let state = ctx.run_dir.join("mutation");
+    let saved = skip_preflight
+        .then(|| tool_error::SavedRecords::read(&state))
+        .transpose()?;
+    let keeps_list = std::cell::Cell::new(skip_preflight);
+    let checked = mutation_checked(ctx, packs, read, builtin, &keeps_list, mode, saved.as_ref());
+    if let Some(saved) = &saved {
+        saved.unchanged(&state)?;
+    }
     // A refusal must not show the explained survivors of an older call in status. A built-in
     // mutator that failed twice checked nothing, so that call leaves the list as it is.
     if checked.is_err() && !keeps_list.get() {
@@ -3354,12 +3468,14 @@ fn mutation_checked(
     builtin: bool,
     keeps_list: &std::cell::Cell<bool>,
     mode: &Mode,
+    saved: Option<&tool_error::SavedRecords>,
 ) -> Result<Checked, PackError> {
     let started = Instant::now();
     let state = ctx.run_dir.join("mutation");
     // A refusal before a result is available must not show an older call's
-    // totals in status. A passing statement receives its own totals directly.
-    if let Err(e) = fs::remove_file(state.join("totals.json"))
+    // totals in status. A skip preflight preserves all earlier mutation records.
+    if saved.is_none()
+        && let Err(e) = fs::remove_file(state.join("totals.json"))
         && e.kind() != std::io::ErrorKind::NotFound
     {
         return Err(error(format!(
@@ -3380,7 +3496,7 @@ fn mutation_checked(
     })?;
     let skip = !ctx.tests_required && ticket["tests"]["required"] == false;
     // A pre-build skip has no static-check scope or checked tree to record.
-    if skip && ctx.built_tree.is_none() {
+    if skip && ctx.built_tree.is_none() && saved.is_none() {
         match fs::symlink_metadata(ctx.run_dir.join("built.json")) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return skipped(ctx, started).map(Checked::Passed);
@@ -3390,6 +3506,19 @@ fn mutation_checked(
         }
     }
     // Recover before comparing snapshots: an interrupted mutant is not an agent edit.
+    // A skip never follows a linked or non-file journal or backup.
+    if saved.is_some() {
+        for name in ["restore.json", "restore.bin"] {
+            match fs::symlink_metadata(state.join(name)) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Ok(metadata) if metadata.file_type().is_file() => {}
+                Ok(_) => return Err(error(format!("Mutation {name} is not a regular file."))),
+                Err(problem) => {
+                    return Err(error(format!("Cannot inspect mutation {name}: {problem}.")));
+                }
+            }
+        }
+    }
     adlc_mutator::recover(ctx.top, &state).map_err(engine_error)?;
     // Worker copies are outside the builder's tree. An interrupted call can leave one, with
     // a mutant in it, and no later call reads it.
@@ -3444,6 +3573,15 @@ fn mutation_checked(
         .filter(|file| *file != &notes && is_test(packs, file))
         .cloned()
         .collect::<Vec<_>>();
+    // With saved evidence, no worker or user command may run until it can be isolated from
+    // that evidence. An unchanged test set needs no lint, and the static scope below must
+    // also be empty. A refusal leaves the earlier files byte for byte.
+    if saved.is_some_and(|saved| saved.any()) && !new_tests.is_empty() {
+        return Err(PackError::new(
+            "Saved mutation evidence cannot be protected while changed tests need lint.",
+            "Keep the saved evidence and continue mutation normally, or rerun the checks in a new run.",
+        ));
+    }
     // A command that edits the tests it runs cannot prove them.
     let mut watched = frozen
         .into_iter()
@@ -3470,6 +3608,12 @@ fn mutation_checked(
     } else {
         new_tests.clone()
     };
+    if saved.is_some_and(|saved| saved.any()) && !static_paths.is_empty() {
+        return Err(PackError::new(
+            "Saved mutation evidence cannot be protected while changed files need static checks.",
+            "Keep the saved evidence and continue mutation normally, or rerun the checks in a new run.",
+        ));
+    }
     if !static_paths.is_empty() {
         let checked =
             crate::steps::mutation_static_checks(ctx, &watched, &base, &mut changed, &static_paths);
@@ -3478,6 +3622,37 @@ fn mutation_checked(
             return Err(error("The static checks changed files. Restore them and stop the checks from editing files.").with_cause("code-changed"));
         }
         checked?;
+    }
+    if let Some(saved) = saved {
+        let intact = || -> Result<(), PackError> {
+            watched.unchanged(ctx.top, "mutation")?;
+            if changes::snapshot(ctx.top, ctx.run_dir)? != before {
+                return Err(error(
+                    "Files changed during mutation preflight. Restore them before continuing.",
+                )
+                .with_cause("code-changed"));
+            }
+            if adlc_mutator::pending(ctx.top, &state)
+                .map_err(engine_error)?
+                .is_some()
+            {
+                return Err(error("A mutation restore journal remains after preflight."));
+            }
+            for name in ["restore.json", "restore.bin"] {
+                match fs::symlink_metadata(state.join(name)) {
+                    Err(problem) if problem.kind() == std::io::ErrorKind::NotFound => {}
+                    Ok(_) => return Err(error(format!("Mutation {name} remains after recovery."))),
+                    Err(problem) => {
+                        return Err(error(format!("Cannot inspect mutation {name}: {problem}.")));
+                    }
+                }
+            }
+            Ok(())
+        };
+        intact()?;
+        saved.validate(ctx, &state)?;
+        intact()?;
+        return Ok(Checked::Passed(Value::Null));
     }
     if skip {
         return skipped(ctx, started).map(Checked::Passed);
@@ -3946,6 +4121,9 @@ fn mutation_checked(
             .as_ref()
             .filter(|_| reuse)
             .and_then(|saved| saved["runawayAllowedMs"].as_u64());
+        // Finished mutant timings from earlier keys of the run, so a new key estimates from
+        // measured mutant times rather than the baseline upper bound.
+        let prior_finished = prior_finished_from(cached.as_ref(), reuse);
         let mut value = json!({
             "schema":"adlc.mutation-result/1","key":key,"base":base,"binaryVersion":crate::binary_version(),
             "baselineMs":classic.as_ref().map(|b| b.took.as_millis()),
@@ -3956,7 +4134,8 @@ fn mutation_checked(
             "skipped":generated.skipped,"unmatched":generated.unmatched,
             "noMutantLines":no_mutants.as_ref().map(|_| &generated.code_lines),"noMutants":no_mutants,
             "relatedUnavailable":related_unavailable,"classicNeeded":classic_needed,
-            "runawayAllowedMs":runaway_allowed,"checksFirst":checks_first,
+            "runawayAllowedMs":runaway_allowed,"priorFinished":prior_finished.map(|(count, ms)| json!({"count":count,"ms":ms})),
+            "checksFirst":checks_first,
             "syntaxPassed":syntax_passed,"syntaxFromStaticChecks":syntax_from_static,"baselineFromBuild":classic_from_build,
             "selection":selection.as_ref().map(|reuse| json!({
                 "selectedAt":reuse.tree,"source":reuse.source,"selection":reuse.how(),
@@ -4154,13 +4333,46 @@ fn mutation_checked(
             let paused = runaway.check(&mut value, budget);
             value["ms"] = json!(elapsed_ms());
             adlc_mutator::save(&state, &value).map_err(engine_error)?;
-            if let Some(paused) = paused {
-                let pending = generated
-                    .mutants
-                    .iter()
-                    .filter(|mutant| mutant.outcome == "pending")
-                    .count();
-                save_pause(&state, estimate_ms.max(remaining_ms(&value, pending).0))?;
+            if let Some((paused, pause_estimate_ms)) = paused {
+                // Every table keeps source and restoration guards. Only a signal-driven skip
+                // needs the additional saved-result and explanation validation.
+                keeps_list.set(true);
+                let saved = VALIDATE_RUNAWAY
+                    .with(std::cell::Cell::get)
+                    .then(|| tool_error::SavedRecords::read(&state))
+                    .transpose()?;
+                watched.unchanged(ctx.top, "mutation")?;
+                if changes::snapshot(ctx.top, ctx.run_dir)? != before {
+                    return Err(error(
+                        "Files changed before mutation paused. Restore them before continuing.",
+                    )
+                    .with_cause("code-changed"));
+                }
+                if let Some(saved) = &saved {
+                    saved.validate(ctx, &state)?;
+                }
+                watched.unchanged(ctx.top, "mutation")?;
+                if changes::snapshot(ctx.top, ctx.run_dir)? != before {
+                    return Err(error("Files changed while the mutation pause was checked. Restore them before continuing.")
+                        .with_cause("code-changed"));
+                }
+                for name in ["restore.json", "restore.bin"] {
+                    match fs::symlink_metadata(state.join(name)) {
+                        Err(problem) if problem.kind() == std::io::ErrorKind::NotFound => {}
+                        Ok(_) => {
+                            return Err(error(format!("Mutation {name} remains at the pause.")));
+                        }
+                        Err(problem) => {
+                            return Err(error(format!(
+                                "Cannot inspect mutation {name}: {problem}."
+                            )));
+                        }
+                    }
+                }
+                if let Some(saved) = &saved {
+                    saved.unchanged(&state)?;
+                }
+                save_pause(&state, pause_estimate_ms)?;
                 return Err(paused);
             }
         }

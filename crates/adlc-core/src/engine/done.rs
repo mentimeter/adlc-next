@@ -19,6 +19,36 @@ fn closes_before_tail(steps: &[String], open: usize) -> bool {
     left.is_empty() || left == ["pull-request"]
 }
 
+/// A blocker preflight must not follow a linked restore journal or backup.
+fn check_mutation_restore_files(dir: &Path) -> Result<(), Refusal> {
+    let state = dir.join("mutation");
+    match std::fs::symlink_metadata(&state) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Ok(metadata) if metadata.file_type().is_dir() => {}
+        _ => {
+            return Err(Refusal::new(
+                "mutant-leftover",
+                "The mutation state is not a regular directory.",
+                "Inspect and restore the mutation state before retrying done.",
+            ));
+        }
+    }
+    for name in ["restore.json", "restore.bin"] {
+        match std::fs::symlink_metadata(state.join(name)) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(metadata) if metadata.file_type().is_file() => {}
+            _ => {
+                return Err(Refusal::new(
+                    "mutant-leftover",
+                    format!("Mutation {name} is not a regular file or cannot be inspected."),
+                    "Inspect the journal and backup without changing the source, then retry done.",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_mutation_tool_error(
     repo: &Repo,
     step: &str,
@@ -524,6 +554,15 @@ impl Engine {
         let last_refusal = st.counted_refusal.take();
         // A crash during mutation can leave a mutant in a source file. Restore it before any
         // check reads the working tree, so the clean-tree check never names the mutant.
+        if st.pending_mutation_skip.is_some()
+            || (obj.contains_key("reason")
+                && self.table.signal_driven()
+                && self
+                    .open_step(st, repo)
+                    .is_some_and(|step| step.id == "mutation"))
+        {
+            check_mutation_restore_files(&dir)?;
+        }
         crate::mutant_leftover::recover_for_done(repo, st, &dir)?;
         crate::signals::check_state(&repo.top, &dir, st, &self.table)?;
         let steps = crate::signals::ids(&dir, &self.table)?;
@@ -666,7 +705,7 @@ impl Engine {
                         "Call done with a short blocker report in `reason`.",
                     )
                 })?;
-            if st.eval {
+            if st.eval && !(open.id == "mutation" && self.table.signal_driven()) {
                 return Err(bad_request(
                     "An eval run cannot ask a person to resolve a blocker.",
                     "Continue without asking a person, or let the eval policy stop the run.",
@@ -681,22 +720,32 @@ impl Engine {
                     "Remove control and bidirectional formatting characters, then call done again.",
                 ));
             }
-            if let Err((message, next)) = crate::blocker_report::check(report) {
-                return Err(bad_request(&message, next));
+            if open.id == "mutation" && self.table.signal_driven() {
+                let reason = super::dispatch::mutation_blocker_reason(report).ok_or_else(|| {
+                    bad_request(
+                        "The mutation blocker report has no clear cause.",
+                        "Call done with a short first sentence that says what stopped mutation.",
+                    )
+                })?;
+                st.pending_mutation_skip = Some(Self::pending_mutation_skip(st, repo, &reason)?);
+            } else {
+                if let Err((message, next)) = crate::blocker_report::check(report) {
+                    return Err(bad_request(&message, next));
+                }
+                let report = adlc_review::scrub::evidence_text(report.trim());
+                let report = handover::text_block(&report);
+                let text = format!(
+                    "The agent cannot finish step `{}` without a decision or action. Its report is below.\n\n{report}\n\nReply with one choice:\n\n- `retry`: let the agent continue after you resolve the blocker.\n- `stop`: end the run.",
+                    open.id
+                );
+                let blocker_builder = Self::is_builder_session(st).then(|| st.session.clone());
+                let (id, _) = Self::open_handover(st, open.id, text);
+                if let Some(question) = st.questions.iter_mut().find(|question| question.id == id) {
+                    question.owner_required = true;
+                    question.blocker_builder = blocker_builder;
+                }
+                return self.packet(st, repo);
             }
-            let report = adlc_review::scrub::evidence_text(report.trim());
-            let report = handover::text_block(&report);
-            let text = format!(
-                "The agent cannot finish step `{}` without a decision or action. Its report is below.\n\n{report}\n\nReply with one choice:\n\n- `retry`: let the agent continue after you resolve the blocker.\n- `stop`: end the run.",
-                open.id
-            );
-            let blocker_builder = Self::is_builder_session(st).then(|| st.session.clone());
-            let (id, _) = Self::open_handover(st, open.id, text);
-            if let Some(question) = st.questions.iter_mut().find(|question| question.id == id) {
-                question.owner_required = true;
-                question.blocker_builder = blocker_builder;
-            }
-            return self.packet(st, repo);
         }
         // A valid `done` for the open step releases any outstanding fixer packet guard,
         // so harnesses without child turn-end hooks (such as Claude Code) and failed or
@@ -957,6 +1006,25 @@ impl Engine {
         if self.table.signal_driven() {
             crate::settings::Settings::load_for_run(st.eval)?;
         }
+        if let Some(pending) = st.pending_mutation_skip.as_ref() {
+            if open.id != "mutation" || pending.position != st.open {
+                st.pending_mutation_skip = None;
+            } else {
+                let current = Self::pending_mutation_skip(st, repo, &pending.reason)?;
+                if checked_head.is_none() || current.tree != pending.tree {
+                    let next = if pending.question.is_some() {
+                        "Restore the earlier tree, or resolve the open mutation handover before continuing."
+                    } else {
+                        "Call done to run mutation on this tree, or report the blocker again."
+                    };
+                    return Err(Refusal::new(
+                        "mutation-skip-stale",
+                        "The mutation blocker belongs to a different checked tree.",
+                        next,
+                    ));
+                }
+            }
+        }
         // From build on, the run's local history stays linear (contract §7.2, "Rules for
         // `done`: a merge in an open run").
         if self.table.signal_driven() && steps.iter().take(st.open + 1).any(|id| id == "build") {
@@ -1085,11 +1153,13 @@ impl Engine {
         if let Some(refusal) = self.unchanged_repeat(st, repo, open.id, last_refusal) {
             return Err(refusal);
         }
+        let skip_preflight = open.id == "mutation" && st.pending_mutation_skip.is_some();
         let verified = if crate::planning::ticket_is_editable(&ctx, open.id) {
             adlc_packs::test_record::verify_planning_ticket(ctx.top, ctx.folder, ctx.state_dir)
         } else {
             adlc_packs::test_record::verify_ticket(ctx.top, ctx.folder, ctx.state_dir)
         };
+        let check_executed = verified.is_ok();
         let outcome = match verified {
             Ok(()) => {
                 if let Some(marker) = marker {
@@ -1107,7 +1177,18 @@ impl Engine {
                 let check = || {
                     crate::host_load::before_check(&dir);
                     timing::phase("check", || {
-                        adlc_evidence::check_boundary(|| (open.check)(&ctx))
+                        adlc_evidence::check_boundary(|| {
+                            if skip_preflight {
+                                crate::build_steps::mutation_skip_preflight(&ctx)
+                            } else if open.id == "mutation" {
+                                adlc_packs::mutation::with_runaway_validation(
+                                    self.table.signal_driven(),
+                                    || (open.check)(&ctx),
+                                )
+                            } else {
+                                (open.check)(&ctx)
+                            }
+                        })
                     })
                 };
                 let checked_at = std::time::Instant::now();
@@ -1140,7 +1221,9 @@ impl Engine {
                     other => other,
                 };
                 // A passing check's time is the reference for the estimate in `status`.
-                if matches!(outcome, Outcome::Pass | Outcome::MutationPassed { .. }) {
+                if !skip_preflight
+                    && matches!(outcome, Outcome::Pass | Outcome::MutationPassed { .. })
+                {
                     let ms = checked_at.elapsed().as_millis();
                     crate::check_times::record_time(
                         &dir,
@@ -1164,14 +1247,30 @@ impl Engine {
                 }
             }
         };
+        let incomplete = match &outcome {
+            Outcome::Pass if open.id == "mutation" => st
+                .pending_mutation_skip
+                .as_ref()
+                .map(|pending| pending.reason.clone()),
+            Outcome::NotReady { message, .. }
+                if open.id == "mutation"
+                    && self.table.signal_driven()
+                    && adlc_packs::trace::noted(adlc_packs::mutation::RUNAWAY_CAUSE) =>
+            {
+                Some(adlc_review::scrub::evidence_text(message))
+            }
+            _ => None,
+        };
         if let Outcome::MutationToolError(error) = &outcome {
             validate_mutation_tool_error(repo, open.id, error)?;
+        }
+        if matches!(outcome, Outcome::MutationToolError(_)) || incomplete.is_some() {
             match std::fs::symlink_metadata(dir.join("mutation/restore.json")) {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 _ => {
                     return Err(Refusal::new(
                         "mutant-leftover",
-                        "A mutation restore journal appeared after the tool-error check.",
+                        "A mutation restore journal appeared after the mutation check.",
                         "Review the journal and call done to recover before retrying mutation.",
                     ));
                 }
@@ -1179,7 +1278,7 @@ impl Engine {
             if crate::mutant_leftover::recover_for_done(repo, st, &dir)?.is_some() {
                 return Err(Refusal::new(
                     "mutant-leftover",
-                    "A leftover mutant was restored after the mutation tool error.",
+                    "A leftover mutant was restored after the mutation check.",
                     "Review the restored source and rerun mutation.",
                 ));
             }
@@ -1220,6 +1319,13 @@ impl Engine {
             None
         };
         crate::signals::check_state(&repo.top, &dir, st, &self.table)?;
+        // The runaway outcome and a passing skip preflight both reached the guards above.
+        // Other refusals can come from lint, static checks, or integrity checks.
+        let outcome = if incomplete.is_some() {
+            Outcome::Pass
+        } else {
+            outcome
+        };
         let added = if judge_diff
             && matches!(
                 outcome,
@@ -1256,30 +1362,16 @@ impl Engine {
             crate::statements::Recorded::default()
         };
         let review_notice = review_record.notice;
-        // When code uses a changed test file, record not-run before asking so a waiver
-        // can bind the statement.
+        // A signal-driven run records ordinary not-run totals on the normal advance path.
+        // A waiver remains a separate decision; continuing does not create one.
         let outcome = match outcome {
             Outcome::MutationPassed { totals }
                 if open.id == "mutation"
+                    && !self.table.signal_driven()
                     && !crate::build_steps::mutation_not_run_continued(&st.answers) =>
             {
                 match totals["notRun"].as_str().map(str::to_owned) {
-                    Some(reason) => {
-                        if self.table.signal_driven() {
-                            timing::phase("statement", || {
-                                crate::statements::record(
-                                    repo,
-                                    st,
-                                    open.id,
-                                    &self.table,
-                                    clean.as_ref(),
-                                    self.eval.as_ref(),
-                                    Some(&totals),
-                                )
-                            })?;
-                        }
-                        crate::build_steps::mutation_not_run_question(&reason)
-                    }
+                    Some(reason) => crate::build_steps::mutation_not_run_question(&reason),
                     None => Outcome::MutationPassed { totals },
                 }
             }
@@ -1340,6 +1432,15 @@ impl Engine {
             }
         }
         match outcome {
+            // A failed skip preflight leaves mutation open. Return its actual refusal without
+            // exhausting ordinary mutation's tries; dispatch releases a fresh pending skip.
+            Outcome::Setup { message, next } if skip_preflight => {
+                Err(Refusal::new("setup", message, next.clone()).with_owner_fix(next))
+            }
+            Outcome::Refused(refusal) if skip_preflight => Err(refusal),
+            Outcome::NotReady { message, next } if skip_preflight => {
+                Err(Refusal::new("not-ready", message, next))
+            }
             Outcome::Setup { message, next } => {
                 Err(Self::setup_refusal(st, open.id, message, next))
             }
@@ -1349,7 +1450,13 @@ impl Engine {
                 {
                     return Err(Refusal::new(refusal.code, refusal.message, next));
                 }
-                Err(self.flail(
+                let refuse = if check_executed {
+                    Self::flail_from_check
+                } else {
+                    Self::flail
+                };
+                Err(refuse(
+                    self,
                     st,
                     repo,
                     open.id,
@@ -1457,7 +1564,12 @@ impl Engine {
                 {
                     return Err(Refusal::new("not-ready", message, next));
                 }
-                Err(self.flail(st, repo, open.id, "not-ready", message, next))
+                let refuse = if check_executed {
+                    Self::flail_from_check
+                } else {
+                    Self::flail
+                };
+                Err(refuse(self, st, repo, open.id, "not-ready", message, next))
             }
             pass @ (Outcome::Pass
             | Outcome::PullRequestHeld
@@ -1557,6 +1669,15 @@ impl Engine {
                                 self.eval.as_ref(),
                                 record,
                             )
+                        } else if let Some(reason) = incomplete.as_deref() {
+                            crate::statements::record_mutation_incomplete(
+                                repo,
+                                st,
+                                &self.table,
+                                clean.as_ref(),
+                                self.eval.as_ref(),
+                                reason,
+                            )
                         } else if let Some(error) = tool_error {
                             crate::statements::record_mutation_tool_error(
                                 repo,
@@ -1589,7 +1710,11 @@ impl Engine {
                     }) {
                         st.related_tests.insert(st.open, related_tests);
                     }
-                    recorded.notice
+                    recorded.notice.or_else(|| {
+                        mutation.and_then(|totals| totals["notRun"].as_str()).map(|reason| {
+                            format!("Mutation did not complete: {reason} The run continues without a mutation pass.")
+                        })
+                    })
                 } else {
                     tool_error
                         .map(|error| {
@@ -1864,6 +1989,9 @@ impl Engine {
                     )?;
                 }
                 st.open += 1;
+                if open.id == "mutation" {
+                    st.pending_mutation_skip = None;
+                }
                 // After a move onto a newer base, test-first proved the frozen tests without
                 // the build work. Put the work back now (contract 7.1).
                 let restored = if open.id == "test-first" {

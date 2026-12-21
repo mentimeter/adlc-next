@@ -852,6 +852,14 @@ fn mutation(ctx: &CheckCtx) -> Outcome {
         },
     )
 }
+/// Run mutation's normal guards, new-test lint and static checks without running mutants.
+pub(crate) fn mutation_skip_preflight(ctx: &CheckCtx) -> Outcome {
+    check_outcome(ctx, "mutation", |pack| {
+        adlc_packs::mutation::check_skip_preflight(pack)
+            .map_or_else(pack_outcome, |()| Outcome::Pass)
+    })
+}
+
 /// The question mutation asks when code uses a changed test file (§6).
 pub(crate) const MUTATION_NOT_RUN: &str = "not-run-mutation";
 pub(crate) fn mutation_not_run_continued(answers: &[crate::state::Answer]) -> bool {

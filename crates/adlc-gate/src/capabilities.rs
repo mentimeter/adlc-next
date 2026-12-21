@@ -37,9 +37,17 @@ pub(crate) fn check(
         lines.push("Reviews:".into());
         lines.extend(reviews);
     }
+    let mutation_did_not_pass = mutation_incomplete
+        || mutation_off
+        || statements
+            .iter()
+            .rfind(|statement| statement.predicate.step == "mutation")
+            .is_some_and(|statement| {
+                matches!(statement.predicate.result, StepResult::NotRun { .. })
+            });
     for statement in passing() {
         for value in &statement.predicate.missing_capabilities {
-            let line = if mutation_incomplete && value == "fix-review" {
+            let line = if mutation_did_not_pass && value == "fix-review" {
                 "A fixer changed code after the last reviewer round. No reviewer read the fix. The build and static checks ran on it.".into()
             } else {
                 capability(value, statement, secret)

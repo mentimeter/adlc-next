@@ -717,6 +717,7 @@ pub const SPECS: &[Spec] = &[
                     req("immediate", Ty::Bool),
                     opt("startsWith", Ty::NonEmptyStr),
                     opt("includes", Ty::StrList),
+                    opt("order", Ty::StrList),
                     opt("excludes", Ty::StrList),
                     // The most lines of a text block in the question.
                     opt("maxBlockLines", Ty::Count),
