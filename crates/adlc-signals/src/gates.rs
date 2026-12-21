@@ -24,8 +24,8 @@ pub const OBSOLETE_GATES: &[&str] = &["refreeze"];
 /// The low-risk gates: `standard` and `autonomous` let the rules settle them.
 const LOW_RISK: &[&str] = &["questions", "planApproval.unclear-request", "handover"];
 
-/// The plan-approval gate of a retroactive run. A GitHub approval of the head can also settle
-/// it (see [`github_approval`]).
+/// The plan-approval gate of a retroactive run. The GitHub author of the run's pull request
+/// settles it automatically (see [`github_approval`]).
 pub const RETROACTIVE: &str = "planApproval.retroactive";
 
 /// The risky gates: only `autonomous` lets a run settle them, and only with a person's grant.
@@ -584,7 +584,7 @@ pub fn approval_gates<'a>(signals: impl IntoIterator<Item = &'a crate::SignalId>
     gates
 }
 
-/// Whether a GitHub approval of the head may settle [`RETROACTIVE`] for a change to
+/// Whether the GitHub author of the pull request may settle [`RETROACTIVE`] for a change to
 /// `changed` (contract §12, "GitHub approval of a retroactive run"). `table` is the base's
 /// effective table, `None` without a `humanGates` section. It is on by default. It is off
 /// when a file names the gate `person`, when `max` keeps the gate at `person` (`strict` or

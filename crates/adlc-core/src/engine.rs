@@ -3244,9 +3244,9 @@ const POLICY_ANSWERED: &str = "The human gate policy answered the planner questi
 /// The `plan-approval` instruction after the human gate policy approved the plan.
 const POLICY_APPROVED: &str = "The human gate policy approved the plan by rules; no person approved it. Do not ask a person and do not dispatch the planner. Call done.";
 
-/// The `plan-approval` instruction after reviewers' approval of a retroactive run on GitHub
+/// The `plan-approval` instruction after the GitHub author of a retroactive run's pull request
 /// settled the plan approval.
-const GITHUB_APPROVED: &str = "Reviewers approved the head of this retroactive run on GitHub, and their approval settled the plan approval; no person approved the spec. Do not ask a person and do not dispatch the planner. Call done.";
+const GITHUB_APPROVED: &str = "The author of this retroactive run's pull request on GitHub approved the plan automatically; no person approved it in the run. Do not ask a person and do not dispatch the planner. Call done.";
 
 /// Whether open planner questions may go to a harness surface that the adapter
 /// reported as `capability` (contract 7.2). Approval and handover questions never

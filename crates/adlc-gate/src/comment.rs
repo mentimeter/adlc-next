@@ -23,15 +23,6 @@ pub trait Comments {
             crate::bots::HOST_NEXT,
         ))
     }
-    /// The reviews of the pull request, in the host's order. A host that cannot report
-    /// them fails each GitHub approval of a retroactive run (contract §10, "GitHub approval of
-    /// a retroactive run").
-    fn reviews(&self, _pr: u64) -> Result<Vec<crate::github_approval::Review>, Error> {
-        Err(error(
-            "The host did not report the pull request reviews.",
-            crate::bots::HOST_NEXT,
-        ))
-    }
     /// The host's creation time of the pull request, `YYYY-MM-DDTHH:MM:SSZ`. The run
     /// cannot write it. A host that cannot report it fails each check that relies on a
     /// statement time (contract §10, "Statement times").
@@ -197,9 +188,6 @@ impl Comments for GitHubComments {
     }
     fn ci_checks(&self, commit: &str) -> Result<Vec<crate::CiCheck>, Error> {
         crate::broad_tests::read_github(&self.0, commit)
-    }
-    fn reviews(&self, pr: u64) -> Result<Vec<crate::github_approval::Review>, Error> {
-        crate::github_approval::read_github(&self.0, pr)
     }
     fn created(&self, pr: u64) -> Result<String, Error> {
         let pull = self

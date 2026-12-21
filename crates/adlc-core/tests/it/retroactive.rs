@@ -1196,24 +1196,56 @@ fn retroactive_always_needs_plan_approval() {
 }
 
 #[test]
-fn a_github_approval_of_the_head_settles_the_plan_approval_only_where_the_base_allows_it() {
-    // (label, config keys beside signing and test, whether the GitHub approval settles it)
-    // A retroactive run is `full`, and a full run needs a person's approval (contract §6), so
-    // the GitHub approval no longer settles it, even with the default policy.
+fn the_pull_request_author_settles_the_plan_approval_only_where_the_base_allows_it() {
+    // (label, whether the run is retroactive, config keys beside signing and test, the author of
+    // the open pull request, whether the author settles the plan approval). No author is a
+    // branch without a pull request. A retroactive run is `full`; its author's approval stands
+    // for the person's (contract §6). A normal run keeps a person's approval.
     let rows = [
-        ("existing-github-default", json!({}), false),
         (
-            "existing-github-person",
-            json!({"humanGates":{"gates":{"planApproval.retroactive":"person"}}}),
+            "existing-author-default",
+            true,
+            json!({}),
+            Some("writer"),
+            true,
+        ),
+        (
+            "existing-author-no-pull-request",
+            true,
+            json!({}),
+            None,
+            true,
+        ),
+        (
+            "existing-author-bot",
+            true,
+            json!({}),
+            Some("helper[bot]"),
             false,
         ),
         (
-            "existing-github-sensitive",
+            "existing-author-person",
+            true,
+            json!({"humanGates":{"gates":{"planApproval.retroactive":"person"}}}),
+            Some("writer"),
+            false,
+        ),
+        (
+            "existing-author-sensitive",
+            true,
             json!({"signals":{"sensitive-code":{"paths":["README.md"]}}}),
+            Some("writer"),
+            false,
+        ),
+        (
+            "normal-author-asks",
+            false,
+            json!({}),
+            Some("writer"),
             false,
         ),
     ];
-    for (label, extra, settles) in rows {
+    for (label, retroactive, extra, author, settles) in rows {
         let mut config =
             json!({"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}});
         for (key, value) in extra.as_object().unwrap() {
@@ -1230,21 +1262,63 @@ fn a_github_approval_of_the_head_settles_the_plan_approval_only_where_the_base_a
                 ("AI_GATEWAY_API_KEY", "synthetic-model-value"),
             ],
         );
-        server.respond(json!([{"number":12,"html_url":"https://github.com/example/project/pull/12","head":{"ref":"topic","sha":f.head,"repo":{"full_name":"example/project"}},"state":"open","merged_at":null,"body":"Add CSV export for invoices","title":"Export invoices","draft":false,"user":{"login":"writer"}}]));
-        server.respond_path("/repos/example/project/pulls/12/reviews?per_page=100&page=1", 200,
-            json!([{"id":101,"user":{"login":"reader","type":"User"},"state":"APPROVED","commit_id":f.head,"submitted_at":"2026-01-01T10:00:00Z"}]));
-        // A judge that finds the request clear, so retroactive mode is the only approval signal.
-        let run = f.start_judged(json!({"verdicts":[
-            {"signal":"behavior-change","verdict":"none","reason":"synthetic diff"},
-            {"signal":"unclear-request","verdict":"none","reason":"clear request"}
-        ]}));
+        match author {
+            // A draft without reviews: nobody approved it on GitHub.
+            Some(login) => {
+                server.respond(json!([{"number":12,"html_url":"https://github.com/example/project/pull/12","head":{"ref":"topic","sha":f.head,"repo":{"full_name":"example/project"}},"state":"open","merged_at":null,"body":"Add CSV export for invoices","title":"Export invoices","draft":true,"user":{"login":login}}]));
+                server.respond_path(
+                    "/repos/example/project/pulls/12/reviews?per_page=100&page=1",
+                    200,
+                    json!([]),
+                );
+            }
+            None => server.respond(json!([])),
+        }
+        let run = if retroactive {
+            // A judge that finds the request clear, so retroactive mode is the only approval
+            // signal.
+            f.start_judged(json!({"verdicts":[
+                {"signal":"behavior-change","verdict":"none","reason":"synthetic diff"},
+                {"signal":"unclear-request","verdict":"none","reason":"clear request"}
+            ]}))
+        } else {
+            // Without a recorded default branch, a request starts a normal run. A judge that
+            // finds the request unclear makes it ask a person for the plan approval.
+            support::git(
+                &f.repo,
+                &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
+            );
+            let started = adlc_conformance::core::HarnessJudge::answering([json!({"verdicts":[
+                {"signal":"behavior-change","verdict":"none","reason":"synthetic diff"},
+                {"signal":"unclear-request","verdict":"add","reason":"unclear request"}
+            ]})])
+            .ask(
+                &mut f.serve,
+                json!({"op":"start","session":"synthetic","id":"1","request":"Add CSV export for invoices"}),
+                Duration::from_secs(30),
+            );
+            assert_eq!(started["ok"], true, "{label}: {started}");
+            assert!(f.state(started["run"].as_str().unwrap())["retroactive"].is_null());
+            started["run"].as_str().unwrap().into()
+        };
         assert!(models.requests().is_empty(), "{label}");
-        assert_eq!(
-            f.ask("done", json!({}))["dispatch"]["role"],
-            "planner",
-            "{label}"
-        );
-        f.write_plan(&run);
+        if retroactive {
+            assert_eq!(
+                f.ask("done", json!({}))["dispatch"]["role"],
+                "planner",
+                "{label}"
+            );
+            f.write_plan(&run);
+        } else {
+            support::planning::write_plan(&f.repo, &run);
+            support::planning::commit(
+                &f.repo,
+                &format!(
+                    ".adlc/changes/{}",
+                    adlc_evidence::run_folder::name(&run, None)
+                ),
+            );
+        }
         let mut reply = f.done_plan();
         while reply["step"] == "questions" {
             reply = f.done_plan();
@@ -1256,7 +1330,9 @@ fn a_github_approval_of_the_head_settles_the_plan_approval_only_where_the_base_a
             support::git(&f.repo, &["log", "--format=%B", &reference])
         };
         if settles {
+            // No question: the reply moves on without the owner.
             assert_eq!(reply["waitingFor"], "agent", "{label}: {reply}");
+            assert!(reply["questions"].is_null(), "{label}: {reply}");
             // The owner read is done: publish the evidence to a local remote from now on.
             let origin = f.repo.join(".git/synthetic-origin.git");
             support::git(&f.repo, &["init", "-q", "--bare", origin.to_str().unwrap()]);
@@ -1271,13 +1347,32 @@ fn a_github_approval_of_the_head_settles_the_plan_approval_only_where_the_base_a
                 "{label}: {actors}"
             );
             let log = std::fs::read_to_string(f.dir(&run).join("log.jsonl")).unwrap();
+            let events: Vec<Value> = log
+                .lines()
+                .filter_map(|line| serde_json::from_str(line).ok())
+                .collect();
+            let pull_request = if author.is_some() {
+                json!(12)
+            } else {
+                Value::Null
+            };
             assert!(
-                log.lines()
-                    .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-                    .any(|event| event["event"] == "plan-approved"
-                        && event["source"] == "github"
-                        && event["approvers"] == json!(["reader"])
-                        && event["pullRequest"] == 12),
+                events.iter().any(|event| event["event"] == "plan-approved"
+                    && event["source"] == "github"
+                    && event["author"] == json!(author)
+                    && event["pullRequest"] == pull_request),
+                "{label}: {log}"
+            );
+            // The decision says that it was automatic, and who approved when GitHub names them.
+            assert!(
+                events
+                    .iter()
+                    .any(|event| event["event"] == "policy-decision"
+                        && event["approver"] == "github"
+                        && event["reason"]
+                            .as_str()
+                            .is_some_and(|reason| reason.contains("automatically")
+                                && author.is_none_or(|login| reason.contains(login)))),
                 "{label}: {log}"
             );
         } else {

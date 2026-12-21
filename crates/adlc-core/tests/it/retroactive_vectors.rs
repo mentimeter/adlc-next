@@ -49,6 +49,8 @@ fn owner_vectors_pass() {
                             .map(|review| review["login"].clone())
                             .collect(),
                     )
+                } else if key == "author" {
+                    result["pullRequest"]["author"].clone()
                 } else {
                     result[key].clone()
                 };

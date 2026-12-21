@@ -52,9 +52,6 @@ impl Comments for Client {
     fn ci_checks(&self, commit: &str) -> Result<Vec<crate::CiCheck>, Error> {
         GitHubComments(self.github()?).ci_checks(commit)
     }
-    fn reviews(&self, pr: u64) -> Result<Vec<crate::github_approval::Review>, Error> {
-        GitHubComments(self.github()?).reviews(pr)
-    }
 }
 pub fn run(args: &[String]) -> Result<i32, String> {
     let mut base = None;
