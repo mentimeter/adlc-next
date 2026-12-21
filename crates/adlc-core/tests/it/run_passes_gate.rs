@@ -7925,9 +7925,9 @@ fn a_move_from_the_core_page_moves_the_run_once() {
 }
 
 /// An approved run moves onto a newer base from test-first before its first pass, from build and
-/// from a later step before the certificate, also when the newer base changes
-/// `.adlc/config.json` (contract §7.1, "Move an approved run onto a newer base"). Each moved run
-/// proves again and passes the gate.
+/// from later steps before the certificate, such as mutation and review, also when the newer base
+/// changes `.adlc/config.json` (contract §7.1, "Move an approved run onto a newer base"). Each
+/// moved run proves again and passes the gate.
 #[test]
 fn a_moved_run_proves_again_on_the_newer_base_and_passes_gate() {
     if fixture::isolated(
@@ -7949,6 +7949,7 @@ fn a_moved_run_proves_again_on_the_newer_base_and_passes_gate() {
         ("at build", "build", false),
         ("at build, with a newer config", "build", true),
         ("at mutation", "mutation", false),
+        ("at review", "review", false),
         ("at test-first, with no pass", "test-first", false),
     ] {
         if open == "test-first" {
@@ -7966,9 +7967,12 @@ fn a_moved_run_proves_again_on_the_newer_base_and_passes_gate() {
 fn moved_run_case(run: &mut Run, name: &str, open: &str, config: bool, newer: &str) {
     // Before the first test-first pass, the run has no build work to hold back.
     let holds = open != "test-first";
-    if open == "mutation" {
+    if matches!(open, "mutation" | "review") {
         assert_eq!(run.call(&["done"])["step"], "static-checks", "{name}");
         assert_eq!(run.call(&["done"])["step"], "mutation", "{name}");
+    }
+    if open == "review" {
+        assert_eq!(run.call(&["done"])["step"], "review", "{name}");
     }
     assert_eq!(run.call(&["next"])["step"], open, "{name}");
     let head = run.repo.head();
