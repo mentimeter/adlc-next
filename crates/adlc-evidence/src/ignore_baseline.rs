@@ -160,7 +160,13 @@ fn current_with(top: &Path, common_dir: &Path, limits: Limits) -> Result<Baselin
     let reader = GitReader::open(top).map_err(failure)?;
     let mut ignore_files = BTreeMap::new();
     let mut others = Vec::new();
-    for path in reader.untracked().map_err(failure)? {
+    let untracked = reader.untracked().map_err(failure)?;
+    // A tool-owned folder never counts, so the baseline does not need to save it.
+    let owned = tool_owned(&reader, top, &untracked)?;
+    for path in untracked {
+        if in_tool_owned(&owned, &path) {
+            continue;
+        }
         if is_ignore_file(&path) {
             let digest = digest(top, &path)?;
             ignore_files.insert(path, digest);
@@ -274,6 +280,91 @@ fn local_sources(
         out.insert(path, label.to_owned());
     }
     Ok(out)
+}
+
+/// The most bytes of an ignore file that a tool-owned folder can hold. A tool writes a
+/// short one.
+const TOOL_IGNORE_BYTES: u64 = 4 * 1024;
+
+/// True when the ignore file at `path` ignores its whole folder, itself included: it is a
+/// regular file with a rule `*`, `/*`, `**` or `/**`, and with no negation (`!`) rule.
+fn ignores_whole_folder(top: &Path, path: &str) -> bool {
+    let disk = top.join(path);
+    let Ok(metadata) = std::fs::symlink_metadata(&disk) else {
+        return false;
+    };
+    if !metadata.is_file() || metadata.len() > TOOL_IGNORE_BYTES {
+        return false;
+    }
+    let Ok(text) = std::fs::read_to_string(&disk) else {
+        return false;
+    };
+    let mut whole = false;
+    for line in text.split('\n') {
+        // Git drops trailing spaces that a backslash does not escape. Any other form
+        // keeps the strict rule.
+        let rule = line.trim_end_matches(' ');
+        if rule.is_empty() || rule.starts_with('#') {
+            continue;
+        }
+        if rule.starts_with('!') {
+            return false;
+        }
+        whole |= matches!(rule, "*" | "/*" | "**" | "/**");
+    }
+    whole
+}
+
+/// The tool-owned folders among the `untracked` paths of the top-level repository at
+/// `top`, each as `path/` (contract §9.2, "Folders that tools own"). A folder is
+/// tool-owned when all of these hold:
+///
+/// - it holds an untracked ignore file that ignores the whole folder, the file included;
+/// - git tracks no file in the folder;
+/// - it is not the repository root and not under `.adlc/changes/`.
+pub fn tool_owned(
+    reader: &GitReader,
+    top: &Path,
+    untracked: &[String],
+) -> Result<BTreeSet<String>, Error> {
+    let folders: Vec<String> = untracked
+        .iter()
+        .filter(|path| {
+            is_ignore_file(path)
+                && path.contains('/')
+                && !is_run_file(path)
+                && ignores_whole_folder(top, path)
+        })
+        .filter_map(|path| {
+            path.rsplit_once('/')
+                .map(|(folder, _)| format!("{folder}/"))
+        })
+        .collect();
+    if folders.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    // The reader passes `--literal-pathspecs`, so a folder name is never a pattern.
+    let mut args = vec!["ls-files", "-z", "--"];
+    args.extend(folders.iter().map(String::as_str));
+    let tracked = paths(&git(reader, &args, None, LIMITS)?)?;
+    Ok(folders
+        .into_iter()
+        .filter(|folder| !tracked.iter().any(|path| path.starts_with(folder.as_str())))
+        .collect())
+}
+
+/// The tool-owned folders of the repository at `top` now. See [`tool_owned`].
+pub fn tool_owned_now(top: &Path) -> Result<BTreeSet<String>, Error> {
+    let reader = GitReader::open(top).map_err(failure)?;
+    let untracked = reader.untracked().map_err(failure)?;
+    tool_owned(&reader, top, &untracked)
+}
+
+/// True when `path` is in one of the tool-owned `folders`.
+pub fn in_tool_owned(folders: &BTreeSet<String>, path: &str) -> bool {
+    folders
+        .iter()
+        .any(|folder| path.starts_with(folder.as_str()))
 }
 
 /// New untracked ignore files that the owner may accept into a run's baseline, with the
@@ -948,6 +1039,69 @@ mod tests {
         write(top, ".opencode/deps/a/lib.txt", "a\n");
         write(top, "debug.log", "committed rules hide this\n");
         tmp
+    }
+
+    #[test]
+    fn a_tool_owns_a_folder_only_when_its_own_ignore_file_hides_all_of_it_and_git_tracks_none_of_it()
+     {
+        // (case, ignore file, its bytes, a file that git tracks, tool-owned)
+        let cases = [
+            (
+                "ignores everything",
+                ".husky/_/.gitignore",
+                "*\n",
+                None,
+                true,
+            ),
+            (
+                "a comment, then everything",
+                ".venv/.gitignore",
+                "# created by a tool\n*\n",
+                None,
+                true,
+            ),
+            ("anchored", ".mypy_cache/.gitignore", "/*\n", None, true),
+            ("not every file", ".tool/.gitignore", "deps/\n", None, false),
+            ("a negation", ".tool/.gitignore", "*\n!keep\n", None, false),
+            (
+                "a tracked file",
+                ".hooks/_/.gitignore",
+                "*\n",
+                Some(".hooks/_/run.sh"),
+                false,
+            ),
+            (
+                "the run folder",
+                ".adlc/changes/x/.gitignore",
+                "*\n",
+                None,
+                false,
+            ),
+            (
+                "an escaped space",
+                ".tool/.gitignore",
+                "*\\ \n",
+                None,
+                false,
+            ),
+        ];
+        for (case, path, text, tracked, owned) in cases {
+            let tmp = repo();
+            let top: &Path = &tmp;
+            if let Some(tracked) = tracked {
+                write(top, tracked, "tracked\n");
+                test_env::git_in(top, &["add", "--force", tracked]).unwrap();
+                test_env::git_in(top, &["commit", "--quiet", "-m", "tracked"]).unwrap();
+            }
+            write(top, path, text);
+            let folder = format!("{}/", path.rsplit_once('/').unwrap().0);
+            write(top, &format!("{folder}file"), "tool data\n");
+            let found = tool_owned_now(top).unwrap();
+            assert_eq!(found.contains(&folder), owned, "{case}: {found:?}");
+            // A saved baseline never holds a tool-owned folder.
+            let baseline = current(top, &top.join(".git")).unwrap();
+            assert_eq!(!baseline.ignore_files().contains_key(path), owned, "{case}");
+        }
     }
 
     #[test]

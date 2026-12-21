@@ -258,6 +258,27 @@ fn install_nested_tool(s: &Scenario) {
     std::fs::write(path, NESTED_TOOL).unwrap();
 }
 
+/// Installs the stand-in under a package alias, as a TypeScript 6 build does: the package
+/// ships only `bin/tsc6`, and its `bin` field names that file.
+fn install_nested_alias(s: &Scenario) {
+    let package = s.top.join("src/node_modules/typescript");
+    std::fs::create_dir_all(package.join("bin")).unwrap();
+    std::fs::write(
+        package.join("package.json"),
+        "{\"name\":\"@example/typescript6\",\"version\":\"6.0.2\",\"bin\":{\"tsc6\":\"bin/tsc6\"}}\n",
+    )
+    .unwrap();
+    std::fs::write(package.join("bin/tsc6"), NESTED_TOOL).unwrap();
+}
+
+/// Installs the compiler in a scenario.
+type Install = fn(&Scenario);
+
+/// The ways the compiler can be installed: under its own name, or under an alias whose
+/// `bin` field names another file.
+const INSTALLS: [(&str, Install); 2] =
+    [("tsc", install_nested_tool), ("tsc6", install_nested_alias)];
+
 /// Asserts that the nested tool ran, first in the nested package.
 fn assert_nested_tool_ran(s: &Scenario, what: &str) {
     let ran = std::fs::read_to_string(s.top.join("src/node_modules/typescript/bin/ran.txt"))
@@ -278,45 +299,47 @@ fn mutation_runs_the_syntax_tool_of_the_nearest_package_and_names_it_when_missin
     ) {
         return;
     }
-    // Mutation reaches the baseline.
-    let s = nested_package(
-        "mutation-nested",
-        true,
-        "node --test test/strong.test.ts",
-        json!({"typescript/typecheck":"node --version"}),
-    );
-    let source = s.top.join("src/shipping.ts");
-    let original = std::fs::read_to_string(&source).unwrap();
-    std::fs::write(&source, original.replace(">=", "<")).unwrap();
-    std::fs::write(s.top.join("test/new.test.ts"), "// Changed test.\n").unwrap();
-    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
-    std::fs::write(
-        &source,
-        original.replace("valueCents >= 20000", "(valueCents >= 20000)"),
-    )
-    .unwrap();
-    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
-    let outcome = steps::mutation(&s.ctx());
-    let Verdict::Setup { message, next } = outcome else {
-        panic!("expected setup, got {outcome:?}");
-    };
-    for text in [
-        "baseline syntaxCheck",
-        "nearest package of `src/shipping.ts` is `src`",
-        "The `src/node_modules` directory is missing entirely.",
-    ] {
-        assert!(message.contains(text), "{message}");
+    for (what, install) in INSTALLS {
+        // Mutation reaches the baseline.
+        let s = nested_package(
+            &format!("mutation-nested-{what}"),
+            true,
+            "node --test test/strong.test.ts",
+            json!({"typescript/typecheck":"node --version"}),
+        );
+        let source = s.top.join("src/shipping.ts");
+        let original = std::fs::read_to_string(&source).unwrap();
+        std::fs::write(&source, original.replace(">=", "<")).unwrap();
+        std::fs::write(s.top.join("test/new.test.ts"), "// Changed test.\n").unwrap();
+        assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+        std::fs::write(
+            &source,
+            original.replace("valueCents >= 20000", "(valueCents >= 20000)"),
+        )
+        .unwrap();
+        assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+        let outcome = steps::mutation(&s.ctx());
+        let Verdict::Setup { message, next } = outcome else {
+            panic!("expected setup, got {outcome:?}");
+        };
+        for text in [
+            "baseline syntaxCheck",
+            "nearest package of `src/shipping.ts` is `src`",
+            "The `src/node_modules` directory is missing entirely.",
+        ] {
+            assert!(message.contains(text), "{message}");
+        }
+        assert!(next.contains("Install them in the `src` folder."), "{next}");
+        assert!(next.contains("npm ci"), "{next}");
+        assert!(!next.contains("repository root"), "{next}");
+        install(&s);
+        let outcome = steps::mutation(&s.ctx());
+        assert!(
+            !matches!(outcome, Verdict::Setup { .. }),
+            "{what}: the nested tool must satisfy setup, got {outcome:?}"
+        );
+        assert_nested_tool_ran(&s, "syntaxCheck");
     }
-    assert!(next.contains("Install them in the `src` folder."), "{next}");
-    assert!(next.contains("npm ci"), "{next}");
-    assert!(!next.contains("repository root"), "{next}");
-    install_nested_tool(&s);
-    let outcome = steps::mutation(&s.ctx());
-    assert!(
-        !matches!(outcome, Verdict::Setup { .. }),
-        "the nested tool must satisfy setup, got {outcome:?}"
-    );
-    assert_nested_tool_ran(&s, "syntaxCheck");
 }
 
 #[test]
@@ -550,25 +573,32 @@ fn static_checks_run_the_shipped_type_check_in_the_nearest_package_and_name_it_w
     ) {
         return;
     }
-    let s = nested_package("static-nested", false, "node --version", json!({}));
-    s.change_source("\n// Changed source.\n");
-    s.built();
-    let outcome = steps::static_checks(&s.ctx());
-    let Verdict::Setup { message, next } = outcome else {
-        panic!("expected setup, got {outcome:?}");
-    };
-    for text in [
-        "typescript/typecheck",
-        "nearest package of `src/shipping.ts` is `src`",
-    ] {
-        assert!(message.contains(text), "{message}");
+    for (what, install) in INSTALLS {
+        let s = nested_package(
+            &format!("static-nested-{what}"),
+            false,
+            "node --version",
+            json!({}),
+        );
+        s.change_source("\n// Changed source.\n");
+        s.built();
+        let outcome = steps::static_checks(&s.ctx());
+        let Verdict::Setup { message, next } = outcome else {
+            panic!("expected setup, got {outcome:?}");
+        };
+        for text in [
+            "typescript/typecheck",
+            "nearest package of `src/shipping.ts` is `src`",
+        ] {
+            assert!(message.contains(text), "{message}");
+        }
+        assert!(next.contains("Install them in the `src` folder."), "{next}");
+        assert!(next.contains("staticChecks"), "{next}");
+        assert!(!next.contains("repository root"), "{next}");
+        install(&s);
+        assert_eq!(steps::static_checks(&s.ctx()), Verdict::Pass, "{what}");
+        assert_nested_tool_ran(&s, "type check");
     }
-    assert!(next.contains("Install them in the `src` folder."), "{next}");
-    assert!(next.contains("staticChecks"), "{next}");
-    assert!(!next.contains("repository root"), "{next}");
-    install_nested_tool(&s);
-    assert_eq!(steps::static_checks(&s.ctx()), Verdict::Pass);
-    assert_nested_tool_ran(&s, "type check");
 }
 
 #[test]

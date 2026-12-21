@@ -1615,8 +1615,24 @@ impl Engine {
                 _ => notice,
             });
         }
+        // Name each tool-owned folder that a clean check of this request dropped (contract
+        // §9.2, "Folders that tools own").
+        if let Some(notice) = crate::tool_ignore::take_notice(&repo) {
+            reply["notice"] = json!(match reply["notice"].as_str() {
+                Some(previous) if !previous.is_empty() => format!("{previous} {notice}"),
+                _ => notice,
+            });
+        }
         if op != "why" {
             self.add_session_title(&mut reply, &st, &repo, &session, settings.as_ref());
+        }
+        // Name each tool that a check of this request found through a pack's `setup.bins`
+        // (contract §11, "Tool setup").
+        if let Some(notice) = crate::tool_bins::take_notice(&repo) {
+            reply["notice"] = json!(match reply["notice"].as_str() {
+                Some(previous) if !previous.is_empty() => format!("{previous} {notice}"),
+                _ => notice,
+            });
         }
         // The core pushes the run branch so that commits survive a lost checkout (contract §9.1,
         // "The run branch at done"). The push never changes the reply's result.

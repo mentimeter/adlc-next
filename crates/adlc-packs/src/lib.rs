@@ -216,7 +216,7 @@ impl std::fmt::Display for PackError {
 impl std::error::Error for PackError {}
 pub mod mutation;
 mod setup;
-pub use setup::nested_package_folders;
+pub use setup::{nested_package_folders, take_bin_notices, tool_file};
 
 #[cfg(all(test, unix))]
 #[path = "../tests/support/hostile_config_unit.rs"]

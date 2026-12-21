@@ -1223,6 +1223,9 @@ impl Engine {
         st.questions.clear();
         let release_title = release_title_safe(&repo, &st, session);
         let mut reply = json!({"ok":true,"stopped":true,"run":run,"status":"stopped","step":step,"sessions":sessions,"notice":crate::restart::stop_notice(&repo, &run)});
+        if let Some(kept) = crate::restart::kept_findings(&repo, &run) {
+            reply["keptFindings"] = kept;
+        }
         if release_title {
             reply["releaseTitle"] = json!(true);
         }

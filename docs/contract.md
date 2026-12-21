@@ -6491,14 +6491,16 @@ Each finding is in one group:
 
 | Group | Name | Holds |
 | --- | --- | --- |
-| `notFixed` | Not fixed | Confirmed findings that the run did not fix, also those that the fixer left for the owner, and design changes (see "Review: design changes"). |
+| `notFixed` | Not fixed | Confirmed findings that the run did not fix, also those that the fixer left for the owner, design changes (see "Review: design changes"), and the findings that a stop kept before a review round checked them. |
 | `disputed` | Disputed | Findings that the verifier dismissed and whose dismissal stands, with the verifier's reason. |
 | `followUps` | Follow-ups | Findings below the run's autofix level. |
 
 Each entry has `id`, `step`, `severity`, `reviewer`, `path`, `line` and `text`. A disputed entry also has `reason`: the
 verifier's reason. A not-fixed entry whose fix the core reverted also has `reason`: the check that the fix failed (see
 "Review: a fix that fails its checks"). A not-fixed entry that the fixer left for the owner has `reason`
-`needs-owner: <detail>` (see "Review: fixes"). A not-fixed design change has `reason` `design-change: <verifier reason>`, or
+`needs-owner: <detail>` (see "Review: fixes"). A not-fixed entry that a stop kept, because no review round checked it,
+has `reason` `stopped: the run stopped before a review round checked this finding` (§7.1, "Stop a run:
+`adlc-next stop`"). A not-fixed design change has `reason` `design-change: <verifier reason>`, or
 `design-change witness not accepted: <problem>`. Each design change has `designChange: true`. Only a design change
 with an accepted witness also has `decision`, with `approved`, `observed`, `remedy` and `consequence`. An entry whose
 finding has a risk kind also has `risk` (see "Review: duplicate findings"). In each group, `review` comes first, then
@@ -8776,6 +8778,8 @@ pin, the effort, and any family advice.
 - It looks for `setup.tools` under the root. With `setup.packageFile`, a tool in any folder below the root that holds
   `packageFile` also counts. The scan skips hidden folders and `setup.dependencies`, follows no link, and stops at depth
   4 and at 2,000 folders.
+- A missing tool that a `setup.bins` entry finds in a folder counts, by the same rule as the checks (§11.1, "Tool
+  setup").
 - When a tool is missing and a nested package declares the pack's detection dependency (§11.1, `init`), the fix names
   that folder and says to install there, not at the root.
 - It resolves the programs of `syntaxCheck` and of the shipped command-based static checks.
@@ -10440,8 +10444,10 @@ Rules for a hand-off from a branch with an open run:
   and send the message after the line `Message:` as the first message. When the agent cannot create the session, it
   gives the owner the open command.
 - The message for the new session starts with the request, word for word. Then come a blank line, a line `---`, the
-  setup lines of a fresh start, if any, and the call line `Call adlc_next with action start. The request is all the
-  text above the last line ---, word for word.` The request is the text above the last line that is exactly `---`, so a
+  setup lines of a fresh start, if any, the install line and the call line `Call adlc_next with action start. The
+  request is all the text above the last line ---, word for word.` The install line advises the agent to install the
+  project's dependencies in the new worktree before `start`, so that files that the install writes exist before the
+  run starts. The core does not check that the agent did this. The request is the text above the last line that is exactly `---`, so a
   `---` line inside the request stays part of it. The files of a hand-off, if any, are part of the request (below).
   A text for the agent ends with `Message:`, a blank line and the message, and its steps say to act on the message
   after the line `Message:`. A text with no request ends with "Ask the owner for the next request." and has no
@@ -11545,10 +11551,31 @@ With `--json`, the reply is:
   guard them.
 - `notice` says that stopping keeps the commits and the run folder. It says that stopping removes nothing and
   certifies nothing.
-- When the run's branch holds the run folder `.adlc/changes/<run>/`, `notice` names the `confirm` kind
-  `remove-stopped-run` (§7.2, "Stopped-run folders from chat") with the run id. It says that the folder keeps a check
-  that accepts one run folder failing, and that a new run cannot check the earlier commits while the folder is in the
-  branch. When the branch holds no run folder, `notice` says nothing about the folder.
+- When the run's branch holds the run folder `.adlc/changes/<run>/`, `notice` says what the pull request check does
+  with the folder. It reads the gate mode of the run's trusted base (§10):
+
+  | Gate mode | What `notice` says |
+  |---|---|
+  | `enforce` | The check accepts only one run folder, so it fails while the folder is in the branch. |
+  | `warn` or `off` | The check reports the folder and does not fail. |
+  | The core cannot read it | Both: the check fails in enforce mode, and reports and does not fail in warn or off mode. |
+
+- `notice` then says that a new run cannot check the earlier commits while the folder is in the branch. It names the
+  two removal routes, which are the same in the `retroactive-stopped-run` refusal (§7.2, "Retroactive mode: entry
+  refusals") and in the `confirmation-kind` refusal of relayed words for `remove-stopped-run` (§7.2, "Stopped-run
+  folders from chat"):
+  1. In a session that can show the core's page: the `confirm` kind `remove-stopped-run` with the run id.
+  2. In a session that cannot show the page: the owner's own commit, `git rm -r -- <folder>`, then
+     `git commit -m "chore: remove stopped run <run>" -- <folder>`.
+- When the branch holds no run folder, `notice` says nothing about the folder.
+- `keptFindings` is present when reviewers returned findings before the stop that no review round checked: the
+  answers of a pre-review that `review` has not read (§6, "`mutation`: pre-review"), and the findings of an open
+  `review` or `second-opinion` round that have no stable id. The core keeps each one as a not-fixed finding (§6,
+  "Review: findings the run does not fix"). `keptFindings` is `{"count":n,"file":"…","record":"…"}`. `file` is the
+  file in the run's state folder that keeps them, `stopped-findings.json`. `record` is the run record that lists them
+  under `followUps`, and is present only when the run's branch holds the run folder. `notice` gives the count and the
+  same place. A pre-review answer counts only when it passes the checks of a round-1 answer, other than the proof of
+  its call.
 - The step packet of a stopped run says the same about the folder, so every stop route names it: an answer `stop`
   and a policy stop too.
 - `restoredMutant` names the file that stop restored from the mutant journal. It is absent when stop restored no file.
@@ -13293,6 +13320,9 @@ otherwise write by hand.
 - `params` holds only `run`, a run id. Any other field refuses `bad-request`, so the agent cannot name a path.
 - Only a top-level chat can ask, and only the chat that asked can click. The relay path does not accept this kind.
   Away answers must be off, and eval runs and eval processes refuse.
+- Relayed words for this kind refuse `confirmation-kind`. A session that relays words may show no page, so the next
+  action names both removal routes of the stop notice (§7.1, "Stop a run: `adlc-next stop`"). It names the run's
+  folder in the two commands of the owner's own commit when the core can read the run in `params.run`.
 - The request checks the requesting checkout. It refuses `stopped-run-folder` before a page unless all of these hold:
   the run's state is readable and stopped, the branch has one merge-base with origin's default branch, a commit since
   that merge-base adds or changes the run's `ticket.json`, and HEAD holds the folder `.adlc/changes/<run>/`. A
@@ -13925,6 +13955,8 @@ Follow-ups in the record:
   the finding has a risk kind. A design
   change also has `reason` and, when its witness was accepted, `decision` (§6, "Review: design changes"). `line` is the
   line that the reviewers saw, not a line at the certified commit.
+- At a stop, the list also holds the findings that reviewers returned before the stop and that no review round
+  checked (§7.1, "Stop a run: `adlc-next stop`").
 - The core refreshes the list from its review records each time it writes the record. At a finish, it leaves out the
   findings that the run's pending feedback round picked, as that round's certificate does. So the committed record
   names only the findings that are still open at the certified commit.
@@ -14929,9 +14961,10 @@ The next actions marked "See below" are:
 - `retroactive-on-default-branch`: "Move them to a branch with `git switch -c <name>`, then call start again."
   `<name>` is the [worktree name](#new-work-in-a-worktree) of the newest commit's subject, such as `abc-12-export-rows`.
   It stays `<name>` when the subject gives none. The core never creates the branch.
-- `retroactive-stopped-run`: ask the owner to remove that run folder. The next action names `confirm` kind
-  `remove-stopped-run` with the run id ([stopped-run folders from chat](#stopped-run-folders-from-chat)). Without
-  the page, it names the commit by hand:
+- `retroactive-stopped-run`: ask the owner to remove that run folder. The next action names the two removal routes
+  of the stop notice (§7.1, "Stop a run: `adlc-next stop`"): `confirm` kind `remove-stopped-run` with the run id in a
+  session that can show the page ([stopped-run folders from chat](#stopped-run-folders-from-chat)), and in a session
+  that cannot, the owner's own commit:
   `git rm -r -- <folder>`, then `git commit -m "chore: remove stopped run <run>" -- <folder>`. Then call `start`
   again to check every commit since the merge-base.
 - `retroactive-has-ticket`: resume that run, or remove its folder in a commit.
@@ -16004,8 +16037,8 @@ A **refusal** always names the next action and its audience:
 - When the agent cannot finish a step after planning without an owner decision or action, it calls `done` with a short
   blocker report in `reason`, instead of asking the owner itself. The builder briefs say this too.
 - Before the agent reports a blocker, it tries each fix that the step allows. A fix to local, untracked tool setup,
-  such as `node_modules`, links or caches, is allowed. A change to a tracked file outside the step's write list is not.
-  The builder briefs and the setup refusals say this.
+  such as installed packages, links or caches, is allowed. A change to a tracked file outside the step's write list is
+  not. The builder briefs and the setup refusals say this.
 - The report holds, in this order:
   - What stopped the run, in one sentence.
   - What the agent tried.
@@ -16897,6 +16930,7 @@ driver named by clone config. Clone config includes included files and worktree 
 | Clean check | [`statements.rs`](../crates/adlc-core/src/statements.rs) | The working-tree status before a statement |
 | Ignore baseline | [`ignore_baseline.rs`](../crates/adlc-core/src/ignore_baseline.rs) | Files that ignore rules hide |
 | Ignore files written after start | [`tool_ignore.rs`](../crates/adlc-core/src/tool_ignore.rs) | New untracked ignore files and the files they hide |
+| Folders that tools own | [`ignore_baseline.rs`](../crates/adlc-evidence/src/ignore_baseline.rs) | Untracked ignore files that hide their whole folder, and the tracked files in that folder |
 | Signal diff | [`diff.rs`](../crates/adlc-signals/src/diff.rs) | The change since the run base |
 | Evidence readers | [`git.rs`](../crates/adlc-evidence/src/git.rs), [`flagged.rs`](../crates/adlc-evidence/src/flagged.rs) | Untracked files and flagged paths |
 | Review snapshot | [`snapshot.rs`](../crates/adlc-review/src/snapshot.rs) | All working-tree files, through `git add -A` into a temporary index |
@@ -22444,8 +22478,9 @@ What counts as a change:
 - Files under `.adlc/changes/<run>/` are not exempt.
 - Only committed `.gitignore` files in the superproject exempt ignored files from changes.
 - Clone-local `.git/info/exclude`, `core.excludesFile`, `core.ignoreCase` and untracked `.gitignore` files cannot exempt
-  changes. The ignore baseline below is the only exception: it exempts files that existed at `start`, or that the owner
-  accepted later, while their bytes stay the same.
+  changes. There are two exceptions. The ignore baseline below exempts files that existed at `start`, or that the
+  owner accepted later, while their bytes stay the same. A [folder that a tool owns](#folders-that-tools-own) never
+  counts.
 - An untracked `.gitignore` in a non-ignored directory is itself a change, even when it ignores itself.
 - When the only changes are new untracked ignore files outside the step's write list, the core asks the owner. See
   [ignore files written after start](#ignore-files-written-after-start).
@@ -22505,6 +22540,8 @@ Rules:
 - After `start`, the core does not read clone-local sources again. A file that is new after `start` counts, even when a
   clone-local rule hides it.
 - Files and nested repositories under `.adlc/changes/` are never saved.
+- A [folder that a tool owns](#folders-that-tools-own) is not saved. A change inside it does not count, also in a run
+  whose baseline saved the folder.
 - A nested repository that only a clone-local source hides is saved, with a hash of its kind, its `.git` entry and its
   HEAD commit.
 - A nested repository that nothing hides is still a change. At `start`, the refusal asks the owner to relocate nested
@@ -22540,10 +22577,34 @@ Limits of one baseline read:
   file cannot read it, so it uses the strict rule.
 - Submodules keep the strict rule.
 
+#### Folders that tools own
+
+Many tools write a folder that holds a `.gitignore` with the rule `*`, so the folder ignores itself. Examples are a hook
+manager's `.husky/_/`, a virtual environment's `.venv/` and test caches such as `.pytest_cache/`. Such a folder is
+**tool-owned** when all of these hold:
+
+- it holds an untracked `.gitignore` that ignores the whole folder, the `.gitignore` included;
+- git tracks no file in the folder;
+- it is not the repository root and not under `.adlc/changes/`.
+
+A `.gitignore` ignores the whole folder when it is a regular file of at most 4 KiB, has a rule `*`, `/*`, `**` or
+`/**`, and has no negation rule (`!`). Other forms keep the strict rule.
+
+Rules:
+
+- The clean check and the signal diffs do not count a tool-owned folder or the files in it. This holds whether the
+  folder appeared before or after `start`, and whether its files change later.
+- Only the top-level repository has tool-owned folders. Submodules keep the strict rule.
+- The reply of the first request that drops a tool-owned folder has a `notice` that names it. The run folder keeps the
+  list as `tool-owned.json`, and the run report lists the folders under "Folders that tools own".
+- A tracked `.gitignore`, and a new `.gitignore` that does not ignore its whole folder, keep the strict rule. A new
+  `.gitignore` in a folder with tracked files keeps it too.
+
 #### Ignore files written after start
 
-A tool can write a self-ignoring ignore file after `start`, for example a hook manager during a package install. The
-baseline does not hold it, so it counts as a change. The core asks the owner about it instead of the agent.
+A tool can write a self-ignoring ignore file after `start`, for example a hook manager during a package install. When
+its folder is [tool-owned](#folders-that-tools-own), it does not count. Otherwise the baseline does not hold it, so it
+counts as a change, and the core asks the owner about it instead of the agent.
 
 The core asks when all of these hold at `done`:
 
@@ -22564,8 +22625,12 @@ Then `done` refuses `uncommitted-changes`, adds no try, and opens a handover wit
 After `accept`, the accepted files follow the baseline rules above: a changed accepted file, or a new or changed file
 that it hides, counts.
 
-Known limit: any file that exists before `start` and that an ignore file or a clone-local source hides passes. This
-includes a file or a rule that an agent wrote before the run began.
+Known limits:
+
+- Any file that exists before `start` and that an ignore file or a clone-local source hides passes. This includes a
+  file or a rule that an agent wrote before the run began.
+- A tool-owned folder can hold any content, also content that an agent wrote. Committed code that needs a file from it
+  fails in CI, because the file is not in the commit.
 
 #### Git settings for the clean check
 
@@ -26232,7 +26297,7 @@ cover replacements for `test.command` or mutation commands.
 
 #### Tool setup
 
-A pack may supply `setup: {tools, missing, fix, packageFile}`, and also `setup.dependencies`:
+A pack may supply `setup: {tools, missing, fix, packageFile}`, and also `setup.dependencies` and `setup.bins`:
 
 | Field | Meaning |
 |---|---|
@@ -26241,6 +26306,7 @@ A pack may supply `setup: {tools, missing, fix, packageFile}`, and also `setup.d
 | `fix` | How the reader installs the tools. |
 | `packageFile` | Optional. The file name that marks a package folder, such as `package.json`. |
 | `dependencies` | Optional; needs `packageFile`. The folder name next to `packageFile` that holds the installed dependencies, such as `node_modules`. `base-proof` copies it into each base export (§6). |
+| `bins` | Optional. A list of `{tool, manifest, name}`. Each entry says where the core finds `tool`, a path of `tools`, when a package installs it under another file name. `manifest` is the package file, relative to the same folder as `tool`. `name` is the name of the entry in its `bin` field. |
 
 At `static-checks` and during mutation `syntaxCheck`, the core checks shipped commands before they run. When a word
 of a shipped command is a missing tool, the core refuses as `setup`. The core does not preflight repository
@@ -26262,6 +26328,26 @@ folder holds it, the nearest package is the repository root.
    A shipped static check runs the same way.
 4. When no folder holds the tools, the core refuses as `setup`. The message names the file and its nearest package.
    The next action names the nearest package as the folder for the install.
+
+**Tools under another file name.** A package can install a tool under another file name, for example through a
+package alias. When `tool` is missing in a folder and a `setup.bins` entry is for it, the core reads the `bin` field
+of `manifest` in that folder:
+
+1. A `bin` object maps names to paths. A `bin` string is one entry, named after the package's `name` without its
+   scope.
+2. The core uses the entry named `name`. Without one, it uses the only entry whose name starts with `name`.
+3. The path must be relative, with no `..` part, `\`, `:`, quote or space. It must name a regular file inside the
+   folder of `manifest`, also after links are resolved.
+4. The core puts that file in the command in place of `tool`, and the command runs as before. The reply names the
+   file in a `notice`, once per run.
+
+When `manifest` is missing, has no `bin` field, has no matching entry, has more than one entry that starts with `name`,
+or names a path that breaks rule 3, the tool is missing. The `setup` refusal then names the reason. The core never reads
+the package manager's folder of links, such as `node_modules/.bin`, so a second installed version of the tool cannot
+take the place of the first.
+
+The rule applies wherever the core finds a tool: the root preflight, the nested package rule, mutation `syntaxCheck`,
+the type check of the switched build (§6, "Mutation: switched build") and `doctor`.
 
 The core scans the output of failing commands for missing tools. The scan covers:
 

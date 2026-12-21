@@ -334,6 +334,11 @@ pub(crate) fn adopt(
     })
 }
 
+/// The answer that reviewer `id` wrote to the drop folder, when it is a plain file.
+pub(crate) fn answer(meta: &Meta, id: &str) -> Option<Vec<u8>> {
+    read_limited(&meta.drop.join(answer_name(id)))
+}
+
 /// The bytes of a file, up to one byte over the answer limit, so the caller can refuse a
 /// longer answer. `None` when the path is not a plain file.
 fn read_limited(path: &Path) -> Option<Vec<u8>> {

@@ -349,7 +349,8 @@ pub fn save_kind(dir: &Path, state: &State, kind: crate::step::Kind) -> Result<(
     write(dir, &kind.file(".json"), state)
 }
 /// The findings that `review` and then `second-opinion` do not fix, each with its step id,
-/// from the core's saved review states. A missing or unreadable state gives none.
+/// from the core's saved review states and the findings that a stop kept
+/// ([`crate::stopped`]). A missing or unreadable state gives none.
 pub fn unfixed(dir: &Path) -> Vec<(&'static str, Unfixed)> {
     [crate::step::Kind::Review, crate::step::Kind::SecondOpinion]
         .into_iter()
@@ -362,6 +363,7 @@ pub fn unfixed(dir: &Path) -> Vec<(&'static str, Unfixed)> {
                     state.unfixed
                 })
                 .unwrap_or_default();
+            entries.extend(crate::stopped::entries(dir, kind));
             entries.sort_by_key(|entry| entry.group);
             entries.into_iter().map(move |entry| (kind.id(), entry))
         })

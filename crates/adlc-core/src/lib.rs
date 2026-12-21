@@ -174,4 +174,5 @@ pub mod eval;
 pub mod saved_names;
 pub mod signals;
 mod test_command;
+mod tool_bins;
 mod tool_ignore;

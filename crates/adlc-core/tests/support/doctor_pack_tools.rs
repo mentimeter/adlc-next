@@ -173,11 +173,48 @@ fn doctor_pack_tools_accepts_a_nested_package_and_names_it_when_missing() {
     );
     assert!(lines[0].contains("`pkg`"), "{lines:?}");
     assert!(lines[0].contains("not at the root"), "{lines:?}");
-    write("pkg/node_modules/typescript/bin/tsc", "");
-    assert_eq!(
-        pack_tools(&top, std::path::Path::is_file, |_| true).unwrap(),
-        ["pack-tools typescript: ok"]
-    );
+    // (case, the `bin` field of the installed package, its files, ok)
+    let installs: [(&str, &str, &[&str], bool); 5] = [
+        ("tsc", r#"{"tsc":"bin/tsc"}"#, &["bin/tsc"], true),
+        (
+            "a single tsc6",
+            r#"{"tsc6":"bin/tsc6"}"#,
+            &["bin/tsc6"],
+            true,
+        ),
+        (
+            "two tsc entries",
+            r#"{"tsc6":"bin/tsc6","tsc7":"bin/tsc7"}"#,
+            &["bin/tsc6", "bin/tsc7"],
+            false,
+        ),
+        (
+            "a path out of the package",
+            r#"{"tsc6":"../tsc6"}"#,
+            &[],
+            false,
+        ),
+        ("no package file", "", &["bin/tsc6"], false),
+    ];
+    for (case, bin, files, ok) in installs {
+        let package = top.join("pkg/node_modules/typescript");
+        let _ = std::fs::remove_dir_all(&package);
+        if !bin.is_empty() {
+            write(
+                "pkg/node_modules/typescript/package.json",
+                &format!(r#"{{"name":"@example/typescript6","bin":{bin}}}"#),
+            );
+        }
+        for file in files {
+            write(&format!("pkg/node_modules/typescript/{file}"), "");
+        }
+        let lines = pack_tools(&top, std::path::Path::is_file, |_| true).unwrap();
+        assert_eq!(
+            lines == ["pack-tools typescript: ok"],
+            ok,
+            "{case}: {lines:?}"
+        );
+    }
 }
 
 #[test]
