@@ -1676,6 +1676,10 @@ impl Engine {
             crate::next_step::prune_shown(&mut st, &answered);
             crate::next_step::mark_shown(&mut st, &session, &mut reply);
         }
+        if matches!(op, "next" | "done" | "answer" | "status") {
+            let relay_size = op != "status" && !subagent_caller && !continuing_work_subagent;
+            super::size_notice::update(&repo.top, &dir, &mut st, &mut reply, relay_size)?;
+        }
         notifications.persist(&repo, &dir, &mut st, req, &mut reply, adopted)?;
         if !uncertain_io
             && !reply["refusal"]["code"]

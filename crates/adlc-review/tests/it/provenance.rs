@@ -318,6 +318,7 @@ fn a_reopened_round_adds_the_reviewers_that_its_diff_chooses() {
     let mut ctx = context(&repo, &config, None);
     // Round 1 has only the `tests` reviewer, and it passes.
     ctx.reviewers = vec!["tests".into()];
+    ctx.signals.clear();
     let reopen =
         |ctx: &Context| step::advance_with_tests(ctx, Kind::Review, true, &|_, _| Ok(())).unwrap();
     assert_eq!(reopen(&ctx), Action::Continue);
@@ -341,6 +342,110 @@ fn a_reopened_round_adds_the_reviewers_that_its_diff_chooses() {
     )
     .unwrap();
     assert!(docs.is_empty(), "{docs:?}");
+
+    // The reopened round and the initial signal choice use the same wide-change result.
+    for (name, files, root_manifest, lower_limit, wide) in [
+        ("file boundary", 20, false, false, false),
+        ("file limit", 21, false, false, true),
+        ("deep file limit", 41, false, false, true),
+        ("lower limit", 2, false, true, true),
+        ("docs excluded", 21, false, false, false),
+        ("root manifest", 4, true, false, false),
+        ("four modules", 4, false, false, true),
+        ("changed lines", 1, false, false, true),
+    ] {
+        let repo = Repo::default();
+        if root_manifest {
+            repo.write("package.json", "{}\n");
+        }
+        if lower_limit {
+            repo.write(
+                ".adlc/config.json",
+                r#"{"signals":{"wide-change":{"files":1}}}"#,
+            );
+        }
+        support::git(&repo.top, &["add", "."]);
+        if root_manifest || lower_limit {
+            support::git(
+                &repo.top,
+                &[
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "-qm",
+                    "Wide settings",
+                ],
+            );
+        }
+        let base = support::git(&repo.top, &["rev-parse", "HEAD"]);
+        for n in 0..files {
+            let path = if name == "docs excluded" {
+                format!("docs/d{n}.md")
+            } else if root_manifest || name == "four modules" {
+                format!("module{n}/file.rs")
+            } else {
+                format!("src/file{n}.rs")
+            };
+            let content = if name == "changed lines" {
+                "line\n".repeat(1001)
+            } else {
+                "line\n".into()
+            };
+            repo.write(&path, &content);
+        }
+        support::git(&repo.top, &["add", "."]);
+        support::git(
+            &repo.top,
+            &["-c", "commit.gpgsign=false", "commit", "-qm", "Wide change"],
+        );
+        let head = support::git(&repo.top, &["rev-parse", "HEAD"]);
+        let mut diff = adlc_signals::diff_between(&repo.top, &base, &head).unwrap();
+        adlc_signals::mark_generated(&repo.top, &base, &mut diff);
+        let manifests = adlc_signals::manifests(&repo.top, &base, &diff);
+        let config = std::fs::read_to_string(repo.top.join(".adlc/config.json")).unwrap();
+        let rules = adlc_signals::RepoRules::from_config_json(Some(&config)).unwrap();
+        let packs = adlc_packs::manifest::builtin().unwrap();
+        let signals = adlc_signals::wide_signals(
+            &diff,
+            &rules,
+            &|path| packs.iter().any(|pack| pack.is_test(path)),
+            manifests.as_ref(),
+        );
+        assert_eq!(
+            signals
+                .iter()
+                .any(|signal| signal.id.as_str() == "wide-change"),
+            wide,
+            "{name}"
+        );
+        assert_eq!(
+            signals
+                .iter()
+                .any(|signal| signal.id.as_str() == "wide-change-deep"),
+            name == "deep file limit",
+            "{name}"
+        );
+        let ids = adlc_review::choose::for_fix(&repo.top, &base, &base, &head, &head).unwrap();
+        assert_eq!(
+            ids.iter().any(|id| id == "spec-diff"),
+            wide,
+            "{name}: {ids:?}"
+        );
+        let reply = adlc_review::choose::reply(&json!({
+            "id": name,
+            "paths": diff.files.iter().map(|file| &file.path).collect::<Vec<_>>(),
+            "signals": signals.iter().map(|signal| signal.id.as_str()).collect::<Vec<_>>(),
+        }));
+        assert_eq!(
+            reply["reviewers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|id| id == "spec-diff"),
+            wide,
+            "{name}: {reply}"
+        );
+    }
 }
 
 /// Write one verdict for each finding of the round: `confirmed` for the finding on `line`

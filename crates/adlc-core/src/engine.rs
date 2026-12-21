@@ -28,6 +28,7 @@ mod notifier;
 mod packet;
 mod remote;
 mod session_titles;
+pub(crate) mod size_notice;
 mod start;
 use start::lock_start;
 

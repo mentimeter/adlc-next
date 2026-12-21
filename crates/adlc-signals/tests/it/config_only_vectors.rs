@@ -47,6 +47,7 @@ fn config_only_vectors_pass() {
             base_links: vec![],
             base_rule_imports: vec![],
             base_paths: None,
+            generated_rename_sources: Default::default(),
             files: case
                 .get("files")
                 .as_array()

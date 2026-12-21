@@ -43,6 +43,33 @@ fn good_tickets_validate() {
             file.display()
         );
     }
+    let original: Value =
+        serde_json::from_str(include_str!("../fixtures/tickets/good/basic.json")).unwrap();
+    for (size, schema_valid, reader_valid) in [
+        ("quick", true, true),
+        ("light", true, true),
+        ("full", true, true),
+        ("deep", true, true),
+        ("small", false, true),
+        ("minimal", false, true),
+        ("bounded", false, true),
+        ("standard", false, true),
+        ("unknown", false, false),
+    ] {
+        let mut ticket = original.clone();
+        ticket["size"] = serde_json::json!(size);
+        assert_eq!(
+            schema::ticket().validate(&ticket).is_empty(),
+            schema_valid,
+            "{size}"
+        );
+        let bytes = serde_json::to_vec(&ticket).unwrap();
+        let read = adlc_ticket::ticket::from_bytes(&bytes, ticket["id"].as_str().unwrap());
+        assert_eq!(read.is_ok(), reader_valid, "{size}");
+        if reader_valid {
+            assert_eq!(read.unwrap(), ticket, "{size}");
+        }
+    }
 }
 #[test]
 fn bad_tickets_fail_at_their_pointer() {

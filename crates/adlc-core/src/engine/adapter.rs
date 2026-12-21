@@ -3086,7 +3086,7 @@ mod done_running_tests {
                 dir.join("signals.json"),
                 json!({
                     "base":null, "signals":[], "steps":["build","review","build"],
-                    "notRun":[], "reviewers":[], "size":"small",
+                    "notRun":[], "reviewers":[], "size":"quick",
                 })
                 .to_string(),
             )

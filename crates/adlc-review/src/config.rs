@@ -139,11 +139,23 @@ pub fn parse(value: &Value) -> Result<Settings> {
         .ok_or_else(|| invalid("review.reviewers", "Use an object"))?;
     for (id, rules) in reviewers {
         let key = format!("review.reviewers.{id}");
+        if id == "spec-diff"
+            && let Some(field) = rules.as_object().and_then(|rules| {
+                rules
+                    .keys()
+                    .find(|field| matches!(field.as_str(), "files" | "modules"))
+            })
+        {
+            return Err(invalid(
+                &format!("{key}.{field}"),
+                "Move this limit to signals.wide-change",
+            ));
+        }
         let when = crate::reviewers::all()
             .iter()
             .find(|s| s.id == *id)
             .and_then(|s| s.when.as_ref())
-            .ok_or_else(|| invalid(&key, "Use a reviewer with path or size rules"))?;
+            .ok_or_else(|| invalid(&key, "Use a reviewer with path rules"))?;
         let rules = rules
             .as_object()
             .ok_or_else(|| invalid(&key, "Use an object"))?;

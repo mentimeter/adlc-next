@@ -92,7 +92,7 @@ fn planner_cannot_add_change_or_remove_retroactive() {
                 &path,
                 &baseline["signals"],
                 &steps,
-                "standard",
+                "full",
                 true,
                 Some(&baseline),
                 None,

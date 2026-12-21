@@ -1603,7 +1603,10 @@ fn express_eligible(
     let Ok(plan) = check_plan_and_answers(repo, st) else {
         return Ok(None);
     };
-    if plan.ticket["size"] != "standard"
+    if plan.ticket["size"]
+        .as_str()
+        .and_then(adlc_ticket::canonical_size)
+        != Some("full")
         || plan.ticket["signals"]
             .as_array()
             .into_iter()
@@ -1627,6 +1630,14 @@ fn express_eligible(
     Ok(Some(covered))
 }
 
+fn size_needs_person(repo: &Repo, st: &state::RunState) -> Result<bool, Refusal> {
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    Ok(crate::signals::load(&dir)?.is_some_and(|run| {
+        adlc_signals::steps::size_requirements(&run.derived.size)
+            .is_none_or(|requirements| requirements.steps.contains(&"plan-approval"))
+    }))
+}
+
 /// Engine-only settlement of a newly opened approval, under the run lock.
 pub(crate) fn approve_express(
     repo: &Repo,
@@ -1636,7 +1647,7 @@ pub(crate) fn approve_express(
     let [question] = st.questions.as_slice() else {
         return Ok(false);
     };
-    if st.eval || !question.id.starts_with("approval-") {
+    if st.eval || !question.id.starts_with("approval-") || size_needs_person(repo, st)? {
         return Ok(false);
     }
     let Ok(settings) = crate::settings::Settings::load() else {
@@ -1730,7 +1741,7 @@ pub(crate) fn policy_approvable(
     table: &crate::steps::StepTable,
     policy: &crate::human_gates::Policy,
 ) -> Result<Option<(Covered, Vec<String>)>, Refusal> {
-    if st.retroactive.is_some() {
+    if st.retroactive.is_some() || size_needs_person(repo, st)? {
         return Ok(None);
     }
     let Some((covered, gates, signals)) = approvable_plan(repo, st, table)? else {
@@ -1759,7 +1770,7 @@ pub(crate) fn github_approvable(
     st: &state::RunState,
     table: &crate::steps::StepTable,
 ) -> Result<Option<Covered>, Refusal> {
-    if st.retroactive.is_none() {
+    if st.retroactive.is_none() || size_needs_person(repo, st)? {
         return Ok(None);
     }
     let Some((covered, gates, _)) = approvable_plan(repo, st, table)? else {
@@ -2164,13 +2175,24 @@ mod express_tests {
 
     #[test]
     fn size_must_be_standard() {
-        for size in ["small", "deep"] {
+        for (size, eligible) in [
+            ("quick", false),
+            ("small", false),
+            ("minimal", false),
+            ("light", false),
+            ("bounded", false),
+            ("full", true),
+            ("standard", true),
+            ("deep", false),
+        ] {
             let (_scratch, repo, st, settings) = fixture(|ticket, _| ticket["size"] = json!(size));
             assert!(check_plan_and_answers(&repo, &st).is_ok());
-            assert!(
+            assert_eq!(
                 express_eligible(&repo, &st, &settings, &[])
                     .unwrap()
-                    .is_none()
+                    .is_some(),
+                eligible,
+                "{size}",
             );
         }
     }

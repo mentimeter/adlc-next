@@ -88,8 +88,8 @@ The core refuses a plan that has a "Done when" line without a check.
 
 A **step** is one unit of work that the core gives to the agent. The core checks each step before the next one.
 
-A **signal** is a fact about the change that adds steps. There are no fixed modes or tiers.
-A change gets exactly the steps that its signals need.
+A **signal** is a fact about the change that adds steps. A change gets the steps that its signals and run level need,
+not a fixed workflow for every change.
 
 - The core finds signals in the request, in the plan, and in the diff after each build.
 - Rules come first: file paths, file types and the diff. A small AI judgment decides what rules cannot.
@@ -99,13 +99,15 @@ Some examples:
 
 | Signal | Raised when | Adds |
 |---|---|---|
-| `behavior-change` | The change alters what the code does. When only the request text raised it, the planner can retract it, and the diff after `build` decides again. | Failing tests first, mutation testing, correctness and test reviewers. |
+| `behavior-change` | The change alters what the code does. When only the request text raised it, the planner can retract it, and the diff after `build` decides again. | A premortem, failing tests first, mutation and correctness and test reviewers. A light change skips the premortem and failing tests first unless another requirement adds them. |
 | `sensitive-code` | The change touches security-related code. | Security review, plan approval, a second opinion. |
 | `trust-root-change` | The change touches CI, agent instructions or other files that control the process. | Plan approval, a second opinion. |
 | `instruction-change` | The change only adds instruction lines that pass fixed checks. | Plan approval, without a second opinion for this signal. |
 | `ownership-change` | The change edits CODEOWNERS beyond lines for new paths. | Plan approval by a person. With no other trust-root file, no second opinion. |
 | `unclear-request` | The request is ambiguous. | Questions for the owner, plan approval. |
 | `retroactive` | The work is already on the branch, made without `adlc-next`. | Plan approval, a base proof instead of failing tests first, a review against the spec. |
+| `wide-change` | The counted diff has more than 500 lines, 20 files or 3 modules. A repository can lower these limits. | A review against the spec; the level is at least full. |
+| `wide-change-deep` | The counted diff has more than 2,000 lines or 40 files. It comes with `wide-change`. | A premortem; size is deep. |
 | `dependency-change` | Each changed file only moves dependency versions: a lockfile, a version in a manifest, a pnpm catalog or an override. | A lookup of known advisories. No plan and no failing test. |
 | `existing-test-change` | The change edits an existing test. | The `tests` reviewer. No plan and no failing test. |
 
@@ -126,6 +128,19 @@ These changes raise no `behavior-change`, so they also take the `minimal` path:
 
 The exact rules are in [the contract](contract.md#paths-that-change-no-behavior).
 
+A **light change** changes behavior without an owner-gated signal or `sensitive-code`, and has a qualifying planned
+scope. The built diff must confirm at most 50 counted lines in one module. Its ticket records that a failing test is not
+required, with the reason `light change`. Light and higher levels always get a security review. Full and deep runs also
+need a person's plan approval.
+
+A run's level only grows. When a light change grows after build, the core adds the higher level's requirements. If it
+adds `test-first`, the core uses the existing [rule for `test-first` after `build`](contract.md#test-first-after-build),
+which checks tests against the starting tree when the build changed production code.
+
+The wide-change count skips tests, docs and other non-production changes under the
+[no-behavior rules](contract.md#paths-that-change-no-behavior). It counts half the lines of a newly added file, rounded
+up. The [contract](contract.md#wide-change) gives the full counting rules.
+
 ### The main steps
 
 | Step | What the agent does | What the core checks |
@@ -139,7 +154,7 @@ The exact rules are in [the contract](contract.md#paths-that-change-no-behavior)
 | `static-checks` | Nothing. | The language pack's type checks and lint pass. |
 | `removal-check` | Deletes or rewrites tests of removed behavior. | No new test uses a removed name or file, unless it asserts that the behavior is gone. |
 | `advisory-check` | Nothing. | No dependency version that the change adds has a known critical or high advisory. |
-| `mutation` | Strengthens weak tests. | Every small deliberate bug in the changed lines makes a test fail, or the agent explains why it cannot. |
+| `mutation` | Strengthens weak tests. | When mutation is on, each selected deliberate bug in the changed lines makes a test fail, or the agent explains why it cannot. Mutation is off by default. A light run with no required test skips mutation after the preliminary checks. |
 | `review` | Dispatches reviewers and fixes confirmed findings. | A verifier confirms or dismisses each finding. |
 | `second-opinion` | Nothing. | A model from a different family reviews the change. |
 | `pull-request` | Writes the description by the repository's pull request template, and opens the pull request. | An open pull request exists at the certified commit, and its description keeps the template's headings and links the spec at a commit. |
@@ -269,8 +284,10 @@ The core runs every check itself and reads the exit code. The agent cannot repor
   At `build`, the core also asks a `vitest run` or `jest` command for results that name each test file. A test of `test-first`
   that did not run then refuses. See [the contract](contract.md#runner-results-at-build).
 - **Static checks.** Type checks and lint from the language pack, plus the built-in `adlc-lint` security rules.
-- **Mutation testing.** The core makes small changes to the changed lines, such as flipping a comparison.
-  A good test fails for each one. A surviving change means a test is too weak.
+- **Mutation testing.** When mutation is on, the core makes small changes to the changed lines, such as flipping a
+  comparison. A good test fails for each one. A surviving change means a test is too weak. Mutation is off by default;
+  the [off mode](contract.md#mutation-off) still runs its preliminary checks. A light run with no required test skips
+  mutation after those checks, even when mutation is on.
   The mutator uses [tree-sitter](https://tree-sitter.github.io) grammars, compiled to WebAssembly.
   They run sandboxed and give the same result on every platform.
   For Rust and TypeScript, the core writes all the changes once into a private copy of the source, each behind a

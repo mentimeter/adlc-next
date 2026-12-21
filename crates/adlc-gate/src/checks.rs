@@ -27,12 +27,50 @@ const VISUAL_CHECK: &str = "visual-check";
 /// steps that the ticket records. A run whose ticket records `build` planned, so it never needs a
 /// `minimal` statement, also when its signals derive none (contract §10). A run with a signal
 /// closes with a certificate, also when its signals keep the minimal path.
+#[cfg(test)]
 fn required_steps(
     signals: &SignalSet,
     ticket: &Value,
     existing: bool,
 ) -> Result<Vec<String>, Error> {
-    let mut required: Vec<_> = adlc_signals::steps::derive(signals, adlc_signals::steps::ORDER)
+    required_steps_for(signals, ticket, existing, false)
+}
+
+#[cfg(test)]
+fn required_steps_for(
+    signals: &SignalSet,
+    ticket: &Value,
+    existing: bool,
+    bounded: bool,
+) -> Result<Vec<String>, Error> {
+    required_steps_for_size(signals, ticket, existing, bounded, Some("quick"))
+}
+
+fn required_steps_for_size(
+    signals: &SignalSet,
+    ticket: &Value,
+    existing: bool,
+    bounded: bool,
+    size: Option<&str>,
+) -> Result<Vec<String>, Error> {
+    // This is necessary, not sufficient: `bounded` also comes from the trusted diff and history.
+    let bounded = bounded
+        && ticket["size"]
+            .as_str()
+            .and_then(adlc_ticket::canonical_size)
+            == Some("light")
+        && ticket["tests"]["required"] == false
+        && matches!(
+            ticket["tests"]["skipReason"].as_str(),
+            Some("light change" | "bounded change")
+        );
+    let derived = match size {
+        Some(size) => {
+            adlc_signals::steps::derive_at_least(signals, adlc_signals::steps::ORDER, bounded, size)
+        }
+        None => adlc_signals::steps::derive_legacy(signals, adlc_signals::steps::ORDER),
+    };
+    let mut required: Vec<_> = derived
         .steps
         .into_iter()
         .filter(|step| statement_kind(step) && !RECORDED_ONLY.contains(&step.as_str()))
@@ -200,12 +238,33 @@ fn approved_before(statement: &Statement, since: &str) -> bool {
         && statement.predicate.time.as_str() < since
 }
 
+fn parse_run_size(bytes: &[u8]) -> Option<String> {
+    let record: Value = serde_json::from_slice(bytes).ok()?;
+    let object = record.as_object()?;
+    let size = object.get("size")?.as_str()?;
+    if object.len() != 2 || object.get("schema")?.as_str()? != adlc_signals::steps::RUN_SIZE_SCHEMA
+    {
+        return None;
+    }
+    adlc_signals::steps::size_requirements(size).map(|requirements| requirements.size.to_owned())
+}
+
 /// The signals that the gate computes from the diff alone, without a model call.
 pub(crate) fn diff_signals(
     view: &git::View,
     diff: &adlc_signals::Diff,
     policy: &BasePolicy,
     is_test: &dyn Fn(&str) -> bool,
+) -> SignalSet {
+    diff_signals_for(view, diff, policy, is_test, false)
+}
+
+fn diff_signals_for(
+    view: &git::View,
+    diff: &adlc_signals::Diff,
+    policy: &BasePolicy,
+    is_test: &dyn Fn(&str) -> bool,
+    legacy: bool,
 ) -> SignalSet {
     let top = view.path.as_path();
     let rules = adlc_signals::diff_rules(diff, &policy.rules);
@@ -214,12 +273,21 @@ pub(crate) fn diff_signals(
     let manifests = git::merge_base(top, &view.base, &view.head)
         .ok()
         .and_then(|merge| adlc_signals::manifests(top, &merge, diff));
-    signals.merge(adlc_signals::wide_change(
-        diff,
-        &policy.rules,
-        is_test,
-        manifests.as_ref(),
-    ));
+    if legacy {
+        signals.merge(adlc_signals::legacy_wide_change(
+            diff,
+            &policy.rules,
+            is_test,
+            manifests.as_ref(),
+        ));
+    } else {
+        signals.merge(adlc_signals::wide_signals(
+            diff,
+            &policy.rules,
+            is_test,
+            manifests.as_ref(),
+        ));
+    }
     for unsure in rules.undecided {
         signals.merge([Signal {
             id: unsure.id,
@@ -228,6 +296,331 @@ pub(crate) fn diff_signals(
         }]);
     }
     signals
+}
+
+/// Read one exact path from a committed tree. Errors and malformed entries fail closed.
+fn scope_tree_mode(top: &Path, commit: &str, path: &str) -> Result<Option<String>, ()> {
+    let bytes = git::run(
+        top,
+        &[
+            "--literal-pathspecs",
+            "ls-tree",
+            "-z",
+            "--full-tree",
+            commit,
+            "--",
+            path,
+        ],
+        &[],
+    )
+    .map_err(|_| ())?;
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    let entry = bytes.strip_suffix(&[0]).ok_or(())?;
+    if entry.contains(&0) {
+        return Err(());
+    }
+    let tab = entry.iter().position(|byte| *byte == b'\t').ok_or(())?;
+    if &entry[tab + 1..] != path.as_bytes() {
+        return Err(());
+    }
+    let meta = std::str::from_utf8(&entry[..tab]).map_err(|_| ())?;
+    let mut parts = meta.split_whitespace();
+    let mode = parts.next().ok_or(())?;
+    let kind = parts.next().ok_or(())?;
+    let oid = parts.next().ok_or(())?;
+    if parts.next().is_some()
+        || oid.is_empty()
+        || !oid.bytes().all(|b| b.is_ascii_hexdigit())
+        || !matches!(
+            (mode, kind),
+            ("100644" | "100755" | "120000", "blob") | ("040000", "tree") | ("160000", "commit")
+        )
+    {
+        return Err(());
+    }
+    Ok(Some(mode.to_owned()))
+}
+
+/// The gate uses only committed trees, never checkout filesystem metadata.
+fn scope_tree_file(top: &Path, base: &str, head: &str, path: &str) -> bool {
+    let mut prefix = String::new();
+    let parts: Vec<_> = path.split('/').collect();
+    for (index, part) in parts.iter().enumerate() {
+        if !prefix.is_empty() {
+            prefix.push('/');
+        }
+        prefix.push_str(part);
+        let (Ok(before), Ok(after)) = (
+            scope_tree_mode(top, base, &prefix),
+            scope_tree_mode(top, head, &prefix),
+        ) else {
+            return false;
+        };
+        let parent = index + 1 < parts.len();
+        let valid = |mode: &str| {
+            if parent {
+                mode == "040000"
+            } else {
+                matches!(mode, "100644" | "100755")
+            }
+        };
+        if before.as_deref().is_some_and(|mode| !valid(mode))
+            || after.as_deref().is_some_and(|mode| !valid(mode))
+        {
+            return false;
+        }
+        if parent && before.is_none() && after.is_none() {
+            return false;
+        }
+    }
+    true
+}
+
+/// Derive gated signals from the committed plan with the trusted base's path rules.
+fn planned_scope_signals(
+    top: &Path,
+    base: &str,
+    head: &str,
+    ticket: &Value,
+    rules: &adlc_signals::RepoRules,
+) -> Result<Vec<(String, Signal)>, Error> {
+    let mut entries: Vec<String> = ticket["scope"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    for entry in &mut entries {
+        let path = entry.trim_start_matches("./");
+        if !path.is_empty()
+            && path != "."
+            && !path.starts_with('/')
+            && !path.split('/').any(|part| part == "..")
+            && !path.ends_with('/')
+            && !path.contains(['*', '?', '[', '{'])
+        {
+            let mode = scope_tree_mode(top, head, path).map_err(|()| {
+                error(
+                    "Cannot check the planned scope against the committed tree.",
+                    "Restore the commit history, then retry verify.",
+                )
+            })?;
+            if mode.as_deref() == Some("040000") {
+                entry.push('/');
+            }
+        }
+    }
+    let bytes = git::run(top, &["ls-tree", "-r", "-z", "--name-only", base], &[])?;
+    let tracked: Vec<String> = bytes
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| String::from_utf8_lossy(path).into_owned())
+        .collect();
+    Ok(adlc_signals::scope_path_signals(&entries, &tracked, rules)
+        .into_iter()
+        .filter(|(_, signal)| adlc_signals::steps::APPROVAL_RECORDED.contains(&signal.id))
+        .collect())
+}
+
+fn bounded_ticket_scope(
+    top: &Path,
+    base: &str,
+    head: &str,
+    ticket: &Value,
+    rules: &adlc_signals::RepoRules,
+    is_test: &dyn Fn(&str) -> bool,
+) -> bool {
+    let Some(entries) = ticket["scope"].as_array() else {
+        return false;
+    };
+    let Some(paths) = entries
+        .iter()
+        .map(|entry| {
+            entry
+                .as_str()
+                .map(|path| path.trim().trim_start_matches("./").to_owned())
+        })
+        .collect::<Option<Vec<_>>>()
+    else {
+        return false;
+    };
+    adlc_signals::steps::bounded_scope(
+        &paths,
+        rules,
+        is_test,
+        |diff| {
+            adlc_signals::mark_generated(top, base, diff);
+            adlc_signals::manifests(top, base, diff)
+        },
+        |path| scope_tree_file(top, base, head, path),
+    )
+}
+
+/// Resolve the base of each era from the signed move records, not the final merge base.
+fn historical_bases(
+    top: &Path,
+    head: &str,
+    base: &str,
+    reader: &dyn git::GitRead,
+    run: &str,
+    statements: &[Statement],
+) -> Option<Vec<String>> {
+    let mut moves = Vec::new();
+    for (index, statement) in statements.iter().enumerate() {
+        if statement.predicate.step != adlc_evidence::BASE_MOVE_STEP {
+            continue;
+        }
+        let bytes = evidence_blob(
+            reader,
+            top,
+            run,
+            statement,
+            adlc_evidence::BASE_MOVE_EVIDENCE,
+        )?;
+        let record: adlc_evidence::BaseMoveRecord = serde_json::from_slice(&bytes).ok()?;
+        if record.shape_problem().is_some()
+            || !matches!(statement.subject.as_slice(), [subject] if subject.digest.git_commit == record.to)
+            || git::resolve(top, &record.from).ok().as_deref() != Some(record.from.as_str())
+            || git::resolve(top, &record.to).ok().as_deref() != Some(record.to.as_str())
+            || !git::is_ancestor(top, &record.from, &record.to).ok()?
+            || !git::is_ancestor(top, &record.to, head).ok()?
+            || moves
+                .last()
+                .is_some_and(|(_, previous): &(usize, adlc_evidence::BaseMoveRecord)| {
+                    previous.to != record.from
+                })
+        {
+            return None;
+        }
+        moves.push((index, record));
+    }
+    let mut era = moves
+        .first()
+        .map_or(base, |(_, record)| record.from.as_str());
+    let mut bases = Vec::with_capacity(statements.len());
+    let mut moves = moves.iter().peekable();
+    for index in 0..statements.len() {
+        if moves.peek().is_some_and(|(boundary, _)| *boundary == index) {
+            era = moves.next()?.1.to.as_str();
+        }
+        bases.push(era.to_owned());
+    }
+    Some(bases)
+}
+
+/// Statements made after a build whose subjects can grow the run.
+fn bounded_history_step(step: &str) -> bool {
+    matches!(
+        step,
+        "build"
+            | "static-checks"
+            | "removal-check"
+            | "advisory-check"
+            | "visual-check"
+            | "mutation"
+            | "review"
+            | "second-opinion"
+            | "certificate"
+    )
+}
+
+/// A later smaller diff must not erase an earlier escalation.
+fn bounded_history(
+    top: &Path,
+    bases: &[String],
+    statements: &[Statement],
+    policy: &BasePolicy,
+    is_test: &dyn Fn(&str) -> bool,
+) -> bool {
+    statements
+        .iter()
+        .zip(bases)
+        .filter(|(s, _)| bounded_history_step(&s.predicate.step))
+        .all(|(statement, base)| {
+            let Some(commit) = statement
+                .subject
+                .iter()
+                .find(|subject| subject.name == "change")
+                .map(|subject| subject.digest.git_commit.as_str())
+            else {
+                return false;
+            };
+            let Ok(mut diff) = adlc_signals::diff_between(top, base, commit) else {
+                return false;
+            };
+            adlc_signals::mark_generated(top, base, &mut diff);
+            let manifests = adlc_signals::manifests(top, base, &diff);
+            let counts =
+                adlc_signals::wide_counts(&diff, &policy.rules, is_test, manifests.as_ref());
+            if counts.lines > adlc_signals::steps::BOUNDED_MAX_LINES
+                || counts.modules.is_none_or(|modules| modules > 1)
+                || !adlc_signals::wide_signals(&diff, &policy.rules, is_test, manifests.as_ref())
+                    .is_empty()
+            {
+                return false;
+            }
+            let outcome = adlc_signals::diff_rules(&diff, &policy.rules);
+            let mut historical = SignalSet::default();
+            historical.merge(outcome.raised);
+            historical.merge(outcome.undecided.into_iter().map(|signal| Signal {
+                id: signal.id,
+                from: Source::Diff,
+                reason: "Uncertain historical diff".into(),
+            }));
+            // Add behavior-change to test the gate properties even on a docs-only intermediate tree.
+            historical.merge([Signal {
+                id: SignalId::BehaviorChange,
+                from: Source::Diff,
+                reason: "Bounded check".into(),
+            }]);
+            adlc_signals::steps::bounded_signals(&historical)
+        })
+}
+
+/// Later smaller diffs cannot erase a deep requirement from a checked tree.
+fn historical_deep(
+    top: &Path,
+    bases: &[String],
+    statements: &[Statement],
+    policy: &BasePolicy,
+    is_test: &dyn Fn(&str) -> bool,
+) -> Option<bool> {
+    let mut deep = false;
+    for (statement, base) in statements
+        .iter()
+        .zip(bases)
+        .filter(|(s, _)| bounded_history_step(&s.predicate.step))
+    {
+        let commit = statement
+            .subject
+            .iter()
+            .find(|s| s.name == "change")?
+            .digest
+            .git_commit
+            .as_str();
+        let mut diff = adlc_signals::diff_between(top, base, commit).ok()?;
+        adlc_signals::mark_generated(top, base, &mut diff);
+        let manifests = adlc_signals::manifests(top, base, &diff);
+        let outcome = adlc_signals::diff_rules(&diff, &policy.rules);
+        let mut signals = SignalSet::default();
+        signals.merge(outcome.raised);
+        signals.merge(outcome.undecided.into_iter().map(|signal| Signal {
+            id: signal.id,
+            from: Source::Diff,
+            reason: "Uncertain historical diff".into(),
+        }));
+        signals.merge(adlc_signals::wide_signals(
+            &diff,
+            &policy.rules,
+            is_test,
+            manifests.as_ref(),
+        ));
+        deep |= adlc_signals::steps::derive(&signals, adlc_signals::steps::ORDER).size == "deep";
+    }
+    Some(deep)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -272,9 +665,36 @@ pub(crate) fn check(
             "Use supported statement kinds and regenerate the certificate, then retry verify.",
         ));
     }
+    let size_name = adlc_signals::steps::RUN_SIZE_EVIDENCE;
+    let size_present = statements.iter().any(|statement| {
+        statement
+            .predicate
+            .evidence
+            .iter()
+            .any(|entry| entry.name == size_name)
+    });
+    let recorded_size = statements
+        .iter()
+        .rev()
+        .find(|statement| adlc_evidence::closing(&statement.predicate.step))
+        .and_then(|statement| evidence_blob(reader, top, id, statement, size_name))
+        .and_then(|bytes| parse_run_size(&bytes));
     let packs = adlc_packs::manifest::builtin().map_err(|e| error(e.message, e.next))?;
     let is_test = |path: &str| packs.iter().any(|pack| pack.is_test(path));
-    let mut signals = diff_signals(view, diff, policy, &is_test);
+    let mut signals = diff_signals_for(view, diff, policy, &is_test, !size_present);
+    let merge = git::merge_base(top, &view.base, &view.head).ok();
+    let planned = if size_present {
+        let base = merge.as_deref().ok_or_else(|| {
+            error(
+                "Cannot check the planned scope without a merge base.",
+                "Restore the base history, then retry verify.",
+            )
+        })?;
+        planned_scope_signals(top, base, head, ticket, &policy.rules)?
+    } else {
+        Vec::new()
+    };
+    signals.merge(planned.iter().map(|(_, signal)| signal.clone()));
     // Test data of the base config freezes and grows as a test does (contract §6).
     let is_test = |path: &str| is_test(path) || policy.test_data.covers(path);
     let recorded = ticket["signals"]
@@ -317,7 +737,56 @@ pub(crate) fn check(
     {
         findings.push("Retroactive mode must not claim test-first; regenerate the chain with base-proof instead.".into());
     }
-    let required = required_steps(&signals, ticket, existing)?;
+    // A ticket can claim any size. Only the trusted diff, the recorded chain,
+    // and the committed plan may make the smaller schedule applicable.
+    let bases = merge
+        .as_ref()
+        .and_then(|base| historical_bases(top, head, base, reader, id, &statements));
+    let manifests = merge
+        .as_ref()
+        .and_then(|base| adlc_signals::manifests(top, base, diff));
+    let wide_test = |path: &str| packs.iter().any(|p| p.is_test(path));
+    let diff_bounded =
+        adlc_signals::steps::bounded_diff(diff, &policy.rules, &wide_test, manifests.as_ref());
+    let plan_ungated = git::file(top, head, &format!(".adlc/changes/{folder}/spec.md"))
+        .ok()
+        .flatten()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .and_then(|text| adlc_ticket::spec::parse(&text).ok())
+        .is_some_and(|spec| {
+            let covered = adlc_ticket::approval::covered_ticket(&spec, ticket);
+            covered.changed_tests.is_none() && covered.outside_states.is_none()
+        });
+    let bounded = plan_ungated
+        && diff_bounded
+        && merge.as_ref().is_some_and(|base| {
+            bounded_ticket_scope(top, base, head, ticket, &policy.rules, &wide_test)
+                && bases.as_ref().is_some_and(|bases| {
+                    bounded_history(top, bases, &statements, policy, &wide_test)
+                })
+        })
+        && adlc_signals::steps::bounded_signals(&signals)
+        && !statements
+            .iter()
+            .any(|s| matches!(s.predicate.step.as_str(), "plan-approval" | "test-first"))
+        && !ticket["steps"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|step| {
+                matches!(
+                    step.as_str(),
+                    Some("questions" | "plan-approval" | "test-first")
+                )
+            })
+        && ticket["decisions"].as_array().is_some_and(Vec::is_empty);
+    let required = required_steps_for_size(
+        &signals,
+        ticket,
+        existing,
+        bounded,
+        recorded_size.as_deref(),
+    )?;
     let verification = match (&policy.signing.signer, &policy.signing.domain) {
         _ if eval => Verify::Unsigned,
         (Signer::Git, Some(domain)) => Verify::Host(host, domain),
@@ -335,10 +804,30 @@ pub(crate) fn check(
     };
     // The rules may approve the plan only when the base policy lets them settle every
     // plan-approval gate of this change (contract §10, "Human gate decisions").
-    let changed: Vec<String> = diff.files.iter().map(|file| file.path.clone()).collect();
+    let mut changed: Vec<String> = diff.files.iter().map(|file| file.path.clone()).collect();
+    for (path, _) in &planned {
+        if !changed.contains(path) {
+            changed.push(path.clone());
+        }
+    }
     let ids: Vec<SignalId> = signals.iter().map(|signal| signal.id).collect();
     let approval_gates = adlc_signals::gates::approval_gates(&ids);
     let mut violations = vec![];
+    if size_present && recorded_size.is_none() {
+        violations.push("The closing run-size evidence is missing, malformed or unreadable; publish the original closing statement and evidence.".into());
+    }
+    if let Some(size) = recorded_size.as_deref() {
+        let mut floor =
+            adlc_signals::steps::derive_bounded(&signals, adlc_signals::steps::ORDER, bounded).size;
+        match bases.as_ref().and_then(|bases| historical_deep(top, bases, &statements, policy, &wide_test)) {
+            Some(true) => floor = "deep".into(),
+            Some(false) => {}
+            None => violations.push("Cannot verify the run's earlier diff sizes; restore the statement commits and retry verify.".into()),
+        }
+        if adlc_signals::steps::size_rank(size) < adlc_signals::steps::size_rank(&floor) {
+            violations.push(format!("The recorded run size is below the required {floor} size; finish the required steps and publish a new certificate."));
+        }
+    }
     // A grant opens its `grant` gates only when it holds (contract §10, "Run grants").
     let grant = run_grant(
         reader,
@@ -630,6 +1119,86 @@ pub(crate) fn check(
         .iter()
         .map(|statement| (statement.predicate.step.as_str(), statement))
         .collect();
+    if !planned.is_empty()
+        && let Some(build) =
+            (moved..statements.len()).find(|&index| statements[index].predicate.step == "build")
+    {
+        let approved = (moved..build).any(|index| {
+            let statement = &statements[index];
+            statement.predicate.step == "plan-approval"
+                && statement.predicate.result == StepResult::Pass
+                && report.signatures.commits.get(index).is_some_and(|entry| {
+                    entry.outcome
+                        == if eval {
+                            adlc_evidence::Outcome::Eval
+                        } else {
+                            adlc_evidence::Outcome::Certified
+                        }
+                })
+                && planned.iter().all(|(_, signal)| {
+                    statement
+                        .predicate
+                        .signals
+                        .iter()
+                        .any(|id| id == signal.id.as_str())
+                })
+        });
+        if !approved {
+            violations.push("The planned scope requires approval before build; start a new run and approve the plan before building.".into());
+        }
+    }
+    if let Some(size) = recorded_size.as_deref() {
+        let floor = adlc_signals::steps::derive_at_least(
+            &signals,
+            adlc_signals::steps::ORDER,
+            bounded,
+            size,
+        );
+        let requirements = adlc_signals::steps::size_requirements(&floor.size).unwrap();
+        if requirements.reviewers.iter().any(|reviewer| {
+            !latest.get("review").is_some_and(|statement| {
+                statement.predicate.result == StepResult::Pass
+                    && statement
+                        .predicate
+                        .reviewers
+                        .iter()
+                        .any(|entry| entry.id == *reviewer)
+            })
+        }) {
+            violations.push(
+                "The required security review is missing; run review and publish its certificate."
+                    .into(),
+            );
+        }
+        if !eval && requirements.steps.contains(&"plan-approval") {
+            let approval = statements
+                .iter()
+                .enumerate()
+                .skip(moved)
+                .rev()
+                .find(|(_, statement)| statement.predicate.step == "plan-approval");
+            let person = approval.is_some_and(|(index, statement)| {
+                statement.predicate.result == StepResult::Pass
+                    && report
+                        .signatures
+                        .commits
+                        .get(index)
+                        .is_some_and(|entry| entry.outcome == adlc_evidence::Outcome::Certified)
+                    && adlc_evidence::actor(top, &entries[index].0)
+                        .is_ok_and(|actor| actor == "person")
+                    && (ticket["size"]
+                        .as_str()
+                        .and_then(adlc_ticket::canonical_size)
+                        != Some("light")
+                        || statements[..index]
+                            .iter()
+                            .any(|s| s.predicate.step == "build"))
+            });
+            if !person {
+                violations.push("This size needs a person to approve the plan; obtain the approval and publish its certificate.".into());
+            }
+        }
+    }
     // A feedback round or a resolution round reopens the run. An earlier certificate does not
     // cover it: until the round's own certificate exists, the check fails (§10).
     if let Some(round) = statements
@@ -767,19 +1336,23 @@ pub(crate) fn check(
             }
         }
     }
-    if existing
+    if (existing || (size_present && signals.contains(SignalId::WideChange)))
         && !latest.get("review").is_some_and(|statement| {
-            statement
-                .predicate
-                .reviewers
-                .iter()
-                .any(|reviewer| reviewer.id == "spec-diff")
+            statement.predicate.result == StepResult::Pass
+                && statement
+                    .predicate
+                    .reviewers
+                    .iter()
+                    .any(|reviewer| reviewer.id == "spec-diff")
         })
     {
-        findings.push(
+        findings.push(if existing {
             "Missing spec-diff review for a retroactive run; run review and publish its certificate."
-                .into(),
-        );
+                .into()
+        } else {
+            "Missing spec-diff review for wide-change; run review and publish its certificate."
+                .into()
+        });
     }
     for step in &required {
         match latest.get(step.as_str()).map(|s| &s.predicate.result) {
@@ -3156,6 +3729,7 @@ fn grown_at_mutation(
 mod tests {
     use super::*;
     use crate::git::test_repo as repo;
+    use serde_json::json;
 
     #[test]
     fn a_no_test_proof_entry_names_its_kind_and_reason_only_when_valid() {
@@ -3269,7 +3843,7 @@ mod tests {
             ),
             (
                 "a diff signal adds its steps to the planned ones",
-                behavior,
+                behavior.clone(),
                 planned,
                 &["test-first", "build", "mutation", "certificate"][..],
                 &["minimal"][..],
@@ -3282,6 +3856,315 @@ mod tests {
             for step in never {
                 assert!(!required.iter().any(|s| s == step), "{name}: {required:?}");
             }
+        }
+        let bounded_ticket = serde_json::json!({
+            "size":"light",
+            "tests":{"required":false,"skipReason":"light change"},
+            "steps":["plan","build","static-checks","mutation","review"]
+        });
+        let variant = |field: &str, value: Value| {
+            let mut ticket = bounded_ticket.clone();
+            match field {
+                "size" => ticket["size"] = value,
+                "required" => ticket["tests"]["required"] = value,
+                "skipReason" => ticket["tests"]["skipReason"] = value,
+                "steps" => ticket["steps"] = value,
+                _ => unreachable!(),
+            }
+            ticket
+        };
+        for (name, bounded, ticket, needs_test) in [
+            ("verified light diff", true, bounded_ticket.clone(), false),
+            (
+                "legacy bounded ticket",
+                true,
+                json!({"size":"bounded", "tests":{"required":false,"skipReason":"bounded change"}, "steps":["plan","build","static-checks","mutation","review"]}),
+                false,
+            ),
+            (
+                "oversize diff with forged bounded ticket",
+                false,
+                bounded_ticket.clone(),
+                true,
+            ),
+            (
+                "standard ticket",
+                true,
+                variant("size", json!("standard")),
+                true,
+            ),
+            ("missing size", true, variant("size", Value::Null), true),
+            (
+                "failing test required",
+                true,
+                variant("required", json!(true)),
+                true,
+            ),
+            (
+                "missing required",
+                true,
+                variant("required", Value::Null),
+                true,
+            ),
+            (
+                "wrong skip reason",
+                true,
+                variant("skipReason", json!("other")),
+                true,
+            ),
+            (
+                "missing skip reason",
+                true,
+                variant("skipReason", Value::Null),
+                true,
+            ),
+            (
+                "earlier standard requirement",
+                true,
+                variant("steps", json!(["plan", "test-first", "build"])),
+                true,
+            ),
+        ] {
+            let required = required_steps_for(&behavior, &ticket, false, bounded).unwrap();
+            assert_eq!(
+                required.iter().any(|step| step == "test-first"),
+                needs_test,
+                "{name}: {required:?}"
+            );
+            assert!(
+                required.iter().any(|step| step == "build"),
+                "{name}: {required:?}"
+            );
+        }
+        for (record, expected) in [
+            (
+                json!({"schema":"adlc.run-size/1","size":"quick"}),
+                Some("quick"),
+            ),
+            (
+                json!({"schema":"adlc.run-size/1","size":"small"}),
+                Some("quick"),
+            ),
+            (
+                json!({"schema":"adlc.run-size/1","size":"minimal"}),
+                Some("quick"),
+            ),
+            (
+                json!({"schema":"adlc.run-size/1","size":"light"}),
+                Some("light"),
+            ),
+            (
+                json!({"schema":"adlc.run-size/1","size":"bounded"}),
+                Some("light"),
+            ),
+            (
+                json!({"schema":"adlc.run-size/1","size":"full"}),
+                Some("full"),
+            ),
+            (
+                json!({"schema":"adlc.run-size/1","size":"standard"}),
+                Some("full"),
+            ),
+            (
+                json!({"schema":"adlc.run-size/1","size":"deep"}),
+                Some("deep"),
+            ),
+            (json!({"schema":"adlc.run-size/1"}), None),
+            (
+                json!({"schema":"adlc.run-size/1","size":"bounded","extra":true}),
+                None,
+            ),
+        ] {
+            assert_eq!(
+                parse_run_size(record.to_string().as_bytes()).as_deref(),
+                expected,
+                "{record}"
+            );
+        }
+        for (size, needs_test, needs_approval) in [
+            (None, true, false),
+            (Some("light"), false, false),
+            (Some("bounded"), false, false),
+            (Some("full"), true, true),
+            (Some("standard"), true, true),
+        ] {
+            let required =
+                required_steps_for_size(&behavior, &bounded_ticket, false, true, size).unwrap();
+            assert_eq!(
+                required.iter().any(|step| step == "test-first"),
+                needs_test,
+                "{size:?}"
+            );
+            assert_eq!(
+                required.iter().any(|step| step == "plan-approval"),
+                needs_approval,
+                "{size:?}"
+            );
+        }
+        let repo = repo::Repo::new();
+        for module in ["a", "b"] {
+            std::fs::create_dir_all(repo.0.join(format!("{module}/src"))).unwrap();
+            std::fs::write(repo.0.join(format!("{module}/Cargo.toml")), "").unwrap();
+            std::fs::write(repo.0.join(format!("{module}/src/file.js")), "code\n").unwrap();
+        }
+        std::fs::write(repo.0.join("b/src/generated.js"), "generated\n").unwrap();
+        std::fs::write(repo.0.join("b/src/unmarked.js"), "code\n").unwrap();
+        std::fs::write(
+            repo.0.join(".gitattributes"),
+            "b/src/generated.js linguist-generated\n",
+        )
+        .unwrap();
+        repo::git(&repo.0, &["add", "."]);
+        let blob = String::from_utf8(
+            repo::output(&repo.0, &["hash-object", "-w", "--stdin"], b"target").stdout,
+        )
+        .unwrap();
+        repo::git(
+            &repo.0,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("120000,{},a/link", blob.trim()),
+            ],
+        );
+        repo::git(
+            &repo.0,
+            &["commit", "--quiet", "--no-gpg-sign", "-m", "scope"],
+        );
+        let base = repo.head();
+        // The gate must not consult this uncommitted checkout change.
+        std::fs::remove_dir_all(repo.0.join("a/src")).unwrap();
+        for (name, scope, expected) in [
+            ("one committed file", json!(["a/src/file.js"]), true),
+            ("one new file", json!(["a/src/new.js"]), true),
+            (
+                "base generated file excluded",
+                json!(["a/src/file.js", "b/src/generated.js"]),
+                true,
+            ),
+            (
+                "two modules",
+                json!(["a/src/file.js", "b/src/file.js"]),
+                false,
+            ),
+            ("glob", json!(["a/src/**"]), false),
+            ("folder", json!(["a/src"]), false),
+            ("missing parent", json!(["a/missing/file.js"]), false),
+            ("symlink", json!(["a/link"]), false),
+            ("symlink parent", json!(["a/link/file.js"]), false),
+            ("empty scope", json!([]), false),
+            ("malformed scope", json!([42]), false),
+        ] {
+            let ticket = json!({"scope":scope});
+            assert_eq!(
+                bounded_ticket_scope(
+                    &repo.0,
+                    &base,
+                    &base,
+                    &ticket,
+                    &adlc_signals::RepoRules::default(),
+                    &|_| false
+                ),
+                expected,
+                "{name}"
+            );
+        }
+        let mut scope_rules = adlc_signals::RepoRules::default();
+        scope_rules.sensitive.push("a/src/**".into());
+        for (scope, expected) in [
+            (json!(["CODEOWNERS"]), Some(SignalId::OwnershipChange)),
+            (json!(["a/src/new.js"]), Some(SignalId::SensitiveCode)),
+            (json!(["a/src/"]), Some(SignalId::SensitiveCode)),
+            (json!(["b/src/file.js"]), None),
+        ] {
+            let hits = planned_scope_signals(
+                &repo.0,
+                &base,
+                &base,
+                &json!({"scope": scope}),
+                &scope_rules,
+            )
+            .unwrap();
+            assert_eq!(
+                hits.first().map(|(_, signal)| signal.id),
+                expected,
+                "{scope}"
+            );
+        }
+        std::fs::write(
+            repo.0.join(".gitattributes"),
+            "b/src/generated.js linguist-generated\nb/src/unmarked.js linguist-generated\n",
+        )
+        .unwrap();
+        repo::git(&repo.0, &["add", ".gitattributes"]);
+        repo::git(
+            &repo.0,
+            &[
+                "commit",
+                "--quiet",
+                "--no-gpg-sign",
+                "-m",
+                "branch attributes",
+            ],
+        );
+        let head = repo.head();
+        assert!(!bounded_ticket_scope(
+            &repo.0,
+            &base,
+            &head,
+            &json!({"scope":["a/src/file.js", "b/src/unmarked.js"]}),
+            &adlc_signals::RepoRules::default(),
+            &|_| false,
+        ));
+        assert!(!bounded_ticket_scope(
+            &repo.0,
+            "missing",
+            &base,
+            &json!({"scope":["a/src/file.js"]}),
+            &adlc_signals::RepoRules::default(),
+            &|_| false
+        ));
+        for (step, expected) in [
+            ("build", true),
+            ("advisory-check", true),
+            ("visual-check", true),
+            ("removal-check", true),
+            ("review", true),
+            ("plan", false),
+        ] {
+            assert_eq!(bounded_history_step(step), expected, "{step}");
+        }
+
+        let history = repo::Repo::new();
+        let old_base = history.head();
+        let old_subject = history.commit("small.rs", "fn small() {}\n");
+        repo::git(&history.0, &["checkout", "--quiet", "--detach", &old_base]);
+        let newer_base = history.commit("unrelated.rs", &"unrelated\n".repeat(4_100));
+        let policy = BasePolicy::read(&history.0, &newer_base, None).unwrap();
+        let statement: Statement = serde_json::from_value(json!({
+            "_type": "synthetic", "subject": [{
+                "name": "change", "digest": {"gitCommit": old_subject, "gitTree": "synthetic"}
+            }], "predicateType": "synthetic", "predicate": {
+                "ticket": "synthetic", "step": "build", "result": "pass", "signals": [],
+                "reviewers": [], "missingCapabilities": [], "evidence": [],
+                "tool": {"version": "synthetic", "policy": null}, "previous": null,
+                "time": "2026-01-01T00:00:00Z"
+            }
+        }))
+        .unwrap();
+        for (base, expected) in [(old_base, false), (newer_base, true)] {
+            assert_eq!(
+                historical_deep(
+                    &history.0,
+                    &[base.clone()],
+                    std::slice::from_ref(&statement),
+                    &policy,
+                    &|_| false
+                ),
+                Some(expected),
+                "{base}"
+            );
         }
     }
 

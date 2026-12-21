@@ -1711,6 +1711,18 @@ impl Engine {
                     evidence.extend(crate::run_models::evidence(repo, st)?);
                     evidence.extend(crate::run_signer::evidence(repo, st)?);
                     evidence.extend(crate::learn::evidence(repo, st)?);
+                    if let Some(size) =
+                        crate::signals::closing_size(&repo.top, &dir, st, &self.table)?
+                    {
+                        let record =
+                            json!({"schema": adlc_signals::steps::RUN_SIZE_SCHEMA, "size": size});
+                        evidence.push(crate::statements::structured_evidence(
+                            &repo.top,
+                            &st.run,
+                            adlc_signals::steps::RUN_SIZE_EVIDENCE,
+                            record.to_string().as_bytes(),
+                        )?);
+                    }
                     let signals = crate::signals::signal_ids(&dir, &self.table)?;
                     let signing = crate::signing::for_run(repo, st, self.eval.as_ref())?;
                     let packs = crate::statements::rule_pack_records(repo, st)?;
@@ -1789,6 +1801,14 @@ impl Engine {
                     .is_some_and(|dirty| matches!(dirty.step.as_str(), "test-first" | "mutation"))
                 {
                     st.planning_dirty = None;
+                }
+                if matches!(open.id, "plan" | "questions" | "plan-approval") {
+                    crate::signals::prepare_bounded_build(
+                        repo,
+                        st,
+                        &self.table,
+                        self.eval.as_ref(),
+                    )?;
                 }
                 st.open += 1;
                 // After a move onto a newer base, test-first proved the frozen tests without

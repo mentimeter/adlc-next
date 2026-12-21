@@ -91,6 +91,7 @@ fn rule_signal_is_never_asked_or_dropped() {
         base_links: vec![],
         base_rule_imports: vec![],
         base_paths: None,
+        generated_rename_sources: Default::default(),
         files: vec![
             FileChange {
                 path: "x.rs".into(),

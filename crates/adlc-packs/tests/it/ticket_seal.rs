@@ -14,7 +14,7 @@ fn equal_fields_draft(
     Vec<u8>,
 ) {
     let (top, state, path) = setup(label);
-    let bytes = br#"{"tests":{"skipReason":"No behavior-change signal","required":false},"size":"small","steps":["plan"],"signals":[],"decisions":[],"title":"Synthetic plan"}"#.to_vec();
+    let bytes = br#"{"tests":{"skipReason":"No behavior-change signal","required":false},"size":"quick","steps":["plan"],"signals":[],"decisions":[],"title":"Synthetic plan"}"#.to_vec();
     std::fs::write(&path, &bytes).unwrap();
     test_record::accept_planner_ticket(&top, RUN, &state).unwrap();
     (top, state, path, bytes)
@@ -28,7 +28,7 @@ fn unchanged_run_fields_seal_the_planner_bytes() {
         &path,
         &json!([]),
         &["plan".into()],
-        "small",
+        "quick",
         false,
         None,
         digest.as_deref(),
@@ -70,7 +70,7 @@ fn unchanged_write_cannot_bless_an_unsealed_edit() {
         &path,
         &json!([]),
         &["plan".into()],
-        "small",
+        "quick",
         false,
         None,
         None,
@@ -108,7 +108,7 @@ fn edit_between_check_and_core_rewrite_is_refused_and_restorable() {
     let edit = b"{\"decisions\":[],\"title\":\"Unsealed edit\"}";
     std::fs::write(&path, edit).unwrap();
     let error =
-        adlc_ticket::set_run_fields(&path, &json!([]), &[], "small", false, None, Some(&digest))
+        adlc_ticket::set_run_fields(&path, &json!([]), &[], "quick", false, None, Some(&digest))
             .unwrap_err();
     assert!(
         error
@@ -139,7 +139,7 @@ fn sealed_copy_tracks_every_seal() {
         &path,
         &json!([]),
         &["plan".into()],
-        "small",
+        "quick",
         false,
         None,
         digest.as_deref(),
@@ -191,7 +191,7 @@ fn seal_ticket_cannot_bless_a_write_over_an_unsealed_edit() {
     let copy = std::fs::read(state.join("ticket-sealed.json")).unwrap();
     std::fs::write(&path, b"{\"decisions\":[],\"title\":\"Unsealed edit\"}").unwrap();
     // Even a caller that omits the pre-write digest cannot seal a laundered edit.
-    let written = adlc_ticket::set_run_fields(&path, &json!([]), &[], "small", false, None, None)
+    let written = adlc_ticket::set_run_fields(&path, &json!([]), &[], "quick", false, None, None)
         .unwrap()
         .unwrap();
     assert!(test_record::seal_ticket(&top, RUN, &state, &written).is_err());

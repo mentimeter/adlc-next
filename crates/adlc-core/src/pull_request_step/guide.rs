@@ -505,6 +505,7 @@ fn adlc_block(
     mutation_incomplete: bool,
     mutation_off: Option<&str>,
     heavy_load: bool,
+    size: Option<&str>,
 ) -> String {
     let duration = stats.and_then(crate::run_stats::duration_line);
     let heavy_load = duration.is_some() && heavy_load;
@@ -517,6 +518,7 @@ fn adlc_block(
         }),
         mutation_off.map(|line| format!("🧬 {line}")),
         Some(follow_ups.to_owned()).filter(|part| !part.is_empty()),
+        size.map(|size| format!("Run: {size}")),
         duration,
         heavy_load.then(|| HEAVY_LOAD_LINE.to_owned()),
         stats
@@ -570,6 +572,7 @@ pub(crate) fn body_with_footer(
     let mutation_incomplete = crate::statements::current_mutation_tool_error(top, run).is_some();
     let mutation_off = crate::statements::mutation_off_line(top, dir, run);
     let heavy_load = crate::run_stats::heavy_load(dir);
+    let size = super::run_report::current_size(dir);
     let with_footer = |compact: Option<(&str, &BTreeMap<String, footer_summary::Shortened>)>,
                        checks: &[crate::build_steps::HeldCheck]| {
         let sections = follow_ups::sections(top, &groups, checks, certified, compact);
@@ -581,6 +584,7 @@ pub(crate) fn body_with_footer(
             mutation_incomplete,
             mutation_off.as_deref(),
             heavy_load,
+            size,
         );
         follow_ups::apply(author, &join_footer(&sections, &block))
     };
@@ -740,6 +744,7 @@ pub(crate) fn save_description(
         );
     }
     if facts.mutation_incomplete
+        || super::run_report::current_size(dir).is_some()
         || crate::run_record::committed_stats(top, &crate::state::folder_in_dir(dir, run)).is_some()
     {
         notices.push_str(" The core added the ADLC block.");
@@ -795,9 +800,22 @@ mod tests {
             ),
             ("a busy machine and no stats", None, true, String::new()),
         ] {
-            let block = adlc_block(stats, "", true, false, None, heavy);
+            let block = adlc_block(stats, "", true, false, None, heavy, None);
             let body = block.split_once("\n\n").map_or("", |(_, rest)| rest);
             assert_eq!(body, expected, "{name}");
+        }
+        for (size, expected) in [
+            (Some("quick"), Some("Run: quick")),
+            (Some("light"), Some("Run: light")),
+            (Some("full"), Some("Run: full")),
+            (Some("deep"), Some("Run: deep")),
+            (None, None),
+        ] {
+            let block = adlc_block(None, "", true, false, None, false, size);
+            assert_eq!(
+                block.lines().find(|line| line.starts_with("Run:")),
+                expected
+            );
         }
     }
 

@@ -1734,7 +1734,7 @@ mod tests {
         let dir = crate::state::run_dir(&repo.common_dir, run);
         std::fs::write(dir.join("signals.json"), json!({
             "base":null,"signals":[{"id":"behavior-change","from":"request","reason":"Synthetic change"}],
-            "steps":["test-first","build"],"notRun":[],"reviewers":[],"size":"standard"
+            "steps":["test-first","build"],"notRun":[],"reviewers":[],"size":"full"
         }).to_string()).unwrap();
         let builtin = crate::engine::Engine::new(top.to_path_buf(), crate::steps::builtin());
         for (engine, joined) in [(&fixed, false), (&builtin, true)] {
@@ -1770,7 +1770,7 @@ mod tests {
             top.join("signals.json"),
             json!({
                 "base":null,"signals":signals,
-                "steps":["test-first","build"],"notRun":[],"reviewers":[],"size":"standard"
+                "steps":["test-first","build"],"notRun":[],"reviewers":[],"size":"full"
             })
             .to_string(),
         )
@@ -1800,6 +1800,7 @@ mod tests {
             (SignalId::OutsideDependency, true),
             (SignalId::DependencyChange, true),
             (SignalId::WideChange, true),
+            (SignalId::WideChangeDeep, true),
             (SignalId::LintIgnore, true),
             (SignalId::TestLintIgnore, true),
             (SignalId::GatePolicyChange, false),
@@ -2012,7 +2013,7 @@ mod tests {
         let signals = json!({
             "base":null,"startHead":null,"signals":[],
             "steps":["test-first","build","static-checks"],
-            "notRun":[],"reviewers":[],"size":"standard"
+            "notRun":[],"reviewers":[],"size":"full"
         })
         .to_string();
         std::fs::write(dir.join("signals.json"), &signals).unwrap();
@@ -2151,7 +2152,7 @@ mod tests {
         let start = commit();
         let signals = json!({
             "base":base,"startHead":start,"signals":[],"steps":["test-first","build"],
-            "notRun":[],"reviewers":[],"size":"standard"
+            "notRun":[],"reviewers":[],"size":"full"
         })
         .to_string();
         std::fs::write(dir.join("signals.json"), &signals).unwrap();
@@ -2196,7 +2197,7 @@ mod tests {
         let dir = crate::state::run_dir(&repo.common_dir, run);
         let signals = json!({
             "base":null,"signals":[],"steps":["test-first","build"],
-            "notRun":[],"reviewers":[],"size":"standard"
+            "notRun":[],"reviewers":[],"size":"full"
         })
         .to_string();
         std::fs::write(dir.join("signals.json"), &signals).unwrap();
@@ -2245,7 +2246,7 @@ mod tests {
         let dir = crate::state::run_dir(&repo.common_dir, run);
         let bytes = json!({
             "base":null,"signals":[{"id":"behavior-change","from":"request","reason":"changes behavior"}],
-            "steps":["plan","test-first","build"],"notRun":[],"reviewers":[],"size":"standard"
+            "steps":["plan","test-first","build"],"notRun":[],"reviewers":[],"size":"full"
         }).to_string();
         std::fs::write(dir.join("signals.json"), &bytes).unwrap();
         use sha2::{Digest, Sha256};

@@ -105,7 +105,7 @@ impl Fixture {
             .unwrap()
             .patch_id
             .unwrap();
-        let ticket = json!({"schema":"adlc.ticket/1","id":ID,"title":"Synthetic change","request":{"text":"Check existing behavior","source":{"kind":"retroactive","ref":null}},"scope":[],"signals":[{"id":"behavior-change","from":"request","reason":"Synthetic behavior"},{"id":"retroactive","from":"diff","reason":"Existing commits"}],"steps":STEPS,"size":"standard","decisions":[],"tests":{"required":true,"skipReason":null},"links":{"issue":null,"stack":{"parent":null}},"retroactive":{"base":base,"baseRef":"refs/remotes/origin/HEAD","head":recorded,"patchId":patch,"commitCount":999,"commits":[{"sha":recorded,"subject":"Forged subject must not appear"}],"owner":{"kind":"runner","reason":"no-open-pull-request"},"intent":{"source":"commits"}}});
+        let ticket = json!({"schema":"adlc.ticket/1","id":ID,"title":"Synthetic change","request":{"text":"Check existing behavior","source":{"kind":"retroactive","ref":null}},"scope":[],"signals":[{"id":"behavior-change","from":"request","reason":"Synthetic behavior"},{"id":"retroactive","from":"diff","reason":"Existing commits"}],"steps":STEPS,"size":"full","decisions":[],"tests":{"required":true,"skipReason":null},"links":{"issue":null,"stack":{"parent":null}},"retroactive":{"base":base,"baseRef":"refs/remotes/origin/HEAD","head":recorded,"patchId":patch,"commitCount":999,"commits":[{"sha":recorded,"subject":"Forged subject must not appear"}],"owner":{"kind":"runner","reason":"no-open-pull-request"},"intent":{"source":"commits"}}});
         let mut ticket = ticket;
         ticket["retroactive"]["owner"]["head"] = json!(recorded);
         ticket["retroactive"]["owner"]["readAt"] = json!("2026-11-12T00:00:00Z");

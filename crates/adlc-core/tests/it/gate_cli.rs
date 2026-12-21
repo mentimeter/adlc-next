@@ -172,7 +172,7 @@ fn cli_complete_chain_checks_every_commit_with_host() {
         r#"{"signing":{"mode":"git","emailDomain":"example.org"}}"#,
     );
     let id = "T-01M9ZK3V7Q4X8N2B6D0R5WJ1YH";
-    let ticket = json!({"schema":"adlc.ticket/1","id":id,"title":"Synthetic docs","request":{"text":"Document behavior","source":{"kind":"test","ref":null}},"scope":[],"signals":[],"steps":["minimal","static-checks"],"size":"small","decisions":[],"tests":{"required":false,"skipReason":"Docs only"},"links":{"issue":null,"stack":{"parent":null}}});
+    let ticket = json!({"schema":"adlc.ticket/1","id":id,"title":"Synthetic docs","request":{"text":"Document behavior","source":{"kind":"test","ref":null}},"scope":[],"signals":[],"steps":["minimal","static-checks"],"size":"quick","decisions":[],"tests":{"required":false,"skipReason":"Docs only"},"links":{"issue":null,"stack":{"parent":null}}});
     repo.commit(
         &format!(".adlc/changes/{id}/ticket.json"),
         &ticket.to_string(),

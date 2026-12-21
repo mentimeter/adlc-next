@@ -199,7 +199,15 @@ impl Run {
     }
     fn assert_statement_rich(&self, statement: &Statement, result: StepResult) {
         assert_eq!(statement.predicate.result, result);
-        assert_eq!(statement.predicate.reviewers.len(), 3);
+        assert_eq!(
+            statement
+                .predicate
+                .reviewers
+                .iter()
+                .map(|reviewer| reviewer.id.as_str())
+                .collect::<Vec<_>>(),
+            ["correctness", "security", "spec-diff", "tests"]
+        );
         assert!(!statement.predicate.evidence.is_empty());
         // A statement with a harness-route answer also lacks proof of the model.
         let state = adlc_review::state::load(&self.dir()).unwrap().unwrap();
@@ -253,7 +261,7 @@ impl Run {
             )),
             &json!([]),
             &steps,
-            "small",
+            "minimal",
             false,
             None,
             None,
@@ -284,7 +292,7 @@ impl Run {
         let table = adlc_core::steps::builtin();
         table.bind(&dir).unwrap();
         self.engine = support::held_engine(self.repo.top.clone(), table);
-        let bytes = json!({"base":self.base,"startHead":self.base,"signals":[],"steps":steps,"notRun":[],"reviewers":[],"size":"small"}).to_string();
+        let bytes = json!({"base":self.base,"startHead":self.base,"signals":[],"steps":steps,"notRun":[],"reviewers":[],"size":"quick"}).to_string();
         state.signals_sha256 = Some(adlc_evidence::lower_hex(&Sha256::digest(bytes.as_bytes())));
         std::fs::write(dir.join("signals.json"), bytes).unwrap();
         adlc_core::state::save_atomic(&dir, &state).unwrap();
@@ -499,8 +507,8 @@ fn keyless_review_runs_harness_reviewers_and_records_a_rich_pass() {
             .contains("has not answered"),
         "{premature}"
     );
-    // One packet names all three reviewers, so the agent dispatches them in parallel.
-    let ids = ["correctness", "security", "tests"];
+    // Without saved signals, the conservative fallback includes the wide-change reviewer.
+    let ids = ["correctness", "security", "spec-diff", "tests"];
     let paths = ids.map(|id| {
         format!(
             ".adlc/changes/{}/review-r1-{id}.json",
@@ -557,7 +565,7 @@ fn keyless_review_runs_harness_reviewers_and_records_a_rich_pass() {
         "allow"
     );
     // Answers arrive in any order. A partial set names only the missing reviewer.
-    for path in [&paths[2], &paths[0]] {
+    for path in [&paths[3], &paths[2], &paths[0]] {
         run.repo
             .write(path, &json!({"findings":[],"complete":true}).to_string());
     }
@@ -569,6 +577,7 @@ fn keyless_review_runs_harness_reviewers_and_records_a_rich_pass() {
     assert!(
         message.contains("reviewer.security has not answered")
             && !message.contains("reviewer.correctness")
+            && !message.contains("reviewer.spec-diff")
             && !message.contains("reviewer.tests"),
         "{partial}"
     );
@@ -593,8 +602,8 @@ fn keyless_review_runs_harness_reviewers_and_records_a_rich_pass() {
 fn keyless_confirmed_finding_goes_to_verifier_fixer_and_the_fix_passes() {
     let run = Run::new(unavailable, false);
     let reply = run.call("done");
-    assert_eq!(reply["dispatches"].as_array().unwrap().len(), 3, "{reply}");
-    for id in ["correctness", "security", "tests"] {
+    assert_eq!(reply["dispatches"].as_array().unwrap().len(), 4, "{reply}");
+    for id in ["correctness", "security", "spec-diff", "tests"] {
         let findings = if id == "correctness" {
             json!([{"severity":"medium","path":"guide.md","line":1,"text":"Synthetic claim"}])
         } else {
@@ -1185,7 +1194,7 @@ fn review_publication_retry_reuses_rich_statement_without_more_model_calls() {
     run.assert_rich(StepResult::Pass);
     let before = run.reviews();
     let spend = run.dir().join("spend.jsonl");
-    assert_eq!(adlc_models::summary(&spend).unwrap().run.calls, 3);
+    assert_eq!(adlc_models::summary(&spend).unwrap().run.calls, 4);
     git(
         &run.repo.top,
         &[
@@ -1200,7 +1209,7 @@ fn review_publication_retry_reuses_rich_statement_without_more_model_calls() {
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(reply["step"].is_null(), "{reply}");
     assert_eq!(run.reviews(), before);
-    assert_eq!(adlc_models::summary(&spend).unwrap().run.calls, 3);
+    assert_eq!(adlc_models::summary(&spend).unwrap().run.calls, 4);
     let reference = format!("refs/adlc/cert/{}", run.id);
     assert_eq!(
         git(&remote, &["rev-parse", &reference]),
@@ -1448,7 +1457,7 @@ fn review_fix_waits_for_commit_then_records_pass_and_passes_gate() {
         adlc_review::state::load(&run.dir()).unwrap().unwrap().round,
         1
     );
-    assert_pending_review_can_finish_after_commit(&mut run, 3);
+    assert_pending_review_can_finish_after_commit(&mut run, 4);
 }
 
 #[test]

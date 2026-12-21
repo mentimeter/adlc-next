@@ -110,8 +110,17 @@ pub fn from_bytes(bytes: &[u8], run: &str) -> Result<Value, Vec<Problem>> {
     check_json(bytes).map_err(|p| vec![p])?;
     let value: Value = serde_json::from_slice(bytes)
         .map_err(|e| vec![problem(format!("Invalid ticket.json: {e}."))])?;
+    // Validate historical names against the current schema without changing the signed ticket.
+    let mut validation = value.clone();
+    if let Some(size) = value
+        .get("size")
+        .and_then(Value::as_str)
+        .and_then(crate::canonical_size)
+    {
+        validation["size"] = json!(size);
+    }
     let mut problems: Vec<_> = schema::ticket()
-        .validate(&value)
+        .validate(&validation)
         .into_iter()
         .map(|v| problem(format!("{}: {}", v.pointer, v.message)))
         .collect();

@@ -118,7 +118,7 @@ fn stack_schema_rejects_bad_shapes() {
 }
 
 fn ticket(id: &str, parent: Option<&str>) -> String {
-    json!({"schema":"adlc.ticket/1","id":id,"title":"Synthetic change","request":{"text":"Change behavior","source":{"kind":"test","ref":null}},"scope":[],"signals":[{"id":"behavior-change","from":"request","reason":"Synthetic behavior"}],"steps":STEPS,"size":"standard","decisions":[],"tests":{"required":true,"skipReason":null},"links":{"issue":null,"stack":{"parent":parent}}}).to_string()
+    json!({"schema":"adlc.ticket/1","id":id,"title":"Synthetic change","request":{"text":"Change behavior","source":{"kind":"test","ref":null}},"scope":[],"signals":[{"id":"behavior-change","from":"request","reason":"Synthetic behavior"}],"steps":STEPS,"size":"full","decisions":[],"tests":{"required":true,"skipReason":null},"links":{"issue":null,"stack":{"parent":parent}}}).to_string()
 }
 
 fn ticket_path(id: &str) -> String {

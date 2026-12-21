@@ -87,6 +87,13 @@ pub fn rules_reply(v: &Value) -> Value {
                 .map(|path| path.as_str().map(String::from))
                 .collect()
         }),
+        generated_rename_sources: v["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|file| file["status"] == "R" && file["generatedFrom"] == true)
+            .filter_map(|file| file["from"].as_str().map(String::from))
+            .collect(),
     };
     let request = v["request"].as_str().unwrap_or("");
     let mut outcome = match v["phase"].as_str() {
@@ -124,14 +131,12 @@ pub fn rules_reply(v: &Value) -> Value {
             let manifests = manifest_dirs(paths.iter().map(String::as_str));
             let unreadable = v["manifestsUnreadable"] == true;
             RuleOutcome {
-                raised: wide_change(
+                raised: wide_signals(
                     &diff,
                     &repo,
                     &|path| tests.iter().any(|t| t == path),
                     (!unreadable).then_some(&manifests),
-                )
-                .into_iter()
-                .collect(),
+                ),
                 undecided: vec![],
             }
         }
@@ -441,7 +446,71 @@ pub fn steps_reply(v: &Value) -> Value {
     }));
     let available = strings(&v["available"]);
     let refs: Vec<_> = available.iter().map(String::as_str).collect();
-    let mut reply = json!(steps::derive(&set, &refs));
+    let mut diff_counts = None;
+    let bounded = if let Some(facts) = v.get("diffFacts") {
+        // Run the same deterministic diff rules as the signal vectors. In particular, the
+        // base paths let the ownership rule prove whether CODEOWNERS affects only new paths.
+        let classified = rules_reply(facts);
+        set.merge(
+            classified["signals"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|value| serde_json::from_value::<Signal>(value.clone()).ok()),
+        );
+        let diff = Diff {
+            files: facts["files"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|file| FileChange {
+                    path: file["path"].as_str().unwrap_or("").into(),
+                    status: match file["status"].as_str() {
+                        Some("A") => Status::Added,
+                        Some("D") => Status::Deleted,
+                        _ => Status::Modified,
+                    },
+                    old: file["old"].as_str().map(str::to_owned),
+                    new: file["new"].as_str().map(str::to_owned),
+                    binary: false,
+                    mode_changed: false,
+                    symlink_changed: false,
+                    old_link: false,
+                    new_link: false,
+                    generated: false,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let tests = strings(&facts["tests"]);
+        let manifests = strings(&facts["manifests"]);
+        let manifests = manifest_dirs(manifests.iter().map(String::as_str));
+        let config =
+            |key| RepoRules::from_config_json(facts.get(key).map(Value::to_string).as_deref());
+        match config("baseConfig")
+            .and_then(|base| config("config").map(|current| base.union(current)))
+        {
+            Ok(rules) => {
+                let is_test = |path: &str| tests.iter().any(|test| test == path);
+                let counts = wide_counts(&diff, &rules, &is_test, Some(&manifests));
+                diff_counts = Some(
+                    json!({"lines":counts.lines,"files":counts.files,"modules":counts.modules}),
+                );
+                steps::bounded_diff(&diff, &rules, &is_test, Some(&manifests))
+            }
+            Err(_) => false,
+        }
+    } else {
+        v["bounded"] == true
+    };
+    let derived = match v["previousSize"].as_str() {
+        Some(previous) => steps::derive_at_least(&set, &refs, bounded, previous),
+        None => steps::derive_bounded(&set, &refs, bounded),
+    };
+    let mut reply = json!(derived);
+    if let Some(counts) = diff_counts {
+        reply["diffCounts"] = counts;
+    }
     reply["id"] = v["id"].clone();
     reply
 }

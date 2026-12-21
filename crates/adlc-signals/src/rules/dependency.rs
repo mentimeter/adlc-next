@@ -521,6 +521,7 @@ mod tests {
             base_links: vec![],
             base_rule_imports: vec![],
             base_paths: None,
+            generated_rename_sources: Default::default(),
         };
         let lock = modified("Cargo.lock", "a = 1\n", "a = 2\n");
         assert!(crate::dependency_only(&diff(vec![lock.clone()])));

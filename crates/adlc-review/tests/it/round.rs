@@ -984,7 +984,7 @@ fn autofix_level_decides_what_is_verified_fixed_or_kept_as_a_follow_up() {
                     may_write: vec!["src/**".into()],
                     frozen: vec![],
                     changed_checks: vec![],
-                    signals: vec!["behavior-change".into()],
+                    signals: vec![],
                     config: &ModelsConfig::builtin(),
                     provider: Some(&provider),
                     autofix: level,
@@ -1134,7 +1134,7 @@ fn autofix_level_decides_what_is_verified_fixed_or_kept_as_a_follow_up() {
                     may_write: vec!["src/**".into()],
                     frozen: vec![],
                     changed_checks: vec![],
-                    signals: vec!["behavior-change".into()],
+                    signals: vec![],
                     config: &ModelsConfig::builtin(),
                     provider: Some(provider),
                     autofix: Autofix::default(),
@@ -1850,6 +1850,15 @@ fn verifier_brief_requires_independent_code_and_command_checks() {
 /// The reviewers each signal vector must select. Change this list when the
 /// reviewer data changes on purpose.
 const STATED_REVIEWERS: &[(&str, &[&str])] = &[
+    (
+        "steps.diff-40-production-200-test",
+        &["correctness", "tests"],
+    ),
+    ("steps.diff-51-production", &["correctness", "tests"]),
+    (
+        "steps.diff-stories-and-new-path-owners",
+        &["correctness", "tests"],
+    ),
     ("steps.none-minimal", &[]),
     ("steps.tail-pull-request-last", &["correctness", "tests"]),
     ("steps.none-minimal-tail", &[]),
@@ -1885,6 +1894,13 @@ const STATED_REVIEWERS: &[(&str, &[&str])] = &[
         &["correctness", "tests"],
     ),
     ("steps.wide-change-adds-review", &["spec-diff"]),
+    ("steps.wide-change-deep", &["spec-diff"]),
+    ("steps.bounded", &["correctness", "tests"]),
+    (
+        "steps.bounded-grows",
+        &["correctness", "spec-diff", "tests"],
+    ),
+    ("steps.bounded-gated", &["correctness", "security", "tests"]),
     (
         "steps.lint-ignore-adds-review",
         &["correctness", "security"],
@@ -1927,6 +1943,9 @@ const STATED_REVIEWERS: &[(&str, &[&str])] = &[
     ),
     ("steps.test-lint-ignore-with-test-setup", &["tests"]),
     ("steps.test-lint-ignore-review-not-built", &["tests"]),
+    ("steps.previous-small", &[]),
+    ("steps.previous-bounded", &[]),
+    ("steps.previous-standard", &[]),
 ];
 
 #[test]
@@ -1963,15 +1982,23 @@ fn signal_vectors_and_review_select_the_stated_reviewers() {
             .map(|s| s.as_str().unwrap())
             .collect::<Vec<_>>();
         assert_eq!(
-            adlc_signals::steps::derive(&signals, &available).reviewers,
-            stated,
-            "signal steps for {id}"
-        );
-        assert_eq!(
             adlc_review::reviewers::select(&signals),
             stated,
             "review selection for {id}"
         );
+        let derived =
+            adlc_signals::steps::derive_bounded(&signals, &available, vector["bounded"] == true);
+        let mut expected = stated;
+        for reviewer in adlc_signals::steps::size_requirements(&derived.size)
+            .unwrap()
+            .reviewers
+        {
+            if !expected.iter().any(|id| id == reviewer) {
+                expected.push((*reviewer).into());
+            }
+        }
+        expected.sort();
+        assert_eq!(derived.reviewers, expected, "signal steps for {id}");
     }
     let stated = STATED_REVIEWERS
         .iter()

@@ -191,6 +191,7 @@ fn plain_snapshot(reader: &Git, base: &str) -> io::Result<Option<DiffSnapshot>> 
                 .keys()
                 .map(|path| String::from_utf8(path.clone()).ok())
                 .collect(),
+            generated_rename_sources: Default::default(),
         },
         plain: Some(PlainSnapshot {
             blobs,

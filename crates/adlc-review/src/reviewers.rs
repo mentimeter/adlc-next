@@ -9,13 +9,9 @@ include!(concat!(env!("OUT_DIR"), "/reviewers.rs"));
 pub fn by_signal() -> Vec<String> {
     all()
         .iter()
-        // Retroactive mode is a core-owned claim, never a missing-signal fallback. A wide change
-        // is a size, which the reviewer's own size rules already check.
-        .filter(|spec| {
-            spec.signals
-                .iter()
-                .any(|signal| signal != "retroactive" && signal != "wide-change")
-        })
+        // Retroactive mode is a core-owned claim, never a missing-signal fallback. With no
+        // saved signals, include the wide-change reviewer as a conservative fallback.
+        .filter(|spec| spec.signals.iter().any(|signal| signal != "retroactive"))
         .map(|spec| spec.id.clone())
         .collect()
 }

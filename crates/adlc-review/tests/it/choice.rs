@@ -4,7 +4,7 @@ use adlc_review::step::{self, Action, Context};
 use serde_json::{Value, json};
 use support::{RUN, Repo, StandIn};
 
-fn advance(repo: &Repo, provider: &dyn Provider, reviewers: &[&str]) -> Action {
+fn advance(repo: &Repo, provider: &dyn Provider, reviewers: &[&str], signals: &[&str]) -> Action {
     step::advance(&Context {
         top: &repo.top,
         run_dir: &repo.dir,
@@ -15,7 +15,7 @@ fn advance(repo: &Repo, provider: &dyn Provider, reviewers: &[&str]) -> Action {
         may_write: vec!["**".into()],
         frozen: vec![],
         changed_checks: vec![],
-        signals: vec!["behavior-change".into()],
+        signals: signals.iter().map(|s| (*s).into()).collect(),
         config: &ModelsConfig::builtin(),
         provider: Some(provider),
         autofix: Default::default(),
@@ -74,7 +74,7 @@ fn over_limit_diff_runs_spec_diff_with_spec_and_diff() {
         repo.write(&format!("src/f{n}.rs"), "new line\n");
     }
     let provider = StandIn::default();
-    advance(&repo, &provider, &[]);
+    advance(&repo, &provider, &[], &["wide-change"]);
     assert_eq!(ids(&repo), ["spec-diff"]);
     let requests = provider.requests.lock().unwrap();
     let packet: Value =
@@ -97,7 +97,12 @@ fn six_reviewers_give_six_statement_entries_and_only_accessibility_gets_the_pack
         repo.write(&format!("src/f{n}.rs"), "new line\n");
     }
     let provider = StandIn::default();
-    advance(&repo, &provider, &["correctness", "security", "tests"]);
+    advance(
+        &repo,
+        &provider,
+        &["correctness", "security", "tests"],
+        &["behavior-change", "wide-change"],
+    );
     let terminal = step::terminal(&repo.dir).unwrap().unwrap();
     assert_eq!(terminal.reviewers.len(), 6);
     for request in provider.requests.lock().unwrap().iter() {
@@ -116,7 +121,7 @@ fn accessibility_reviewers_get_no_pack_prose_when_the_base_leaves_the_pack_out()
     );
     repo.write("src/view.tsx", "<button>Save</button>\n");
     let provider = StandIn::default();
-    advance(&repo, &provider, &["accessibility"]);
+    advance(&repo, &provider, &["accessibility"], &[]);
     let requests = provider.requests.lock().unwrap();
     assert!(
         requests
@@ -139,7 +144,7 @@ fn deleted_and_renamed_away_contract_paths_count() {
         repo.top.join("src/schema.txt"),
     )
     .unwrap();
-    advance(&repo, &StandIn::default(), &[]);
+    advance(&repo, &StandIn::default(), &[], &[]);
     assert_eq!(ids(&repo), ["contract"]);
 }
 
@@ -168,6 +173,21 @@ fn reviewer_settings_validation_names_the_key_and_next_action() {
         repo.write(".adlc/config.json", &json!({"review":value}).to_string());
         let error = adlc_review::config::rounds(&repo.top).unwrap_err();
         assert!(error.contains(key) && error.contains("retry"), "{error}");
+    }
+    for field in ["files", "modules"] {
+        let old = json!({"review":{"reviewers":{"spec-diff":{(field): 2}}}});
+        let error = adlc_review::config::parse(&old).unwrap_err();
+        assert!(
+            error.contains(&format!("review.reviewers.spec-diff.{field}")),
+            "{error}"
+        );
+        assert!(
+            error.contains("signals.wide-change") && error.contains("retry"),
+            "{error}"
+        );
+        let migrated = json!({"signals":{"wide-change":{(field): 2}}}).to_string();
+        adlc_signals::RepoRules::from_config_json(Some(&migrated)).unwrap();
+        adlc_review::config::parse(&serde_json::from_str(&migrated).unwrap()).unwrap();
     }
 }
 

@@ -28,6 +28,7 @@
     "outside-dependency",
     "dependency-change",
     "wide-change",
+    "wide-change-deep",
     "lint-ignore",
     "test-lint-ignore",
     "gate-policy-change",

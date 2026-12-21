@@ -72,7 +72,7 @@ fn report(deleted_test: bool) -> Report {
         "review",
         "certificate",
     ];
-    let ticket = json!({"schema":"adlc.ticket/1","id":ID,"title":"Synthetic change","request":{"text":"Docs","source":{"kind":"test","ref":null}},"scope":[],"signals":[{"id":"sensitive-code","from":"request","reason":"Synthetic"}],"steps":steps,"size":"standard","decisions":[],"tests":{"required":true,"skipReason":null},"links":{"issue":null,"stack":{"parent":null}}});
+    let ticket = json!({"schema":"adlc.ticket/1","id":ID,"title":"Synthetic change","request":{"text":"Docs","source":{"kind":"test","ref":null}},"scope":[],"signals":[{"id":"sensitive-code","from":"request","reason":"Synthetic"}],"steps":steps,"size":"full","decisions":[],"tests":{"required":true,"skipReason":null},"links":{"issue":null,"stack":{"parent":null}}});
     repo.commit(
         &format!(".adlc/changes/{ID}/ticket.json"),
         &ticket.to_string(),

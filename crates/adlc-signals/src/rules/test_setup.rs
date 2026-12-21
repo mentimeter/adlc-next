@@ -557,6 +557,7 @@ mod tests {
             base_links: vec![],
             base_rule_imports: vec![],
             base_paths: None,
+            generated_rename_sources: Default::default(),
         };
         diff.files.iter().any(|file| reason(&diff, file).is_some())
     }

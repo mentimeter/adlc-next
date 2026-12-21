@@ -29,6 +29,7 @@ fn diff(files: Vec<FileChange>) -> Diff {
         base_links: vec![],
         base_rule_imports: vec![],
         base_paths: None,
+        generated_rename_sources: Default::default(),
     }
 }
 
