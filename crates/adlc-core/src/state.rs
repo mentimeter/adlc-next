@@ -744,7 +744,8 @@ pub struct RunState {
     pub review_autofix: Option<adlc_review::config::Autofix>,
     /// The mutation mode that `start` fixed for the run, with the setting that gave it
     /// (contract §6, "Mutation: off"). The owner's words can change it until the plan
-    /// approval. Older runs have none and run mutation.
+    /// approval. A run that an older core started has none until its first `next` or `done`,
+    /// which fixes the mode that the settings give then.
     #[serde(
         default,
         rename = "mutationMode",

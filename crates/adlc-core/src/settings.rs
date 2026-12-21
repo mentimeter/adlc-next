@@ -1083,6 +1083,51 @@ pub(crate) fn run_mutation(
     })
 }
 
+/// Fixes the mutation mode of an open run that has none, such as a run that an older core
+/// started (contract §6, "Mutation: off"). The mode is the one that [`run_mutation`] gives
+/// now. The run state in `dir` keeps it, so it does not change for the rest of the run.
+/// Returns the notice that tells the owner the mode and its source, or `None` when the run
+/// already has a mode.
+pub(crate) fn fix_missing_mutation(
+    repo: &crate::git::Repo,
+    dir: &Path,
+    st: &mut crate::state::RunState,
+    eval: Option<&crate::eval::EvalMode>,
+) -> Result<Option<String>, Refusal> {
+    if st.mutation_mode.is_some() || st.status != crate::state::RunStatus::Open {
+        return Ok(None);
+    }
+    let personal = Settings::load_for_run(st.eval)
+        .unwrap_or_default()
+        .mutation_mode;
+    let choice = run_mutation(personal, repo, st, eval)?;
+    let notice = missing_mutation_notice(&choice);
+    st.mutation_mode = Some(choice);
+    crate::state::save_atomic(dir, st).map_err(|error| {
+        Refusal::new(
+            "state-io",
+            format!("Cannot save the run's mutation mode: {error}."),
+            "Make the run folder writable, then call next.",
+        )
+    })?;
+    Ok(Some(notice))
+}
+
+/// The one-time notice for a mutation mode that the core fixed after `start`.
+fn missing_mutation_notice(choice: &crate::state::MutationChoice) -> String {
+    let from = match choice.source.as_str() {
+        "eval" => "the eval policy",
+        "personal" => "your personal mutation.mode",
+        "repository" => "mutation.mode in .adlc/config.json at the run base",
+        _ => "the default",
+    };
+    format!(
+        "Mutation testing is {} for this run ({}: {from}). An older core started the run without a mutation mode, so the core chose it now. It stays the same for the rest of the run.",
+        choice.mode().as_str(),
+        choice.source
+    )
+}
+
 /// The `mutation.mode` value of a repository config.
 pub(crate) fn repository_mutation(
     value: &Value,

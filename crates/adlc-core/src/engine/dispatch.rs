@@ -1132,6 +1132,14 @@ impl Engine {
         let config_notice = matches!(op, "next" | "done")
             .then(|| crate::run_config::follow_default_branch(&repo, &dir, &st))
             .flatten();
+        // A run that an older core started has no mutation mode. The first `next` or `done`
+        // fixes it and tells the owner why mutation runs or not (contract §6, "Mutation: off").
+        let mutation_notice = if matches!(op, "next" | "done") {
+            crate::settings::fix_missing_mutation(&repo, &dir, &mut st, self.eval.as_ref())
+                .map_err(logged)?
+        } else {
+            None
+        };
         crate::next_step::prune_shown(&mut st, &[]);
         let original = st.clone();
         let subagent_caller = Self::is_run_subagent(&st, &repo, &session);
@@ -1608,6 +1616,12 @@ impl Engine {
             {
                 reply["instruction"] = json!(format!("{INTERRUPTED_INSTRUCTION} {instruction}"));
             }
+        }
+        if let Some(notice) = mutation_notice {
+            reply["notice"] = json!(match reply["notice"].as_str() {
+                Some(previous) if !previous.is_empty() => format!("{notice} {previous}"),
+                _ => notice,
+            });
         }
         if let Some(notice) = config_notice {
             reply["notice"] = json!(match reply["notice"].as_str() {

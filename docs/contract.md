@@ -6110,7 +6110,10 @@ first of these that gives a value. A run override can change it until the plan a
 
 - Run state keeps the mode and its source. A later change of the settings or of the config does not change it, unless
   the owner removes the run override with `normal`.
-- A run without a recorded mode, such as a run of an older core, runs mutation.
+- A run without a recorded mode, such as a run that an older core started, gets its mode at its first `next` or
+  `done`. The core takes the mode and the source from the table above at that time, with no `run` source. Run state
+  keeps them, so they do not change for the rest of the run. That reply's `notice` starts with
+  `Mutation testing is <mode> for this run (<source>: ...).` and says why the core chose the mode then.
 - With `on`, the step runs as the other "Mutation" sections say.
 
 With `off`, the step runs every check that comes before the mutants: the recovery, the new-test lint, the checks on
