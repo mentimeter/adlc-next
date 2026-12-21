@@ -1943,6 +1943,9 @@ const STATED_REVIEWERS: &[(&str, &[&str])] = &[
     ),
     ("steps.test-lint-ignore-with-test-setup", &["tests"]),
     ("steps.test-lint-ignore-review-not-built", &["tests"]),
+    ("steps.previous-small", &[]),
+    ("steps.previous-bounded", &[]),
+    ("steps.previous-standard", &[]),
 ];
 
 #[test]

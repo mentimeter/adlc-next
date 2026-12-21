@@ -1,7 +1,7 @@
 //! `wide-change`: the amount of work a diff holds, by changed lines, files and modules.
 use super::{
-    dependency, docs_type, fixture_path, ignored, is_codeowners, non_production, signal,
-    translations,
+    dependency, docs, docs_type, fixture_path, generated_exempt, ignored, is_codeowners,
+    non_production, signal, translations,
 };
 use crate::{Diff, FileChange, RepoRules, Signal, SignalId, Source, Status};
 use std::collections::BTreeSet;
@@ -60,6 +60,74 @@ pub fn wide_counts(
         files,
         modules: manifests.map(|_| modules.len() as u64),
     }
+}
+
+/// Apply the original gate's wide-change rules to a chain without run-size evidence.
+pub fn legacy_wide_change(
+    diff: &Diff,
+    repo: &RepoRules,
+    is_test: &dyn Fn(&str) -> bool,
+    manifests: Option<&BTreeSet<String>>,
+) -> Option<Signal> {
+    let Some(manifests) = manifests else {
+        return Some(signal(
+            SignalId::WideChange,
+            Source::Diff,
+            "Cannot read the package manifests to count modules; added conservatively",
+        ));
+    };
+    let exempt = generated_exempt(diff);
+    let mut files = 0u64;
+    let mut lines = 0u64;
+    let mut modules = BTreeSet::new();
+    for file in &diff.files {
+        let run_data = ignored(&file.path) && file.status.renamed_from().is_none_or(ignored);
+        let name = file.path.rsplit('/').next().unwrap_or(&file.path);
+        if run_data
+            || docs(&file.path)
+            || dependency::LOCKFILES.contains(&name)
+            || (exempt && file.generated)
+            || is_test(&file.path)
+        {
+            continue;
+        }
+        files += 1;
+        // The old gate counted added files at full weight, and a rename as one file.
+        lines += match (&file.status, &file.old, &file.new) {
+            (Status::Added, _, new) => new.as_deref().map_or(0, |text| text.lines().count()) as u64,
+            (Status::Renamed { .. }, Some(_), Some(_)) => {
+                let mut modified = file.clone();
+                modified.status = Status::Modified;
+                changed_lines(&modified)
+            }
+            _ => changed_lines(file),
+        };
+        modules.insert(module(&file.path, manifests));
+        if let Some(from) = file.status.renamed_from() {
+            modules.insert(module(from, manifests));
+        }
+    }
+    let limit = |set: Option<u64>, default: u64| set.map_or(default, |n| n.min(default));
+    let over = [
+        ("changed lines", lines, limit(repo.wide_lines, LINES)),
+        ("files", files, limit(repo.wide_files, FILES)),
+        (
+            "modules",
+            modules.len() as u64,
+            limit(repo.wide_modules, MODULES),
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, count, limit)| count > limit)
+    .map(|(what, count, limit)| format!("{count} {what} (limit {limit})"))
+    .collect::<Vec<_>>();
+    (!over.is_empty()).then(|| {
+        signal(
+            SignalId::WideChange,
+            Source::Diff,
+            format!("The change has {}", over.join(", ")),
+        )
+    })
 }
 
 /// Raises the review-level signal. Use [`wide_signals`] to also get the deep-level signal.
@@ -329,5 +397,65 @@ mod tests {
                 ..known
             }
         );
+
+        let added = |path: &str, generated: bool, count: usize| FileChange {
+            path: path.into(),
+            status: Status::Added,
+            old: None,
+            new: Some(lines(0..count).join("\n")),
+            binary: false,
+            mode_changed: false,
+            symlink_changed: false,
+            old_link: false,
+            new_link: false,
+            generated,
+        };
+        let manifests = BTreeSet::new();
+        let mut legacy_rules = RepoRules::default();
+        legacy_rules.stories.push(vec!["**/*.stories.js".into()]);
+        legacy_rules.non_production.push(vec!["fixtures/**".into()]);
+        for (name, files, expected) in [
+            (
+                "added at full weight",
+                vec![added("src/new.rs", false, 501)],
+                true,
+            ),
+            (
+                "generated alone counts",
+                vec![added("src/gen.rs", true, 501)],
+                true,
+            ),
+            (
+                "generated with other work is exempt",
+                vec![added("src/gen.rs", true, 501), added("README.md", false, 1)],
+                false,
+            ),
+            (
+                "fixtures and configured non-production count",
+                vec![added("fixtures/data.js", false, 501)],
+                true,
+            ),
+            (
+                "stories count",
+                vec![added("src/button.stories.js", false, 501)],
+                true,
+            ),
+            (
+                "snapshots count",
+                vec![added("src/data.snap", false, 501)],
+                true,
+            ),
+            ("exact limit", vec![added("src/new.rs", false, 500)], false),
+        ] {
+            let diff = Diff {
+                files,
+                ..Diff::default()
+            };
+            assert_eq!(
+                legacy_wide_change(&diff, &legacy_rules, &|_| false, Some(&manifests)).is_some(),
+                expected,
+                "{name}"
+            );
+        }
     }
 }

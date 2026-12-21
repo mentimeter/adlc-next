@@ -1863,9 +1863,14 @@ level. When the level grows, the core reports the old and new levels, whether an
 adds, and the reason. When a chain records a signed level, the gate derives the required level again from the diff and
 statements; it refuses a run whose recorded level is lower.
 
-A chain without a signed level record is a run of an older core. The gate applies the old rules, without the new
-level checks or level-based approval and reviewer requirements. It does not allow the light path. It keeps every check
-the old gate made, including `test-first` where applicable, and adds no proof requirement for `premortem`.
+A chain without a signed level record is a run of an older core. The gate applies the old rules and wide-change count,
+without the new level checks or level-based approval and reviewer requirements. It does not allow the light path. It
+keeps every check the old gate made, including `test-first` where applicable, and adds no proof requirement for
+`premortem`.
+
+For a chain with a level, the gate scans the planned scope against the trusted base. A gated planned path needs
+approval before build. The gate checks each historical diff against its own run base, including across a base move.
+When `wide-change` is present, a passing review must include `spec-diff`.
 
 Each level adds these steps and reviewers. [`steps.rs`](../crates/adlc-signals/src/steps.rs) holds the table.
 Signals can add more requirements.

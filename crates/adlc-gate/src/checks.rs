@@ -256,6 +256,16 @@ pub(crate) fn diff_signals(
     policy: &BasePolicy,
     is_test: &dyn Fn(&str) -> bool,
 ) -> SignalSet {
+    diff_signals_for(view, diff, policy, is_test, false)
+}
+
+fn diff_signals_for(
+    view: &git::View,
+    diff: &adlc_signals::Diff,
+    policy: &BasePolicy,
+    is_test: &dyn Fn(&str) -> bool,
+    legacy: bool,
+) -> SignalSet {
     let top = view.path.as_path();
     let rules = adlc_signals::diff_rules(diff, &policy.rules);
     let mut signals = SignalSet::default();
@@ -263,12 +273,21 @@ pub(crate) fn diff_signals(
     let manifests = git::merge_base(top, &view.base, &view.head)
         .ok()
         .and_then(|merge| adlc_signals::manifests(top, &merge, diff));
-    signals.merge(adlc_signals::wide_signals(
-        diff,
-        &policy.rules,
-        is_test,
-        manifests.as_ref(),
-    ));
+    if legacy {
+        signals.merge(adlc_signals::legacy_wide_change(
+            diff,
+            &policy.rules,
+            is_test,
+            manifests.as_ref(),
+        ));
+    } else {
+        signals.merge(adlc_signals::wide_signals(
+            diff,
+            &policy.rules,
+            is_test,
+            manifests.as_ref(),
+        ));
+    }
     for unsure in rules.undecided {
         signals.merge([Signal {
             id: unsure.id,
@@ -359,6 +378,53 @@ fn scope_tree_file(top: &Path, base: &str, head: &str, path: &str) -> bool {
     true
 }
 
+/// Derive gated signals from the committed plan with the trusted base's path rules.
+fn planned_scope_signals(
+    top: &Path,
+    base: &str,
+    head: &str,
+    ticket: &Value,
+    rules: &adlc_signals::RepoRules,
+) -> Result<Vec<(String, Signal)>, Error> {
+    let mut entries: Vec<String> = ticket["scope"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    for entry in &mut entries {
+        let path = entry.trim_start_matches("./");
+        if !path.is_empty()
+            && path != "."
+            && !path.starts_with('/')
+            && !path.split('/').any(|part| part == "..")
+            && !path.ends_with('/')
+            && !path.contains(['*', '?', '[', '{'])
+        {
+            let mode = scope_tree_mode(top, head, path).map_err(|()| {
+                error(
+                    "Cannot check the planned scope against the committed tree.",
+                    "Restore the commit history, then retry verify.",
+                )
+            })?;
+            if mode.as_deref() == Some("040000") {
+                entry.push('/');
+            }
+        }
+    }
+    let bytes = git::run(top, &["ls-tree", "-r", "-z", "--name-only", base], &[])?;
+    let tracked: Vec<String> = bytes
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| String::from_utf8_lossy(path).into_owned())
+        .collect();
+    Ok(adlc_signals::scope_path_signals(&entries, &tracked, rules)
+        .into_iter()
+        .filter(|(_, signal)| adlc_signals::steps::APPROVAL_RECORDED.contains(&signal.id))
+        .collect())
+}
+
 fn bounded_ticket_scope(
     top: &Path,
     base: &str,
@@ -393,6 +459,58 @@ fn bounded_ticket_scope(
     )
 }
 
+/// Resolve the base of each era from the signed move records, not the final merge base.
+fn historical_bases(
+    top: &Path,
+    head: &str,
+    base: &str,
+    reader: &dyn git::GitRead,
+    run: &str,
+    statements: &[Statement],
+) -> Option<Vec<String>> {
+    let mut moves = Vec::new();
+    for (index, statement) in statements.iter().enumerate() {
+        if statement.predicate.step != adlc_evidence::BASE_MOVE_STEP {
+            continue;
+        }
+        let bytes = evidence_blob(
+            reader,
+            top,
+            run,
+            statement,
+            adlc_evidence::BASE_MOVE_EVIDENCE,
+        )?;
+        let record: adlc_evidence::BaseMoveRecord = serde_json::from_slice(&bytes).ok()?;
+        if record.shape_problem().is_some()
+            || !matches!(statement.subject.as_slice(), [subject] if subject.digest.git_commit == record.to)
+            || git::resolve(top, &record.from).ok().as_deref() != Some(record.from.as_str())
+            || git::resolve(top, &record.to).ok().as_deref() != Some(record.to.as_str())
+            || !git::is_ancestor(top, &record.from, &record.to).ok()?
+            || !git::is_ancestor(top, &record.to, head).ok()?
+            || moves
+                .last()
+                .is_some_and(|(_, previous): &(usize, adlc_evidence::BaseMoveRecord)| {
+                    previous.to != record.from
+                })
+        {
+            return None;
+        }
+        moves.push((index, record));
+    }
+    let mut era = moves
+        .first()
+        .map_or(base, |(_, record)| record.from.as_str());
+    let mut bases = Vec::with_capacity(statements.len());
+    let mut moves = moves.iter().peekable();
+    for index in 0..statements.len() {
+        if moves.peek().is_some_and(|(boundary, _)| *boundary == index) {
+            era = moves.next()?.1.to.as_str();
+        }
+        bases.push(era.to_owned());
+    }
+    Some(bases)
+}
+
 /// Statements made after a build whose subjects can grow the run.
 fn bounded_history_step(step: &str) -> bool {
     matches!(
@@ -412,15 +530,16 @@ fn bounded_history_step(step: &str) -> bool {
 /// A later smaller diff must not erase an earlier escalation.
 fn bounded_history(
     top: &Path,
-    base: &str,
+    bases: &[String],
     statements: &[Statement],
     policy: &BasePolicy,
     is_test: &dyn Fn(&str) -> bool,
 ) -> bool {
     statements
         .iter()
-        .filter(|s| bounded_history_step(&s.predicate.step))
-        .all(|statement| {
+        .zip(bases)
+        .filter(|(s, _)| bounded_history_step(&s.predicate.step))
+        .all(|(statement, base)| {
             let Some(commit) = statement
                 .subject
                 .iter()
@@ -464,15 +583,16 @@ fn bounded_history(
 /// Later smaller diffs cannot erase a deep requirement from a checked tree.
 fn historical_deep(
     top: &Path,
-    base: &str,
+    bases: &[String],
     statements: &[Statement],
     policy: &BasePolicy,
     is_test: &dyn Fn(&str) -> bool,
 ) -> Option<bool> {
     let mut deep = false;
-    for statement in statements
+    for (statement, base) in statements
         .iter()
-        .filter(|s| bounded_history_step(&s.predicate.step))
+        .zip(bases)
+        .filter(|(s, _)| bounded_history_step(&s.predicate.step))
     {
         let commit = statement
             .subject
@@ -545,9 +665,36 @@ pub(crate) fn check(
             "Use supported statement kinds and regenerate the certificate, then retry verify.",
         ));
     }
+    let size_name = adlc_signals::steps::RUN_SIZE_EVIDENCE;
+    let size_present = statements.iter().any(|statement| {
+        statement
+            .predicate
+            .evidence
+            .iter()
+            .any(|entry| entry.name == size_name)
+    });
+    let recorded_size = statements
+        .iter()
+        .rev()
+        .find(|statement| adlc_evidence::closing(&statement.predicate.step))
+        .and_then(|statement| evidence_blob(reader, top, id, statement, size_name))
+        .and_then(|bytes| parse_run_size(&bytes));
     let packs = adlc_packs::manifest::builtin().map_err(|e| error(e.message, e.next))?;
     let is_test = |path: &str| packs.iter().any(|pack| pack.is_test(path));
-    let mut signals = diff_signals(view, diff, policy, &is_test);
+    let mut signals = diff_signals_for(view, diff, policy, &is_test, !size_present);
+    let merge = git::merge_base(top, &view.base, &view.head).ok();
+    let planned = if size_present {
+        let base = merge.as_deref().ok_or_else(|| {
+            error(
+                "Cannot check the planned scope without a merge base.",
+                "Restore the base history, then retry verify.",
+            )
+        })?;
+        planned_scope_signals(top, base, head, ticket, &policy.rules)?
+    } else {
+        Vec::new()
+    };
+    signals.merge(planned.iter().map(|(_, signal)| signal.clone()));
     // Test data of the base config freezes and grows as a test does (contract §6).
     let is_test = |path: &str| is_test(path) || policy.test_data.covers(path);
     let recorded = ticket["signals"]
@@ -592,7 +739,9 @@ pub(crate) fn check(
     }
     // A ticket can claim any size. Only the trusted diff, the recorded chain,
     // and the committed plan may make the smaller schedule applicable.
-    let merge = git::merge_base(top, &view.base, &view.head).ok();
+    let bases = merge
+        .as_ref()
+        .and_then(|base| historical_bases(top, head, base, reader, id, &statements));
     let manifests = merge
         .as_ref()
         .and_then(|base| adlc_signals::manifests(top, base, diff));
@@ -612,7 +761,9 @@ pub(crate) fn check(
         && diff_bounded
         && merge.as_ref().is_some_and(|base| {
             bounded_ticket_scope(top, base, head, ticket, &policy.rules, &wide_test)
-                && bounded_history(top, base, &statements, policy, &wide_test)
+                && bases.as_ref().is_some_and(|bases| {
+                    bounded_history(top, bases, &statements, policy, &wide_test)
+                })
         })
         && adlc_signals::steps::bounded_signals(&signals)
         && !statements
@@ -629,20 +780,6 @@ pub(crate) fn check(
                 )
             })
         && ticket["decisions"].as_array().is_some_and(Vec::is_empty);
-    let size_name = adlc_signals::steps::RUN_SIZE_EVIDENCE;
-    let size_present = statements.iter().any(|statement| {
-        statement
-            .predicate
-            .evidence
-            .iter()
-            .any(|entry| entry.name == size_name)
-    });
-    let recorded_size = statements
-        .iter()
-        .rev()
-        .find(|statement| adlc_evidence::closing(&statement.predicate.step))
-        .and_then(|statement| evidence_blob(reader, top, id, statement, size_name))
-        .and_then(|bytes| parse_run_size(&bytes));
     let required = required_steps_for_size(
         &signals,
         ticket,
@@ -667,7 +804,12 @@ pub(crate) fn check(
     };
     // The rules may approve the plan only when the base policy lets them settle every
     // plan-approval gate of this change (contract §10, "Human gate decisions").
-    let changed: Vec<String> = diff.files.iter().map(|file| file.path.clone()).collect();
+    let mut changed: Vec<String> = diff.files.iter().map(|file| file.path.clone()).collect();
+    for (path, _) in &planned {
+        if !changed.contains(path) {
+            changed.push(path.clone());
+        }
+    }
     let ids: Vec<SignalId> = signals.iter().map(|signal| signal.id).collect();
     let approval_gates = adlc_signals::gates::approval_gates(&ids);
     let mut violations = vec![];
@@ -677,7 +819,7 @@ pub(crate) fn check(
     if let Some(size) = recorded_size.as_deref() {
         let mut floor =
             adlc_signals::steps::derive_bounded(&signals, adlc_signals::steps::ORDER, bounded).size;
-        match merge.as_ref().and_then(|base| historical_deep(top, base, &statements, policy, &wide_test)) {
+        match bases.as_ref().and_then(|bases| historical_deep(top, bases, &statements, policy, &wide_test)) {
             Some(true) => floor = "deep".into(),
             Some(false) => {}
             None => violations.push("Cannot verify the run's earlier diff sizes; restore the statement commits and retry verify.".into()),
@@ -977,6 +1119,34 @@ pub(crate) fn check(
         .iter()
         .map(|statement| (statement.predicate.step.as_str(), statement))
         .collect();
+    if !planned.is_empty()
+        && let Some(build) =
+            (moved..statements.len()).find(|&index| statements[index].predicate.step == "build")
+    {
+        let approved = (moved..build).any(|index| {
+            let statement = &statements[index];
+            statement.predicate.step == "plan-approval"
+                && statement.predicate.result == StepResult::Pass
+                && report.signatures.commits.get(index).is_some_and(|entry| {
+                    entry.outcome
+                        == if eval {
+                            adlc_evidence::Outcome::Eval
+                        } else {
+                            adlc_evidence::Outcome::Certified
+                        }
+                })
+                && planned.iter().all(|(_, signal)| {
+                    statement
+                        .predicate
+                        .signals
+                        .iter()
+                        .any(|id| id == signal.id.as_str())
+                })
+        });
+        if !approved {
+            violations.push("The planned scope requires approval before build; start a new run and approve the plan before building.".into());
+        }
+    }
     if let Some(size) = recorded_size.as_deref() {
         let floor = adlc_signals::steps::derive_at_least(
             &signals,
@@ -1166,19 +1336,23 @@ pub(crate) fn check(
             }
         }
     }
-    if existing
+    if (existing || (size_present && signals.contains(SignalId::WideChange)))
         && !latest.get("review").is_some_and(|statement| {
-            statement
-                .predicate
-                .reviewers
-                .iter()
-                .any(|reviewer| reviewer.id == "spec-diff")
+            statement.predicate.result == StepResult::Pass
+                && statement
+                    .predicate
+                    .reviewers
+                    .iter()
+                    .any(|reviewer| reviewer.id == "spec-diff")
         })
     {
-        findings.push(
+        findings.push(if existing {
             "Missing spec-diff review for a retroactive run; run review and publish its certificate."
-                .into(),
-        );
+                .into()
+        } else {
+            "Missing spec-diff review for wide-change; run review and publish its certificate."
+                .into()
+        });
     }
     for step in &required {
         match latest.get(step.as_str()).map(|s| &s.predicate.result) {
@@ -3896,6 +4070,28 @@ mod tests {
                 "{name}"
             );
         }
+        let mut scope_rules = adlc_signals::RepoRules::default();
+        scope_rules.sensitive.push("a/src/**".into());
+        for (scope, expected) in [
+            (json!(["CODEOWNERS"]), Some(SignalId::OwnershipChange)),
+            (json!(["a/src/new.js"]), Some(SignalId::SensitiveCode)),
+            (json!(["a/src/"]), Some(SignalId::SensitiveCode)),
+            (json!(["b/src/file.js"]), None),
+        ] {
+            let hits = planned_scope_signals(
+                &repo.0,
+                &base,
+                &base,
+                &json!({"scope": scope}),
+                &scope_rules,
+            )
+            .unwrap();
+            assert_eq!(
+                hits.first().map(|(_, signal)| signal.id),
+                expected,
+                "{scope}"
+            );
+        }
         std::fs::write(
             repo.0.join(".gitattributes"),
             "b/src/generated.js linguist-generated\nb/src/unmarked.js linguist-generated\n",
@@ -3938,6 +4134,37 @@ mod tests {
             ("plan", false),
         ] {
             assert_eq!(bounded_history_step(step), expected, "{step}");
+        }
+
+        let history = repo::Repo::new();
+        let old_base = history.head();
+        let old_subject = history.commit("small.rs", "fn small() {}\n");
+        repo::git(&history.0, &["checkout", "--quiet", "--detach", &old_base]);
+        let newer_base = history.commit("unrelated.rs", &"unrelated\n".repeat(4_100));
+        let policy = BasePolicy::read(&history.0, &newer_base, None).unwrap();
+        let statement: Statement = serde_json::from_value(json!({
+            "_type": "synthetic", "subject": [{
+                "name": "change", "digest": {"gitCommit": old_subject, "gitTree": "synthetic"}
+            }], "predicateType": "synthetic", "predicate": {
+                "ticket": "synthetic", "step": "build", "result": "pass", "signals": [],
+                "reviewers": [], "missingCapabilities": [], "evidence": [],
+                "tool": {"version": "synthetic", "policy": null}, "previous": null,
+                "time": "2026-01-01T00:00:00Z"
+            }
+        }))
+        .unwrap();
+        for (base, expected) in [(old_base, false), (newer_base, true)] {
+            assert_eq!(
+                historical_deep(
+                    &history.0,
+                    &[base.clone()],
+                    std::slice::from_ref(&statement),
+                    &policy,
+                    &|_| false
+                ),
+                Some(expected),
+                "{base}"
+            );
         }
     }
 
