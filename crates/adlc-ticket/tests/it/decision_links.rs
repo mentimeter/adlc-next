@@ -2,7 +2,7 @@
 //! an answer to the spec (contract section 3).
 use adlc_conformance::{fixture::Scratch, vectors};
 use adlc_ticket::{
-    plan::{check_decisions, check_plan, reset_answer_baseline},
+    plan::{check_decisions, check_plan, record_missing_baselines, reset_answer_baseline},
     program::Lookup,
     ticket::{self, Outcome},
 };
@@ -47,10 +47,22 @@ fn decision_link_vectors() {
         )
         .unwrap();
         let lookup = Lookup::from_env(&top);
-        reset_answer_baseline(&top, RUN, RUN, &state, "D1")
-            .unwrap_or_else(|p| panic!("{at}: {p:?}"));
+        let first_done = v["baselineAt"] == "first-done";
+        let save_missing = || {
+            record_missing_baselines(&top, (RUN, RUN), &state, &["D1"])
+                .unwrap_or_else(|p| panic!("{at}: {p:?}"));
+        };
+        if first_done {
+            save_missing();
+        } else {
+            reset_answer_baseline(&top, RUN, RUN, &state, "D1")
+                .unwrap_or_else(|p| panic!("{at}: {p:?}"));
+        }
         if let Some(after) = v["after"].as_str() {
             std::fs::write(change.join("spec.md"), spec(after)).unwrap();
+        }
+        if first_done {
+            save_missing();
         }
         let plan = check_plan(&top, RUN, RUN, &lookup).unwrap_or_else(|p| panic!("{at}: {p:?}"));
         let problems = check_decisions(&plan, &state, &[("D1", answer)]);

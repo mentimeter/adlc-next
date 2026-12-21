@@ -294,6 +294,10 @@ pub const SPECS: &[Spec] = &[
             req("expect", Ty::OneOf(&["accept", "refuse"])),
             opt("refusal", Ty::NonEmptyStr),
             opt("outcome", Ty::OneOf(&["changed", "confirmed", "no-change"])),
+            // `first-done`: the baseline is saved only when it is missing, as for an agreed
+            // decision that the planner wrote, and a `done` after the edit keeps it. Without
+            // the field, the answer resets the baseline.
+            opt("baselineAt", Ty::OneOf(&["first-done"])),
         ],
         check: |v| {
             check_fields(
@@ -1333,6 +1337,9 @@ pub const SPECS: &[Spec] = &[
                 // With valid plan files, `done` reaches plan approval without a refusal, and
                 // the ticket keeps each `contextAnswers` id with `by: context`.
                 opt("reachesApproval", Ty::Bool),
+                // Decisions with `by: context` that the planner writes into `ticket.json` before
+                // the first `done`, by id: their `specSection` and `confirms` link.
+                opt("plannerLinks", Ty::Obj),
             ]);
             check_fields(&v["expect"], &fields, "expect")?;
             if v["context"].is_string() && v["contextBytes"].is_u64() {
