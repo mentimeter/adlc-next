@@ -8,6 +8,7 @@ use crate::{approve, git::Repo, refusal::Refusal, signals::LateCause, state};
 use adlc_signals::{FileChange, SignalId};
 use adlc_ticket::approval::{self, Covered};
 use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// The most changed paths that a question lists. The changes file lists all of them.
@@ -106,18 +107,17 @@ fn first_question(repo: &Repo, st: &state::RunState, covered: &Covered, spec: &P
         );
     let mut parts = vec![title];
     parts.extend(plan_summary(&covered.intent, &covered.done_when));
-    let base = adlc_packs::changes::base(&state::run_dir(&repo.common_dir, &st.run)).ok();
     let is_test = crate::signals::test_path_matcher().ok();
-    let listed = what_changes(
-        &crate::human_gates::planned_paths(repo, st),
-        |entry| is_test.as_ref().is_some_and(|is_test| is_test(entry)) || support_file(entry),
-        |entry| {
-            base.as_deref()
-                .and_then(|base| crate::pull_request_step::view_url(&repo.top, base, entry))
-        },
-    );
-    if let Some(list) = listed {
-        parts.push(list);
+    let kind_of = |entry: &str| {
+        if is_test.as_ref().is_some_and(|is_test| is_test(entry)) {
+            Some(Kind::Test)
+        } else {
+            support_file(entry)
+        }
+    };
+    let listed = scope_line(&crate::human_gates::planned_paths(repo, st), kind_of);
+    if let Some(line) = listed {
+        parts.push(line);
     }
     if let Some(line) = planned_signals_line(&crate::signals::planned_approval_signals(repo, st)) {
         parts.push(line);
@@ -152,55 +152,242 @@ fn plan_summary(intent: &str, done_when: &str) -> Vec<String> {
     parts
 }
 
-/// Whether a scope entry names tests, stories, snapshots or fixtures by common naming. The
-/// change list leaves them out, so the owner sees the change itself.
-fn support_file(entry: &str) -> bool {
+/// A kind of non-critical file. The scope line counts these apart from the code that changes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Test,
+    Story,
+    Snapshot,
+    Mock,
+    Fixture,
+}
+
+impl Kind {
+    /// The order in which the line counts the kinds.
+    const ALL: [Kind; 5] = [
+        Kind::Test,
+        Kind::Story,
+        Kind::Snapshot,
+        Kind::Mock,
+        Kind::Fixture,
+    ];
+
+    /// The singular and the plural word.
+    fn words(self) -> (&'static str, &'static str) {
+        match self {
+            Kind::Test => ("test", "tests"),
+            Kind::Story => ("story", "stories"),
+            Kind::Snapshot => ("snapshot", "snapshots"),
+            Kind::Mock => ("mock", "mocks"),
+            Kind::Fixture => ("fixture", "fixtures"),
+        }
+    }
+}
+
+/// The kind of non-critical file that a scope entry names by common naming, or `None` for
+/// code that changes. The first kind that matches wins, so no entry counts twice. A
+/// `fixtures` or `__snapshots__` folder alone does not make a test: its files are fixtures or
+/// snapshots.
+fn support_file(entry: &str) -> Option<Kind> {
     let name = entry
         .rsplit('/')
         .next()
         .unwrap_or(entry)
         .to_ascii_lowercase();
-    adlc_signals::test_like(entry)
-        || [".stories.", ".story.", ".snap"]
-            .iter()
-            .any(|mark| name.contains(mark))
-        || entry
-            .split('/')
-            .any(|part| matches!(part, "__snapshots__" | "__mocks__" | "stories"))
+    let in_folder = |names: &[&str]| entry.split('/').any(|part| names.contains(&part));
+    let without_own_folders = entry
+        .split('/')
+        .filter(|part| !matches!(*part, "fixtures" | "__fixtures__" | "__snapshots__"))
+        .collect::<Vec<_>>()
+        .join("/");
+    if adlc_signals::test_like(&without_own_folders) {
+        Some(Kind::Test)
+    } else if [".stories.", ".story."]
+        .iter()
+        .any(|mark| name.contains(mark))
+        || in_folder(&["stories"])
+    {
+        Some(Kind::Story)
+    } else if name.contains(".snap") || in_folder(&["__snapshots__"]) {
+        Some(Kind::Snapshot)
+    } else if in_folder(&["__mocks__"]) {
+        Some(Kind::Mock)
+    } else if in_folder(&["fixtures", "__fixtures__"]) {
+        Some(Kind::Fixture)
+    } else {
+        None
+    }
 }
 
-/// The plan's change list: each entry of the ticket's `scope` that is not a test or support
-/// file, so the owner sees which parts of the code the plan changes before they approve.
-/// An entry that `link` finds becomes a link to its remote view; a glob or a new file stays
-/// a code span. A last line counts the entries left out. `None` without entries.
-fn what_changes(
-    scope: &[String],
-    left_out: impl Fn(&str) -> bool,
-    link: impl Fn(&str) -> Option<String>,
-) -> Option<String> {
+const ROOT: &str = "the repository root";
+
+/// The most areas that the scope line names.
+const LISTED_AREAS: usize = 3;
+
+const GLOB_CHARS: [char; 3] = ['*', '?', '['];
+
+fn is_glob(entry: &str) -> bool {
+    entry.contains(GLOB_CHARS)
+}
+
+/// The folder before the first glob character of an entry.
+fn glob_folder(entry: &str) -> &str {
+    let end = entry.find(GLOB_CHARS).unwrap_or(entry.len());
+    let folder = entry[..end]
+        .rfind('/')
+        .map_or("", |slash| entry[..slash].trim_matches('/'));
+    if folder.is_empty() { ROOT } else { folder }
+}
+
+/// The first two folders of a path, one folder when there is only one, or the root.
+fn area(entry: &str) -> String {
+    let parts: Vec<&str> = entry.split('/').filter(|part| !part.is_empty()).collect();
+    let folders = &parts[..parts.len().saturating_sub(1)];
+    if folders.is_empty() {
+        ROOT.to_string()
+    } else {
+        folders[..folders.len().min(2)].join("/")
+    }
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn join_words(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [only] => only.clone(),
+        [init @ .., last] => format!("{} and {last}", init.join(", ")),
+    }
+}
+
+fn count_of(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// Names for areas, largest first and then by name. At most three, then `<n> more areas`.
+/// `with_counts` adds each area's entry count.
+fn area_names(counts: &BTreeMap<String, usize>, with_counts: bool) -> Vec<String> {
+    let mut sorted: Vec<(&String, &usize)> = counts.iter().collect();
+    sorted.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+    let mut names: Vec<String> = sorted
+        .iter()
+        .take(LISTED_AREAS)
+        .map(|(name, count)| {
+            if with_counts {
+                format!("`{name}` ({count})")
+            } else {
+                format!("`{name}`")
+            }
+        })
+        .collect();
+    if sorted.len() > LISTED_AREAS {
+        names.push(count_of(
+            sorted.len() - LISTED_AREAS,
+            "more area",
+            "more areas",
+        ));
+    }
+    names
+}
+
+/// The plan's scope as one line of a fixed shape, so the owner sees how big the change is and
+/// where it lands, and the prompt stays short for any scope. Tests and other non-critical
+/// files (see `kind_of`) are counted apart from the code. `None` without entries.
+fn scope_line(scope: &[String], kind_of: impl Fn(&str) -> Option<Kind>) -> Option<String> {
     if scope.is_empty() {
         return None;
     }
-    let (hidden, shown): (Vec<&String>, Vec<&String>) =
-        scope.iter().partition(|entry| left_out(entry));
-    let mut lines: Vec<String> = shown
-        .iter()
-        .map(|entry| match entry.as_str() {
-            "." => "- the whole repository".to_string(),
-            entry => match link(entry) {
-                Some(url) => format!("- [`{entry}`]({url})"),
-                None => format!("- `{entry}`"),
-            },
-        })
-        .collect();
-    match hidden.len() {
-        0 => {}
-        1 => lines.push("- and 1 test or support file entry, not listed".to_string()),
-        n => lines.push(format!(
-            "- and {n} test or support file entries, not listed"
-        )),
+    if scope.iter().any(|entry| entry == ".") {
+        return Some("Can change any file in the repository.".to_string());
     }
-    Some(format!("What changes:\n{}", lines.join("\n")))
+    let mut main_files: Vec<&str> = vec![];
+    let mut roots: BTreeMap<String, usize> = BTreeMap::new();
+    let mut counts = [0usize; Kind::ALL.len()];
+    let mut kind_globs: Vec<(Kind, &str)> = vec![];
+    for entry in scope {
+        match (kind_of(entry), is_glob(entry)) {
+            (None, false) => main_files.push(entry),
+            (None, true) => *roots.entry(glob_folder(entry).to_string()).or_default() += 1,
+            (Some(kind), false) => {
+                if let Some(at) = Kind::ALL.iter().position(|k| *k == kind) {
+                    counts[at] += 1;
+                }
+            }
+            (Some(kind), true) => kind_globs.push((kind, glob_folder(entry))),
+        }
+    }
+    let own_folder = if roots.len() == 1 {
+        roots.keys().next().cloned()
+    } else {
+        None
+    };
+    let mut tail: Vec<String> = vec![];
+    let mut its: Vec<String> = vec![];
+    for (at, kind) in Kind::ALL.iter().enumerate() {
+        let (one, many) = kind.words();
+        if counts[at] > 0 {
+            tail.push(count_of(counts[at], one, many));
+        }
+        let mut folders: BTreeSet<&str> = kind_globs
+            .iter()
+            .filter(|(k, _)| k == kind)
+            .map(|(_, folder)| *folder)
+            .collect();
+        if own_folder.as_deref().is_some_and(|own| folders.remove(own)) {
+            its.push(many.to_string());
+        }
+        // Folders other than the main glob's own are counted past one, so the line keeps a
+        // fixed length for any number of globs.
+        match folders.into_iter().collect::<Vec<_>>().as_slice() {
+            [] => {}
+            [folder] => tail.push(format!("any {one} under `{folder}`")),
+            several => tail.push(format!("any {one} under {} folders", several.len())),
+        }
+    }
+    if !its.is_empty() {
+        tail.insert(0, format!("its {}", join_words(&its)));
+    }
+    let plus = if tail.is_empty() {
+        String::new()
+    } else {
+        format!(", plus {}", join_words(&tail))
+    };
+    if !roots.is_empty() {
+        let mut places = area_names(&roots, false);
+        if !main_files.is_empty() {
+            places.push(count_of(main_files.len(), "other file", "other files"));
+        }
+        return Some(format!(
+            "Can change any file under {}{plus}.",
+            join_words(&places)
+        ));
+    }
+    match main_files.as_slice() {
+        [] => Some(format!("Changes {}, no product code.", join_words(&tail))),
+        [only] => {
+            let name = only
+                .trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .unwrap_or(only);
+            Some(format!("Changes `{name}` in `{}`{plus}.", area(only)))
+        }
+        files => {
+            let mut areas: BTreeMap<String, usize> = BTreeMap::new();
+            for file in files {
+                *areas.entry(area(file)).or_default() += 1;
+            }
+            let total = files.len();
+            if let (1, Some(name)) = (areas.len(), areas.keys().next()) {
+                Some(format!("Changes {total} files in `{name}`{plus}."))
+            } else {
+                Some(format!(
+                    "Changes {total} files in {} areas: {}{plus}.",
+                    areas.len(),
+                    join_words(&area_names(&areas, true))
+                ))
+            }
+        }
+    }
 }
 
 /// The most paths that one signal lists in the planned-signals line.
@@ -712,51 +899,173 @@ mod tests {
     }
 
     #[test]
-    fn what_changes_lists_and_links_the_change_itself() {
-        let entry = |text: &str| text.to_string();
-        let left_out = |entry: &str| support_file(entry);
-        let link = |entry: &str| {
-            (!entry.contains('*') && entry != "src/new.rs")
-                .then(|| format!("https://example.test/{entry}"))
+    fn scope_line_reads_each_case() {
+        let numbered = |prefix: &str, n: usize, suffix: &str| -> Vec<String> {
+            (0..n).map(|i| format!("{prefix}{i}{suffix}")).collect()
         };
-        let many: Vec<String> = (0..30).map(|n| format!("src/file{n}.rs")).collect();
-        let many_text = std::iter::once("What changes:".to_string())
-            .chain(
-                many.iter()
-                    .map(|path| format!("- [`{path}`](https://example.test/{path})")),
-            )
-            .collect::<Vec<_>>()
-            .join("\n");
-        let cases = [
+        let named = |list: &[&str]| -> Vec<String> { list.iter().map(|e| e.to_string()).collect() };
+        let dash = "applications/dashboard/src/";
+        let cases: Vec<(Vec<String>, Option<&str>)> = vec![
             (vec![], None),
             (
-                vec![entry("src/export.rs"), entry("docs/**"), entry("src/new.rs")],
-                Some(
-                    "What changes:\n- [`src/export.rs`](https://example.test/src/export.rs)\n- `docs/**`\n- `src/new.rs`"
-                        .to_string(),
-                ),
+                named(&["applications/dashboard/src/components/ViewModeSwitcher.tsx"]),
+                Some("Changes `ViewModeSwitcher.tsx` in `applications/dashboard`."),
             ),
-            (vec![entry(".")], Some("What changes:\n- the whole repository".to_string())),
             (
-                vec![
-                    entry("src/export.rs"),
-                    entry("src/export.test.ts"),
-                    entry("src/Button.stories.tsx"),
-                    entry("src/__snapshots__/a.snap"),
-                ],
+                named(&[
+                    "applications/dashboard/src/ViewModeSwitcher.tsx",
+                    "applications/dashboard/src/ViewModeSwitcher.test.tsx",
+                    "applications/dashboard/src/ViewModeSwitcher.stories.tsx",
+                ]),
                 Some(
-                    "What changes:\n- [`src/export.rs`](https://example.test/src/export.rs)\n- and 3 test or support file entries, not listed"
-                        .to_string(),
+                    "Changes `ViewModeSwitcher.tsx` in `applications/dashboard`, plus 1 test and 1 story.",
                 ),
             ),
             (
-                vec![entry("tests/rows.rs")],
-                Some("What changes:\n- and 1 test or support file entry, not listed".to_string()),
+                [
+                    numbered(dash, 3, ".tsx"),
+                    numbered(dash, 5, ".test.tsx"),
+                    numbered(dash, 2, ".stories.tsx"),
+                    numbered(dash, 1, ".snap"),
+                ]
+                .concat(),
+                Some(
+                    "Changes 3 files in `applications/dashboard`, plus 5 tests, 2 stories and 1 snapshot.",
+                ),
             ),
-            (many, Some(many_text)),
+            (
+                [
+                    numbered(dash, 8, ".tsx"),
+                    numbered("packages/ui/Button", 3, ".tsx"),
+                    numbered("docs/guide", 1, ".md"),
+                    numbered(dash, 6, ".test.tsx"),
+                    numbered(dash, 4, ".stories.tsx"),
+                    numbered("applications/dashboard/src/__mocks__/m", 2, ".ts"),
+                    numbered("applications/dashboard/src/__fixtures__/f", 1, ".json"),
+                ]
+                .concat(),
+                Some(
+                    "Changes 12 files in 3 areas: `applications/dashboard` (8), `packages/ui` (3) and `docs` (1), plus 6 tests, 4 stories, 2 mocks and 1 fixture.",
+                ),
+            ),
+            (
+                [
+                    numbered(dash, 8, ".tsx"),
+                    numbered("packages/ui/Button", 5, ".tsx"),
+                    numbered("applications/editor/src/a", 3, ".tsx"),
+                    numbered("docs/guide", 2, ".md"),
+                    numbered("tools/run", 1, ".sh"),
+                    numbered(dash, 9, ".test.tsx"),
+                ]
+                .concat(),
+                Some(
+                    "Changes 19 files in 5 areas: `applications/dashboard` (8), `packages/ui` (5), `applications/editor` (3) and 2 more areas, plus 9 tests.",
+                ),
+            ),
+            (
+                [
+                    numbered(dash, 4, ".test.tsx"),
+                    numbered(dash, 2, ".stories.tsx"),
+                ]
+                .concat(),
+                Some("Changes 4 tests and 2 stories, no product code."),
+            ),
+            (
+                named(&[
+                    "applications/dashboard/src/**",
+                    "applications/dashboard/src/**/*.test.tsx",
+                    "applications/dashboard/src/**/*.stories.tsx",
+                ]),
+                Some(
+                    "Can change any file under `applications/dashboard/src`, plus its tests and stories.",
+                ),
+            ),
+            (
+                named(&["src/**", "ui/**/*.stories.tsx"]),
+                Some("Can change any file under `src`, plus any story under `ui`."),
+            ),
+            (
+                named(&["src/**", "src/**/*.test.ts", "ui/**/*.stories.tsx"]),
+                Some("Can change any file under `src`, plus its tests and any story under `ui`."),
+            ),
+            (
+                named(&["tools/*.sh", "src/**", "docs/**"]),
+                Some("Can change any file under `docs`, `src` and `tools`."),
+            ),
+            (
+                named(&["src/**", "Cargo.toml", "docs/a.md"]),
+                Some("Can change any file under `src` and 2 other files."),
+            ),
+            (
+                named(&["**/*.rs"]),
+                Some("Can change any file under `the repository root`."),
+            ),
+            (
+                named(&[".", "src/a.rs", "docs/**", "src/a.test.ts"]),
+                Some("Can change any file in the repository."),
+            ),
+            (
+                named(&["src/engine/run.rs", "src/__tests__/__snapshots__/a.snap"]),
+                Some("Changes `run.rs` in `src/engine`, plus 1 test."),
+            ),
+            (
+                named(&["src/engine/run.rs", "src/fixtures/rows.json"]),
+                Some("Changes `run.rs` in `src/engine`, plus 1 fixture."),
+            ),
+            (
+                named(&["src/Button.tsx", "src/__snapshots__/Button.snap"]),
+                Some("Changes `Button.tsx` in `src`, plus 1 snapshot."),
+            ),
+            (
+                named(&["a/f.rs", "b/f.rs", "c/f.rs", "d/f.rs"]),
+                Some("Changes 4 files in 4 areas: `a` (1), `b` (1), `c` (1) and 1 more area."),
+            ),
+            (
+                named(&["src/**", "ui/**/*.stories.tsx", "web/**/*.stories.tsx"]),
+                Some("Can change any file under `src`, plus any story under 2 folders."),
+            ),
+            (
+                numbered("pkg", 200, "/**/*.test.ts"),
+                Some("Changes any test under 200 folders, no product code."),
+            ),
+            (
+                named(&["/Cargo.toml"]),
+                Some("Changes `Cargo.toml` in `the repository root`."),
+            ),
+            (
+                named(&["src//**"]),
+                Some("Can change any file under `src`."),
+            ),
+            (
+                named(&["/*.rs"]),
+                Some("Can change any file under `the repository root`."),
+            ),
+            (
+                named(&["Cargo.toml"]),
+                Some("Changes `Cargo.toml` in `the repository root`."),
+            ),
+            (named(&["src/main.rs"]), Some("Changes `main.rs` in `src`.")),
+            (
+                named(&["src/a.rs", "src/b.rs", "docs/a.md", "docs/b.md"]),
+                Some("Changes 4 files in 2 areas: `docs` (2) and `src` (2)."),
+            ),
+            (
+                numbered("src/file", 200, ".rs"),
+                Some("Changes 200 files in `src`."),
+            ),
+            (
+                (0..200).map(|n| format!("area{n}/x/f.rs")).collect(),
+                Some(
+                    "Changes 200 files in 200 areas: `area0/x` (1), `area1/x` (1), `area10/x` (1) and 197 more areas.",
+                ),
+            ),
         ];
         for (scope, expected) in cases {
-            assert_eq!(what_changes(&scope, left_out, link), expected, "{scope:?}");
+            let line = scope_line(&scope, support_file);
+            assert_eq!(line.as_deref(), expected, "{scope:?}");
+            if let Some(line) = line {
+                assert!(!line.contains('\n') && line.len() < 240, "{line}");
+            }
         }
     }
 

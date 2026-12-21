@@ -15211,13 +15211,27 @@ Its shape is `{"tool": "question", "id": "<prompt id>", "args": {"questions": [{
      because the owner signs this plan.
   4. `Added by the planning agent, not in your request:` and each outcome that ends with `(added by the planning agent)` (§4,
      "Outcomes the planner adds"), without the mark. Only when the plan has one. These outcomes are not in part 3.
-  5. `What changes:` and each entry of the ticket's `scope`, one bullet each. Only when the scope has an entry.
-     - An entry that the run base holds is a link to its view on origin's host (§4, "File links in the spec"). A
-       glob or a new file is a code span. The entry `.` reads `the whole repository`.
-     - Tests, stories, snapshots, mocks and fixtures are left out, so the owner sees the change itself. They are the
-       packs' test files and paths with common test or story names. A last bullet counts them:
-       `and <n> test or support file entries, not listed`.
-     - The list is never cut.
+  5. One scope line for the ticket's `scope`. Only when the scope has an entry. The line has a fixed shape, so its
+     length does not grow with the scope, and it has no links.
+     - Each entry gets the first non-critical kind that it matches, in this order: test (the packs' test files or
+       paths with common test names), story (`.stories.` or `.story.` in the name, or a `stories` folder), snapshot
+       (`.snap` in the name, or a `__snapshots__` folder), mock (a `__mocks__` folder) and fixture (a `fixtures` or
+       `__fixtures__` folder). An entry with no non-critical kind is a main entry.
+     - The area of a main file is the first two folders of its path, one folder when it has only one, or
+       `the repository root` at the top level.
+     - One main file: ``Changes `ViewModeSwitcher.tsx` in `applications/dashboard`.``
+     - Several main files: `Changes <n> files in <area>` for one area, or `Changes <n> files in <k> areas: ` and the
+       areas with their counts, largest first and then by name. The line names at most three areas, then
+       `<n> more areas`, or `1 more area`.
+     - Counts of the non-critical kinds follow as `, plus 5 tests, 2 stories and 1 snapshot`, in the order above.
+       Kinds with no entries are left out.
+     - Only non-critical entries: `Changes 4 tests and 2 stories, no product code.`
+     - A glob among the main entries: ``Can change any file under `src`.`` It names the folder before the first glob
+       character (`*`, `?` or `[`). Several folders list like areas, without counts. Concrete main files add
+       `<n> other files`.
+     - A glob of a non-critical kind reads `its <kinds>` when its folder is the one folder of the main glob. One other
+       folder reads ``any <kind> under `<folder>` ``. Two or more other folders read `any <kind> under <n> folders`.
+     - The entry `.` gives `Can change any file in the repository.` and nothing else.
   6. One line for the signals that the plan's `scope` raised (§5, "When signals are computed"), only when the approval
      records one. It names the planned files and says what each is, such as
      ``This plan edits `AGENTS.md`, a trust-root path. Approving covers that.`` It lists at most three files for a
