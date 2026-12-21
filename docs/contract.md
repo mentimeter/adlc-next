@@ -13700,7 +13700,7 @@ know about a run. Only the core writes it, from run state and the run folder. It
 | `runFiles` | The run files that a record commit folded in |
 | `stats` | The run's measurements, once the run has finished |
 
-- `questions.json` stays the planner's list of questions while the run is open. The record keeps a copy once a
+- `questions.json` stays the planner's list of questions until plan approval. The record keeps a copy once a
   record commit folds it (see "Folded run files").
 - `decisions.json` in the run's state folder holds section-hash baselines. It is a different file.
 
@@ -13772,8 +13772,9 @@ Related tests in the record:
 
 Folded run files:
 
-The record commit folds the run's other files into the record, so the branch, and `main` after the merge, keep only
-`ticket.json`, `spec.md` and `run-record.json` in the run folder.
+A record commit folds the run's other files into the record, so the branch, and `main` after the merge, keep only
+`ticket.json`, `spec.md` and `run-record.json` in the run folder. The core makes one at each `done` that accepts a
+run file, so the branch has this shape from the start (see "When the core writes the record").
 
 - The commit reads each file of the run folder at the branch tip whose name the patch id leaves out (§9.2), other than
   these three. Each must be a regular file.
@@ -13782,18 +13783,25 @@ The record commit folds the run's other files into the record, so the branch, an
   only non-empty field is `schema` is empty.
 - It deletes each of those files in the same commit, also an empty one.
 - `runFiles` keeps what earlier record commits folded. A file of the same name replaces the earlier copy.
-- While the run is open, nothing changes: subagents write the files, and the core reads them from commits.
+- Subagents still write and commit the files, and the core reads them from commits until the step passes.
+- At `plan` and `questions`, a passing `done` folds nothing: the planner edits `questions.json` until plan approval.
+  From `plan-approval` on, each passing `done` folds the files at the branch tip. The [run-record
+  vectors](../conformance/vectors/run-state/run-record.jsonl) `run-record.done-at-*` pin the steps, and
+  `the_record_commit_folds_the_run_files_deletes_them_and_undo_brings_them_back` in
+  [`run_record.rs`](../crates/adlc-core/src/run_record.rs) pins the commit.
+- So a run that stops or is abandoned after any step leaves no other run file on the branch.
 - When the checkout's copy of a folded file, in the working tree or the index, differs from the branch tip, the core
   makes no commit. A finish refuses `run-record-write`, and the next action commits or restores the file.
 - `runFiles` joins the record as one more optional key, and the version stays 2.
 
-A reader that finds no file reads the copy in the record of the run folder:
+A reader that finds no file reads the copy in the record of the run folder, with `read_run_file` in
+[`run_data.rs`](../crates/adlc-evidence/src/run_data.rs). Its behaviour does not change:
 
 | File | Reader |
 |---|---|
 | `premortem-cover.json` | The `build` step of a feedback round checks the cover record there, as it checks a file |
 | `mutation.json` | The `mutation` step keeps the folded explanations. A new `mutation.json` adds to them, and its own explanation of a mutant comes first |
-| `questions.json` | Plan checks, the shown-question check, the `unclear-request` signal and the lost-path check of a move onto a newer base |
+| `questions.json` | Plan checks, the shown-question check, the `unclear-request` signal, the lost-path check of a move onto a newer base, the question ids of the start context and of a retroactive run, the agent's own questions and the plain-words hint |
 
 The helpers are [`run_data::folds`, `folded_value` and `read_run_file`](../crates/adlc-evidence/src/run_data.rs).
 
@@ -14035,8 +14043,10 @@ When the core writes the record:
 |---|---|
 | The run finishes | At `done` for the closing step, after the step's check and clean-tree check and before the certificate, the core takes the run's `stats` and commits the record. So the certificate's subject and the pushed branch hold it. The checked statements keep the commit before it, with the same patch id. |
 | The owner or the policy stops the run | After the core saves the stopped state, it commits the record with the stop entry and saves the state again. It does this only when the run branch already holds a file in the run folder and its tip is not a certified commit (see "Answers after certification"). |
+| A `done` accepts a run file | After a passing `done` that does not close the run, when the branch tip holds a run file to fold (see "Folded run files"), the core commits the record with the folded files and saves the state. It skips a certified tip, as a stop does. A failed or skipped write never changes the step's result: the log keeps the reason, and the next passing `done` folds the files. A refusal later in the same `done` keeps the commit, and run state keeps naming it. |
 
 - An eval run never writes the record. A finished run writes it, as its `stats` count as an entry.
+- The record that a passing `done` writes holds the decisions so far. The finish writes it again with the rest.
 - A record with no decision and no finding holds `stats` only. The core writes it only when the run branch already holds
   a file in the run folder, so a run with no plan files gets none. A failed write of such a record does not stop the
   finish: the log gets a `run-record` event with `outcome: failed` or `skipped` and the reason, and the run has
@@ -14081,9 +14091,9 @@ How the core commits the record:
   there. So that tree stays clean.
 - When the branch tip already holds the same bytes, the core makes no commit. A retried `done` or a restarted core
   makes at most one commit for the same record.
-- Each write logs a `run-record` event with `moment` (`finish` or `stop`) and `outcome`: `written`, `unchanged`,
-  `skipped`, `failed` or `undone`. A written or unchanged record also has `commit`. A skipped or failed write has
-  `reason`.
+- Each write logs a `run-record` event with `moment` (`finish`, `stop`, or `done` with its `step`) and `outcome`:
+  `written`, `unchanged`, `skipped`, `failed` or `undone`. A written or unchanged record also has `commit`. A skipped
+  or failed write has `reason`.
 - Run state `runRecord` keeps `commit` and `sha256`, the digest of the written bytes. Older runs and runs with no
   written record have none.
 - A run that a feedback round reopens writes the record again at its next finish.
