@@ -2840,11 +2840,17 @@ folder into the export, unless the base tracks that folder. In the TypeScript pa
 - Each export gets a fresh copy. The copy from Run A does not carry over to Run B.
 - The dependencies are the ones installed in the checkout, not the ones that the base would install.
 - Relative links that stay inside the export are copied as links.
+- An absolute link to a path in the checkout becomes a relative link to the same path in the export. The checkout path
+  can be named as given or by its real path. The core never changes the link in the checkout.
+- The core checks the links only after it has copied every dependency folder, so a link can lead into another
+  dependency folder.
 
 The core refuses to copy, and runs no test command, when:
 
 - a dependency folder in the checkout is a symlink or has a symlinked parent,
-- a dependency link is absolute, or it or a chain of links leads out of the export,
+- a dependency link, or a chain of links, leads out of the export,
+- an absolute dependency link names a path outside the checkout,
+- an absolute dependency link leads to a path that the export does not have, or to a cycle of links,
 - a dependency is not a regular file, folder or symlink,
 - a dependency is a link on a non-Unix host.
 
