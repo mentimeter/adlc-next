@@ -62,6 +62,6 @@ request for the owner, not to a wait in the run.
 
 1. The `manual:` form, its planning rules, the approval digest in the core and the gate, and the planner brief.
 2. The `tests` reviewer rules.
-3. `verify.tools`, the results and methods at `build`, `differs` as a build finding with its draft hold, the `not-run` line in the
-   footer and the gate notice.
+3. `verify.tools`, the results and methods at `build`, `differs` as a build finding with its draft hold, the
+   `not-run` line in the footer and the gate notice.
 4. The screenshots in the evidence ref and the tour, including a tour that holds only them.
