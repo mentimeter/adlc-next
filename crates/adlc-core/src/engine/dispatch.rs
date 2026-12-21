@@ -1512,23 +1512,25 @@ impl Engine {
                 matches!(refusal.code, "config" | "judge-timeout" | "judge-dispatch")
             });
         // A subagent cannot start a judge. It returns, and the main agent's next packet holds
-        // the judge dispatch (contract §6, "Related test selection"). Only a refusal of the
-        // open step that rolls back is kept: a dispatch after the step passed, such as the
-        // approver's, stays in the reply.
+        // the judge dispatch (contract §6, "Related test selection"). A refusal that rolls back
+        // keeps the dispatch at the open step. A dispatch after the step passed, such as the
+        // approver's, is kept at the step that is open now.
         let result = match result {
             Err(mut refusal)
                 if op == "done"
-                    && rolls_back
-                    && st.open == original.open
+                    && (!rolls_back || st.open == original.open)
                     && refusal.code == "judge-dispatch"
                     && refusal.dispatch.is_some()
-                    && (Self::is_subagent_holder(&st) || subagent_caller) =>
+                    && (Self::is_subagent_holder(&st)
+                        || continuing_work_subagent
+                        || subagent_caller) =>
             {
-                if let Some(step) = self.open_step(&original, &repo) {
+                let at = if rolls_back { &original } else { &st };
+                if let Some(step) = self.open_step(at, &repo) {
                     crate::related_handoff::hand_back(
                         &dir,
                         step.id,
-                        original.open,
+                        at.open,
                         &st.session,
                         &mut refusal,
                     );
@@ -1666,14 +1668,20 @@ impl Engine {
         if matches!(op, "next" | "done" | "status") {
             crate::approve::tell_approval(&dir, &mut reply);
         }
-        // A reviewer or verifier reports the result to its parent, not the next dispatch.
-        // A planner or builder may continue its assigned work in the same session.
-        if op == "done" && reply["ok"] == true && !continuing_work_subagent && subagent_caller {
-            reply["dispatch"] = Value::Null;
+        // A subagent's `done` reply holds no dispatch: only the main agent dispatches. A
+        // reviewer or verifier reports the result to its parent. A planner or builder may
+        // continue its assigned work in the same session, unless the reply held a dispatch.
+        if op == "done" && (subagent_caller || continuing_work_subagent) {
+            let held = !reply["dispatch"].is_null() || reply.get("dispatches").is_some();
             if let Some(object) = reply.as_object_mut() {
+                if object.contains_key("dispatch") {
+                    object.insert("dispatch".into(), Value::Null);
+                }
                 object.remove("dispatches");
             }
-            reply["instruction"] = json!(crate::build_steps::HAND_BACK);
+            if reply["ok"] == true && (held || !continuing_work_subagent) {
+                reply["instruction"] = json!(crate::build_steps::HAND_BACK);
+            }
         }
         // Each question reaches the owner once per session (contract §7.2, "Packet field:
         // `shown`").

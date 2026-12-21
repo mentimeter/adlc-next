@@ -671,22 +671,27 @@ pub(crate) fn summary_from(
                 (dispatch["brief"].as_str(), dispatch["role"].as_str())
             {
                 let model = dispatch["model"].as_str().unwrap_or_default();
+                // A reviewer that `mutation` issues is a pre-reviewer of the later `review`:
+                // its usage counts under `review` (contract §6, "`mutation`: pre-review").
+                let pre_review = step == "mutation" && role.starts_with("reviewer.");
                 unique.insert((
-                    step.to_owned(),
+                    if pre_review { "review" } else { step }.to_owned(),
                     adlc_evidence::lower_hex(&Sha256::digest(brief.as_bytes())),
                     role.to_owned(),
                     model.to_owned(),
+                    pre_review,
                 ));
             }
         }
     }
     let briefs: Vec<_> = unique
         .iter()
-        .map(|(step, sha, role, model)| IssuedBrief {
+        .map(|(step, sha, role, model, charged)| IssuedBrief {
             step,
             sha256: sha,
             role,
             model,
+            charged: *charged,
         })
         .collect();
     let attribution = Attribution {

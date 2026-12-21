@@ -59,6 +59,7 @@ maintainers use them to talk about a run. They are **spec**, **plan approval**, 
 | **Related-test plan** | The test commands that `build` runs when `test.selection` is `"related"`. Each command has a reason and lists the tests that it covers. The core makes the plan itself when only tests or only Rust files changed. Otherwise an agent writes it for the checked tree. See [the contract](contract.md#related-test-selection). |
 | **Review round** | One pass of the reviewers over the change, then the fixes for what they found. A run can have more than one. |
 | **Reviewer** | An AI role that looks for problems in a diff, with one focus, such as security or tests. |
+| **Risk key** | What names one risk of a review finding: its path, its line and a short risk kind, such as `overflow`, that the reviewer gives. The final summary lists findings with the same risk key as one item. See [the contract](contract.md#review-duplicate-findings). |
 | **Rule pack** | Data that adds review rules, for example for accessibility. |
 | **Run** | One change, from request to pull request. A run has one ticket and one spec. |
 | **Signal** | A fact about a change that adds steps to its run. Signals only add work. |

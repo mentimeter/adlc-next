@@ -6038,8 +6038,9 @@ verifier's reason. A not-fixed entry whose fix the core reverted also has `reaso
 "Review: a fix that fails its checks"). A not-fixed entry that the fixer left for the owner has `reason`
 `needs-owner: <detail>` (see "Review: fixes"). A not-fixed design change has `reason` `design-change: <verifier reason>`, or
 `design-change witness not accepted: <problem>`. Each design change has `designChange: true`. Only a design change
-with an accepted witness also has `decision`, with `approved`, `observed`, `remedy` and `consequence`. In each group, `review` comes first, then `second-opinion`, each in
-id order.
+with an accepted witness also has `decision`, with `approved`, `observed`, `remedy` and `consequence`. An entry whose
+finding has a risk kind also has `risk` (see "Review: duplicate findings"). In each group, `review` comes first, then
+`second-opinion`, each in id order.
 
 | Where | What it shows |
 | --- | --- |
@@ -6047,7 +6048,7 @@ id order.
 | The `pull-request` instruction and guide file | The ids of the findings, and the fact that the core writes them into the description (§6, "`pull-request`: the follow-up sections"). The agent does not list them. |
 | The pull request description | One section for the design changes with a decision, then one section for each other group that is not empty, in the core's footer block. |
 | The run record | `followUps` (§7.2, "The run record"). |
-| The finished packet | `reviewFindings`, and an instruction to list each entry for the owner by id and group. |
+| The finished packet | `reviewFindings`, and an instruction to list the entries for the owner by id and group. Entries of one group with the same risk key are one item. |
 | The review statement | A `followUps` count for each reviewer (§9.2). |
 
 Each view reads the core's saved review records on each call. So a later certificate, such as after a feedback round,
@@ -6083,6 +6084,22 @@ counts each run of white space as one space.
 
 - The merged finding keeps the id and reviewer of the first source, in reviewer id order.
 - It takes the highest severity of its sources.
+- It keeps the risk kind of the first source that has one.
+
+A **risk key** names one risk: a finding's `path`, its `line` and its risk kind. A reviewer gives the risk kind in
+`risk`, a field of each finding in its answer:
+
+- The reviewer schema requires `risk`, as a string or `null`. Its description asks for a short kind in lowercase words
+  joined by hyphens, such as `overflow` or `missing-test`. An answer without `risk` is still valid.
+- The core keeps only lowercase ASCII letters and digits. It joins the words with single hyphens and keeps at most 40
+  characters. When nothing is left, the finding has no risk kind and no risk key.
+- The finished instruction lists the entries of one group that have the same risk key as one item. The item names
+  each id, the highest severity, each step and reviewer, and the text and reason of its first entry. The other views
+  keep one entry for each id.
+
+The pinning tests are `a_reported_risk_becomes_a_short_risk_kind` in
+[`duplicates.rs`](../crates/adlc-review/tests/it/duplicates.rs), and the row "two findings with the same risk key are
+one item" of `groups_list_each_finding_by_its_id` in [`review_findings.rs`](../crates/adlc-core/src/review_findings.rs).
 - Its `merged` list holds `{"id", "reviewer"}` for each other source, so each reviewer's finding id stays traceable.
 - A finding that differs in path, line or normalized text stays a separate finding.
 
@@ -6533,10 +6550,17 @@ Rules for a taken answer:
 
 - A taken answer still needs a subagent call when the harness reports them. That call is the one made during
   `mutation`.
-- The main agent commits the written answer files with the other answers. `done` then checks them as any answer.
+- The core commits the written answer files in the same `done`, with the subject `chore(adlc): record review
+  answers`. So the next `done` does not refuse them with `uncommitted-changes`. `done` then checks them as any answer.
+- The commit holds only those files, and only each file that differs from `HEAD`. It uses the person's own Git config,
+  as the core's commit of the run fields does. When the repository's `commit.subjectPattern` refuses the subject, or
+  Git fails, the core commits nothing, and the main agent commits the files with the other answers.
+  `the_core_commits_only_the_pre_review_answers_it_took` in [`review_step.rs`](../crates/adlc-core/src/review_step.rs)
+  pins these rules.
 - When `done` cannot take a written answer, that reviewer is dispatched again.
 - The core records the pre-review packet manifest as review packet evidence.
 - The review statement is unchanged. It binds to the final `HEAD` and lists every reviewer with its verdicts.
+- `status` counts the usage of each pre-review reviewer under `review`, not `mutation` (see "`status`: usage").
 
 #### Review: proof of reviewer answers and verdicts
 
@@ -11581,6 +11605,11 @@ Model time follows these rules:
 - `otherMs` is unknown with reason `model-time-partial` if any interval or dispatch usage is missing.
 - A dispatch without usage has null usage and reason `no-usage-reported`.
 - `unattributedMessages` counts in-run messages outside the available step windows.
+- A pre-review reviewer that `mutation` dispatches counts under `review`. Its messages and its dispatch go to the first
+  `review` window that ends after the message, or else to the last `review` window. A message outside that window adds
+  no model time to it. Without a `review` window, they stay in the window of their time.
+  `a_charged_brief_counts_under_its_step_across_windows` in [usage.rs](../crates/adlc-models/tests/it/usage.rs) pins
+  it.
 
 **The lower-bound form.** A value with an unknown part shows as the known part, then `+`. An example is `$2.41+`: the
 real cost is at least $2.41. All surfaces use this one form: `costText`, the dashboard's Cost column, `stats`, and the
@@ -13360,7 +13389,8 @@ Follow-ups in the record:
   Disputed, Follow-ups), and `review` comes before `second-opinion` in each group. The key is absent when the list is
   empty.
 - Each entry has `id`, `group` (`notFixed`, `disputed` or `followUps`), `step`, `severity`, `reviewer`, `path`, `line`
-  and `text`, as the groups of `status` have them, and `reason` for a disputed finding or a reverted fix. A design
+  and `text`, as the groups of `status` have them, `reason` for a disputed finding or a reverted fix, and `risk` when
+  the finding has a risk kind. A design
   change also has `reason` and, when its witness was accepted, `decision` (§6, "Review: design changes"). `line` is the
   line that the reviewers saw, not a line at the certified commit.
 - The core refreshes the list from its review records each time it writes the record. At a finish, it leaves out the
@@ -14751,8 +14781,13 @@ no started, live dispatch record exists:
 - the dispatch stays available if the builder ended without finishing;
 - a stale record's recovery warning comes first.
 
-A successful `done` from a recorded subagent other than the continuing planner or builder returns to the main agent.
-Its reply has no dispatch or dispatch list. The main agent calls `next` to get the next dispatch.
+A `done` reply to a recorded subagent has no dispatch or dispatch list. This includes the continuing planner or
+builder. Only the main agent dispatches.
+
+- A successful `done` from a subagent other than the continuing planner or builder returns to the main agent.
+- A successful `done` from the continuing planner or builder whose reply held a dispatch also returns to the main
+  agent.
+- The main agent calls `next` to get the next dispatch.
 
 A direct child of the holder that calls `next`, `done` or `answer` at `plan`, `questions` or `plan-approval` is the
 run's planner. The main agent's next request ends that role.
@@ -24802,8 +24837,13 @@ tested packages that depend on them`.
   the agent not to dispatch a builder or ask the owner. A `done` of the main agent removes the kept dispatch. While
   selection waits, the file keeps the subagent's session so a late turn end does not look like the judge's return. An
   accepted selection removes the file. The hand-back holds for each such refusal of a subagent holder, the diff
-  judge's too. A dispatch that comes after the step passed,
-  such as the model approver's, stays in the reply. When the core cannot save the kept dispatch, the refusal keeps it.
+  judge's too. When the core cannot save the kept dispatch, the refusal keeps it.
+- A `judge-dispatch` refusal that comes after the step passed, such as the model approver's, goes to the main agent
+  too. The core keeps it at the step that is open after the `done`. The approver's dispatch waits on an open
+  question, so the main agent's next packet holds it also while that question is open, unless a blocker waits for the
+  owner. That packet then has no owner prompt and no `nextStep`. The main agent's `done` with the approver's reply
+  settles the question. `an_approver_dispatch_after_a_planner_done_goes_to_the_main_agent` in
+  [`human_gates.rs`](../crates/adlc-core/tests/it/human_gates.rs) pins it.
 
 **Narrowed commands.** `narrowedCommands` in the request lists, for each selected scope command, the command that
 the pack makes for the files of test-first that the scope covers, with those files (`narrowed_commands` in

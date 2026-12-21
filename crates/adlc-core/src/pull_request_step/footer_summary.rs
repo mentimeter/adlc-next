@@ -364,6 +364,7 @@ mod tests {
                 path: "src/lib.rs".into(),
                 line: 3,
                 text: text.into(),
+                risk: None,
                 merged: vec![],
             },
             reason: reason.map(str::to_string),

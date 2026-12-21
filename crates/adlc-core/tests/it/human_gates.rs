@@ -677,10 +677,11 @@ const ALL_GATES: &[&str] = &[
     "refreeze",
 ];
 
-/// An approver dispatch comes after the step passed. A planner subagent's `done` keeps it in
-/// the reply: only a refusal of the open step that rolls back goes to the main agent.
+/// An approver dispatch comes after the step passed. A planner subagent cannot start it: its
+/// `done` reply holds no dispatch and tells it to return. The main agent's next packet holds
+/// the dispatch, and the main agent's `done` with the approver's reply settles the approval.
 #[test]
-fn an_approver_dispatch_after_a_planner_done_stays_in_the_reply() {
+fn an_approver_dispatch_after_a_planner_done_goes_to_the_main_agent() {
     let Some((mut model, run, _keys)) =
         granted("approver-planner-holder", ALL_GATES, approver_models())
     else {
@@ -697,13 +698,41 @@ fn an_approver_dispatch_after_a_planner_done_stays_in_the_reply() {
     adlc_core::state::record_parent(&common, &session, "main-agent").unwrap();
     let first = link(&mut model, &run);
     assert_eq!(first["refusal"]["code"], "judge-dispatch", "{first}");
-    assert_eq!(first["refusal"]["dispatch"]["role"], "approver", "{first}");
+    assert!(first["refusal"]["dispatch"].is_null(), "{first}");
+    assert!(first["dispatch"].is_null(), "{first}");
     assert!(
-        !model
-            .repo
-            .join(format!(".git/adlc-next/runs/{run}/judge-handback.json"))
-            .exists()
+        first["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .starts_with("Return to the main agent now"),
+        "{first}"
     );
+    let handback = model
+        .repo
+        .join(format!(".git/adlc-next/runs/{run}/judge-handback.json"));
+    assert!(handback.exists());
+    let packet = model.one(Call::send_with("next", json!({"session":"main-agent"})));
+    assert_eq!(packet["dispatch"]["role"], "approver", "{packet}");
+    assert!(packet["nextStep"].is_null(), "{packet}");
+    let path = packet["dispatch"]["brief"]
+        .as_str()
+        .unwrap()
+        .split_once("Read the file ")
+        .and_then(|(_, rest)| rest.split_once(" and follow it."))
+        .map(|(path, _)| std::path::PathBuf::from(path))
+        .expect("the brief names the packet file");
+    let id = path.file_stem().unwrap().to_str().unwrap().to_string();
+    let reply = model.one(Call::send_with(
+        "done",
+        json!({"session":"main-agent","judgeReplies":{id:r#"{"decision":"approve"}"#}}),
+    ));
+    assert_eq!(reply["step"], "plan-approval", "{reply}");
+    assert!(reply["questions"].is_null(), "{reply}");
+    assert_eq!(
+        approval_actor(&model.repo, &run),
+        ("policy".into(), Some("model"))
+    );
+    assert!(!handback.exists());
 }
 
 #[test]

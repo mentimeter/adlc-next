@@ -216,12 +216,14 @@ fn role_uses_brief_before_unique_dispatch_model_and_lists_unreported_dispatches(
             sha256: "one",
             role: "builder",
             model: "pool/example",
+            charged: false,
         },
         IssuedBrief {
             step: "build",
             sha256: "two",
             role: "reviewer",
             model: "pool/example",
+            charged: false,
         },
     ];
     let v = summarize(
@@ -279,12 +281,14 @@ fn reused_child_messages_follow_the_latest_prior_dispatch() {
             sha256: "one",
             role: "builder",
             model: "pool/example",
+            charged: false,
         },
         IssuedBrief {
             step: "build",
             sha256: "two",
             role: "reviewer",
             model: "pool/example",
+            charged: false,
         },
     ];
     let v = summarize(
@@ -320,12 +324,14 @@ fn reused_session_matches_dispatch_start_and_keeps_earlier_messages() {
             sha256: "one",
             role: "builder",
             model: "pool/example",
+            charged: false,
         },
         IssuedBrief {
             step: "build",
             sha256: "two",
             role: "reviewer",
             model: "pool/example",
+            charged: false,
         },
     ];
     let v = summarize(
@@ -395,6 +401,7 @@ fn single_dispatch_received_after_message_still_claims_it() {
         sha256: "one",
         role: "builder",
         model: "pool/example",
+        charged: false,
     }];
     let v = summarize(vec![late, message("child", "m", json!({}))], &briefs);
     assert_eq!(v["byRole"]["builder"]["messages"], 1);
@@ -521,5 +528,86 @@ fn speed_counts_each_finished_long_message_once() {
             v["byStep"]["build"]["byRole"]["main"]["speed"], expected,
             "{name}"
         );
+    }
+}
+
+/// A pre-reviewer starts while `mutation` is open. Its brief is charged to `review`, so its
+/// usage counts there, also before the review window opens.
+#[test]
+fn a_charged_brief_counts_under_its_step_across_windows() {
+    let two = [
+        StepWindow {
+            step: "mutation",
+            since: 10,
+            until: Some(50),
+        },
+        StepWindow {
+            step: "review",
+            since: 50,
+            until: Some(90),
+        },
+    ];
+    let one = [StepWindow {
+        step: "mutation",
+        since: 10,
+        until: Some(90),
+    }];
+    // (name, charged, windows, step that holds the usage, the other step)
+    type Case<'a> = (
+        &'a str,
+        bool,
+        &'a [StepWindow<'a>],
+        &'a str,
+        Option<&'a str>,
+    );
+    let cases: [Case; 3] = [
+        (
+            "charged to a later window",
+            true,
+            &two,
+            "review",
+            Some("mutation"),
+        ),
+        ("not charged", false, &two, "mutation", Some("review")),
+        ("no window of the step", true, &one, "mutation", None),
+    ];
+    for (name, charged, windows, holds, other) in cases {
+        let briefs = [IssuedBrief {
+            step: if charged { "review" } else { "mutation" },
+            sha256: "pre",
+            role: "reviewer.correctness",
+            model: "pool/example",
+            charged,
+        }];
+        let log = UsageLog::from_records(vec![
+            dispatch("child", "pre-review", "pre"),
+            message("child", "m", json!({"created":20,"completed":40})),
+        ]);
+        let v = usage::summarize(
+            Some(&log),
+            windows,
+            &Attribution {
+                holders: &["holder"],
+                started: 10,
+                finished: Some(90),
+                briefs: &briefs,
+            },
+            100,
+        );
+        let step = &v["byStep"][holds];
+        assert_eq!(step["input"]["value"], 10, "{name}: {v}");
+        assert_eq!(
+            step["byRole"]["reviewer.correctness"]["attribution"]["brief"], 1,
+            "{name}: {v}"
+        );
+        assert_eq!(step["dispatches"][0]["call"], "pre-review", "{name}: {v}");
+        // A message outside the window adds no model time beyond the window's wall.
+        assert!(
+            step["modelMs"]["value"].as_u64().unwrap() <= step["wallMs"].as_u64().unwrap(),
+            "{name}: {v}"
+        );
+        if let Some(other) = other {
+            assert_eq!(v["byStep"][other]["messages"], 0, "{name}: {v}");
+        }
     }
 }
