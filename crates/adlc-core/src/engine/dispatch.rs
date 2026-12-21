@@ -1611,6 +1611,14 @@ impl Engine {
                 _ => notice,
             });
         }
+        // Name each tool-owned folder that a clean check of this request dropped (contract
+        // §9.2, "Folders that tools own").
+        if let Some(notice) = crate::tool_ignore::take_notice(&repo) {
+            reply["notice"] = json!(match reply["notice"].as_str() {
+                Some(previous) if !previous.is_empty() => format!("{previous} {notice}"),
+                _ => notice,
+            });
+        }
         if op != "why" {
             self.add_session_title(&mut reply, &st, &repo, &session, settings.as_ref());
         }

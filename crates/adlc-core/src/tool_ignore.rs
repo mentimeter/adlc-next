@@ -7,10 +7,71 @@
 //! the step's write list, the core does not ask the agent to fix them. It asks the owner
 //! once whether to accept them for this run. On `accept`, the core adds them, and the
 //! files they hide, to the run's ignore baseline with their hashes.
+//!
+//! A folder that a tool owns needs no question (contract §9.2, "Folders that tools own").
+//! The clean check drops it and calls [`seen`]. The reply of the request then names each
+//! folder once, and the run folder keeps the list for the run report.
 use crate::{git::Repo, refusal::Refusal, state};
 use adlc_evidence::ignore_baseline::{self as inner, Candidates};
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::path::Path;
+
+/// The core-owned file in the run folder that lists the tool-owned folders of the run.
+pub(crate) const OWNED_FILE: &str = "tool-owned.json";
+
+thread_local! {
+    /// The tool-owned folders that the clean checks of this request dropped.
+    static SEEN: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
+}
+
+/// Notes the tool-owned `folders` that a clean check dropped, for [`take_notice`].
+pub(crate) fn seen(folders: &BTreeSet<String>) {
+    SEEN.with(|seen| seen.borrow_mut().extend(folders.iter().cloned()));
+}
+
+/// The tool-owned folders that the run folder `dir` lists, in order.
+pub(crate) fn recorded(dir: &Path) -> Vec<String> {
+    std::fs::read(dir.join(OWNED_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Vec<String>>(&bytes).ok())
+        .unwrap_or_default()
+}
+
+/// The run notice for the tool-owned folders that this request found and that the open
+/// run of `repo` did not list yet. Adds them to the run's list. Without an open run, or
+/// without a new folder, it gives `None`.
+pub(crate) fn take_notice(repo: &Repo) -> Option<String> {
+    let seen = SEEN.with(|seen| std::mem::take(&mut *seen.borrow_mut()));
+    if seen.is_empty() {
+        return None;
+    }
+    let dir = run_dir(repo)?;
+    let mut listed: BTreeSet<String> = recorded(&dir).into_iter().collect();
+    let new: Vec<&str> = seen
+        .iter()
+        .filter(|folder| !listed.contains(*folder))
+        .map(String::as_str)
+        .collect();
+    if new.is_empty() {
+        return None;
+    }
+    let notice = owned_notice(&new);
+    listed.extend(seen.iter().cloned());
+    let bytes = serde_json::to_vec_pretty(&listed).expect("a folder list is plain JSON");
+    // The list only feeds the run report. A failed write names the folders again later.
+    std::fs::write(dir.join(OWNED_FILE), bytes).ok()?;
+    Some(notice)
+}
+
+/// The notice that names tool-owned folders.
+pub(crate) fn owned_notice(folders: &[&str]) -> String {
+    format!(
+        "These folders do not count as the run's changes, because a tool owns them: {}. Each one holds an untracked .gitignore that ignores the whole folder, and git tracks no file in it. Committed code that needs a file from them fails in CI, because the file is not in the commit.",
+        crate::statements::list_paths(folders)
+    )
+}
 
 /// The core-owned file in the run folder that holds the files the owner is asked about.
 pub(crate) const FILE: &str = "ignore-accept.json";

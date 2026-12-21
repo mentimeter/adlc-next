@@ -10263,8 +10263,10 @@ Rules for a hand-off from a branch with an open run:
   and send the message after the line `Message:` as the first message. When the agent cannot create the session, it
   gives the owner the open command.
 - The message for the new session starts with the request, word for word. Then come a blank line, a line `---`, the
-  setup lines of a fresh start, if any, and the call line `Call adlc_next with action start. The request is all the
-  text above the last line ---, word for word.` The request is the text above the last line that is exactly `---`, so a
+  setup lines of a fresh start, if any, the install line and the call line `Call adlc_next with action start. The
+  request is all the text above the last line ---, word for word.` The install line advises the agent to install the
+  project's dependencies in the new worktree before `start`, so that files that the install writes exist before the
+  run starts. The core does not check that the agent did this. The request is the text above the last line that is exactly `---`, so a
   `---` line inside the request stays part of it. The files of a hand-off, if any, are part of the request (below).
   A text for the agent ends with `Message:`, a blank line and the message, and its steps say to act on the message
   after the line `Message:`. A text with no request ends with "Ask the owner for the next request." and has no
@@ -16692,6 +16694,7 @@ driver named by clone config. Clone config includes included files and worktree 
 | Clean check | [`statements.rs`](../crates/adlc-core/src/statements.rs) | The working-tree status before a statement |
 | Ignore baseline | [`ignore_baseline.rs`](../crates/adlc-core/src/ignore_baseline.rs) | Files that ignore rules hide |
 | Ignore files written after start | [`tool_ignore.rs`](../crates/adlc-core/src/tool_ignore.rs) | New untracked ignore files and the files they hide |
+| Folders that tools own | [`ignore_baseline.rs`](../crates/adlc-evidence/src/ignore_baseline.rs) | Untracked ignore files that hide their whole folder, and the tracked files in that folder |
 | Signal diff | [`diff.rs`](../crates/adlc-signals/src/diff.rs) | The change since the run base |
 | Evidence readers | [`git.rs`](../crates/adlc-evidence/src/git.rs), [`flagged.rs`](../crates/adlc-evidence/src/flagged.rs) | Untracked files and flagged paths |
 | Review snapshot | [`snapshot.rs`](../crates/adlc-review/src/snapshot.rs) | All working-tree files, through `git add -A` into a temporary index |
@@ -22215,8 +22218,9 @@ What counts as a change:
 - Files under `.adlc/changes/<run>/` are not exempt.
 - Only committed `.gitignore` files in the superproject exempt ignored files from changes.
 - Clone-local `.git/info/exclude`, `core.excludesFile`, `core.ignoreCase` and untracked `.gitignore` files cannot exempt
-  changes. The ignore baseline below is the only exception: it exempts files that existed at `start`, or that the owner
-  accepted later, while their bytes stay the same.
+  changes. There are two exceptions. The ignore baseline below exempts files that existed at `start`, or that the
+  owner accepted later, while their bytes stay the same. A [folder that a tool owns](#folders-that-tools-own) never
+  counts.
 - An untracked `.gitignore` in a non-ignored directory is itself a change, even when it ignores itself.
 - When the only changes are new untracked ignore files outside the step's write list, the core asks the owner. See
   [ignore files written after start](#ignore-files-written-after-start).
@@ -22276,6 +22280,8 @@ Rules:
 - After `start`, the core does not read clone-local sources again. A file that is new after `start` counts, even when a
   clone-local rule hides it.
 - Files and nested repositories under `.adlc/changes/` are never saved.
+- A [folder that a tool owns](#folders-that-tools-own) is not saved. A change inside it does not count, also in a run
+  whose baseline saved the folder.
 - A nested repository that only a clone-local source hides is saved, with a hash of its kind, its `.git` entry and its
   HEAD commit.
 - A nested repository that nothing hides is still a change. At `start`, the refusal asks the owner to relocate nested
@@ -22311,10 +22317,34 @@ Limits of one baseline read:
   file cannot read it, so it uses the strict rule.
 - Submodules keep the strict rule.
 
+#### Folders that tools own
+
+Many tools write a folder that holds a `.gitignore` with the rule `*`, so the folder ignores itself. Examples are a hook
+manager's `.husky/_/`, a virtual environment's `.venv/` and test caches such as `.pytest_cache/`. Such a folder is
+**tool-owned** when all of these hold:
+
+- it holds an untracked `.gitignore` that ignores the whole folder, the `.gitignore` included;
+- git tracks no file in the folder;
+- it is not the repository root and not under `.adlc/changes/`.
+
+A `.gitignore` ignores the whole folder when it is a regular file of at most 4 KiB, has a rule `*`, `/*`, `**` or
+`/**`, and has no negation rule (`!`). Other forms keep the strict rule.
+
+Rules:
+
+- The clean check and the signal diffs do not count a tool-owned folder or the files in it. This holds whether the
+  folder appeared before or after `start`, and whether its files change later.
+- Only the top-level repository has tool-owned folders. Submodules keep the strict rule.
+- The reply of the first request that drops a tool-owned folder has a `notice` that names it. The run folder keeps the
+  list as `tool-owned.json`, and the run report lists the folders under "Folders that tools own".
+- A tracked `.gitignore`, and a new `.gitignore` that does not ignore its whole folder, keep the strict rule. A new
+  `.gitignore` in a folder with tracked files keeps it too.
+
 #### Ignore files written after start
 
-A tool can write a self-ignoring ignore file after `start`, for example a hook manager during a package install. The
-baseline does not hold it, so it counts as a change. The core asks the owner about it instead of the agent.
+A tool can write a self-ignoring ignore file after `start`, for example a hook manager during a package install. When
+its folder is [tool-owned](#folders-that-tools-own), it does not count. Otherwise the baseline does not hold it, so it
+counts as a change, and the core asks the owner about it instead of the agent.
 
 The core asks when all of these hold at `done`:
 
@@ -22335,8 +22365,12 @@ Then `done` refuses `uncommitted-changes`, adds no try, and opens a handover wit
 After `accept`, the accepted files follow the baseline rules above: a changed accepted file, or a new or changed file
 that it hides, counts.
 
-Known limit: any file that exists before `start` and that an ignore file or a clone-local source hides passes. This
-includes a file or a rule that an agent wrote before the run began.
+Known limits:
+
+- Any file that exists before `start` and that an ignore file or a clone-local source hides passes. This includes a
+  file or a rule that an agent wrote before the run began.
+- A tool-owned folder can hold any content, also content that an agent wrote. Committed code that needs a file from it
+  fails in CI, because the file is not in the commit.
 
 #### Git settings for the clean check
 

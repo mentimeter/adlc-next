@@ -1365,13 +1365,17 @@ fn open_with_prompt(path: &Path, prompt: &str, harness: Harness) -> Option<(Stri
 /// above the last line that is exactly `---`, so a `---` line inside the request stays part of it.
 pub(crate) const START_CALL: &str = "Call adlc_next with action start. The request is all the text above the last line ---, word for word.";
 
+/// The setup line that advises installing dependencies in a fresh worktree before `start`.
+/// Files that an install writes before `start` are part of the run's ignore baseline.
+pub(crate) const INSTALL_FIRST: &str = "Install the project's dependencies in the new worktree before you call start, so that files that the install writes exist before the run starts.\n";
+
 /// The message for a new session: the request, word for word, a line `---`, the setup lines
 /// and the call to `start`. With no request, the setup lines and the way to ask for one.
 fn start_message(request: &str, setup: &str) -> String {
     if request.is_empty() {
-        return format!("{setup}Ask the owner for the next request.");
+        return format!("{setup}{INSTALL_FIRST}Ask the owner for the next request.");
     }
-    format!("{request}\n\n---\n{setup}{START_CALL}")
+    format!("{request}\n\n---\n{setup}{INSTALL_FIRST}{START_CALL}")
 }
 
 /// The last part of a text for the agent: the message for the new session after a line

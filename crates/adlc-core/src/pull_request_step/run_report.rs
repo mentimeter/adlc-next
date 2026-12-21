@@ -23,6 +23,9 @@ pub(crate) struct ChangedFile {
     pub planned: bool,
 }
 
+/// The note above the list of tool-owned folders.
+const TOOL_OWNED: &str = "These folders did not count as the run's changes, because a tool owns them. Committed code that needs a file from them fails in CI.";
+
 /// The data of one page.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Report {
@@ -78,6 +81,9 @@ pub(crate) struct Report {
     /// The machine was under heavy load at the start of a step: a load of at least 1.0 for
     /// each CPU (contract §7.2, "Run conditions"). A note, not an exception.
     pub heavy_load: bool,
+    /// The tool-owned folders that the run's clean checks dropped (contract §9.2, "Folders
+    /// that tools own").
+    pub tool_owned: Vec<String>,
 }
 
 /// How a question got its answer.
@@ -471,6 +477,7 @@ impl Report {
         }
         report.mutants = crate::mutation_explanations::list(dir);
         report.heavy_load = crate::run_stats::heavy_load(dir);
+        report.tool_owned = crate::tool_ignore::recorded(dir);
         report
     }
 
@@ -640,6 +647,18 @@ impl Report {
                 );
             }
             out.push_str("</section>");
+        }
+        if !self.tool_owned.is_empty() {
+            let _ = write!(
+                out,
+                "<section><h2>Folders that tools own ({})</h2><p class=\"muted\">{}</p><ul>",
+                number(self.tool_owned.len() as u64),
+                e(TOOL_OWNED)
+            );
+            for folder in &self.tool_owned {
+                let _ = write!(out, "<li><code>{}</code></li>", e(folder));
+            }
+            out.push_str("</ul></section>");
         }
         out.push_str(&self.stats);
     }
@@ -1277,10 +1296,20 @@ mod tests {
                     after: 1250,
                 }],
             }),
+            tool_owned: vec![".husky/_/".into(), format!("{hostile}/")],
             ..Report::default()
         };
         let html = report.render();
         assert!(html.contains("<title>ABC-12 · "), "missing handle in title");
+        // The tool-owned folders show in the summary, escaped.
+        assert!(
+            html.contains("<h2>Folders that tools own (2)</h2>")
+                && html.contains("<li><code>.husky/_/</code></li>")
+                && html.contains(
+                    "<li><code>&lt;script&gt;alert(1)&lt;/script&gt;&quot;&#39;&amp;/</code></li>"
+                ),
+            "{html}"
+        );
         // GitHub's content filter takes the page as published.
         let published = super::super::artifacts::space_after_links(&html);
         assert_eq!(
