@@ -1840,10 +1840,7 @@ mod tests {
                 assert!(!summary.contains(" · Run:"), "{saved:?}");
                 assert!(!detail.contains("<span>Run:</span>"), "{saved:?}");
                 assert!(!tour.contains(" · Run:"), "{saved:?}");
-                assert!(
-                    !body.lines().any(|line| line.starts_with("Run:")),
-                    "{saved:?}"
-                );
+                assert!(!body.lines().any(|line| line.contains("Run:")), "{saved:?}");
             }
             for level in ["quick", "light", "full", "deep"] {
                 let line = format!("Run: {level}");
@@ -1855,8 +1852,9 @@ mod tests {
                 );
                 assert_eq!(detail.contains(&stat), expected == Some(level), "{saved:?}");
                 assert_eq!(tour.contains(&line), expected == Some(level), "{saved:?}");
+                let body_line = format!("🎚️ Run: **{level}**");
                 assert_eq!(
-                    body.lines().any(|item| item == line),
+                    body.lines().any(|item| item == body_line),
                     expected == Some(level),
                     "{saved:?}"
                 );

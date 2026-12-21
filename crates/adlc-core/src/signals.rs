@@ -3081,7 +3081,7 @@ fn log_reopened_approval(dir: &Path) {
 const ADDED_PATHS: usize = 3;
 
 /// Logs each signal that this check added after a passing plan approval, with a short
-/// reason, for the "Added after approval" lists of the description and the run report
+/// reason, for the "Added after approval" list of the run report
 /// (contract §5, "Signals after approval"). `earlier` holds the run's signals before the
 /// check. A run without a passing approval logs nothing: its first approval covers them.
 /// A log that cannot be written changes nothing else.

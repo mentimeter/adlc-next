@@ -1423,8 +1423,8 @@ from anything else.
 - The core logs one `signal-after-approval` line for each late signal that the latest passing approval does not
   record, with `signal` and a short `reason`: the changed paths that raised it, at most three and a count of the rest,
   or the signal's own reason. The run stats list each signal once (§7.2, "Run stats").
-- The description's ADLC block and the run report list each late signal under "Added after approval", one line for
-  each, with its id and short reason (§6, "`pull-request`: the ADLC block" and "`pull-request`: artifacts").
+- The run report lists each late signal under "Added after approval", one line for each, with its id and short reason
+  (§6, "`pull-request`: artifacts"). The description does not list them.
 - An approval request for a plan change names each late signal and its paths under `Raised after the last
   approval`. Approving records them.
 
@@ -5989,8 +5989,6 @@ With `off`, one line names the preview, such as
 `Mutation testing did not run (off). Preview: 42 mutants on 6 files, would have paused: no.` It reads the counts from
 the `mutation-off` evidence and `wouldPause` from the preview of the same tree. The line appears:
 
-- in the ADLC block of the pull request, after a 🧬, in place of a not-run caveat (§6, "`pull-request`: the ADLC
-  block");
 - in the caveats of the run report, where the mutation step shows `off`;
 - in the gate comment, as `Mutation testing was off for this run. No mutant tested the tests.`;
 - in the instruction of a finished run.
@@ -7395,7 +7393,7 @@ report for the rest (see "`pull-request`: artifacts"):
 
 🟡 [ADLC follow-ups (5 low)](https://github.com/example/project/pull/7/artifacts/2)
 
-Run: light
+🎚️ Run: **light**
 
 ⏱️ Duration: 4h 09m (2h 41m machine, 1h 28m waiting for you)
 
@@ -7405,10 +7403,8 @@ Run: light
 ```
 
 - The heading is `ADLC`. It starts with 🧭 when no follow-up section comes before it.
-- After the heavy load line comes the "Added after approval" part, when the `stats` section has `addedAfterApproval`
-  (§5, "Signals after approval"). Its first line is `➕ Added after approval (the plan approval carries over, these
-  signals only added steps):`. Then one line for each signal: ``- `<signal>`: <reason>``, or ``- `<signal>` `` without
-  a reason. The reason is escaped as plain text.
+- The block does not list the signals that the run raised after the plan approval. The run report does (§6,
+  "`pull-request`: artifacts").
 - The core reads the run record at `HEAD` for the `stats` section (§7.2, "Run stats").
 - Each line shows only when it has a source. A block with no line is left out.
 
@@ -7416,8 +7412,8 @@ When the latest mutation has valid tool-error evidence (§9.2), the first line s
 its fixed reason. The core keeps this line visible when it compacts the footer. A later mutation result or a base move
 removes the line. The author's text stays unchanged.
 
-When the latest mutation has valid mutation-off evidence, the next line is `🧬` and the preview's line (§6, "Mutation:
-preview"). A later mutation result or a base move removes it.
+When the latest mutation has valid mutation-off evidence, the block shows no line for it. The preview's line is in the
+run report and in the other places that "Mutation: preview" lists.
 
 The next line is the follow-ups part. Its form depends on whether the run report is published for the certified commit:
 
@@ -7432,7 +7428,8 @@ The duration line sums the wall time and the owner wait of every step of the sec
 Machine time is the wall time less the owner wait. The times have the form of §7.2, "Run stats", and `+` marks a
 partial value.
 
-The block also shows the current size as one short line, such as `Run: light`, without a reason.
+The block also shows the current size as one short line, such as `🎚️ Run: **light**`, without a reason. The size is
+bold.
 
 The heavy load line comes right after the duration line, and only when the block has that line. It reads
 `⚠️ Your machine was under heavy load during this run.` The line shows under the same rule as the note on the run

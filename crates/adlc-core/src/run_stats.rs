@@ -228,8 +228,8 @@ fn added_after_approval(entries: &[Value]) -> Vec<Value> {
 /// The longest reason of a signal added after approval, in characters.
 const MAX_REASON: usize = 160;
 
-/// The "Added after approval" lines of the description and the run report: one line for
-/// each signal, with its id and its short reason. Empty when the run added none.
+/// The "Added after approval" lines of the run report: one line for each signal, with its id
+/// and its short reason. Empty when the run added none.
 pub(crate) fn added_lines(stats: &Value) -> Vec<(String, String)> {
     stats["addedAfterApproval"]
         .as_array()

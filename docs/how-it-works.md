@@ -112,7 +112,7 @@ Some examples:
 | `existing-test-change` | The change edits an existing test. | The `tests` reviewer. No plan and no failing test. |
 
 A person approves a run's plan once. A signal raised after that approval adds its steps, such as a second opinion,
-but asks no new approval. Only a change to the approved plan asks again. The pull request lists each such signal under
+but asks no new approval. Only a change to the approved plan asks again. The run report lists each such signal under
 "Added after approval". See [the contract](contract.md#signals-after-approval).
 
 A change with no signal takes the `minimal` path: the main agent makes the change itself and commits it.

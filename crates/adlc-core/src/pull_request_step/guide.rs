@@ -495,16 +495,15 @@ pub(crate) fn write(
 pub(crate) const HEAVY_LOAD_LINE: &str = "⚠️ Your machine was under heavy load during this run.";
 
 /// The ADLC block, the last part of the footer (contract §6, "`pull-request`: the ADLC
-/// block"): its heading, then the follow-ups part, the duration line, the heavy load note, the
-/// signals added after approval and the version line, each when it has one. The note comes
-/// only with the duration line. Empty when it has none. `first` marks the first section of the
-/// footer, whose heading starts with the compass.
+/// block"): its heading, then the follow-ups part, the size line, the duration line, the heavy
+/// load note and the version line, each when it has one. The note comes only with the duration
+/// line. Empty when it has none. `first` marks the first section of the footer, whose heading
+/// starts with the compass.
 fn adlc_block(
     stats: Option<&serde_json::Value>,
     follow_ups: &str,
     first: bool,
     mutation_incomplete: bool,
-    mutation_off: Option<&str>,
     heavy_load: bool,
     size: Option<&str>,
 ) -> String {
@@ -517,12 +516,10 @@ fn adlc_block(
                 adlc_evidence::MUTATION_TOOL_ERROR_REASON
             )
         }),
-        mutation_off.map(|line| format!("🧬 {line}")),
         Some(follow_ups.to_owned()).filter(|part| !part.is_empty()),
-        size.map(|size| format!("Run: {size}")),
+        size.map(|size| format!("🎚️ Run: **{size}**")),
         duration,
         heavy_load.then(|| HEAVY_LOAD_LINE.to_owned()),
-        stats.and_then(added_after_approval),
         stats
             .and_then(super::version_line::VersionLine::read)
             .map(|line| line.markdown()),
@@ -540,30 +537,6 @@ fn adlc_block(
         lines.join("\n\n")
     )
 }
-
-/// The "Added after approval" part of the ADLC block: a title line, then one line for each
-/// signal that the run raised after the plan approval, with its id and short reason
-/// (contract §5, "Signals after approval"). `None` when the run added none.
-fn added_after_approval(stats: &serde_json::Value) -> Option<String> {
-    let lines = crate::run_stats::added_lines(stats);
-    if lines.is_empty() {
-        return None;
-    }
-    let mut part = ADDED_AFTER_APPROVAL.to_owned();
-    for (signal, reason) in lines {
-        let reason = super::follow_ups::plain(&reason);
-        if reason.is_empty() {
-            part.push_str(&format!("\n- `{signal}`"));
-        } else {
-            part.push_str(&format!("\n- `{signal}`: {reason}"));
-        }
-    }
-    Some(part)
-}
-
-/// The title line of the "Added after approval" part of the ADLC block.
-pub(crate) const ADDED_AFTER_APPROVAL: &str =
-    "➕ Added after approval (the plan approval carries over, these signals only added steps):";
 
 /// The other sections, then the ADLC block.
 fn join_footer(sections: &str, block: &str) -> String {
@@ -596,7 +569,6 @@ pub(crate) fn body_with_footer(
     let groups = crate::review_findings::grouped(dir);
     let stats = crate::run_record::committed_stats(top, &crate::state::folder_in_dir(dir, run));
     let mutation_incomplete = crate::statements::current_mutation_tool_error(top, run).is_some();
-    let mutation_off = crate::statements::mutation_off_line(top, dir, run);
     let heavy_load = crate::run_stats::heavy_load(dir);
     let size = super::run_report::current_size(dir);
     let with_footer = |compact: Option<(&str, &BTreeMap<String, footer_summary::Shortened>)>,
@@ -608,7 +580,6 @@ pub(crate) fn body_with_footer(
             &part,
             sections.is_empty(),
             mutation_incomplete,
-            mutation_off.as_deref(),
             heavy_load,
             size,
         );
@@ -812,15 +783,12 @@ mod tests {
         });
         let none = serde_json::json!({"steps": []});
         let note = HEAVY_LOAD_LINE;
-        let title = ADDED_AFTER_APPROVAL;
         for (name, stats, heavy, expected) in [
             (
-                "signals added after approval, one line each",
+                "signals added after approval stay out of the description",
                 Some(&added),
                 true,
-                format!(
-                    "⏱️ Duration: 1m 00s (1m 00s machine, 0s waiting for you)\n\n{note}\n\n{title}\n- `trust-root-change`: .github/workflows/check\\_a.yml\n- `wide-change`\n"
-                ),
+                format!("⏱️ Duration: 1m 00s (1m 00s machine, 0s waiting for you)\n\n{note}\n"),
             ),
             (
                 "a busy machine",
@@ -842,22 +810,19 @@ mod tests {
             ),
             ("a busy machine and no stats", None, true, String::new()),
         ] {
-            let block = adlc_block(stats, "", true, false, None, heavy, None);
+            let block = adlc_block(stats, "", true, false, heavy, None);
             let body = block.split_once("\n\n").map_or("", |(_, rest)| rest);
             assert_eq!(body, expected, "{name}");
         }
         for (size, expected) in [
-            (Some("quick"), Some("Run: quick")),
-            (Some("light"), Some("Run: light")),
-            (Some("full"), Some("Run: full")),
-            (Some("deep"), Some("Run: deep")),
+            (Some("quick"), Some("🎚️ Run: **quick**")),
+            (Some("light"), Some("🎚️ Run: **light**")),
+            (Some("full"), Some("🎚️ Run: **full**")),
+            (Some("deep"), Some("🎚️ Run: **deep**")),
             (None, None),
         ] {
-            let block = adlc_block(None, "", true, false, None, false, size);
-            assert_eq!(
-                block.lines().find(|line| line.starts_with("Run:")),
-                expected
-            );
+            let block = adlc_block(None, "", true, false, false, size);
+            assert_eq!(block.lines().find(|line| line.contains("Run:")), expected);
         }
     }
 
