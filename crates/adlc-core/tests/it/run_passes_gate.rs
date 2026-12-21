@@ -5276,7 +5276,8 @@ fn review_finding() -> Response {
 }
 
 /// The reviewers raise a finding, the verifier confirms it and the fixer changes the source
-/// inside the test scope. Returns the fixed head, at the reopened build.
+/// inside the test scope. Returns the head that the reopened build checks: the record commit
+/// that folds the accepted review files on top of the fix (contract §7.2, "Folded run files").
 #[cfg(unix)]
 fn fix_review(run: &mut Run) -> String {
     run.models = Stub::start(fix_review_replies());
@@ -5292,7 +5293,8 @@ fn fix_review(run: &mut Run) -> String {
     let packet = run.call(&["done"]);
     assert_eq!(packet["step"], "build", "{packet}");
     assert!(!run.repo.0.join(".git/full-test-heads").exists());
-    final_head
+    assert_eq!(record_parent(run), final_head);
+    run.repo.head()
 }
 
 /// The model replies of [`fix_review`]: both reviewers raise a finding, and later reviewers
@@ -5429,8 +5431,9 @@ fn review_fix_reruns_the_checks_on_the_final_head() {
     fix_review(&mut run);
     let fixed = Snapshot::take(&run);
 
-    // The next review covers only the diff since its pass.
-    let reviewed = git(&run.repo.0, &["rev-parse", "HEAD^{tree}"]);
+    // The next review covers only the diff since its pass. Review passed on the fix, below the
+    // record commit that folds the review files.
+    let reviewed = git(&run.repo.0, &["rev-parse", "HEAD~1^{tree}"]);
     let final_head = run.repo.commit(
         "src/lib.rs",
         "const ANSWER: u32 = 42;\n// The example always returns the same answer.\npub fn answer() -> u32 { ANSWER }\n",
@@ -5554,6 +5557,9 @@ fn review_fix_reruns_the_checks_on_the_final_head() {
         format!("{rerun_head}\n"),
         "the review rerun runs the full command once"
     );
+    // Build checks the record commit that folds the accepted review files on top of the fix.
+    assert_eq!(record_parent(&run), rerun_head);
+    let build_head = run.repo.head();
     let full_rerun = Snapshot::take(&run);
 
     // Build runs the full command again. A file in the run folder claims that the full
@@ -5581,7 +5587,7 @@ fn review_fix_reruns_the_checks_on_the_final_head() {
     assert!(!packet.to_string().contains("reused"), "{packet}");
     assert_eq!(
         std::fs::read_to_string(run.repo.0.join(".git/full-test-heads")).unwrap(),
-        format!("{rerun_head}\n{rerun_head}\n"),
+        format!("{rerun_head}\n{build_head}\n"),
         "build must run the full command itself"
     );
     assert!(!names_reused_rerun(&run));
@@ -5667,7 +5673,26 @@ fn review_fix_reruns_the_checks_on_the_final_head() {
             "src/lib.rs",
         ],
     );
-    assert_eq!(git(&run.repo.0, &["rev-parse", "HEAD^{tree}"]), reviewed);
+    // The revert restores each path outside run data (contract §6, "Review: a fix that fails
+    // its checks"). The run folder differs: the core folded the accepted review files into the
+    // run record (contract §7.2, "Folded run files").
+    let folder = adlc_evidence::run_folder::name(&run.id, None);
+    assert_eq!(
+        git(
+            &run.repo.0,
+            &[
+                "diff",
+                "--name-only",
+                &reviewed,
+                "HEAD",
+                "--",
+                ".",
+                &format!(":(exclude).adlc/changes/{folder}"),
+            ],
+        ),
+        "",
+        "the restored tree is the reviewed tree outside run data"
+    );
     for next in ["static-checks", "mutation", "review"] {
         let packet = run.call(&["done"]);
         assert_eq!(packet["step"], next, "after the revert: {packet}");

@@ -1011,7 +1011,8 @@ impl Engine {
             on_done: true,
         };
         if matches!(open.id, "plan" | "questions" | "plan-approval")
-            && let Err(refusal) = crate::plan_hygiene::check(ctx.top, ctx.folder)
+            && let Err(refusal) =
+                crate::plan_hygiene::check(ctx.top, ctx.folder, st.run_record.as_ref())
         {
             return Err(self.flail(
                 st,
@@ -1820,6 +1821,11 @@ impl Engine {
                 };
                 self.probe(st, repo);
                 self.refresh_team_review(st, repo, announce)?;
+                // The accepted run files leave the branch now (contract §7.2, "Folded run
+                // files"). The closing step folds them with the record of the finish.
+                if !last && st.waiting_for != WaitingFor::Owner {
+                    crate::run_record::after_done(&repo.top, &dir, st, open.id);
+                }
                 if may_settle_express && self.settle_express(st, repo)? {
                     return self.done(st, repo, &Map::new(), announce, false);
                 }
