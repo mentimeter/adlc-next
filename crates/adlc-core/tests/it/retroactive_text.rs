@@ -321,7 +321,7 @@ fn text_start_falls_back_to_a_normal_run_when_nothing_is_ahead() {
     expected["sessionTitle"] = json!("P1 Plan · Change the documentation");
     expected["sizeNotices"] = json!(["🚦 **This run is full:** a plan and more checks."]);
     expected["instruction"] = json!(format!(
-        "{} Post each notice in sizeNotices to the owner, word for word, with its line breaks. Do not ask the owner to choose a size.",
+        "Post each notice in sizeNotices to the owner first, word for word, with its line breaks. Do not ask the owner to choose a size. {}",
         expected["instruction"].as_str().unwrap()
     ));
     // The run has no judge, so start says which signals it added without one (§5).

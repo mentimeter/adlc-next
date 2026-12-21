@@ -1290,6 +1290,7 @@ impl Engine {
                 pending_turns: BTreeMap::new(),
                 observed_size: None,
                 pending_sizes: Vec::new(),
+                size_raises: Vec::new(),
                 observed_size_steps: Vec::new(),
                 observed_size_reviewers: Vec::new(),
                 observed_size_signals: Vec::new(),

@@ -127,6 +127,9 @@ fn why(signals: &adlc_signals::SignalSet, previous: &[String]) -> String {
     }
 }
 
+/// The order to post `sizeNotices`. It comes first in the instruction.
+pub(crate) const RELAY: &str = "Post each notice in sizeNotices to the owner first, word for word, with its line breaks. Do not ask the owner to choose a size.";
+
 /// Render one change with the facts captured when it occurred, not at relay time.
 pub(crate) fn increase(old: &str, new: &str, adds: &str, why: &str, approved: bool) -> String {
     let approval = if approved {
@@ -178,6 +181,52 @@ fn person_approved(top: &Path, st: &RunState) -> bool {
     })
 }
 
+/// The raise notice for a size that `run` derives above the last observed size. None when the
+/// size did not grow, or when no size was observed yet.
+fn raise(top: &Path, run: &crate::signals::RunSignals, st: &RunState) -> Option<String> {
+    let size = canonical(&run.derived.size)?;
+    let old = st.observed_size.as_deref().and_then(canonical)?;
+    if adlc_signals::steps::size_rank(size) <= adlc_signals::steps::size_rank(old) {
+        return None;
+    }
+    let mut adds: Vec<String> = run
+        .derived
+        .steps
+        .iter()
+        .filter(|step| !st.observed_size_steps.contains(step))
+        .filter_map(|step| step_name(step).map(str::to_string))
+        .collect();
+    adds.extend(
+        run.derived
+            .reviewers
+            .iter()
+            .filter(|reviewer| !st.observed_size_reviewers.contains(reviewer))
+            .map(|reviewer| format!("{reviewer} review")),
+    );
+    let adds = if adds.is_empty() {
+        "the checks for this level".to_string()
+    } else {
+        adds.join(", ")
+    };
+    let why = why(&run.signals, &st.observed_size_signals);
+    Some(increase(old, size, &adds, &why, person_approved(top, st)))
+}
+
+/// Every size raise of the run, for the plan approval text: the raises already observed and
+/// one that the signals show but no packet observed yet. A raise that the agent did not post
+/// still reaches the owner before the approval. Empty when the size never grew.
+pub(crate) fn approval_notice(top: &Path, dir: &Path, st: &RunState) -> String {
+    let unobserved = crate::signals::load(dir)
+        .ok()
+        .flatten()
+        .and_then(|run| raise(top, &run, st));
+    st.size_raises
+        .iter()
+        .chain(unobserved.as_ref())
+        .map(|notice| format!("\n\n{notice}"))
+        .collect()
+}
+
 /// Save every change, including those made by a subagent, until the main agent can relay it.
 pub(crate) fn update(
     top: &Path,
@@ -189,38 +238,15 @@ pub(crate) fn update(
     if let Some(run) = crate::signals::load(dir)?
         && let Some(size) = canonical(&run.derived.size)
     {
-        let previous = st.observed_size.as_deref().and_then(canonical);
-        let raised = previous.is_some_and(|old| {
-            adlc_signals::steps::size_rank(size) > adlc_signals::steps::size_rank(old)
-        });
-        if previous.is_none() || raised {
-            let notice = if let Some(old) = previous {
-                let mut adds: Vec<String> = run
-                    .derived
-                    .steps
-                    .iter()
-                    .filter(|step| !st.observed_size_steps.contains(step))
-                    .filter_map(|step| step_name(step).map(str::to_string))
-                    .collect();
-                adds.extend(
-                    run.derived
-                        .reviewers
-                        .iter()
-                        .filter(|reviewer| !st.observed_size_reviewers.contains(reviewer))
-                        .map(|reviewer| format!("{reviewer} review")),
-                );
-                let adds = if adds.is_empty() {
-                    "the checks for this level".to_string()
-                } else {
-                    adds.join(", ")
-                };
-                let why = why(&run.signals, &st.observed_size_signals);
-                increase(old, size, &adds, &why, person_approved(top, st))
-            } else {
-                initial(size).to_string()
-            };
+        let first = st.observed_size.as_deref().and_then(canonical).is_none();
+        let raised = raise(top, &run, st);
+        if let Some(notice) = raised {
             st.observed_size = Some(size.to_string());
+            st.size_raises.push(notice.clone());
             st.pending_sizes.push(notice);
+        } else if first {
+            st.observed_size = Some(size.to_string());
+            st.pending_sizes.push(initial(size).to_string());
         }
         // Keep the last observed schedule, even when another signal did not raise the size.
         st.observed_size_steps = run.derived.steps;
@@ -254,10 +280,10 @@ pub(crate) fn update(
             })
             .collect();
         reply["sizeNotices"] = json!(lines);
-        let first = "Post each notice in sizeNotices to the owner, word for word, with its line breaks. Do not ask the owner to choose a size.";
+        // First, so that a question or the turn's last line cannot push the notice out.
         reply["instruction"] = json!(match reply["instruction"].as_str() {
-            Some(rest) if !rest.is_empty() => format!("{rest} {first}"),
-            _ => first.to_string(),
+            Some(rest) if !rest.is_empty() => format!("{RELAY} {rest}"),
+            _ => RELAY.to_string(),
         });
         st.pending_sizes.clear();
     }

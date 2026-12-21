@@ -693,6 +693,10 @@ pub struct RunState {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub pending_sizes: Vec<String>,
+    /// Every size raise of the run, as its notice. The plan approval text shows them, so the
+    /// owner sees a raise even when the agent did not post it.
+    #[serde(default, rename = "sizeRaises", skip_serializing_if = "Vec::is_empty")]
+    pub(crate) size_raises: Vec<String>,
     /// The steps and signals seen at the last size observation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) observed_size_steps: Vec<String>,
@@ -2163,6 +2167,7 @@ pub(crate) mod tests {
             pending_turns: BTreeMap::new(),
             observed_size: None,
             pending_sizes: Vec::new(),
+            size_raises: Vec::new(),
             observed_size_steps: Vec::new(),
             observed_size_reviewers: Vec::new(),
             observed_size_signals: Vec::new(),
@@ -2443,7 +2448,11 @@ pub(crate) mod tests {
             let signals =
                 json!({"base":null,"signals":[],"steps":[],"notRun":[],"reviewers":[],"size":size});
             std::fs::write(dir.join("signals.json"), signals.to_string()).unwrap();
-            let mut reply = json!({"instruction":"Continue."});
+            // The plan approval text shows a raise before any packet observes it, and once.
+            let before = crate::engine::size_notice::approval_notice(&common, &dir, &state);
+            // A packet that asks a question and ends the turn.
+            let rest = "Call the question tool with the questions. End your turn with this line, word for word: Next step.";
+            let mut reply = json!({"instruction":rest});
             crate::engine::size_notice::update(&common, &dir, &mut state, &mut reply, relay)
                 .unwrap();
             assert_eq!(
@@ -2452,9 +2461,29 @@ pub(crate) mod tests {
                 "{size}: {reply}"
             );
             assert!(reply.get("questions").is_none(), "{size}: {reply}");
+            // The order to post the notices comes before the question and the last line.
+            let instruction = if expected.is_empty() {
+                rest.to_string()
+            } else {
+                format!("{} {rest}", crate::engine::size_notice::RELAY)
+            };
+            assert_eq!(reply["instruction"], json!(instruction), "{size}: {reply}");
+            let after = crate::engine::size_notice::approval_notice(&common, &dir, &state);
+            assert_eq!(before, after, "{size}");
             save_atomic(&dir, &state).unwrap();
             state = load(&common, &state.run).unwrap();
         }
+        // The approval text keeps every raise, also one the agent did not post, each once.
+        // The first size is no raise, so it does not show.
+        let text = crate::engine::size_notice::approval_notice(&common, &dir, &state);
+        for line in [
+            "⬆️ **This run now needs more checks: quick → light.**",
+            "⬆️ **This run now needs more checks: light → full.**",
+            "⬆️ **This run now needs more checks: full → deep.**",
+        ] {
+            assert_eq!(text.matches(line).count(), 1, "{line}: {text}");
+        }
+        assert!(!text.contains("🚦"), "{text}");
 
         // Capture the added steps and a bounded summary of signal ids, not their reason text.
         for (raised, why) in [

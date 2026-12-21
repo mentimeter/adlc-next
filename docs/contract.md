@@ -1895,13 +1895,17 @@ new-path exception applies to a CODEOWNERS change first found in the diff.
 
 At `start`, the core prints `🚦 **This run is <level>:** <what it skips or adds>.` It asks no question about the
 level. When the level grows, the main chat shows this message, with the old and new levels, approval status, added checks
-and reason:
+and reason. The packet holds each message in `sizeNotices`. The order to post them comes first in `instruction`, before
+any question or last line of the turn.
 
 ```text
 ⬆️ **This run now needs more checks: <old> → <new>.** <approval status>
   - **Adds:** <checks>
   - **Why?:** <reason>
 ```
+
+The core keeps each raise of the run. The plan approval reply text shows every raise from before the approval, so the
+owner sees it even when the agent did not post the packet's notice (§7.2, "The approval reply text").
 
 When a chain records a signed level, the gate derives the required level again from the diff and statements; it refuses
 a run whose recorded level is lower.
@@ -10278,9 +10282,11 @@ session checkout. So, for new work, the core compares the two files after step 1
 
 - The session checkout has no `.adlc/config.json`, or the core cannot read it: no notice.
 - The base has a file with the same JSON value: no notice. Spaces and key order do not count.
-- Otherwise, the hand-off text and the OpenChamber move text tell the agent to tell the owner that the file in the
-  session checkout differs from the one at origin's default branch. They name the fix: commit and push the file, or
-  merge it into origin's default branch first, then send the request again.
+- Otherwise, the hand-off text and the OpenChamber move text hold a one-time notice. The agent posts it once, word for
+  word, in its next message to the owner, and does not repeat it.
+- The notice says that the file in the session checkout differs from the one at origin's default branch, and that the
+  run goes on with the config from origin's default branch. It names how to use the local file in a later run: commit
+  and push it, or merge it into origin's default branch.
 
 The notice never stops the hand-off. `start_on_default_branch_hands_off_new_work_before_clean_check` in
 [`worktree.rs`](../crates/adlc-core/tests/it/worktree.rs) pins it.
@@ -15622,8 +15628,9 @@ prompt. It is Markdown, in this order:
    - In the list of changes, a changed decision names its question after its id.
 3. The note that names what the text does not show: whether the change needs a failing test first, and the Appendix.
    It says that the approval does not cover the Appendix.
-4. `Test command: \`…\`` when the core asked and the run has a committed answer. The line is outside the approval
-   digest.
+4. The notices, each once: every raise of the run's level (§5, "Run levels"), `Test command: \`…\`` when the core
+   asked and the run has a committed answer, then the answers by others than the owner, the late signals, a lapsed
+   gate and why a person decides. Each notice has its heading once. The notices are outside the approval digest.
 5. `If no buttons show, reply \`approve\` here or say what to change.`
 6. `[See full spec](<path>)`, with the absolute path of the run's `spec.md`.
 
