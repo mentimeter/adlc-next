@@ -112,19 +112,26 @@ fn candidate(path: &str) -> bool {
         return false;
     }
     let parts: Vec<_> = path.split('/').collect();
-    if parts.iter().any(|part| {
-        matches!(
-            *part,
-            "test"
-                | "tests"
-                | "__tests__"
-                | "fixture"
-                | "fixtures"
-                | "__fixtures__"
-                | "__mocks__"
-                | "node_modules"
-        )
-    }) {
+    if parts
+        .iter()
+        .any(|part| matches!(*part, "test" | "tests" | "fixture" | "fixtures"))
+    {
+        return false;
+    }
+    // The packs name their own test files, test support files and dependency folders.
+    if adlc_signals::test_support(path) {
+        return false;
+    }
+    if let Ok(packs) = adlc_packs::manifest::builtin()
+        && packs.iter().any(|pack| {
+            pack.is_test(path)
+                || pack
+                    .setup
+                    .as_ref()
+                    .and_then(|setup| setup.dependencies.as_deref())
+                    .is_some_and(|folder| parts.contains(&folder))
+        })
+    {
         return false;
     }
     let Some((stem, extension)) = parts.last().unwrap_or(&path).rsplit_once('.') else {

@@ -26862,7 +26862,8 @@ refuses these without changing them:
   existing paths and removes duplicates. It reports the counts of skipped `content` routes, tokens and invalid globs.
   An unreadable or invalid routes file produces a warning, not a proposal.
 - It proposes tracked flag registry and analytics helper files for `signals.behavior-change.judgePaths`. It excludes
-  test and fixture folders and adds at most 20 candidates per run. It keeps the existing paths.
+  test and fixture folders. It also excludes the test files, the `testSupport` files and the `setup.dependencies`
+  folders that a built-in pack names. It adds at most 20 candidates per run. It keeps the existing paths.
 - A `.storybook/` folder proposes the `storybook` pack. When the root `package.json` has a `build-storybook` script,
   applying the proposal adds the pack and the package manager's build command. Otherwise the owner must set the build
   command and enable the pack manually.
