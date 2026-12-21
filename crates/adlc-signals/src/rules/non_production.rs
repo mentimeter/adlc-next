@@ -49,11 +49,13 @@ pub(crate) fn storybook_config(path: &str) -> bool {
 }
 
 /// Whether `path` is a test support file of a built-in pack, such as a mock or the test setup
-/// file: code that only tests run.
+/// file: code that only tests run. The broad e2e glob does not cover test configuration, but
+/// a more specific support glob still can, such as a fixture of a config file.
 pub fn test_support(path: &str) -> bool {
-    TEST_SUPPORT
-        .iter()
-        .any(|glob| adlc_paths::glob::matches(glob, path))
+    TEST_SUPPORT.iter().any(|glob| {
+        (*glob != "**/e2e/**" || !super::test_setup::config_path(path))
+            && adlc_paths::glob::matches(glob, path)
+    })
 }
 
 /// Whether `path` is no production code by its path: a story, a test support file or a path

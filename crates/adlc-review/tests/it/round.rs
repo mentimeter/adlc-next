@@ -1918,6 +1918,15 @@ const STATED_REVIEWERS: &[(&str, &[&str])] = &[
         "steps.existing-test-change-with-test-setup-plans",
         &["tests"],
     ),
+    ("steps.instruction-person", &[]),
+    ("steps.instruction-team-rule-eval", &[]),
+    ("steps.test-lint-ignore-stays-minimal", &["tests"]),
+    (
+        "steps.test-lint-ignore-with-production-lint-ignore",
+        &["correctness", "security", "tests"],
+    ),
+    ("steps.test-lint-ignore-with-test-setup", &["tests"]),
+    ("steps.test-lint-ignore-review-not-built", &["tests"]),
 ];
 
 #[test]

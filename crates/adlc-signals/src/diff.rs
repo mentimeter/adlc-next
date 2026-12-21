@@ -153,7 +153,25 @@ pub fn diff_between_matching(
         files,
         base_rule_imports: base_rule_imports(read, base.trim())?,
         base_links: base_links(read, base.trim())?,
+        base_paths: base_paths(read, base.trim()),
     })
+}
+
+/// A complete, UTF-8 list of base paths. Without it the ownership rule fails closed.
+fn base_paths(read: impl Fn(&[&str]) -> io::Result<Vec<u8>>, base: &str) -> Option<Vec<String>> {
+    let tree = read(&[
+        "ls-tree",
+        "-r",
+        "-z",
+        "--name-only",
+        "--end-of-options",
+        base,
+    ])
+    .ok()?;
+    tree.split(|b| *b == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| std::str::from_utf8(path).ok().map(str::to_owned))
+        .collect()
 }
 
 /// The symbolic links in the tree `base`, with their targets. A target that is not UTF-8
@@ -324,6 +342,7 @@ pub fn generated_paths(
     let mut diff = Diff {
         base_links: vec![],
         base_rule_imports: vec![],
+        base_paths: None,
         files: paths
             .iter()
             .map(|path| FileChange {
@@ -1261,6 +1280,7 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
         files,
         base_rule_imports: base_rule_imports(git, base)?,
         base_links: base_links(git, base)?,
+        base_paths: base_paths(git, base),
     })
 }
 

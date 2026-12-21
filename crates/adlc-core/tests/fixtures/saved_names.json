@@ -19,6 +19,8 @@
     "behavior-change",
     "sensitive-code",
     "trust-root-change",
+    "instruction-change",
+    "team-rule-change",
     "ownership-change",
     "unclear-request",
     "retroactive",
@@ -27,6 +29,7 @@
     "dependency-change",
     "wide-change",
     "lint-ignore",
+    "test-lint-ignore",
     "gate-policy-change",
     "removal",
     "test-setup-change"

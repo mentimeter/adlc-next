@@ -5,6 +5,7 @@ fn deterministic_behavior(path: &str, old: &str, new: &str) {
         &Diff {
             base_links: vec![],
             base_rule_imports: vec![],
+            base_paths: None,
             files: vec![FileChange {
                 path: path.into(),
                 status: Status::Modified,

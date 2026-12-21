@@ -2344,7 +2344,7 @@ impl Engine {
                         "unknown-step",
                         format!("`{id}` is not a step."),
                         format!(
-                            "Ask about one of: {}, base-proof, behavior-change, sensitive-code, trust-root-change, unclear-request, retroactive, existing-test-change, outside-dependency, dependency-change, wide-change, lint-ignore, test-setup-change.",
+                            "Ask about one of: {}, base-proof, behavior-change, sensitive-code, trust-root-change, instruction-change, team-rule-change, unclear-request, retroactive, existing-test-change, outside-dependency, dependency-change, wide-change, lint-ignore, test-lint-ignore, test-setup-change.",
                             self.table.ids().join(", ")
                         ),
                     ));

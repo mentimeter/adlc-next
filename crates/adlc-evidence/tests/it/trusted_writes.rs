@@ -130,12 +130,21 @@ fn evidence_writes_keep_global_identity_and_signing_setup() {
         );
         // Clone config still overrides global config, as in git.
         git(&top, &["config", "user.name", "Clone Person"]);
-        let commit = append(&top, TICKET, statement(&top, "review"), &Signer::Git).unwrap();
+        let mut review = statement(&top, "review");
+        review.predicate.signals.push("test-lint-ignore".into());
+        let commit = append(&top, TICKET, review, &Signer::Git).unwrap();
         assert_eq!(
             git(&top, &["show", "-s", "--format=%an", &commit]),
             "Clone Person"
         );
         assert!(check_chain(&top, TICKET, &verify).unwrap().signed);
+        let signed: serde_json::Value =
+            serde_json::from_str(&git(&top, &["show", &format!("{commit}:statement.json")]))
+                .unwrap();
+        assert_eq!(
+            signed["predicate"]["signals"],
+            serde_json::json!(["test-lint-ignore"])
+        );
         return;
     }
     let repo = Repo::new();

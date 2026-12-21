@@ -520,6 +520,7 @@ mod tests {
             files,
             base_links: vec![],
             base_rule_imports: vec![],
+            base_paths: None,
         };
         let lock = modified("Cargo.lock", "a = 1\n", "a = 2\n");
         assert!(crate::dependency_only(&diff(vec![lock.clone()])));

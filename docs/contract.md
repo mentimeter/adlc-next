@@ -1276,6 +1276,8 @@ The starting list of signals:
 | `wide-change` | `premortem`, `review` with reviewer `spec-diff` |
 | `removal` | `plan`, `build` and `removal-check` |
 | `trust-root-change` | `second-opinion`, `plan-approval` |
+| `instruction-change` | `plan-approval`, without a second opinion. See "Instruction documents" below |
+| `team-rule-change` | `review`, to record a review eval for an additive `REVIEW.md` change |
 | `ownership-change` | `plan-approval`. A CODEOWNERS-only trust-root change: see "Ownership-only changes" below |
 | `unclear-request` | `questions`, `plan-approval` |
 | `dependency-change` | `advisory-check`. The run keeps the `minimal` path: no `plan`, `build` or `test-first` |
@@ -1284,6 +1286,7 @@ The starting list of signals:
 | `existing-test-change` | `review` with reviewer `tests`. The run keeps the `minimal` path: `review` runs after `static-checks` |
 | `outside-dependency` | Reviewer `tests` when review runs. No steps |
 | `lint-ignore` | `review` with reviewers `correctness` and `security` |
+| `test-lint-ignore` | `review` with reviewer `tests`. The run keeps the `minimal` path |
 | `gate-policy-change` | `plan-approval`. Only with a `humanGates` section (§12) |
 | `test-setup-change` | `review` with reviewer `tests` |
 
@@ -1321,6 +1324,8 @@ Rules for the request scan:
     blank line. When the line ends with `:`, a blank line before its list does not end the part;
   - in the other lines, each sentence that holds `out of scope`. A sentence ends at `.`, `!` or `?` before a space, or
     at the end of the line.
+- A CODEOWNERS mention alone raises no `ownership-change`. The request scan looks for a change word in the same
+  sentence. A configured trust-root path still raises its signal.
 - The judge still reads the whole request.
 - The diff check after the build still raises the signal when the build changes a path that the scan leaves out.
 
@@ -1368,7 +1373,7 @@ General rules:
 - An unreadable base or base config can refuse `base-config-unreadable` at `plan` and `questions`.
 - During a run, a signal can be added, never dropped. The one exception is a planner retraction (see "Retracting a
   judgment signal" below).
-- A plan approval covers `trust-root-change`, `ownership-change`, `sensitive-code` and `gate-policy-change` only when
+- A plan approval covers `trust-root-change`, `instruction-change`, `ownership-change`, `sensitive-code` and `gate-policy-change` only when
   its statement records them (§9.3).
 - When the run has such a signal that the latest passing plan approval does not record, the core reopens
   `plan-approval` as the next step. This happens, for example, when the build writes a trust-root path.
@@ -1666,7 +1671,7 @@ scope holds more than 2,000 files or 16 MiB. The vectors in
 `conformance/vectors/signals/rules.jsonl` with `scopeFiles` or `scopeUnreadable` pin these results.
 
 Diff rules check added lines for `fetch(`, `WebSocket`, `EventSource`, `localStorage`, `reqwest` and `redis`, at
-identifier boundaries. They do not check paths or removed lines.
+identifier boundaries. They skip pack test files and test support files. They do not check removed lines.
 
 #### `removal`
 
@@ -1700,7 +1705,8 @@ A definition is a line that starts with `fn`, `function`, `def`, `class`, `struc
 
 #### `lint-ignore`
 
-A diff raises `lint-ignore` when it adds a line that turns off a check. The reviewers then audit each added ignore.
+A diff raises `lint-ignore` when it adds a line that turns off a check. When the marker is in a pack test file, it
+raises `test-lint-ignore` instead. Both signals can appear in the same diff. The reviewers audit each added ignore.
 
 - A marker is an `adlc-lint-ignore` comment (§11.3) or a comment that turns off another tool's check.
 - [lint-ignore.json](../crates/adlc-signals/lint-ignore.json) lists the markers.
@@ -1883,7 +1889,7 @@ Cargo settings:
 Test runner settings:
 
 - A test runner config file raises the signal on every change. Its name starts with `vitest.config.`,
-  `vitest.workspace.` or `jest.config.`.
+  `vitest.workspace.`, `jest.config.`, `playwright.config.` or `cypress.config.`.
 - A `package.json` raises the signal when the value of `scripts`, `jest` or `vitest` changes. The rule compares
   values, not text.
 
@@ -1991,7 +1997,9 @@ Stories:
 Test support files:
 
 - A **test support file** is code that only tests run, such as a mock. The `testSupport` globs of a built-in pack
-  match it. The TypeScript pack sets `**/__mocks__/**`, `**/__fixtures__/**` and `**/setupTests.*`.
+  match it. The TypeScript pack sets `**/__mocks__/**`, `**/__fixtures__/**`, `**/setupTests.*`, `**/e2e/**` and
+  `**/__snapshots__/**`. A test runner config under `e2e/` is not test support unless a more specific support glob
+  matches it.
 
 Listed paths:
 
@@ -2017,7 +2025,8 @@ Test files:
 Ignore lists:
 
 - An ignore list is a modified file that the `ignoreLists` globs of a built-in pack match (§11.1). The TypeScript pack
-  sets `.prettierignore`, `.eslintignore`, `.stylelintignore`, `.markdownlintignore` and `.oxlintignore`, in any folder.
+  sets `.prettierignore`, `.eslintignore`, `.stylelintignore`, `.markdownlintignore`, `.oxlintignore` and `.gitignore`,
+  in any folder.
 - A modified file that the `ignorePatternConfigs` globs match is an ignore list when both sides parse as JSON objects,
   and they are equal without their top-level `ignorePatterns` lists. The TypeScript pack sets `.oxfmtrc.json`,
   `.oxlintrc.json` and `.eslintrc.json`. Any other change raises the signal.
@@ -2129,9 +2138,11 @@ The vectors in `conformance/vectors/signals/` are the exact rules for the four i
 
 The run-data exemption:
 
-- Rules ignore only `.adlc/changes/<one segment>/<file>`, where `<file>` ends in `.json` or `.md`, with no deeper
-  nesting.
-- Other files there follow the normal rules.
+- Rules ignore `.adlc/changes/<one segment>/<file>`, where `<file>` ends in `.json` or `.md`, with no deeper
+  nesting. Other files there follow the normal rules.
+- Rules also ignore `.adlc/tickets/**`, `.adlc/ticket-archive/**`, `.adlc/manifest.d/**`, `.adlc/manifest.jsonl`
+  and `.omo/evidence/**`. These paths must use exact spelling and contain no empty, `.` or `..` segments, or
+  backslashes. A path below those folders that matches another built-in trust root is not exempt.
 - Files whose names match `AGENTS.md`, `AGENT.md`, `CLAUDE.md` or `GEMINI.md` are agent instructions, not exempt run
   data. The match uses the case-insensitive matching below.
 - The exemption matches only the exact spelling `.adlc/changes/`. It does not fold case or Windows names. Other
@@ -2142,7 +2153,7 @@ Built-in trust roots are `.github/workflows/**`, `.github/actions/**`, `.gitlab-
 `.buildkite/**`, `azure-pipelines.yml`, `Jenkinsfile`, `.adlc/**`, `CODEOWNERS`, `.github/CODEOWNERS`,
 `docs/CODEOWNERS`, `.gitlab/CODEOWNERS`, `**/action.yml`, `**/action.yaml`, `**/Jenkinsfile`, `.gitlab/ci/**`,
 `**/install*.sh`, `**/install*.ps1`, `**/AGENTS.md`, `**/AGENT.md`, `**/CLAUDE.md`, `**/GEMINI.md`, `**/REVIEW.md`,
-`.claude/**`, `.cursor/**`, `.cursorrules`, `.windsurfrules`, `.windsurf/rules/**`, `.clinerules/**`, `.codex/**`,
+`**/SKILL.md`, `skills-lock.json`, `.agents/**`, `.claude/**`, `.cursor/**`, `.cursorrules`, `.windsurfrules`, `.windsurf/rules/**`, `.clinerules/**`, `.codex/**`,
 `.opencode/**`, `opencode.json`, `opencode.jsonc`, `.mcp.json`, `.gemini/**`, `.github/copilot-instructions.md`,
 `.github/instructions/**`, `.github/agents/**`, `.github/prompts/**`, `.husky/**`, `.githooks/**`,
 `.pre-commit-config.yaml`, `lefthook.yml`, `lefthook.yaml`, `.lefthook.yml`, `.lefthook.yaml`, `**/.gitattributes`,
@@ -2170,6 +2181,23 @@ Matching rules for trust roots:
 - Deleted and renamed-away roots still raise the signal.
 - Repository settings cannot remove a built-in root. The exemption for living specs below is built in the same way: no
   setting adds it, removes it or widens it.
+
+#### Instruction documents
+
+Instruction documents are `AGENTS.md`, `AGENT.md`, `CLAUDE.md`, `GEMINI.md`, `REVIEW.md` and `SKILL.md` in any
+folder, and Markdown files under `.agents/`. An added or edited instruction document raises `instruction-change` in
+place of `trust-root-change` only when it adds lines without changing or removing any existing line.
+
+- The added lines must pass the fixed deny rules in [`instructions.rs`](../crates/adlc-signals/src/rules/instructions.rs).
+  They reject attempts to skip checks or override instructions, pipes to a shell, and references to bypass flags,
+  `LEFTHOOK=0`, `adlc-bypass`, `ADLC_*`, `.adlc/` or `skills-lock`.
+- A mode change, rename, link, binary or unreadable file keeps `trust-root-change`. So does a path that another
+  built-in root or repository setting protects.
+- The request, spec and scope scans keep their path rules. They can raise `trust-root-change` before the diff exists.
+- `instruction-change` adds a person's `plan-approval`, not `second-opinion`. It is not deep by itself. A late signal
+  reopens approval when the last approval did not record it.
+- An additive `REVIEW.md` change also raises `team-rule-change`. That signal adds review to record the review eval that
+  team rule changes need (§11.2).
 
 #### Living specs
 
@@ -2212,6 +2240,10 @@ code. A change to them alone is an **ownership-only** change. It raises `ownersh
 - A person still approves the plan, through the human gate `ownershipChange` (§12). A team can loosen that gate.
 - `second-opinion` does not run for `ownership-change`.
 - The size is `deep`, as for `trust-root-change`. The express lane never approves it.
+
+An additive CODEOWNERS diff raises no `ownership-change` when each added pattern matches a file added by the same diff,
+and no file at the run base. The core checks the full base path list. It keeps `ownership-change` when that list is
+unavailable, a line is removed or changed, or the pattern or path cannot be checked safely.
 
 These rules fail closed. A CODEOWNERS path raises `trust-root-change`, not `ownership-change`, when any of these hold:
 
@@ -27196,19 +27228,20 @@ The human gates, in the order of the table, with the value of each level preset:
 | `planApproval.existing-test-change` | None: `existing-test-change` asks for no plan approval. The key stays valid so older files parse | `person` | `person` | `grant` |
 | `waiverNotBuilt` | A waiver of a step that this version lacks | `person` | `person` | `grant` |
 | `planApproval.trust-root-change` | Plan approval for `trust-root-change` | `person` | `person` | `person` |
+| `planApproval.instruction-change` | Plan approval for `instruction-change` | `person` | `person` | `person` |
 | `ownershipChange` | Plan approval for `ownership-change`, a change to CODEOWNERS files only | `person` | `person` | `person` |
 | `trustRoot` | Decisions after the plan in a run that changes the trust root | `person` | `person` | `person` |
 | `waiver` | A waiver of a step that could run | `person` | `person` | `person` |
 | `reviewDecision` | Accepting or restarting a review. No policy decision uses it | `person` | `person` | `person` |
 | `policyChange` | A change to the policy itself (`gate-policy-change`) | `person` | `person` | `person` |
 
-The first three rows are the low-risk human gates. The next four are the risky ones. The last six are the floor.
+The first three rows are the low-risk human gates. The next four are the risky ones. The last seven are the floor.
 
 The gate name `refreeze` is obsolete. `gates.refreeze` and the grant scope `refreeze` still parse, and they change
 nothing. `doctor` names `gates.refreeze` as obsolete, as it does `promptRefreeze` (`OBSOLETE_GATES` in
 [`gates.rs`](../crates/adlc-signals/src/gates.rs)).
 
-- Every floor gate except `policyChange` is adjustable. `planApproval.trust-root-change` and `ownershipChange` are
+- Every floor gate except `policyChange` and `planApproval.instruction-change` is adjustable. `planApproval.trust-root-change` and `ownershipChange` are
   two of them. Each is `person` by default, and a team can name it in `gates`.
 - A named floor gate can reach `grant`, and only under `max` `autonomous`. It never reaches `policy`, with one
   exception: `ownershipChange`.
@@ -27218,14 +27251,14 @@ nothing. `doctor` names `gates.refreeze` as obsolete, as it does `promptRefreeze
 - A level is a preset. A team opts a human gate in by name in `gates`. That value replaces the preset.
 - `max` caps the value that each human gate can reach:
 
-  | `max` | Low-risk | Risky | Floor, except `policyChange` | `policyChange` |
+  | `max` | Low-risk | Risky | Adjustable floor | Fixed floor |
   |---|---|---|---|---|
   | `strict` | `person` | `person` | `person` | `person` |
   | `standard` | `policy` | `person` | `person` | `person` |
   | `autonomous` | `policy` | `grant` | `grant`; `policy` for `ownershipChange` | `person` |
 
 - A named value above the cap of the same section's `max` refuses. Without `max`, the cap is that of `autonomous`.
-- `policyChange` is fixed. It accepts only `person`.
+- `policyChange` and `planApproval.instruction-change` are fixed. They accept only `person`.
 - `level` above `max` in the same section refuses.
 - Unknown keys, unknown human gate names and invalid values refuse `config`. The refusal names the key and its fix.
 
