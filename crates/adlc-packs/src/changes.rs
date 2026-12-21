@@ -164,13 +164,12 @@ pub(crate) fn load_built(run_dir: &Path) -> Result<Value, PackError> {
 }
 
 /// [`load_built`], dropping each entry that `run_dir`'s ignore baseline exempts now
-/// (contract §9.2, "The ignore baseline"). A `built.json` can hold such an entry when a
-/// `build` that ignored the baseline saved it.
+/// (contract §9.2, "The ignore baseline") and each entry in a tool-owned folder
+/// ("Folders that tools own"). A `built.json` can hold such an entry when a `build`
+/// that ignored the baseline saved it, or when a tool wrote the folder's `.gitignore`
+/// before or after `build`.
 pub(crate) fn load_built_in(top: &Path, run_dir: &Path) -> Result<Value, PackError> {
     let mut built = load_built(run_dir)?;
-    let Some(baseline) = adlc_evidence::ignore_baseline::saved(run_dir) else {
-        return Ok(built);
-    };
     let Some(files) = built["files"].as_array_mut() else {
         return Ok(built);
     };
@@ -178,6 +177,20 @@ pub(crate) fn load_built_in(top: &Path, run_dir: &Path) -> Result<Value, PackErr
         file["path"]
             .as_str()
             .map(|path| path.trim_end_matches('/').to_owned())
+    };
+    if !files.is_empty() {
+        let owned = adlc_evidence::ignore_baseline::tool_owned_now(top).map_err(baseline_error)?;
+        if !owned.is_empty() {
+            files.retain(|file| {
+                path(file).is_none_or(|file| {
+                    !adlc_evidence::ignore_baseline::in_tool_owned(&owned, &file)
+                        && !owned.contains(&format!("{file}/"))
+                })
+            });
+        }
+    }
+    let Some(baseline) = adlc_evidence::ignore_baseline::saved(run_dir) else {
+        return Ok(built);
     };
     if !files
         .iter()
