@@ -1229,6 +1229,8 @@ for each of them.
 - The check is soft. It never refuses a plan and never adds a round. When a plan refusal happens for another reason,
   its next action ends with a hint. The hint names each internal word in the spec above `---` and in
   `questions.json`, outside code, with its plain phrase.
+- A blocker report after planning is the exception: the core refuses one that uses an internal word outside code
+  (§7.2, "Refusals").
 
 #### The spec of a retroactive run
 
@@ -15872,9 +15874,25 @@ A **refusal** always names the next action and its audience:
   automatic retry").
 - When the agent cannot finish a step after planning without an owner decision or action, it calls `done` with a short
   blocker report in `reason`, instead of asking the owner itself. The builder briefs say this too.
+- Before the agent reports a blocker, it tries each fix that the step allows. A fix to local, untracked tool setup,
+  such as `node_modules`, links or caches, is allowed. A change to a tracked file outside the step's write list is not.
+  The builder briefs and the setup refusals say this.
+- The report holds, in this order:
+  - What stopped the run, in one sentence.
+  - What the agent tried.
+  - One command for the owner in a `bash` code block, with the folder to run it in. Or a line that starts with
+    `Decide:` and names the choice.
+  - What the command changes, and how to undo it.
+  - Which reply to send next: `retry` or `stop`.
+- The core refuses a report with no `bash`, `sh` or `shell` code block that holds a command and no `Decide:` line. Its
+  next action names the parts above.
+- The core refuses a report that uses an internal word of
+  [`owner_words.rs`](../crates/adlc-ticket/src/owner_words.rs) outside code ("Plain words for the owner"). Its next
+  action gives the plain phrase for each word.
 - The report is nonempty text of at most 2000 bytes. It cannot accompany `text` or `question`, and an interrupted check
   must be resolved first. The core refuses control characters other than newline, and bidirectional formatting
-  characters. Invalid reports get `bad-request`. An eval run cannot ask a person, so it refuses a blocker report.
+  characters. Invalid reports get `bad-request`, as do the refused reports above. An eval run cannot ask a person, so
+  it refuses a blocker report.
 - The core omits the report from each logged request, even when it refuses the report. It removes known secrets from
   the report that it puts in the question. It opens `handover-<step>` with `retry` and `stop`; no human gate policy
   answers it or stops the run. It runs no step check, advances no step, spends no try, and does not publish the branch

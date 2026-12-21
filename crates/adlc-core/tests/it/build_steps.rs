@@ -244,6 +244,8 @@ fn builder_handover_refusal_tells_the_builder_to_return_to_the_main_agent() {
             json!({"reason":1}),
             json!({"reason":"Blocked", "text":"Other report"}),
             json!({"reason":"Blocked", "question":"D1"}),
+            json!({"reason":"The approved change needs an unavailable input."}),
+            json!({"reason":"The static-checks step stopped.\n```bash\ntouch input.txt\n```"}),
         ] {
             let mut request = extra;
             request["session"] = json!(session);
@@ -270,7 +272,9 @@ fn builder_handover_refusal_tells_the_builder_to_return_to_the_main_agent() {
             )
             .unwrap();
         }
-        let report = format!("The approved change needs an unavailable input.\n````\n{secret}");
+        let report = format!(
+            "The approved change needs an unavailable input.\n\nRun this in the repository root folder:\n\n```bash\ntouch input.txt\n```\n\nIt adds `input.txt`; delete it to undo. Then reply `retry`.\n````\n{secret}"
+        );
         let packet = support::handle(
             &engine,
             &json!({
