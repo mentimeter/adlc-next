@@ -25957,8 +25957,8 @@ This holds only when `build` comes before the review step in the run. It holds f
 on a retry changes nothing: every command runs, and each failed command is verified on its own. Any other failure keeps
 the usual path.
 
-`a_review_rerun_of_a_kept_selection_goes_on_past_tests_that_fail_the_same_way_on_the_base` in
-[`steps.rs`](../crates/adlc-packs/tests/it/steps.rs) pins a kept broad target, the same target with a name filter, a
+The review rows of `a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_recorded` in
+[`steps.rs`](../crates/adlc-packs/tests/it/steps.rs) pin a kept broad target, the same target with a name filter, a
 base that passes and one more failure on the head only.
 
 #### Build after the quick test rerun

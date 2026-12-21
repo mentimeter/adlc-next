@@ -4455,6 +4455,8 @@ fn a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_record
             );
         }
     }
+    // A review rerun of a kept related selection verifies its failed commands the same way.
+    kept_selection_rerun_rows();
 }
 
 /// A fake `cargo`, committed at the run base, modelled on a review rerun of a kept related
@@ -4478,9 +4480,10 @@ printf '%s\n' '    adapter_ops::turn_ended_keeps_a_concurrent_claim' '' "test re
 exit 101
 "#;
 
+/// The review rerun rows of the table of
+/// `a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_recorded`.
 #[cfg(unix)]
-#[test]
-fn a_review_rerun_of_a_kept_selection_goes_on_past_tests_that_fail_the_same_way_on_the_base() {
+fn kept_selection_rerun_rows() {
     use adlc_packs::related_plan::PlannedCommand;
     let pipe = "called `Result::unwrap()` on an `Err` value: Os { code: 32, kind: BrokenPipe, message: \"Broken pipe\" }";
     // (case, fail.txt at the base, the change's files, the kept commands, verified)
