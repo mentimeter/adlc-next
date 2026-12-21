@@ -626,15 +626,18 @@ fn next_names_a_leftover_mutant_and_done_restores_it_in_the_mutation_step() {
     assert!(packet.get("mutantLeftover").is_none(), "{packet}");
 }
 
-/// Each `mutation_off` row: the run base's config, the source that the run records, and
-/// whether the step runs mutants. Each run writes the preview; only `on` runs mutants.
+/// Each `mutation_off` row: the run base's config, the source that the run records, whether
+/// the step runs mutants, and whether an older core started the run without a mutation mode.
+/// Each run writes the preview; only `on` runs mutants. An older run gets the mode that the
+/// settings give now, keeps it in run state, and tells the owner once.
 #[test]
 fn mutation_off_writes_the_preview_in_place_of_mutants() {
-    for (name, config, source, runs) in [
+    for (name, config, source, runs, older) in [
         (
             "default",
             r#"{"test":{"command":"cargo test --offline"}}"#,
             "default",
+            false,
             false,
         ),
         (
@@ -642,23 +645,54 @@ fn mutation_off_writes_the_preview_in_place_of_mutants() {
             r#"{"test":{"command":"cargo test --offline"},"mutation":{"mode":"off"}}"#,
             "repository",
             false,
+            false,
         ),
         (
             "repository on",
             r#"{"test":{"command":"cargo test --offline"},"mutation":{"mode":"on"}}"#,
             "repository",
             true,
+            false,
+        ),
+        (
+            "older core, default",
+            r#"{"test":{"command":"cargo test --offline"}}"#,
+            "default",
+            false,
+            true,
+        ),
+        (
+            "older core, repository on",
+            r#"{"test":{"command":"cargo test --offline"},"mutation":{"mode":"on"}}"#,
+            "repository",
+            true,
+            true,
         ),
     ] {
         let mut s = prepared_with_files("mutation-off", &[(".adlc/config.json", config)]);
-        let state: Value =
-            serde_json::from_slice(&std::fs::read(s.state().join("state.json")).unwrap()).unwrap();
-        assert_eq!(
-            state["mutationMode"],
-            json!({"mode": if runs { "on" } else { "off" }, "source": source}),
-            "{name}"
-        );
+        let state_path = s.state().join("state.json");
+        let read_state =
+            || serde_json::from_slice::<Value>(&std::fs::read(&state_path).unwrap()).unwrap();
+        let chosen = json!({"mode": if runs { "on" } else { "off" }, "source": source});
+        let mut state = read_state();
+        assert_eq!(state["mutationMode"], chosen, "{name}");
+        if older {
+            state.as_object_mut().unwrap().remove("mutationMode");
+            std::fs::write(&state_path, state.to_string()).unwrap();
+        }
         let reply = s.done();
+        assert_eq!(read_state()["mutationMode"], chosen, "{name}");
+        let told = format!(
+            "Mutation testing is {} for this run ({source}:",
+            if runs { "on" } else { "off" }
+        );
+        assert_eq!(
+            reply["notice"]
+                .as_str()
+                .is_some_and(|notice| notice.starts_with(&told)),
+            older,
+            "{name}: {reply}"
+        );
         let preview: Value = serde_json::from_slice(
             &std::fs::read(s.state().join("mutation/preview.json")).unwrap(),
         )
@@ -706,7 +740,7 @@ fn mutation_off_writes_the_preview_in_place_of_mutants() {
             assert!(reply["questions"].is_null(), "{name}: {reply}");
             let notice = reply["notice"].as_str().unwrap_or_default();
             assert!(
-                notice.starts_with(&format!(
+                notice.contains(&format!(
                     "Mutation testing did not run (off). Preview: {} mutants on 1 file",
                     mutants.len()
                 )) && notice.ends_with(". The run continues without a mutation pass."),

@@ -782,8 +782,8 @@ pub fn prepare_without_test_first(ctx: &CheckCtx) -> Outcome {
     check(ctx, "prepare", steps::prepare_without_test_first)
 }
 fn mutation(ctx: &CheckCtx) -> Outcome {
-    // The mode that the run fixed (contract §6, "Mutation: off"). A run without one, such as a
-    // run of an older core, runs mutation.
+    // The mode that the run fixed (contract §6, "Mutation: off"). The engine fixes the mode of
+    // a run that an older core started before any check, so a missing mode is not expected.
     let mode = match ctx
         .on_done
         .then(|| crate::state::load_from_dir(ctx.state_dir, ctx.run))
