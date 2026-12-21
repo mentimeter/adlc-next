@@ -103,6 +103,11 @@ fn start_context_vectors() {
         if let Some(issue) = issue {
             env.push(("ADLC_NEXT_GH", stand_in_gh(&tools.path, issue)));
         }
+        if let Some(settings) = case.value.get("settings") {
+            let file = tools.path.join("settings.json");
+            std::fs::write(&file, settings.to_string()).unwrap();
+            env.push(("ADLC_NEXT_SETTINGS", file.to_str().unwrap().to_string()));
+        }
         let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
         let mut serve = Serve::start_with_env(Path::new(support::BIN), &repo, &env).unwrap();
         let mut judge = HarnessJudge::answering([json!({"verdicts":[
@@ -198,6 +203,26 @@ fn start_context_vectors() {
                 judge.packets
             );
         }
+        // The decisions that the context lists with the owner's answers are recorded answers,
+        // with the start context as their source.
+        let state: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("state.json")).unwrap())
+                .unwrap();
+        let recorded: Vec<&str> = state["answers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|a| a["by"] == "context")
+            .filter_map(|a| a["question"].as_str())
+            .collect();
+        assert_eq!(
+            json!(recorded),
+            expect.get("contextAnswers").cloned().unwrap_or(json!([])),
+            "{at}: {state}"
+        );
+        if expect.get("reachesApproval") == Some(&json!(true)) {
+            reach_approval(&mut serve, &repo, run, &dir, &recorded, &at);
+        }
         for part in expect["judgeExcludes"].as_array().into_iter().flatten() {
             let part = part.as_str().unwrap();
             assert!(!judge.packets.is_empty(), "{at}: the judge was not asked");
@@ -207,6 +232,69 @@ fn start_context_vectors() {
                 judge.packets
             );
         }
+    }
+}
+
+/// Writes valid plan files, with a `### Links` line for each listed source, and calls `done`
+/// until plan approval. No step may refuse, and the ticket keeps each id of `agreed` with
+/// `by: context`.
+fn reach_approval(
+    serve: &mut Serve,
+    repo: &Path,
+    run: &str,
+    dir: &Path,
+    agreed: &[&str],
+    at: &str,
+) {
+    support::planning::write_plan(repo, run);
+    let links: Vec<String> = std::fs::read_to_string(dir.join("links.txt"))
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
+        .map(|link| format!("- `{link}`: read"))
+        .collect();
+    let change = repo
+        .join(".adlc/changes")
+        .join(support::planning::folder(repo, run));
+    if !links.is_empty() {
+        let spec = support::planning::SPEC.replacen(
+            "## Appendix\n",
+            &format!("## Appendix\n\n### Links\n{}\n", links.join("\n")),
+            1,
+        );
+        std::fs::write(change.join("spec.md"), spec).unwrap();
+    }
+    let mut done = || {
+        serve
+            .ask(
+                &json!({"id":"done","op":"done","session":SESSION}).to_string(),
+                REPLY,
+            )
+            .unwrap()
+    };
+    let mut reply = done();
+    for _ in 0..3 {
+        if reply["step"] == "plan-approval" {
+            break;
+        }
+        if !support::planning::commit_after_refusal(repo, &reply) {
+            assert!(reply["refusal"].is_null(), "{at}: {reply}");
+        }
+        reply = done();
+    }
+    assert_eq!(reply["step"], "plan-approval", "{at}: {reply}");
+    assert_eq!(reply["waitingFor"], "owner", "{at}: {reply}");
+    let ticket: Value =
+        serde_json::from_str(&std::fs::read_to_string(change.join("ticket.json")).unwrap())
+            .unwrap();
+    for id in agreed {
+        let decision = ticket["decisions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["id"] == *id)
+            .unwrap_or_else(|| panic!("{at}: {id} in {ticket}"));
+        assert_eq!(decision["by"], "context", "{at}: {decision}");
     }
 }
 

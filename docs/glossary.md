@@ -11,6 +11,7 @@ maintainers use them to talk about a run. They are **spec**, **plan approval**, 
 |---|---|
 | **ADLC** | The Agentic Development Lifecycle: a software process designed around the ways AI agents fail. See [agenticlifecycle.ai](https://www.agenticlifecycle.ai/). |
 | **Agent skill** | A `SKILL.md` file with a short procedure that an agent loads when its description fits the task. Claude Code and OpenCode both read `.claude/skills/<name>/SKILL.md`. `adlc-next learn propose` proposes one for mutants that keep surviving in a folder. See [the contract](contract.md#propose-learnings-adlc-next-learn-propose). |
+| **Agreed decision** | A choice that the owner and the agent agreed before a run, in the chat or in a ticket that the chat read. The agent lists it in the start context as `D1 <question> Owner: <answer>`, and `start` records it as an answer with the source `context`. See [the contract](contract.md#agreed-decisions). |
 | **Autofix level** | The `review.autofix` setting: `high`, `medium` (default) or `low`. It names the lowest severity of review finding that the verifier checks and the fixer fixes. Findings below it become follow-ups. A run keeps the level that it started with. See [the contract](contract.md#review-rounds). |
 | **Adapter** | A small plugin that connects one harness to the core. It forwards events and holds no logic. |
 | **Main agent** | The AI session that the owner talks to. It relays questions and dispatches subagents. It writes code only on the `minimal` path. |

@@ -124,6 +124,10 @@ pub enum AnswerBy {
     /// The run's own agent reported the owner's earlier answer to a question that it asked
     /// itself (contract §4, "Questions the agent asked"). Never a person's answer.
     Agent,
+    /// A decision that the start context lists with the owner's answer: agreed before the run,
+    /// as the agent wrote it (contract §7.2, "The start context"). Never a person's answer to
+    /// the core.
+    Context,
     /// The core took the planner's recommendation, and the plan approval shows it for the
     /// owner to accept or change (contract §7.2, "Recommended answers").
     Recommended,
@@ -139,6 +143,7 @@ impl AnswerBy {
             Self::Policy => "policy",
             Self::Proxy => "proxy",
             Self::Agent => "agent",
+            Self::Context => "context",
             Self::Recommended => "recommended",
         }
     }

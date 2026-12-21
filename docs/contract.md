@@ -150,13 +150,14 @@ published JSON Schema.
   - `confirms` without `specSection`, or with `noChange`, is refused.
   - When the owner picks a planner option by its number, the answer is that option's text, byte for byte. The run
     state keeps the owner's words as the answer's `reply` (§7.2).
-  - `by` is `owner`, `away`, `eval`, `policy`, `proxy`, `agent` or `recommended`.
+  - `by` is `owner`, `away`, `eval`, `policy`, `proxy`, `agent`, `context` or `recommended`.
   - `away` records a recommendation taken under the personal setting `owner.away` (§7.2).
   - `recommended` records a recommendation that the core took for the plan approval (§7.2, "Recommended answers").
   - `eval` records a process-owned simulated answer (§7.5).
   - `policy` records a recommendation that the human gate policy took (§12).
   - `proxy` records a relayed proxy's answer under `humanGates.proxyAnswers` (§12, "Proxy answers").
   - `agent` records the earlier answer that the run's agent reported (§4, "Questions the agent asked").
+  - `context` records a decision that the start context lists with the owner's answer (§7.2, "Agreed decisions").
   - A decision's `by` must match the answer source that run state records for that answer. The core refuses
     another `by`.
 - An answered planner decision stays bound to the question that the core showed.
@@ -1131,9 +1132,10 @@ agent hands the question to the core instead:
 - The core does not verify the earlier answer.
 - It commits the file with the plan files and calls `done`.
 
-A decision that the start context lists with the owner's answer takes the same route (§7.2, "The start context"). A
-remark in the chat that the owner did not answer as a choice is not a decision. The planner puts it under
-`## Out of scope`, not in a question.
+The core records a decision that the start context lists in the agreed form itself (§7.2, "Agreed decisions"). Any
+other decision that the start context lists with the owner's answer takes the route above. A remark in the chat that
+the owner did not answer as a choice is not a decision. The planner puts it under `## Out of scope`, not in a
+question.
 
 A harness question tool can ask the agent to mark its advice in a label, such as `CSV (Recommended)`. On a question
 with `askedByAgent: true`, the core removes such markers from labels, `recommended` and `earlierAnswer` before it
@@ -1141,7 +1143,8 @@ checks them. When exactly one option had a marker and `recommended` is absent, t
 other label rules of "Concerns about the request" apply.
 
 **Agent answers.** At the `questions` step of a real run, the core records each `earlierAnswer` as the answer, with
-`by: agent`, while the owner's `questions.agentAnswers` is on (§12, "More personal keys"). It is on by default.
+`by: agent`, while the owner's `questions.agentAnswers` is on (§12, "More personal keys"). It is on by default. The
+core writes the decision in `ticket.json` with `by: agent`.
 
 - Only the run's planner writes `questions.json`, so the answer comes from the run's own agent, or from an agent that
   orchestrates it.
@@ -13337,7 +13340,7 @@ has these fields:
 |---|---|
 | `id` | The question id, or `stop` for the stop entry |
 | `kind` | `planning` for a planner question, `approval` for plan approval, `handover` for a handover, `stop` for the stop entry, `rebase` for a move onto a newer base, `repin` for an owner re-pin of the routes, else `core` |
-| `source` | `owner`, `away`, `express`, `policy`, `proxy`, `agent` or `recommended`: who gave the answer (`by` in run state). `agent` for a `rebase` entry, or `owner` for one that an owner's `adlc-next move` made (§7.1). Always `owner` for a `repin` entry |
+| `source` | `owner`, `away`, `express`, `policy`, `proxy`, `agent`, `context` or `recommended`: who gave the answer (`by` in run state). `agent` for a `rebase` entry, or `owner` for one that an owner's `adlc-next move` made (§7.1). Always `owner` for a `repin` entry |
 | `proxy` | The proxy's name. Only for `source: proxy` |
 | `proxyNote` | The proxy's own note on its answer, in its words. Only for `source: proxy` with a note |
 | `question` | The planner's question text. Only for `planning` |
@@ -14023,7 +14026,8 @@ The **start context** is text that the agent writes at `start`. It sums up what 
 chat before the run. The request stays the owner's own words; the context never replaces it.
 
 - The agent writes the agreed outcome, each decision with the owner's own answer, constraints, links and open
-  questions. Over the adapter, the `context` field of `start` holds it. On the command line,
+  questions. It writes each agreed choice in the agreed form (below), also the choices of a ticket that the chat read.
+  Over the adapter, the `context` field of `start` holds it. On the command line,
   `start --context-file <path>` reads it from a file. A harness without an adapter uses the command-line form.
 - The adapters tell the agent to write `context` when the chat holds an agreed plan or decisions. An empty context is
   no context.
@@ -14050,11 +14054,12 @@ Who reads it:
 
 The planner brief also says what to do with a decision that the context lists with the owner's answer:
 
-- The planner adds the question to `questions.json` with `askedByAgent: true` (§4, "Questions the agent asked").
-- `recommended` holds the planner's own advice. `earlierAnswer` holds the owner's choice from the chat: one label, a
-  list of labels on a question with `multiple: true`, or the owner's words on a free-text question.
-- The core cannot verify the chat. So the owner still confirms each answer, on the core's page with the answer
-  selected. The planner does not ask the question again from the start.
+- When the core recorded the decision (below), the planner keeps its id out of `questions.json` and writes the answer
+  into the spec.
+- Otherwise the planner adds the question to `questions.json` with `askedByAgent: true` (§4, "Questions the agent
+  asked"). `recommended` holds the planner's own advice. `earlierAnswer` holds the owner's choice from the chat: one
+  label, a list of labels on a question with `multiple: true`, or the owner's words on a free-text question.
+- The planner does not ask the question again from the start.
 - A remark in the context that the owner did not answer as a choice goes to `## Out of scope`, not to a question.
 
 A **go-ahead request** only says to begin, such as `go` or `implement plan!`. It has at most six words, and each word
@@ -14068,6 +14073,51 @@ holds the chat that agreed the plan, so the core never asks the owner what to bu
 - Only when the chat agreed nothing does the agent ask the owner what to change, and pass their words as the request.
 - Eval runs and runs that select retroactive mode do not refuse. On a branch with unchecked commits, a go-ahead
   request acts as a start with no request (§7.2, "Retroactive mode: selecting it").
+
+The vectors are in [`start-context.jsonl`](../conformance/vectors/planning/start-context.jsonl).
+
+#### Agreed decisions
+
+An **agreed decision** is a choice that the owner and the agent agreed before the run, and that the start context
+lists in the agreed form. The choice can come from the chat or from a ticket that the chat read. `start` records each
+agreed decision as an answer, so the planner does not ask it again and does not rebuild it in `questions.json`.
+
+The agreed form is a list item under a line that is a label or heading named `Decisions` or `Agreed decisions`:
+
+```text
+Decisions:
+- D1 Which format do rows use? Owner: plain text
+- D2 Does empty input work? Owner: Empty input works.
+```
+
+- The item starts with the id: `D`, then a number from 1 without a leading zero. `:`, `.` or `)` can follow the id.
+- Then the question, then `Owner:` in any case, then the owner's answer. Bold marks around the parts do not count.
+- An indented line that is not a list item continues the item above it.
+- The list ends at the next line that is not indented and is not a list item. Blank lines do not end it.
+- An item in another form, an item without an answer, and an item in a fenced code block stay text for the planner.
+- When two items have the same id, `start` refuses `bad-request`, and no run starts.
+
+`start` records the decisions of a real run that is not retroactive, while the owner's `questions.agentAnswers` is on
+(§12, "More personal keys"):
+
+| Record | Value |
+|---|---|
+| The answer in run state | The answer text after `Owner:`, with `by: context` |
+| The question that the run keeps | The question text, with no options. The rule that an answered decision stays bound to its shown question applies (§3). |
+| The decision in `ticket.json` | Written by the core at `done` of `plan` and `questions`, when the ticket lacks it, with `by: context` |
+
+When the core writes the decision, it takes the answer's baseline from the spec as it stands. When a section above the
+`---` line reflects the answer (§3), the decision links that section with `confirms: true`. Otherwise `specSection` is
+null, and the planner links the answer as for any decision.
+
+- The core cannot verify the chat or the ticket. The source `context` says that the agent wrote the answer, never that
+  the owner gave it to the core. A ticket decision with another `by` is refused (§3).
+- A `questions.json` entry with the id of an agreed decision refuses `not-ready` at `done`. The next action names the
+  next free id.
+- The plan approval question lists each agreed decision under `Agreed before the run`, so the owner sees it before
+  approving the plan.
+- With `questions.agentAnswers` off, the core records none of them. The planner hands each to the owner's confirmation
+  (§4, "Questions the agent asked").
 
 The vectors are in [`start-context.jsonl`](../conformance/vectors/planning/start-context.jsonl).
 
@@ -27411,7 +27461,8 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
     the plan approval shows them with the recommended answers selected (§7.2, "Recommended answers"). With
     `close-calls` or `every-choice`, the owner answers them at the `questions` step, before the plan approval.
 - `questions.agentAnswers`: `true` records the earlier answer of a question that the agent asked as the agent's answer,
-  without the owner's confirmation. `false` asks the owner to confirm it (§4, "Questions the agent asked").
+  without the owner's confirmation. `false` asks the owner to confirm it (§4, "Questions the agent asked"). The same
+  value decides whether `start` records agreed decisions (§7.2, "Agreed decisions").
 - `notify.waiting`: turns on notifications, below.
 - `humanGates.level`: the level that a standing grant carries (§12, "Run grants"). On its own, it loosens no gate.
 
@@ -27972,8 +28023,8 @@ place up to the open step differs.
 
 - `asked` in `state.json` maps each planning question id to the Unix milliseconds when the core first asked it.
 - Each answer holds `by` and `at`.
-  - `by` is `owner`, `away`, `eval`, `express`, `policy`, `proxy`, `agent` or `recommended`. Older state without `by`
-    defaults to `owner`.
+  - `by` is `owner`, `away`, `eval`, `express`, `policy`, `proxy`, `agent`, `context` or `recommended`. Older state
+    without `by` defaults to `owner`.
   - `at` is in Unix milliseconds.
 - `auto_retried` lists the steps after planning where the core retried the first handover itself (§7.2, "Rules for
   `done`: the automatic retry"). Older state without it stays readable.

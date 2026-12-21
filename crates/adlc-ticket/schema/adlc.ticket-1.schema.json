@@ -87,7 +87,7 @@
       "type": "object", "additionalProperties": false, "required": ["id", "question", "answer", "by", "specSection"],
       "properties": {
         "id": {"type": "string", "pattern": "^D[1-9][0-9]*$"},
-        "question": {"type": "string", "minLength": 1}, "answer": {"type": "string"}, "by": {"enum": ["owner", "away", "eval", "policy", "proxy", "agent", "recommended"]},
+        "question": {"type": "string", "minLength": 1}, "answer": {"type": "string"}, "by": {"enum": ["owner", "away", "eval", "policy", "proxy", "agent", "context", "recommended"]},
         "specSection": {"enum": [null, "Intent", "Done when", "Behavior choices", "Out of scope", "Changed tests", "Outside states"]}, "noChange": {"const": true}, "confirms": {"const": true}
       }
     }

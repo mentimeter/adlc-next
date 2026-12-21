@@ -187,6 +187,23 @@ pub fn record_confirmed_answer(
     write_decision(path, decision, false, expected_sha256)
 }
 
+/// Records an answer with its source `by`, linked to `section` as a confirmed link when the
+/// section already states it, else with `specSection` null. Like [`record_answer`], it keeps an
+/// existing decision.
+pub fn record_linked_answer_from(
+    path: &Path,
+    (id, question, answer, by): (&str, &str, &str, &str),
+    section: Option<&str>,
+    expected_sha256: Option<&str>,
+) -> io::Result<Option<Write>> {
+    let decision = match section {
+        Some(section) => json!({"id":id, "question":question, "answer":answer, "by":by,
+            "specSection":section, "confirms":true}),
+        None => json!({"id":id, "question":question, "answer":answer, "by":by, "specSection":null}),
+    };
+    write_decision(path, decision, false, expected_sha256)
+}
+
 fn write_decision(
     path: &Path,
     decision: Value,

@@ -339,6 +339,45 @@ pub fn reset_answer_baseline(
         .map_err(|e| io_problem("decisions.json", e))
 }
 
+/// Records an answer that the core took before the planner wrote the plan, such as an agreed
+/// decision of the start context, with its source `by`. The answer's baseline is the spec as it
+/// stands now. When a section above the `---` line already reflects the answer, the decision
+/// links it as confirmed. Otherwise `specSection` is null, and the planner links the answer. Keeps
+/// an existing decision.
+pub fn record_early_answer(
+    top: &Path,
+    (run, folder): (&str, &str),
+    state_dir: &Path,
+    (id, question, answer, by): (&str, &str, &str, &str),
+    expected_sha256: Option<&str>,
+) -> Result<Option<ticket::Write>, CheckError> {
+    let plan = check_plan(top, run, folder, &program::Lookup::from_env(top))?;
+    let mut saved = baselines(state_dir)?;
+    saved[id] = Value::Object(
+        Section::ALL
+            .into_iter()
+            .filter(|s| *s != Section::KnownGaps || plan.spec.section(*s).is_some())
+            .map(|s| (s.name().to_string(), json!(section_hash(&plan.spec, s))))
+            .collect(),
+    );
+    ticket::write_json(&state_dir.join("decisions.json"), &saved)
+        .map_err(|e| io_problem("decisions.json", e))?;
+    let stated = Section::ALL.into_iter().find(|section| {
+        section.is_human()
+            && plan
+                .spec
+                .section(*section)
+                .is_some_and(|text| reflects(text, answer, &[]))
+    });
+    ticket::record_linked_answer_from(
+        &plan.change_dir.join("ticket.json"),
+        (id, question, answer, by),
+        stated.map(Section::name),
+        expected_sha256,
+    )
+    .map_err(CheckError::Write)
+}
+
 pub fn check_decisions(plan: &Plan, state_dir: &Path, answers: &[(&str, &str)]) -> Vec<Problem> {
     let saved = match baselines(state_dir) {
         Ok(v) => v,
