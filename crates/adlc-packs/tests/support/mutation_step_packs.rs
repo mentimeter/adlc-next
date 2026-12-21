@@ -887,8 +887,10 @@ fn mutation_drops_unchanged_ignore_baseline_entries_of_a_built_snapshot() {
         };
         write(".git/info/exclude", ".local-tool/\n");
         write(".local-tool/settings.json", "{\"theme\":\"dark\"}\n");
-        write("generated/out/.gitignore", "*\n");
+        write("generated/out/.gitignore", "*.js\n.gitignore\n");
         write("generated/out/route.js", "export const x = 1;\n");
+        write(".tool-cache/.gitignore", "*\n");
+        write(".tool-cache/cached.js", "export const y = 1;\n");
         let baseline = adlc_evidence::ignore_baseline::current(top, &top.join(".git")).unwrap();
         adlc_evidence::ignore_baseline::save(&scenario.state, &baseline).unwrap();
         // A build that ignored the baseline saved every untracked file in built.json.
@@ -897,7 +899,11 @@ fn mutation_drops_unchanged_ignore_baseline_entries_of_a_built_snapshot() {
             .unwrap()
             .snapshot()
             .unwrap();
-        for path in [".local-tool/settings.json", "generated/out/route.js"] {
+        for path in [
+            ".local-tool/settings.json",
+            "generated/out/route.js",
+            ".tool-cache/cached.js",
+        ] {
             assert!(
                 built["files"]
                     .as_array()
@@ -909,6 +915,8 @@ fn mutation_drops_unchanged_ignore_baseline_entries_of_a_built_snapshot() {
         }
         changes::save_built(&scenario.state, &built).unwrap();
         let Some(path) = edited else {
+            // A tool-owned folder stays ignored even when its files change after build.
+            write(".tool-cache/cached.js", "edited by tool\n");
             assert_eq!(
                 rust_lint_check(&scenario, crate::steps::STEP_BUDGET),
                 Verdict::Pass

@@ -443,8 +443,10 @@ fn static_checks_and_built_snapshot_exempt_unchanged_ignore_baseline_files() {
 
     write(&s, ".git/info/exclude", ".local-tool/\n");
     write(&s, ".local-tool/settings.json", &secret_v1);
-    write(&s, "generated/out/.gitignore", "*\n");
+    write(&s, "generated/out/.gitignore", "*.js\n.gitignore\n");
     write(&s, "generated/out/route.js", blanket_v1);
+    write(&s, ".tool-cache/.gitignore", "*\n");
+    write(&s, ".tool-cache/route.js", blanket_v1);
 
     let baseline = adlc_evidence::ignore_baseline::current(&s.top, &s.top.join(".git")).unwrap();
     adlc_evidence::ignore_baseline::save(&s.state, &baseline).unwrap();
@@ -469,13 +471,17 @@ fn static_checks_and_built_snapshot_exempt_unchanged_ignore_baseline_files() {
         .collect();
     assert_eq!(built_paths, ["src/change.ts"]);
 
+    // Editing a file inside a tool-owned folder never counts (contract §9.2).
+    write(&s, ".tool-cache/route.js", blanket_v2);
+    assert_eq!(check(&s), Verdict::Pass);
+
     // Editing a locally excluded file after start must stop exempting it.
     write(&s, ".local-tool/settings.json", &secret_v2);
     refusal(check(&s), "secret-assigned-value");
     write(&s, ".local-tool/settings.json", &secret_v1);
     assert_eq!(check(&s), Verdict::Pass);
 
-    // Editing a file hidden by an untracked .gitignore after start must stop exempting it.
+    // Editing a file hidden by an untracked non-tool-owned .gitignore after start must stop exempting it.
     write(&s, "generated/out/route.js", blanket_v2);
     refusal(check(&s), "lint-off-blanket");
     write(&s, "generated/out/route.js", blanket_v1);
