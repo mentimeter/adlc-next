@@ -355,26 +355,37 @@ fn command_request_is_saved(name: &str, args: Value) {
     }
 }
 
-/// The settings that the core lists for one run, each with its values, from the schema that the
-/// Claude Code server shows.
-fn core_run_settings() -> Vec<(String, Vec<String>)> {
-    let tool = adlc_core::claude_mcp::tool();
-    let description =
-        tool[adlc_core::claude_mcp::INPUT_SCHEMA]["properties"]["overrides"]["description"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-    let list = description.split_once("Settings: ").unwrap().1;
+/// The run settings that an `overrides` description lists, each with its values: the text between
+/// `Settings: ` and the first `. ` after it, as `key (value, value); key (value)`.
+fn listed_settings(description: &str) -> Vec<(String, Vec<String>)> {
+    let list = description
+        .split_once("Settings: ")
+        .and_then(|(_, rest)| rest.split_once(". "))
+        .unwrap_or_else(|| panic!("no settings list: {description}"))
+        .0;
     list.split("; ")
         .map(|entry| {
-            let (key, values) = entry.split_once(" (").unwrap();
-            let values = values.split_once(')').unwrap().0;
+            let (key, values) = entry
+                .split_once(" (")
+                .and_then(|(key, values)| Some((key, values.strip_suffix(')')?)))
+                .unwrap_or_else(|| panic!("not `key (values)`: {entry}"));
             (
                 key.to_owned(),
                 values.split(", ").map(str::to_owned).collect(),
             )
         })
         .collect()
+}
+
+/// The settings that the core lists for one run, each with its values, from the schema that the
+/// Claude Code server shows.
+fn core_run_settings() -> Vec<(String, Vec<String>)> {
+    let tool = adlc_core::claude_mcp::tool();
+    listed_settings(
+        tool[adlc_core::claude_mcp::INPUT_SCHEMA]["properties"]["overrides"]["description"]
+            .as_str()
+            .unwrap(),
+    )
 }
 
 #[test]
@@ -396,30 +407,8 @@ fn opencode_overrides_list_every_run_setting() {
     let shown = replies[0]["properties"]["overrides"]["description"]
         .as_str()
         .unwrap();
-    // Each key stands with its own values: the text from the key to the next listed key.
-    let starts: Vec<usize> = settings
-        .iter()
-        .map(|(key, _)| {
-            shown
-                .find(key.as_str())
-                .unwrap_or_else(|| panic!("{key} is missing: {shown}"))
-        })
-        .collect();
-    for ((key, values), start) in settings.iter().zip(&starts) {
-        let end = starts
-            .iter()
-            .copied()
-            .filter(|other| other > start)
-            .min()
-            .unwrap_or(shown.len());
-        let part = &shown[*start..end];
-        for value in values {
-            let found = part
-                .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
-                .any(|word| word == value);
-            assert!(found, "{key} lacks the value {value}: {shown}");
-        }
-    }
+    // The OpenCode list holds exactly the core's keys, each with exactly its values.
+    assert_eq!(listed_settings(shown), settings, "{shown}");
 }
 
 #[test]

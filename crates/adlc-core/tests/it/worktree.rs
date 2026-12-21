@@ -924,6 +924,9 @@ fn assert_message(text: &str, request: &str) {
         "{text}"
     );
     assert_eq!(message_request(message), request, "{text}");
+    // The steps above the message point the agent at it.
+    let steps = &text[..text.rfind("Message:\n\n").unwrap()];
+    assert!(steps.contains("after the line `Message:`"), "{text}");
     for old in [
         "Prompt for the new session",
         "Then follow each packet",
