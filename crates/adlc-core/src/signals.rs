@@ -2880,6 +2880,39 @@ pub(crate) fn reopen_for_schema_2_approval(
     Ok(true)
 }
 
+/// The owner answered a failed measurement with `revise implementation` or `revise plan`
+/// (contract §11.2, "The `measure` step"). The failed `measure` step leaves the schedule. In its
+/// place the run queues `build` and each later check that the schedule held, in the fixed order,
+/// then the tail. A plan revision queues `plan-approval` before them, so the owner approves the
+/// changed plan again. The first queued step becomes the open step. Returns the index of the
+/// queued `build`.
+pub(crate) fn reopen_after_measure(
+    repo: &Repo,
+    st: &mut RunState,
+    table: &StepTable,
+    plan: bool,
+) -> Result<usize, Refusal> {
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let mut run = verified(&repo.top, &dir, st, &table.ids())?;
+    if run.derived.steps.get(st.open).map(String::as_str) != Some("measure") {
+        return Err(failure("the open step is not `measure`"));
+    }
+    let (queued, build) = crate::measure_step::queue_after_measure(
+        &run.derived.steps,
+        st.open,
+        |id| table.index_of(id).is_some(),
+        plan,
+    )
+    .ok_or_else(|| failure("the schedule holds no `build` to queue again"))?;
+    run.derived.steps.truncate(st.open);
+    run.derived.steps.extend(queued);
+    save(&dir, &run, st)?;
+    crate::dispatch_state::clear_at_open(&dir, st.open).map_err(failure)?;
+    st.questions.clear();
+    st.waiting_for = state::WaitingFor::Agent;
+    Ok(build)
+}
+
 /// Queues a feedback round after a finished run (contract §6, "`pull-request`: a
 /// feedback round"): `build`, then each later check that the run's schedule held,
 /// in the fixed order, then the `pull-request` tail when the schedule held it.

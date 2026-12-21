@@ -321,6 +321,7 @@ fn plans_config_edit(ctx: &CheckCtx) -> bool {
 /// A feedback round's build is not one: the person picked items for the builder.
 pub(crate) fn reopened_after_review(dir: &std::path::Path, open: usize) -> bool {
     crate::reopen::round_at(dir, open).is_none()
+        && crate::measure_step::revise_at(dir, open).is_none()
         && crate::signals::load(dir).is_ok_and(|signals| {
             signals.is_some_and(|signals| {
                 signals.derived.steps.get(open).map(String::as_str) == Some("build")

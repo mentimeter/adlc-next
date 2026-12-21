@@ -1351,23 +1351,39 @@ fn a_measure_step_proves_a_practice_and_asks_the_owner_when_it_does_not_pass() {
     ) {
         return;
     }
-    // (name, base product, head product, script, expected verdict)
-    let rows: &[(&str, &str, &str, &str, &str)] = &[
-        ("pass", "bad\n", "good\n", MEASURE_SCRIPT, "pass"),
-        ("fail", "good\n", "bad\n", MEASURE_SCRIPT, "fail"),
-        ("edit", "bad\n", "good\n", "SCRIPT_EDIT", "inconclusive"),
+    // (name, base product, head product, script, expected verdict, the owner's answer)
+    let rows: &[(&str, &str, &str, &str, &str, &str)] = &[
+        ("pass", "bad\n", "good\n", MEASURE_SCRIPT, "pass", ""),
+        ("fail", "good\n", "bad\n", MEASURE_SCRIPT, "fail", "retry"),
+        (
+            "fail-stop",
+            "good\n",
+            "bad\n",
+            MEASURE_SCRIPT,
+            "fail",
+            "stop",
+        ),
+        (
+            "edit",
+            "bad\n",
+            "good\n",
+            "SCRIPT_EDIT",
+            "inconclusive",
+            "stop",
+        ),
         (
             "exit",
             "bad\n",
             "good\n",
             "echo broken >&2; exit 7\n",
             "inconclusive",
+            "retry",
         ),
     ];
     let editing = format!(
         "{MEASURE_SCRIPT}if [ \"$ADLC_MEASURE_SIDE\" = base ]; then echo more >> src/product.txt; fi\n"
     );
-    for (name, base_product, head_product, script, verdict) in rows {
+    for (name, base_product, head_product, script, verdict, owner) in rows {
         let script = if *script == "SCRIPT_EDIT" {
             editing.as_str()
         } else {
@@ -1423,6 +1439,7 @@ fn a_measure_step_proves_a_practice_and_asks_the_owner_when_it_does_not_pass() {
         assert_eq!(done["step"], "measure", "{name}: {done}");
         let question = &done["questions"][0];
         assert_eq!(question["id"], "measure-sample.proof", "{name}: {done}");
+        // The run is on the `minimal` path, so it has no `build` and no plan to go back to.
         assert_eq!(
             question["options"],
             json!(["retry", "stop"]),
@@ -1441,13 +1458,35 @@ fn a_measure_step_proves_a_practice_and_asks_the_owner_when_it_does_not_pass() {
             };
             assert!(text.contains(part), "{name}: {text}");
         }
-        // The same tree asks again without a new run. A `retry` runs the command again.
+        // The same tree asks again without a new run.
         let again = r.call(&["done"]);
         assert_eq!(measure_statements(&r, &id).len(), 1, "{name}: {again}");
-        let answered = r.call(&["answer", "measure-sample.proof", "retry"]);
+        let answered = r.call(&["answer", "measure-sample.proof", owner]);
         assert_eq!(answered["ok"], true, "{name}: {answered}");
-        let retried = r.call(&["done"]);
-        assert_eq!(measure_statements(&r, &id).len(), 2, "{name}: {retried}");
+        match *owner {
+            "retry" => {
+                let retried = r.call(&["done"]);
+                assert_eq!(measure_statements(&r, &id).len(), 2, "{name}: {retried}");
+            }
+            "stop" => {
+                assert_eq!(answered["status"], "stopped", "{name}: {answered}");
+                struct Yes;
+                impl adlc_core::resume::Confirm for Yes {
+                    fn confirm(&mut self, _: &str) -> bool {
+                        true
+                    }
+                }
+                let repo = adlc_core::git::discover(&r.repo).unwrap();
+                let resumed =
+                    adlc_core::resume::resume(&repo, &adlc_core::steps::builtin(), None, &mut Yes)
+                        .unwrap();
+                assert_eq!(resumed["step"], "measure", "{name}: {resumed}");
+                // The resumed step runs the measurement again, with no new answer.
+                let again = r.call(&["done"]);
+                assert_eq!(measure_statements(&r, &id).len(), 2, "{name}: {again}");
+            }
+            other => panic!("{name}: {other}"),
+        }
     }
 }
 

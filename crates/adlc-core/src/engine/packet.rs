@@ -358,6 +358,13 @@ impl Engine {
         if feedback_round.is_some() {
             instruction = crate::reopen::BUILD_INSTRUCTION.into();
         }
+        // A measurement that failed: the attempt goes in its own field, never in the instruction.
+        let measure_revision = (step == "build")
+            .then(|| crate::measure_step::revise_at(&state_dir, st.open))
+            .flatten();
+        if measure_revision.is_some() {
+            instruction = crate::measure_step::REVISE_INSTRUCTION.into();
+        }
         let joined = crate::build_steps::joined(&state_dir, &self.table);
         if step == "test-first" && joined {
             instruction = crate::build_steps::JOINED_TEST_INSTRUCTION.into();
@@ -1105,6 +1112,9 @@ impl Engine {
             flight.waiting_packet(&mut packet);
         } else if fixer_running && let Some(step) = step.as_str() {
             crate::dispatch_state::waiting_packet("fixer", step, &mut packet);
+        }
+        if let Some(marker) = &measure_revision {
+            packet["measurement"] = crate::measure_step::packet_field(marker);
         }
         if let Some(round) = &feedback_round {
             packet["feedback"] = crate::reopen::packet_field(round);

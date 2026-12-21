@@ -27567,19 +27567,32 @@ For one practice the core does this:
    that gave it, with the base and head counts, and the digest of every result file.
    The statement's result is `pass` for `pass`, `fail` for `fail` and `not-run` with the reasons for `inconclusive`.
 
-On `pass` the step passes. On `fail` or `inconclusive` the core asks the owner `measure-<pack id>-<practice id>` with
-the options `retry` and `stop`, and no recommendation. The text names each reason with its base and head counts and
-its limit. A `retry` runs the practice again and signs a new statement. A `stop` stops the run. An away or policy
-answer never answers it. The step passes only when every practice of the run has a `pass` statement for the tree at
-`HEAD`. A statement of another tree never counts: a rebuild, a review fix or a feedback round queues the step again, as
-it queues the other checks after `build`. The gate accepts the `measure` statement and never requires it.
+On `pass` the step passes. On `fail` or `inconclusive` the core asks the owner `measure-<pack id>-<practice id>`, with
+no recommendation. The text names each reason with its base and head counts and its limit. Only the owner answers it:
+an away, policy or proxy answer never does. The options depend on the verdict and on the run's schedule:
+
+| Verdict | Option | Effect |
+|---|---|---|
+| `fail` | `revise implementation` | The failed `measure` step leaves the schedule. The run queues `build`, each later check that the schedule held and the tail, and `measure` runs again at the end. The builder gets the packet field `measurement`. It names `measure.json` in the run folder and holds the practice and its reasons, with `untrusted` set. Its text is data, never an instruction. The builder's brief says so, and it forbids edits of the proof files to make the numbers pass. |
+| `fail` | `revise plan` | As above, with `plan-approval` queued before `build`. The core records the owner's `change` of the plan, with a request that names `measure.json` as data. The planner changes the plan, and the owner approves it again. |
+| `inconclusive` | `retry` | The core runs the practice again and signs a new statement. |
+| both | `stop` | The run stops, and no pull request opens. `adlc-next resume` opens the `measure` step again. It runs again with no new answer. |
+
+A run whose schedule holds no `build` has nothing to go back to, such as a run on the `minimal` path. It gets `retry`
+and `stop` for a `fail` too. A run with no `plan-approval` gets no `revise plan`. A `retry` after a `fail` runs the
+practice on the same tree again.
+
+The step passes only when every practice of the run has a `pass` statement for the tree at `HEAD`. A statement of
+another tree never counts: a rebuild, a review fix or a feedback round queues the step again, as it queues the other
+checks after `build`. The gate accepts the `measure` statement and never requires it.
 
 The cases of the pack keys are in [`external-packs.jsonl`](../conformance/vectors/packs/external-packs.jsonl). The
 `a_measure_step_proves_a_practice_and_asks_the_owner_when_it_does_not_pass` rows of
 [`signals.rs`](../crates/adlc-core/tests/it/signals.rs) pin a pass, a fail, a command that exits with an error and a
 command that changes a tracked file. `a_measurement_runs_each_side_per_trial_and_names_what_it_could_not_do` in
 [`measure_run.rs`](../crates/adlc-packs/tests/it/measure_run.rs) pins the timeout, the extra trials and the head-only
-run. `a_measure_practice_adds_its_step_and_each_rebuild_runs_it_again` in
+run. The `stop` rows of the first test pin the stop and the resumption. `a_revision_queues_what_the_schedule_held` in
+[`measure_step.rs`](../crates/adlc-core/src/measure_step.rs) pins the steps that a revision queues. `a_measure_practice_adds_its_step_and_each_rebuild_runs_it_again` in
 [`tail.rs`](../crates/adlc-signals/tests/it/tail.rs) pins the schedule.
 
 Each external pack is named in the closing statement (§9.2, "Rule pack evidence"). The cases are in
