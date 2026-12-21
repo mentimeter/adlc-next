@@ -4159,11 +4159,78 @@ fn selected_cargo_names(
     })
 }
 
+/// The path that Cargo's `Running` line shows for the test target of the test file `path`,
+/// from the package folder, and the passing result line of each test of the file. Only a
+/// file of a test target that Cargo finds by its name has them: the target file itself or a
+/// standalone module of it.
+fn package_cargo_names(top: &Path, path: &str) -> Option<(String, Vec<String>)> {
+    let (header, prefix) = match crate::test_targets::target_of(path) {
+        Some((dir, _)) => {
+            let manifest = std::fs::read_to_string(top.join(dir).join("Cargo.toml")).ok()?;
+            if crate::test_targets::names_test_targets(&manifest) {
+                return None;
+            }
+            crate::test_targets::manifest_package(&manifest)?;
+            let header = match dir {
+                "" => path,
+                dir => path.strip_prefix(dir)?.strip_prefix('/')?,
+            };
+            (header.to_string(), String::new())
+        }
+        None => {
+            let module = standalone_test_module(top, path)?;
+            (
+                format!("tests/{}/main.rs", module.target),
+                format!("{}::", module.module),
+            )
+        }
+    };
+    let names = crate::test_proof::test_names(&std::fs::read(top.join(path)).ok()?);
+    (!names.is_empty()).then(|| {
+        let names = names
+            .into_iter()
+            .map(|name| format!("test {prefix}{name} ... ok"))
+            .collect();
+        (header, names)
+    })
+}
+
+/// Whether the output `lines` of a package command show each line of `names` under the one
+/// `Running <header>` section of that test target. Two sections of that name, as from two
+/// packages, prove nothing.
+fn package_output_lists(lines: &[String], header: &str, names: &[String]) -> bool {
+    let start = |line: &str| {
+        let line = line.trim();
+        line.starts_with("Running ") || line.starts_with("Doc-tests ")
+    };
+    let ours = |line: &str| {
+        line.trim().strip_prefix("Running ").is_some_and(|rest| {
+            rest.strip_prefix(header)
+                .is_some_and(|tail| tail.is_empty() || tail.starts_with(" ("))
+        })
+    };
+    let mut sections = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| ours(line))
+        .map(|(index, _)| index);
+    let (Some(at), None) = (sections.next(), sections.next()) else {
+        return false;
+    };
+    let section: Vec<&str> = lines[at + 1..]
+        .iter()
+        .take_while(|line| !start(line))
+        .map(|line| line.trim_end())
+        .collect();
+    names.iter().all(|name| section.contains(&name.as_str()))
+}
+
 fn prove_selected_cargo(
     ctx: &Ctx,
     plan: &crate::related_plan::Plan,
     frozen: &Record,
     counts: &[crate::related_results::Count],
+    core: bool,
 ) -> Result<BTreeSet<String>, PackError> {
     let configured = config::test_commands(ctx.top, config::At::Run(ctx.run_dir))?;
     let mut proven = BTreeSet::new();
@@ -4189,6 +4256,27 @@ fn prove_selected_cargo(
             .any(|word| matches!(word.as_str(), "-q" | "--quiet"))
             || !matches!(crate::command::cargo_test_wrapper(), Ok(None))
         {
+            continue;
+        }
+        // A package command of "Rust changes" runs many targets. Its output proves the file
+        // only under the file's own target, and a missing line leaves the file unproven.
+        if core && command.reason == PACKAGE_REASON {
+            let Some((header, names)) = package_cargo_names(ctx.top, &file.path) else {
+                continue;
+            };
+            let Some(log) = std::fs::read(log_path(ctx, "build", &command_id("test", *index)))
+                .ok()
+                .filter(|bytes| bytes.len() < command::LOG_BYTES)
+            else {
+                continue;
+            };
+            let lines: Vec<String> = String::from_utf8_lossy(&log)
+                .lines()
+                .map(crate::mutation::test_report::strip_csi)
+                .collect();
+            if package_output_lists(&lines, &header, &names) {
+                proven.insert(file.path.clone());
+            }
             continue;
         }
         let Some(names) = selected_cargo_names(ctx, command, &file.path, &configured) else {
@@ -4268,6 +4356,7 @@ fn mark_related_verified(
     step: &str,
     plan: &crate::related_plan::Plan,
     proven: &BTreeSet<String>,
+    core: bool,
 ) -> Result<(), PackError> {
     let configured = config::test_commands(ctx.top, config::At::Run(ctx.run_dir))?;
     let mut records = CHECKED_RELATED_TESTS
@@ -4302,18 +4391,20 @@ fn mark_related_verified(
             .map(|test| test.path.as_str())
             .collect();
         let files: Vec<String> = paths.iter().map(|path| (*path).to_string()).collect();
-        let constructed = configured.iter().any(|base| {
-            crate::test_targets::cargo_test_targets(ctx.top, base, &paths).as_deref()
-                == Some(&command.command)
-                || crate::test_targets::js_test_targets(ctx.top, base, &paths).as_deref()
+        // The core made the package commands of its own plan in this step.
+        let constructed = (core && command.reason == PACKAGE_REASON)
+            || configured.iter().any(|base| {
+                crate::test_targets::cargo_test_targets(ctx.top, base, &paths).as_deref()
                     == Some(&command.command)
-                || crate::related_cargo::nextest_targets(ctx.top, base, &files)
-                    .is_some_and(|commands| commands == [command.command.clone()])
-                || crate::related_runners::with_test_files_in(ctx.top, base, &files).as_deref()
-                    == Some(&command.command)
-                || crate::related_runners::with_minitest_files(base, &files)
-                    .is_some_and(|commands| commands == [command.command.clone()])
-        });
+                    || crate::test_targets::js_test_targets(ctx.top, base, &paths).as_deref()
+                        == Some(&command.command)
+                    || crate::related_cargo::nextest_targets(ctx.top, base, &files)
+                        .is_some_and(|commands| commands == [command.command.clone()])
+                    || crate::related_runners::with_test_files_in(ctx.top, base, &files).as_deref()
+                        == Some(&command.command)
+                    || crate::related_runners::with_minitest_files(base, &files)
+                        .is_some_and(|commands| commands == [command.command.clone()])
+            });
         if constructed {
             value["commands"][index]["verified"] = serde_json::json!(true);
         }
@@ -4990,7 +5081,8 @@ fn build_checked<'a>(
         if result.is_ok() {
             if let Some(plan) = plan {
                 refuse_zero_frozen(plan, &frozen, &selected_counts)?;
-                let mut proven = prove_selected_cargo(ctx, plan, &frozen, &selected_counts)?;
+                let core = generated.is_some();
+                let mut proven = prove_selected_cargo(ctx, plan, &frozen, &selected_counts, core)?;
                 proven.extend(prove_selected_results(
                     ctx,
                     plan,
@@ -5000,7 +5092,7 @@ fn build_checked<'a>(
                     &results_by_command,
                     &asked,
                 )?);
-                mark_related_verified(ctx, step, plan, &proven)?;
+                mark_related_verified(ctx, step, plan, &proven, core)?;
                 mark_selected_custom_unproven(plan, &frozen, packs, &proven, &mut runner);
             } else {
                 crate::test_results::prove(ctx.top, &needed, &results)?;

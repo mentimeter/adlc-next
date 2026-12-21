@@ -822,7 +822,7 @@ fn related_opt_in_cases() {
     std::fs::write(s.top.join(".adlc/config.json"), &settings).unwrap();
     // `tree` prints the package listings that `.git/tree-mode` names, or fails without it.
     // With `features`, the related same-build listing has a line of its own.
-    let cargo = "#!/bin/sh\nif [ \"$1\" = tree ]; then\n  mode=$(cat .git/tree-mode 2>/dev/null) || exit 1\n  case \"$mode $*\" in features*'{f}'*' -p '*) echo 'shipping v0.0.0 (extra)' ;; esac\n  echo 'shipping v0.0.0'\n  exit 0\nfi\nprintf '%s\\n' \"$*\" >> .git/related-runs\nif [ -f .git/related-fail ]; then exit 1; fi\nprintf '%s\\n' 'running 1 test' 'test missing ... ok' 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s'\n";
+    let cargo = "#!/bin/sh\nif [ \"$1\" = tree ]; then\n  mode=$(cat .git/tree-mode 2>/dev/null) || exit 1\n  case \"$mode $*\" in features*'{f}'*' -p '*) echo 'shipping v0.0.0 (extra)' ;; esac\n  echo 'shipping v0.0.0'\n  exit 0\nfi\nprintf '%s\\n' \"$*\" >> .git/related-runs\nif [ -f .git/related-fail ]; then exit 1; fi\ncat .git/target-line 2>/dev/null\nprintf '%s\\n' 'running 1 test' 'test missing ... ok' 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s'\n";
     evidence_repo::write_executable(&s.top.join("cargo"), cargo, 0o755);
     evidence_repo::write_executable(
         &s.top.join("check-appendix"),
@@ -878,26 +878,69 @@ fn related_opt_in_cases() {
     )
     .unwrap();
     s.spec("./check-appendix", &support::file_check("Cargo.lock"));
-    // Each row: the package listings, another changed file, and the command that `build`
-    // runs, or `None` when the core asks an agent and runs nothing.
-    type Row<'a> = (&'a str, Option<&'a str>, Option<&'a str>, Option<&'a str>);
-    let rows: [Row; 4] = [
-        ("a listing that fails", None, None, None),
+    // Each row: the package listings, another changed file, the line that starts the output
+    // of a test target, the command that `build` runs, or `None` when the core asks an agent
+    // and runs nothing, and whether the record marks that command verified.
+    type Row<'a> = (
+        &'a str,
+        Option<&'a str>,
+        Option<&'a str>,
+        Option<&'a str>,
+        Option<&'a str>,
+        bool,
+    );
+    let rows: [Row; 6] = [
+        ("a listing that fails", None, None, None, None, false),
         (
             "a changed file of no pack",
             Some("same"),
             Some("notes.md"),
             None,
+            None,
+            false,
         ),
         (
             "a related build with other features",
             Some("features"),
             None,
             None,
+            None,
+            false,
         ),
-        ("one package", Some("same"), None, Some("test -p shipping")),
+        (
+            "one package",
+            Some("same"),
+            None,
+            None,
+            Some("test -p shipping"),
+            false,
+        ),
+        (
+            "one package whose output lists the frozen test under its target",
+            Some("same"),
+            None,
+            Some("     Running tests/new.rs (target/debug/deps/new-0a1b)"),
+            Some("test -p shipping"),
+            true,
+        ),
+        (
+            "one package whose output lists the frozen test under another target",
+            Some("same"),
+            None,
+            Some("     Running tests/other.rs (target/debug/deps/other-0a1b)"),
+            Some("test -p shipping"),
+            false,
+        ),
     ];
-    for (name, mode, other, expected) in rows {
+    for (name, mode, other, target_line, expected, verified) in rows {
+        match target_line {
+            Some(line) => {
+                std::fs::write(s.top.join(".git/target-line"), format!("{line}\n")).unwrap()
+            }
+            None => {
+                let _ = std::fs::remove_file(s.top.join(".git/target-line"));
+            }
+        }
         match mode {
             Some(mode) => std::fs::write(s.top.join(".git/tree-mode"), mode).unwrap(),
             None => {
@@ -940,6 +983,7 @@ fn related_opt_in_cases() {
                     format!("./cargo {expected}")
                 );
                 assert_eq!(record["commands"][0]["tests"][0]["path"], "tests/new.rs");
+                assert_eq!(record["commands"][0]["verified"], verified, "{name}");
             }
         }
         if let Some(other) = other {
@@ -948,6 +992,7 @@ fn related_opt_in_cases() {
     }
     let _ = std::fs::remove_file(s.top.join(".git/tree-mode"));
     let _ = std::fs::remove_file(s.top.join(".git/related-runs"));
+    let _ = std::fs::remove_file(s.top.join(".git/target-line"));
     std::fs::remove_file(s.top.join("src/implementation.rs")).unwrap();
     s.spec(
         &support::file_check("Cargo.toml"),
