@@ -2507,6 +2507,34 @@ pub(crate) mod tests {
             );
         }
 
+        // A confirmed review finding supplies one sentence, not later instructions or formatting.
+        for (reason, why) in [
+            (
+                "review: R1-security-1 A sensitive check is missing. A second sentence.",
+                "A sensitive check is missing.",
+            ),
+            (
+                "review: R1-correctness-1 The *contract* changed\nwithout a migration",
+                "The \\*contract\\* changed without a migration.",
+            ),
+        ] {
+            let mut state = sample();
+            state.observed_size = Some("light".into());
+            state.observed_size_steps = vec!["plan".into(), "review".into()];
+            state.observed_size_reviewers = vec!["security".into()];
+            let signals = json!({"base":null,"signals":[{"id":"sensitive-code","from":"diff","reason":reason}],"steps":["plan","review","plan-approval","premortem","second-opinion"],"notRun":[],"reviewers":["security"],"size":"deep"});
+            std::fs::write(dir.join("signals.json"), signals.to_string()).unwrap();
+            let mut reply = json!({});
+            crate::engine::size_notice::update(&common, &dir, &mut state, &mut reply, true)
+                .unwrap();
+            assert_eq!(
+                reply["sizeNotices"],
+                json!([format!(
+                    "⬆️ **This run now needs more checks: light → deep.** A person approves the plan once.\n  - **Adds:** plan approval, a premortem, a second opinion\n  - **Why?:** {why}"
+                )])
+            );
+        }
+
         // Every possible increase uses the same approval wording, with both approval states.
         for (old, new) in [
             ("quick", "light"),

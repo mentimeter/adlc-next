@@ -57,6 +57,8 @@ enum CloneKind {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Start {
     Planned,
+    /// A bounded behavior change with no approval or test-first at planning.
+    Light,
     Minimal,
     Deferred,
     TestsOnly,
@@ -290,7 +292,7 @@ impl Run {
     ) -> Self {
         let minimal = !matches!(
             start,
-            Start::Planned | Start::Schema2 | Start::Answered | Start::ScopedRoot
+            Start::Planned | Start::Light | Start::Schema2 | Start::Answered | Start::ScopedRoot
         );
         let repo = Repo::new();
         support::signing::signal_repo(&repo.0);
@@ -369,7 +371,7 @@ impl Run {
         git(&repo.0, &["checkout", "-q", "-b", "change"]);
         let mut judge = HarnessJudge::answering([json!({"verdicts":[
             {"signal":"behavior-change","verdict":if behavior_change && !minimal { "add" } else { "none" },"reason":"synthetic request"},
-            {"signal":"unclear-request","verdict":if minimal { "none" } else { "add" },"reason":"synthetic request"}
+            {"signal":"unclear-request","verdict":if minimal || start == Start::Light { "none" } else { "add" },"reason":"synthetic request"}
         ]})]);
         if start == Start::Deferred {
             for verdict in ["none", "add"] {
@@ -440,7 +442,11 @@ impl Run {
                 Start::StaticEscalation => {
                     run.repo.commit("README.md", "# Synthetic guide\n");
                 }
-                Start::Planned | Start::Schema2 | Start::Answered | Start::ScopedRoot => {
+                Start::Planned
+                | Start::Light
+                | Start::Schema2
+                | Start::Answered
+                | Start::ScopedRoot => {
                     unreachable!()
                 }
             }
@@ -470,6 +476,8 @@ impl Run {
         }
         if start == Start::ScopedRoot {
             ticket["scope"] = json!([".github/copilot-instructions.md"]);
+        } else if start == Start::Light {
+            ticket["scope"] = json!(["src/lib.rs"]);
         }
         if start == Start::RepoRule {
             ticket["signals"] = json!([{"id":"behavior-change","from":"request","reason":"The guide controls the expected mode."}]);
@@ -499,7 +507,7 @@ impl Run {
         } else {
             run.call(&["done"])
         };
-        if !minimal {
+        if !minimal && start != Start::Light {
             assert_eq!(packet["step"], "questions");
             if start == Start::Answered {
                 assert_eq!(packet["questions"][0]["id"], "D1", "{packet}");
@@ -538,7 +546,7 @@ impl Run {
         }
         assert_eq!(
             packet["step"],
-            if behavior_change {
+            if behavior_change && start != Start::Light {
                 "test-first"
             } else {
                 "build"
@@ -4726,8 +4734,283 @@ fn review_without_a_fix_reruns_only_the_checks_it_needs() {
     assert!(!run.repo.0.join(".git/full-test-heads").exists());
     let at_review = Snapshot::take(&run);
 
+    // Only verifier-confirmed tags raise the level. Leaving a finding for the owner changes
+    // no production file, so the late planning requirements do not rerun the checked build.
+    for (tag, verdict, raised) in [
+        (Some("sensitive"), "confirmed", true),
+        (Some("contract"), "confirmed", true),
+        (Some("hard-to-undo"), "confirmed", true),
+        (Some("sensitive"), "dismissed", false),
+        (None, "confirmed", false),
+    ] {
+        at_review.restore(&run);
+        let finding = json!({
+            "severity":"medium", "path":"src/lib.rs", "line":1,
+            "text":"The result needs another check.", "tag":tag
+        });
+        // Full runs choose correctness, security and tests. Script exactly those replies:
+        // the dismissed case appends a different-schema dismissal reply afterwards.
+        run.models = Stub::start(vec![
+            review_reply(json!([finding])),
+            review_reply(json!([])),
+            review_reply(json!([])),
+        ]);
+        let before = run.chain();
+        let approvals = before
+            .iter()
+            .filter(|(_, s)| s.predicate.step == "plan-approval")
+            .count();
+        let builds = before
+            .iter()
+            .filter(|(_, s)| s.predicate.step == "build")
+            .count();
+        assert_eq!(approvals, 1, "the full run was approved before review");
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["dispatch"]["role"], "verifier", "{tag:?}: {packet}");
+        review_verdict(&run, verdict);
+        if verdict == "confirmed" {
+            let packet = run.call(&["done"]);
+            assert_eq!(packet["dispatch"]["role"], "fixer", "{tag:?}: {packet}");
+            let review = adlc_review::state::load(&run.dir()).unwrap().unwrap();
+            let left: Vec<_> = review.confirmed.iter().map(|finding| {
+                json!({"id":finding.id,"reason":"needs-owner","detail":"The owner must choose the behavior."})
+            }).collect();
+            run.repo.commit(
+                &format!(
+                    ".adlc/changes/{}/review-fixes.json",
+                    adlc_evidence::run_folder::name(&run.id, None)
+                ),
+                &json!({"notFixed":left}).to_string(),
+            );
+        }
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["ok"], true, "{tag:?} {verdict}: {packet}");
+        let saved: Value =
+            serde_json::from_slice(&std::fs::read(run.dir().join("signals.json")).unwrap())
+                .unwrap();
+        let signal = saved["signals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|signal| signal["id"] == "sensitive-code");
+        assert_eq!(signal.is_some(), raised, "{tag:?} {verdict}: {saved}");
+        if raised {
+            let signal = signal.unwrap();
+            assert_eq!(signal["from"], "chain");
+            assert!(
+                signal["reason"].as_str().unwrap().starts_with("review: R"),
+                "{signal}"
+            );
+            assert_eq!(saved["size"], "deep");
+            assert!(
+                saved["reviewers"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("security"))
+            );
+            assert_eq!(packet["step"], "second-opinion", "{packet}");
+            let tags = run.evidence("review", "review-tags");
+            assert_eq!(tags["findings"][0]["tag"], tag.unwrap());
+            let chain = run.chain();
+            assert_eq!(
+                chain
+                    .iter()
+                    .filter(|(_, s)| s.predicate.step == "plan-approval")
+                    .count(),
+                approvals
+            );
+            assert_eq!(
+                chain
+                    .iter()
+                    .filter(|(_, s)| s.predicate.step == "build")
+                    .count(),
+                builds
+            );
+            assert!(
+                !saved["steps"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .skip(run.state()["open"].as_u64().unwrap() as usize)
+                    .any(|step| step == "build" || step == "plan-approval"),
+                "{saved}"
+            );
+            if tag == Some("sensitive") {
+                let reason = signal["reason"].clone();
+                run.models.push(review_reply(json!([])));
+                run.models.push(review_reply(json!([])));
+                let packet = run.call(&["done"]);
+                assert_eq!(packet["ok"], true, "{packet}");
+                assert!(packet["step"].is_null(), "{packet}");
+                let chain = run.chain();
+                let opinion = &chain
+                    .iter()
+                    .rfind(|(_, s)| s.predicate.step == "second-opinion")
+                    .unwrap()
+                    .1;
+                assert!(
+                    opinion
+                        .predicate
+                        .signals
+                        .iter()
+                        .any(|id| id == "sensitive-code")
+                );
+                assert_eq!(
+                    chain
+                        .iter()
+                        .filter(|(_, s)| s.predicate.step == "plan-approval")
+                        .count(),
+                    approvals
+                );
+                let signal = run
+                    .saved_signals()
+                    .into_iter()
+                    .find(|s| s["id"] == "sensitive-code")
+                    .unwrap();
+                assert_eq!(signal["reason"], reason);
+                let output = run.verify();
+                assert!(
+                    output.status.success(),
+                    "{}\n{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+        }
+    }
+
+    // A bounded behavior change starts without approval or test-first. A confirmed tag
+    // raises it to deep, asks for its first approval and proves the test against the base.
+    let mut light = Run::open_with_mode(
+        true,
+        Run::test_config(true, None),
+        Run::default_static_checks(),
+        |_| {},
+        Start::Light,
+    );
+    let ticket = light.repo.0.join(format!(
+        ".adlc/changes/{}/ticket.json",
+        adlc_evidence::run_folder::name(&light.id, None)
+    ));
+    let sealed = std::fs::read(&ticket).unwrap();
+    let signals: Value =
+        serde_json::from_slice(&std::fs::read(light.dir().join("signals.json")).unwrap()).unwrap();
+    assert_eq!(signals["size"], "light", "{signals}");
+    assert!(
+        light
+            .chain()
+            .iter()
+            .all(|(_, s)| s.predicate.step != "plan-approval")
+    );
+    light
+        .repo
+        .commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
+    // The initial review, any review after the late test proof, and the second opinion
+    // each need their own replies. Only the first reviewer raises the tagged finding.
+    let mut replies = vec![review_reply(
+        json!([{"severity":"medium","path":"src/lib.rs","line":1,
+        "text":"The result needs another check.","tag":"sensitive"}]),
+    )];
+    replies.extend((0..11).map(|_| review_reply(json!([]))));
+    light.models = Stub::start(replies);
+    for step in ["static-checks", "mutation", "review"] {
+        let packet = light.call(&["done"]);
+        assert_eq!(packet["step"], step, "light: {packet}");
+    }
+    let packet = light.call(&["done"]);
+    assert_eq!(packet["dispatch"]["role"], "verifier", "{packet}");
+    review_verdict(&light, "confirmed");
+    let packet = light.call(&["done"]);
+    assert_eq!(packet["dispatch"]["role"], "fixer", "{packet}");
+    let review = adlc_review::state::load(&light.dir()).unwrap().unwrap();
+    let left: Vec<_> = review.confirmed.iter().map(|finding| {
+        json!({"id":finding.id,"reason":"needs-owner","detail":"The owner must choose the behavior."})
+    }).collect();
+    light.repo.commit(
+        &format!(
+            ".adlc/changes/{}/review-fixes.json",
+            adlc_evidence::run_folder::name(&light.id, None)
+        ),
+        &json!({"notFixed":left}).to_string(),
+    );
+    let packet = light.call(&["done"]);
+    assert_eq!(packet["step"], "plan-approval", "{packet}");
+    assert_eq!(
+        light.evidence("review", "review-tags")["findings"][0]["tag"],
+        "sensitive"
+    );
+    assert_eq!(std::fs::read(&ticket).unwrap(), sealed);
+    support::signing::approve_signal_plan(&light.repo.0, &light.id);
+    let mut packet = light.call(&["done"]);
+    if packet["step"] == "premortem" {
+        packet = light.call(&["done"]);
+    }
+    assert_eq!(packet["step"], "test-first", "{packet}");
+    light.repo.commit("tests/expected.rs", MINIMAL_TEST);
+    for step in ["build", "static-checks", "mutation"] {
+        let packet = light.call(&["done"]);
+        assert_eq!(packet["step"], step, "light: {packet}");
+    }
+    let mut packet = light.call(&["done"]);
+    if packet["step"] == "review" {
+        packet = light.call(&["done"]);
+    }
+    assert_eq!(packet["step"], "second-opinion", "{packet}");
+    let packet = light.call(&["done"]);
+    assert_eq!(packet["ok"], true, "{packet}");
+    assert!(packet["step"].is_null(), "{packet}");
+    let chain = light.chain();
+    assert_eq!(
+        chain
+            .iter()
+            .filter(|(_, s)| s.predicate.step == "plan-approval")
+            .count(),
+        1
+    );
+    let approval = &chain
+        .iter()
+        .find(|(_, s)| s.predicate.step == "plan-approval")
+        .unwrap()
+        .1;
+    assert!(
+        approval
+            .predicate
+            .signals
+            .iter()
+            .any(|id| id == "sensitive-code")
+    );
+    let opinion = &chain
+        .iter()
+        .rfind(|(_, s)| s.predicate.step == "second-opinion")
+        .unwrap()
+        .1;
+    assert!(
+        opinion
+            .predicate
+            .signals
+            .iter()
+            .any(|id| id == "sensitive-code")
+    );
+    let proof = light.evidence("test-first", "base-proof");
+    assert_eq!(proof["base"], light.base);
+    assert!(proof["runB"].as_i64().is_some_and(|exit| exit != 0));
+    assert_eq!(std::fs::read(&ticket).unwrap(), sealed);
+    let output = light.verify();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    at_review.restore(&run);
+
     // Dismissed findings change no code, so build does not reopen.
-    run.models = Stub::start(vec![review_finding(), review_finding()]);
+    run.models = Stub::start(vec![
+        review_finding(),
+        review_finding(),
+        review_reply(json!([])),
+    ]);
     let packet = run.call(&["done"]);
     assert_eq!(packet["dispatch"]["role"], "verifier", "{packet}");
     review_verdict(&run, "dismissed");
@@ -4772,7 +5055,7 @@ fn review_without_a_fix_reruns_only_the_checks_it_needs() {
     {
         // A clean change committed before review: every check reruns on the final head.
         at_review.restore(&run);
-        run.models = Stub::start((0..2).map(|_| review_reply(json!([]))).collect());
+        run.models = Stub::start((0..3).map(|_| review_reply(json!([]))).collect());
         let final_head = run.repo.commit(
             "src/lib.rs",
             "// Document the answer.\npub fn answer() -> u32 { 42 }\n",
@@ -4808,7 +5091,7 @@ fn review_without_a_fix_reruns_only_the_checks_it_needs() {
 
         // Rebuilds without a fix review each new diff once, with no rounds limit.
         at_review.restore(&run);
-        run.models = Stub::start((0..6).map(|_| review_reply(json!([]))).collect());
+        run.models = Stub::start((0..9).map(|_| review_reply(json!([]))).collect());
         let change = |round: usize| {
             run.repo.commit(
                 "src/lib.rs",

@@ -365,6 +365,7 @@ mod tests {
                 line: 3,
                 text: text.into(),
                 risk: None,
+                tag: None,
                 merged: vec![],
             },
             reason: reason.map(str::to_string),

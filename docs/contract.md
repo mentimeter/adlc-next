@@ -1319,6 +1319,7 @@ Signals are computed at these points:
   divider that the spec parser recognizes, without the body of `## Out of scope`.
 - from the file entries of the plan's `scope`, at `plan` and `questions`.
 - from the diff, after the build;
+- from a confirmed tagged review finding (see "Review findings that raise the level" below);
 - by CI, on the trusted base.
 
 Rules for the request scan:
@@ -1393,6 +1394,17 @@ General rules:
   A harness judge makes it (see "The judge through the harness" below).
 - A judgment only decides the signals that rules left undecided. It never removes a signal that a rule added.
 - The core makes no model call for a signal judgment.
+
+#### Review findings that raise the level
+
+A reviewer can tag a finding as sensitive, a contract change or hard to undo (§6, "Review: findings that raise the level").
+When review confirms a tagged finding, the core adds `sensitive-code` from review. That signal raises the run to `deep`,
+even when the paths and diff counts did not raise it. An untagged, dismissed or unverified finding does not raise this
+signal.
+
+The signed `review` or `second-opinion` statement records the confirmed tags as evidence. The gate reads that evidence
+from the checked statement chain and applies the usual signal and level requirements. It makes no model call and does
+not classify the finding again. The sealed planning ticket stays unchanged.
 
 #### Signals after approval
 
@@ -1882,9 +1894,17 @@ committed trees and the diff again. A plan that names a CODEOWNERS edit still ne
 new-path exception applies to a CODEOWNERS change first found in the diff.
 
 At `start`, the core prints `🚦 **This run is <level>:** <what it skips or adds>.` It asks no question about the
-level. When the level grows, the core reports the old and new levels, whether an approval carries over, the checks it
-adds, and the reason. When a chain records a signed level, the gate derives the required level again from the diff and
-statements; it refuses a run whose recorded level is lower.
+level. When the level grows, the main chat shows this message, with the old and new levels, approval status, added checks
+and reason:
+
+```text
+⬆️ **This run now needs more checks: <old> → <new>.** <approval status>
+  - **Adds:** <checks>
+  - **Why?:** <reason>
+```
+
+When a chain records a signed level, the gate derives the required level again from the diff and statements; it refuses
+a run whose recorded level is lower.
 
 A chain without a signed level record is a run of an older core. The gate applies the old rules and wide-change count,
 without the new level checks or level-based approval and reviewer requirements. It does not allow the light path. It
@@ -1905,16 +1925,17 @@ Signals can add more requirements.
 | `full` | Person `plan-approval`; `review` with `security` |
 | `deep` | Person `plan-approval`; `review` with `security` |
 
-When a light run grows to `full` after build, the core reopens `plan-approval` by the late-signal rule. The gate
-requires the person's approval for `full` and `deep`.
+When a run grows to `full` or `deep`, the gate requires a person's approval. If a person already approved the same
+plan, that approval carries over. Otherwise the run asks for one approval (§5, "Signals after approval").
 
 - At planning, a light change omits `premortem` and `test-first`. Other signals can still add their own steps.
 - The ticket records `tests.required: false` and `tests.skipReason: "light change"`. The core derives these fields;
   the light path does not require an owner-gated plan approval. The skip does not change mutation mode.
 - With no required test, the existing mutation step skips mutation after its preliminary checks, also when mutation is on.
-- A level only grows. If the diff or a later signal makes the change no longer light, the run adds the requirements of
-  the higher level. After a passed build, a newly required `test-first` uses the existing
-  [`test-first` after `build`](#test-first-after-build) rule. It does not manufacture a failing test.
+- A level only grows. If the diff or a later signal raises the level, the run adds the requirements of the higher level
+  that have not run yet. A signal from review can add `premortem` and `second-opinion` after review. After a passed
+  build, a newly required `test-first` uses the existing [`test-first` after `build`](#test-first-after-build) rule. It
+  does not manufacture a failing test.
 - The sealed planning ticket does not change after the build. Later requirements live in the run signals and
   statements (§3, "The ticket seal").
 
@@ -2449,7 +2470,7 @@ The outcome:
 #### `premortem`
 
 `premortem` is one cheap spec check. When scheduled at planning, it runs after the plan is approved and before the
-first test. A signal from the diff can add it after `build`.
+first test. A signal from the diff or review can add it after `build`.
 
 - **Packet.** The packet holds the request, the approved `spec.md` (cut at 48 KiB, with a flag) and the run's
   signals, as JSON data. The response schema allows at most 3 items.
@@ -6239,6 +6260,23 @@ The pinning tests are `a_dismissal_never_waits_for_the_owner_and_stays_disputed_
 [`provenance.rs`](../crates/adlc-review/tests/it/provenance.rs), `one_round_fixes_once_and_proves_the_fix_by_checks` in
 [`round.rs`](../crates/adlc-review/tests/it/round.rs) and `review_fix_reruns_the_checks_on_the_final_head` in
 [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
+
+#### Review: findings that raise the level
+
+A reviewer can add the optional `tag` field to a finding. Its value is `sensitive`, `contract` or `hard-to-undo`.
+A finding with a `confirmed` verifier verdict adds `sensitive-code` and raises the run to `deep` (§5, "Review findings
+that raise the level"). The core adds the steps that have not run yet. A person's approval of the same plan carries
+over; without one, the run asks for approval once.
+
+A finding without a tag does not raise the level this way. A `dismissed` or `design-change` verdict and a follow-up that
+the verifier did not check do not raise it either. A dismissal that its check changes to confirmed does not count as a
+verifier confirmation. The signal remains after the finding is fixed.
+
+The signed review statement refers to `review-tags` evidence. It has schema `adlc.review-tags/1` and lists confirmed
+tags with the finding id and a short reason. The gate reads that evidence without making a model call.
+
+The record is at most 60 KiB. It sorts the findings by id and tag and drops later entries when needed. It keeps at
+least one confirmed tag, or refuses to record the evidence if even one does not fit.
 
 #### Review: findings the run does not fix
 
@@ -23769,8 +23807,11 @@ The pinning tests are `approved_checks_that_match_the_head_spec_pass_contract`,
 #### Signals after approval at the gate
 
 The gate reads the signals of the chain: the signals it computes from the diff, the ticket's signals and every
-statement's signals. It needs one passing `plan-approval` statement whose approval digest covers the current plan
-(§4, "What the approval covers"). It does not need one for each signal.
+statement's signals. A review statement's `review-tags` evidence also adds `sensitive-code` (§5, "Review findings that
+raise the level"). The gate makes no model call and does not classify the finding again.
+
+It needs one passing `plan-approval` statement whose approval digest covers the current plan (§4, "What the approval
+covers"). It does not need one for each signal.
 
 - A signal that the latest plan approval does not record is a late signal (§5, "Signals after approval"). The approval
   still covers it. The steps that the signal adds, such as `second-opinion`, must pass as for any other signal.

@@ -21,6 +21,8 @@ struct ReportedFinding {
     text: String,
     #[serde(default)]
     risk: Option<String>,
+    #[serde(default)]
+    tag: Option<adlc_evidence::review_tags::ReviewTag>,
 }
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -53,6 +55,9 @@ pub struct Finding {
     /// key as one item.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub risk: Option<String>,
+    /// A reviewer-proposed reason for raising the change's level. A verifier must confirm it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<adlc_evidence::review_tags::ReviewTag>,
     /// The other reviewers' findings that make the same claim. Their ids and
     /// reviewers stay here, so each source stays traceable after the merge.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -130,6 +135,9 @@ pub fn merge_duplicates(findings: Vec<Finding>) -> Vec<Finding> {
                 if first.risk.is_none() {
                     first.risk = finding.risk;
                 }
+                if first.tag.is_none() {
+                    first.tag = finding.tag;
+                }
                 first.merged.push(Source {
                     id: finding.id,
                     reviewer: finding.reviewer,
@@ -172,11 +180,11 @@ pub fn parse_reply(value: &Value, packet: &Packet, reviewer: &str) -> Result<Vec
         if f.text.trim().is_empty() || !packet.files.iter().any(|file| file.path == f.path && file.changed_lines.contains(&f.line)) {
             return Err("A finding does not cite a changed line or deletion anchor. Retry this reviewer with changed paths and their listed lines only.".into());
         }
-        Ok(Finding { id: format!("R{}-{reviewer}-{}", packet.round, i+1), reviewer: reviewer.into(), severity: f.severity, path: f.path, line: f.line, text: crate::scrub::evidence_text(&scrub(&f.text)), risk: f.risk.as_deref().and_then(risk_kind), merged: vec![] })
+        Ok(Finding { id: format!("R{}-{reviewer}-{}", packet.round, i+1), reviewer: reviewer.into(), severity: f.severity, path: f.path, line: f.line, text: crate::scrub::evidence_text(&scrub(&f.text)), risk: f.risk.as_deref().and_then(risk_kind), tag: f.tag, merged: vec![] })
     }).collect()
 }
 pub fn schema() -> Value {
-    json!({"type":"object","additionalProperties":false,"required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["severity","path","line","text","risk"],"properties":{"severity":{"type":"string","enum":["low","medium","high","critical"]},"path":{"type":"string"},"line":{"type":"integer","minimum":1,"description":DELETION_RULE},"text":{"type":"string"},"risk":{"type":["string","null"],"description":RISK_RULE}}}}}})
+    json!({"type":"object","additionalProperties":false,"required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["severity","path","line","text","risk"],"properties":{"severity":{"type":"string","enum":["low","medium","high","critical"]},"path":{"type":"string"},"line":{"type":"integer","minimum":1,"description":DELETION_RULE},"text":{"type":"string"},"risk":{"type":["string","null"],"description":RISK_RULE},"tag":{"type":["string","null"],"enum":["sensitive","contract","hard-to-undo",null],"description":"Use sensitive for a security or privacy change, contract for a public contract change, or hard-to-undo for a change that is hard to reverse. Omit the tag or use null when none applies."}}}}}})
 }
 /// The schema of a harness reviewer's answer: the findings schema with a required
 /// `complete` that must be true.

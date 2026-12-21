@@ -12,10 +12,11 @@ use support::{RUN, Repo};
 #[derive(Default)]
 struct TwoReviewers {
     systems: Mutex<Vec<String>>,
+    uphold_dismissal: bool,
 }
 impl Provider for TwoReviewers {
     fn send(&self, request: &ModelRequest) -> Result<ModelReply, ProviderError> {
-        if let Some(answer) = support::dismissal_checks(request, true) {
+        if let Some(answer) = support::dismissal_checks(request, self.uphold_dismissal) {
             return Ok(ModelReply {
                 answer,
                 usage: Usage {
@@ -38,8 +39,8 @@ impl Provider for TwoReviewers {
             ]})
         } else {
             json!({"findings":[
-                {"severity":"high","path":"src/a.rs","line":1,"text":"  synthetic BUG in\nthe   parser "},
-                {"severity":"medium","path":"src/a.rs","line":1,"text":"Synthetic bug in the parsers"},
+                {"severity":"high","path":"src/a.rs","line":1,"text":"  synthetic BUG in\nthe   parser ","tag":"sensitive"},
+                {"severity":"medium","path":"src/a.rs","line":1,"text":"Synthetic bug in the parsers","tag":"contract"},
             ]})
         };
         Ok(ModelReply {
@@ -91,76 +92,101 @@ fn write_verdicts(repo: &Repo, verdicts: Vec<Value>) {
 
 #[test]
 fn identical_findings_from_two_reviewers_merge_and_near_duplicates_stay_apart() {
-    let repo = Repo::default();
-    repo.write("src/a.rs", "changed one\nchanged two\n");
-    let provider = TwoReviewers::default();
-    assert_eq!(advance(&repo, &provider).unwrap(), Action::Continue);
+    for uphold_dismissal in [true, false] {
+        let repo = Repo::default();
+        repo.write("src/a.rs", "changed one\nchanged two\n");
+        let provider = TwoReviewers {
+            uphold_dismissal,
+            ..Default::default()
+        };
+        assert_eq!(advance(&repo, &provider).unwrap(), Action::Continue);
 
-    // The verifier sees one item for the shared claim. It keeps both reviewer ids
-    // and the higher severity. A different line or different words stay apart.
-    let findings = read(&repo, "review-findings.json");
-    let findings = findings.as_array().unwrap();
-    assert_eq!(findings.len(), 3, "{findings:?}");
-    let merged = &findings[0];
-    assert_eq!(merged["id"], "R1-correctness-1");
-    assert_eq!(merged["reviewer"], "correctness");
-    assert_eq!(merged["severity"], "high");
-    assert_eq!(
-        merged["merged"],
-        json!([{"id":"R1-tests-1","reviewer":"tests"}])
-    );
-    assert_eq!(findings[1]["id"], "R1-correctness-2");
-    assert_eq!(findings[1]["line"], 2);
-    assert_eq!(findings[2]["id"], "R1-tests-2");
-    assert!(findings[1].get("merged").is_none());
-    assert!(findings[2].get("merged").is_none());
-    assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "verifier");
+        // The verifier sees one item for the shared claim. It keeps both reviewer ids
+        // and the higher severity. A different line or different words stay apart.
+        let findings = read(&repo, "review-findings.json");
+        let findings = findings.as_array().unwrap();
+        assert_eq!(findings.len(), 3, "{findings:?}");
+        let merged = &findings[0];
+        assert_eq!(merged["id"], "R1-correctness-1");
+        assert_eq!(merged["reviewer"], "correctness");
+        assert_eq!(merged["severity"], "high");
+        assert_eq!(merged["tag"], "sensitive");
+        assert_eq!(
+            merged["merged"],
+            json!([{"id":"R1-tests-1","reviewer":"tests"}])
+        );
+        assert_eq!(findings[1]["id"], "R1-correctness-2");
+        assert_eq!(findings[1]["line"], 2);
+        assert_eq!(findings[2]["id"], "R1-tests-2");
+        assert!(findings[1].get("merged").is_none());
+        assert!(findings[2].get("merged").is_none());
+        assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "verifier");
 
-    // The verdict names the merged item. A verdict for a merged source is unknown.
-    let path = &merged["path"];
-    write_verdicts(
-        &repo,
-        vec![
-            verdict(&merged["id"], path),
-            verdict(&findings[1]["id"], path),
-            verdict(&findings[2]["id"], path),
-            verdict(&json!("R1-tests-1"), path),
-        ],
-    );
-    assert!(advance(&repo, &provider).is_err());
-    // Dismiss the `tests` reviewer's own claim: it stays a merged source of the confirmed finding.
-    let mut dismissed = verdict(&findings[2]["id"], path);
-    dismissed["verdict"] = json!("dismissed");
-    write_verdicts(
-        &repo,
-        vec![
-            verdict(&merged["id"], path),
-            verdict(&findings[1]["id"], path),
-            dismissed,
-        ],
-    );
-    assert_eq!(advance(&repo, &provider).unwrap(), Action::Continue);
+        // The verdict names the merged item. A verdict for a merged source is unknown.
+        let path = &merged["path"];
+        write_verdicts(
+            &repo,
+            vec![
+                verdict(&merged["id"], path),
+                verdict(&findings[1]["id"], path),
+                verdict(&findings[2]["id"], path),
+                verdict(&json!("R1-tests-1"), path),
+            ],
+        );
+        assert!(advance(&repo, &provider).is_err());
+        // Dismiss the `tests` reviewer's own claim: it stays a merged source of the confirmed finding.
+        let mut dismissed = verdict(&findings[2]["id"], path);
+        dismissed["verdict"] = json!("dismissed");
+        write_verdicts(
+            &repo,
+            vec![
+                verdict(&merged["id"], path),
+                verdict(&findings[1]["id"], path),
+                dismissed,
+            ],
+        );
+        assert_eq!(advance(&repo, &provider).unwrap(), Action::Continue);
 
-    // Each source id keeps the verdict, marked with the id the verifier judged.
-    let state = read(&repo, "review.json");
-    let copy = state["verdicts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|v| v["id"] == "R1-tests-1")
-        .expect("the merged source keeps a verdict");
-    assert_eq!(copy["verdict"], "confirmed");
-    assert_eq!(copy["mergedInto"], "R1-correctness-1");
+        // Each source id keeps the verdict, marked with the id the verifier judged.
+        let state = read(&repo, "review.json");
+        let copy = state["verdicts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["id"] == "R1-tests-1")
+            .expect("the merged source keeps a verdict");
+        assert_eq!(copy["verdict"], "confirmed");
+        assert_eq!(copy["mergedInto"], "R1-correctness-1");
 
-    // The fixer gets the merged item with its sources.
-    assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "fixer");
-    let confirmed = read(&repo, "review-findings.json");
-    assert_eq!(confirmed.as_array().unwrap().len(), 2);
-    assert_eq!(confirmed[0]["merged"][0]["id"], "R1-tests-1");
-    repo.write("src/a.rs", "fixed one\nfixed two\n");
-    assert_eq!(advance(&repo, &provider).unwrap(), Action::Pass);
-    let systems = provider.systems.lock().unwrap();
-    assert_eq!(systems.len(), 2, "no reviewer re-reviews the fix");
+        // The fixer gets the merged item with its sources.
+        assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "fixer");
+        let confirmed = read(&repo, "review-findings.json");
+        assert_eq!(
+            confirmed.as_array().unwrap().len(),
+            if uphold_dismissal { 2 } else { 3 }
+        );
+        assert_eq!(confirmed[0]["merged"][0]["id"], "R1-tests-1");
+        repo.write("src/a.rs", "fixed one\nfixed two\n");
+        assert_eq!(advance(&repo, &provider).unwrap(), Action::Pass);
+        let terminal = step::terminal(&repo.dir).unwrap().unwrap();
+        let reference = terminal
+            .evidence
+            .iter()
+            .find(|e| e.name == "review-tags")
+            .unwrap();
+        let bytes = adlc_evidence::read_evidence(&repo.top, RUN, reference)
+            .unwrap()
+            .unwrap();
+        let evidence: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            evidence,
+            json!({"schema":"adlc.review-tags/1","findings":[{
+                "id":"R1-correctness-1","tag":"sensitive","reason":"Synthetic bug in the parser"
+            }]})
+        );
+        let systems = provider.systems.lock().unwrap();
+        assert_eq!(systems.len(), 2, "no reviewer re-reviews the fix");
+    }
 }
 
 fn finding(id: &str, reviewer: &str, severity: Severity, line: u32, text: &str) -> Finding {
@@ -213,6 +239,132 @@ fn merge_keeps_only_findings_with_the_same_path_line_and_normalized_text() {
         ["correctness", "security", "tests"]
     );
     assert!(merged[1].merged.is_empty() && merged[2].merged.is_empty());
+
+    // Old answers omit the tag; the offered schema also leaves it optional.
+    let schema = adlc_review::findings::schema();
+    let item = &schema["properties"]["findings"]["items"];
+    assert!(item["properties"]["tag"].is_object());
+    assert!(!item["required"].as_array().unwrap().contains(&json!("tag")));
+    // Only the three defined tags are accepted.
+    for (tag, valid) in [
+        (None, true),
+        (Some(json!(null)), true),
+        (Some(json!("sensitive")), true),
+        (Some(json!("contract")), true),
+        (Some(json!("hard-to-undo")), true),
+        (Some(json!("other")), false),
+    ] {
+        let mut claim = json!({"severity":"high","path":"src/a.rs","line":1,"text":"A claim"});
+        if let Some(tag) = tag {
+            claim["tag"] = tag;
+        }
+        let answer = json!({"findings":[claim]}).to_string();
+        assert_eq!(
+            adlc_review::findings::validate_reply_bytes(answer.as_bytes()).is_ok(),
+            valid,
+            "{answer}"
+        );
+    }
+    for (schema, entries, valid) in [
+        (
+            "adlc.review-tags/1",
+            json!([{"id":"F1","tag":"sensitive","reason":"A claim."}]),
+            true,
+        ),
+        (
+            "adlc.review-tags/2",
+            json!([{"id":"F1","tag":"sensitive","reason":"A claim."}]),
+            false,
+        ),
+        ("adlc.review-tags/1", json!([]), false),
+        (
+            "adlc.review-tags/1",
+            json!([{"id":"F1","tag":"other","reason":"A claim."}]),
+            false,
+        ),
+        (
+            "adlc.review-tags/1",
+            json!([{"id":"F1","tag":"contract","reason":" "}]),
+            false,
+        ),
+        (
+            "adlc.review-tags/1",
+            json!([{"id":"F1","tag":"contract","reason":"x".repeat(201)}]),
+            false,
+        ),
+        (
+            "adlc.review-tags/1",
+            json!([{"id":"F1","tag":"sensitive","reason":"A."},{"id":"F1","tag":"sensitive","reason":"B."}]),
+            false,
+        ),
+    ] {
+        let record = json!({"schema":schema,"findings":entries});
+        let parsed = serde_json::from_value::<adlc_evidence::review_tags::ReviewTagsEvidence>(
+            record.clone(),
+        );
+        assert_eq!(
+            parsed.is_ok_and(|evidence| evidence.shape_problem().is_none()),
+            valid,
+            "{record}"
+        );
+    }
+    use adlc_evidence::review_tags::{
+        ConfirmedReviewTag, MAX_REVIEW_TAGS_BYTES, REVIEW_TAGS_SCHEMA, ReviewTag,
+        ReviewTagsEvidence,
+    };
+    for (count, reason, truncated) in [
+        (1, "short".to_string(), false),
+        (300, "🧭".repeat(200), true),
+        (500, "\"".repeat(200), true),
+    ] {
+        let entries: Vec<_> = (0..count)
+            .rev()
+            .map(|n| ConfirmedReviewTag {
+                id: format!("F{n:04}"),
+                tag: ReviewTag::Sensitive,
+                reason: reason.clone(),
+            })
+            .collect();
+        let mut record = ReviewTagsEvidence {
+            schema: REVIEW_TAGS_SCHEMA.into(),
+            findings: entries.clone(),
+        };
+        let bytes = record.bounded_bytes().unwrap();
+        assert!(bytes.len() <= MAX_REVIEW_TAGS_BYTES);
+        assert_eq!(record.findings[0].id, "F0000");
+        assert_eq!(record.findings.len() < count, truncated);
+        assert!(record.shape_problem().is_none());
+        let mut reversed = ReviewTagsEvidence {
+            schema: REVIEW_TAGS_SCHEMA.into(),
+            findings: entries.into_iter().rev().collect(),
+        };
+        assert_eq!(reversed.bounded_bytes().unwrap(), bytes);
+        assert_eq!(
+            serde_json::from_slice::<ReviewTagsEvidence>(&bytes).unwrap(),
+            record
+        );
+    }
+    let mut boundary = ReviewTagsEvidence {
+        schema: REVIEW_TAGS_SCHEMA.into(),
+        findings: vec![ConfirmedReviewTag {
+            id: "x".into(),
+            tag: ReviewTag::Contract,
+            reason: "A claim.".into(),
+        }],
+    };
+    let length = serde_json::to_vec(&boundary).unwrap().len();
+    boundary.findings[0].id = "x".repeat(MAX_REVIEW_TAGS_BYTES - length + 1);
+    assert_eq!(
+        boundary.bounded_bytes().unwrap().len(),
+        MAX_REVIEW_TAGS_BYTES
+    );
+    boundary.findings[0].id.push('x');
+    assert!(
+        boundary
+            .bounded_bytes()
+            .unwrap_err()
+            .contains("Cannot fit one confirmed finding")
+    );
 }
 
 /// A reported risk becomes the risk kind of the finding's risk key: lowercase words joined by

@@ -393,6 +393,7 @@ mod tests {
             line: 1,
             text: "Synthetic claim".into(),
             risk: None,
+            tag: None,
             merged: vec![],
         }
     }

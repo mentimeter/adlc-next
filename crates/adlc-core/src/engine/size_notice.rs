@@ -43,9 +43,51 @@ fn step_name(step: &str) -> Option<&'static str> {
     }
 }
 
-/// Summarize only known signal ids, never the untrusted reason text.
+/// A review's finding is data. Show one bounded sentence on one line, without Markdown
+/// controls that could change the shape of the notice.
+fn review_sentence(reason: &str) -> Option<String> {
+    let (_, finding) = reason.strip_prefix("review: ")?.split_once(' ')?;
+    let mut sentence = String::new();
+    for word in finding.split_whitespace() {
+        if !sentence.is_empty() {
+            sentence.push(' ');
+        }
+        for ch in word.chars() {
+            if sentence.chars().count() >= 240 {
+                break;
+            }
+            if matches!(ch, '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>') {
+                sentence.push('\\');
+            }
+            if !ch.is_control() {
+                sentence.push(ch);
+            }
+        }
+        if word.ends_with(['.', '!', '?']) || sentence.chars().count() >= 240 {
+            break;
+        }
+    }
+    if sentence.is_empty() {
+        None
+    } else {
+        if !sentence.ends_with(['.', '!', '?']) {
+            sentence.push('.');
+        }
+        Some(sentence)
+    }
+}
+
+/// Summarize known signal ids. A review signal names one sentence from its finding.
 fn why(signals: &adlc_signals::SignalSet, previous: &[String]) -> String {
     use adlc_signals::SignalId;
+    if let Some(sentence) = signals.iter().find_map(|signal| {
+        (signal.id == SignalId::SensitiveCode
+            && !previous.iter().any(|id| id == signal.id.as_str()))
+        .then(|| review_sentence(&signal.reason))
+        .flatten()
+    }) {
+        return sentence;
+    }
     let mut ids: Vec<_> = signals
         .iter()
         .filter(|signal| !previous.iter().any(|id| id == signal.id.as_str()))

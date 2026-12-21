@@ -556,44 +556,84 @@ fn keyless_rereview_packet_names_frozen_tests_and_refuses_findings_on_them() {
 
 #[test]
 fn keyless_medium_finding_goes_to_verifier_then_fixer_and_the_fix_passes() {
-    let repo = Repo::default();
-    repo.write("src/a.rs", "first change\n");
-    repo.write("src/b.rs", "unrelated initial change\n");
-    let config = ModelsConfig::builtin();
-    let ctx = context(&repo, &config);
-    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
-    answer(
-        &repo,
-        1,
-        "correctness",
-        json!({"findings":[{"severity":"medium","path":"src/a.rs","line":1,"text":"Synthetic bug"}]}),
-    );
-    support::waits_for(step::advance(&ctx), "tests");
-    answer(&repo, 1, "tests", json!({"findings":[]}));
-    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
-    assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "verifier");
-    support::confirm(&repo, "confirmed");
-    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
-    assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "fixer");
-    repo.write("src/a.rs", "fixed change\n");
-    // No reviewer is dispatched for the fix.
-    assert_eq!(step::advance(&ctx).unwrap(), Action::Pass);
-    assert!(step::dispatch(&repo.dir).unwrap().is_none());
-    let terminal = step::terminal(&repo.dir).unwrap().unwrap();
-    // The mark comes last, after the family and proof values.
-    assert_eq!(
-        terminal.missing_capabilities.last().map(String::as_str),
-        Some(step::FIX_REVIEW)
-    );
-    assert_eq!(
-        terminal
-            .reviewers
+    for (tag, severity) in [
+        (None, "medium"),
+        (Some("sensitive"), "medium"),
+        (Some("contract"), "medium"),
+        (Some("hard-to-undo"), "medium"),
+        (Some("sensitive"), "low"),
+    ] {
+        let repo = Repo::default();
+        repo.write("src/a.rs", "first change\n");
+        repo.write("src/b.rs", "unrelated initial change\n");
+        let config = ModelsConfig::builtin();
+        let ctx = context(&repo, &config);
+        assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+        let mut finding = json!({"severity":severity,"path":"src/a.rs","line":1,"text":"Synthetic bug. Other detail."});
+        if let Some(tag) = tag {
+            finding["tag"] = json!(tag);
+        }
+        answer(&repo, 1, "correctness", json!({"findings":[finding]}));
+        support::waits_for(step::advance(&ctx), "tests");
+        answer(&repo, 1, "tests", json!({"findings":[]}));
+        if severity == "low" {
+            assert_eq!(step::advance(&ctx).unwrap(), Action::Pass);
+            let terminal = step::terminal(&repo.dir).unwrap().unwrap();
+            assert!(!terminal.evidence.iter().any(|e| e.name == "review-tags"));
+            assert!(step::dispatch(&repo.dir).unwrap().is_none());
+            continue;
+        }
+        assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+        assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "verifier");
+        support::confirm(&repo, "confirmed");
+        assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+        assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "fixer");
+        let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+        let before_fix = state
+            .evidence
             .iter()
-            .find(|r| r.id == "correctness")
-            .unwrap()
-            .confirmed,
-        1
-    );
+            .find(|e| e.name == "review-tags")
+            .cloned();
+        assert_eq!(before_fix.is_some(), tag.is_some());
+        repo.write("src/a.rs", "fixed change\n");
+        // No reviewer is dispatched for the fix.
+        assert_eq!(step::advance(&ctx).unwrap(), Action::Pass);
+        assert!(step::dispatch(&repo.dir).unwrap().is_none());
+        let terminal = step::terminal(&repo.dir).unwrap().unwrap();
+        let after_fix = terminal
+            .evidence
+            .iter()
+            .find(|e| e.name == "review-tags")
+            .cloned();
+        assert_eq!(after_fix, before_fix);
+        if let (Some(tag), Some(reference)) = (tag, after_fix) {
+            let bytes = adlc_evidence::read_evidence(&repo.top, RUN, &reference)
+                .unwrap()
+                .unwrap();
+            let record: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(
+                record,
+                json!({"schema":"adlc.review-tags/1","findings":[{"id":"R1-correctness-1","tag":tag,"reason":"Synthetic bug."}]})
+            );
+            assert_eq!(step::advance(&ctx).unwrap(), Action::Pass);
+            let retry = step::terminal(&repo.dir).unwrap().unwrap();
+            assert!(retry.evidence.contains(&reference));
+        }
+        // The mark comes last, after the family and proof values.
+        assert_eq!(
+            terminal.missing_capabilities.last().map(String::as_str),
+            Some(step::FIX_REVIEW)
+        );
+        assert_eq!(
+            terminal
+                .reviewers
+                .iter()
+                .find(|r| r.id == "correctness")
+                .unwrap()
+                .confirmed,
+            1
+        );
+    }
 }
 
 #[test]

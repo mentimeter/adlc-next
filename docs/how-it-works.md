@@ -91,7 +91,7 @@ A **step** is one unit of work that the core gives to the agent. The core checks
 A **signal** is a fact about the change that adds steps. A change gets the steps that its signals and run level need,
 not a fixed workflow for every change.
 
-- The core finds signals in the request, in the plan, and in the diff after each build.
+- The core finds signals in the request, in the plan, in the diff after each build and in confirmed review findings.
 - Rules come first: file paths, file types and the diff. A small AI judgment decides what rules cannot.
 - When the core is unsure, it adds the signal. Signals only add work. A run never drops a signal.
 
@@ -100,7 +100,7 @@ Some examples:
 | Signal | Raised when | Adds |
 |---|---|---|
 | `behavior-change` | The change alters what the code does. When only the request text raised it, the planner can retract it, and the diff after `build` decides again. | A premortem, failing tests first, mutation and correctness and test reviewers. A light change skips the premortem and failing tests first unless another requirement adds them. |
-| `sensitive-code` | The change touches security-related code. | Security review, plan approval, a second opinion. |
+| `sensitive-code` | The change touches security-related code, or review confirms a finding tagged sensitive, contract change or hard to undo. | The level is deep. Security review, plan approval, a premortem and a second opinion. |
 | `trust-root-change` | The change touches CI, agent instructions or other files that control the process. | Plan approval, a second opinion. |
 | `instruction-change` | The change only adds instruction lines that pass fixed checks. | Plan approval, without a second opinion for this signal. |
 | `ownership-change` | The change edits CODEOWNERS beyond lines for new paths. | Plan approval by a person. With no other trust-root file, no second opinion. |
@@ -137,9 +137,15 @@ scope. The built diff must confirm at most 50 counted lines in one module. Its t
 required, with the reason `light change`. Light and higher levels always get a security review. Full and deep runs also
 need a person's plan approval.
 
-A run's level only grows. When a light change grows after build, the core adds the higher level's requirements. If it
-adds `test-first`, the core uses the existing [rule for `test-first` after `build`](contract.md#test-first-after-build),
-which checks tests against the starting tree when the build changed production code.
+A run's level only grows. A confirmed review finding tagged sensitive, contract change or hard to undo raises the
+`sensitive-code` signal and makes the level `deep`. The core adds the steps that have not run yet, such as a second
+opinion. An untagged, dismissed or unverified finding does not raise the level this way.
+
+The main chat reports the old and new levels, the added checks, whether the approval carries over and why the level
+changed. If the higher level adds `test-first` after build, the core uses the existing
+[rule for `test-first` after `build`](contract.md#test-first-after-build), which checks tests against the starting tree
+when the build changed production code. The signed review statement records the confirmed tags as evidence; the gate
+reads them without a model call. See [review findings that raise the level](contract.md#review-findings-that-raise-the-level).
 
 The wide-change count skips tests, docs and other non-production changes under the
 [no-behavior rules](contract.md#paths-that-change-no-behavior). It counts half the lines of a newly added file, rounded
