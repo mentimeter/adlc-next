@@ -1548,10 +1548,6 @@ impl Engine {
             st.signals_sha256 = saved.signals_sha256;
             st.previous_signals_sha256 = saved.previous_signals_sha256;
             st.retroactive = saved.retroactive;
-            // A record commit that a passing done made stays on the branch, so the state keeps
-            // naming it (contract §7.2, "Folded run files").
-            st.run_record = saved.run_record;
-            st.run_files = saved.run_files;
             if st
                 .retroactive
                 .as_ref()

@@ -163,11 +163,10 @@ fn question<'a>(repo: &Repo, st: &'a RunState, id: &str) -> Result<&'a Question,
 
 fn questions_digest(repo: &Repo, run: &str) -> Result<String, Refusal> {
     let folder = crate::state::folder_of(&repo.common_dir, run);
-    let bytes = adlc_evidence::run_data::read_run_file(
-        &repo.top.join(format!(".adlc/changes/{folder}")),
-        "questions.json",
-    )
-    .ok_or_else(stale)?;
+    let path = repo
+        .top
+        .join(format!(".adlc/changes/{folder}/questions.json"));
+    let bytes = std::fs::read(path).map_err(|_| stale())?;
     Ok(adlc_evidence::sha256(&bytes))
 }
 
