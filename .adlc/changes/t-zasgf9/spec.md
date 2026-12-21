@@ -7,9 +7,10 @@ An owner ran a full run on a three-day-old core. They believed they had updated,
 ## Done when
 
 1. At the branch install question of `adlc-next update`, Enter installs (D1). Enter installs everywhere: the release and reinstall questions also install on Enter (D3). `n` or `no` cancels. End of input, or no terminal, installs nothing.
-2. At run start, the owner sees one warning when any newer build exists in the core's own source (D4, D5). A release core compares with the newest release. A branch core compares with main. The warning names both dates and the update command. The run still starts. Without a network, or without a known core date, there is no warning.
-3. The run record keeps the build time of each core that ran the run. (added by the planning agent)
-4. The version line always shows the build day in place of the run day, when the build day is known (D6). Otherwise it shows the run day, as today.
+2. At run start, the owner sees one warning when any newer build exists in the core's own source (D4, D5). A release core compares with the newest release. A branch core compares with main.
+3. The warning names both dates and the update command. The run still starts. Without a network, or without a known core date, there is no warning.
+4. The run record keeps the build time of each core that ran the run. (added by the planning agent)
+5. The version line always shows the build day in place of the run day, when the build day is known (D6). Otherwise it shows the run day, as today.
 
 ## Behavior choices
 
@@ -24,7 +25,7 @@ An owner ran a full run on a three-day-old core. They believed they had updated,
 ## Changed tests
 
 - `crates/adlc-core/src/update.rs`: in the yes-or-no table, Enter now means yes; end of input stays no.
-- `crates/adlc-core/src/stale_core.rs`: a new table test `old_core_notice_names_dates_and_route` covers the run-start warning.
+- `crates/adlc-core/src/stale_core.rs`: two new table tests cover when the run-start warning shows and when it stays silent.
 - `crates/adlc-core/src/pull_request_step/version_line.rs`: rows with a build time show the build day; rows without one keep the run day.
 - `conformance/vectors/run-state/run-stats.jsonl`: the vector that drops `commitTime` now keeps it.
 
@@ -47,10 +48,10 @@ An owner ran a full run on a three-day-old core. They believed they had updated,
 ### Changes
 
 - `update.rs`: `ask` treats Enter as yes. The branch, release and reinstall questions show `[Y/n]`. End of input and a missing `/dev/tty` stay no. Check 1.
-- `stale_core.rs`: a pure function takes the core's date and source, and the newest date of that source, and returns the notice or nothing. Any newer date gives the notice. A wrapper reads the dates through `gh` with a short time limit, caches the answer for an hour in the user folder, and turns any failure into nothing. Check 2.
+- `stale_core.rs`: a pure function takes the core's date and source, and the newest date of that source, and returns the notice or nothing. Any newer date gives the notice. A wrapper reads the dates through `gh` with a short time limit, caches the answer for an hour in the user folder, and turns any failure into nothing. Check 2, Check 3.
 - `engine/start.rs`: adds the notice to the start reply, after the other core notices; skips it in eval runs. Check 2.
-- `run_stats/parts.rs`: each `cores` entry keeps `commitTime` when the writer has one. Check 3.
-- `version_line.rs`: reads the last core's `commitTime`; when it has one, the date in brackets is that UTC day in place of the run's end day. Check 4.
+- `run_stats/parts.rs`: each `cores` entry keeps `commitTime` when the writer has one. Check 4.
+- `version_line.rs`: reads the last core's `commitTime`; when it has one, the date in brackets is that UTC day in place of the run's end day. Check 5.
 - `docs/contract.md`: the branch, release and reinstall questions show `[Y/n]` and Enter means yes; a new start notice section; `cores` keeps `commitTime`; the version line rule. No check: docs.
 
 ### Implementation choices
@@ -61,13 +62,14 @@ An owner ran a full run on a three-day-old core. They believed they had updated,
 ### Test plan
 
 - Test: `crates/adlc-core/tests/it/pull_request_step.rs`: a record whose last core has `commitTime` gives a description whose version line shows the build day, not the run day.
-- The table in `stale_core.rs` has rows for a branch core and a release core behind their source, at their source's newest date, an unknown core date, and no answer from GitHub.
+- The table `old_core_notice_names_dates_and_route` in `stale_core.rs` has rows for a branch core and a release core behind their source, and at their source's newest date. A second table, `old_core_notice_is_silent_without_dates`, has rows for an unknown core date and no answer from GitHub.
 - Unchanged: the other start notices keep their behavior.
   - `crates/adlc-core/tests/it/run_writer.rs`
 
 ### Checks
 
 Check 1: `cargo nextest run -p adlc-core update::tests::yes_and_no`
-Check 2: `cargo nextest run -p adlc-core stale_core::tests::old_core_notice`
-Check 3: `cargo nextest run -p adlc-core run_stats_vectors_pass`
-Check 4: `cargo nextest run -p adlc-core version_line::tests`
+Check 2: `cargo nextest run -p adlc-core stale_core::tests::old_core_notice_names_dates_and_route`
+Check 3: `cargo nextest run -p adlc-core stale_core::tests::old_core_notice_is_silent_without_dates`
+Check 4: `cargo nextest run -p adlc-core run_stats_vectors_pass`
+Check 5: `cargo nextest run -p adlc-core version_line::tests`
