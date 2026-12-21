@@ -3816,6 +3816,12 @@ pub const SPECS: &[Spec] = &[
             req("signals", Ty::StrList),
             req("available", Ty::StrList),
             opt("bounded", Ty::Bool),
+            opt(
+                "previousSize",
+                Ty::OneOf(&[
+                    "quick", "light", "full", "deep", "small", "minimal", "bounded", "standard",
+                ]),
+            ),
             opt("diffFacts", Ty::Obj),
             req("expect", Ty::Obj),
         ],
@@ -3860,10 +3866,7 @@ pub const SPECS: &[Spec] = &[
                 &[
                     req("steps", Ty::StrList),
                     req("notRun", Ty::List),
-                    req(
-                        "size",
-                        Ty::OneOf(&["minimal", "bounded", "standard", "deep"]),
-                    ),
+                    req("size", Ty::OneOf(&["quick", "light", "full", "deep"])),
                     opt("reviewers", Ty::StrList),
                     opt("diffCounts", Ty::Obj),
                 ],
@@ -5342,8 +5345,25 @@ mod tests {
         unknown["expect"]["signals"][0]["from"] = serde_json::json!("future-source");
         assert!(super::check_vector(file, &unknown).is_err());
         let file = "signals/steps.jsonl";
-        let base = serde_json::json!({"id":"steps.schema","section":"5","signals":[],"available":[],"diffFacts":{"files":[{"path":"src/a.ts","status":"M","old":"","new":"a"}],"tests":[],"manifests":[],"basePaths":[]},"expect":{"steps":[],"notRun":[],"size":"minimal"}});
+        let base = serde_json::json!({"id":"steps.schema","section":"5","signals":[],"available":[],"diffFacts":{"files":[{"path":"src/a.ts","status":"M","old":"","new":"a"}],"tests":[],"manifests":[],"basePaths":[]},"expect":{"steps":[],"notRun":[],"size":"quick"}});
         super::check_vector(file, &base).unwrap();
+        for size in [
+            "quick", "light", "full", "deep", "small", "minimal", "bounded", "standard",
+        ] {
+            let mut vector = base.clone();
+            vector["previousSize"] = serde_json::json!(size);
+            super::check_vector(file, &vector).unwrap();
+        }
+        for size in ["quick", "light", "full", "deep"] {
+            let mut vector = base.clone();
+            vector["expect"]["size"] = serde_json::json!(size);
+            super::check_vector(file, &vector).unwrap();
+        }
+        for size in ["small", "minimal", "bounded", "standard", "unknown"] {
+            let mut vector = base.clone();
+            vector["expect"]["size"] = serde_json::json!(size);
+            assert!(super::check_vector(file, &vector).is_err(), "{vector}");
+        }
         for (field, bad) in [
             ("files", serde_json::json!("not files")),
             ("tests", serde_json::json!([1])),

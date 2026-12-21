@@ -209,7 +209,7 @@ fn run_folders_certify_readable_and_legacy_forms_and_refuse_conflicts() {
     let other_id = "T-01M9ZK3V7Q4X8N2B6D0R5WJ1Y0";
     let config = r#"{"signing":{"mode":"git","emailDomain":"example.org"}}"#;
     let ticket_for = |id: &str| {
-        json!({"schema":"adlc.ticket/1","id":id,"title":"Synthetic change","request":{"text":"Change behavior","source":{"kind":"test","ref":null}},"scope":[],"signals":[{"id":"behavior-change","from":"request","reason":"Synthetic behavior"}],"steps":STEPS,"size":"standard","decisions":[],"tests":{"required":true,"skipReason":null},"links":{"issue":null,"stack":{"parent":null}}}).to_string()
+        json!({"schema":"adlc.ticket/1","id":id,"title":"Synthetic change","request":{"text":"Change behavior","source":{"kind":"test","ref":null}},"scope":[],"signals":[{"id":"behavior-change","from":"request","reason":"Synthetic behavior"}],"steps":STEPS,"size":"full","decisions":[],"tests":{"required":true,"skipReason":null},"links":{"issue":null,"stack":{"parent":null}}}).to_string()
     };
 
     // Valid folder forms all certify cleanly.
@@ -660,7 +660,7 @@ impl Fixture {
         std::fs::create_dir_all(repo.0.join(".adlc/changes").join(ID)).unwrap();
         std::fs::create_dir_all(repo.0.join("tests")).unwrap();
         let base = repo.commit(".adlc/config.json", config);
-        let ticket = json!({"schema":"adlc.ticket/1","id":ID,"title":"Synthetic change","request":{"text":"Change behavior","source":{"kind":"test","ref":null}},"scope":[],"signals":[{"id":"behavior-change","from":"request","reason":"Synthetic behavior"}],"steps":STEPS,"size":"standard","decisions":[],"tests":{"required":true,"skipReason":null},"links":{"issue":null,"stack":{"parent":null}}});
+        let ticket = json!({"schema":"adlc.ticket/1","id":ID,"title":"Synthetic change","request":{"text":"Change behavior","source":{"kind":"test","ref":null}},"scope":[],"signals":[{"id":"behavior-change","from":"request","reason":"Synthetic behavior"}],"steps":STEPS,"size":"full","decisions":[],"tests":{"required":true,"skipReason":null},"links":{"issue":null,"stack":{"parent":null}}});
         repo.commit(
             &format!(".adlc/changes/{ID}/ticket.json"),
             &ticket.to_string(),

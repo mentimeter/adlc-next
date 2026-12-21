@@ -219,16 +219,10 @@ pub(crate) fn planned(path: &str, scope: &[String], folder: &str) -> bool {
     })
 }
 
-/// The run's current derived size. Older runs may not have readable signals.
+/// The run's current derived level. Older runs may not have readable signals.
 pub(crate) fn current_size(dir: &Path) -> Option<&'static str> {
     let run = crate::signals::load(dir).ok()??;
-    match run.derived.size.as_str() {
-        "small" | "minimal" => Some("minimal"),
-        "bounded" => Some("bounded"),
-        "standard" => Some("standard"),
-        "deep" => Some("deep"),
-        _ => None,
-    }
+    adlc_ticket::canonical_size(&run.derived.size)
 }
 
 fn git(top: &Path, args: &[&str]) -> Option<Vec<u8>> {
@@ -615,7 +609,7 @@ impl Report {
             let _ = write!(out, " · <a href=\"{}\">spec</a>", e(url));
         }
         if let Some(size) = self.size {
-            let _ = write!(out, " · Size: {}", e(size));
+            let _ = write!(out, " · Run: {}", e(size));
         }
         out.push_str("</p></header>");
 
@@ -723,7 +717,7 @@ impl Report {
         if let Some(size) = self.size {
             let _ = write!(
                 out,
-                "<div class=\"stat \"><span>Size</span><strong>{}</strong></div>",
+                "<div class=\"stat \"><span>Run:</span><strong>{}</strong></div>",
                 e(size)
             );
         }

@@ -1678,7 +1678,7 @@ impl Engine {
         }
         if matches!(op, "next" | "done" | "answer" | "status") {
             let relay_size = op != "status" && !subagent_caller && !continuing_work_subagent;
-            super::size_notice::update(&dir, &mut st, &mut reply, relay_size)?;
+            super::size_notice::update(&repo.top, &dir, &mut st, &mut reply, relay_size)?;
         }
         notifications.persist(&repo, &dir, &mut st, req, &mut reply, adopted)?;
         if !uncertain_io

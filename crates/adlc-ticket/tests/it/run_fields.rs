@@ -34,29 +34,14 @@ fn duplicate_keys_are_refused_without_rewriting() {
         let (_dir, path) = ticket();
         let value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         let steps = strings(&value["steps"]);
-        adlc_ticket::set_run_fields(
-            &path,
-            &value["signals"],
-            &steps,
-            "standard",
-            true,
-            None,
-            None,
-        )
-        .unwrap();
+        adlc_ticket::set_run_fields(&path, &value["signals"], &steps, "full", true, None, None)
+            .unwrap();
         let canonical = std::fs::read_to_string(&path).unwrap();
         let bytes = format!("{{{prefix}{}", &canonical[1..]).into_bytes();
         std::fs::write(&path, &bytes).unwrap();
-        let error = adlc_ticket::set_run_fields(
-            &path,
-            &value["signals"],
-            &steps,
-            "standard",
-            true,
-            None,
-            None,
-        )
-        .unwrap_err();
+        let error =
+            adlc_ticket::set_run_fields(&path, &value["signals"], &steps, "full", true, None, None)
+                .unwrap_err();
         assert!(
             error.to_string().contains(&format!(
                 "Remove the duplicate `{key}` key from ticket.json, then call done."
@@ -73,16 +58,8 @@ fn one_differing_field_rewrites() {
     let (_dir, path) = ticket();
     let mut value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     let steps = strings(&value["steps"]);
-    adlc_ticket::set_run_fields(
-        &path,
-        &value["signals"],
-        &steps,
-        "standard",
-        true,
-        None,
-        None,
-    )
-    .unwrap();
+    adlc_ticket::set_run_fields(&path, &value["signals"], &steps, "full", true, None, None)
+        .unwrap();
     value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     value["tests"]["skipReason"] = json!("A different reason");
     let before = value.to_string().into_bytes();
@@ -91,7 +68,7 @@ fn one_differing_field_rewrites() {
         &path,
         &value["signals"],
         &steps,
-        "standard",
+        "full",
         true,
         Some(&value),
         None,
@@ -105,6 +82,34 @@ fn one_differing_field_rewrites() {
         serde_json::from_slice::<Value>(written.bytes()).unwrap(),
         value
     );
+    for (input, canonical) in [
+        ("quick", "quick"),
+        ("small", "quick"),
+        ("minimal", "quick"),
+        ("light", "light"),
+        ("bounded", "light"),
+        ("full", "full"),
+        ("standard", "full"),
+        ("deep", "deep"),
+    ] {
+        let (_dir, path) = ticket();
+        let draft: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        adlc_ticket::set_run_fields(
+            &path,
+            &draft["signals"],
+            &strings(&draft["steps"]),
+            input,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["size"], canonical, "{input}");
+        if canonical == "light" {
+            assert_eq!(saved["tests"]["skipReason"], "light change", "{input}");
+        }
+    }
 }
 fn core_baseline(path: &std::path::Path) -> Value {
     let value: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
@@ -140,7 +145,7 @@ fn core_rewrite_cannot_drop_a_signal_or_disable_required_tests() {
             &path,
             &signals,
             &strings(&core["steps"]),
-            "standard",
+            "full",
             drop_signal,
             Some(&core),
             None,
@@ -169,7 +174,7 @@ fn core_rewrite_can_add_requirements_and_preserves_planning_prose() {
     std::fs::write(&path, value.to_string()).unwrap();
     let signals = json!([{"id":"behavior-change","from":"diff","reason":"Changed result"}]);
     let steps = ["plan", "test-first", "build", "static-checks", "mutation"].map(String::from);
-    adlc_ticket::set_run_fields(&path, &signals, &steps, "standard", true, None, None).unwrap();
+    adlc_ticket::set_run_fields(&path, &signals, &steps, "full", true, None, None).unwrap();
     let after: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     assert_eq!(after["signals"], signals);
     assert_eq!(after["steps"], json!(steps));
@@ -192,7 +197,7 @@ fn core_rewrite_refuses_bytes_that_differ_from_the_expected_digest() {
         &path,
         &json!([]),
         &[],
-        "small",
+        "quick",
         false,
         None,
         Some(&expected),
@@ -412,7 +417,7 @@ fn the_core_stack_parent_replaces_the_planner_value() {
             &path,
             &value["signals"],
             &steps,
-            "standard",
+            "full",
             true,
             Some(&baseline),
             None,

@@ -1188,7 +1188,7 @@ pub(crate) fn render(
     let pull_link = pull.map_or_else(String::new, |(number, url)| {
         format!(" · <a href=\"{}\">Pull request #{number}</a>", e(url))
     });
-    let size = size.map_or_else(String::new, |size| format!(" · Size: {}", e(size)));
+    let size = size.map_or_else(String::new, |size| format!(" · Run: {}", e(size)));
     let _ = write!(
         out,
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title}</title><style>{STYLE}{LAYOUT}</style></head><body><main><header><p class=\"kicker\">Architecture tour</p><h1>{title}</h1><p class=\"meta\">Commit {commit_link}{pull_link}{size}</p><p class=\"lead\">{}</p><p class=\"ai\"><strong>Model-written explanation.</strong> The core checked paths and lines and drew the picture. It did not verify the claims. The run report, when published, holds recorded facts.</p></header>",
@@ -1607,7 +1607,7 @@ mod tests {
             Some("ABC-12"),
             Some(&commit_url),
             Some((7, "https://github.com/example/project/pull/7")),
-            Some("bounded"),
+            Some("light"),
             |path, s, e| {
                 Some(format!(
                     "https://github.com/example/project/blob/{sha}/{path}#L{s}-L{e}"
@@ -1726,7 +1726,7 @@ mod tests {
         write("notes.md", "# Notes\nNew text.\n");
         write(
             ".adlc/changes/T-0000000000000000000000000A/ticket.json",
-            r#"{"title":"Synthetic change","scope":["."],"size":"minimal","signals":[]}"#,
+            r#"{"title":"Synthetic change","scope":["."],"size":"quick","signals":[]}"#,
         );
         commit("Synthetic build");
         let personal = repo.join(".git/personal-settings.json");
@@ -1788,14 +1788,17 @@ mod tests {
             assert!(html.contains(&format!("/blob/{sha}/notes.md?plain=1#L2-L2")));
             assert_eq!(html.contains(&format!("href=\"{url}\"")), linked);
         }
-        // The live derived size wins over the sealed ticket on every output surface.
-        // Missing, malformed and unknown older records do not invent a size.
+        // The live derived level wins over the sealed ticket on every output surface.
+        // Missing, malformed and unknown older records do not invent a level.
         for (saved, expected) in [
-            (Some("minimal"), Some("minimal")),
-            (Some("bounded"), Some("bounded")),
-            (Some("standard"), Some("standard")),
+            (Some("quick"), Some("quick")),
+            (Some("light"), Some("light")),
+            (Some("full"), Some("full")),
             (Some("deep"), Some("deep")),
-            (Some("small"), Some("minimal")),
+            (Some("small"), Some("quick")),
+            (Some("minimal"), Some("quick")),
+            (Some("bounded"), Some("light")),
+            (Some("standard"), Some("full")),
             (Some("unknown"), None),
             (Some("malformed"), None),
             (None, None),
@@ -1826,15 +1829,35 @@ mod tests {
                 None,
             )
             .unwrap();
-            for size in ["minimal", "bounded", "standard", "deep"] {
-                let line = format!("Size: {size}");
-                let stat = format!("<span>Size</span><strong>{size}</strong>");
-                assert_eq!(summary.contains(&line), expected == Some(size), "{saved:?}");
-                assert_eq!(detail.contains(&stat), expected == Some(size), "{saved:?}");
-                assert_eq!(tour.contains(&line), expected == Some(size), "{saved:?}");
+            assert!(!summary.contains(" · Size:"), "{saved:?}");
+            assert!(!detail.contains("<span>Size</span>"), "{saved:?}");
+            assert!(!tour.contains(" · Size:"), "{saved:?}");
+            assert!(
+                !body.lines().any(|line| line.starts_with("Size:")),
+                "{saved:?}"
+            );
+            if expected.is_none() {
+                assert!(!summary.contains(" · Run:"), "{saved:?}");
+                assert!(!detail.contains("<span>Run:</span>"), "{saved:?}");
+                assert!(!tour.contains(" · Run:"), "{saved:?}");
+                assert!(
+                    !body.lines().any(|line| line.starts_with("Run:")),
+                    "{saved:?}"
+                );
+            }
+            for level in ["quick", "light", "full", "deep"] {
+                let line = format!("Run: {level}");
+                let stat = format!("<span>Run:</span><strong>{level}</strong>");
+                assert_eq!(
+                    summary.contains(&line),
+                    expected == Some(level),
+                    "{saved:?}"
+                );
+                assert_eq!(detail.contains(&stat), expected == Some(level), "{saved:?}");
+                assert_eq!(tour.contains(&line), expected == Some(level), "{saved:?}");
                 assert_eq!(
                     body.lines().any(|item| item == line),
-                    expected == Some(size),
+                    expected == Some(level),
                     "{saved:?}"
                 );
             }

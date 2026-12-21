@@ -1603,7 +1603,10 @@ fn express_eligible(
     let Ok(plan) = check_plan_and_answers(repo, st) else {
         return Ok(None);
     };
-    if plan.ticket["size"] != "standard"
+    if plan.ticket["size"]
+        .as_str()
+        .and_then(adlc_ticket::canonical_size)
+        != Some("full")
         || plan.ticket["signals"]
             .as_array()
             .into_iter()
@@ -2172,13 +2175,24 @@ mod express_tests {
 
     #[test]
     fn size_must_be_standard() {
-        for size in ["small", "deep"] {
+        for (size, eligible) in [
+            ("quick", false),
+            ("small", false),
+            ("minimal", false),
+            ("light", false),
+            ("bounded", false),
+            ("full", true),
+            ("standard", true),
+            ("deep", false),
+        ] {
             let (_scratch, repo, st, settings) = fixture(|ticket, _| ticket["size"] = json!(size));
             assert!(check_plan_and_answers(&repo, &st).is_ok());
-            assert!(
+            assert_eq!(
                 express_eligible(&repo, &st, &settings, &[])
                     .unwrap()
-                    .is_none()
+                    .is_some(),
+                eligible,
+                "{size}",
             );
         }
     }

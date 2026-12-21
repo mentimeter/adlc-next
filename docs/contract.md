@@ -100,7 +100,7 @@ published JSON Schema.
     { "id": "behavior-change", "from": "request", "reason": "changes how text is rendered" }
   ],
   "steps": ["plan", "test-first", "build", "static-checks", "mutation", "review", "pull-request"],
-  "size": "standard",
+  "size": "full",
   "decisions": [
     { "id": "D1", "question": "…", "answer": "…", "by": "owner", "specSection": "Done when" }
   ],
@@ -120,9 +120,10 @@ published JSON Schema.
   planner cannot set it or remove it.
 - `retractions` lists the judgment signals that the planner retracted, each with its reason (§5, "Retracting a
   judgment signal"). The planner writes it.
-- `size` is the core's summary: `minimal`, `bounded`, `standard` or `deep`, in that order. The core chooses it from
-  the signals and diff; a person or the planner cannot choose it. Size can only grow during a run. The ticket keeps
-  its sealed planning value; later requirements live in run signals and statements.
+- `size` is the core's run level: `quick`, `light`, `full` or `deep`, in that order. The core chooses it from the
+  signals and diff; a person or the planner cannot choose it. The level can only grow during a run. The ticket keeps
+  its sealed planning value; later requirements live in run signals and statements. Readers accept older values
+  `small`, `bounded` and `standard` as aliases for `quick`, `light` and `full`.
 - `decisions` holds each owner question with the recorded answer, word for word.
   - Each decision links its answer in one of three ways. Planning cannot finish while an answer has no link.
 
@@ -169,7 +170,7 @@ published JSON Schema.
     plan approval. The refusal names the decision and the file.
   - To ask something different, the planner restores the shown question and adds a new question with a new id.
 - `tests.skipReason` is filled when no failing test is required. Examples: styling, copy, config, a dependency bump,
-  generated files. A bounded change records `tests.required: false` and `tests.skipReason: "bounded change"`.
+  generated files. A light change records `tests.required: false` and `tests.skipReason: "light change"`.
 - The ticket holds no approvals, results or timings. They are statements (§9).
 
 #### The request source
@@ -618,9 +619,9 @@ The spec is as long as the change needs. So the brief also gives a target for al
 
 | `size` | Target above `---` |
 |---|---|
-| `minimal` | 150 words |
-| `bounded` | 350 words |
-| `standard` | 350 words |
+| `quick` | 150 words |
+| `light` | 350 words |
+| `full` | 350 words |
 | `deep` | 600 words |
 
 These targets are guidance. Only the 600-word target has a refusal limit (see "Length of the approved text"). Tables
@@ -1270,12 +1271,12 @@ The starting list of signals:
 
 | Id | Adds |
 |---|---|
-| `behavior-change` | `premortem`, `test-first`, `mutation`, reviewers `correctness` and `tests`. A bounded change omits `premortem` and `test-first` unless another requirement adds them |
+| `behavior-change` | `premortem`, `test-first`, `mutation`, reviewers `correctness` and `tests`. A light change omits `premortem` and `test-first` unless another requirement adds them |
 | `ui-change` | Not built yet. `design-loop`, `visual-check`, the accessibility rule pack |
 | `sensitive-code` | Reviewer `security`, `plan-approval`, `premortem`, `second-opinion` |
 | `contract-change` | Not built yet. Reviewer `contract`, `consumer-list` |
 | `hard-to-undo` | Not built yet. `premortem`, `plan-approval`, `second-opinion`, `rollback-note` |
-| `wide-change` | `review` with reviewer `spec-diff`; size is at least `standard` |
+| `wide-change` | `review` with reviewer `spec-diff`; the level is at least `full` |
 | `wide-change-deep` | `premortem`; size is `deep`. Raised alongside `wide-change` |
 | `removal` | `plan`, `build` and `removal-check` |
 | `trust-root-change` | `second-opinion`, `plan-approval` |
@@ -1849,40 +1850,42 @@ and from the working tree. It uses the union of both.
 The fixed human gate `policyChange` covers this signal: a person always approves the plan. The express lane never approves
 it (§6). The vectors in `conformance/vectors/signals/` pin these rules.
 
-#### Bounded changes
+#### Run levels
 
-A behavior change can be `bounded` when it has no signal that adds an owner step and no `sensitive-code` signal.
-At `plan`, each scope entry must name a concrete file, and the counted scope must cover one module. The diff confirms
-the bound when it has at most 50 counted lines in one module and no `wide-change`. The gate checks the scope against
-the committed trees and the diff again.
+A behavior change can be `light` when it has no signal that adds an owner step and no `sensitive-code` signal. At
+`plan`, each scope entry must name a concrete file, and the counted scope must cover one module. The diff confirms the
+limit when it has at most 50 counted lines in one module and no `wide-change`. The gate checks the scope against the
+committed trees and the diff again. A plan that names a CODEOWNERS edit still needs approval before build. The
+new-path exception applies to a CODEOWNERS change first found in the diff.
 
-At `start` and whenever the size grows, the core prints one line that names the size and the type of work. It asks no
-question about size. When a chain records a signed size, the gate derives the required size again from the diff and the
-statements; it refuses a run whose recorded size is smaller.
+At `start`, the core prints `🚦 **This run is <level>:** <what it skips or adds>.` It asks no question about the
+level. When the level grows, the core reports the old and new levels, whether an approval carries over, the checks it
+adds, and the reason. When a chain records a signed level, the gate derives the required level again from the diff and
+statements; it refuses a run whose recorded level is lower.
 
-A chain without a signed size record is a run of an older core. The gate applies the old rules, without the new size
-checks or size-based approval and reviewer requirements. It does not allow the bounded path. It keeps every check the
-old gate made, including `test-first` where applicable, and adds no proof requirement for `premortem`.
+A chain without a signed level record is a run of an older core. The gate applies the old rules, without the new
+level checks or level-based approval and reviewer requirements. It does not allow the light path. It keeps every check
+the old gate made, including `test-first` where applicable, and adds no proof requirement for `premortem`.
 
-Each size adds these steps and reviewers. [`steps.rs`](../crates/adlc-signals/src/steps.rs) holds the table.
+Each level adds these steps and reviewers. [`steps.rs`](../crates/adlc-signals/src/steps.rs) holds the table.
 Signals can add more requirements.
 
-| Size | Always adds |
+| Level | Always adds |
 |---|---|
-| `minimal` | Nothing |
-| `bounded` | `review` with `security` |
-| `standard` | Person `plan-approval`; `review` with `security` |
+| `quick` | Nothing |
+| `light` | `review` with `security` |
+| `full` | Person `plan-approval`; `review` with `security` |
 | `deep` | Person `plan-approval`; `review` with `security` |
 
-When a bounded run grows to `standard` after build, the core reopens `plan-approval` by the late-signal rule. The gate
-requires the person's approval for `standard` and `deep`.
+When a light run grows to `full` after build, the core reopens `plan-approval` by the late-signal rule. The gate
+requires the person's approval for `full` and `deep`.
 
-- At planning, a bounded change omits `premortem` and `test-first`. Other signals can still add their own steps.
-- The ticket records `tests.required: false` and `tests.skipReason: "bounded change"`. The core derives these fields;
-  the bounded path does not require an owner-gated plan approval. The skip does not change mutation mode.
+- At planning, a light change omits `premortem` and `test-first`. Other signals can still add their own steps.
+- The ticket records `tests.required: false` and `tests.skipReason: "light change"`. The core derives these fields;
+  the light path does not require an owner-gated plan approval. The skip does not change mutation mode.
 - With no required test, the existing mutation step skips mutation after its preliminary checks, also when mutation is on.
-- Size only grows. If the diff or a later signal makes the change no longer bounded, the run adds the requirements of
-  the larger size. After a passed build, a newly required `test-first` uses the existing
+- A level only grows. If the diff or a later signal makes the change no longer light, the run adds the requirements of
+  the higher level. After a passed build, a newly required `test-first` uses the existing
   [`test-first` after `build`](#test-first-after-build) rule. It does not manufacture a failing test.
 - The sealed planning ticket does not change after the build. Later requirements live in the run signals and
   statements (§3, "The ticket seal").
@@ -1895,7 +1898,7 @@ The core and the gate raise `wide-change` from the diff when it has any of these
 - more than 20 counted files;
 - more than 3 counted modules.
 
-The signal adds the `spec-diff` reviewer and makes size at least `standard`. `signals.wide-change` in the repository
+The signal adds the `spec-diff` reviewer and makes the level at least `full`. `signals.wide-change` in the repository
 config can lower each of these limits, never raise it (§12).
 
 A diff with more than 2,000 counted lines or more than 40 counted files also raises the separate `wide-change-deep`
@@ -2361,17 +2364,17 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `minimal` | Makes the change and commits it | The signals of the diff; new ones add steps; done requires a clean tree | No signal, or only signals that add no step other than `advisory-check`, and `review` for `existing-test-change` |
 | `plan` | Writes and commits the ticket and the spec | Rule checks: fields present, each done-when line has a check, checks can run and none repeats the test command or only lists a file that the run writes; no changed path in an evidence folder; run folder clean after core updates | Any signal |
 | `questions` | Relays the core's questions, each option's effect, the recommended answer and reason; submits the answers; commits plan files | Each planner question has exactly one recommended answer and a one-line reason; every answer is linked to a spec change or marked no change; run folder clean after core updates | `unclear-request`, or the planner needs a decision |
-| `plan-approval` | Shows the approval request; relays the owner's approval or requested changes; commits any changed plan files | A person's `plan-approval` statement, from the terminal or chat, whose digest matches the covered text; run folder clean after core updates | `standard` and `deep` sizes, and approval signals; technical ones go to an engineer when the owner is not one |
-| `premortem` | Calls `done`; dispatches the premortem subagent when the core names one and commits its answer | A typed answer of at most 3 items, each an ambiguity or a failure cause; the core keeps the items for the builder | `behavior-change` except a bounded change, `sensitive-code`, `wide-change-deep` |
+| `plan-approval` | Shows the approval request; relays the owner's approval or requested changes; commits any changed plan files | A person's `plan-approval` statement, from the terminal or chat, whose digest matches the covered text; run folder clean after core updates | `full` and `deep` levels, and approval signals; technical ones go to an engineer when the owner is not one |
+| `premortem` | Calls `done`; dispatches the premortem subagent when the core names one and commits its answer | A typed answer of at most 3 items, each an ambiguity or a failure cause; the core keeps the items for the builder | `behavior-change` except a light change, `sensitive-code`, `wide-change-deep` |
 | `design-loop` | Builds, shows a preview, takes tweaks, repeats | The owner says it looks right | Not built yet. `ui-change` |
-| `test-first` | Writes the failing test | The test command fails, no output line says a fixture did not run, format checks pass on changed tests, and opted-in static checks report no errors on them except those the pack allows; then the core locks the ticket | `behavior-change` except a bounded change; see also `test-first` after `build` |
+| `test-first` | Writes the failing test | The test command fails, no output line says a fixture did not run, format checks pass on changed tests, and opted-in static checks report no errors on them except those the pack allows; then the core locks the ticket | `behavior-change` except a light change; see also `test-first` after `build` |
 | `base-proof` | Calls `done`; repairs tests only if proof is refused | The base passes, then fails with the branch's changed tests, or the approved config-only exception applies; then the core locks the ticket | `retroactive`; replaces `test-first` |
 | `build` | Changes the code; records how it covered each premortem item | No changed image or recording file that the plan does not name; the premortem cover record is valid; the test command and every done-when check pass; the core checks that the tests of test-first ran (§11.1) | Any signal |
 | `static-checks` | Nothing | The language packs' static checks, the repository checks (§11.1), adlc-lint and the checks of the active `storybook` pack (§11.2); a marked shipped check that passed beside build's tests on the same files is reused (§11.1); after a pass, the active `visual-check` pack records its statement | Always |
 | `removal-check` | Deletes or rewrites new tests of removed behavior | No added test line uses a removed name or file, unless its test asserts the absence | `removal` |
 | `advisory-check` | Nothing | Known advisories of the dependency versions that the change adds (§5); critical and high ones refuse | `dependency-change` |
 | `mutation` | Strengthens tests that mutants survive | New tests pass lint; changed files pass static checks and lint; no surviving mutant on the changed lines, or each one is explained, for at most 10 mutants | `behavior-change`, including `base-proof` runs |
-| `review` | Dispatches the harness reviewers, then the verifier, the dismissal check or the fixer; commits their allowed changes | Validates reviewer answers; a verifier confirms or dismisses each finding; a dismissal check upholds or rejects each dismissal | `bounded` and larger sizes add `security`; signals can add reviewers |
+| `review` | Dispatches the harness reviewers, then the verifier, the dismissal check or the fixer; commits their allowed changes | Validates reviewer answers; a verifier confirms or dismisses each finding; a dismissal check upholds or rejects each dismissal | `light` and higher levels add `security`; signals can add reviewers |
 | `second-opinion` | Dispatches the `reviewer.second-opinion` subagent, then the verifier, the dismissal check or the fixer; commits their allowed changes | A model of a third family reviews; on a harness without `subagents` it does not run, and the statement says so | By signal |
 | `certificate` | Nothing. The core's closing action, not an agent step | Writes and signs the final statement, pushes the refs and the run's branch unless it is origin's default branch (§9.3) | Always (a minimal one with no signals) |
 | `pull-request` | Writes the title and the description by the guide file, checks the description with `done`, and opens the pull request with the body file | An open pull request at the certified commit has a description that passes the structure rules, and a title that matches the repository's title pattern; the tool never merges | Unless personal `pullRequest.hold` is true. After a held finish, also when the owner releases the hold (see "`pull-request`: a held pull request") |
@@ -2613,7 +2616,7 @@ With personal `approval.express` on and team review off, the core can approve th
 
 The core approves the plan itself only when all of these hold:
 
-- The ticket's `size` is `standard`.
+- The ticket's `size` is `full`.
 - The run has none of `sensitive-code`, `trust-root-change`, `ownership-change`, `unclear-request`, `retroactive`,
   `existing-test-change` and `gate-policy-change`.
 - The covered spec has no `## Changed tests` section and no `## Outside states` section.
@@ -2952,7 +2955,7 @@ proof evidence.
 #### `test-first` after `build`
 
 A run can reach `build` without `test-first`, for example after a planner retracted `behavior-change` or when the
-planned change was bounded (§5). When the diff raises a test-first requirement, including when a bounded change grows,
+planned change was light (§5). When the diff raises a test-first requirement, including when a light change grows,
 the run reschedules `test-first`, and `build` again, after the passed `build`.
 
 **Production code** is a changed path that the diff rules raise `behavior-change` for, or cannot decide. These paths do
@@ -7325,7 +7328,7 @@ report for the rest (see "`pull-request`: artifacts"):
 
 🟡 [ADLC follow-ups (5 low)](https://github.com/example/project/pull/7/artifacts/2)
 
-Size: bounded
+Run: light
 
 ⏱️ Duration: 4h 09m (2h 41m machine, 1h 28m waiting for you)
 
@@ -7358,7 +7361,7 @@ The duration line sums the wall time and the owner wait of every step of the sec
 Machine time is the wall time less the owner wait. The times have the form of §7.2, "Run stats", and `+` marks a
 partial value.
 
-The block also shows the current size as one short line, such as `Size: bounded`, without a reason.
+The block also shows the current size as one short line, such as `Run: light`, without a reason.
 
 The heavy load line comes right after the duration line, and only when the block has that line. It reads
 `⚠️ Your machine was under heavy load during this run.` The line shows under the same rule as the note on the run
@@ -7557,7 +7560,7 @@ ADLC block of the description links (see "`pull-request`: the ADLC block"):
 
 | Summary part | Source |
 |---|---|
-| Size | The core's current run size |
+| Run level | The core's current run level |
 | Follow-ups: the hint, then one row for each follow-up with its id, severity, place and text | The review records, as the follow-up sections show them |
 | Questions (n): each answered question, folded under its id and text | Run state. See the rules below |
 | Run time: the duration line, one row for each phase, the settings that added work, the feedback rounds and a retroactive run | The `stats` section of the run record (§7.2, "Run stats") |
@@ -22960,7 +22963,7 @@ steps:
    - It has a passing statement for every step the signals require, or a valid waiver of a `not-run` step (see
      "Waived steps" below).
    - When the chain records a size, that size is at least the size derived from the diff and statements. A smaller size
-     fails the gate. A chain without a size uses the older rules (§5, "Bounded changes").
+     fails the gate. A chain without a size uses the older rules (§5, "Run levels").
    - Its subject matches the pull request's change. One exception is in "Tests added during mutation" below.
    - `test-first` and `base-proof` changed a test when the run needs one (see "Tests of test-first at the gate" below).
    - Each `flaky-test` evidence entry matches its passing `build` or `static-checks` statement (see "Flaky passes"

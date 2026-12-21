@@ -13,6 +13,17 @@ pub mod ticket;
 
 pub const TICKET_SCHEMA: &str = include_str!("../schema/adlc.ticket-1.schema.json");
 
+/// Canonical run size, including names recorded by older cores.
+pub fn canonical_size(size: &str) -> Option<&'static str> {
+    match size {
+        "quick" | "small" | "minimal" => Some("quick"),
+        "light" | "bounded" => Some("light"),
+        "full" | "standard" => Some("full"),
+        "deep" => Some("deep"),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problem {
     pub file: &'static str,
@@ -94,6 +105,8 @@ pub fn set_run_fields(
     if baseline["tests"]["required"] == true && !behavior {
         return Err(reject("tests.required = true".into()));
     }
+    let size = canonical_size(size)
+        .ok_or_else(|| std::io::Error::other("Use a known run size before updating the ticket."))?;
     ticket["signals"] = signals.clone();
     ticket["steps"] = serde_json::json!(steps);
     ticket["size"] = serde_json::json!(size);
@@ -142,8 +155,8 @@ pub fn set_run_fields(
     }
     ticket["tests"] = if behavior {
         serde_json::json!({"required":true,"skipReason":null})
-    } else if size == "bounded" {
-        serde_json::json!({"required":false,"skipReason":"bounded change"})
+    } else if size == "light" {
+        serde_json::json!({"required":false,"skipReason":"light change"})
     } else {
         serde_json::json!({"required":false,"skipReason":"No behavior-change signal"})
     };

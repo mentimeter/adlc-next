@@ -30,7 +30,7 @@ fn retroactive_signal_and_base_proof_have_explanations() {
     assert_eq!(started["ok"], true, "{started}");
     assert_eq!(
         started["sizeNotices"],
-        json!(["Size: minimal — no plan or build is needed."]),
+        json!(["🚦 **This run is quick:** no plan or build step."]),
         "{started}"
     );
     let next = run.call(&["next"]);
@@ -3729,7 +3729,7 @@ fn minimal_static_checks_escalate_a_later_code_edit_instead_of_finishing() {
     let id = started["run"].as_str().unwrap();
     assert_eq!(
         started["sizeNotices"],
-        json!(["Size: minimal — no plan or build is needed."]),
+        json!(["🚦 **This run is quick:** no plan or build step."]),
         "{started}"
     );
     std::fs::write(r.repo.join("README.md"), "First change\n").unwrap();
@@ -3744,7 +3744,9 @@ fn minimal_static_checks_escalate_a_later_code_edit_instead_of_finishing() {
     assert_eq!(reply["step"], "plan", "{reply}");
     assert_eq!(
         reply["sizeNotices"],
-        json!(["Size: standard — requires a plan, person approval, and security review."]),
+        json!([
+            "⬆️ **This run now needs more checks: quick → full.** A person approves the plan once.\n  - **Adds:** a plan, plan approval, a premortem, a failing test first, a build step, mutation checks, review, correctness review, security review, tests review\n  - **Why?:** The run has a behavior change."
+        ]),
         "{reply}"
     );
     let next = r.call(&["next"]);
@@ -3994,7 +3996,7 @@ fn a_change_in_four_packages_raises_wide_change() {
             .unwrap()
             .contains(&json!("review"))
     );
-    assert_eq!(saved["size"], "standard", "{saved}");
+    assert_eq!(saved["size"], "full", "{saved}");
 }
 
 #[test]
@@ -4830,7 +4832,7 @@ fn signal_write_interrupted_before_rename_accepts_previous_digest() {
     let dir = r.repo.join(format!(".git/adlc-next/runs/{id}"));
     let old_bytes = std::fs::read(dir.join("signals.json")).unwrap();
     let mut pending = r.saved(id);
-    pending["size"] = json!("standard");
+    pending["size"] = json!("full");
     let mut state: Value =
         serde_json::from_slice(&std::fs::read(dir.join("state.json")).unwrap()).unwrap();
     state["previous_signals_sha256"] = json!(adlc_evidence::lower_hex(&Sha256::digest(&old_bytes)));
@@ -5134,8 +5136,8 @@ fn a_judge_that_answers_records_no_unavailable_judge() {
     assert!(ticket_at(&r, &id).1.get("judge").is_none());
 
     for (label, lines, expected) in [
-        ("bounded-stays", 50, "bounded"),
-        ("bounded-grows", 51, "standard"),
+        ("bounded-stays", 50, "light"),
+        ("bounded-grows", 51, "full"),
     ] {
         let mut r = Run::with_judge(
             label,
@@ -5151,7 +5153,7 @@ fn a_judge_that_answers_records_no_unavailable_judge() {
         r.commit_all();
         let started = r.call(&["start", "Improve the export"]);
         let id = started["run"].as_str().unwrap().to_string();
-        assert_eq!(r.saved(&id)["size"], "bounded", "{label}: {started}");
+        assert_eq!(r.saved(&id)["size"], "light", "{label}: {started}");
         support::planning::write_plan(&r.repo, &id);
         let folder = support::planning::folder(&r.repo, &id);
         std::fs::write(
@@ -5170,10 +5172,10 @@ fn a_judge_that_answers_records_no_unavailable_judge() {
         let build = r.call(&["done"]);
         assert_eq!(build["step"], "build", "{label}: {build}");
         let ticket = ticket_at(&r, &id).1;
-        assert_eq!(ticket["size"], "bounded", "{label}: {ticket}");
+        assert_eq!(ticket["size"], "light", "{label}: {ticket}");
         assert_eq!(
             ticket["tests"],
-            json!({"required":false,"skipReason":"bounded change"})
+            json!({"required":false,"skipReason":"light change"})
         );
         let state_dir = r.repo.join(format!(".git/adlc-next/runs/{id}"));
         assert!(state_dir.join("ticket-lock.json").is_file(), "{label}");

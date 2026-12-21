@@ -41,26 +41,50 @@ fn derive_without_tail_reports_no_not_run() {
     assert_eq!(run.steps, ["minimal"]);
     assert!(run.not_run.is_empty());
     for (size, rank) in [
+        ("quick", Some(0)),
         ("small", Some(0)),
         ("minimal", Some(0)),
+        ("light", Some(1)),
         ("bounded", Some(1)),
+        ("full", Some(2)),
         ("standard", Some(2)),
         ("deep", Some(3)),
         ("unknown", None),
     ] {
         assert_eq!(steps::size_rank(size), rank, "{size}");
     }
-    for previous in ["bounded", "standard", "deep"] {
+    for (recorded, canonical) in [
+        ("quick", "quick"),
+        ("small", "quick"),
+        ("minimal", "quick"),
+        ("light", "light"),
+        ("bounded", "light"),
+        ("full", "full"),
+        ("standard", "full"),
+        ("deep", "deep"),
+    ] {
+        let value = serde_json::json!({"steps":[], "notRun":[], "reviewers":[], "size":recorded});
+        let saved: steps::RunSteps = serde_json::from_value(value).unwrap();
+        assert_eq!(saved.size, canonical, "{recorded}");
+        assert_eq!(serde_json::to_value(saved).unwrap()["size"], canonical);
+    }
+    for (previous, canonical) in [
+        ("light", "light"),
+        ("bounded", "light"),
+        ("full", "full"),
+        ("standard", "full"),
+        ("deep", "deep"),
+    ] {
         let run = steps::derive_at_least(
             &SignalSet::default(),
             &["plan", "plan-approval", "build", "review"],
             false,
             previous,
         );
-        assert_eq!(run.size, previous);
+        assert_eq!(run.size, canonical);
         assert!(run.steps.iter().any(|step| step == "review"));
         assert!(run.reviewers.iter().any(|reviewer| reviewer == "security"));
-        if previous != "bounded" {
+        if canonical != "light" {
             assert!(run.steps.iter().any(|step| step == "plan-approval"));
         }
     }

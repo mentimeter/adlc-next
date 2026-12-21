@@ -529,7 +529,7 @@ pub(crate) fn check_existing_tests(
     let mut run = verified(&repo.top, &dir, st, &table.ids())?;
     if !run.signals.merge([existing_test_signal()]).is_empty() {
         let mut derived = derive_run_steps(&run.signals, table, mode, &st.overrides)?;
-        if run.derived.size == "bounded" {
+        if run.derived.size == "light" {
             let available = available(table, mode, &st.overrides)?;
             let bounded = adlc_signals::steps::derive_bounded(&run.signals, &available, true);
             derived.size = bounded.size;
@@ -763,7 +763,7 @@ pub(crate) fn tests_required(top: &Path, run: &str, dir: &Path) -> Result<bool, 
     };
     let chain = chain_checks(top, run)?;
     Ok(match signals {
-        Some(signals) if signals.derived.size == "bounded" => chain.test_first_recorded,
+        Some(signals) if signals.derived.size == "light" => chain.test_first_recorded,
         Some(signals) => signals.signals.contains(SignalId::BehaviorChange) || chain.tests_required,
         None => chain.tests_required,
     })
@@ -1845,7 +1845,7 @@ fn derive_run_steps(
 }
 
 fn run_fields(run: &RunSignals, st: &RunState, baseline: Option<&Value>) -> Value {
-    let tests = (run.derived.size != "bounded" && run.signals.contains(SignalId::BehaviorChange))
+    let tests = (run.derived.size != "light" && run.signals.contains(SignalId::BehaviorChange))
         || baseline.is_some_and(|fields| fields["tests"]["required"] == true);
     let steps: Vec<_> = run
         .derived
@@ -1860,7 +1860,7 @@ fn run_fields(run: &RunSignals, st: &RunState, baseline: Option<&Value>) -> Valu
         "size": run.derived.size,
         "tests": {
             "required": tests,
-            "skipReason": if tests { Value::Null } else if run.derived.size == "bounded" { json!("bounded change") } else { json!("No behavior-change signal") }
+            "skipReason": if tests { Value::Null } else if run.derived.size == "light" { json!("light change") } else { json!("No behavior-change signal") }
         }
     });
     if run.judge.as_deref() == Some(UNAVAILABLE_JUDGE) {
@@ -1986,7 +1986,7 @@ pub(crate) fn ticket_shape(dir: &Path, st: &RunState) -> Result<String, Refusal>
         "scope": ["<path>"],
         "signals": [],
         "steps": ["plan"],
-        "size": "standard",
+        "size": "full",
         "decisions": [],
         "tests": {"required": true, "skipReason": null},
         "links": {"issue": null, "stack": {"parent": null}}
@@ -3635,7 +3635,7 @@ pub(crate) fn after_with_eval(
             .map_err(|e| Refusal::new("evidence", e.message, e.next))?,
     );
     let mut derived = derive_run_steps(&run.signals, table, mode, &st.overrides)?;
-    let candidate = run.derived.size == "bounded";
+    let candidate = run.derived.size == "light";
     let plan_ungated = mode.is_none()
         && question_ids.is_empty()
         && !retracted_now(&run)
@@ -3827,7 +3827,7 @@ pub(crate) fn after_with_eval(
             serde_json::from_value(fields["steps"].clone()).map_err(failure)?;
         allow_retracted(&mut baseline, &run, &steps);
         // A retracted `behavior-change` also drops the failing test that it required.
-        let tests_required = (run.derived.size != "bounded"
+        let tests_required = (run.derived.size != "light"
             && run.signals.contains(SignalId::BehaviorChange))
             || baseline["tests"]["required"] == true;
         let written = adlc_ticket::set_run_fields(
@@ -3964,7 +3964,7 @@ pub(crate) fn prepare_bounded_build(
     }
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let run = verified(&repo.top, &dir, st, &table.ids())?;
-    if run.derived.size != "bounded"
+    if run.derived.size != "light"
         || run
             .derived
             .steps

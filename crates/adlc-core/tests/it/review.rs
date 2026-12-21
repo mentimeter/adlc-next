@@ -2166,7 +2166,7 @@ fn review_signals(repo: &Repo, run: &str, steps: &[&str]) {
     std::fs::write(dir.join("signals.json"), json!({
         "base":repo.base,
         "signals":[{"id":"behavior-change","from":"request","reason":"Synthetic review signal"}],
-        "steps":steps, "notRun":[], "reviewers":["correctness","security","tests"], "size":"standard"
+        "steps":steps, "notRun":[], "reviewers":["correctness","security","tests"], "size":"full"
     }).to_string()).unwrap();
 }
 

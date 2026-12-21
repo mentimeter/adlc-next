@@ -503,7 +503,11 @@ pub fn steps_reply(v: &Value) -> Value {
     } else {
         v["bounded"] == true
     };
-    let mut reply = json!(steps::derive_bounded(&set, &refs, bounded));
+    let derived = match v["previousSize"].as_str() {
+        Some(previous) => steps::derive_at_least(&set, &refs, bounded, previous),
+        None => steps::derive_bounded(&set, &refs, bounded),
+    };
+    let mut reply = json!(derived);
     if let Some(counts) = diff_counts {
         reply["diffCounts"] = counts;
     }

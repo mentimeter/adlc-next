@@ -1004,7 +1004,7 @@ fn open_question(model: &Model, run: &str, question: Value) {
         json!({
             "base":null,
             "signals":[{"id":"sensitive-code","from":"request","reason":"Synthetic signal"}],
-            "steps":table["steps"],"notRun":[],"reviewers":[],"size":"small"
+            "steps":table["steps"],"notRun":[],"reviewers":[],"size":"quick"
         })
         .to_string(),
     )

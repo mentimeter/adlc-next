@@ -156,8 +156,8 @@ pub const APPROVED_WORDS: (usize, usize) = (600, 750);
 /// Scan limits. The refusal names the target and never the count.
 /// Brief targets for all text above `---` by the ticket's `size`, so a small change gets a
 /// short spec. Only the `deep` target, [`APPROVED_WORDS`], has a refusal limit.
-pub const APPROVED_WORDS_MINIMAL: usize = 150;
-pub const APPROVED_WORDS_STANDARD: usize = 350;
+pub const APPROVED_WORDS_QUICK: usize = 150;
+pub const APPROVED_WORDS_FULL: usize = 350;
 pub const SENTENCE_WORDS: (usize, usize) = (25, 32);
 pub const PARAGRAPH_WORDS: (usize, usize) = (50, 64);
 pub const ITEM_WORDS: (usize, usize) = (40, 52);
@@ -167,16 +167,16 @@ pub const ITEM_WORDS: (usize, usize) = (40, 52);
 /// The checks refuse only above a target plus its margin.
 pub fn text_limits() -> String {
     format!(
-        "Aim ≤{} words/sentence, ≤{}/paragraph, ≤{}/list-item, ≤{}/Intent, ≤{}/outcome, ≤{}/outcomes; above--- by size: minimal ≤{}, bounded ≤{}, standard ≤{}, deep ≤{}; tables/diagrams uncounted. Choices/exclusions: only likely misreadings; no nested lists; no 3+-item parentheticals. Excess refused. End an outcome the request didn't ask for with `{}`. {}",
+        "Aim ≤{} words/sentence, ≤{}/paragraph, ≤{}/list-item, ≤{}/Intent, ≤{}/outcome, ≤{}/outcomes; above--- by size: quick ≤{}, light ≤{}, full ≤{}, deep ≤{}; tables/diagrams uncounted. Choices/exclusions: only likely misreadings; no nested lists; no 3+-item parentheticals. Excess refused. End an outcome the request didn't ask for with `{}`. {}",
         SENTENCE_WORDS.0,
         PARAGRAPH_WORDS.0,
         ITEM_WORDS.0,
         INTENT_WORDS.0,
         OUTCOME_WORDS.0,
         OUTCOMES.0,
-        APPROVED_WORDS_MINIMAL,
-        APPROVED_WORDS_STANDARD,
-        APPROVED_WORDS_STANDARD,
+        APPROVED_WORDS_QUICK,
+        APPROVED_WORDS_FULL,
+        APPROVED_WORDS_FULL,
         APPROVED_WORDS.0,
         super::ADDED_BY_PLANNING_AGENT,
         crate::owner_words::brief_line(),
@@ -564,9 +564,9 @@ mod tests {
             assert!(!limits.contains(&format!("≤{limit}")), "{limit}: {limits}");
         }
         for (size, target) in [
-            ("minimal", super::APPROVED_WORDS_MINIMAL),
-            ("bounded", super::APPROVED_WORDS_STANDARD),
-            ("standard", super::APPROVED_WORDS_STANDARD),
+            ("quick", super::APPROVED_WORDS_QUICK),
+            ("light", super::APPROVED_WORDS_FULL),
+            ("full", super::APPROVED_WORDS_FULL),
             ("deep", super::APPROVED_WORDS.0),
         ] {
             assert!(

@@ -518,7 +518,7 @@ fn adlc_block(
         }),
         mutation_off.map(|line| format!("🧬 {line}")),
         Some(follow_ups.to_owned()).filter(|part| !part.is_empty()),
-        size.map(|size| format!("Size: {size}")),
+        size.map(|size| format!("Run: {size}")),
         duration,
         heavy_load.then(|| HEAVY_LOAD_LINE.to_owned()),
         stats
@@ -805,15 +805,15 @@ mod tests {
             assert_eq!(body, expected, "{name}");
         }
         for (size, expected) in [
-            (Some("minimal"), Some("Size: minimal")),
-            (Some("bounded"), Some("Size: bounded")),
-            (Some("standard"), Some("Size: standard")),
-            (Some("deep"), Some("Size: deep")),
+            (Some("quick"), Some("Run: quick")),
+            (Some("light"), Some("Run: light")),
+            (Some("full"), Some("Run: full")),
+            (Some("deep"), Some("Run: deep")),
             (None, None),
         ] {
             let block = adlc_block(None, "", true, false, None, false, size);
             assert_eq!(
-                block.lines().find(|line| line.starts_with("Size:")),
+                block.lines().find(|line| line.starts_with("Run:")),
                 expected
             );
         }

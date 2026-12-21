@@ -43,7 +43,7 @@ fn required_steps_for(
     existing: bool,
     bounded: bool,
 ) -> Result<Vec<String>, Error> {
-    required_steps_for_size(signals, ticket, existing, bounded, Some("minimal"))
+    required_steps_for_size(signals, ticket, existing, bounded, Some("quick"))
 }
 
 fn required_steps_for_size(
@@ -55,9 +55,15 @@ fn required_steps_for_size(
 ) -> Result<Vec<String>, Error> {
     // This is necessary, not sufficient: `bounded` also comes from the trusted diff and history.
     let bounded = bounded
-        && ticket["size"] == "bounded"
+        && ticket["size"]
+            .as_str()
+            .and_then(adlc_ticket::canonical_size)
+            == Some("light")
         && ticket["tests"]["required"] == false
-        && ticket["tests"]["skipReason"] == "bounded change";
+        && matches!(
+            ticket["tests"]["skipReason"].as_str(),
+            Some("light change" | "bounded change")
+        );
     let derived = match size {
         Some(size) => {
             adlc_signals::steps::derive_at_least(signals, adlc_signals::steps::ORDER, bounded, size)
@@ -236,11 +242,11 @@ fn parse_run_size(bytes: &[u8]) -> Option<String> {
     let record: Value = serde_json::from_slice(bytes).ok()?;
     let object = record.as_object()?;
     let size = object.get("size")?.as_str()?;
-    (object.len() == 2
-        && object.get("schema")?.as_str()? == adlc_signals::steps::RUN_SIZE_SCHEMA
-        && size != "small"
-        && adlc_signals::steps::size_rank(size).is_some())
-    .then(|| size.to_owned())
+    if object.len() != 2 || object.get("schema")?.as_str()? != adlc_signals::steps::RUN_SIZE_SCHEMA
+    {
+        return None;
+    }
+    adlc_signals::steps::size_requirements(size).map(|requirements| requirements.size.to_owned())
 }
 
 /// The signals that the gate computes from the diff alone, without a model call.
@@ -1010,7 +1016,10 @@ pub(crate) fn check(
                         .is_some_and(|entry| entry.outcome == adlc_evidence::Outcome::Certified)
                     && adlc_evidence::actor(top, &entries[index].0)
                         .is_ok_and(|actor| actor == "person")
-                    && (ticket["size"] != "bounded"
+                    && (ticket["size"]
+                        .as_str()
+                        .and_then(adlc_ticket::canonical_size)
+                        != Some("light")
                         || statements[..index]
                             .iter()
                             .any(|s| s.predicate.step == "build"))
@@ -3675,8 +3684,8 @@ mod tests {
             }
         }
         let bounded_ticket = serde_json::json!({
-            "size":"bounded",
-            "tests":{"required":false,"skipReason":"bounded change"},
+            "size":"light",
+            "tests":{"required":false,"skipReason":"light change"},
             "steps":["plan","build","static-checks","mutation","review"]
         });
         let variant = |field: &str, value: Value| {
@@ -3691,7 +3700,13 @@ mod tests {
             ticket
         };
         for (name, bounded, ticket, needs_test) in [
-            ("verified bounded diff", true, bounded_ticket.clone(), false),
+            ("verified light diff", true, bounded_ticket.clone(), false),
+            (
+                "legacy bounded ticket",
+                true,
+                json!({"size":"bounded", "tests":{"required":false,"skipReason":"bounded change"}, "steps":["plan","build","static-checks","mutation","review"]}),
+                false,
+            ),
             (
                 "oversize diff with forged bounded ticket",
                 false,
@@ -3749,11 +3764,38 @@ mod tests {
         }
         for (record, expected) in [
             (
+                json!({"schema":"adlc.run-size/1","size":"quick"}),
+                Some("quick"),
+            ),
+            (
+                json!({"schema":"adlc.run-size/1","size":"small"}),
+                Some("quick"),
+            ),
+            (
+                json!({"schema":"adlc.run-size/1","size":"minimal"}),
+                Some("quick"),
+            ),
+            (
+                json!({"schema":"adlc.run-size/1","size":"light"}),
+                Some("light"),
+            ),
+            (
                 json!({"schema":"adlc.run-size/1","size":"bounded"}),
-                Some("bounded"),
+                Some("light"),
+            ),
+            (
+                json!({"schema":"adlc.run-size/1","size":"full"}),
+                Some("full"),
+            ),
+            (
+                json!({"schema":"adlc.run-size/1","size":"standard"}),
+                Some("full"),
+            ),
+            (
+                json!({"schema":"adlc.run-size/1","size":"deep"}),
+                Some("deep"),
             ),
             (json!({"schema":"adlc.run-size/1"}), None),
-            (json!({"schema":"adlc.run-size/1","size":"small"}), None),
             (
                 json!({"schema":"adlc.run-size/1","size":"bounded","extra":true}),
                 None,
@@ -3767,7 +3809,9 @@ mod tests {
         }
         for (size, needs_test, needs_approval) in [
             (None, true, false),
+            (Some("light"), false, false),
             (Some("bounded"), false, false),
+            (Some("full"), true, true),
             (Some("standard"), true, true),
         ] {
             let required =

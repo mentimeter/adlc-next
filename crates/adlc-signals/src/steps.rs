@@ -178,8 +178,15 @@ pub struct RunSteps {
     pub steps: Vec<String>,
     pub not_run: Vec<NotRun>,
     pub reviewers: Vec<String>,
+    #[serde(deserialize_with = "deserialize_size")]
     pub size: String,
 }
+
+fn deserialize_size<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let size = String::deserialize(deserializer)?;
+    Ok(adlc_ticket::canonical_size(&size).map_or_else(|| size.clone(), str::to_owned))
+}
+
 pub fn added_by(id: SignalId) -> &'static [&'static str] {
     match id {
         SignalId::BehaviorChange => &["premortem", "test-first", "mutation", "review"],
@@ -367,17 +374,17 @@ pub const RUN_SIZE_SCHEMA: &str = "adlc.run-size/1";
 
 pub const SIZE_REQUIREMENTS: &[SizeRequirements] = &[
     SizeRequirements {
-        size: "minimal",
+        size: "quick",
         steps: &[],
         reviewers: &[],
     },
     SizeRequirements {
-        size: "bounded",
+        size: "light",
         steps: &["review"],
         reviewers: &["security"],
     },
     SizeRequirements {
-        size: "standard",
+        size: "full",
         steps: &["plan-approval", "review"],
         reviewers: &["security"],
     },
@@ -389,13 +396,13 @@ pub const SIZE_REQUIREMENTS: &[SizeRequirements] = &[
 ];
 
 pub fn size_requirements(size: &str) -> Option<&'static SizeRequirements> {
-    let size = if size == "small" { "minimal" } else { size };
+    let size = adlc_ticket::canonical_size(size)?;
     SIZE_REQUIREMENTS
         .iter()
         .find(|requirements| requirements.size == size)
 }
 
-/// The ordering of recorded sizes. `small` is the historical name of `minimal`.
+/// The ordering of recorded sizes, including historical names.
 pub fn size_rank(size: &str) -> Option<usize> {
     let size = size_requirements(size)?.size;
     SIZE_REQUIREMENTS
@@ -409,7 +416,7 @@ pub fn derive(signals: &SignalSet, available: &[&str]) -> RunSteps {
 
 /// `bounded` is provisional until a caller verifies the diff against the size limits.
 pub fn derive_bounded(signals: &SignalSet, available: &[&str], bounded: bool) -> RunSteps {
-    derive_at_least(signals, available, bounded, "minimal")
+    derive_at_least(signals, available, bounded, "quick")
 }
 
 /// Derive the schedule without dropping an earlier size requirement.
@@ -424,7 +431,7 @@ pub fn derive_at_least(
 
 /// The signal-only schedule used for certificates from older cores.
 pub fn derive_legacy(signals: &SignalSet, available: &[&str]) -> RunSteps {
-    derive_inner(signals, available, false, "minimal", false)
+    derive_inner(signals, available, false, "quick", false)
 }
 
 fn derive_inner(
@@ -436,7 +443,7 @@ fn derive_inner(
 ) -> RunSteps {
     let previous = size_requirements(previous).unwrap_or(&SIZE_REQUIREMENTS[3]);
     let bounded =
-        bounded && bounded_signals(signals) && size_rank(previous.size) <= size_rank("bounded");
+        bounded && bounded_signals(signals) && size_rank(previous.size) <= size_rank("light");
     let mut wanted = vec![];
     for s in signals.iter() {
         wanted.extend_from_slice(added_by(s.id));
@@ -455,18 +462,18 @@ fn derive_inner(
     {
         "deep"
     } else if minimal {
-        "minimal"
+        "quick"
     } else if bounded {
-        "bounded"
+        "light"
     } else {
-        "standard"
+        "full"
     };
     let size = if size_rank(previous.size) > size_rank(size) {
         previous.size
     } else {
         size
     };
-    let minimal = minimal && size == "minimal";
+    let minimal = minimal && size == "quick";
     let requirements = size_requirements(size).expect("derived size is known");
     let mut reviewers = crate::reviewers::select(signals);
     if size_requirements_enabled {

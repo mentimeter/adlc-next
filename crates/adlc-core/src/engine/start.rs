@@ -1290,6 +1290,9 @@ impl Engine {
                 pending_turns: BTreeMap::new(),
                 observed_size: None,
                 pending_sizes: Vec::new(),
+                observed_size_steps: Vec::new(),
+                observed_size_reviewers: Vec::new(),
+                observed_size_signals: Vec::new(),
                 signal_base: None,
                 minimal_head: None,
                 minimal_head_advanced: false,
@@ -1585,7 +1588,7 @@ impl Engine {
                     .map(|(key, value)| (key.clone(), value.clone()))
                     .collect(),
             );
-            super::size_notice::update(&dir, &mut st, &mut reply, true)?;
+            super::size_notice::update(&repo.top, &dir, &mut st, &mut reply, true)?;
             notifier::Transition::start(settings.notify_waiting)
                 .persist(repo, &dir, &mut st, &request, &mut reply, None)?;
             let _ = record_dispatch(&dir, &st, &reply);
