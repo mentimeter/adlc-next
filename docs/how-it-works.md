@@ -269,9 +269,10 @@ The adapter sends every file write and shell command to the core first. The core
   test command from `.adlc/config.json` at the run base.
 - **Every step can run ordinary programs.** The agent can run scripts and tools, and use GitHub through `gh`. The
   core checks the scope again when the step is done.
-- **A failed step gets one more chance before the owner is asked.** After planning, when the tries at a step run
-  out for the first time, the core gives the agent new tries itself. The second time the tries run out, the run
-  waits for the owner. A cause that the agent cannot fix waits for the owner at once.
+- **A failed step after planning does not ask the owner to retry or stop.** When the tries at a step run out for
+  the first time, the core gives the agent new tries itself. The second time, the core ends the run with a report:
+  the failure, the steps that did not run, and what to do next. A cause that the agent cannot fix, such as a time
+  limit or a red base, waits for the owner at once. A change to the approved design also asks the owner.
 - **Signing stays with the owner.** The agent cannot approve a plan, sign a decision or write a certificate ref.
   It cannot force a push or merge a pull request.
 - **Trust roots need approval.** CI files, agent instructions and the repository settings are trust roots.

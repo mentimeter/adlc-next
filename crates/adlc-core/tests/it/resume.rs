@@ -318,6 +318,22 @@ fn a_resumption_refuses_what_no_longer_matches_the_stop() {
             code: "table-mismatch",
         },
         Case {
+            name: "a run that the core ended at a failure it could not fix",
+            folder: true,
+            stop: true,
+            after: |path, run| {
+                edit_state(path, run, |st| {
+                    st.stopped = Some(
+                        json!({"by":"core","moment":"review","policy":"unresolved","question":null,"reason":"The agent could not fix a failure at step `review` after the automatic retry.","report":"The run ended at step `review`."}),
+                    );
+                })
+            },
+            table,
+            typed: true,
+            by_id: true,
+            code: "ok",
+        },
+        Case {
             name: "a stop from a core that saved no branch tip",
             folder: true,
             stop: true,
@@ -347,10 +363,12 @@ fn a_resumption_refuses_what_no_longer_matches_the_stop() {
         let saved = state::load(&repo.common_dir, &run).unwrap();
         if case.code == "ok" {
             assert_eq!(reply["ok"], true, "{}: {reply}", case.name);
-            assert!(
+            // Only a stop without a saved branch tip has the notice.
+            assert_eq!(
                 reply["notice"]
                     .as_str()
                     .is_some_and(|notice| notice.contains("cannot tell")),
+                before.stopped_head.is_none(),
                 "{}: {reply}",
                 case.name
             );

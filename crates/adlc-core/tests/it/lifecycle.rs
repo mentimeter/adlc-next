@@ -8,6 +8,17 @@ use support::model::{Call, Model, assert_packet, assert_refusal, note_path};
 
 use crate::run_documents as run_documents_fixture;
 
+/// A blocker report that asks the owner to choose a change of the approved design. After
+/// planning it still opens `handover-stub-one` (contract §7.2, "Refusals").
+const DESIGN_DECISION: &str = "The approved plan and the request disagree on the file format. I tried both readings, and each one breaks a test.\n\n- Decide: keep CSV, or change the export to TSV.\n\nReply `retry` after you choose, or `stop`.";
+
+/// Asks the owner for a design decision with a blocker report.
+fn ask_for_a_design_decision(model: &mut Model) -> Value {
+    let reply = model.one(Call::send_with("done", json!({"reason": DESIGN_DECISION})));
+    assert_eq!(reply["ok"], true, "{reply}");
+    reply
+}
+
 #[test]
 fn start_refuses_when_run_documents_are_ignored() {
     use run_documents_fixture::{Repo, ask};
@@ -509,9 +520,7 @@ fn root_session_title_tracks_waiting_retry_and_stop() {
         model.one(Call::send("status"))["sessionTitle"],
         "stub-one · Export rows"
     );
-    for _ in 0..3 {
-        model.one(Call::send("done"));
-    }
+    ask_for_a_design_decision(&mut model);
     for op in ["next", "status", "turn-ended"] {
         let reply = model.one(Call::send(op));
         assert_eq!(
@@ -530,9 +539,7 @@ fn root_session_title_tracks_waiting_retry_and_stop() {
         answer(&mut model, "retry")["sessionTitle"],
         "stub-one · Export rows"
     );
-    for _ in 0..3 {
-        model.one(Call::send("done"));
-    }
+    ask_for_a_design_decision(&mut model);
     assert_eq!(
         answer(&mut model, "stop")["sessionTitle"],
         "Stopped · Export rows"
@@ -1237,14 +1244,8 @@ fn notification_handover_is_scrubbed_and_stop_is_silent() {
         assert_refusal(&model.one(Call::send("done")), "not-ready");
     }
     assert_eq!(support::auto_retries(&model.repo, run, "stub-one"), 1);
-    let reply = model.one(Call::send("done"));
-    assert!(
-        reply["refusal"]["next"]
-            .as_str()
-            .unwrap()
-            .contains("handover-stub-one"),
-        "{reply}"
-    );
+    let reply = ask_for_a_design_decision(&mut model);
+    assert_eq!(reply["questions"][0]["id"], "handover-stub-one", "{reply}");
     model.one(Call::send("turn-ended"));
     let text = "Export rows Bearer [redacted] waits for a handover";
     stub.expect(&model.repo, &[text]);
@@ -1638,7 +1639,7 @@ fn kill_mid_step_resumes_with_new_session() {
 }
 
 #[test]
-fn flail_counter_hands_over_to_owner() {
+fn flail_counter_ends_the_run_after_the_automatic_retry() {
     let mut model = Model::new("lifecycle-flail");
     let run = start(&mut model);
     // The first time the tries run out, the core retries the step itself and asks no one.
@@ -1649,7 +1650,8 @@ fn flail_counter_hands_over_to_owner() {
     let next = model.one(Call::send("next"));
     assert_eq!(next["waitingFor"], "agent", "{next}");
     assert!(next["questions"].is_null(), "{next}");
-    // The second time, it hands over to the owner.
+    // The second time, the core ends the run and asks no one (contract §7.2, "Rules for
+    // `done`: an unresolved end").
     let first = model.one(Call::send("done"));
     assert_refusal(&first, "not-ready");
     let second = model.one(Call::send("done"));
@@ -1658,31 +1660,43 @@ fn flail_counter_hands_over_to_owner() {
     assert_refusal(&third, "not-ready");
     assert_eq!(support::auto_retries(&model.repo, &run, "stub-one"), 1);
     let next_action = third["refusal"]["next"].as_str().unwrap();
-    assert!(next_action.contains("owner"), "{next_action}");
-    assert!(next_action.contains("handover-stub-one"), "{next_action}");
+    assert!(next_action.contains("asks no question"), "{next_action}");
+    assert!(!next_action.contains("handover-stub-one"), "{next_action}");
 
     let next = model.one(Call::send("next"));
-    assert_eq!(next["waitingFor"], "owner", "{next}");
-    assert_eq!(next["questions"][0]["id"], "handover-stub-one", "{next}");
-    assert_eq!(next["questions"][0]["options"], json!(["retry", "stop"]));
+    assert!(next["step"].is_null(), "{next}");
+    assert!(next["questions"].is_null(), "{next}");
     let status = model.one(Call::send("status"));
-    assert_eq!(status["waitingFor"], "owner", "{status}");
-    assert_eq!(status["flail"], json!({ "count": 3, "limit": 3 }));
-    assert!(status["handover"].is_string(), "{status}");
+    assert_eq!(status["status"], "stopped", "{status}");
+    assert_eq!(status["stopped"]["by"], "core", "{status}");
+    assert!(status["handover"].is_null(), "{status}");
+    let report = status["stopped"]["report"].as_str().unwrap();
+    assert!(next_action.ends_with(report), "{next_action}");
+    assert!(
+        report.contains("These steps did not run: `stub-two`"),
+        "{report}"
+    );
+    let log = model.log(&run);
+    let ended: Vec<&Value> = log
+        .iter()
+        .filter(|event| event["event"] == "unresolved")
+        .collect();
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    assert_eq!(ended[0]["by"], "core", "{ended:?}");
 
-    let waiting = model.one(Call::send("done"));
-    assert_refusal(&waiting, "waiting-for-owner");
-    assert_eq!(waiting["refusal"]["audience"], "agent", "{waiting}");
+    let stopped = model.one(Call::send("done"));
+    assert_refusal(&stopped, "run-stopped");
 }
 
 #[test]
 fn answer_uses_reply_when_text_is_missing() {
     let mut model = Model::new("lifecycle-answer-reply");
     let run = start(&mut model);
-    // The first set of tries ends in the automatic retry, the second in the handover.
-    for _ in 0..6 {
+    // The first set of tries ends in the automatic retry. A design decision then asks the owner.
+    for _ in 0..5 {
         model.one(Call::send("done"));
     }
+    ask_for_a_design_decision(&mut model);
     for text in [Value::Null, json!(["retry"])] {
         let invalid = model.one(Call::send_with(
             "answer",
@@ -1706,10 +1720,11 @@ fn answer_uses_reply_when_text_is_missing() {
 fn every_request_and_answer_is_logged() {
     let mut model = Model::new("lifecycle-log");
     let run = start(&mut model);
-    // The first set of tries ends in the automatic retry, the second in the handover.
-    for _ in 0..6 {
+    // The first set of tries ends in the automatic retry. A design decision then asks the owner.
+    for _ in 0..5 {
         model.one(Call::send("done"));
     }
+    ask_for_a_design_decision(&mut model);
     let answer = model.one(Call::send_with(
         "answer",
         json!({ "question": "handover-stub-one", "text": "retry" }),

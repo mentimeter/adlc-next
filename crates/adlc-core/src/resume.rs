@@ -50,6 +50,8 @@ pub(crate) fn stopped_refusal(st: &RunState) -> Refusal {
         "run-stopped",
         if st.stopped.as_ref().is_some_and(|s| s["by"] == "eval") {
             "The eval policy stopped this run."
+        } else if crate::unresolved::report_of(st).is_some() {
+            "The core ended this run at a failure that the agent could not fix."
         } else {
             "The owner stopped this run."
         },

@@ -131,15 +131,20 @@ impl Engine {
             ),
             None if st.status == RunStatus::Stopped => (
                 Value::Null,
-                match crate::restart::folder_removal(repo, &st.run) {
-                    Some(removal) => format!(
-                        "The owner stopped this run. Tell the owner it is stopped and do no more work on it. {} {removal}",
-                        crate::resume::resume_sentence(st)
+                match crate::unresolved::report_of(st) {
+                    Some(report) => format!(
+                        "The core ended this run. Show the owner the text below, word for word, and do no more work on it.\n\n{report}"
                     ),
-                    None => format!(
-                        "The owner stopped this run. Tell the owner it is stopped and do no more work on it. {}",
-                        crate::resume::resume_sentence(st)
-                    ),
+                    None => match crate::restart::folder_removal(repo, &st.run) {
+                        Some(removal) => format!(
+                            "The owner stopped this run. Tell the owner it is stopped and do no more work on it. {} {removal}",
+                            crate::resume::resume_sentence(st)
+                        ),
+                        None => format!(
+                            "The owner stopped this run. Tell the owner it is stopped and do no more work on it. {}",
+                            crate::resume::resume_sentence(st)
+                        ),
+                    },
                 },
                 Vec::new(),
             ),

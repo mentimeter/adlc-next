@@ -1053,12 +1053,13 @@ pub const SPECS: &[Spec] = &[
                 check_fields(
                     &stopped,
                     &[
-                        req("by", Ty::OneOf(&["owner", "eval", "policy"])),
+                        req("by", Ty::OneOf(&["owner", "eval", "policy", "core"])),
                         opt("moment", Ty::NonEmptyStr),
                         opt("policy", Ty::NonEmptyStr),
                         opt("question", Ty::NonEmptyStr),
                         opt("gates", Ty::StrList),
                         req("reason", Ty::Str),
+                        opt("report", Ty::NonEmptyStr),
                     ],
                     "stopped",
                 )?;
@@ -1159,6 +1160,7 @@ pub const SPECS: &[Spec] = &[
                                 "policy",
                                 "agent",
                                 "recommended",
+                                "core",
                             ]),
                         ),
                         opt("question", Ty::Str),
