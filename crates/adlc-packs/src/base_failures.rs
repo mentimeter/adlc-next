@@ -1,0 +1,516 @@
+//! Test failures that fail the same way on the run base (contract §6, "Tests that fail the
+//! same way on the run base").
+//!
+//! The core runs a failed Cargo test command once more on an export of the run base. The
+//! failure is verified only when both runs give a complete report and every failed test of
+//! the tree fails on the base with the same target, name and failure lines. Any doubt keeps
+//! the usual failure path. The record never makes a check pass.
+use crate::{
+    PackError,
+    base_proof::{self, BaseExport},
+    changes,
+    command::{self, Exit, Ran},
+    steps::Ctx,
+    test_targets,
+};
+use adlc_evidence::{BaseFailedTest, BaseFailureCommand, BaseFailures};
+use std::{collections::BTreeMap, path::Path};
+
+/// The record of the last check whose failures the core verified on the run base.
+pub const FILE: &str = "base-test-failures.json";
+/// The trace cause of a `build` check that failed only in verified base failures. The run
+/// records a `fail` statement and goes on.
+pub const BUILD_CAUSE: &str = "test-failed-on-base";
+/// The trace cause of a review test rerun that failed only in verified base failures.
+pub const REVIEW_CAUSE: &str = "review-test-failed-on-base";
+/// The trace cause of a mutation baseline that failed only in the verified base failures of
+/// the build of the same tree. Mutation is then incomplete.
+pub const MUTATION_CAUSE: &str = "mutation-baseline-failed-on-base";
+
+/// The folders that an output can name for the folder that the command ran from.
+fn roots(dir: &Path) -> Vec<String> {
+    let mut roots = vec![dir.to_string_lossy().into_owned()];
+    if let Ok(real) = dir.canonicalize() {
+        roots.push(real.to_string_lossy().into_owned());
+    }
+    roots
+}
+
+/// Whether a fail-fast `cargo test` command still ran every test that it selects: it names
+/// one package with `-p` and one integration test target with `--test`, and no other target.
+fn one_target(command: &str) -> bool {
+    let words = command::words(command);
+    let Some(at) = words.iter().position(|word| word == "test") else {
+        return false;
+    };
+    let (mut packages, mut targets) = (0, 0);
+    let mut args = words[at + 1..].iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--" => break,
+            "-p" | "--package" => {
+                packages += 1;
+                args.next();
+            }
+            "--test" => {
+                targets += 1;
+                args.next();
+            }
+            "--workspace" | "--all" | "--lib" | "--bins" | "--bin" | "--tests" | "--examples"
+            | "--example" | "--benches" | "--bench" | "--all-targets" | "--doc" => return false,
+            arg if arg.starts_with("--test=") => targets += 1,
+            arg if arg.starts_with("--package=") || (arg.starts_with("-p") && arg.len() > 2) => {
+                packages += 1;
+            }
+            _ => {}
+        }
+    }
+    packages == 1 && targets == 1
+}
+
+/// The output of each failed test, `---- <name> stdout ----` up to the next block or list,
+/// by the target of Cargo's `to rerun pass` line that follows. A key seen twice gives none.
+fn failure_blocks(output: &str) -> Option<BTreeMap<(String, String), Vec<String>>> {
+    let mut done = BTreeMap::new();
+    let mut pending: Vec<(String, Vec<String>)> = Vec::new();
+    let mut open = false;
+    for line in output.lines().map(crate::mutation::test_report::strip_csi) {
+        let line = line.trim_end();
+        if let Some(name) = line
+            .strip_prefix("---- ")
+            .and_then(|rest| rest.strip_suffix(" stdout ----"))
+        {
+            pending.push((name.to_owned(), Vec::new()));
+            open = true;
+            continue;
+        }
+        if line == "failures:" || line.starts_with("test result:") {
+            open = false;
+            continue;
+        }
+        if line.starts_with("running ") && !open {
+            pending.clear();
+            continue;
+        }
+        if let Some(entry) = line
+            .strip_prefix("error: test failed, to rerun pass `")
+            .and_then(|rest| rest.strip_suffix('`'))
+        {
+            for (name, lines) in pending.drain(..) {
+                if done.insert((entry.to_owned(), name), lines).is_some() {
+                    return None;
+                }
+            }
+            open = false;
+            continue;
+        }
+        if open && let Some((_, lines)) = pending.last_mut() {
+            lines.push(line.to_owned());
+        }
+    }
+    Some(done)
+}
+
+/// The failed tests of a complete `cargo test` report, with their normalized failure lines,
+/// sorted by target and name. `None` when the pack cannot name every failed test, when the
+/// whole output does not agree with them, when a fail-fast command can have skipped a
+/// target, or when a failed test has no failure output.
+///
+/// It accepts plain commands (§11.1, "Rerun of failed tests by name") and commands with a
+/// target, a name filter or `--`, such as `cargo test --offline -p core --test it`.
+pub fn report(command: &str, output: &str, roots: &[String]) -> Option<Vec<BaseFailedTest>> {
+    let found = test_targets::cargo_failed_tests(command, output)
+        .or_else(|| test_targets::cargo_identified_failed_tests(command, output))?;
+    if !test_targets::identified_output_agrees(output, &found)
+        || (found.fail_fast && !one_target(command))
+    {
+        return None;
+    }
+    let blocks = failure_blocks(output)?;
+    let mut tests = Vec::new();
+    for test in &found.tests {
+        let block = blocks.get(&(test.target.clone(), test.name.clone()))?;
+        let lines = crate::static_base::failure_lines(&block.join("\n"), roots);
+        if lines.is_empty() {
+            return None;
+        }
+        tests.push(BaseFailedTest {
+            target: test.target.clone(),
+            name: test.name.clone(),
+            lines,
+        });
+    }
+    tests.sort();
+    tests
+        .windows(2)
+        .all(|pair| (&pair[0].target, &pair[0].name) != (&pair[1].target, &pair[1].name))
+        .then_some(tests)
+}
+
+/// Whether the core holds the whole output of a run that failed with an exit code.
+fn complete(ran: &Ran) -> Option<i32> {
+    match ran.exit {
+        Exit::Code(code) if code != 0 && !ran.late_output && ran.stderr.is_some() => Some(code),
+        _ => None,
+    }
+}
+
+/// The failure text that the record keeps: the output without passing test lines, cut to
+/// the record's limit.
+fn kept_log(output: &str) -> String {
+    let trimmed =
+        test_targets::without_passing_tests(output, adlc_evidence::BASE_FAILURES_LOG_BYTES);
+    adlc_evidence::base_failures_log(&trimmed.text)
+}
+
+/// The export of the run base, made at the first verification, and the base commit and tree.
+pub(crate) struct Verifier {
+    export: Option<Option<(BaseExport, String, String)>>,
+    verified: Vec<BaseFailureCommand>,
+}
+
+impl Verifier {
+    pub(crate) fn new() -> Self {
+        Self {
+            export: None,
+            verified: Vec::new(),
+        }
+    }
+
+    /// Whether the failed test command `command`, whose complete output is `output`, failed
+    /// only in tests that fail the same way on the run base. Each failed test must be
+    /// `outside` the run's own tests. A verified command is kept for the record. Its base
+    /// run's log is `output/<step>/<id>-base.log`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn verify(
+        &mut self,
+        ctx: &Ctx,
+        step: &str,
+        id: &str,
+        command: &str,
+        ran: &Ran,
+        output: Option<&str>,
+        outside: &dyn Fn(&BaseFailedTest) -> bool,
+    ) -> bool {
+        let Some(found) = self.check(ctx, step, id, command, ran, output, outside) else {
+            return false;
+        };
+        self.verified.push(found);
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check(
+        &mut self,
+        ctx: &Ctx,
+        step: &str,
+        id: &str,
+        command: &str,
+        ran: &Ran,
+        output: Option<&str>,
+        outside: &dyn Fn(&BaseFailedTest) -> bool,
+    ) -> Option<BaseFailureCommand> {
+        let exit = complete(ran)?;
+        let output = output?;
+        let tests = report(command, output, &roots(ctx.top))?;
+        if !tests.iter().all(outside) {
+            return None;
+        }
+        let (tree, _, _) = self
+            .export
+            .get_or_insert_with(|| {
+                let base = changes::base(ctx.run_dir).ok()?;
+                let base = base_proof::resolve_commit(ctx.top, &base).ok()?;
+                let head = base_proof::resolve_commit(ctx.top, "HEAD").ok()?;
+                let base_tree = adlc_evidence::subject(ctx.top, &base, None).ok()?.git_tree;
+                let tree = BaseExport::new(ctx.top, &base, &head, &[]).ok()?;
+                Some((tree, base, base_tree))
+            })
+            .as_ref()?;
+        let limits = crate::steps::limits(ctx, step, &format!("{id}-base")).ok()?;
+        let (base_ran, _) = base_proof::run_in_export(tree, command, &limits).ok()?;
+        let base_exit = complete(&base_ran)?;
+        let base_output = limits
+            .log
+            .as_ref()
+            .and_then(|log| command::read_regular(log).ok())
+            .filter(|bytes| bytes.len() < command::LOG_BYTES)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())?;
+        let on_base = report(command, &base_output, &roots(&tree.path()))?;
+        tests
+            .iter()
+            .all(|test| on_base.contains(test))
+            .then(|| BaseFailureCommand {
+                command: command.to_owned(),
+                exit,
+                base_exit,
+                tests,
+                log: kept_log(output),
+                base_log: kept_log(&base_output),
+            })
+    }
+
+    /// The commands that the core verified, in run order.
+    pub(crate) fn verified(&self) -> usize {
+        self.verified.len()
+    }
+
+    /// Save the record of a check at `step` whose failed commands the core all verified.
+    pub(crate) fn save(self, ctx: &Ctx, step: &str) -> Result<(), PackError> {
+        let Some(Some((_, base, base_tree))) = self.export else {
+            return Err(error("The core has no export of the run base."));
+        };
+        let tree = adlc_evidence::subject(ctx.top, "HEAD", None)
+            .map_err(|e| PackError::new(e.message, e.next))?
+            .git_tree;
+        save(
+            ctx.run_dir,
+            &BaseFailures {
+                schema: adlc_evidence::BASE_FAILURES_SCHEMA.into(),
+                step: step.into(),
+                tree,
+                base,
+                base_tree,
+                commands: self.verified,
+            },
+        )
+    }
+}
+
+fn error(message: impl Into<String>) -> PackError {
+    PackError::new(message, "Call done to run the checks again.")
+}
+
+/// Remove the record, so a later check never reads an earlier one.
+pub fn clear(run_dir: &Path) -> Result<(), PackError> {
+    match std::fs::remove_file(run_dir.join(FILE)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(PackError::new(
+            format!("Cannot remove {FILE}: {e}."),
+            "Make the run folder writable, then call done.",
+        )),
+    }
+}
+
+fn save(run_dir: &Path, record: &BaseFailures) -> Result<(), PackError> {
+    if let Some(problem) = record.shape_problem() {
+        return Err(error(format!(
+            "The base failure record is not valid: {problem}."
+        )));
+    }
+    let bytes = serde_json::to_vec(record).map_err(|e| error(e.to_string()))?;
+    adlc_evidence::write_atomic(&run_dir.join(FILE), &bytes).map_err(|e| {
+        PackError::new(
+            format!("Cannot write {FILE}: {e}."),
+            "Make the run folder writable, then call done.",
+        )
+    })
+}
+
+/// The record of the check at `step` on `tree`, for its statement, or `None` when the last
+/// check saved none for them.
+pub fn statement_record(run_dir: &Path, step: &str, tree: &str) -> Option<BaseFailures> {
+    let bytes = std::fs::read(run_dir.join(FILE)).ok()?;
+    let record: BaseFailures = serde_json::from_slice(&bytes).ok()?;
+    (record.shape_problem().is_none() && record.step == step && record.tree == tree)
+        .then_some(record)
+}
+
+/// The verified base failures of the latest `build` statement after the base boundary,
+/// when that statement failed with them and its evidence matches it.
+pub fn latest_build(top: &Path, run: &str) -> Option<BaseFailures> {
+    let entries = adlc_evidence::checked_chain(top, run).ok()?;
+    let statements: Vec<adlc_evidence::Statement> = entries
+        .iter()
+        .map(|(_, bytes)| serde_json::from_slice(bytes).ok())
+        .collect::<Option<_>>()?;
+    let start = adlc_evidence::after_base_move(
+        statements
+            .iter()
+            .map(|statement| statement.predicate.step.as_str()),
+    );
+    let statement = statements[start..]
+        .iter()
+        .rev()
+        .find(|statement| statement.predicate.step == "build")?;
+    let entry = statement
+        .predicate
+        .evidence
+        .iter()
+        .find(|entry| entry.name == adlc_evidence::BASE_FAILURES_EVIDENCE)?;
+    let bytes = adlc_evidence::read_evidence(top, run, entry).ok()??;
+    let record: BaseFailures = serde_json::from_slice(&bytes).ok()?;
+    record.matches_statement(statement).then_some(record)
+}
+
+/// The record of a mutation baseline that failed only in the verified base failures of the
+/// build of the same tree (contract §6, "Mutation: a baseline that fails on the run base").
+///
+/// The baseline must be the same command as a verified build command, on the tree of that
+/// build, with a complete report whose failed tests and failure lines are each in the build's
+/// record. Any doubt gives `None`.
+pub fn mutation_incomplete(
+    top: &Path,
+    run: &str,
+    command: &str,
+    ran: &Ran,
+) -> Option<BaseFailures> {
+    let exit = complete(ran)?;
+    let build = latest_build(top, run)?;
+    let tree = adlc_evidence::subject(top, "HEAD", None).ok()?.git_tree;
+    if build.tree != tree {
+        return None;
+    }
+    let verified = build.commands.iter().find(|c| c.command == command)?;
+    let tests = report(command, &ran.tail, &roots(top))?;
+    tests
+        .iter()
+        .all(|test| verified.tests.contains(test))
+        .then(|| BaseFailures {
+            schema: adlc_evidence::BASE_FAILURES_SCHEMA.into(),
+            step: "mutation".into(),
+            tree,
+            base: build.base.clone(),
+            base_tree: build.base_tree.clone(),
+            commands: vec![BaseFailureCommand {
+                command: command.to_owned(),
+                exit,
+                base_exit: verified.base_exit,
+                tests,
+                log: kept_log(&ran.tail),
+                base_log: verified.base_log.clone(),
+            }],
+        })
+}
+
+/// Save the record of an incomplete mutation.
+pub(crate) fn save_mutation(run_dir: &Path, record: &BaseFailures) -> Result<(), PackError> {
+    save(run_dir, record)
+}
+
+/// The failed tests of a record, as `` `<target>` `<name>` `` lines, at most `limit`.
+pub fn test_lines(record: &BaseFailures, limit: usize) -> Vec<String> {
+    let mut lines: Vec<String> = record
+        .commands
+        .iter()
+        .flat_map(|command| command.tests.iter())
+        .map(|test| format!("`{}` in `{}`", test.name, test.target))
+        .collect();
+    lines.dedup();
+    let more = lines.len().saturating_sub(limit);
+    lines.truncate(limit);
+    if more > 0 {
+        lines.push(format!("and {more} more"));
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A libtest report of one target with the failed tests `failed`, each with `message`.
+    fn target(target: &str, failed: &[(&str, &str)]) -> String {
+        let mut out = format!("running {} tests\n", failed.len() + 1);
+        out.push_str("test passes ... ok\n");
+        for (name, _) in failed {
+            out.push_str(&format!("test {name} ... FAILED\n"));
+        }
+        out.push_str("\nfailures:\n\n");
+        for (name, message) in failed {
+            out.push_str(&format!(
+                "---- {name} stdout ----\nthread '{name}' (4242) panicked at tests/it/a.rs:12:5:\n{message}\n\n"
+            ));
+        }
+        out.push_str("\nfailures:\n");
+        for (name, _) in failed {
+            out.push_str(&format!("    {name}\n"));
+        }
+        out.push_str(&format!(
+            "\ntest result: FAILED. 1 passed; {} failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\nerror: test failed, to rerun pass `{target}`\n",
+            failed.len()
+        ));
+        out
+    }
+
+    #[test]
+    fn a_report_names_each_failed_test_with_its_failure_lines_or_nothing() {
+        let one = target("-p core --test it", &[("lock::free", "boom")]);
+        let two = format!(
+            "{}{}error: 2 targets failed:\n    `-p core --lib`\n    `-p core --test it`\n",
+            target("-p core --lib", &[("tests::x", "lib")]),
+            target("-p core --test it", &[("lock::free", "boom")]),
+        );
+        let no_block = one.replace("---- lock::free stdout ----\n", "");
+        let other_list = two.replace("    `-p core --lib`\n", "    `-p core --test other`\n");
+        // (case, command, output, expected tests as `target name`)
+        let rows: [(&str, &str, &str, Option<&[&str]>); 7] = [
+            (
+                "a broad command with one package and one target",
+                "cargo test --offline -p core --test it",
+                &one,
+                Some(&["-p core --test it lock::free"]),
+            ),
+            (
+                "a fail-fast command that can skip a target",
+                "cargo test -p core",
+                &one,
+                None,
+            ),
+            (
+                "a fail-fast command over two packages",
+                "cargo test -p core -p shop --test it",
+                &one,
+                None,
+            ),
+            (
+                "a complete no-fail-fast run",
+                "cargo test --no-fail-fast -p core",
+                &two,
+                Some(&["-p core --lib tests::x", "-p core --test it lock::free"]),
+            ),
+            (
+                "a failed test without its output",
+                "cargo test -p core --test it",
+                &no_block,
+                None,
+            ),
+            (
+                "a closing list that names another target",
+                "cargo test --no-fail-fast -p core",
+                &other_list,
+                None,
+            ),
+            ("not cargo", "npm test", &one, None),
+        ];
+        for (case, command, output, expected) in rows {
+            let got = report(command, output, &["/work".into()]).map(|tests| {
+                tests
+                    .iter()
+                    .map(|test| format!("{} {}", test.target, test.name))
+                    .collect::<Vec<_>>()
+            });
+            let expected =
+                expected.map(|names| names.iter().map(|n| n.to_string()).collect::<Vec<_>>());
+            assert_eq!(got, expected, "{case}");
+        }
+        // The failure lines lose the process id and the line numbers, so the same failure on
+        // the base matches, and another message does not.
+        let head = report("cargo test -p core --test it", &one, &[]).unwrap();
+        let same = report(
+            "cargo test -p core --test it",
+            &one.replace("4242", "7").replace(":12:5", ":13:5"),
+            &[],
+        )
+        .unwrap();
+        let other = report(
+            "cargo test -p core --test it",
+            &one.replace("boom", "bang"),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(head, same);
+        assert_ne!(head, other);
+    }
+}

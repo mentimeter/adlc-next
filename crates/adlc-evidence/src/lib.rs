@@ -1,5 +1,6 @@
 //! Statements and content-addressed evidence in git refs (contract 9).
 mod atomic;
+mod base_failures;
 mod base_move;
 mod batch;
 mod chain;
@@ -46,6 +47,10 @@ pub mod visual;
 mod waiver;
 mod write_batch;
 pub use atomic::{sync_dir, write_atomic};
+pub use base_failures::{
+    BASE_FAILURES_EVIDENCE, BASE_FAILURES_LOG_BYTES, BASE_FAILURES_SCHEMA, BaseFailedTest,
+    BaseFailureCommand, BaseFailures, base_failures_log, built_with_base_failures,
+};
 pub use base_move::{
     BASE_MOVE_COMMIT_LIMIT, BASE_MOVE_EVIDENCE, BASE_MOVE_FROZEN_LIMIT, BASE_MOVE_SCHEMA,
     BASE_MOVE_STEP, BaseMoveRecord, FrozenFile, ReplayedCommit, after_base_move,

@@ -192,9 +192,10 @@ fn kept_as_built(dir: &std::path::Path, ids: &[String], checks: &[HeldCheck]) ->
     ids_known && checks_known
 }
 
-/// The open decisions in words: the design changes by id, then the held checks.
-/// `None` when the run leaves none.
-fn decisions_text(ids: &[String], checks: &[HeldCheck]) -> Option<String> {
+/// The open decisions in words: the design changes by id, then the held checks, then the
+/// failed steps whose tests fail the same way on the run base (contract §6, "Tests that fail
+/// the same way on the run base"). `None` when the run leaves none.
+fn decisions_text(ids: &[String], checks: &[HeldCheck], on_base: bool) -> Option<String> {
     let mut parts = Vec::new();
     if !ids.is_empty() {
         parts.push(format!("design changes ({})", ids.join(", ")));
@@ -207,6 +208,12 @@ fn decisions_text(ids: &[String], checks: &[HeldCheck]) -> Option<String> {
     } else if !checks.is_empty() {
         parts.push("Appendix checks that changed after the plan approval".into());
     }
+    if on_base {
+        parts.push(
+            "a failed step whose tests fail the same way on the run base (the ADLC block names them)"
+                .into(),
+        );
+    }
     (!parts.is_empty()).then(|| parts.join(" and "))
 }
 
@@ -214,10 +221,11 @@ fn decisions_text(ids: &[String], checks: &[HeldCheck]) -> Option<String> {
 /// changed checks for the owner (contract §6, "Review: design changes"): `None` when it leaves
 /// none. The `bool` is true when the instruction holds the pull request a draft, and false when
 /// the owner already kept them as built.
-fn decision_sentence(dir: &Path, checks: &[HeldCheck]) -> Option<(String, bool)> {
+fn decision_sentence(dir: &Path, checks: &[HeldCheck], on_base: bool) -> Option<(String, bool)> {
     let ids = crate::review_findings::decision_ids(dir);
-    let what = decisions_text(&ids, checks)?;
-    Some(if kept_as_built(dir, &ids, checks) {
+    let what = decisions_text(&ids, checks, on_base)?;
+    // A failed step is never kept as built: the gate stays red until a fix reaches the change.
+    Some(if !on_base && kept_as_built(dir, &ids, checks) {
         (
             format!(
                 " Do not change the draft state of the pull request: the owner marked it ready to keep the {what} as built."
@@ -243,10 +251,11 @@ pub(crate) fn instruction(
     draft: bool,
     evidence: &[String],
     checks: &[HeldCheck],
+    on_base: bool,
 ) -> String {
     // A design change or a changed check for the owner keeps the pull request a draft. When the
     // owner kept them as built, the instruction leaves the draft state as it is.
-    let decisions = decision_sentence(dir, checks);
+    let decisions = decision_sentence(dir, checks, on_base);
     let draft = match &decisions {
         Some((_, true)) => Some(true),
         Some((_, false)) => None,
@@ -1181,9 +1190,12 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
         // only when it was ready at the last feedback round and that round knew every one.
         let checks = crate::build_steps::held_checks(ctx);
         let ids = crate::review_findings::decision_ids(ctx.state_dir);
+        // A failed step whose tests fail the same way on the run base holds the draft too
+        // (contract §6, "Tests that fail the same way on the run base").
+        let on_base = !crate::statements::current_base_failures(ctx.top, ctx.run).is_empty();
         if !pr.draft
-            && let Some(what) = decisions_text(&ids, &checks)
-            && !kept_as_built(ctx.state_dir, &ids, &checks)
+            && let Some(what) = decisions_text(&ids, &checks, on_base)
+            && (on_base || !kept_as_built(ctx.state_dir, &ids, &checks))
         {
             return Ok(not_ready(
                 format!(
@@ -1863,7 +1875,7 @@ mod tests {
     fn instruction_names_the_unfixed_review_findings_that_the_core_adds() {
         let dir = crate::testutil::temp_dir("pull-request-findings");
         assert_eq!(
-            instruction(&dir, "Open it.".into(), false, &[], &[]),
+            instruction(&dir, "Open it.".into(), false, &[], &[], false),
             "Open it."
         );
         // An Appendix check that changed after the plan approval keeps the pull request a draft.
@@ -1877,7 +1889,8 @@ mod tests {
                 "Run `gh pr create --head x`.".into(),
                 false,
                 &[],
-                &checks
+                &checks,
+                false,
             ),
             "Run `gh pr create --draft --head x`. The core lists the Appendix checks that changed after the plan approval in the description, in the section \"ADLC: needs your decision\". Do not write that section or list the checks yourself. The length rules skip it. Keep the pull request a draft, whatever the owner's pullRequest.draft setting: the run leaves Appendix checks that changed after the plan approval for the owner to decide. Never run `gh pr ready`; the owner marks it ready."
         );
@@ -1896,7 +1909,7 @@ mod tests {
             ],
         );
         assert_eq!(
-            instruction(&dir, "Open it.".into(), false, &[], &[]),
+            instruction(&dir, "Open it.".into(), false, &[], &[], false),
             "Open it. The core adds the review findings that the run did not fix (R2, R1) to the description, in the section \"ADLC\". The run report lists the disputed findings. When the core cannot publish the report, it adds them in the section \"ADLC: disputed\". Do not write those sections or list the findings yourself. The length rules skip them."
         );
         // A design change for the owner keeps the pull request a draft, whatever the setting.
@@ -1912,7 +1925,14 @@ mod tests {
             )],
         );
         assert_eq!(
-            instruction(&dir, "Run `gh pr create --head x`.".into(), false, &[], &[]),
+            instruction(
+                &dir,
+                "Run `gh pr create --head x`.".into(),
+                false,
+                &[],
+                &[],
+                false
+            ),
             "Run `gh pr create --draft --head x`. The core adds the review findings that the run did not fix (R1) to the description, in the sections \"ADLC: needs your decision\" and \"ADLC\". Do not write those sections or list the findings yourself. The length rules skip them. Keep the pull request a draft, whatever the owner's pullRequest.draft setting: the run leaves design changes (R1) for the owner to decide. Never run `gh pr ready`; the owner marks it ready."
         );
         // The owner kept the design change as built: the pull request was ready at the last
@@ -1926,7 +1946,14 @@ mod tests {
         )
         .unwrap();
         let kept = " Do not change the draft state of the pull request: the owner marked it ready to keep the design changes (R1) as built.";
-        let text = instruction(&dir, "Run `gh pr create --head x`.".into(), true, &[], &[]);
+        let text = instruction(
+            &dir,
+            "Run `gh pr create --head x`.".into(),
+            true,
+            &[],
+            &[],
+            false,
+        );
         assert!(text.starts_with("Run `gh pr create --head x`."), "{text}");
         assert!(text.ends_with(kept), "{text}");
         std::fs::write(
@@ -1937,7 +1964,7 @@ mod tests {
         )
         .unwrap();
         for setting in [true, false] {
-            let text = instruction(&dir, "Open it.".into(), setting, &[], &[]);
+            let text = instruction(&dir, "Open it.".into(), setting, &[], &[], false);
             assert!(text.contains("--body-file <body file>`. Never"), "{text}");
             assert!(text.ends_with(kept), "{text}");
         }
@@ -1953,7 +1980,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            instruction(&dir, "Open it.".into(), false, &[], &[]),
+            instruction(&dir, "Open it.".into(), false, &[], &[], false),
             "Open it. In the description, add a section that lists each of these surviving mutants, which the run explained and did not kill with a test: 1. `src/a.rs:4` (`<` to `<=`): The bound is never equal."
         );
     }
@@ -2096,7 +2123,14 @@ mod tests {
             assert_eq!(got, expected, "{name}: {outcome:?}");
             // The instruction reads the personal settings file, which tests leave unset.
             if setting.is_none() {
-                let text = instruction(&pull.dir, "Write the description.".into(), false, &[], &[]);
+                let text = instruction(
+                    &pull.dir,
+                    "Write the description.".into(),
+                    false,
+                    &[],
+                    &[],
+                    false,
+                );
                 assert_eq!(
                     text == KEPT_DESCRIPTION,
                     expected == "pass",

@@ -931,6 +931,9 @@ fn baseline(
 pub(crate) struct BaselineRun<'a> {
     pub run_dir: &'a Path,
     pub tests: Vec<String>,
+    /// The run id of a run step, whose build statement can hold verified base failures. The
+    /// one-off mutation of `conformance mutate` has none.
+    pub run: Option<&'a str>,
 }
 
 /// The failed-test line of the first pack that has one, when each command that can print it
@@ -1059,6 +1062,25 @@ fn baseline_watched(
         Exit::Code(0) => {}
         Exit::TimedOut => return Err(budget_cut()),
         _ => {
+            // A baseline that fails only in the verified base failures of the build of the
+            // same tree leaves mutation incomplete (contract §6, "Mutation: a baseline that
+            // fails on the run base"). No mutant runs on a red baseline.
+            if let Some(run) = run
+                && let Some(ticket) = run.run
+                && let Some(record) =
+                    crate::base_failures::mutation_incomplete(top, ticket, command, &ran)
+            {
+                crate::base_failures::save_mutation(run.run_dir, &record)?;
+                crate::trace::cause(crate::base_failures::MUTATION_CAUSE);
+                let tests = crate::base_failures::test_lines(&record, 10).join(", ");
+                return Err(PackError::new(
+                    format!(
+                        "The test command `{command}` fails without mutants, only in tests that fail the same way on the run base: {tests}. Mutation cannot tell which mutants the tests kill, so it is incomplete."
+                    ),
+                    "Do not change code or those tests for this. The run records mutation as incomplete and goes on.",
+                )
+                .with_cause(crate::base_failures::MUTATION_CAUSE));
+            }
             let mut message = "The test command fails without mutants.".to_owned();
             // Only named failed tests can point at the new test files.
             let names = crate::failed_tests::names(&ran.tail);
@@ -1143,6 +1165,7 @@ fn run_classic(
         Some(&BaselineRun {
             run_dir: ctx.run_dir,
             tests: run_files(watched, before),
+            run: Some(ctx.run),
         }),
     )?;
     baseline.took =
@@ -1490,6 +1513,7 @@ pub fn mutate_reply(input: &Value) -> Value {
                     .iter()
                     .filter_map(|entry| entry["file"].as_str().map(str::to_owned))
                     .collect(),
+                run: None,
             }),
             _ => {
                 return Err(error(

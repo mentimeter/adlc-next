@@ -86,6 +86,65 @@ fn mutation_tool_error_for(
     .then_some(error)
 }
 
+/// The verified base failures of the latest `build` and the latest `mutation` statements after
+/// the current base boundary, in that order, when such a statement failed with them and its
+/// evidence is readable and matches it (contract §6, "Tests that fail the same way on the run
+/// base"). A later result of the step replaces its record.
+pub(crate) fn current_base_failures(top: &Path, run: &str) -> Vec<adlc_evidence::BaseFailures> {
+    let Ok(entries) = adlc_evidence::checked_chain(top, run) else {
+        return Vec::new();
+    };
+    let Some(statements) = entries
+        .iter()
+        .map(|(_, bytes)| serde_json::from_slice::<Statement>(bytes).ok())
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Vec::new();
+    };
+    let start = adlc_evidence::after_base_move(
+        statements
+            .iter()
+            .map(|statement| statement.predicate.step.as_str()),
+    );
+    ["build", "mutation"]
+        .into_iter()
+        .filter_map(|step| {
+            let statement = statements[start..]
+                .iter()
+                .rev()
+                .find(|statement| statement.predicate.step == step)?;
+            let entry = statement
+                .predicate
+                .evidence
+                .iter()
+                .find(|entry| entry.name == adlc_evidence::BASE_FAILURES_EVIDENCE)?;
+            let bytes = crate::signals::step_evidence_bytes(top, run, entry).ok()?;
+            let record: adlc_evidence::BaseFailures = serde_json::from_slice(&bytes).ok()?;
+            record.matches_statement(statement).then_some(record)
+        })
+        .collect()
+}
+
+/// The ADLC block lines of [`current_base_failures`], one for each failed step.
+pub(crate) fn base_failure_lines(top: &Path, run: &str) -> Vec<String> {
+    current_base_failures(top, run)
+        .iter()
+        .map(|record| {
+            let tests = adlc_packs::base_failures::test_lines(record, 10).join(", ");
+            let base = record.base.get(..7).unwrap_or(&record.base);
+            if record.step == "mutation" {
+                format!(
+                    "⚠️ Mutation did not complete: its test command fails without mutants, only in tests that fail the same way on the run base `{base}`: {tests}."
+                )
+            } else {
+                format!(
+                    "⚠️ Build failed, only in tests that fail the same way on the run base `{base}`: {tests}. The core ran the same command there and compared the failures. The gate stays red until a fix on the base branch reaches this change."
+                )
+            }
+        })
+        .collect()
+}
+
 /// The latest mutation result after the current base boundary, when mutation was off for it
 /// and its bounded evidence is readable and matches the statement (§6, "Mutation: off").
 pub(crate) fn current_mutation_off(top: &Path, run: &str) -> Option<adlc_evidence::MutationOff> {
@@ -1513,10 +1572,25 @@ pub(crate) fn record_mutation_tool_error(
     )
 }
 
+/// Record a `fail` statement of `build` or `mutation` whose check failed only in tests that
+/// fail the same way on the run base (contract §6, "Tests that fail the same way on the run
+/// base"). The check's record must name the step and the checked tree.
+pub(crate) fn record_failed_on_base(
+    repo: &Repo,
+    st: &RunState,
+    step: &str,
+    table: &StepTable,
+    proof: Option<&CleanHead<'_>>,
+    mode: Option<&crate::eval::EvalMode>,
+) -> Result<Recorded, Refusal> {
+    record_inner(repo, st, step, table, proof, mode, MutationRecord::OnBase)
+}
+
 enum MutationRecord<'a> {
     None,
     Totals(&'a Value),
     ToolError(&'a adlc_evidence::MutationToolError),
+    OnBase,
 }
 
 fn record_inner(
@@ -1528,8 +1602,9 @@ fn record_inner(
     mode: Option<&crate::eval::EvalMode>,
     mutation: MutationRecord<'_>,
 ) -> Result<Recorded, Refusal> {
+    let on_base = matches!(mutation, MutationRecord::OnBase);
     let (mutation, tool_error) = match mutation {
-        MutationRecord::None => (None, None),
+        MutationRecord::None | MutationRecord::OnBase => (None, None),
         MutationRecord::Totals(totals) => (Some(totals), None),
         MutationRecord::ToolError(error) => (None, Some(error)),
     };
@@ -1688,6 +1763,28 @@ fn record_inner(
             reason: error.reason.clone(),
         };
     }
+    // The check failed, only in tests that fail the same way on the run base. The statement
+    // records the failure; it never passes.
+    let on_base = if on_base {
+        let record = adlc_packs::base_failures::statement_record(
+            &state::run_dir(&repo.common_dir, &st.run),
+            step,
+            &digest.git_tree,
+        )
+        .ok_or_else(|| {
+            Refusal::new(
+                "evidence",
+                format!(
+                    "The record of the tests that fail on the run base does not match step `{step}` and the checked tree."
+                ),
+                format!("Call done to run {step} again."),
+            )
+        })?;
+        result = StepResult::Fail;
+        Some(record)
+    } else {
+        None
+    };
     // A mutation check that found code using a changed test file did not run (§6).
     if step == "mutation"
         && let Some(reason) = mutation.and_then(|totals| totals["notRun"].as_str())
@@ -1799,6 +1896,22 @@ fn record_inner(
             adlc_evidence::MUTATION_TOOL_ERROR_EVIDENCE,
             &bytes,
         )?);
+    }
+    if let Some(record) = &on_base {
+        let bytes = serde_json::to_vec(record).map_err(|error| {
+            Refusal::new(
+                "evidence",
+                format!("Cannot encode the base failure record: {error}."),
+                format!("Call done to run {step} again."),
+            )
+        })?;
+        evidence.push(structured_evidence(
+            &repo.top,
+            &st.run,
+            adlc_evidence::BASE_FAILURES_EVIDENCE,
+            &bytes,
+        )?);
+        notices.push(on_base_notice(step, record));
     }
     if let (Some(source), Some(totals)) = (&off, mutation) {
         let record = adlc_evidence::MutationOff {
@@ -2072,6 +2185,20 @@ fn record_inner(
         related_tests,
         review_pending,
     })
+}
+
+/// The notice of a step that failed only in tests that fail the same way on the run base.
+pub(crate) fn on_base_notice(step: &str, record: &adlc_evidence::BaseFailures) -> String {
+    let tests = adlc_packs::base_failures::test_lines(record, 10).join(", ");
+    let what = if step == "mutation" {
+        "Mutation is incomplete: its test command fails without mutants"
+    } else {
+        "Step `build` failed"
+    };
+    format!(
+        "{what}, only in tests that fail the same way on the run base `{}`: {tests}. The core ran the same command there and compared the failures. The run goes on and records `{step}` as failed, so the gate stays red and the pull request stays a draft. Fix those tests on the base branch in a separate pull request.",
+        record.base
+    )
 }
 
 /// A local certificate lets a retry skip recording the step again and reach

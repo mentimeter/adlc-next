@@ -411,6 +411,18 @@ pub fn check_statements(
                 "mutation-tool-error requires one reference on the matching not-run mutation statement without passing mutation evidence",
             ));
         }
+        if st
+            .predicate
+            .evidence
+            .iter()
+            .any(|entry| entry.name == crate::BASE_FAILURES_EVIDENCE)
+            && !crate::base_failures::valid_reference(&st)
+        {
+            return Err(invalid(
+                "bad-result",
+                "base-test-failures requires one reference on a failing build or mutation statement",
+            ));
+        }
         if st.predicate.step == crate::WAIVER_STEP {
             let binds = crate::waived(&st.predicate.evidence).is_some_and(|(step, digest)| {
                 not_run.iter().any(|(s, d)| s == step && d == digest)

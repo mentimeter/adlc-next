@@ -4336,6 +4336,106 @@ fn a_build_that_fails_only_in_tests_that_failed_at_test_first_goes_to_the_owner(
     }
 }
 
+/// A broad Cargo command whose fake `cargo`, committed at the run base, fails `lock::free` in
+/// target `-p shipping --test passing` with the text of `fail.txt`, and passes without it.
+#[cfg(unix)]
+const BASE_FAILURE_CARGO: &str = r#"#!/bin/sh
+[ -f fail.txt ] || { printf '%s\n' 'running 1 test' 'test lock::free ... ok' '' 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s'; exit 0; }
+printf '%s\n' 'running 2 tests' 'test lock::held ... ok' 'test lock::free ... FAILED' '' 'failures:' '' '---- lock::free stdout ----' "thread 'lock::free' ($$) panicked at tests/passing.rs:3:5:" "$(cat fail.txt)" '' '' 'failures:' '    lock::free' '' 'test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s' '' 'error: test failed, to rerun pass `-p shipping --test passing`'
+exit 101
+"#;
+
+#[cfg(unix)]
+#[test]
+fn a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_recorded() {
+    // (case, fail.txt at the base, the change's files, whether the failure is verified)
+    type Row<'a> = (&'a str, Option<&'a str>, &'a [(&'a str, &'a str)], bool);
+    let rows: [Row; 4] = [
+        (
+            "the same failure on the base",
+            Some("boom"),
+            &[("src/flaky.rs", "// Synthetic change.\n")],
+            true,
+        ),
+        (
+            "another failure on the base",
+            Some("boom"),
+            &[("fail.txt", "bang\n")],
+            false,
+        ),
+        ("a base that passes", None, &[("fail.txt", "boom\n")], false),
+        (
+            "a test that the change edits",
+            Some("boom"),
+            &[("tests/passing.rs", "// Synthetic change.\n")],
+            false,
+        ),
+    ];
+    let command = "./cargo test --offline -p shipping --test passing";
+    for (name, base, change, verified) in rows {
+        let s = Scenario::new(
+            &format!("on-base-{}", name.replace(' ', "-")),
+            false,
+            command,
+        );
+        evidence_repo::write_executable(&s.top.join("cargo"), BASE_FAILURE_CARGO, 0o755);
+        if let Some(text) = base {
+            std::fs::write(s.top.join("fail.txt"), format!("{text}\n")).unwrap();
+        }
+        support::commit(&s.top);
+        changes::record_base(&s.top, &s.state).unwrap();
+        for (path, text) in change {
+            std::fs::write(s.top.join(path), text).unwrap();
+        }
+        support::commit(&s.top);
+        assert_eq!(
+            steps::prepare_without_test_first(&s.ctx()),
+            Verdict::Pass,
+            "{name}"
+        );
+        let (verdict, trace) = adlc_packs::trace::recording(|| steps::build(&s.ctx()));
+        let Verdict::NotReady { message, next } = verdict else {
+            panic!("{name}: the check still fails, got {verdict:?}");
+        };
+        assert_eq!(
+            trace
+                .causes
+                .contains(&adlc_packs::base_failures::BUILD_CAUSE),
+            verified,
+            "{name}: {:?}",
+            trace.causes
+        );
+        assert_eq!(
+            message.contains("also fails the same way on the run base"),
+            verified,
+            "{name}: {message}"
+        );
+        assert_eq!(
+            next.contains("fail the same way on the run base"),
+            verified,
+            "{name}: {next}"
+        );
+        let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+        let record = adlc_packs::base_failures::statement_record(&s.state, "build", &tree);
+        assert_eq!(record.is_some(), verified, "{name}");
+        if let Some(record) = record {
+            let [command_record] = record.commands.as_slice() else {
+                panic!("{name}: one command: {record:?}");
+            };
+            assert_eq!(command_record.command, command);
+            let tests: Vec<_> = command_record
+                .tests
+                .iter()
+                .map(|test| (test.target.as_str(), test.name.as_str()))
+                .collect();
+            assert_eq!(tests, [("-p shipping --test passing", "lock::free")]);
+            assert_eq!(record.base, support::git(&s.top, &["rev-parse", "HEAD~1"]));
+            // The tree was built and its tests ran, so mutation can read it.
+            assert!(s.state.join("built.json").exists(), "{name}");
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_failed_unit_test_outside_the_change_that_passes_alone_is_a_flaky_pass_by_name() {

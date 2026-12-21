@@ -3319,7 +3319,11 @@ fn checked_tree(
     {
         let statement: adlc_evidence::Statement =
             serde_json::from_slice(&bytes).map_err(failure)?;
-        if statement.predicate.result != adlc_evidence::StepResult::Pass {
+        // A build that failed only in tests that fail the same way on the run base checked
+        // its tree too (contract §6, "Tests that fail the same way on the run base").
+        if statement.predicate.result != adlc_evidence::StepResult::Pass
+            && !adlc_evidence::built_with_base_failures(&statement)
+        {
             continue;
         }
         let step = statement.predicate.step.as_str();
@@ -4064,7 +4068,8 @@ pub(crate) fn after_with_eval(
             Outcome::Ask { .. }
             | Outcome::Continue
             | Outcome::PullRequestHeld
-            | Outcome::MutationToolError(_) => {
+            | Outcome::MutationToolError(_)
+            | Outcome::FailedOnBase { .. } => {
                 return Err(Refusal::new(
                     "not-ready",
                     "The build preparation needs a decision.",

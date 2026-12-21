@@ -754,12 +754,26 @@ fn check_build_mode(
                 st.open,
             ))
         });
-        match scheduled_full {
+        let outcome = match scheduled_full {
             Ok(true) => pack_outcome(after_review(pack)),
             Ok(false) => pack_outcome(scoped(pack)),
             Err(refusal) => Outcome::Refused(refusal),
-        }
+        };
+        on_base(step, outcome, adlc_packs::base_failures::BUILD_CAUSE)
     })
+}
+
+/// A refusal of `step` whose only failures the pack verified on the run base becomes
+/// [`Outcome::FailedOnBase`] (contract §6, "Tests that fail the same way on the run base").
+fn on_base(step: &str, outcome: Outcome, cause: &str) -> Outcome {
+    match outcome {
+        Outcome::NotReady { message, next }
+            if matches!(step, "build" | "mutation") && adlc_packs::trace::noted(cause) =>
+        {
+            Outcome::FailedOnBase { message, next }
+        }
+        other => other,
+    }
 }
 pub fn record_minimal(ctx: &CheckCtx) -> Outcome {
     check(ctx, "minimal", steps::record_minimal)
@@ -796,7 +810,11 @@ fn mutation(ctx: &CheckCtx) -> Outcome {
             Ok(adlc_packs::mutation::MutationOutcome::ToolError(error)) => {
                 Outcome::MutationToolError(error)
             }
-            Err(verdict) => pack_outcome(verdict),
+            Err(verdict) => on_base(
+                "mutation",
+                pack_outcome(verdict),
+                adlc_packs::base_failures::MUTATION_CAUSE,
+            ),
         },
     )
 }
@@ -1441,7 +1459,11 @@ fn statement_state(ctx: &CheckCtx, pack: &mut Ctx) -> Result<Option<String>, Out
                 message: format!("Cannot read the run's statement: {error}."),
                 next: "Restore the original certificate ref, then call done again.".into(),
             })?;
-        if statement.predicate.result != adlc_evidence::StepResult::Pass {
+        // A build that failed only in tests that fail the same way on the run base built and
+        // tested its tree too (contract §6, "Tests that fail the same way on the run base").
+        // The chain check allows that record only on a failed build or mutation.
+        let failed_on_base = adlc_evidence::built_with_base_failures(&statement);
+        if statement.predicate.result != adlc_evidence::StepResult::Pass && !failed_on_base {
             continue;
         }
         let digest = &statement.subject[0].digest;

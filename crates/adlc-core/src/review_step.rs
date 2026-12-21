@@ -396,17 +396,36 @@ pub(crate) fn advance(
             }),
         )
         .map_err(|e| format!("Cannot log the review test commands: {e}. Make the run folder writable, then call done."))?;
-        adlc_packs::steps::review_tests(
+        match adlc_packs::steps::review_tests(
             &crate::build_steps::pack_context(ctx),
             kind.id(),
             &selected.commands,
-        )
-        .map_err(|e| {
-            format!(
-                "{} Fix the code or test setup without editing .adlc/config.json, spec.md or ticket.json, commit the fix, then call done.",
-                adlc_review::scrub::evidence_text(&e.message)
-            )
-        })
+        ) {
+            // The fix did not cause these failures: each failed test fails the same way on
+            // the run base. The fix goes on, and build after review records the failure
+            // (contract §6, "Tests that fail the same way on the run base"). A run without
+            // build has no later check to record it, so it keeps the usual failure.
+            Err(e)
+                if run_config.is_some()
+                    && e.cause == Some(adlc_packs::base_failures::REVIEW_CAUSE) =>
+            {
+                crate::state::append_log(
+                    ctx.state_dir,
+                    &serde_json::json!({
+                        "event":"review-tests-failed-on-base", "ts":crate::engine::now_millis(),
+                        "step":kind.id(), "round":round,
+                        "message":adlc_review::scrub::evidence_text(&e.message),
+                    }),
+                )
+                .map_err(|e| format!("Cannot log the review test failure: {e}. Make the run folder writable, then call done."))
+            }
+            result => result.map_err(|e| {
+                format!(
+                    "{} Fix the code or test setup without editing .adlc/config.json, spec.md or ticket.json, commit the fix, then call done.",
+                    adlc_review::scrub::evidence_text(&e.message)
+                )
+            }),
+        }
     };
     step::advance_with_dispatch_proof(
         review,

@@ -1,5 +1,6 @@
 //! Language packs and core-driven build checks.
 
+pub mod base_failures;
 pub mod base_proof;
 pub mod changes;
 mod check_files;
