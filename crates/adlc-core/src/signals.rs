@@ -2904,15 +2904,21 @@ pub(crate) const RESOLUTION_STEPS: [&str; 5] = [
 ];
 
 /// Schedules a resolution round after a finished run, as [`schedule_feedback_round`] does, with
-/// only the steps of [`RESOLUTION_STEPS`] and the tail.
+/// only the steps of [`RESOLUTION_STEPS`], `measure` and the tail.
 pub(crate) fn schedule_resolution_round(
     repo: &Repo,
     st: &mut RunState,
     table: &StepTable,
 ) -> Result<Vec<String>, Refusal> {
-    schedule_round(repo, st, table, |id| {
-        RESOLUTION_STEPS.contains(&id) || adlc_signals::steps::TAIL.contains(&id)
-    })
+    schedule_round(repo, st, table, resolution_keeps)
+}
+
+/// Whether a resolution round may hold the step `id`. `measure` is in the round when the run's
+/// schedule held it, because a resolution changes the tree that the measurement covered.
+pub(crate) fn resolution_keeps(id: &str) -> bool {
+    RESOLUTION_STEPS.contains(&id)
+        || id == crate::measure_step::STEP
+        || adlc_signals::steps::TAIL.contains(&id)
 }
 
 fn schedule_round(

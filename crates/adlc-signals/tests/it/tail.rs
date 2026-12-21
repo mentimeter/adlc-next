@@ -109,3 +109,94 @@ fn a_feedback_round_keeps_its_queued_pull_request_tail() {
     assert!(steps::may_recur("pull-request"));
     assert!(!steps::may_recur("plan"));
 }
+
+#[test]
+fn a_measure_practice_adds_its_step_and_each_rebuild_runs_it_again() {
+    let owned = |ids: &[&str]| ids.iter().map(|id| (*id).to_string()).collect::<Vec<_>>();
+    let practice = |measure: bool| {
+        let mut set = SignalSet::default();
+        set.merge_practice([adlc_signals::PracticeSignal::new(
+            "repository/sample/proof",
+            Source::Diff,
+            "a path",
+        )
+        .unwrap()
+        .measured(measure)]);
+        set
+    };
+    let all = steps::ORDER
+        .iter()
+        .copied()
+        .chain(["pull-request"])
+        .collect::<Vec<_>>();
+    // A practice without `measure` adds no step. One with it adds `measure` before the tail.
+    assert!(
+        !steps::derive(&practice(false), &all)
+            .steps
+            .contains(&"measure".into())
+    );
+    let derived = steps::derive(&practice(true), &all).steps;
+    assert_eq!(
+        derived.iter().rev().take(2).collect::<Vec<_>>(),
+        ["pull-request", "measure"]
+    );
+    // The signals fixture table has no `measure`: the step is a `not-run` entry, never a hole.
+    let lacking = steps::derive(&practice(true), &["minimal", "pull-request"]);
+    assert_eq!(lacking.not_run.len(), 1);
+    assert_eq!(lacking.not_run[0].step, "measure");
+    // (recorded, open step, derived, force build, expected schedule)
+    let derived = owned(&[
+        "plan",
+        "build",
+        "static-checks",
+        "review",
+        "measure",
+        "pull-request",
+    ]);
+    let rows: &[(&[&str], usize, bool, &[&str])] = &[
+        // The step is queued behind the checks, so it runs after them.
+        (
+            &["plan", "build", "static-checks", "review", "pull-request"],
+            2,
+            false,
+            &[
+                "plan",
+                "build",
+                "static-checks",
+                "review",
+                "measure",
+                "pull-request",
+            ],
+        ),
+        // A rebuild after the step passed queues every check again, the step included.
+        (
+            &[
+                "plan",
+                "build",
+                "static-checks",
+                "review",
+                "measure",
+                "pull-request",
+            ],
+            5,
+            true,
+            &[
+                "plan",
+                "build",
+                "static-checks",
+                "review",
+                "measure",
+                "pull-request",
+                "build",
+                "static-checks",
+                "review",
+                "measure",
+            ],
+        ),
+    ];
+    for (recorded, open, force, expect) in rows {
+        let got = steps::reschedule_with_build(&owned(recorded), *open, &derived, *force);
+        assert_eq!(got, owned(expect), "{recorded:?} at {open}");
+    }
+    assert!(steps::may_recur("measure"));
+}

@@ -39,6 +39,7 @@ fn step_name(step: &str) -> Option<&'static str> {
         "mutation" => Some("mutation checks"),
         "review" => Some("review"),
         "second-opinion" => Some("a second opinion"),
+        "measure" => Some("a measurement"),
         _ => None,
     }
 }

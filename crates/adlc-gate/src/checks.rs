@@ -21,7 +21,7 @@ const CHECKED_STEPS: &[&str] = &[
 // Statements the gate accepts but never requires. `advisory-check` needs the
 // network, so the gate does not repeat it; the core records it when it did not run.
 // `visual-check` belongs to an opt-in pack, and its finding goes to the owner, not the gate.
-const RECORDED_ONLY: &[&str] = &["advisory-check", VISUAL_CHECK];
+const RECORDED_ONLY: &[&str] = &["advisory-check", VISUAL_CHECK, "measure"];
 const VISUAL_CHECK: &str = "visual-check";
 /// The statements that the chain must hold: the steps that the signals derive, plus the checked
 /// steps that the ticket records. A run whose ticket records `build` planned, so it never needs a
@@ -523,6 +523,7 @@ fn bounded_history_step(step: &str) -> bool {
             | "mutation"
             | "review"
             | "second-opinion"
+            | "measure"
             | "certificate"
     )
 }
@@ -715,7 +716,7 @@ pub(crate) fn check(
                 reason: "Recorded signal".into(),
             }]);
         } else if adlc_signals::is_practice_id(name) {
-            // A practice signal adds no step on its own. The base pack decides what it means.
+            // A practice signal adds no step that the gate requires. The base pack decides what it means.
         } else {
             findings.push(format!(
                 "Unknown recorded signal {}; upgrade the gate before certifying.",

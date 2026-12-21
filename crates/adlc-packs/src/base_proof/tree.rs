@@ -35,7 +35,7 @@ pub(crate) fn resolve(top: &Path, commit: &str) -> Result<String, PackError> {
     )?;
     Ok(String::from_utf8_lossy(&out).trim().into())
 }
-struct Temp(PathBuf);
+pub(crate) struct Temp(pub(crate) PathBuf);
 fn private_dir(path: &Path) -> Result<(), PackError> {
     let builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
@@ -50,7 +50,7 @@ fn private_dir(path: &Path) -> Result<(), PackError> {
         .map_err(|e| error(format!("Cannot create the base-proof folder: {e}.")))
 }
 impl Temp {
-    fn new() -> Result<Self, PackError> {
+    pub(crate) fn new() -> Result<Self, PackError> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         // scratch: allow, production code; Drop removes this folder.
         let path = std::env::temp_dir().join(format!(
@@ -528,7 +528,7 @@ impl Tree {
             .ok_or_else(|| error("Missing base-proof blob; fetch the missing objects, then retry."))
     }
     /// A self-editing command cannot change what Run B is proving against.
-    pub(super) fn verify_tree(&self, tests: &[String], overlaid: bool) -> Result<(), PackError> {
+    pub(crate) fn verify_tree(&self, tests: &[String], overlaid: bool) -> Result<(), PackError> {
         let mut expected: BTreeMap<_, _> = self.base.iter().collect();
         if overlaid {
             for path in tests {
@@ -610,7 +610,7 @@ impl Tree {
         }
         Ok(())
     }
-    pub(super) fn overlay(&self, paths: &[String]) -> Result<(), PackError> {
+    pub(crate) fn overlay(&self, paths: &[String]) -> Result<(), PackError> {
         self.validate_tests(paths)?;
         for path in paths {
             if let Some(entry) = self.head.get(path) {

@@ -109,7 +109,43 @@ pub struct ExternalPack {
 pub struct Practice {
     pub id: String,
     pub when: When,
+    /// Where the proof files live. Only a practice with `measure` may have it.
+    pub files: Option<Files>,
+    pub measure: Option<Measure>,
 }
+
+/// The proof files of a practice (contract §11.2, "Practices", `files`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Files {
+    /// Globs of the files that hold the proof.
+    pub paths: Vec<String>,
+    /// Globs of the files that wire proof files together. They may change freely.
+    pub registries: Vec<String>,
+}
+
+/// One `measure.targets` entry: a changed path that matches `paths` adds the `run` targets.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TargetEntry {
+    pub paths: Vec<String>,
+    pub run: Vec<String>,
+}
+
+/// The measurement of a practice (contract §11.2, "Practices", `measure`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Measure {
+    /// The command line. The core runs it without a shell.
+    pub command: String,
+    pub rules: adlc_evidence::measure::Rules,
+    pub targets: Vec<TargetEntry>,
+    pub timeout_seconds: u64,
+}
+
+/// The time limit of one measurement command run, when the pack names none.
+pub const MEASURE_TIMEOUT_SECONDS: u64 = 600;
+/// The range of `measure.timeoutSeconds`.
+pub const MEASURE_TIMEOUT_RANGE: std::ops::RangeInclusive<u64> = 60..=3600;
+/// The most `measure.targets` entries, and the most `run` targets in one entry.
+pub const MAX_MEASURE_ENTRIES: usize = 32;
 
 /// The rules that raise a practice's signal.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -453,7 +489,173 @@ fn version_valid(version: &str) -> bool {
 }
 
 /// The keys of a practice that a later version of the pack schema reads.
-const LATER_PRACTICE_KEYS: [&str; 4] = ["plan", "files", "measure", "review"];
+const LATER_PRACTICE_KEYS: [&str; 2] = ["plan", "review"];
+
+fn later(id: &str, key: &str) -> String {
+    format!(
+        "Practice `{id}` has the key `{key}`, which this version of adlc-next cannot read. Remove it, or update adlc-next."
+    )
+}
+
+fn parse_files(id: &str, value: &Value) -> Result<Files, String> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| format!("Practice `{id}` files must be an object."))?;
+    if let Some(key) = object.keys().find(|key| key.as_str() == "inventory") {
+        return Err(later(id, &format!("files.{key}")));
+    }
+    only_keys(
+        object,
+        &["paths", "registries"],
+        &format!("practices[{id}].files."),
+    )?;
+    let what = |key: &str| format!("Practice `{id}` files.{key}");
+    let paths = glob_list(object.get("paths"), &what("paths"))?;
+    let registries = glob_list(object.get("registries"), &what("registries"))?;
+    if paths.is_empty() && registries.is_empty() {
+        return Err(format!(
+            "Practice `{id}` files needs paths or registries. Add one, or remove files."
+        ));
+    }
+    Ok(Files { paths, registries })
+}
+
+/// A `measure.command` list as one command line that `command::run` reads word by word.
+fn command_line(id: &str, value: Option<&Value>) -> Result<String, String> {
+    let fault = || {
+        format!(
+            "Practice `{id}` measure.command must be a list of 1 to 16 words. Each word is 1 to 200 characters on one line, without `'`."
+        )
+    };
+    let list = value
+        .and_then(Value::as_array)
+        .filter(|list| !list.is_empty() && list.len() <= 16)
+        .ok_or_else(fault)?;
+    let mut line = Vec::new();
+    for item in list {
+        let word = item.as_str().ok_or_else(fault)?;
+        if word.is_empty()
+            || word.chars().count() > 200
+            || word.chars().any(|c| c.is_control() || c == '\'')
+        {
+            return Err(fault());
+        }
+        line.push(if word.contains(' ') {
+            format!("'{word}'")
+        } else {
+            word.to_owned()
+        });
+    }
+    Ok(line.join(" "))
+}
+
+fn parse_measure(id: &str, value: &Value) -> Result<Measure, String> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| format!("Practice `{id}` measure must be an object."))?;
+    for key in ["gate", "report", "mode", "plan"] {
+        if object.contains_key(key) {
+            return Err(later(id, &format!("measure.{key}")));
+        }
+    }
+    only_keys(
+        object,
+        &[
+            "at",
+            "command",
+            "base",
+            "targets",
+            "groupBy",
+            "thresholds",
+            "trials",
+            "timeoutSeconds",
+        ],
+        &format!("practices[{id}].measure."),
+    )?;
+    if let Some(at) = object.get("at")
+        && at.as_str() != Some("after-review")
+    {
+        return Err(format!(
+            "Practice `{id}` measure.at must be `after-review`. This version of adlc-next cannot run a measurement at another point."
+        ));
+    }
+    let command = command_line(id, object.get("command"))?;
+    let rules = adlc_evidence::measure::Rules::parse(value)
+        .map_err(|error| format!("Practice `{id}` measure: {error}"))?;
+    let mut targets = Vec::new();
+    if let Some(value) = object.get("targets") {
+        let list = value
+            .as_array()
+            .filter(|list| !list.is_empty() && list.len() <= MAX_MEASURE_ENTRIES)
+            .ok_or_else(|| {
+                format!("Practice `{id}` measure.targets must be a list of 1 to {MAX_MEASURE_ENTRIES} entries.")
+            })?;
+        for entry in list {
+            let entry = entry.as_object().ok_or_else(|| {
+                format!("Practice `{id}` measure.targets entries must be objects.")
+            })?;
+            if entry.contains_key("judge") {
+                return Err(later(id, "measure.targets[].judge"));
+            }
+            only_keys(
+                entry,
+                &["paths", "run"],
+                &format!("practices[{id}].measure.targets[]."),
+            )?;
+            let paths = glob_list(
+                entry.get("paths"),
+                &format!("Practice `{id}` measure.targets paths"),
+            )?;
+            if paths.is_empty() {
+                return Err(format!(
+                    "Practice `{id}` measure.targets entries need `paths`."
+                ));
+            }
+            let run: Vec<String> = entry
+                .get("run")
+                .and_then(Value::as_array)
+                .filter(|list| !list.is_empty() && list.len() <= MAX_MEASURE_ENTRIES)
+                .and_then(|list| {
+                    list.iter()
+                        .map(|item| {
+                            item.as_str()
+                                .filter(|text| {
+                                    !text.is_empty()
+                                        && text.chars().count() <= 200
+                                        && !text.chars().any(|c| c.is_control() || c == '{' || c == '}')
+                                })
+                                .map(str::to_owned)
+                        })
+                        .collect()
+                })
+                .ok_or_else(|| {
+                    format!(
+                        "Practice `{id}` measure.targets `run` must be a list of 1 to {MAX_MEASURE_ENTRIES} targets, each 1 to 200 characters on one line, without braces."
+                    )
+                })?;
+            targets.push(TargetEntry { paths, run });
+        }
+    }
+    let timeout_seconds = match object.get("timeoutSeconds") {
+        None => MEASURE_TIMEOUT_SECONDS,
+        Some(value) => value
+            .as_u64()
+            .filter(|seconds| MEASURE_TIMEOUT_RANGE.contains(seconds))
+            .ok_or_else(|| {
+                format!(
+                    "Practice `{id}` measure.timeoutSeconds must be a whole number from {} to {}.",
+                    MEASURE_TIMEOUT_RANGE.start(),
+                    MEASURE_TIMEOUT_RANGE.end()
+                )
+            })?,
+    };
+    Ok(Measure {
+        command,
+        rules,
+        targets,
+        timeout_seconds,
+    })
+}
 
 fn glob_list(value: Option<&Value>, what: &str) -> Result<Vec<String>, String> {
     let Some(value) = value else {
@@ -510,11 +712,26 @@ fn parse_practices(
             .keys()
             .find(|key| LATER_PRACTICE_KEYS.contains(&key.as_str()))
         {
+            return Err(later(id, key));
+        }
+        only_keys(
+            fields,
+            &["id", "when", "files", "measure"],
+            &format!("practices[{id}]."),
+        )?;
+        let files = fields
+            .get("files")
+            .map(|value| parse_files(id, value))
+            .transpose()?;
+        let measure = fields
+            .get("measure")
+            .map(|value| parse_measure(id, value))
+            .transpose()?;
+        if files.is_some() && measure.is_none() {
             return Err(format!(
-                "Practice `{id}` has the key `{key}`, which this version of adlc-next cannot read. Remove it, or update adlc-next."
+                "Practice `{id}` has `files` and no `measure`. Add measure, or remove files."
             ));
         }
-        only_keys(fields, &["id", "when"], &format!("practices[{id}]."))?;
         let when = fields
             .get("when")
             .and_then(Value::as_object)
@@ -621,6 +838,8 @@ fn parse_practices(
                 judge,
                 judge_text,
             },
+            files,
+            measure,
         });
     }
     practices.sort_by(|a, b| a.id.cmp(&b.id));

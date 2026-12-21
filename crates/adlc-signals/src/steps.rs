@@ -14,6 +14,7 @@ pub const ORDER: &[&str] = &[
     "mutation",
     "review",
     "second-opinion",
+    "measure",
 ];
 pub const TAIL: &[&str] = &["pull-request"];
 
@@ -35,6 +36,7 @@ pub const BUILT: &[&str] = &[
     "mutation",
     "review",
     "second-opinion",
+    "measure",
     "visual-check",
 ];
 
@@ -83,6 +85,7 @@ pub const PHASES: &[(&str, u8, &str)] = &[
     ("mutation", 4, "Build"),
     ("review", 5, "Review"),
     ("second-opinion", 5, "Review"),
+    ("measure", 5, "Review"),
     ("pull-request", 5, "Review"),
 ];
 
@@ -129,6 +132,7 @@ fn post_build(step: &str) -> bool {
             | "mutation"
             | "review"
             | "second-opinion"
+            | "measure"
     )
 }
 
@@ -276,7 +280,7 @@ pub fn explain(
 }
 /// Steps that check the committed change without a plan or a build. When a run's signals want only
 /// these, it keeps the `minimal` path and runs them after `static-checks`, in [`ORDER`] (contract §6).
-pub const AFTER_MINIMAL: &[&str] = &["advisory-check", "review"];
+pub const AFTER_MINIMAL: &[&str] = &["advisory-check", "review", "measure"];
 
 /// Whether signal `id` leaves the run on the `minimal` path. Test-only signals can add a
 /// `tests` review without a plan.
@@ -449,6 +453,10 @@ fn derive_inner(
         wanted.extend_from_slice(added_by(s.id));
     }
     let minimal = signals.iter().all(|s| keeps_minimal(s.id));
+    // A practice with a `measure` section adds its step (contract §11.2, "Practices").
+    if signals.practices().any(|practice| practice.measure) {
+        wanted.push("measure");
+    }
     if signals.contains(SignalId::Retroactive) {
         wanted.retain(|step| *step != "test-first");
     }

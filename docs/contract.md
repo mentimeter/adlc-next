@@ -1497,8 +1497,10 @@ the pack from the run base only:
   logs it as one. It never reopens `plan-approval`.
 - A practice signal only adds. The planner cannot retract it (§5, "Retracting a judgment signal"). The gate and the
   certificate accept its id.
-- This version adds no step for a practice signal. It is in `signals.json`, in the ticket's signals and in the
-  statements, and `why repository/<pack id>/<practice id>` shows its source and reason.
+- A practice signal adds the `measure` step when its practice has a `measure` section (§11.2, "The `measure` step").
+  It adds no other step. It is in `signals.json`, in the ticket's signals and in the statements, and
+  `why repository/<pack id>/<practice id>` shows its source and reason. `signals.json` marks a signal that adds the
+  step with `"measure": true`. The gate does not see the mark: it derives no `measure` step and never requires one.
 - An id of this shape that the run base's packs do not declare stays in the run as a recorded id. It switches on
   nothing.
 
@@ -2507,6 +2509,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `mutation` | Strengthens tests that mutants survive | New tests pass lint; changed files pass static checks and lint; no surviving mutant on the changed lines, or each one is explained, for at most 10 mutants | `behavior-change`, including `base-proof` runs |
 | `review` | Dispatches the harness reviewers, then the verifier, the dismissal check or the fixer; commits their allowed changes | Validates reviewer answers; a verifier confirms or dismisses each finding; a dismissal check upholds or rejects each dismissal | `light` and higher levels add `security`; signals can add reviewers |
 | `second-opinion` | Dispatches the `reviewer.second-opinion` subagent, then the verifier, the dismissal check or the fixer; commits their allowed changes | A model of a third family reviews; on a harness without `subagents` it does not run, and the statement says so | By signal |
+| `measure` | Nothing | The measurement of each practice that the run raised and that has a `measure` section: the command runs on the run base and on the change, and the verdict must be `pass` (§11.2, "The `measure` step") | A practice signal whose pack has `measure` |
 | `certificate` | Nothing. The core's closing action, not an agent step | Writes and signs the final statement, pushes the refs and the run's branch unless it is origin's default branch (§9.3) | Always (a minimal one with no signals) |
 | `pull-request` | Writes the title and the description by the guide file, checks the description with `done`, and opens the pull request with the body file | An open pull request at the certified commit has a description that passes the structure rules, and a title that matches the repository's title pattern; the tool never merges | Unless personal `pullRequest.hold` is true. After a held finish, also when the owner releases the hold (see "`pull-request`: a held pull request") |
 
@@ -8602,8 +8605,9 @@ that holds an `edited` resolution of the certified commit. The gate's finding na
 2. Writes the round record as a feedback round does, with no items, `base` the certified commit, `head` HEAD,
    `replay` git's merged tree with its conflict markers, `defaultTip` and `resolution`. It moves the local
    `refs/remotes/origin/<default branch>` forward to `defaultTip`, as an update-merge round does.
-3. Queues `build`, then `static-checks`, `mutation`, `review` and `second-opinion` when the run's schedule held
-   them, then the `pull-request` tail when the schedule held it. It queues no `test-first` and no `plan-approval`:
+3. Queues `build`, then `static-checks`, `mutation`, `review`, `second-opinion` and `measure` when the run's schedule
+   held them, then the `pull-request` tail when the schedule held it. A resolution changes the tree that a measurement
+   covered, so a run that measured measures again. It queues no `test-first` and no `plan-approval`:
    the plan approval stands.
 4. Logs a `resolution-round` event with `by: run`, the resolution commit and its `kind`.
 
@@ -16612,6 +16616,7 @@ run:
 | `handover-<step>` | A handover at the open step: after the tries of a cause with no automatic retry, for an immediate cause, after setup refusals, after spent reminders or for a blocker report. When the open step is past the last step, it can be any step of the run |
 | `not-run-<step>` | A step that could not run, such as review without a provider key. The step is one of `test-first`, `base-proof`, `build`, `static-checks`, `removal-check`, `advisory-check`, `mutation`, `review`, `second-opinion` and `visual-check`. It can also be a step that the signals want and the run's step table does not have (§5), but not `premortem`: the core never asks about it |
 | `advisory-<id>` | An advisory that blocks the run |
+| `measure-<pack>.<practice>` | A measurement of a practice that failed or could not finish (§11.2, "The `measure` step"). Ids hold no `.`, so two practices never share an id |
 | `approval-<digest>` | A plan approval that a lapsed policy decision or a late signal opens again |
 | `settle-first` | The settle question before an approval that opens again |
 | `D<n>` | A planner question that a new plan adds after the owner chose `change` |
@@ -27479,6 +27484,8 @@ valid in schema 2. A schema 1 pack that holds `practices` is refused.
 | `practices` | Optional in schema 2. A list of 1 to 16 practices. A schema 2 pack needs `rules` or `practices`. |
 | `practices[].id` | Required. 1 to 32 characters of `a-z`, `0-9` and `-`, starting with a letter. It appears once in the pack. |
 | `practices[].when` | Required. An object with at least one of `paths`, `changedLines`, `signals` and `judge`. |
+| `practices[].files` | Optional. Where the proof files live. Only with `measure`. |
+| `practices[].measure` | Optional. The measurement that proves the practice. See "The `measure` section". |
 
 The keys of `when` are:
 
@@ -27491,11 +27498,89 @@ The keys of `when` are:
 | `judge` | `<role>#<heading>`: a heading of the pack prose of that role. The text under it is the repository's criterion for the judge. It is at most 2048 bytes and not empty. |
 
 - A list in `when` holds 1 to 32 entries. An unknown key refuses the pack.
-- A practice that holds a key that a later version of the schema reads (`plan`, `files`, `measure` or `review`) is
-  refused, and the reason says that this version cannot read it. The core does not ignore such a key.
+- A practice that holds a key that a later version of the schema reads (`plan` or `review`) is refused, and the
+  reason says that this version cannot read it. The core does not ignore such a key. The same holds for a later key
+  inside `files` or `measure`.
 - The pack applies only to changed paths that match its config entry's `paths`. So a pack of a nested config sees
   only paths under its folder, for `paths` and `changedLines`.
 - The criterion under `judge` is data, covered by the pack digest. The core scrubs it like team rules.
+
+**The `files` section.** It names the proof files of a practice, as globs from the repository root.
+
+| Key | Content |
+|---|---|
+| `paths` | Globs of the files that hold the proof. |
+| `registries` | Globs of the files that wire proof files together. |
+
+`files` needs `paths` or `registries`, and a `measure` section. The base side of a measurement gets the head's version
+of every changed file that matches `paths` or `registries`. `files.inventory` is a later key.
+
+**The `measure` section.** It holds the command and the rules of a measurement (§11.2, "Measurement results and
+verdict").
+
+| Key | Content |
+|---|---|
+| `command` | Required. A list of 1 to 16 words. A word is 1 to 200 characters on one line and holds no `'`. The core runs it without a shell. |
+| `targets` | A list of 1 to 32 entries `{paths, run}`. A changed path that matches an entry's `paths` adds its `run` targets to every run. A target is 1 to 200 characters on one line, without braces. |
+| `base` | `overlay` (default) or `none`. With `none` only the head side runs. |
+| `groupBy`, `thresholds`, `trials` | As in "Measurement results and verdict". `thresholds` needs one limit. |
+| `timeoutSeconds` | The time limit of one command run, from 60 to 3600. The default is 600. |
+| `at` | Only `after-review`, which is the default. |
+
+An unknown key, and `gate`, `report` and `mode`, refuse the pack. A `targets` entry with `judge` refuses it too.
+
+#### The `measure` step
+
+A practice with a `measure` section adds the step `measure` to a run that raises its signal. The step comes after
+`second-opinion` and before the closing `certificate`, in phase P5. A run on the `minimal` path runs it after
+`static-checks`. The step runs for each such practice, in pack and practice order.
+
+For one practice the core does this:
+
+1. It needs a clean working tree at `HEAD`. Else it refuses `done` as the other steps do.
+2. It lists the files that differ between the run base and `HEAD`. The targets of the run are the `run` lists of the
+   `targets` entries that a changed path matches. With no target the verdict is `inconclusive`: there is nothing to
+   measure.
+3. With `base` `overlay`, it exports the run base outside the checkout, with a copy of the checkout's installed
+   dependencies. Then it copies the head's version of every changed file under `files.paths` and `files.registries` over
+   the export, and deletes the files that the head deleted. A practice without `files` gets a plain export. The core
+   never falls back to a head-only run: if the export cannot be made, the verdict is `inconclusive`.
+4. It runs the command once per side per trial, `base` first. The `head` side runs in the working tree, and the `base`
+   side runs in the export. It sets these variables:
+
+   | Variable | Value |
+   |---|---|
+   | `ADLC_MEASURE_SIDE` | `base` or `head` |
+   | `ADLC_MEASURE_TRIAL` | The trial number, from 1 |
+   | `ADLC_MEASURE_TARGETS` | A file with one target per line |
+   | `ADLC_MEASURE_OUT` | The path of the result file to write |
+
+5. Exit code `0` means that the measurement completed, also when observations failed. Any other exit, a timeout, a
+   missing or invalid result file, a changed tracked file on either side, or a `HEAD` of the checkout that differs from the
+   commit that the core captured before the command ran, gives `inconclusive`. A command that commits leaves a clean
+   tree and a new `HEAD`, so the core checks both after each run.
+6. It applies the verdict of "Measurement results and verdict", with the extra trials after a `fail`.
+7. It stores each result file and one record on the evidence ref, and signs one `measure` statement for the attempt.
+   The statement's evidence holds the record `measure/<pack id>/<practice id>` first, then `measure-result-<side>-<trial>`
+   for each result file. The record has the schema `adlc.measure/1`. It names the base and head commits, the tree, the
+   pack id, practice id and pack digest, the targets, the proof files that the base side got, the verdict and the lines
+   that gave it, with the base and head counts, and the digest of every result file.
+   The statement's result is `pass` for `pass`, `fail` for `fail` and `not-run` with the reasons for `inconclusive`.
+
+On `pass` the step passes. On `fail` or `inconclusive` the core asks the owner `measure-<pack id>-<practice id>` with
+the options `retry` and `stop`, and no recommendation. The text names each reason with its base and head counts and
+its limit. A `retry` runs the practice again and signs a new statement. A `stop` stops the run. An away or policy
+answer never answers it. The step passes only when every practice of the run has a `pass` statement for the tree at
+`HEAD`. A statement of another tree never counts: a rebuild, a review fix or a feedback round queues the step again, as
+it queues the other checks after `build`. The gate accepts the `measure` statement and never requires it.
+
+The cases of the pack keys are in [`external-packs.jsonl`](../conformance/vectors/packs/external-packs.jsonl). The
+`a_measure_step_proves_a_practice_and_asks_the_owner_when_it_does_not_pass` rows of
+[`signals.rs`](../crates/adlc-core/tests/it/signals.rs) pin a pass, a fail, a command that exits with an error and a
+command that changes a tracked file. `a_measurement_runs_each_side_per_trial_and_names_what_it_could_not_do` in
+[`measure_run.rs`](../crates/adlc-packs/tests/it/measure_run.rs) pins the timeout, the extra trials and the head-only
+run. `a_measure_practice_adds_its_step_and_each_rebuild_runs_it_again` in
+[`tail.rs`](../crates/adlc-signals/tests/it/tail.rs) pins the schedule.
 
 Each external pack is named in the closing statement (§9.2, "Rule pack evidence"). The cases are in
 [`external-packs.jsonl`](../conformance/vectors/packs/external-packs.jsonl) and

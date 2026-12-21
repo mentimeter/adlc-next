@@ -1,0 +1,354 @@
+//! Running the measurement command of a practice (contract §11.2, "Practices",
+//! "Running a measurement").
+//!
+//! The core runs the practice's command once per side per trial. The `head` side runs in the
+//! working tree. The `base` side runs in an export of the run base with the checkout's installed
+//! dependencies and the head's version of every proof file. The command writes one result file.
+//! The core reads only that file, and the pure verdict decides.
+use crate::{
+    PackError,
+    base_proof::{BaseExport, Temp, resolve_commit},
+    changes, command,
+    external::{Files, Measure},
+    measure_verdict::{self, Trial, Verdict},
+};
+use adlc_evidence::measure::{BaseMode, MAX_RESULT_BYTES, Measurement};
+use adlc_paths::glob;
+use std::{
+    collections::BTreeSet,
+    ffi::OsStr,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+/// The environment variables that the core sets for the measurement command.
+pub const ENV_SIDE: &str = "ADLC_MEASURE_SIDE";
+pub const ENV_TRIAL: &str = "ADLC_MEASURE_TRIAL";
+pub const ENV_TARGETS: &str = "ADLC_MEASURE_TARGETS";
+pub const ENV_OUT: &str = "ADLC_MEASURE_OUT";
+
+/// The file name of a result inside `ADLC_MEASURE_OUT`'s folder.
+const RESULT_NAME: &str = "result.json";
+
+/// One result file that a command wrote, as the core read it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResultFile {
+    pub side: &'static str,
+    /// The trial number, from 1.
+    pub trial: usize,
+    pub bytes: Vec<u8>,
+}
+
+/// What the measurement of one practice gave.
+#[derive(Debug)]
+pub struct Measured {
+    pub verdict: Verdict,
+    pub targets: Vec<String>,
+    /// The proof files that the base side got from the head.
+    pub overlay: Vec<String>,
+    /// Every result file that a command wrote, valid or not.
+    pub files: Vec<ResultFile>,
+}
+
+/// The result of [`measure`].
+#[derive(Debug)]
+pub enum Ran {
+    Measured(Box<Measured>),
+    /// The measurement could not start. The text names the cause and the next action.
+    Inconclusive(String),
+}
+
+fn error(message: impl Into<String>, next: impl Into<String>) -> PackError {
+    PackError::new(message, next)
+}
+
+fn exit_text(exit: command::Exit, timeout: Duration) -> String {
+    match exit {
+        command::Exit::Code(code) => format!("exited with code {code}"),
+        command::Exit::Signal => "was stopped by a signal".into(),
+        command::Exit::TimedOut => {
+            format!("did not finish within {} seconds", timeout.as_secs())
+        }
+    }
+}
+
+/// The paths that differ between `base` and `head`, deletions included, sorted.
+fn changed_between(top: &Path, base: &str, head: &str) -> Result<Vec<String>, PackError> {
+    let out = changes::git(
+        top,
+        &[
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            "--no-ext-diff",
+            base,
+            head,
+            "--",
+        ],
+    )?;
+    if !out.status.success() {
+        return Err(error(
+            format!("Git {}.", changes::git_stopped(&out)),
+            "Fetch the run base's objects, then call done again.",
+        ));
+    }
+    let mut paths: Vec<String> = out
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .filter_map(|path| std::str::from_utf8(path).ok().map(str::to_owned))
+        .collect();
+    paths.sort();
+    paths.dedup();
+    Ok(paths)
+}
+
+fn matches_any(patterns: &[String], path: &str) -> bool {
+    patterns.iter().any(|pattern| glob::matches(pattern, path))
+}
+
+/// The targets of a run: the `run` list of every entry that a changed path matches, and the
+/// `added` targets, sorted and without repeats.
+pub fn targets_of(measure: &Measure, changed: &[String], added: &BTreeSet<String>) -> Vec<String> {
+    let mut targets: BTreeSet<String> = added.clone();
+    for entry in &measure.targets {
+        if changed.iter().any(|path| matches_any(&entry.paths, path)) {
+            targets.extend(entry.run.iter().cloned());
+        }
+    }
+    targets.into_iter().collect()
+}
+
+/// The changed paths under `files.paths` and `files.registries`.
+pub fn overlay_paths(files: Option<&Files>, changed: &[String]) -> Vec<String> {
+    let Some(files) = files else {
+        return Vec::new();
+    };
+    changed
+        .iter()
+        .filter(|path| matches_any(&files.paths, path) || matches_any(&files.registries, path))
+        .cloned()
+        .collect()
+}
+
+/// Whether a tracked file of the working tree differs from the index or HEAD.
+fn tracked_changes(top: &Path) -> Result<bool, PackError> {
+    let out = changes::git(top, &["status", "--porcelain", "--untracked-files=no"])?;
+    if !out.status.success() {
+        return Err(error(
+            format!("Git {}.", changes::git_stopped(&out)),
+            "Repair the checkout, then call done again.",
+        ));
+    }
+    Ok(!out.stdout.is_empty())
+}
+
+/// Read the result file that a command wrote.
+fn read_result(file: &Path) -> Result<(Vec<u8>, Measurement), String> {
+    let meta = std::fs::symlink_metadata(file).map_err(|_| {
+        format!(
+            "The command wrote no result file. It must write {ENV_OUT}, a regular file of valid JSON"
+        )
+    })?;
+    if !meta.is_file() {
+        return Err("The result file is not a regular file".into());
+    }
+    if meta.len() > MAX_RESULT_BYTES as u64 {
+        return Err(format!(
+            "The result file has {} bytes. The limit is {MAX_RESULT_BYTES}",
+            meta.len()
+        ));
+    }
+    let bytes =
+        std::fs::read(file).map_err(|e| format!("The core could not read the result file: {e}"))?;
+    let text =
+        std::str::from_utf8(&bytes).map_err(|_| "The result file is not UTF-8 text".to_owned())?;
+    let measurement =
+        Measurement::parse(text).map_err(|e| format!("The result file is not valid: {e}"))?;
+    Ok((bytes, measurement))
+}
+
+/// Run `measure` for the change from `base` to `HEAD` at `top`. The working tree must equal
+/// HEAD. `added` are the targets that the plan's records add.
+///
+/// A command that fails, a result that is not valid and a tree that changes while a command
+/// runs give a verdict of `inconclusive`. The core never falls back to a head-only run when
+/// the practice asks for the base side too.
+pub fn measure(
+    top: &Path,
+    base: &str,
+    measure: &Measure,
+    files: Option<&Files>,
+    added: &BTreeSet<String>,
+) -> Result<Ran, PackError> {
+    let base = resolve_commit(top, base)?;
+    let head = resolve_commit(top, "HEAD")?;
+    let changed = changed_between(top, &base, &head)?;
+    let targets = targets_of(measure, &changed, added);
+    if targets.is_empty() {
+        return Ok(Ran::Inconclusive(
+            "The change matches no `measure.targets` entry and the plan adds no target, so there is nothing to measure. Change the pack's targets, then start a new run.".into(),
+        ));
+    }
+    let overlay = overlay_paths(files, &changed);
+    let both = measure.rules.base == BaseMode::Overlay;
+    let timeout = Duration::from_secs(measure.timeout_seconds);
+
+    let export = if both {
+        match BaseExport::new(top, &base, &head, &overlay).and_then(|export| {
+            if !overlay.is_empty() {
+                export.overlay(&overlay)?;
+            }
+            Ok(export)
+        }) {
+            Ok(export) => Some(export),
+            Err(failed) => {
+                return Ok(Ran::Inconclusive(format!(
+                    "The core could not build the base side of the measurement: {} {}",
+                    failed.message, failed.next
+                )));
+            }
+        }
+    } else {
+        None
+    };
+    let temp = if export.is_none() {
+        Some(Temp::new()?)
+    } else {
+        None
+    };
+    let folder = |name: &str| -> Result<PathBuf, PackError> {
+        match (&export, &temp) {
+            (Some(export), _) => export.folder(name),
+            (None, Some(temp)) => {
+                let path = temp.0.join(name);
+                std::fs::create_dir(&path).map_err(|e| {
+                    error(
+                        format!("Cannot create a measurement folder: {e}."),
+                        "Make the temporary folder writable, then call done again.",
+                    )
+                })?;
+                Ok(path)
+            }
+            (None, None) => unreachable!("one of the two exists"),
+        }
+    };
+    let targets_file = folder("targets")?.join("targets.txt");
+    std::fs::write(&targets_file, targets.join("\n") + "\n").map_err(|e| {
+        error(
+            format!("Cannot write the measurement targets: {e}."),
+            "Make the temporary folder writable, then call done again.",
+        )
+    })?;
+
+    let rules = &measure.rules;
+    let first = rules.trials.first as usize;
+    let most = first + rules.trials.on_fail as usize;
+    let mut trials: Vec<Trial> = Vec::new();
+    let mut written: Vec<ResultFile> = Vec::new();
+    let mut verdict = None;
+    'trials: for number in 1..=most {
+        let mut sides: Vec<(&'static str, PathBuf)> = Vec::new();
+        if let Some(export) = &export {
+            sides.push(("base", export.path()));
+        }
+        sides.push(("head", top.to_path_buf()));
+        let mut trial = Trial {
+            base: Err("The practice has no base side".into()),
+            head: Err("not run".into()),
+        };
+        let mut stop = false;
+        for (side, dir) in sides {
+            let out = folder(&format!("out-{side}-{number}"))?;
+            let file = out.join(RESULT_NAME);
+            let number_text = number.to_string();
+            let env: Vec<(&str, &OsStr)> = vec![
+                (ENV_SIDE, OsStr::new(side)),
+                (ENV_TRIAL, OsStr::new(&number_text)),
+                (ENV_OUT, file.as_os_str()),
+                (ENV_TARGETS, targets_file.as_os_str()),
+            ];
+            let limits = command::Limits {
+                kind: command::Kind::Other,
+                id: "measure".into(),
+                timeout,
+                tail_bytes: 4096,
+                log: None,
+            };
+            let outcome: Result<Measurement, String> = match command::run_with_env(
+                &dir,
+                &measure.command,
+                &limits,
+                &env,
+            ) {
+                Err(failed) => Err(format!(
+                    "The measurement command did not start on the {side} side: {}",
+                    failed.message
+                )),
+                Ok(ran) if !ran.passed() => Err(format!(
+                    "The measurement command {} on the {side} side",
+                    exit_text(ran.exit, timeout)
+                )),
+                Ok(_) => {
+                    let tree_moved = if side == "head" {
+                        tracked_changes(top)?
+                    } else {
+                        export
+                            .as_ref()
+                            .is_some_and(|export| export.verify_tree(&overlay, true).is_err())
+                    };
+                    // A command that commits leaves a clean tree and a new HEAD.
+                    let head_moved = resolve_commit(top, "HEAD")? != head;
+                    if tree_moved {
+                        Err(format!(
+                            "The measurement command changed a tracked file on the {side} side"
+                        ))
+                    } else if head_moved {
+                        Err(format!(
+                            "The measurement command moved HEAD of the checkout while it ran on the {side} side"
+                        ))
+                    } else {
+                        match read_result(&file) {
+                            Ok((bytes, measurement)) => {
+                                written.push(ResultFile {
+                                    side,
+                                    trial: number,
+                                    bytes,
+                                });
+                                Ok(measurement)
+                            }
+                            Err(reason) => Err(format!("{reason} (the {side} side)")),
+                        }
+                    }
+                }
+            };
+            stop |= outcome.is_err();
+            if side == "base" {
+                trial.base = outcome;
+            } else {
+                trial.head = outcome;
+            }
+        }
+        trials.push(trial);
+        if stop {
+            break 'trials;
+        }
+        if number == first || number == most {
+            let now = measure_verdict::verdict(rules, &targets, added, &trials);
+            // Only a `fail` that more trials are left for runs them.
+            if number == most || now.outcome != measure_verdict::Outcome::Fail {
+                verdict = Some(now);
+                break 'trials;
+            }
+        }
+    }
+    let verdict =
+        verdict.unwrap_or_else(|| measure_verdict::verdict(rules, &targets, added, &trials));
+    Ok(Ran::Measured(Box::new(Measured {
+        verdict,
+        targets,
+        overlay,
+        files: written,
+    })))
+}

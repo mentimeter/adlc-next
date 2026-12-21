@@ -64,6 +64,7 @@ mod long_chat;
 pub mod lookup;
 pub mod lower_bound;
 pub mod manual_checks;
+mod measure_step;
 pub mod measure_verb;
 mod models;
 pub mod move_page;

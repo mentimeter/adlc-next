@@ -1,0 +1,146 @@
+use crate::support;
+use adlc_evidence::measure::Rules;
+use adlc_packs::{
+    external::{Files, Measure, TargetEntry},
+    measure_run::{self, Ran},
+    measure_verdict::Outcome,
+};
+use serde_json::{Value, json};
+use std::{collections::BTreeSet, path::Path};
+
+const FAILING: &str = r#"printf '{"schema":"adlc.measurement/1","observations":[{"target":"area:a","labels":{"k":"v"},"passed":0,"failed":1,"skipped":0,"errored":0}]}' > "$ADLC_MEASURE_OUT"
+"#;
+const PASSING: &str = r#"printf '{"schema":"adlc.measurement/1","observations":[{"target":"area:a","labels":{"k":"v"},"passed":1,"failed":0,"skipped":0,"errored":0}]}' > "$ADLC_MEASURE_OUT"
+"#;
+
+fn write(top: &Path, path: &str, text: &str) {
+    let path = top.join(path);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+fn measure(rules: Value, timeout_seconds: u64, paths: &[&str]) -> Measure {
+    Measure {
+        command: "sh tools/measure.sh".into(),
+        rules: Rules::parse(&rules).unwrap(),
+        targets: vec![TargetEntry {
+            paths: paths.iter().map(|path| (*path).to_owned()).collect(),
+            run: vec!["area:a".into()],
+        }],
+        timeout_seconds,
+    }
+}
+
+#[test]
+fn a_measurement_runs_each_side_per_trial_and_names_what_it_could_not_do() {
+    let existing = json!({"groupBy": ["k"], "thresholds": {"existing": {"maxDropPoints": 5}}});
+    let staged = json!({
+        "groupBy": ["k"],
+        "thresholds": {"head": {"minPassRate": 100}},
+        "trials": {"first": 1, "onFail": 2}
+    });
+    let head_only = json!({"base": "none", "thresholds": {"head": {"minPassRate": 100}}});
+    // (name, script, measure, paths, expected verdict, result files, a part of the reasons)
+    let rows: Vec<(&str, &str, Measure, Outcome, usize, &str)> = vec![
+        (
+            "pass",
+            PASSING,
+            measure(existing.clone(), 60, &["src/**"]),
+            Outcome::Pass,
+            2,
+            "",
+        ),
+        (
+            "timeout",
+            "sleep 5\n",
+            measure(existing.clone(), 1, &["src/**"]),
+            Outcome::Inconclusive,
+            0,
+            "did not finish within 1 seconds",
+        ),
+        (
+            "a failing first trial runs the extra trials",
+            FAILING,
+            measure(staged, 60, &["src/**"]),
+            Outcome::Fail,
+            6,
+            "",
+        ),
+        (
+            // A commit leaves the tree clean, so only the commit that HEAD names shows it.
+            "a command that commits",
+            "if [ \"$ADLC_MEASURE_SIDE\" = head ]; then git -c user.name=t -c user.email=t@example.org commit -q --allow-empty -m moved; fi\n$PASSING",
+            measure(existing.clone(), 60, &["src/**"]),
+            Outcome::Inconclusive,
+            1,
+            "moved HEAD of the checkout",
+        ),
+        (
+            "head only",
+            PASSING,
+            measure(head_only, 60, &["src/**"]),
+            Outcome::Pass,
+            1,
+            "",
+        ),
+    ];
+    for (name, script, measure, expect, files, part) in rows {
+        let top = support::scratch("measure-run");
+        write(&top, "tools/measure.sh", script);
+        write(&top, "src/a.txt", "one\n");
+        support::commit(&top);
+        let base = support::git(&top, &["rev-parse", "HEAD"]);
+        write(&top, "src/a.txt", "two\n");
+        support::commit(&top);
+        let ran = measure_run::measure(
+            &top,
+            &base,
+            &measure,
+            Some(&Files::default()),
+            &BTreeSet::new(),
+        )
+        .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let Ran::Measured(measured) = ran else {
+            panic!("{name}: the measurement did not start");
+        };
+        let reasons: Vec<&str> = measured
+            .verdict
+            .lines
+            .iter()
+            .map(|l| l.detail.as_str())
+            .collect();
+        assert_eq!(measured.verdict.outcome, expect, "{name}: {reasons:?}");
+        if name.starts_with("a failing") {
+            assert_eq!(measured.verdict.trials, 3, "{name}");
+        }
+        assert_eq!(measured.files.len(), files, "{name}");
+        assert!(
+            reasons.iter().any(|reason| reason.contains(part)),
+            "{name}: {reasons:?}"
+        );
+    }
+}
+
+#[test]
+fn a_change_that_matches_no_target_is_inconclusive_before_any_command_runs() {
+    let top = support::scratch("measure-run-none");
+    write(&top, "tools/measure.sh", "exit 9\n");
+    write(&top, "docs/a.txt", "one\n");
+    support::commit(&top);
+    let base = support::git(&top, &["rev-parse", "HEAD"]);
+    write(&top, "docs/a.txt", "two\n");
+    support::commit(&top);
+    let rules = json!({"thresholds": {"head": {"minPassRate": 100}}});
+    let ran = measure_run::measure(
+        &top,
+        &base,
+        &measure(rules, 60, &["src/**"]),
+        None,
+        &BTreeSet::new(),
+    )
+    .unwrap();
+    let Ran::Inconclusive(reason) = ran else {
+        panic!("a change with no target must not run a command");
+    };
+    assert!(reason.contains("nothing to measure"), "{reason}");
+}

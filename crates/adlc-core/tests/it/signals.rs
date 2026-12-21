@@ -1264,6 +1264,193 @@ fn a_practice_is_raised_by_the_diff_and_by_a_signal_that_the_run_gets_later() {
     assert!(found[1].2.contains("lint-ignore"), "{saved}");
 }
 
+/// A repository whose pack has a practice with a `measure` section. The command is a script
+/// that reads one product file and one proof file, so a test can tell what each side held.
+/// `script` is the body of the script; the pack and the base files are committed.
+fn commit_measure_pack(r: &Run, script: &str, base_product: &str) {
+    let pack = r.repo.join("tools/sample-pack");
+    std::fs::create_dir_all(&pack).unwrap();
+    std::fs::create_dir_all(r.repo.join(".adlc")).unwrap();
+    std::fs::create_dir_all(r.repo.join("src")).unwrap();
+    std::fs::create_dir_all(r.repo.join("evals")).unwrap();
+    std::fs::write(
+        r.repo.join(".adlc/config.json"),
+        r#"{"packs": {"use": ["accessibility"], "external": [{"id": "sample", "path": "tools/sample-pack"}]}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        pack.join("pack.json"),
+        r##"{"schema": "adlc.external-pack/2", "id": "sample", "version": "0.1.0",
+            "prose": {"planner": "planner.md"},
+            "practices": [{
+              "id": "proof",
+              "when": {"paths": ["src/product.txt"]},
+              "files": {"paths": ["evals/**"]},
+              "measure": {
+                "command": ["sh", "tools/measure.sh"],
+                "targets": [{"paths": ["src/**"], "run": ["area:a"]}],
+                "groupBy": ["k"],
+                "thresholds": {"existing": {"maxDropPoints": 5}},
+                "timeoutSeconds": 60
+              }
+            }]}"##,
+    )
+    .unwrap();
+    std::fs::write(
+        pack.join("planner.md"),
+        "# Sample\n\n## Notes\n\nA synthetic pack.\n",
+    )
+    .unwrap();
+    std::fs::write(r.repo.join("tools/measure.sh"), script).unwrap();
+    std::fs::write(r.repo.join("src/product.txt"), base_product).unwrap();
+    std::fs::write(r.repo.join("evals/old.txt"), "old proof\n").unwrap();
+    r.commit_all();
+}
+
+/// Writes one observation: one pass when `src/product.txt` says `good`, one failure when not.
+/// It needs the head's proof file and no deleted one, on either side.
+const MEASURE_SCRIPT: &str = r#"test -f evals/proof.txt || { echo "no proof file" >&2; exit 3; }
+test ! -e evals/old.txt || { echo "old proof file still there" >&2; exit 4; }
+if grep -q good src/product.txt; then p=1; f=0; else p=0; f=1; fi
+printf '{"schema":"adlc.measurement/1","observations":[{"target":"area:a","labels":{"k":"v"},"passed":%s,"failed":%s,"skipped":0,"errored":0}]}' "$p" "$f" > "$ADLC_MEASURE_OUT"
+"#;
+
+/// Start a run on the measure pack, change the product and the proof files and call `done`
+/// until the run reaches the `measure` step. Returns the run id.
+fn run_to_measure(r: &Run, head_product: &str) -> String {
+    let p = r.call(&["start", "Edit README.md"]);
+    assert_eq!(p["step"], "minimal", "{p}");
+    let id = p["run"].as_str().unwrap().to_owned();
+    std::fs::write(r.repo.join("src/product.txt"), head_product).unwrap();
+    std::fs::write(r.repo.join("evals/proof.txt"), "new proof\n").unwrap();
+    std::fs::remove_file(r.repo.join("evals/old.txt")).unwrap();
+    r.commit_all();
+    let mut done = r.call(&["done"]);
+    for _ in 0..4 {
+        if done["step"] == "measure" {
+            break;
+        }
+        assert_eq!(done["ok"], true, "{done}");
+        done = r.call(&["done"]);
+    }
+    assert_eq!(done["step"], "measure", "{done}; {}", r.saved(&id));
+    id
+}
+
+fn measure_statements(r: &Run, id: &str) -> Vec<Value> {
+    r.chain(id)
+        .into_iter()
+        .filter(|st| st["predicate"]["step"] == "measure")
+        .collect()
+}
+
+#[test]
+fn a_measure_step_proves_a_practice_and_asks_the_owner_when_it_does_not_pass() {
+    if signing_fixture::isolated(
+        "signals::a_measure_step_proves_a_practice_and_asks_the_owner_when_it_does_not_pass",
+    ) {
+        return;
+    }
+    // (name, base product, head product, script, expected verdict)
+    let rows: &[(&str, &str, &str, &str, &str)] = &[
+        ("pass", "bad\n", "good\n", MEASURE_SCRIPT, "pass"),
+        ("fail", "good\n", "bad\n", MEASURE_SCRIPT, "fail"),
+        ("edit", "bad\n", "good\n", "SCRIPT_EDIT", "inconclusive"),
+        (
+            "exit",
+            "bad\n",
+            "good\n",
+            "echo broken >&2; exit 7\n",
+            "inconclusive",
+        ),
+    ];
+    let editing = format!(
+        "{MEASURE_SCRIPT}if [ \"$ADLC_MEASURE_SIDE\" = base ]; then echo more >> src/product.txt; fi\n"
+    );
+    for (name, base_product, head_product, script, verdict) in rows {
+        let script = if *script == "SCRIPT_EDIT" {
+            editing.as_str()
+        } else {
+            script
+        };
+        let at_start = json!({"verdicts": [
+            {"signal": "behavior-change", "verdict": "none", "reason": "docs"},
+            {"signal": "unclear-request", "verdict": "none", "reason": "clear"}
+        ]});
+        let at_done = json!({"verdicts": [
+            {"signal": "behavior-change", "verdict": "none", "reason": "docs"}
+        ]});
+        let mut r = Run::with_judge(&format!("signals-measure-{name}"), at_start.clone());
+        r.judge = std::cell::RefCell::new(HarnessJudge::answering([at_start, at_done]));
+        r.table = "builtin";
+        commit_measure_pack(&r, script, base_product);
+        let id = run_to_measure(&r, head_product);
+        let saved = r.saved(&id);
+        assert!(
+            saved["steps"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("measure")),
+            "{name}: {saved}"
+        );
+        let done = r.call(&["done"]);
+        let statements = measure_statements(&r, &id);
+        assert_eq!(statements.len(), 1, "{name}: {done}");
+        let record_entry = statements[0]["predicate"]["evidence"][0].clone();
+        assert_eq!(record_entry["name"], "measure/sample/proof", "{name}");
+        if *verdict == "pass" {
+            assert_eq!(done["ok"], true, "{name}: {done}");
+            assert_eq!(statements[0]["predicate"]["result"], "pass", "{name}");
+            assert_ne!(done["step"], "measure", "{name}: {done}");
+            let names: Vec<&str> = statements[0]["predicate"]["evidence"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| entry["name"].as_str().unwrap())
+                .collect();
+            assert_eq!(
+                names,
+                [
+                    "measure/sample/proof",
+                    "measure-result-base-1",
+                    "measure-result-head-1"
+                ],
+                "{name}"
+            );
+            continue;
+        }
+        // A verdict that is not a pass asks the owner and keeps the step open.
+        assert_eq!(done["step"], "measure", "{name}: {done}");
+        let question = &done["questions"][0];
+        assert_eq!(question["id"], "measure-sample.proof", "{name}: {done}");
+        assert_eq!(
+            question["options"],
+            json!(["retry", "stop"]),
+            "{name}: {done}"
+        );
+        let text = question["text"].as_str().unwrap();
+        if *verdict == "fail" {
+            assert_eq!(statements[0]["predicate"]["result"], "fail", "{name}");
+            assert!(text.contains("drop 100 points, limit 5"), "{name}: {text}");
+        } else {
+            assert_eq!(statements[0]["predicate"]["result"], "not-run", "{name}");
+            let part = if *name == "edit" {
+                "changed a tracked file on the base side"
+            } else {
+                "exited with code 7"
+            };
+            assert!(text.contains(part), "{name}: {text}");
+        }
+        // The same tree asks again without a new run. A `retry` runs the command again.
+        let again = r.call(&["done"]);
+        assert_eq!(measure_statements(&r, &id).len(), 1, "{name}: {again}");
+        let answered = r.call(&["answer", "measure-sample.proof", "retry"]);
+        assert_eq!(answered["ok"], true, "{name}: {answered}");
+        let retried = r.call(&["done"]);
+        assert_eq!(measure_statements(&r, &id).len(), 2, "{name}: {retried}");
+    }
+}
+
 #[test]
 fn a_test_runner_config_change_gets_the_tests_reviewer() {
     if signing_fixture::isolated("signals::a_test_runner_config_change_gets_the_tests_reviewer") {

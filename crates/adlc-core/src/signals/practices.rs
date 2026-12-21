@@ -23,6 +23,46 @@ pub(crate) fn declared(top: &Path, base: Option<&str>) -> Vec<String> {
     names
 }
 
+/// A practice of an active pack that has a `measure` section, as the `measure` step reads it.
+#[derive(Debug, Clone)]
+pub(crate) struct Measured {
+    /// `repository/<pack id>/<practice id>`.
+    pub signal: String,
+    pub pack: String,
+    pub practice: String,
+    pub pack_digest: String,
+    pub files: Option<adlc_packs::external::Files>,
+    pub measure: adlc_packs::external::Measure,
+}
+
+/// The practices with a `measure` section of every active external pack of the config at
+/// `base`, in pack and practice order.
+pub(crate) fn measured(
+    top: &Path,
+    base: Option<&str>,
+) -> Result<Vec<Measured>, crate::refusal::Refusal> {
+    let choice = super::rule_packs_at(top, base)?;
+    let mut out = Vec::new();
+    for external in &choice.external {
+        let Loaded::Active(pack) = &external.state else {
+            continue;
+        };
+        for item in &pack.practices {
+            if let Some(measure) = &item.measure {
+                out.push(Measured {
+                    signal: item.signal_id(&pack.id),
+                    pack: pack.id.clone(),
+                    practice: item.id.clone(),
+                    pack_digest: pack.digest.clone(),
+                    files: item.files.clone(),
+                    measure: measure.clone(),
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
 fn rules_of(packs: &[adlc_packs::external::External]) -> Vec<practice::Rule> {
     let mut rules = Vec::new();
     for external in packs {
@@ -37,6 +77,7 @@ fn rules_of(packs: &[adlc_packs::external::External]) -> Vec<practice::Rule> {
                 exclude: item.when.exclude.clone(),
                 changed_lines: item.when.changed_lines.clone(),
                 signals: item.when.signals.clone(),
+                measure: item.measure.is_some(),
                 criterion: item
                     .when
                     .judge_text
