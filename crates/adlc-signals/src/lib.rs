@@ -28,6 +28,7 @@ pub use diff::{
     WorkingFileError, diff_between, diff_between_matching, generated_or_vendored, generated_paths,
     manifests, mark_generated,
 };
+pub use rules::class_only::class_only;
 pub use rules::non_production::{non_production, test_support};
 pub use rules::{Removed, RemovedName, code_file, definitions, removed, test_like};
 pub use rules::{

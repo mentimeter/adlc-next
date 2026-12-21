@@ -201,6 +201,7 @@ pub fn workers_at_base(top: &Path, base: &str) -> Result<usize, PackError> {
 pub(crate) mod related;
 pub(crate) mod saved_baselines;
 pub(crate) mod scope_fallback;
+pub(crate) mod style_only;
 pub use scope_fallback::{ScopeCover, scope_cover};
 pub(crate) mod switched;
 pub mod switched_folder;
@@ -1402,10 +1403,7 @@ pub fn mutate_reply(input: &Value) -> Value {
         // The pack's selection applies or, in shadow mode, only marks (contract, "Mutation: mutant
         // selection").
         let mut engine = builtin(id)?;
-        let mut generated = engine
-            .generate(inputs)
-            .map(|out| engine.select(out))
-            .map_err(engine_error)?;
+        let mut generated = style_only::generate(id, &mut engine, inputs)?;
         generated.skipped.extend(skipped);
         let files = generated
             .mutants
@@ -2003,8 +2001,15 @@ pub fn survivors(top: &Path, run: &str, folder: &str, state: &Path) -> Option<(S
             } => format!("New test file for {source}: {name}, named after {neighbor}."),
         })
         .chain(survivors.iter().map(|m| {
+            // A class-name test cannot prove the look, so a class-only survivor names the
+            // explanation route (contract §6, "Mutation: style-only mutants").
+            let style = if style_only::survivor(top, m) {
+                format!(" It only picks CSS class names: when the repository does not want class-name tests, explain it in .adlc/changes/{folder}/mutation.json instead.")
+            } else {
+                String::new()
+            };
             format!(
-                "{} {}:{} {} → {}",
+                "{} {}:{} {} → {}{style}",
                 m["id"].as_str().unwrap_or(""),
                 m["file"].as_str().unwrap_or(""),
                 m["line"],
@@ -3220,10 +3225,7 @@ pub(crate) fn generate<'p, E>(
             Ok(engine) => engine,
             Err(failure) => return Ok(Err((pack, failure))),
         };
-        let out = engine
-            .generate(inputs)
-            .map(|out| engine.select(out))
-            .map_err(engine_error)?;
+        let out = style_only::generate(&pack.id, &mut engine, inputs)?;
         generated.mutants.extend(out.mutants);
         generated.skipped.extend(out.skipped);
         generated.unmatched.extend(out.unmatched);

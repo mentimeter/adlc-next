@@ -5868,6 +5868,30 @@ The pinning tests are `mutation_reports_not_run_when_code_uses_a_changed_test_fi
 [`mutation_used_tests.rs`](../crates/adlc-packs/tests/support/mutation_used_tests.rs). The unit tests of the rules are
 in [`test_imports.rs`](../crates/adlc-packs/src/test_imports.rs).
 
+#### Mutation: style-only mutants
+
+A **style-only mutant** is a mutant of the TypeScript pack whose only effect is to add or drop CSS class names. The
+core does not run it. A test can kill it only by checking class names, and a class-name test does not prove the look.
+
+- A **class value** is an argument of a class-joining call (`clsx`, `cn`, `classnames`, `classNames` or `cx`), or
+  the value of a `className={...}` or `class={...}` attribute. It holds only string literals, each picked by guards
+  with `&&` or `? :`. These are the same class-joining calls that §5, "Paths that change no behavior", reads as one
+  string.
+- A guard holds no call, assignment, increment, decrement, `new`, `await`, `yield` or `delete`. Other code in the same
+  call, such as `cond && fn()` or `cond ? 'a' : compute()`, is still mutated.
+- A mutant is style-only when its whole edit lies inside one class value.
+- `result.json` lists each style-only mutant under `skipped` with `file`, `line`, `mutant`, `rule` and the reason
+  `style only`. So the `skipped` counts of the step's totals hold the count under `style only` (see "Mutation:
+  evidence").
+- The skip comes before the pack's selection, so a style-only mutant takes no place in the selection.
+
+Other packs, and older results, can still have a survivor whose edit lies inside a class value. The survivor list of the
+builder's brief marks such a survivor and names the `mutation.json` explanation (see "Mutation: explained survivors")
+as the route when the repository does not want class-name tests.
+
+The pinning tests are in [`style_only_tests.rs`](../crates/adlc-packs/src/mutation/style_only_tests.rs). The rule is
+[`class_only`](../crates/adlc-signals/src/rules/class_only.rs).
+
 #### Mutation: changed code without mutants
 
 A changed line holds code when it holds a token inside a `@code` capture of the pack's `code` query (§11.1). Comments
@@ -6017,7 +6041,7 @@ The summary, `status` (`mutation`) and the passing statement's `mutation` eviden
 | `cached` | The mutants finished by an earlier call of the same build and run, which this call reused |
 | `rechecked` | The mutants that a recheck killed |
 | `new` | The mutants that matched no earlier mutant |
-| `skipped` | The files skipped, by reason |
+| `skipped` | The files and the style-only mutants skipped, by reason |
 | `ms` | Time spent in this step across calls, including a call that only reads a complete saved result |
 
 The evidence record also has `explained` when a survivor passed on an explanation (see "Mutation: explained
