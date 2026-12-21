@@ -173,6 +173,7 @@ fn scenario_with_usage(
             json!({"findings":if pack == "rust" { json!([{"severity":"medium","path":source,"line":13,"text":"Check synthetic boundary"}]) } else { json!([]) }}),
         ),
         reply(json!({"findings":[]})),
+        reply(json!({"findings":[]})),
     ];
     let models = Stub::start(replies);
     let settings = repo.0.join(".git/settings.json");
@@ -319,6 +320,9 @@ fn scenario_with_usage(
             support::planning::commit_after_refusal(&repo.0, &first),
             "{first}"
         );
+        let approval = ask(&mut serve, &mut judge, "done");
+        assert_eq!(approval["step"], "plan-approval", "{approval}");
+        support::signing::approve_signal_plan(&repo.0, run);
         ask(&mut serve, &mut judge, "done")
     };
     // The harness has subagents, so premortem dispatches; the stand-in subagent raises no item.
@@ -758,7 +762,8 @@ fn scenario_with_usage(
     assert_eq!(evidence["carriedOver"], 0);
     assert_eq!(evidence["skipped"]["test file"], 1);
     assert!(evidence["ms"].is_u64());
-    let mut expected_chain = vec![
+    let expected_chain = vec![
+        "plan-approval",
         "test-first",
         "build",
         "static-checks",
@@ -766,9 +771,6 @@ fn scenario_with_usage(
         "review",
         "certificate",
     ];
-    if eval {
-        expected_chain.insert(0, "plan-approval");
-    }
     assert_eq!(
         chain
             .iter()
@@ -809,6 +811,7 @@ fn scenario_with_usage(
     // The premortem dispatches a harness subagent, so a reply shows it.
     let mut expected = vec![
         "plan",
+        "plan-approval",
         "premortem",
         "test-first",
         "build",
@@ -816,9 +819,6 @@ fn scenario_with_usage(
         "mutation",
         "review",
     ];
-    if eval {
-        expected.insert(1, "plan-approval");
-    }
     if unclear {
         expected.insert(1, "questions");
     }
