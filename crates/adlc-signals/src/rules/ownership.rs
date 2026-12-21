@@ -91,7 +91,9 @@ pub(super) fn only_new_paths(diff: &Diff, file: &FileChange) -> bool {
         return false;
     }
     let old = match file.status {
-        Status::Added if !base.iter().any(|path| path == &file.path) => "",
+        // A new file can supersede a base CODEOWNERS file, even when its patterns
+        // only match new paths. Treat any base CODEOWNERS as a possible conflict.
+        Status::Added if !base.iter().any(|path| is_codeowners(path)) => "",
         Status::Modified if base.iter().any(|path| path == &file.path) => match file.old.as_deref()
         {
             Some(old) => old,

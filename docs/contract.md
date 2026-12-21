@@ -1889,7 +1889,7 @@ Cargo settings:
 Test runner settings:
 
 - A test runner config file raises the signal on every change. Its name starts with `vitest.config.`,
-  `vitest.workspace.` or `jest.config.`.
+  `vitest.workspace.`, `jest.config.`, `playwright.config.` or `cypress.config.`.
 - A `package.json` raises the signal when the value of `scripts`, `jest` or `vitest` changes. The rule compares
   values, not text.
 
@@ -1998,7 +1998,8 @@ Test support files:
 
 - A **test support file** is code that only tests run, such as a mock. The `testSupport` globs of a built-in pack
   match it. The TypeScript pack sets `**/__mocks__/**`, `**/__fixtures__/**`, `**/setupTests.*`, `**/e2e/**` and
-  `**/__snapshots__/**`.
+  `**/__snapshots__/**`. A test runner config under `e2e/` is not test support unless a more specific support glob
+  matches it.
 
 Listed paths:
 
@@ -2141,7 +2142,7 @@ The run-data exemption:
   nesting. Other files there follow the normal rules.
 - Rules also ignore `.adlc/tickets/**`, `.adlc/ticket-archive/**`, `.adlc/manifest.d/**`, `.adlc/manifest.jsonl`
   and `.omo/evidence/**`. These paths must use exact spelling and contain no empty, `.` or `..` segments, or
-  backslashes.
+  backslashes. A path below those folders that matches another built-in trust root is not exempt.
 - Files whose names match `AGENTS.md`, `AGENT.md`, `CLAUDE.md` or `GEMINI.md` are agent instructions, not exempt run
   data. The match uses the case-insensitive matching below.
 - The exemption matches only the exact spelling `.adlc/changes/`. It does not fold case or Windows names. Other

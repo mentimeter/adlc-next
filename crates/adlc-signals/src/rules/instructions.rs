@@ -15,7 +15,13 @@ pub(super) fn only_document(path: &str, repo: &RepoRules, mode_changed: bool) ->
     if mode_changed
         || matched(&repo.trust_root, path)
         || matched(&repo.sensitive, path)
-        || matched(&repo.floor, path)
+        // Match folder entries as `gates::floor_path_covers` does.
+        || repo.floor.iter().any(|pattern| {
+            matches(pattern, path)
+                || path
+                    .strip_prefix(pattern.trim_end_matches('/'))
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
         || repo.policy.iter().any(|policy| policy == path)
         || floor(path)
     {
@@ -128,7 +134,7 @@ fn denied(line: &str) -> bool {
     (bypass && protection)
         || shell_pipe
         || fixed.iter().any(|marker| compact.contains(marker))
-        || lint_ignore::added_marker("", &line)
+        || lint_ignore::added_marker("", &compact)
 }
 
 pub(super) fn additive(file: &FileChange) -> bool {
@@ -147,12 +153,17 @@ pub(super) fn additive(file: &FileChange) -> bool {
         return false;
     };
     let mut remaining = old.split_inclusive('\n').peekable();
+    let mut added = String::new();
     for line in new.split_inclusive('\n') {
         if remaining.peek().is_some_and(|old| *old == line) {
             remaining.next();
-        } else if denied(line) {
-            return false;
+        } else {
+            if denied(line) {
+                return false;
+            }
+            added.push_str(line);
         }
     }
-    remaining.next().is_none()
+    // Combined additions can split a directive across lines or across existing text.
+    remaining.next().is_none() && !denied(&added)
 }

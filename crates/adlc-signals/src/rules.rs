@@ -89,7 +89,8 @@ pub fn ignored(path: &str) -> bool {
             return !rest.contains('\\')
                 && rest
                     .split('/')
-                    .all(|part| !part.is_empty() && part != "." && part != "..");
+                    .all(|part| !part.is_empty() && part != "." && part != "..")
+                && !built_in(rest, false);
         }
     }
     let Some(rest) = path.strip_prefix(".adlc/changes/") else {
@@ -1409,6 +1410,15 @@ pub fn diff_rules(diff: &Diff, repo: &RepoRules) -> RuleOutcome {
             candidate.path = old_path.unwrap().into();
         }
         let mut found = behavior(&candidate, repo);
+        // Runner configs under e2e can change which tests run, even for a string-only edit.
+        if !ignored(&f.path)
+            && matches("**/e2e/**", &f.path)
+            && test_setup::config_path(&f.path)
+            && !non_production::test_support(&f.path)
+            && test_setup::reason(diff, f).is_some()
+        {
+            found = Behavior::Add;
+        }
         // A test edit that changes which tests run, such as a dropped `mod` line, still counts.
         if found == Behavior::None
             && !ignored(&f.path)
