@@ -1,8 +1,8 @@
 //! The sections that the core writes into the description for the review findings that the run
 //! does not fix (contract §6, "`pull-request`: the follow-up sections").
 //!
-//! The agent never writes them. A finding's text is a reviewer's, so each entry is one line
-//! with the markup escaped. The description check does not count these sections against any
+//! The agent never writes them. A finding's text is a reviewer's, so the core puts it on one
+//! line with the markup escaped. The description check does not count these sections against any
 //! length rule.
 
 use super::footer_summary::Shortened;
@@ -282,6 +282,9 @@ fn permalink(top: &Path, commit: &str, path: &str, line: Option<u32>) -> Option<
 pub(crate) struct Located {
     /// `path:line`, or `path` when the link names the file only. Not escaped.
     pub(crate) label: String,
+    /// The label with the file name in place of the path, such as `a.rs:3`. A link shows it,
+    /// as the link holds the path. Not escaped.
+    pub(crate) name: String,
     pub(crate) url: Option<String>,
     /// Text after the label, such as ` (not in the certified commit)`. Not escaped.
     pub(crate) note: String,
@@ -291,24 +294,28 @@ pub(crate) struct Located {
 pub(crate) fn located(top: &Path, certified: Option<&str>, entry: &Unfixed) -> Located {
     let finding = &entry.finding;
     let shown = one_line(&finding.path, MAX_PATH_CHARS);
+    let file = shown.rsplit('/').next().unwrap_or(&shown).to_owned();
     let place = certified.map(|commit| locate(top, commit, entry));
     let target = |line: Option<u32>| {
         certified.and_then(|commit| permalink(top, commit, &finding.path, line))
     };
     let at_line = |note: &str| Located {
         label: format!("{shown}:{}", finding.line),
+        name: format!("{file}:{}", finding.line),
         url: None,
         note: note.to_owned(),
     };
     match place {
         Some(Place::Line(line)) => Located {
             label: format!("{shown}:{line}"),
+            name: format!("{file}:{line}"),
             url: target(Some(line)),
             note: String::new(),
         },
         Some(Place::File) => match target(None) {
             Some(url) => Located {
                 label: shown.clone(),
+                name: file.clone(),
                 url: Some(url),
                 note: format!(
                     " (line {} when reviewed; the code changed since)",
@@ -330,11 +337,19 @@ fn located_markdown(located: &Located) -> String {
     }
 }
 
-/// One entry: `- **R1** (🟡 low) [path:line](permalink): text`.
-fn entry_line(
+/// `located` as a list entry shows it: a link labelled with the file name when it has one,
+/// else the plain path.
+fn located_list(located: &Located) -> String {
+    match &located.url {
+        Some(url) => format!("[{}]({url}){}", label(&located.name), plain(&located.note)),
+        None => format!("{}{}", plain(&located.label), plain(&located.note)),
+    }
+}
+
+/// One design change: `- **R1** (🔴 high) [path:line](permalink): text Reason: reason`.
+fn decision_line(
     top: &Path,
     certified: Option<&str>,
-    group: Group,
     entry: &Unfixed,
     summary: Option<&Shortened>,
 ) -> String {
@@ -346,12 +361,7 @@ fn entry_line(
         |summary| (summary.text.as_str(), summary.reason.as_deref()),
     );
     let reason = reason.map_or_else(String::new, |reason| {
-        let name = if group == Group::Disputed {
-            "Verifier reason"
-        } else {
-            "Reason"
-        };
-        format!(" {name}: {}", plain(&full_line(reason)))
+        format!(" Reason: {}", plain(&full_line(reason)))
     });
     format!(
         "- **{}** ({severity}) {at}: {}{reason}",
@@ -362,6 +372,110 @@ fn entry_line(
 
 /// The entries of one section, each with its step.
 type Entries = Vec<(&'static str, Unfixed)>;
+
+/// The order key of a finding id: its letters, then its number, so `R2` comes before `R10`.
+fn id_key(id: &str) -> (&str, u64, &str) {
+    let digits = id.find(|ch: char| ch.is_ascii_digit()).unwrap_or(id.len());
+    let (letters, number) = id.split_at(digits);
+    (letters, number.parse().unwrap_or(u64::MAX), id)
+}
+
+/// `entries` with the highest severity first, then in id order.
+fn by_severity(mut entries: Entries) -> Entries {
+    entries.sort_by(|(_, a), (_, b)| {
+        b.finding
+            .severity
+            .cmp(&a.finding.severity)
+            .then_with(|| id_key(&a.id).cmp(&id_key(&b.id)))
+    });
+    entries
+}
+
+/// The open items that the follow-ups list holds: the follow-ups and the not-fixed findings
+/// that are not design changes, highest severity first, then in id order (contract §6,
+/// "`pull-request`: the follow-up sections").
+pub(crate) fn follow_up_entries(groups: &[(Group, Vec<(&'static str, Unfixed)>)]) -> Entries {
+    by_severity(
+        groups
+            .iter()
+            .filter(|(group, _)| matches!(group, Group::NotFixed | Group::FollowUp))
+            .flat_map(|(_, entries)| entries.iter())
+            .filter(|(_, entry)| entry.decision.is_none())
+            .cloned()
+            .collect(),
+    )
+}
+
+/// The disputed findings, highest severity first, then in id order.
+pub(crate) fn disputed_entries(groups: &[(Group, Vec<(&'static str, Unfixed)>)]) -> Entries {
+    by_severity(
+        groups
+            .iter()
+            .filter(|(group, _)| *group == Group::Disputed)
+            .flat_map(|(_, entries)| entries.iter().cloned())
+            .collect(),
+    )
+}
+
+/// The entries of a list, each as a top line and a nested line:
+///
+/// ```markdown
+/// - **R7** (🟠 medium): [Chart.tsx:102](permalink)
+///     - Finding text. Reason: needs-owner: detail
+/// ```
+///
+/// `reason_name` names the reason, such as `Verifier reason`. `compact` drops the nested line
+/// of a low entry and uses the shortened texts. Ends with the notice of a compact list.
+fn list(
+    top: &Path,
+    certified: Option<&str>,
+    entries: &Entries,
+    compact: Option<(&str, &BTreeMap<String, Shortened>)>,
+    reason_name: &str,
+) -> String {
+    let mut out = String::new();
+    let mut omitted = false;
+    let mut shortened = false;
+    for (_, entry) in entries {
+        let severity = crate::review_findings::severity_label(entry.finding.severity);
+        let at = located_list(&located(top, certified, entry));
+        out.push_str(&format!("- **{}** ({severity}): {at}\n", entry.id));
+        if compact.is_some() && entry.finding.severity == Severity::Low {
+            omitted = true;
+            continue;
+        }
+        let summary = compact.and_then(|(_, summaries)| summaries.get(&entry.id));
+        shortened |= summary.is_some();
+        let (text, reason) = summary.map_or(
+            (entry.finding.text.as_str(), entry.reason.as_deref()),
+            |summary| (summary.text.as_str(), summary.reason.as_deref()),
+        );
+        let reason = reason.map_or_else(String::new, |reason| {
+            format!(" {reason_name}: {}", plain(&full_line(reason)))
+        });
+        out.push_str(&format!("    - {}{reason}\n", plain(&full_line(text))));
+    }
+    out.push_str(&compact_notice(compact, omitted, shortened));
+    out
+}
+
+/// The notice after a compact list, with a blank line before it, or empty.
+fn compact_notice(
+    compact: Option<(&str, &BTreeMap<String, Shortened>)>,
+    omitted: bool,
+    shortened: bool,
+) -> String {
+    let Some((record, _)) = compact else {
+        return String::new();
+    };
+    let notice = match (omitted, shortened) {
+        (true, true) => "Low finding text is omitted. Other findings are shortened.",
+        (true, false) => "Low finding text is omitted.",
+        (false, true) => "Findings are shortened.",
+        (false, false) => return String::new(),
+    };
+    format!("\n{notice} See {record} for the full text.\n")
+}
 
 /// The lines under a design change's entry: the approved words, what the code does, the fix
 /// that it needs and what that fix commits to. The verifier wrote all but the approved words,
@@ -385,17 +499,32 @@ fn decision_lines(entry: &Unfixed) -> String {
 /// choices (contract §4, "Appendix checks at build").
 const CHECK_HINT: &str = "To keep a changed check as it is now, mark the pull request ready. To make it part of the plan, approve a revised plan. To build with the approved checks, start a new run.";
 
-/// The sections for the run's findings, each as `## title`, its entries and a hint line, with a
-/// blank line between sections. Empty when the run has no such finding and no changed check.
-/// `certified` is the certified commit that the links point at. The design changes and the
-/// Appendix checks that changed after the plan approval (`checks`) come first, in their own
-/// section, then each group.
+/// The counts of a summary, such as `🔴 1 high, 🟡 2 low`.
+fn summary_counts(entries: &Entries) -> Vec<String> {
+    severity_counts(entries)
+        .into_iter()
+        .map(|(emoji, count, name)| format!("{emoji} {count} {name}"))
+        .collect()
+}
+
+/// The sections before the ADLC block, each as `## title` and its folded entries, with a blank
+/// line between sections. Empty when the run has no design change, no changed check and no
+/// disputed finding to show.
+///
+/// - "ADLC: needs your decision" holds the design changes and the Appendix checks that changed
+///   after the plan approval (`checks`), with the owner's choices.
+/// - "ADLC: disputed" holds the disputed findings, only when the run report is not published
+///   (`report` is `None`). The published report lists them.
+///
+/// `certified` is the certified commit that the links point at. The follow-ups and the other
+/// not-fixed findings go in the ADLC block (see [`follow_ups_part`]).
 pub(crate) fn sections(
     top: &Path,
     groups: &[(Group, Vec<(&'static str, Unfixed)>)],
     checks: &[crate::build_steps::HeldCheck],
     certified: Option<&str>,
     compact: Option<(&str, &BTreeMap<String, Shortened>)>,
+    report: Option<&str>,
 ) -> String {
     let decisions: Entries = groups
         .iter()
@@ -404,55 +533,24 @@ pub(crate) fn sections(
         .filter(|(_, entry)| entry.decision.is_some())
         .cloned()
         .collect();
-    // `None` is the section of the design changes.
-    let parts: Vec<(Option<Group>, Entries)> = std::iter::once((None, decisions))
-        .chain(groups.iter().map(|(group, entries)| {
-            let rest = entries
-                .iter()
-                .filter(|(_, entry)| entry.decision.is_none())
-                .cloned()
-                .collect();
-            (Some(*group), rest)
-        }))
-        .collect();
     let mut sections = Vec::new();
-    for (part, entries) in &parts {
-        // The follow-ups go in the ADLC block (see [`follow_ups_part`]).
-        if *part == Some(Group::FollowUp) {
-            continue;
-        }
-        // Only the section for the owner lists the changed checks.
-        let checks = if part.is_none() { checks } else { &[] };
-        if entries.is_empty() && checks.is_empty() {
-            continue;
-        }
-        let group = part.unwrap_or(Group::NotFixed);
-        let mut counts = severity_counts(entries)
-            .into_iter()
-            .map(|(emoji, count, name)| format!("{emoji} {count} {name}"))
-            .collect::<Vec<_>>();
+    if !decisions.is_empty() || !checks.is_empty() {
+        let mut counts = summary_counts(&decisions);
         match checks.len() {
             0 => {}
             1 => counts.push("1 changed check".into()),
             count => counts.push(format!("{count} changed checks")),
         }
         let counts = counts.join(", ");
-        let prefix = if sections.is_empty() { "🧭 " } else { "" };
-        let heading = part.map_or(DECISION_TITLE, title);
-        let mut section =
-            format!("## {prefix}{heading}\n\n<details><summary>{heading} ({counts})</summary>\n\n");
-        let mut omitted = false;
+        let mut section = format!(
+            "## 🧭 {DECISION_TITLE}\n\n<details><summary>{DECISION_TITLE} ({counts})</summary>\n\n"
+        );
         let mut shortened = false;
-        for (_, entry) in entries {
+        for (_, entry) in &decisions {
             // A design change always keeps its entry: the owner decides on it.
-            if compact.is_some() && entry.finding.severity == Severity::Low && part.is_some() {
-                section.push_str(&format!("- **{}** (🟡 low)\n", entry.id));
-                omitted = true;
-                continue;
-            }
             let summary = compact.and_then(|(_, summaries)| summaries.get(&entry.id));
             shortened |= summary.is_some();
-            section.push_str(&entry_line(top, certified, group, entry, summary));
+            section.push_str(&decision_line(top, certified, entry, summary));
             section.push('\n');
             section.push_str(&decision_lines(entry));
         }
@@ -463,38 +561,32 @@ pub(crate) fn sections(
                 plain(&full_line(&check.line))
             ));
         }
-        if let Some((record, _)) = compact {
-            let notice = match (omitted, shortened) {
-                (true, true) => "Low finding text is omitted. Other findings are shortened.",
-                (true, false) => "Low finding text is omitted.",
-                (false, true) => "Findings are shortened.",
-                (false, false) => "",
-            };
-            if !notice.is_empty() {
-                section.push_str(&format!("\n{notice} See {record} for the full text.\n"));
-            }
+        section.push_str(&compact_notice(compact, false, shortened));
+        let mut hints = Vec::new();
+        if let Some((_, first)) = decisions.first() {
+            hints.push(format!(
+                "To keep the change as built, mark the pull request ready. To fix it inside the approved plan, ask your agent to \"fix {}\". To change the approved plan, start a new run.",
+                first.id
+            ));
         }
-        let first = entries.first().map(|(_, entry)| entry.id.as_str());
-        let hint = match (part, first) {
-            (None, first) => {
-                let mut hints = Vec::new();
-                if let Some(first) = first {
-                    hints.push(format!(
-                        "To keep the change as built, mark the pull request ready. To fix it inside the approved plan, ask your agent to \"fix {first}\". To change the approved plan, start a new run."
-                    ));
-                }
-                if !checks.is_empty() {
-                    hints.push(CHECK_HINT.to_owned());
-                }
-                hints.join(" ")
-            }
-            (Some(_), first) => format!(
-                "To act on a follow-up, ask your agent to \"fix {}\".",
-                first.unwrap_or_default()
-            ),
-        };
-        section.push_str(&format!("\n</details>\n\n<small>{hint}</small>\n"));
+        if !checks.is_empty() {
+            hints.push(CHECK_HINT.to_owned());
+        }
+        section.push_str(&format!(
+            "\n</details>\n\n<small>{}</small>\n",
+            hints.join(" ")
+        ));
         sections.push(section);
+    }
+    let disputed = disputed_entries(groups);
+    if report.is_none() && !disputed.is_empty() {
+        let prefix = if sections.is_empty() { "🧭 " } else { "" };
+        let heading = title(Group::Disputed);
+        sections.push(format!(
+            "## {prefix}{heading}\n\n<details><summary>{heading} ({})</summary>\n\n{}\n</details>\n",
+            summary_counts(&disputed).join(", "),
+            list(top, certified, &disputed, compact, "Verifier reason"),
+        ));
     }
     sections.join("\n")
 }
@@ -522,13 +614,15 @@ fn severity_counts(entries: &Entries) -> Vec<(String, usize, String)> {
 /// The label of the link to the run report when the run has no follow-up.
 pub(crate) const REPORT_LINK: &str = "ADLC run report";
 
-/// The follow-ups part of the ADLC block (contract §6, "`pull-request`: the ADLC block"):
+/// The follow-ups part of the ADLC block (contract §6, "`pull-request`: the ADLC block"). It
+/// holds one list: the follow-ups and the not-fixed findings that are not design changes (see
+/// [`follow_up_entries`]).
 ///
 /// - With the published run report at `report`: one line that links it, such as
-///   `🟡 [ADLC follow-ups (5 low)](url)`, or `📋 [ADLC run report](url)` without follow-ups.
-/// - Without it: the follow-ups folded under their title, with the hint and one table row
-///   each. `compact` leaves out the text of low findings and uses the shortened texts, as in
-///   [`sections`].
+///   `🟠 [ADLC follow-ups (2 medium, 6 low)](url)`, or `📋 [ADLC run report](url)` without
+///   follow-ups.
+/// - Without it: the list folded under its title, with the hint for its first id. `compact`
+///   drops the nested line of low entries and uses the shortened texts.
 ///
 /// Empty when the run has no follow-up and no published report.
 pub(crate) fn follow_ups_part(
@@ -538,11 +632,7 @@ pub(crate) fn follow_ups_part(
     compact: Option<(&str, &BTreeMap<String, Shortened>)>,
     report: Option<&str>,
 ) -> String {
-    let entries: Entries = groups
-        .iter()
-        .filter(|(group, _)| *group == Group::FollowUp)
-        .flat_map(|(_, entries)| entries.iter().cloned())
-        .collect();
+    let entries = follow_up_entries(groups);
     let counts = severity_counts(&entries);
     let title = title(Group::FollowUp);
     match (report, counts.first()) {
@@ -557,56 +647,15 @@ pub(crate) fn follow_ups_part(
         (None, None) => return String::new(),
         (None, Some(_)) => {}
     }
-    let summary: Vec<String> = counts
-        .iter()
-        .map(|(emoji, count, name)| format!("{emoji} {count} {name}"))
-        .collect();
     let first = entries
         .first()
         .map(|(_, entry)| entry.id.as_str())
         .unwrap_or_default();
-    let mut part = format!(
-        "<details><summary>{title} ({})</summary>\n\n<small>To act on a follow-up, ask your agent to \"fix {first}\".</small>\n\n| ID | Severity | Where | Follow-up |\n|---|---|---|---|\n",
-        summary.join(", ")
-    );
-    let mut omitted = false;
-    let mut shortened = false;
-    for (_, entry) in &entries {
-        let severity = crate::review_findings::severity_label(entry.finding.severity);
-        let at = located_markdown(&located(top, certified, entry));
-        let text = if compact.is_some() && entry.finding.severity == Severity::Low {
-            omitted = true;
-            String::new()
-        } else {
-            let summary = compact.and_then(|(_, summaries)| summaries.get(&entry.id));
-            shortened |= summary.is_some();
-            let (text, reason) = summary.map_or(
-                (entry.finding.text.as_str(), entry.reason.as_deref()),
-                |summary| (summary.text.as_str(), summary.reason.as_deref()),
-            );
-            let reason = reason.map_or_else(String::new, |reason| {
-                format!(" Reason: {}", plain(&full_line(reason)))
-            });
-            format!("{}{reason}", plain(&full_line(text)))
-        };
-        part.push_str(&format!(
-            "| **{}** | {severity} | {at} | {text} |\n",
-            entry.id
-        ));
-    }
-    if let Some((record, _)) = compact {
-        let notice = match (omitted, shortened) {
-            (true, true) => "Low finding text is omitted. Other findings are shortened.",
-            (true, false) => "Low finding text is omitted.",
-            (false, true) => "Findings are shortened.",
-            (false, false) => "",
-        };
-        if !notice.is_empty() {
-            part.push_str(&format!("\n{notice} See {record} for the full text.\n"));
-        }
-    }
-    part.push_str("\n</details>");
-    part
+    format!(
+        "<details><summary>{title} ({})</summary>\n\n<small>To act on a follow-up, ask your agent to \"fix {first}\".</small>\n\n{}\n</details>",
+        summary_counts(&entries).join(", "),
+        list(top, certified, &entries, compact, "Reason"),
+    )
 }
 
 /// The sentence of the `pull-request` instruction about the core's sections, or `None` when the
@@ -620,22 +669,30 @@ pub(crate) fn instruction(dir: &Path, checks: bool) -> Option<String> {
             )
         });
     }
-    let decision = if crate::review_findings::decision_ids(dir).is_empty() && !checks {
-        String::new()
+    let place = if crate::review_findings::decision_ids(dir).is_empty() && !checks {
+        format!("the section \"{ADLC_TITLE}\"")
     } else {
-        format!("\"{DECISION_TITLE}\", ")
+        format!("the sections \"{DECISION_TITLE}\" and \"{ADLC_TITLE}\"")
     };
     let what = if checks {
         " and the Appendix checks that changed after the plan approval"
     } else {
         ""
     };
+    let disputed = crate::review_findings::grouped(dir)
+        .iter()
+        .any(|(group, _)| *group == Group::Disputed);
+    let disputed = if disputed {
+        format!(
+            " The run report lists the disputed findings. When the core cannot publish the report, it adds them in the section \"{}\".",
+            title(Group::Disputed)
+        )
+    } else {
+        String::new()
+    };
     Some(format!(
-        " The core adds the review findings that the run did not fix ({}){what} to the description, in the sections {decision}\"{}\", \"{}\" and \"{}\". Do not write those sections or list the findings yourself. The length rules skip them.",
+        " The core adds the review findings that the run did not fix ({}){what} to the description, in {place}.{disputed} Do not write those sections or list the findings yourself. The length rules skip them.",
         ids.join(", "),
-        title(Group::NotFixed),
-        title(Group::Disputed),
-        ADLC_TITLE
     ))
 }
 
@@ -921,28 +978,42 @@ mod tests {
         std::fs::write(dir.join("review.json"), state.to_string()).unwrap();
 
         let base = format!("https://github.com/example/project/blob/{certified}");
-        let hint = |first: &str| {
-            format!("<small>To act on a follow-up, ask your agent to \"fix {first}\".</small>")
-        };
+        let decision_part = format!(
+            "## 🧭 ADLC: needs your decision\n\n<details><summary>ADLC: needs your decision (🔴 1 high)</summary>\n\n- **R8** (🔴 high) [src/a.rs:3]({base}/src/a.rs#L3): The export times out. Reason: design-change: The export runs in the request.\n  - Approved: The export keeps no stored state.\n  - Observed: A large export fails.\n  - Remedy: Queue the \\*export\\*.\n  - Consequence: A &lt;queue&gt; and a migration.\n\n</details>\n\n<small>To keep the change as built, mark the pull request ready. To fix it inside the approved plan, ask your agent to \"fix R8\". To change the approved plan, start a new run.</small>\n"
+        );
+        // Without a published run report, the disputed findings keep a folded list.
         let want = format!(
-            "## 🧭 ADLC: needs your decision\n\n<details><summary>ADLC: needs your decision (🔴 1 high)</summary>\n\n- **R8** (🔴 high) [src/a.rs:3]({base}/src/a.rs#L3): The export times out. Reason: design-change: The export runs in the request.\n  - Approved: The export keeps no stored state.\n  - Observed: A large export fails.\n  - Remedy: Queue the \\*export\\*.\n  - Consequence: A &lt;queue&gt; and a migration.\n\n</details>\n\n<small>To keep the change as built, mark the pull request ready. To fix it inside the approved plan, ask your agent to \"fix R8\". To change the approved plan, start a new run.</small>\n\n## ADLC: not fixed\n\n<details><summary>ADLC: not fixed (🔴 1 high, 🟠 1 medium)</summary>\n\n- **R3** (🟠 medium) [src/b.rs]({base}/src/b.rs) (line 3 when reviewed; the code changed since): Leak. Reason: The tests failed.\n- **R7** (🔴 high) src/gone.rs:4 (not in the certified commit): Retry the call. Reason: needs-owner: The fix needs a retry setting that the plan does not cover.\n\n</details>\n\n{}\n\n## ADLC: disputed\n\n<details><summary>ADLC: disputed (🔴 1 high)</summary>\n\n- **R2** (🔴 high) [docs/Read me.md:2]({base}/docs/Read%20me.md?plain=1#L2): A &lt;b&gt;race&lt;/b&gt;. Verifier reason: Locked.\n\n</details>\n\n{}\n",
-            hint("R3"),
-            hint("R2"),
+            "{decision_part}\n## ADLC: disputed\n\n<details><summary>ADLC: disputed (🔴 1 high)</summary>\n\n- **R2** (🔴 high): [Read me.md:2]({base}/docs/Read%20me.md?plain=1#L2)\n    - A &lt;b&gt;race&lt;/b&gt;. Verifier reason: Locked.\n\n</details>\n"
         );
         let groups = crate::review_findings::grouped(&dir);
-        assert_eq!(sections(top, &groups, &[], Some(&certified), None), want);
-        // The follow-ups go in the ADLC block: folded in a table until the run report is
-        // published, then one line that links it.
-        let part = format!(
-            "<details><summary>ADLC follow-ups (🟡 4 low)</summary>\n\n{}\n\n| ID | Severity | Where | Follow-up |\n|---|---|---|---|\n| **R1** | 🟡 low | [src/a.rs:10]({base}/src/a.rs#L10) | Name the \\*limit\\*. |\n| **R4** | 🟡 low | src/gone.rs:1 (not in the certified commit) | Gone. |\n| **R5** | 🟡 low | ../etc/passwd:1 (not in the certified commit) | Unsafe. |\n| **R6** | 🟡 low | [src/a.rs]({base}/src/a.rs) (line 2 when reviewed; the code changed since) | No tree. |\n\n</details>",
-            hint("R1")
+        assert_eq!(
+            sections(top, &groups, &[], Some(&certified), None, None),
+            want
         );
         let report = "https://github.com/example/project/pull/7/artifacts/2";
+        // With it, the report lists them and only the design changes stay.
+        assert_eq!(
+            sections(top, &groups, &[], Some(&certified), None, Some(report)),
+            decision_part
+        );
+        // The follow-ups and the not-fixed findings make one list in the ADLC block, highest
+        // severity first, then in id order: folded until the run report is published, then
+        // one line that links it.
+        let part = format!(
+            "<details><summary>ADLC follow-ups (🔴 1 high, 🟠 1 medium, 🟡 4 low)</summary>\n\n<small>To act on a follow-up, ask your agent to \"fix R7\".</small>\n\n\
+- **R7** (🔴 high): src/gone.rs:4 (not in the certified commit)\n    - Retry the call. Reason: needs-owner: The fix needs a retry setting that the plan does not cover.\n\
+- **R3** (🟠 medium): [b.rs]({base}/src/b.rs) (line 3 when reviewed; the code changed since)\n    - Leak. Reason: The tests failed.\n\
+- **R1** (🟡 low): [a.rs:10]({base}/src/a.rs#L10)\n    - Name the \\*limit\\*.\n\
+- **R4** (🟡 low): src/gone.rs:1 (not in the certified commit)\n    - Gone.\n\
+- **R5** (🟡 low): ../etc/passwd:1 (not in the certified commit)\n    - Unsafe.\n\
+- **R6** (🟡 low): [a.rs]({base}/src/a.rs) (line 2 when reviewed; the code changed since)\n    - No tree.\n\
+\n</details>"
+        );
         for (url, expected) in [
             (None, part.clone()),
             (
                 Some(report),
-                format!("🟡 [ADLC follow-ups (4 low)]({report})"),
+                format!("🔴 [ADLC follow-ups (1 high, 1 medium, 4 low)]({report})"),
             ),
         ] {
             assert_eq!(
@@ -960,6 +1031,32 @@ mod tests {
                 expected
             );
         }
+        // A compact list keeps the top line of a low entry and drops its nested line.
+        let summaries = BTreeMap::new();
+        let compact = follow_ups_part(
+            top,
+            &groups,
+            Some(&certified),
+            Some(("the run record", &summaries)),
+            None,
+        );
+        assert!(
+            compact.contains(&format!(
+                "- **R1** (🟡 low): [a.rs:10]({base}/src/a.rs#L10)\n- **R4** (🟡 low)"
+            )),
+            "{compact}"
+        );
+        assert!(
+            compact.contains("    - Leak. Reason: The tests failed.\n"),
+            "{compact}"
+        );
+        assert!(!compact.contains("Name the"), "{compact}");
+        assert!(
+            compact.ends_with(
+                "\nLow finding text is omitted. See the run record for the full text.\n\n</details>"
+            ),
+            "{compact}"
+        );
 
         // The sections pass the description check and add nothing to its word budgets.
         let text = "A reader asked for retries.\n\n- Retry three times.\n";
@@ -968,24 +1065,44 @@ mod tests {
             "A reader asked for retries.\n\n- Retry three times.\n\n<!-- adlc-next:footer -->\n\n---\n\n## 🧭 ADLC: needs your decision\n"
         ));
         assert_eq!(full.matches("\n---\n").count(), 1, "{full}");
+        assert!(!full.contains("ADLC: not fixed"), "{full}");
+        let all: Vec<String> = (1..=8).map(|n| format!("R{n}")).collect();
         let rules = super::super::body::Rules {
-            finding_ids: ["R1", "R2", "R3", "R4", "R5", "R6", "R8"]
-                .map(String::from)
-                .to_vec(),
+            finding_ids: all,
             ..Default::default()
         };
-        let report = super::super::body::check(&full, &rules);
+        let checked = super::super::body::check(&full, &rules);
         assert_eq!(
-            (report.refusals, report.notices),
+            (checked.refusals, checked.notices),
             (vec![], vec![]),
             "{full}"
         );
+        // With the published report, the footer names only the design change, which passes
+        // when the facts ask only for it.
+        let linked = apply(
+            text,
+            &format!(
+                "{decision_part}\n## ADLC\n\n{}\n",
+                follow_ups_part(top, &groups, Some(&certified), None, Some(report))
+            ),
+        );
+        assert!(!linked.contains("ADLC: disputed"), "{linked}");
+        let rules = super::super::body::Rules {
+            finding_ids: vec!["R8".into()],
+            ..Default::default()
+        };
+        let checked = super::super::body::check(&linked, &rules);
+        assert_eq!(
+            (checked.refusals, checked.notices),
+            (vec![], vec![]),
+            "{linked}"
+        );
         assert_eq!(apply(text, ""), text);
         // Without a certified commit, an entry is plain text.
-        let plain_text = sections(top, &groups, &[], None, None)
+        let plain_text = sections(top, &groups, &[], None, None, None)
             + &follow_ups_part(top, &groups, None, None, None);
         assert!(
-            plain_text.contains("| **R1** | 🟡 low | src/a.rs:8 | Name the \\*limit\\*. |\n"),
+            plain_text.contains("- **R1** (🟡 low): src/a.rs:8\n    - Name the \\*limit\\*.\n"),
             "{plain_text}"
         );
         assert!(!plain_text.contains("https://"), "{plain_text}");
@@ -1006,8 +1123,9 @@ mod tests {
             std::slice::from_ref(&check),
             Some(&certified),
             None,
+            None,
         );
-        let (owner, rest) = both.split_once("\n## ADLC: not fixed").unwrap();
+        let (owner, rest) = both.split_once("\n## ADLC: disputed").unwrap();
         assert!(
             owner.starts_with("## 🧭 ADLC: needs your decision\n\n<details><summary>ADLC: needs your decision (🔴 1 high, 1 changed check)</summary>\n\n- **R8** "),
             "{owner}"
@@ -1022,9 +1140,16 @@ mod tests {
             owner.ends_with(&format!("start a new run. {CHECK_HINT}</small>\n")),
             "{owner}"
         );
-        assert_eq!(want.split_once("\n## ADLC: not fixed").unwrap().1, rest);
+        assert_eq!(want.split_once("\n## ADLC: disputed").unwrap().1, rest);
         // Without findings, the changed checks still get the section.
-        let only = sections(top, &[], &[check.clone(), check], Some(&certified), None);
+        let only = sections(
+            top,
+            &[],
+            &[check.clone(), check],
+            Some(&certified),
+            None,
+            None,
+        );
         assert_eq!(
             only,
             format!(
@@ -1082,12 +1207,11 @@ mod tests {
             .collect();
         let dir = crate::testutil::temp_dir("follow-up-long");
         crate::review_findings::tests::write_state(&dir, "review", &entries);
-        let footer = sections(
-            Path::new("."),
-            &crate::review_findings::grouped(&dir),
-            &[],
-            None,
-            None,
+        let groups = crate::review_findings::grouped(&dir);
+        let footer = format!(
+            "{}\n## ADLC\n\n{}\n",
+            sections(Path::new("."), &groups, &[], None, None, None),
+            follow_ups_part(Path::new("."), &groups, None, None, None)
         );
         assert!(footer.contains("<summary>ADLC: disputed (🔴 2 critical, 🔴 1 high, 🟠 1 medium, 🟡 1 low)</summary>"), "{footer}");
         assert_eq!(footer.matches(&expected_text).count(), 6);

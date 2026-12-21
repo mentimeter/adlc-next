@@ -1547,11 +1547,12 @@ fn done_with_text_adds_the_core_sections_for_the_findings_the_run_did_not_fix() 
             .contains("The core added the sections"),
         "{saved}"
     );
-    // The ADLC block comes last: the folded follow-ups, the duration and the version.
+    // Without a published run report, the disputed findings keep a folded list. The ADLC
+    // block comes last: the folded follow-ups, the duration and the version.
     assert_eq!(
         std::fs::read_to_string(dir.join("pull-request-body.md")).unwrap(),
         format!(
-            "{}\n\n<!-- adlc-next:footer -->\n\n---\n\n## 🧭 ADLC: disputed\n\n<details><summary>ADLC: disputed (🔴 1 high)</summary>\n\n- **R2** (🔴 high) src/lib.rs:3: Name the &lt;limit&gt;. Verifier reason: Locked.\n\n</details>\n\n<small>To act on a follow-up, ask your agent to \"fix R2\".</small>\n\n## ADLC\n\n<details><summary>ADLC follow-ups (🟡 1 low)</summary>\n\n<small>To act on a follow-up, ask your agent to \"fix R1\".</small>\n\n| ID | Severity | Where | Follow-up |\n|---|---|---|---|\n| **R1** | 🟡 low | src/lib.rs:3 | Name the &lt;limit&gt;. |\n\n</details>\n\n⏱️ Duration: 2s (2s machine, 0s waiting for you)\n\n<sub>ADLC [0123456](https://github.com/mentimeter/adlc-next/commit/{sha})</sub>\n\n<!-- /adlc-next:footer -->\n",
+            "{}\n\n<!-- adlc-next:footer -->\n\n---\n\n## 🧭 ADLC: disputed\n\n<details><summary>ADLC: disputed (🔴 1 high)</summary>\n\n- **R2** (🔴 high): src/lib.rs:3\n    - Name the &lt;limit&gt;. Verifier reason: Locked.\n\n</details>\n\n## ADLC\n\n<details><summary>ADLC follow-ups (🟡 1 low)</summary>\n\n<small>To act on a follow-up, ask your agent to \"fix R1\".</small>\n\n- **R1** (🟡 low): src/lib.rs:3\n    - Name the &lt;limit&gt;.\n\n</details>\n\n⏱️ Duration: 2s (2s machine, 0s waiting for you)\n\n<sub>ADLC [0123456](https://github.com/mentimeter/adlc-next/commit/{sha})</sub>\n\n<!-- /adlc-next:footer -->\n",
             text.trim_end(),
         )
     );
@@ -1589,7 +1590,7 @@ fn done_with_text_adds_the_core_sections_for_the_findings_the_run_did_not_fix() 
     assert_eq!(compact["ok"], true, "{compact}");
     let saved_body = std::fs::read_to_string(dir.join("pull-request-body.md")).unwrap();
     assert!(saved_body.starts_with(text));
-    assert!(saved_body.contains("| **R1** | 🟡 low | src/lib.rs:3 |  |\n"));
+    assert!(saved_body.contains("- **R1** (🟡 low): src/lib.rs:3\n\nLow finding text is omitted."));
     assert!(saved_body.contains("Low finding text is omitted."));
     assert!(saved_body.contains("Verifier reason: Locked."));
     assert!(!saved_body.contains("Long finding."));

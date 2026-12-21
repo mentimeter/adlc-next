@@ -5933,8 +5933,7 @@ failing-test proof. The core asks no question and needs no waiver.
 - The core records a passing mutation statement and returns the notice as the packet's `notice`. The notice is one
   sentence, such as ``Mutation testing had nothing to test in `View.tsx`, so the run goes on.`` It names at most three
   files, then the count of the rest, and no line numbers. It names the full path only when two files have the same name.
-- The run report shows the same notice once, in its caveats when it has detail, in place of the generic no-mutants
-  caveat.
+- The run report shows the same notice once, after its summary, with or without detail.
 
 Test files, generated files and files that no grammar matches give no reason (see [files that are not
 mutated](#mutation-files-that-are-not-mutated)). A test file that code uses gives its own reason there.
@@ -6041,9 +6040,10 @@ the `mutation-off` evidence and `wouldPause` from the preview of the same tree. 
 
 - in the ADLC block of the pull request, after a 🧬, in place of a not-run caveat (§6, "`pull-request`: the ADLC
   block");
-- in the caveats of the run report, where the mutation step shows `off`;
 - in the gate comment, as `Mutation testing was off for this run. No mutant tested the tests.`;
 - in the instruction of a finished run.
+
+The run report shows no caveats: its steps show the mutation step as `off`.
 
 A description that claims that mutation passed refuses with `mutation-not-passed`, as for a tool error.
 
@@ -6372,7 +6372,7 @@ finding has a risk kind also has `risk` (see "Review: duplicate findings"). In e
 | --- | --- |
 | `status` | `reviewFindings`, an object with one list for each group that is not empty. Absent when the run has none. |
 | The `pull-request` instruction and guide file | The ids of the findings, and the fact that the core writes them into the description (§6, "`pull-request`: the follow-up sections"). The agent does not list them. |
-| The pull request description | One section for the design changes with a decision, then one section for each other group that is not empty, in the core's footer block. |
+| The pull request description | One section for the design changes with a decision, then one follow-ups list in the ADLC block with the other not-fixed findings and the follow-ups, in the core's footer block. The disputed findings show in the run report, or in their own section when the report is not published (§6, "`pull-request`: the follow-up sections"). |
 | The run record | `followUps` (§7.2, "The run record"). |
 | The finished packet | `reviewFindings`, and an instruction to list the entries for the owner by id and group. Entries of one group with the same risk key are one item. |
 | The review statement | A `followUps` count for each reviewer (§9.2). |
@@ -7304,7 +7304,7 @@ in the reply of `done` with `text`; the check of the open pull request does not 
 | `test-command` | A visible code span or fence line runs tests: `pnpm`, `npm`, `npx`, `yarn`, `bun`, `node`, `vitest`, `jest` or `pytest` with an argument, or `go test`, `cargo test`, `cargo nextest` or `make test`. Environment assignments and a `cd … &&` before it do not count. |
 | `test-file-list` | More than two distinct test file names are under a Testing or Evidence heading. A line that names a review finding id does not count. |
 | `evidence` | The spec at the certified commit has an evidence check (§4, "Evidence checks"), and no visible heading whose whole text is its record has content under it. Headings match as above. Content is a line with a letter or a digit outside tags and a `<summary>` label. A folded block counts; a comment, a rule or a fence line does not. The refusal names each missing record. |
-| `review-findings` | The run has a review finding that it did not fix, and no visible line, entry in a core follow-up section or row of the folded follow-ups table names its id as a whole word. A run with no such finding needs no group. When the run report is published for the certified commit, a follow-up needs no line: the ADLC block links the report that lists it. |
+| `review-findings` | The run has a review finding that it did not fix, and no visible line or list entry in a core follow-up section or in the folded follow-ups list names its id as a whole word. A table row does not count. A run with no such finding needs no group. When the run report is published for the certified commit, only a design change needs a line: the ADLC block links the report that lists the follow-ups, the other not-fixed findings and the disputed findings. |
 | `core-sections` | The agent's `text` holds a section that has the title of one of the core's sections, `ADLC` included, or a `<summary>` titled `ADLC run stats` outside a code fence. Only `done` with `text` runs this rule. |
 | `mutation-not-passed` | The latest mutation has valid tool-error evidence (§9.2) or valid mutation-off evidence (§6, "Mutation: off"), and author prose explicitly says mutation passed. It reads folded prose too, but skips code, comments and the core's footer. It is a syntactic guard, not a semantic check of every possible claim. |
 | `mutation-stale-error` | An earlier valid mutation tool error is no longer current, but author prose describes it as current. Remove the claim or mark it as an earlier attempt. This is a syntactic guard, not a semantic check. |
@@ -7324,50 +7324,47 @@ their own check.
 #### `pull-request`: the follow-up sections
 
 The core, not the agent, writes the review findings that the run does not fix into the description (§6, "Review:
-findings the run does not fix"). They go in the core's footer block (see "`pull-request`: the footer block").
+findings the run does not fix"). They go in the core's footer block (see "`pull-request`: the footer block"). The
+display changes nothing in the groups: `status`, the run record and the review statement keep `notFixed`, `disputed`
+and `followUps`.
 
-Each group that is not empty gets one `##` section, in this order. The design changes with a decision come first, in
-their own section, and leave the Not fixed section. The follow-ups have no section of their own: they go in the ADLC
-block (see "`pull-request`: the ADLC block").
-
-| Group | Section title |
+| What | Where in the description |
 |---|---|
-| Design changes (Not fixed, with `decision`), then the changed Appendix checks | `ADLC: needs your decision` |
-| Not fixed | `ADLC: not fixed` |
-| Disputed | `ADLC: disputed` |
+| Design changes (Not fixed, with `decision`), then the changed Appendix checks | The section `ADLC: needs your decision` |
+| The other Not fixed findings and the Follow-ups | One follow-ups list in the ADLC block (see "`pull-request`: the ADLC block") |
+| Disputed | Only in the run report. When the run report is not published for the certified commit, the section `ADLC: disputed` |
 
 The first section title starts with 🧭. The core does not put a rule between its own sections. Each section folds its
-finding list, shows the severity counts in the summary, and keeps the hint outside the folded block:
+finding list and shows the severity counts in the summary.
+
+The follow-ups list holds the follow-ups and the not-fixed findings that are not design changes, highest severity
+first, then in id order. Each entry is a list item with a nested line for its text:
 
 ```markdown
-## 🧭 ADLC: not fixed
-
-<details><summary>ADLC: not fixed (🟠 1 medium)</summary>
-
-- **R1** (🟠 medium) [src/a.rs:120](https://github.com/example/project/blob/<commit>/src/a.rs#L120): The text of the finding.
-
-</details>
-
-<small>To act on a follow-up, ask your agent to "fix R1".</small>
+- **R7** (🟠 medium): [Chart.tsx:102](https://github.com/example/project/blob/<commit>/src/Chart.tsx#L102)
+    - The text of the finding. Reason: needs-owner: The plan has no retry setting.
 ```
 
-- The summary counts only findings in its section. It omits zero counts and orders the others critical, high, medium, low.
+- The summary counts only the findings of its list or section. It omits zero counts and orders the others critical,
+  high, medium, low.
 - The severity has its label from "Review: findings the run does not fix".
-
-- The link is a permalink at the certified commit. The path in it is percent-encoded: every byte except a letter, a
-  digit, `-`, `.`, `_`, `~` and `/` is written as `%XX`.
+- The link label is the file name and the line. The link is a permalink at the certified commit. The path in it is
+  percent-encoded: every byte except a letter, a digit, `-`, `.`, `_`, `~` and `/` is written as `%XX`.
 - A path whose file type GitHub renders (`md`, `rst`, `adoc`, `ipynb`, `svg` and `csv`) gets `?plain=1` before `#L`, so
   the link shows the line.
-- A disputed entry ends with `Verifier reason:` and the reason. A not-fixed entry whose fix the core reverted ends with
-  `Reason:` and the check that the fix failed.
-- The text and the reason are a reviewer's. The core includes them in full when the body fits and puts each entry on
-  one line. It replaces whitespace and control characters with spaces and escapes Markdown and HTML in them.
-- The hint is exactly `<small>To act on a follow-up, ask your agent to "fix <id>".</small>`, with the first id of its section.
-  The entries, not the hint, name every id.
-- A design change has four lines below its entry: `Approved:`, `Observed:`, `Remedy:` and `Consequence:`, each with the
-  field of its `decision`. A compact footer never omits a design change.
+- An entry without a link shows the whole path and the line as plain text.
+- A not-fixed entry with a reason ends its nested line with `Reason:` and the reason, such as the check that a reverted
+  fix failed or `needs-owner: <detail>`. A disputed entry ends it with `Verifier reason:` and the reason.
+- The text and the reason are a reviewer's. The core includes them in full when the body fits and puts each on one
+  line. It replaces whitespace and control characters with spaces and escapes Markdown and HTML in them.
+- The follow-ups list has one hint, with its first id: `<small>To act on a follow-up, ask your agent to "fix
+  <id>".</small>`. The entries, not the hint, name every id. The disputed section has no hint.
+- A design change keeps its one-line entry, `- **R1** (🔴 high) [src/a.rs:120](<permalink>): <text> Reason: <reason>`,
+  and has four lines below it: `Approved:`, `Observed:`, `Remedy:` and `Consequence:`, each with the field of its
+  `decision`. A compact footer never omits a design change.
 - The hint of the design changes is exactly `<small>To keep the change as built, mark the pull request ready. To fix it
-  inside the approved plan, ask your agent to "fix <id>". To change the approved plan, start a new run.</small>`.
+  inside the approved plan, ask your agent to "fix <id>". To change the approved plan, start a new run.</small>`. It
+  comes after the folded block.
 - A held Appendix check has the entry `- **Changed check:** <sentence>`, as plain text (§4, "Appendix checks at
   build"). The sentence names the check and what changed. It quotes at most 200 characters of a command or a path,
   then an ellipsis. It never shows the key. The summary counts the checks as `N changed check` or
@@ -7379,13 +7376,15 @@ finding list, shows the severity counts in the summary, and keeps the hint outsi
   ready. To make it part of the plan, approve a revised plan. To build with the approved checks, start a new run.`
   Without a design change, the hint holds only these sentences.
 - Without a certified commit or a host, an entry has no link.
+- The core still knows the titles `ADLC: not fixed` and `ADLC follow-ups` of earlier footers: it replaces such a
+  section, and the agent may not write one.
 
 A finding's line is the line in the tree that the reviewers read. Fix rounds can move it. The core finds the finding's
 file in that tree and in the certified commit, and compares them with a diff with no context lines:
 
 | Case | The entry |
 |---|---|
-| The file is in both, and no hunk touches the line | A link to the moved line: `[path:line]`, where `line` is the line at the certified commit. |
+| The file is in both, and no hunk touches the line | A link to the moved line: `[name:line]`, where `line` is the line at the certified commit. A design change shows the whole path. |
 | A hunk changed the line, the file differs in a way that the diff cannot place, or the finding has no recorded tree | A link to the file with no line, and the words "line N when reviewed; the code changed since". |
 | The file is not in the certified commit, or its path is not a relative path with no `.` or `..` part | The path and line as plain text, and the words "not in the certified commit". |
 
@@ -7426,7 +7425,7 @@ The same size check applies when the core saves a new description or checks an o
 
 1. Keep all finding text and reasons if the body fits.
 2. Otherwise omit the text and reasons of low findings. Keep their IDs and counts, and say where to read the full text.
-   A low follow-up keeps its table row with an empty text cell.
+   A low entry keeps its top line and drops its nested line.
 3. If the body still does not fit, ask a cheap harness subagent once for shorter versions of the other findings and reasons.
    The core accepts only a reply for the current findings, with the same IDs and reasons where it expects them. The core
    escapes and measures the result. It reuses the checked reply while those findings stay the same and labels shortened text.
@@ -7470,13 +7469,14 @@ removes the line. The author's text stays unchanged.
 When the latest mutation has valid mutation-off evidence, the next line is `🧬` and the preview's line (§6, "Mutation:
 preview"). A later mutation result or a base move removes it.
 
-The next line is the follow-ups part. Its form depends on whether the run report is published for the certified commit:
+The next line is the follow-ups part: the follow-ups list of "`pull-request`: the follow-up sections". Its form
+depends on whether the run report is published for the certified commit:
 
 | Run report | Follow-ups | The line |
 |---|---|---|
-| Published | Yes | The emoji of the highest severity, then a link to the report: `[ADLC follow-ups (1 medium, 4 low)](<url>)`. |
+| Published | Yes | The emoji of the highest severity, then a link to the report: `[ADLC follow-ups (2 medium, 6 low)](<url>)`. The counts hold the follow-ups and the other not-fixed findings. |
 | Published | No | `📋 [ADLC run report](<url>)`. |
-| Not published | Yes | A folded block. Its summary is `ADLC follow-ups (🟡 5 low)`. It holds the hint of "`pull-request`: the follow-up sections", then a table with one row for each follow-up: `ID`, `Severity`, `Where` and `Follow-up`. `Where` and the text follow the entry rules of the follow-up sections. |
+| Not published | Yes | A folded block. Its summary is `ADLC follow-ups (🟠 2 medium, 🟡 6 low)`. It holds the hint, then the follow-ups list of "`pull-request`: the follow-up sections". |
 | Not published | No | No line. |
 
 The duration line sums the wall time and the owner wait of every step of the section, the feedback rounds included.
@@ -7683,7 +7683,8 @@ ADLC block of the description links (see "`pull-request`: the ADLC block"):
 | Summary part | Source |
 |---|---|
 | Run level | The core's current run level |
-| Follow-ups: the hint, then one row for each follow-up with its id, severity, place and text | The review records, as the follow-up sections show them |
+| Follow-ups (n): the hint, then the follow-ups list, as nested lists | The review records, as the follow-ups list of the description shows it (see "`pull-request`: the follow-up sections") |
+| Disputed (n): each disputed finding as the follow-ups list shows it, with `Verifier reason:` and the reason | The review records |
 | Questions (n): each answered question, folded under its id and text | Run state. See the rules below |
 | Run time: the duration line, one row for each phase, the settings that added work, the feedback rounds and a retroactive run | The `stats` section of the run record (§7.2, "Run stats") |
 | Review: the findings by reviewer and the planned scope | The `stats` section of the run record |
@@ -7723,7 +7724,6 @@ After the summary, the page holds its **detail** when the level wants it: always
 
 - a changed file outside the planned scope;
 - a step whose statement is not a pass;
-- a caveat;
 - a review finding that the run did not fix, or that is disputed;
 - a mutant that survived;
 - a large source file that the change makes longer (§6, "Review: large files that grow").
@@ -7733,13 +7733,11 @@ The core renders the report from run data only, and no model writes any of it. T
 | Part | Source |
 |---|---|
 | What is unusual: each exception, and the spec link | The parts below, and `spec.md` at the commit |
-| Files changed, with added and deleted lines | `git diff --numstat` from the run base to the commit |
+| Files changed (N), folded: a table with added and deleted lines | `git diff --numstat` from the run base to the commit |
 | Planned or unplanned, for each file | The ticket's `scope`. A path, a folder, a glob or `.` plans a file. The run's own folder is always planned |
-| Signals | `ticket.json` at the commit, and the signals that the run found later |
 | Settings for this run: each key, its value, the owner's words or `--set`, and the step | `overrides` in run state (§7.2, "Models for one run", and §12, "Settings for one run"). A run without overrides has no section |
 | Steps | The statements of the certificate chain, with their results. A mutation tool error is incomplete, and an older one is marked as an earlier attempt |
-| Caveats | The check caveats of the guide file (see "`pull-request`: the guide file"). When `relatedTests` in run state has an unverified command or a command that ran zero tests, one more line: `Related tests: <n> commands unverified, <m> ran zero tests.` When a check of `relatedTests` has `runTimePathGaps`, one more line: `Related tests: selection may miss <k> test files that reach a changed file through a run-time path.`, with the largest count of one check, and ` (scan incomplete)` when a scan stopped (§11.1, "Related test selection") |
-| Review findings and explained mutants | The records that the description lists |
+| Explained mutants | The records that the description lists |
 | Large files that grew, with the limit and the note | The diff from the run base to the commit (§6, "Review: large files that grow") |
 | Validation overview: statements by result | The statements of the certificate chain. It counts statements, not single tests or checks |
 | Visual evidence: each shot and its changed pixels | The `visual-check` statement's record. The images stay in `adlc-visual-diff` |
@@ -7793,7 +7791,8 @@ GitHub's content filter reads each page as Markdown, also when it is HTML. It re
 So the core writes pages that the filter takes:
 
 - It shortens the commit segment of each source link to 12 characters and leaves its path unchanged. If a link's URL
-  still breaks the URL rule, it replaces the link with its text in `<code>`.
+  still breaks the URL rule, it shortens the commit segment to 7 characters. If the URL breaks the rule at 7, it
+  replaces the link with its text in `<code>`.
 - It escapes any remaining long URL, including one in page text. Escapes in a script or style use that language's
   rules; a JavaScript raw template can observe the escape. A URL's length never causes the core to keep a page back.
 - It puts a space after each `href` value that `>` follows directly, because a link's text often continues the URL.

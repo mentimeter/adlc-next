@@ -265,20 +265,29 @@ fn publication_links(html: &str) -> String {
                 .filter(|name| name.as_str().eq_ignore_ascii_case("href"))
                 .and_then(|_| (2..=4).find_map(|i| c.get(i)))
         }) {
-            let url = blob.replace(value.as_str(), |c: &regex::Captures<'_>| {
-                format!("{}{}{}", &c[1], &c[2][..12], &c[3])
-            });
-            let prepared = format!(
-                "{}{}{} >{}",
-                &open[..value.start()],
-                url,
-                &open[value.end()..],
-                &text[open_end + 1..]
-            );
-            if url
-                .match_indices("://")
-                .any(|(at, _)| long_url_at(&prepared, value.start() + at).is_some())
-            {
+            // The commit id in a blob link is cut to 12 characters, then to 7 when the link is
+            // still too long for the host. A link that is too long at 7 becomes its label.
+            let shortened = |len: usize| {
+                let url = blob.replace(value.as_str(), |c: &regex::Captures<'_>| {
+                    format!("{}{}{}", &c[1], &c[2][..len], &c[3])
+                });
+                let prepared = format!(
+                    "{}{}{} >{}",
+                    &open[..value.start()],
+                    url,
+                    &open[value.end()..],
+                    &text[open_end + 1..]
+                );
+                let long = url
+                    .match_indices("://")
+                    .any(|(at, _)| long_url_at(&prepared, value.start() + at).is_some());
+                (prepared, long)
+            };
+            let (prepared, long) = match shortened(12) {
+                (_, true) => shortened(7),
+                fits => fits,
+            };
+            if long {
                 let close = text.rfind('<').unwrap();
                 let label =
                     tag.replace_all(&text[open_end + 1..close], |c: &regex::Captures<'_>| {
@@ -906,8 +915,16 @@ mod tests {
 
         let sha = "a".repeat(40);
         let prefix = format!("https://github.com/example/project/blob/{sha}/");
-        let source_180 = format!("{prefix}{}", "x".repeat(180 - prefix.len()));
-        assert_eq!(source_180.len(), 180);
+        // Too long for the host even with a 7-character commit id.
+        let source_long = format!("{prefix}{}", "x".repeat(220 - prefix.len()));
+        assert_eq!(source_long.len(), 220);
+        // 150 characters with a 12-character commit id, 145 with a 7-character one.
+        let deep_source = format!("{prefix}{}/Chart.tsx#L102", "d".repeat(82));
+        let deep_12 = deep_source.replace(&sha, &sha[..12]);
+        let deep_7 = deep_source.replace(&sha, &sha[..7]);
+        assert_eq!((deep_12.len(), deep_7.len()), (150, 145));
+        // At 12 characters, the host would refuse the link.
+        assert!(long_url_problem(&format!("<a href=\"{deep_12}\" >x</a>")).is_some());
         let short_source = format!("{prefix}src/a.rs");
         let shortened = short_source.replace(&sha, &sha[..12]);
         let boundary = |len: usize| format!("https://example.com/{}", "x".repeat(len - 20));
@@ -927,6 +944,12 @@ mod tests {
                 format!("<a href=\"{shortened}\" >source</a>"),
             ),
             (
+                "a deep link keeps its target with a 7-character commit id",
+                "adlc-run-report",
+                format!("<a href=\"{deep_source}\">Chart.tsx:102</a>"),
+                format!("<a href=\"{deep_7}\" >Chart.tsx:102</a>"),
+            ),
+            (
                 "only the commit segment is shortened",
                 "other-page",
                 format!("<a href=\"{nested_source}\">source</a>"),
@@ -939,23 +962,23 @@ mod tests {
                 format!("<a href=\"{nested_short}\" >source</a>"),
             ),
             (
-                "180 character source link",
+                "too long a source link",
                 "adlc-code-tour",
                 format!(
-                    "<a class=\"stop\" href=\"{source_180}\"><span>Source</span> <code>file.rs</code></a>"
+                    "<a class=\"stop\" href=\"{source_long}\"><span>Source</span> <code>file.rs</code></a>"
                 ),
                 "<code>Source file.rs</code>".into(),
             ),
             (
                 "inline text stays together",
                 "other-page",
-                format!("<a href=\"{source_180}\"><span>file</span>.rs</a>"),
+                format!("<a href=\"{source_long}\"><span>file</span>.rs</a>"),
                 "<code>file.rs</code>".into(),
             ),
             (
                 "greater than and fake href in a quoted attribute",
                 "other-page",
-                format!("<a title='href=\"short\" > text' href=\"{source_180}\">source</a>"),
+                format!("<a title='href=\"short\" > text' href=\"{source_long}\">source</a>"),
                 "<code>source</code>".into(),
             ),
             (
@@ -998,28 +1021,28 @@ mod tests {
                 "scripture is not a script end tag",
                 "other-page",
                 format!(
-                    "<script>const marker = '</scripture>'; const html = '<a href=\"{source_180}\">source</a>';</script><a href=\"{short_source}\">real</a>"
+                    "<script>const marker = '</scripture>'; const html = '<a href=\"{source_long}\">source</a>';</script><a href=\"{short_source}\">real</a>"
                 ),
                 format!(
                     "<script>const marker = '</scripture>'; const html = '<a href=\"{}\">source</a>';</script><a href=\"{shortened}\" >real</a>",
-                    source_180.replace("://", "\\u003a//")
+                    source_long.replace("://", "\\u003a//")
                 ),
             ),
             (
                 "stylesheet is not a style end tag",
                 "other-page",
                 format!(
-                    "<style>p::before {{ content: '</stylesheet><a href=\"{source_180}\">source</a>'; }}</style>"
+                    "<style>p::before {{ content: '</stylesheet><a href=\"{source_long}\">source</a>'; }}</style>"
                 ),
                 format!(
                     "<style>p::before {{ content: '</stylesheet><a href=\"{}\">source</a>'; }}</style>",
-                    source_180.replace("://", "\\3a //")
+                    source_long.replace("://", "\\3a //")
                 ),
             ),
             (
                 "script end tag with whitespace ends raw text",
                 "other-page",
-                format!("<script>const x = 1;</script ><a href=\"{source_180}\">source</a>"),
+                format!("<script>const x = 1;</script ><a href=\"{source_long}\">source</a>"),
                 "<script>const x = 1;</script ><code>source</code>".into(),
             ),
             (
@@ -1073,7 +1096,7 @@ mod tests {
             (
                 "multiple links",
                 "other-page",
-                format!("<a href={short_source}>first</a> <a href=\"{source_180}\">second</a>"),
+                format!("<a href={short_source}>first</a> <a href=\"{source_long}\">second</a>"),
                 format!("<a href={shortened} >first</a> <code>second</code>"),
             ),
         ] {
@@ -1372,9 +1395,14 @@ mod tests {
                 [false, true, true, true],
             ),
             (
-                "caveat",
-                Box::new(|r: &mut Report| r.caveats.push("The visual check did not run.".into())),
-                [false, true, true, true],
+                "nothing-to-test notice",
+                Box::new(|r: &mut Report| {
+                    r.mutation_notice = Some(
+                        "Mutation testing had nothing to test in `a.rs`, so the run goes on."
+                            .into(),
+                    )
+                }),
+                [false, false, false, true],
             ),
             (
                 "unfixed finding",

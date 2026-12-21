@@ -79,11 +79,12 @@ Say what is proven and what is open:
 - When a tool error left mutation incomplete, do not say that mutation passed. The core adds the incomplete result and
   its reason to the ADLC footer. Do not repeat it as a current claim in author text: a later mutation can replace it.
   The description check catches common contradictions, not every possible paraphrase.
-- When the caveats name review findings that the run did not fix, do not list them. The core adds them to the
-  description, in the sections "ADLC: needs your decision", "ADLC: not fixed" and "ADLC: disputed", and puts the
-  follow-ups in the "ADLC" section. The length rules skip these sections. Never write a section with one of these
-  titles. The "ADLC" section also holds the run's duration and links the run report. All go in the core's footer block
-  at the end, between the hidden `adlc-next:footer` markers. Never edit that block; the core replaces it.
+- When the caveats name review findings that the run did not fix, do not list them. The core puts the design
+  changes in the section "ADLC: needs your decision" and the other findings in one follow-ups list in the "ADLC"
+  section. The run report lists the disputed findings; without a published report, the core adds the section "ADLC:
+  disputed". The length rules skip these sections. Never write a section with one of these titles. The "ADLC" section
+  also holds the run's duration and links the run report. All go in the core's footer block at the end, between the
+  hidden `adlc-next:footer` markers. Never edit that block; the core replaces it.
 
 ## Artifacts
 

@@ -694,11 +694,6 @@ fn folded_core_ids(states: &[LineState]) -> Vec<&str> {
                 && let Some((id, _)) = text
                     .strip_prefix("- **")
                     .and_then(|line| line.split_once("** ("))
-                    .or_else(|| {
-                        // A row of the folded follow-ups table.
-                        text.strip_prefix("| **")
-                            .and_then(|line| line.split_once("** |"))
-                    })
             {
                 entries.push(id);
             }
@@ -1529,7 +1524,7 @@ mod tests {
             (
                 "the core's sections skip every length and link rule and name the ids",
                 format!(
-                    "{}\n\n---\n\n## ADLC: not fixed\n\n- **R1** (low) [src/a.rs:3](https://github.com/example/project/blob/4f1c2d3/src/a.rs#L3): {} `pnpm test x` [b](rel/path) save.test.ts a.test.ts b.test.ts\n  {}\n\n<small>To act on a follow-up, ask your agent to \"fix R1\".</small>\n\n## ADLC follow-ups\n\n- **S1** (low) src/b.rs:1: {}\n- **S2** (low) src/c.rs:1: {}\n",
+                    "{}\n\n---\n\n## ADLC\n\n<small>To act on a follow-up, ask your agent to \"fix R1\".</small>\n\n- **R1** (🟡 low): [a.rs:3](https://github.com/example/project/blob/4f1c2d3/src/a.rs#L3)\n    - {} `pnpm test x` [b](rel/path) save.test.ts a.test.ts b.test.ts\n  {}\n- **S1** (🟡 low): src/b.rs:1\n    - {}\n- **S2** (🟡 low): src/c.rs:1\n    - {}\n",
                     good(),
                     words(60, "x"),
                     words(60, "y"),
@@ -1545,6 +1540,13 @@ mod tests {
                 format!("{}\n\n## ADLC: disputed\n\n<details><summary>ADLC: disputed (🔴 1 high, 🟡 1 low)</summary>\n\n- **R1** (high) a:1: Text. Verifier reason: Done.\n- **S2** (low) b:2: Text.\n\n</details>\n\n<small>Fix R1.</small>\n", good()),
                 with_ids(&["R1", "S2"]),
                 &[],
+                &[],
+            ),
+            (
+                "a table row in a core group does not name an ID",
+                format!("{}\n\n## ADLC\n\n<details><summary>ADLC follow-ups (🟡 1 low)</summary>\n\n| ID | Severity | Where | Follow-up |\n|---|---|---|---|\n| **R1** | 🟡 low | a:1 | Hidden. |\n\n</details>\n", good()),
+                with_ids(&["R1"]),
+                &["review-findings"],
                 &[],
             ),
             (
