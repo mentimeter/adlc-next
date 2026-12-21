@@ -6484,8 +6484,8 @@ core asks the owner to restart the step at round 1 on the current tree. The core
 
 While reviewers answer, `done` refuses a tree that changes files outside the reviewer answers. The refusal names every
 such path. Its next action names the one restore line that the path guard then allows (§8, "Restores that a review
-refusal asks for"). When a path is protected or cannot be named safely, the next action asks the owner to restore the
-files.
+refusal asks for"). When a protected path blocks that restore, the guard asks the agent to report the blocker with
+`done`. The core then asks the owner (§7.2, "Refusals").
 
 The statement records the mapped gateway model from the reviewer dispatch. When no model was mapped, it records
 `unknown`, with `reviewer-other-family` missing. The core cannot prove which model the harness used. So every statement
@@ -11377,7 +11377,7 @@ it also says that `confirm` is a tool action, not a CLI verb. Extra arguments do
 | `next` | Return the open step again. Safe to call at any time. |
 | `next --set <key>=<value>` | Change a personal setting for this run, then return the open step (§12, "Settings for one run"). The flag can repeat, once for each key. Over the adapter, the `overrides` field of `next` names the changes. |
 | `rebase` | Move a run with no commits past its base onto the newest commit of origin's default branch. See "Move a run onto a newer base" below. |
-| `done` | Report the open step finished. The core runs the step's check and answers with the next step or a refusal. At `build`, a `text` report that a test outside the change fails asks the owner instead (§6, "A test outside the change fails"). At `pull-request`, `text` is the description: the core checks it and saves the body file (§6, "`pull-request`: the body file"). A tour answer is the exception (§6, "`pull-request`: architecture tour"). On the command line, `done --description <text>` sends it. `done --judge-reply <id>=<file>` reads one reply of `judgeReplies` from a file, such as a related-test plan (§11.1, "Related test selection"). The flag can repeat for at most 16 different ids. The id is hexadecimal, and the file is UTF-8 text of at most 256 KiB. |
+| `done` | Report the open step finished. The core runs the step's check and answers with the next step or a refusal. After planning, a blocker report in `reason` asks the owner instead (§7.2, "Refusals"). At `build`, a `text` report that a test outside the change fails asks the owner instead (§6, "A test outside the change fails"). At `pull-request`, `text` is the description: the core checks it and saves the body file (§6, "`pull-request`: the body file"). A tour answer is the exception (§6, "`pull-request`: architecture tour"). On the command line, `done --description <text>` sends it. `done --judge-reply <id>=<file>` reads one reply of `judgeReplies` from a file, such as a related-test plan (§11.1, "Related test selection"). The flag can repeat for at most 16 different ids. The id is hexadecimal, and the file is UTF-8 text of at most 256 KiB. |
 | `answer <question id> [--reply <words>] [<text>]` | Submit an owner's answer. Over the adapter, `answers` submits several in one call (see "Several answers in one call"). An optional `reply` keeps the owner's own words: the `reply` field over the adapter, or one `--reply` argument right after the question id on the command line. `--reply` takes the owner's exact words only, never an agent's paraphrase. The core keeps that argument byte for byte. If `text` is absent, the core uses `reply` as `text`. |
 | `approve` | Relay the owner's approval of the current plan. Pass its open question id as `question` and the owner's words verbatim as `reply`. |
 | `confirm` | Ask the owner to confirm a stop, setting change, team-review skip, archive, blocked resume, review decision or remote run action. Relay the owner's go-ahead for a pending stop, archive or team-review skip. |
@@ -15342,6 +15342,20 @@ A **refusal** always names the next action and its audience:
   check stays with the agent until the tries run out. The core then asks the owner with the handover question ("Rules
   for `done`: tries and handover"). The first time at a step, the core retries it itself ("Rules for `done`: the
   automatic retry").
+- When the agent cannot finish a step after planning without an owner decision or action, it calls `done` with a short
+  blocker report in `reason`, instead of asking the owner itself. The builder briefs say this too.
+- The report is nonempty text of at most 2000 bytes. It cannot accompany `text` or `question`, and an interrupted check
+  must be resolved first. The core refuses control characters other than newline, and bidirectional formatting
+  characters. Invalid reports get `bad-request`. An eval run cannot ask a person, so it refuses a blocker report.
+- The core omits the report from each logged request, even when it refuses the report. It removes known secrets from
+  the report that it puts in the question. It opens `handover-<step>` with `retry` and `stop`; no human gate policy
+  answers it or stops the run. It runs no step check, advances no step, spends no try, and does not publish the branch
+  or open a draft.
+- A subagent returns to the main agent without asking the question. The question keeps the reporting builder's session.
+  Its report releases only a dispatch bound to that session; an unbound or different dispatch stays. `retry` repeats the
+  release if it failed and never clears a different builder. The main agent relays the question word for word.
+- An owner `retry` lets the agent continue; `stop` ends the run. A replacement builder starts a new fallback wait when
+  the prior builder returned, even if dispatch tracking failed.
 - `audience: owner` means the refusal is for the owner. The agent relays it when it receives it.
 - Refusals from the settings command are for the owner. The terminal's cancelled plan approval and terminal or
   dashboard stop refusals are also for the owner.
@@ -18419,7 +18433,7 @@ The tool takes these fields, and no others. Each is text, except `judgeReplies` 
 |---|---|
 | `session` | Required. The Claude Code session id of the caller. |
 | `action` | Required. An agent verb, `approve` or `chat-stop`. |
-| `run`, `request`, `step`, `question`, `text` | As in the OpenCode tool. |
+| `run`, `request`, `step`, `question`, `text`, `reason` | As in the OpenCode tool. A `done` uses `reason` for a blocker report (§7.2, "Refusals"). |
 | `reply` | Only for `answer`, `approve` and `chat-stop`: the owner's own words, as in the OpenCode tool. |
 | `items` | Only for `approve` with a reopen question: the feedback item ids, separated by spaces or commas. The server passes them to the core as a list (§7.2, "Feedback rounds from the owner's words"). |
 | `proxy` | Only for `answer`: the name of the relayed proxy that gave the answer (§12, "Proxy answers"). |
@@ -19570,6 +19584,12 @@ The forms qualify only when:
 These do not qualify: other options, such as `-a`, `-f` or `--no-verify`, globs (even quoted), pathspec magic,
 parent components, `git -C`, leading assignments, redirects, pipes and background jobs. The signing denial still runs
 first.
+
+A path with `[` or `]` qualifies when the guard verifies it names only that file. The file must exist or be tracked or
+staged, and the path must pass the same write and protected-path checks. Git must resolve the pathspec to that file
+alone, including staged deletions and untracked files. For an unquoted bracket, the guard also checks for other possible
+shell matches, including ignored files. These checks use the worktree and index at the time of the tool call. The guard
+refuses when it cannot verify the path.
 
 - Name changed files, not a folder that holds a protected file.
 - A folder path qualifies only when `mayWrite` covers everything below it.

@@ -1447,6 +1447,37 @@ impl Engine {
             };
             packet["instruction"] = json!(format!("{lead}{rest}"));
         }
+        // A blocker is an owner question, not a dispatch or a request to continue work. A
+        // builder returns to the holder without presenting the question itself.
+        let blocker = st.questions.iter().find(|question| question.owner_required);
+        let blocker_subagent =
+            Self::is_subagent_holder(st) || Self::is_run_subagent(st, repo, &st.session);
+        if let Some(question) = blocker {
+            packet["dispatch"] = Value::Null;
+            packet["waitingFor"] = json!("owner");
+            packet["quiet"] = json!(false);
+            if let Some(object) = packet.as_object_mut() {
+                for field in [
+                    "dispatches",
+                    "nativeQuestion",
+                    "questionPrompt",
+                    "questionPage",
+                ] {
+                    object.remove(field);
+                }
+            }
+            if blocker_subagent {
+                packet["quiet"] = json!(true);
+                packet["questions"] = json!([]);
+                if let Some(object) = packet.as_object_mut() {
+                    object.remove("answerElsewhere");
+                }
+                packet["instruction"] = json!(crate::build_steps::HAND_BACK);
+            } else {
+                packet["instruction"] =
+                    json!(super::handover::agent_next(&question.id, &question.text));
+            }
+        }
         // The main agent explains a new phase to the owner in one fixed line (contract §7.2,
         // "Packet field: `phaseIntro`"). The tool description's progress rule says to tell it,
         // so the instruction stays as it is. A subagent never talks to the owner.
@@ -1463,6 +1494,7 @@ impl Engine {
         if !st.eval
             && st.status == RunStatus::Open
             && st.waiting_for == WaitingFor::Owner
+            && !(blocker.is_some() && blocker_subagent)
             && let Some(line) =
                 crate::next_step::line(&st.questions, |q| crate::agent_question::marked(st, q))
         {

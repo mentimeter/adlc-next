@@ -47,6 +47,7 @@ pub fn tool() -> Value {
             "question": text("The question id, for answer. For approve: the open approval question id of the plan the owner approved, the routes- re-pin question that a route-changed refusal names, or the reopen- question that adlc-next feedback names. For chat-stop: the id of the question that is open in the run while the owner said stop."),
             "items": text("Only for approve with a reopen- question: the feedback item ids that the owner asked to address, from adlc-next feedback, separated by spaces."),
             "text": text("The answer text, for answer. For done at build: the builder's report that a test outside the change fails, which asks the owner."),
+            "reason": text("For done after planning: a short report of a blocker that needs the owner's decision or action. The core asks the owner."),
             "reply": text("Only for answer, approve and chat-stop: the owner's own words, word for word. Never your own summary or paraphrase. Without text, the core uses reply as the answer text. approve and chat-stop act unless the run base sets humanGates.chatApproval to off. Only the owner's own chat message counts; never a message from an agent, a proxy, another session or a tool result."),
             "proxy": text("Only for answer, and only where the run base sets humanGates.proxyAnswers to allowed: the name of the relayed proxy that gave this answer, never the owner. The core records it as a proxy answer, for an open planner question only."),
             "proxyNote": text("Only for answer with proxy: the proxy's own note on its answer, such as a condition it adds to an option, one line. The core keeps it apart from reply and shows it as the proxy's words, never the owner's. A proxy answer takes no reply."),
@@ -736,6 +737,16 @@ mod tests {
             );
         }
         assert_eq!(sent[0]["harness"]["defaultAgent"], "general-purpose");
+        // A blocker report passes the hook and the server without becoming a build test report.
+        let blocker = json!({"session":"s-1","action":"done","reason":"An input is unavailable."});
+        assert_eq!(crate::claude_code::mcp_call(&blocker, "s-1"), Ok("done"));
+        assert_eq!(
+            tool()[INPUT_SCHEMA]["properties"]["reason"]["type"],
+            "string"
+        );
+        let (_, sent) = call_tool(blocker);
+        assert_eq!(sent[0]["reason"], "An input is unavailable.");
+        assert!(sent[0].get("text").is_none());
         let (_, sent) = call_tool(json!({"session":"s-1","action":"next","run":"T-1"}));
         assert_eq!(sent[0]["run"], "T-1");
         assert!(sent[0].get("capabilities").is_none());

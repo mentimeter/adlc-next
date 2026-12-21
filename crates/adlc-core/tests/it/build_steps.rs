@@ -180,6 +180,252 @@ fn builder_handover_refusal_tells_the_builder_to_return_to_the_main_agent() {
     let main = builder_request(&engine, "builder-scenario", "next");
     assert_eq!(main["waitingFor"], "owner", "{main}");
     assert_eq!(main["questions"][0]["id"], "handover-test-first", "{main}");
+
+    // A blocker report never runs the check or advances the step. The core asks the owner;
+    // a builder subagent returns to the holder instead of presenting the question itself.
+    for (case, child, build, policy) in [
+        ("holder", false, false, false),
+        ("builder", true, false, false),
+        ("claude-no-turn-end", true, false, false),
+        ("unbound-builder", true, false, false),
+        ("changed-builder", true, false, false),
+        ("build", false, true, false),
+        ("policy", false, false, true),
+    ] {
+        let mut s = Scenario::with_files(
+            &format!("blocker-{case}"),
+            !build,
+            "Synthetic metadata change",
+            &[
+                (
+                    ".adlc/config.json",
+                    if policy {
+                        "{\"test\":{\"command\":\"sh check.sh\"},\"humanGates\":{\"level\":\"autonomous\",\"onPersonNeeded\":\"stop\"}}"
+                    } else {
+                        "{\"test\":{\"command\":\"sh check.sh\"}}"
+                    },
+                ),
+                ("check.sh", "#!/bin/sh\ntouch check-ran\nexit 1\n"),
+            ],
+        );
+        if build {
+            assert_eq!(s.done()["step"], "build");
+        }
+        let engine = adlc_core::engine::Engine::new(s.top.clone(), adlc_core::steps::build_steps());
+        let session = if child {
+            register_builder_child(&s, &engine);
+            let packet = if case == "claude-no-turn-end" {
+                support::handle(
+                    &engine,
+                    &json!({
+                        "session":"child-builder", "op":"next",
+                        "harness":adlc_core::claude_code::harness_report(None)
+                    }),
+                )
+            } else {
+                builder_request(&engine, "child-builder", "next")
+            };
+            assert_eq!(packet["step"], "test-first", "{case}: {packet}");
+            "child-builder"
+        } else {
+            "builder-scenario"
+        };
+        let step = if build { "build" } else { "test-first" };
+        let secret = format!("{}{}{}", "gh", "p_", "Z".repeat(36));
+        for extra in [
+            json!({"reason":" "}),
+            json!({"reason":"terminal\u{1b}[2J"}),
+            json!({"reason":"carriage\rreturn"}),
+            json!({"reason":"Blocked\r"}),
+            json!({"reason":"\tBlocked"}),
+            json!({"reason":"hidden\u{202e}text"}),
+            json!({"reason":secret.clone(), "text":"Other report"}),
+            json!({"reason":"x".repeat(2001)}),
+            json!({"reason":1}),
+            json!({"reason":"Blocked", "text":"Other report"}),
+            json!({"reason":"Blocked", "question":"D1"}),
+        ] {
+            let mut request = extra;
+            request["session"] = json!(session);
+            request["op"] = json!("done");
+            let refused = support::handle(&engine, &request);
+            assert_eq!(
+                refused["refusal"]["code"], "bad-request",
+                "{case}: {refused}"
+            );
+            assert!(!s.top.join("check-ran").exists(), "{case}");
+        }
+        if case == "unbound-builder" {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as u64;
+            std::fs::write(
+                s.state().join("dispatch.json"),
+                json!({
+                    "step":step, "open":0, "role":"builder", "holder":"builder-scenario",
+                    "offeredAt":now, "startedAt":now, "child":null, "lastSeen":now
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+        let report = format!("The approved change needs an unavailable input.\n````\n{secret}");
+        let packet = support::handle(
+            &engine,
+            &json!({
+                "session":session, "op":"done", "reason":report
+            }),
+        );
+        assert_eq!(packet["step"], step, "{case}: {packet}");
+        if child {
+            assert!(
+                packet["instruction"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("Return to the main agent now"),
+                "{packet}"
+            );
+            assert_eq!(packet["questions"], json!([]), "{packet}");
+            assert!(packet.get("nextStep").is_none(), "{packet}");
+            assert!(packet.get("nativeQuestion").is_none(), "{packet}");
+        } else {
+            let question = packet["questions"][0]["text"].as_str().unwrap();
+            assert!(
+                packet["instruction"].as_str().unwrap().contains(question),
+                "{case}: {packet}"
+            );
+            assert!(packet["dispatch"].is_null(), "{case}: {packet}");
+        }
+        assert!(!s.top.join("check-ran").exists(), "{case}");
+        if child && !matches!(case, "claude-no-turn-end" | "unbound-builder") {
+            // Other harnesses can report that the builder returned.
+            let ended = builder_request(&engine, "child-builder", "turn-ended");
+            assert_eq!(ended["ok"], true, "{case}: {ended}");
+        }
+        let main = builder_request(&engine, "builder-scenario", "next");
+        assert_eq!(main["step"], step, "{case}: {main}");
+        assert_eq!(main["waitingFor"], "owner", "{case}: {main}");
+        assert_eq!(
+            main["questions"][0]["id"],
+            format!("handover-{step}"),
+            "{case}: {main}"
+        );
+        let question = main["questions"][0]["text"].as_str().unwrap();
+        assert!(
+            question.contains("The approved change needs an unavailable input."),
+            "{case}: {main}"
+        );
+        assert!(question.contains("`````text\n"), "{case}: {main}");
+        assert!(!question.contains(&secret), "{case}: {main}");
+        assert!(main["dispatch"].is_null(), "{case}: {main}");
+        assert!(
+            main["instruction"].as_str().unwrap().contains(question),
+            "{case}: {main}"
+        );
+        let log = std::fs::read_to_string(s.state().join("log.jsonl")).unwrap();
+        assert!(!log.contains(&secret), "{case}: report leaked to the log");
+        for line in log
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        {
+            if line["request"]["op"] == "done" && line["request"].get("reason").is_some() {
+                assert_eq!(
+                    line["request"]["reason"], "<blocker report omitted>",
+                    "{case}"
+                );
+            }
+        }
+        if case == "changed-builder" {
+            // The run holder may change, and another builder may be running before retry.
+            // The question must keep the reporter's identity, not use this new builder.
+            assert_eq!(main["questions"][0]["blockerBuilder"], "child-builder");
+            let repo = adlc_core::git::discover(&s.top).unwrap();
+            let mut state = adlc_core::state::load(&repo.common_dir, &s.run).unwrap();
+            state.builder = Some("replacement-builder".into());
+            state.builder_step = Some(step.into());
+            adlc_core::state::save_atomic(&s.state(), &state).unwrap();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as u64;
+            std::fs::write(
+                s.state().join("dispatch.json"),
+                json!({
+                    "step":step, "open":state.open, "role":"builder", "holder":"builder-scenario",
+                    "offeredAt":now, "startedAt":now, "child":"replacement-builder", "lastSeen":now
+                })
+                .to_string(),
+            )
+            .unwrap();
+            std::fs::write(
+                s.state().join("dispatch-wait.json"),
+                json!({
+                    "step":step, "open":state.open, "role":"builder", "holder":"builder-scenario",
+                    "output":null, "issuedAt":now, "told":false, "returned":false
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+        let retry = support::handle(
+            &engine,
+            &json!({
+                "session":"builder-scenario", "op":"answer",
+                "question":format!("handover-{step}"), "text":"retry"
+            }),
+        );
+        assert_eq!(retry["step"], step, "{case}: {retry}");
+        if case == "unbound-builder" {
+            assert_eq!(retry["waitingFor"], "subagent", "{case}: {retry}");
+            assert!(retry["dispatch"].is_null(), "{case}: {retry}");
+            let repo = adlc_core::git::discover(&s.top).unwrap();
+            let state = adlc_core::state::load(&repo.common_dir, &s.run).unwrap();
+            assert_eq!(state.builder.as_deref(), Some("child-builder"));
+            let flight: Value =
+                serde_json::from_slice(&std::fs::read(s.state().join("dispatch.json")).unwrap())
+                    .unwrap();
+            assert!(flight["child"].is_null());
+        } else if case == "changed-builder" {
+            assert_eq!(retry["waitingFor"], "subagent", "{case}: {retry}");
+            assert!(retry["dispatch"].is_null(), "{case}: {retry}");
+            let repo = adlc_core::git::discover(&s.top).unwrap();
+            let state = adlc_core::state::load(&repo.common_dir, &s.run).unwrap();
+            assert_eq!(state.builder.as_deref(), Some("replacement-builder"));
+            let flight: Value =
+                serde_json::from_slice(&std::fs::read(s.state().join("dispatch.json")).unwrap())
+                    .unwrap();
+            assert_eq!(flight["child"], "replacement-builder");
+            let wait: Value = serde_json::from_slice(
+                &std::fs::read(s.state().join("dispatch-wait.json")).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(wait["returned"], false);
+        } else {
+            assert_eq!(retry["waitingFor"], "agent", "{case}: {retry}");
+        }
+        if child && !matches!(case, "changed-builder" | "unbound-builder") {
+            assert_eq!(retry["dispatch"]["role"], "builder", "{case}: {retry}");
+            assert!(
+                !retry["instruction"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with(BUILDER_RUNNING),
+                "{case}: {retry}"
+            );
+            let next = builder_request(&engine, "builder-scenario", "next");
+            assert_eq!(next["waitingFor"], "agent", "{case}: {next}");
+            assert_eq!(next["dispatch"]["role"], "builder", "{case}: {next}");
+            assert!(
+                !next["instruction"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with(BUILDER_RUNNING),
+                "{case}: {next}"
+            );
+        }
+        assert!(!s.top.join("check-ran").exists(), "{case}");
+    }
 }
 
 #[test]

@@ -927,6 +927,8 @@ fn check_with_ticket_write(
                     earlier_answer: q.earlier_answer,
                     multiple: q.multiple,
                     in_chat: q.in_chat,
+                    owner_required: false,
+                    blocker_builder: None,
                 })
                 .chain(link_questions)
                 .collect(),

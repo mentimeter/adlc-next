@@ -28,6 +28,9 @@ fn build_context(step: &str, root: &str) -> StepContext {
 
 #[test]
 fn scoped_commits_require_may_write_to_cover_folders() {
+    if adlc_conformance::test_env::in_git_isolated_child() {
+        return;
+    }
     let scratch = adlc_conformance::target_scratch!("scoped-commit-folders");
     let root = scratch.path.canonicalize().unwrap();
     std::fs::create_dir_all(root.join("tests/x.rs")).unwrap();
@@ -55,6 +58,114 @@ fn scoped_commits_require_may_write_to_cover_folders() {
         decide(&ctx, "bash", &json!({"command": "git add -- src"})),
         Decision::Allow
     );
+
+    adlc_conformance::test_env::git_in(&root, &["init", "-q"]).unwrap();
+    for path in [
+        "app/[id]/page.test.tsx",
+        "app/[id]/outside.tsx",
+        "app/other/page.test.tsx",
+    ] {
+        std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+        std::fs::write(root.join(path), "test\n").unwrap();
+    }
+    let mut ctx = build_context("test-first", root.to_str().unwrap());
+    ctx.may_write = vec!["**/*.test.tsx".into()];
+    ctx.protected = vec!["app/d/page.test.tsx".into()];
+    for (command, allowed) in [
+        ("git add -- 'app/[id]/page.test.tsx'", true),
+        ("git add -- app/[id]/page.test.tsx", true),
+        ("git commit -m x -- 'app/[id]/page.test.tsx'", true),
+        ("git commit -m x -- app/[id]/page.test.tsx", true),
+        (
+            "git add -- app/[id]/page.test.tsx && git commit -m x -- 'app/[id]/page.test.tsx'",
+            true,
+        ),
+        ("git add -- 'app/[no]/missing.test.tsx'", false),
+        ("git add -- 'app/[id]'", false),
+        ("git add -- 'app/[id]/outside.tsx'", false),
+        (
+            "git add -- 'app/[id]/page.test.tsx' 'app/[no]/missing.test.tsx'",
+            false,
+        ),
+    ] {
+        let decision = decide(&ctx, "bash", &json!({"command": command}));
+        assert_eq!(
+            decision == Decision::Allow,
+            allowed,
+            "{command}: {decision:?}"
+        );
+    }
+    // The same pathspec that passed the guard must stage only the literal file.
+    adlc_conformance::test_env::git_in(&root, &["add", "--", "app/[id]/page.test.tsx"]).unwrap();
+    assert_eq!(
+        adlc_conformance::test_env::git_in(&root, &["diff", "--cached", "--name-only", "-z"])
+            .unwrap(),
+        "app/[id]/page.test.tsx\0"
+    );
+    // A nested repository is invisible to `ls-files --others`, but the shell
+    // still expands an unquoted bracket to its file.
+    std::fs::create_dir_all(root.join("app/i")).unwrap();
+    adlc_conformance::test_env::git_in(&root.join("app/i"), &["init", "-q"]).unwrap();
+    std::fs::write(root.join("app/i/page.test.tsx"), "test\n").unwrap();
+    for (command, allowed) in [
+        ("git add -- 'app/[id]/page.test.tsx'", true),
+        ("git add -- app/[id]/page.test.tsx", false),
+        ("git commit -m x -- app/[id]/page.test.tsx", false),
+    ] {
+        let decision = decide(&ctx, "bash", &json!({"command": command}));
+        assert_eq!(
+            decision == Decision::Allow,
+            allowed,
+            "{command}: {decision:?}"
+        );
+    }
+    std::fs::remove_dir_all(root.join("app/i")).unwrap();
+    std::fs::create_dir_all(root.join("app/d")).unwrap();
+    std::fs::write(root.join(".gitignore"), "app/d/\n").unwrap();
+    std::fs::write(root.join("app/d/page.test.tsx"), "test\n").unwrap();
+    for command in [
+        "git add -- 'app/[id]/page.test.tsx'",
+        "git add -- app/[id]/page.test.tsx",
+        "git commit -m x -- 'app/[id]/page.test.tsx'",
+        "git add -- 'app/[id]/*.test.tsx'",
+    ] {
+        assert!(
+            matches!(
+                decide(&ctx, "bash", &json!({"command": command})),
+                Decision::Deny { .. }
+            ),
+            "{command}"
+        );
+    }
+    std::fs::remove_dir_all(root.join("app/d")).unwrap();
+    adlc_conformance::test_env::git_in(
+        &root,
+        &["--literal-pathspecs", "add", "--", "app/[id]/page.test.tsx"],
+    )
+    .unwrap();
+    adlc_conformance::test_env::git_in(&root, &["commit", "-qm", "base"]).unwrap();
+    adlc_conformance::test_env::git_in(
+        &root,
+        &["--literal-pathspecs", "rm", "--", "app/[id]/page.test.tsx"],
+    )
+    .unwrap();
+    assert_eq!(
+        decide(
+            &ctx,
+            "bash",
+            &json!({"command": "git commit -m x -- 'app/[id]/page.test.tsx'"})
+        ),
+        Decision::Allow
+    );
+    ctx.protected.push("app/[id]/page.test.tsx".into());
+    assert!(matches!(
+        decide(
+            &ctx,
+            "bash",
+            &json!({"command": "git commit -m x -- 'app/[id]/page.test.tsx'"})
+        ),
+        Decision::Deny { .. }
+    ));
 }
 
 #[test]

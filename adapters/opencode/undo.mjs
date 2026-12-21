@@ -683,7 +683,7 @@ function agentTool(ctx, { ask, checking, cancelled, look, calls, undo, titles, t
           type: "array",
           items: { type: "object", properties: { question: text(), text: text(), reply: text() }, required: ["question"], additionalProperties: false },
         },
-        kind: text(), reason: text(), artifacts: { ...text(), enum: ["off", "complex", "most", "every"] },
+        kind: text(), reason: { ...text(), description: "For confirm: the reason for the confirmation. For done after planning: a short report of a blocker that needs the owner's decision or action. The core asks the owner." }, artifacts: { ...text(), enum: ["off", "complex", "most", "every"] },
         diagram: { ...text(), enum: ["off", "complex", "most", "every"] },
         // A fresh session after a long chat. The core decides.
         handoff: text(), longChat: { ...text(), enum: ["fresh-session"] },

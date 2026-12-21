@@ -2208,7 +2208,12 @@ pub fn is_commit_form(command: &str) -> bool {
     planning_commit(command).is_some() || plain_commit(command).is_some()
 }
 
-pub(crate) fn planning_commit(command: &str) -> Option<(Vec<String>, bool)> {
+pub(crate) struct ScopedCommitPath {
+    pub path: String,
+    pub shell_glob: bool,
+}
+
+pub(crate) fn planning_commit(command: &str) -> Option<(Vec<ScopedCommitPath>, bool)> {
     let tokens = tokenise(command).ok()?;
     let words: Vec<_> = tokens
         .into_iter()
@@ -2260,7 +2265,24 @@ pub(crate) fn planning_commit(command: &str) -> Option<(Vec<String>, bool)> {
     if !options_ok || paths.is_empty() {
         return None;
     }
-    Some((literal_commit_paths(paths)?, hooks_off))
+    let paths = paths
+        .iter()
+        .map(|word| {
+            let path = &word.text;
+            (!path.is_empty()
+                && !path.starts_with(['-', '/', '~'])
+                && !path.contains(['*', '?', '{', '}', ':', '\\'])
+                && !path.split('/').any(|part| part == "..")
+                && !word.dollar
+                && !word.tilde
+                && !word.ansi_escape)
+                .then(|| ScopedCommitPath {
+                    path: path.clone(),
+                    shell_glob: word.glob,
+                })
+        })
+        .collect::<Option<_>>()?;
+    Some((paths, hooks_off))
 }
 
 /// The most trailer lines that the second `-m` of a scoped commit may hold.
