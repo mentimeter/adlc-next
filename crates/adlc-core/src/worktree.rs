@@ -805,15 +805,16 @@ pub(crate) fn hand_off_merged(
         tip,
         tracking_is_current,
     } = merged;
+    let notice = config_notice(repo, &branch, &tip);
     match host {
         Host::OpenChamber => Decision::Move(Move {
             branch,
             base: tip,
-            notice: None,
+            notice,
             carry: None,
             refresh_tracking: Some(!tracking_is_current),
         }),
-        Host::Other => make_new_work(repo, &branch, tip, None, mode, now).map_or_else(
+        Host::Other => make_new_work(repo, &branch, tip, notice, mode, now).map_or_else(
             |why| Decision::Here(Here::Failed, Some(why)),
             |mut hand_off| {
                 hand_off.refresh_tracking = Some(!tracking_is_current);
@@ -915,7 +916,42 @@ fn fetched_base(repo: &crate::git::Repo, branch: &str) -> Result<(String, Option
         ],
     )
     .ok_or_else(|| format!("cannot read {tracking}"))?;
+    let notice = joined(notice, config_notice(repo, branch, &base));
     Ok((base, notice))
+}
+
+/// Says when the session checkout has a `.adlc/config.json` that differs from the one at `base`,
+/// so a worktree there does not use it. Equal JSON values count as the same file.
+fn config_notice(repo: &crate::git::Repo, branch: &str, base: &str) -> Option<String> {
+    const CONFIG: &str = ".adlc/config.json";
+    let here = crate::signals::config(&repo.top).ok().flatten()?;
+    let there = read_text(
+        &repo.top,
+        &["cat-file", "blob", &format!("{base}:{CONFIG}")],
+    );
+    let same = there.is_some_and(|there| {
+        match (
+            serde_json::from_str::<serde_json::Value>(&here),
+            serde_json::from_str::<serde_json::Value>(&there),
+        ) {
+            (Ok(here), Ok(there)) => here == there,
+            _ => here == there,
+        }
+    });
+    let short = &base[..base.len().min(12)];
+    (!same).then(|| {
+        format!(
+            "Tell the owner this: the {CONFIG} in this checkout differs from the one at origin's {branch} ({short}), so the new worktree does not use it. To use it there, commit and push it, or merge it into origin's {branch} first, then send the request again."
+        )
+    })
+}
+
+/// Two notices as one text.
+fn joined(first: Option<String>, second: Option<String>) -> Option<String> {
+    match (first, second) {
+        (Some(first), Some(second)) => Some(format!("{first} {second}")),
+        (first, second) => first.or(second),
+    }
 }
 
 /// New work in OpenChamber: the core only fetches. OpenChamber creates the worktree.
