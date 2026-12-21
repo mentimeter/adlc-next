@@ -5913,18 +5913,19 @@ deletion compiles and that a test kills it.
 
 #### Mutation: off
 
-The **mutation mode** says whether the mutation step runs mutants. It is `off` or `on`. `start` fixes it for the run,
-from the first of these that gives a value:
+The **mutation mode** says whether the mutation step runs mutants. It is `off` or `on`. `start` chooses it from the
+first of these that gives a value. A run override can change it until the plan approval is recorded:
 
 | Source | Value |
 |---|---|
 | `eval` | The `mutation` policy of `eval.json` (§7.5). A missing policy means `on`. An eval run reads no other source. |
-| `run` | The owner's words for this run (§12, "Settings for one run"), until the plan approval is recorded |
+| `run` | `off` from the owner's words or `--set` for this run (§12, "Settings for one run"), until the plan approval is recorded |
 | `personal` | The personal `mutation.mode`, when it is `off` or `on`. `inherit` gives no value. |
 | `repository` | `mutation.mode` in `.adlc/config.json` at the run base |
 | `default` | `off` |
 
-- Run state keeps the mode and its source. A later change of the settings or of the config does not change it.
+- Run state keeps the mode and its source. A later change of the settings or of the config does not change it, unless
+  the owner removes the run override with `normal`.
 - A run without a recorded mode, such as a run of an older core, runs mutation.
 - With `on`, the step runs as the other "Mutation" sections say.
 
@@ -27640,10 +27641,12 @@ pull request". The change lasts for the run, through feedback rounds and reopens
 | `planReview.diagram` | `off`, `complex`, `most`, `every` | the plan approval is recorded |
 | `planReview.team` | `true` | the plan approval is recorded |
 | `review.autofix` | `high`, `medium`, `low` | `review` opens |
-| `mutation.mode` | `off`, `on` | the plan approval is recorded |
+| `mutation.mode` | `off` | the plan approval is recorded |
 | `notify.waiting` | `true`, `false` | the run ends |
 
-The value `normal` removes the run's value of a key, so the key takes its value without the run's change.
+The value `normal` removes the run's value of a key, so the key takes its value without the run's change. To turn
+mutation on, set `mutation.mode` in personal or repository settings. A run can only turn it off or remove its `off`
+override with `normal`.
 
 The core drops a change, without a chat line, when:
 

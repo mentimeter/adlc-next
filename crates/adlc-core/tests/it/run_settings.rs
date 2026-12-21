@@ -247,13 +247,13 @@ fn owner_words_change_settings_for_one_run() {
             ..Default::default()
         },
         Row {
-            name: "the owner's words turn mutation on for one run",
+            name: "the owner's words cannot turn mutation on for one run",
             request: "Export rows and run mutation",
             start: json!([{"key":"mutation.mode","value":"on","quote":"run mutation"}]),
-            start_values: json!({"mutation.mode":"on"}),
-            start_lines: &[&["This run: mutation.mode", "from off", "to on"]],
-            next_values: json!({"mutation.mode":"on"}),
-            mode: json!({"mode":"on","source":"run"}),
+            start_values: json!({}),
+            next_values: json!({}),
+            dropped: Some(1),
+            mode: json!({"mode":"off","source":"default"}),
             ..Default::default()
         },
         Row {
@@ -289,14 +289,61 @@ fn owner_words_change_settings_for_one_run() {
             ..Default::default()
         },
         Row {
-            name: "the owner's words win over a personal off",
+            name: "the owner's words cannot turn on a personal off",
             request: "Run mutation on this one",
             start: json!([{"key":"mutation.mode","value":"on","quote":"run mutation"}]),
-            start_values: json!({"mutation.mode":"on"}),
-            start_lines: &[&["This run: mutation.mode", "from off", "to on"]],
-            next_values: json!({"mutation.mode":"on"}),
+            start_values: json!({}),
+            next_values: json!({}),
             personal: Some("off"),
-            mode: json!({"mode":"on","source":"run"}),
+            dropped: Some(1),
+            mode: json!({"mode":"off","source":"personal"}),
+            ..Default::default()
+        },
+        Row {
+            name: "the owner's words turn off repository mutation",
+            request: "Export rows without mutation",
+            start: json!([{"key":"mutation.mode","value":"off","quote":"without mutation"}]),
+            start_values: json!({"mutation.mode":"off"}),
+            start_lines: &[&["This run: mutation.mode", "from on", "to off"]],
+            next_values: json!({"mutation.mode":"off"}),
+            repository: Some("on"),
+            mode: json!({"mode":"off","source":"run"}),
+            ..Default::default()
+        },
+        Row {
+            name: "personal settings turn mutation on",
+            request: "Export rows",
+            start: json!([]),
+            start_values: json!({}),
+            next_values: json!({}),
+            personal: Some("on"),
+            mode: json!({"mode":"on","source":"personal"}),
+            ..Default::default()
+        },
+        Row {
+            name: "a later on cannot undo the run's off",
+            request: "Export rows without mutation",
+            start: json!([{"key":"mutation.mode","value":"off","quote":"without mutation"}]),
+            start_values: json!({"mutation.mode":"off"}),
+            start_lines: &[&["This run: mutation.mode", "from on", "to off"]],
+            next: Some(json!([{"key":"mutation.mode","value":"on","quote":"run mutation"}])),
+            next_values: json!({"mutation.mode":"off"}),
+            repository: Some("on"),
+            dropped: Some(1),
+            mode: json!({"mode":"off","source":"run"}),
+            ..Default::default()
+        },
+        Row {
+            name: "normal restores the repository mutation mode",
+            request: "Export rows without mutation",
+            start: json!([{"key":"mutation.mode","value":"off","quote":"without mutation"}]),
+            start_values: json!({"mutation.mode":"off"}),
+            start_lines: &[&["This run: mutation.mode", "from on", "to off"]],
+            next: Some(json!([{"key":"mutation.mode","value":"normal","quote":"back to normal"}])),
+            next_values: json!({}),
+            next_lines: &[&["This run: mutation.mode", "went back from off", "to on"]],
+            repository: Some("on"),
+            mode: json!({"mode":"on","source":"repository"}),
             ..Default::default()
         },
         Row {
@@ -305,13 +352,15 @@ fn owner_words_change_settings_for_one_run() {
             start: json!([]),
             start_values: json!({}),
             open: Some(3),
-            next: Some(json!([{"key":"mutation.mode","value":"on","quote":"run mutation"}])),
+            next: Some(json!([{"key":"mutation.mode","value":"off","quote":"without mutation"}])),
             next_values: json!({}),
             next_lines: &[&[
                 "This run: mutation.mode keeps its value",
                 "after the plan approval",
             ]],
-            mode: json!({"mode":"off","source":"default"}),
+            repository: Some("on"),
+            dropped: Some(1),
+            mode: json!({"mode":"on","source":"repository"}),
             ..Default::default()
         },
         Row {
