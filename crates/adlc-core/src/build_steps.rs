@@ -5,7 +5,7 @@ use adlc_signals::SignalId;
 
 macro_rules! test_quality_checks {
     () => {
-        "If a test needs an outside tool CI may not install, make it skip when the tool is missing outside CI and fail when it is missing in CI. Make filters reject edge values such as the bare `--`."
+        "If a test needs an outside tool CI may not install, skip when missing outside CI; fail when missing in CI. Make filters reject edge values such as the bare `--`."
     };
 }
 
@@ -53,7 +53,7 @@ macro_rules! test_brief {
 }
 macro_rules! joined_test_brief {
     ($tree:ident) => {
-        test_brief!($tree, short, " yourself", " before test-first passes. When the reply says \"Continue as the builder\", follow it in this session through build, static-checks and mutation; do not dispatch. When a refusal says to dispatch the builder, you are the builder: do that work yourself. When the reply says return, or done refuses with waiting-for-…, stop and report in one line.")
+        test_brief!($tree, short, " yourself", " before test-first passes. When told \"Continue as the builder\", stay in this session through build, static-checks and mutation; do not dispatch. When a refusal says to dispatch the builder, do that work yourself. When told to return, or done refuses with waiting-for-…, stop and report in one line.")
     };
 }
 const TEST_BRIEF: &str = test_brief!(head, full, "", ".");
@@ -1552,6 +1552,18 @@ mod tests {
             assert!(brief.contains("The command must pass on that tree alone"));
             assert_eq!(brief.contains("call done yourself"), joined);
             texts.push(brief.into());
+        }
+        for joined in [false, true] {
+            let text = builder_packet(
+                &ctx,
+                "test-first",
+                joined,
+                Some("test-first"),
+                false,
+                false,
+                "Synthetic request",
+            );
+            assert!(crate::steps::word_count(&text) <= 300, "{text}");
         }
         for step in ["test-first", "build", "static-checks", "mutation"] {
             let text = builder_packet(
