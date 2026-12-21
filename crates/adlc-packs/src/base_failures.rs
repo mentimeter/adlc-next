@@ -69,10 +69,17 @@ fn one_target(command: &str) -> bool {
 }
 
 /// The output of each failed test, `---- <name> stdout ----` up to the next block or list,
-/// by the target of Cargo's `to rerun pass` line that follows. A key seen twice gives none.
+/// matched 1-to-1 in target run order with Cargo's `to rerun pass` lines.
+///
+/// `stdout` (libtest blocks and `test result: FAILED`) and `stderr` (`to rerun pass` lines)
+/// are captured on separate streams and may arrive interleaved, all-`stdout`-then-`stderr`,
+/// or `stderr`-before-`stdout`. Collecting each stream's per-target sequence in order and
+/// zipping them at the end handles every stream interleaving while rejecting mismatched
+/// counts or duplicate `(target, name)` keys.
 fn failure_blocks(output: &str) -> Option<BTreeMap<(String, String), Vec<String>>> {
-    let mut done = BTreeMap::new();
-    let mut pending: Vec<(String, Vec<String>)> = Vec::new();
+    let mut failed_target_blocks: Vec<Vec<(String, Vec<String>)>> = Vec::new();
+    let mut rerun_targets: Vec<String> = Vec::new();
+    let mut current: Vec<(String, Vec<String>)> = Vec::new();
     let mut open = false;
     for line in output.lines().map(crate::mutation::test_report::strip_csi) {
         let line = line.trim_end();
@@ -80,32 +87,51 @@ fn failure_blocks(output: &str) -> Option<BTreeMap<(String, String), Vec<String>
             .strip_prefix("---- ")
             .and_then(|rest| rest.strip_suffix(" stdout ----"))
         {
-            pending.push((name.to_owned(), Vec::new()));
+            current.push((name.to_owned(), Vec::new()));
             open = true;
-            continue;
-        }
-        if line == "failures:" || line.starts_with("test result:") {
-            open = false;
-            continue;
-        }
-        if line.starts_with("running ") && !open {
-            pending.clear();
             continue;
         }
         if let Some(entry) = line
             .strip_prefix("error: test failed, to rerun pass `")
             .and_then(|rest| rest.strip_suffix('`'))
         {
-            for (name, lines) in pending.drain(..) {
-                if done.insert((entry.to_owned(), name), lines).is_some() {
-                    return None;
-                }
-            }
+            rerun_targets.push(entry.to_owned());
             open = false;
             continue;
         }
-        if open && let Some((_, lines)) = pending.last_mut() {
+        if line == "failures:" {
+            open = false;
+            continue;
+        }
+        if line.starts_with("test result: FAILED") {
+            failed_target_blocks.push(std::mem::take(&mut current));
+            open = false;
+            continue;
+        }
+        if line.starts_with("test result:") {
+            current.clear();
+            open = false;
+            continue;
+        }
+        if line.starts_with("running ") && !open {
+            // Only clear blocks of an unfinished target; never discard already-completed
+            // failed targets whose `to rerun pass` line on stderr has not arrived yet.
+            current.clear();
+            continue;
+        }
+        if open && let Some((_, lines)) = current.last_mut() {
             lines.push(line.to_owned());
+        }
+    }
+    if failed_target_blocks.len() != rerun_targets.len() {
+        return None;
+    }
+    let mut done = BTreeMap::new();
+    for (target, blocks) in rerun_targets.into_iter().zip(failed_target_blocks) {
+        for (name, lines) in blocks {
+            if done.insert((target.clone(), name), lines).is_some() {
+                return None;
+            }
         }
     }
     Some(done)
@@ -454,8 +480,81 @@ mod tests {
         );
         let no_block = one.replace("---- lock::free stdout ----\n", "");
         let other_list = two.replace("    `-p core --lib`\n", "    `-p core --test other`\n");
+        // Regression for #2452: separate stdout and stderr capture streams can deliver all of
+        // stdout (including Doc-tests `running 0 tests` after the failure block) before stderr
+        // delivers `to rerun pass`, with ANSI color codes from `CARGO_TERM_COLOR=always`.
+        let separated_ci = concat!(
+            "running 0 tests\n\n",
+            "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+            "running 1 test\n",
+            "test expected ... ok\n\n",
+            "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+            "running 1 test\n",
+            "test red_on_base ... FAILED\n\n",
+            "failures:\n\n",
+            "---- red_on_base stdout ----\n\n",
+            "thread 'red_on_base' (12345) panicked at tests/red_base.rs:3:5:\n",
+            "synthetic failure on the base\n",
+            "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\n",
+            "failures:\n",
+            "    red_on_base\n\n",
+            "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+            "running 0 tests\n\n",
+            "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+            "\x1b[1m\x1b[32m    Finished\x1b[0m `test` profile [unoptimized + debuginfo] target(s) in 0.25s\n",
+            "\x1b[1m\x1b[32m     Running\x1b[0m unittests src/lib.rs (target/debug/deps/synthetic_answer-1)\n",
+            "\x1b[1m\x1b[32m     Running\x1b[0m tests/expected.rs (target/debug/deps/expected-1)\n",
+            "\x1b[1m\x1b[32m     Running\x1b[0m tests/red_base.rs (target/debug/deps/red_base-1)\n",
+            "\x1b[1m\x1b[31merror\x1b[0m\x1b[1m:\x1b[0m test failed, to rerun pass `--test red_base`\n",
+            "\x1b[1m\x1b[32m   Doc-tests\x1b[0m synthetic_answer\n",
+            "\x1b[1m\x1b[31merror\x1b[0m\x1b[1m:\x1b[0m 1 target failed:\n",
+            "    `--test red_base`\n",
+        );
+        // Two failed targets where stdout emits both targets before stderr emits both
+        // `to rerun pass` lines and the closing list.
+        let two_separated = concat!(
+            "running 1 test\n",
+            "test tests::x ... FAILED\n\n",
+            "failures:\n\n",
+            "---- tests::x stdout ----\n",
+            "thread 'tests::x' (1) panicked at src/lib.rs:1:1:\n",
+            "lib\n\n",
+            "failures:\n",
+            "    tests::x\n\n",
+            "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n",
+            "running 1 test\n",
+            "test lock::free ... FAILED\n\n",
+            "failures:\n\n",
+            "---- lock::free stdout ----\n",
+            "thread 'lock::free' (2) panicked at tests/it/a.rs:12:5:\n",
+            "boom\n\n",
+            "failures:\n",
+            "    lock::free\n\n",
+            "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n",
+            "running 0 tests\n",
+            "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n",
+            "error: test failed, to rerun pass `-p core --lib`\n",
+            "error: test failed, to rerun pass `-p core --test it`\n",
+            "error: 2 targets failed:\n",
+            "    `-p core --lib`\n",
+            "    `-p core --test it`\n",
+        );
+        // Reversed stream order: stderr drains before stdout flushes.
+        let reversed_stderr_first = concat!(
+            "error: test failed, to rerun pass `--test red_base`\n",
+            "error: 1 target failed:\n",
+            "    `--test red_base`\n",
+            "running 1 test\n",
+            "test red_on_base ... FAILED\n\n",
+            "failures:\n\n",
+            "---- red_on_base stdout ----\n",
+            "synthetic failure on the base\n\n",
+            "failures:\n",
+            "    red_on_base\n\n",
+            "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n",
+        );
         // (case, command, output, expected tests as `target name`)
-        let rows: [(&str, &str, &str, Option<&[&str]>); 7] = [
+        let rows: [(&str, &str, &str, Option<&[&str]>); 10] = [
             (
                 "a broad command with one package and one target",
                 "cargo test --offline -p core --test it",
@@ -479,6 +578,24 @@ mod tests {
                 "cargo test --no-fail-fast -p core",
                 &two,
                 Some(&["-p core --lib tests::x", "-p core --test it lock::free"]),
+            ),
+            (
+                "separated stdout (with doc-tests and ANSI) then stderr",
+                "cargo test --offline --no-fail-fast",
+                separated_ci,
+                Some(&["--test red_base red_on_base"]),
+            ),
+            (
+                "two failed targets with stdout before stderr",
+                "cargo test --no-fail-fast -p core",
+                two_separated,
+                Some(&["-p core --lib tests::x", "-p core --test it lock::free"]),
+            ),
+            (
+                "stderr before stdout",
+                "cargo test --offline --no-fail-fast",
+                reversed_stderr_first,
+                Some(&["--test red_base red_on_base"]),
             ),
             (
                 "a failed test without its output",

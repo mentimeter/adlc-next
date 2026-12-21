@@ -882,6 +882,56 @@ pub fn cargo_failed_tests(command: &str, output: &str) -> Option<FailedTests> {
     cargo_failed_tests_from_args(args, output)
 }
 
+/// Parses Cargo's `--no-fail-fast` closing summary block (`error: <n> target(s) failed:`
+/// followed by `<n>` indented `` `<target>` `` lines) anywhere in `lines[..=end]`. Returns
+/// `(listed_targets, last_closing_line_index)` when exactly one valid closing block exists.
+fn closing_target_list(lines: &[String], end: usize) -> Option<(Vec<String>, usize)> {
+    let mut found: Option<(Vec<String>, usize)> = None;
+    let mut index = 0;
+    while index <= end {
+        let line = lines[index].trim_end();
+        if let Some(count) = line
+            .strip_prefix("error: ")
+            .and_then(|rest| {
+                rest.strip_suffix(" targets failed:")
+                    .or_else(|| rest.strip_suffix(" target failed:"))
+            })
+            .and_then(|num| num.parse::<usize>().ok())
+        {
+            if count == 0 || found.is_some() {
+                return None;
+            }
+            let mut listed = Vec::with_capacity(count);
+            let mut cursor = index + 1;
+            for _ in 0..count {
+                if cursor > end {
+                    return None;
+                }
+                let entry = lines[cursor]
+                    .trim_end()
+                    .strip_prefix("    `")
+                    .and_then(|rest| rest.strip_suffix('`'))?;
+                listed.push(target_entry(entry)?);
+                cursor += 1;
+            }
+            // Reject an extra indented target entry immediately after the declared count.
+            if cursor <= end
+                && lines[cursor]
+                    .trim_end()
+                    .strip_prefix("    `")
+                    .is_some_and(|rest| rest.ends_with('`'))
+            {
+                return None;
+            }
+            found = Some((listed, cursor - 1));
+            index = cursor;
+            continue;
+        }
+        index += 1;
+    }
+    found
+}
+
 fn cargo_failed_tests_from_args(args: &[&str], output: &str) -> Option<FailedTests> {
     let fail_fast = !args.contains(&"--no-fail-fast");
     let lines: Vec<String> = output
@@ -889,12 +939,13 @@ fn cargo_failed_tests_from_args(args: &[&str], output: &str) -> Option<FailedTes
         .map(crate::mutation::test_report::strip_csi)
         .collect();
     let end = lines.iter().rposition(|line| !line.trim().is_empty())?;
-    let mut tests: Vec<FailedTest> = Vec::new();
-    let mut targets: Vec<String> = Vec::new();
-    // The test names of the `failures:` list being read, and of the last finished list.
+    // `stdout` (`failures:` + `test result: FAILED`) and `stderr` (`to rerun pass`) are
+    // captured on separate streams, so collect each FIFO sequence and zip them at the end.
     let mut list: Option<Vec<String>> = None;
-    let mut finished: Option<Vec<String>> = None;
+    let mut finished: Vec<Vec<String>> = Vec::new();
+    let mut rerun_targets: Vec<String> = Vec::new();
     let mut last_rerun_line = None;
+    let mut last_failed_summary_line = None;
     for (index, line) in lines.iter().enumerate().take(end + 1) {
         let trimmed = line.trim_end();
         if trimmed == "failures:" {
@@ -905,27 +956,16 @@ fn cargo_failed_tests_from_args(args: &[&str], output: &str) -> Option<FailedTes
             continue;
         }
         if trimmed.starts_with("test result: FAILED") {
-            finished = list.take().filter(|names| !names.is_empty());
+            let names = list.take().filter(|names| !names.is_empty())?;
+            finished.push(names);
+            last_failed_summary_line = Some(index);
             continue;
         }
         if let Some(entry) = trimmed
             .strip_prefix("error: test failed, to rerun pass `")
             .and_then(|rest| rest.strip_suffix('`'))
         {
-            let target = target_entry(entry)?;
-            let names = finished.take()?;
-            for name in names {
-                let test = FailedTest {
-                    target: target.clone(),
-                    name,
-                };
-                if !tests.contains(&test) {
-                    tests.push(test);
-                }
-            }
-            if !targets.contains(&target) {
-                targets.push(target);
-            }
+            rerun_targets.push(target_entry(entry)?);
             last_rerun_line = Some(index);
             continue;
         }
@@ -936,41 +976,46 @@ fn cargo_failed_tests_from_args(args: &[&str], output: &str) -> Option<FailedTes
             }
         }
     }
+    if rerun_targets.is_empty() || finished.len() != rerun_targets.len() {
+        return None;
+    }
+    let mut tests: Vec<FailedTest> = Vec::new();
+    let mut targets: Vec<String> = Vec::new();
+    for (target, names) in rerun_targets.into_iter().zip(finished) {
+        for name in names {
+            let test = FailedTest {
+                target: target.clone(),
+                name,
+            };
+            if !tests.contains(&test) {
+                tests.push(test);
+            }
+        }
+        if !targets.contains(&target) {
+            targets.push(target);
+        }
+    }
     if tests.is_empty() {
         return None;
     }
     if fail_fast {
-        // Cargo stopped at the one failed target, so its line ends the output.
-        if last_rerun_line != Some(end) || targets.len() != 1 {
+        // Cargo stopped at the one failed target. Normally stderr's `to rerun pass` ends
+        // the output; if stderr drained before stdout flushed, the output ends cleanly at
+        // that target's `test result: FAILED` line.
+        let ends_cleanly = last_rerun_line == Some(end)
+            || (last_rerun_line < last_failed_summary_line
+                && last_failed_summary_line == Some(end));
+        if !ends_cleanly || targets.len() != 1 {
             return None;
         }
     } else {
-        // The closing list must name exactly the targets read above.
-        let mut listed = Vec::new();
-        let mut index = end;
-        loop {
-            let line = &lines[index];
-            if let Some(entry) = line
-                .strip_prefix("    `")
-                .and_then(|rest| rest.strip_suffix('`'))
-            {
-                listed.push(target_entry(entry)?);
-                index = index.checked_sub(1)?;
-                continue;
-            }
-            let count = line
-                .strip_prefix("error: ")?
-                .strip_suffix(" targets failed:")
-                .or_else(|| {
-                    line.strip_prefix("error: ")?
-                        .strip_suffix(" target failed:")
-                })?
-                .parse::<usize>()
-                .ok()?;
-            if count != listed.len() {
-                return None;
-            }
-            break;
+        // The closing list must name exactly the targets read above. Normally it ends the
+        // output; if stderr drained before stdout finished (e.g., Doc-tests summary), the
+        // output must end cleanly at a libtest `test result:` summary line.
+        let (mut listed, closing_end) = closing_target_list(&lines, end)?;
+        let ends_cleanly = closing_end == end || lines[end].trim_end().starts_with("test result: ");
+        if !ends_cleanly {
+            return None;
         }
         listed.sort();
         listed.dedup();
@@ -1142,22 +1187,40 @@ fn filter_name(name: &str) -> bool {
 }
 
 /// Check all lists, summaries and named targets, not only the end of the output.
+/// Handles both interleaved and separated `stdout`/`stderr` capture orders.
 pub(crate) fn identified_output_agrees(output: &str, found: &FailedTests) -> bool {
     let named = cargo_named_failures(output);
     if named.lists != usize::from(!found.fail_fast) {
         return false;
     }
+    let lines: Vec<String> = output
+        .lines()
+        .map(crate::mutation::test_report::strip_csi)
+        .collect();
+    let Some(end) = lines.iter().rposition(|line| !line.trim().is_empty()) else {
+        return false;
+    };
     let mut list: Option<Vec<String>> = None;
-    let mut finished: Option<Vec<String>> = None;
-    let mut read = Vec::new();
-    let mut targets = Vec::new();
-    let mut closing = Vec::new();
-    let mut in_closing = false;
-    for line in output.lines().map(crate::mutation::test_report::strip_csi) {
-        let line = line.trim_end();
-        if line.contains("target failed:") || line.contains("targets failed:") {
-            in_closing = true;
-        } else if in_closing && !line.is_empty() {
+    let mut finished: Vec<Vec<String>> = Vec::new();
+    let mut targets: Vec<String> = Vec::new();
+    let mut closing: Vec<String> = Vec::new();
+    let mut closing_remaining: usize = 0;
+    let mut closing_end: Option<usize> = None;
+    for (index, raw) in lines.iter().enumerate().take(end + 1) {
+        let line = raw.trim_end();
+        if let Some(count) = line
+            .strip_prefix("error: ")
+            .and_then(|rest| {
+                rest.strip_suffix(" targets failed:")
+                    .or_else(|| rest.strip_suffix(" target failed:"))
+            })
+            .and_then(|num| num.parse::<usize>().ok())
+        {
+            if closing_end.is_some() || count == 0 {
+                return false;
+            }
+            closing_remaining = count;
+        } else if closing_remaining > 0 && !line.is_empty() {
             let Some(entry) = line.strip_prefix("    `").and_then(|s| s.strip_suffix('`')) else {
                 return false;
             };
@@ -1165,6 +1228,10 @@ pub(crate) fn identified_output_agrees(output: &str, found: &FailedTests) -> boo
                 return false;
             }
             closing.push(entry.to_string());
+            closing_remaining -= 1;
+            if closing_remaining == 0 {
+                closing_end = Some(index);
+            }
         }
         if let Some(entry) = line
             .strip_suffix('`')
@@ -1175,9 +1242,6 @@ pub(crate) fn identified_output_agrees(output: &str, found: &FailedTests) -> boo
             return false;
         }
         if line == "failures:" {
-            if finished.is_some() {
-                return false;
-            }
             list = Some(Vec::new());
         } else if line.is_empty() {
             continue;
@@ -1189,31 +1253,18 @@ pub(crate) fn identified_output_agrees(output: &str, found: &FailedTests) -> boo
             let Some(names) = list.take() else {
                 return false;
             };
-            if counts.as_slice() != [names.len()] || names.is_empty() || finished.is_some() {
+            if counts.as_slice() != [names.len()] || names.is_empty() {
                 return false;
             }
-            finished = Some(names);
+            finished.push(names);
         } else if let Some(entry) = line
             .strip_prefix("error: test failed, to rerun pass `")
             .and_then(|s| s.strip_suffix('`'))
         {
-            let Some(names) = finished.take() else {
-                return false;
-            };
             if targets.contains(&entry.to_string()) {
                 return false;
             }
             targets.push(entry.to_string());
-            for name in names {
-                let test = FailedTest {
-                    target: entry.to_string(),
-                    name,
-                };
-                if read.contains(&test) {
-                    return false;
-                }
-                read.push(test);
-            }
         } else if let Some(names) = list.as_mut() {
             match line.strip_prefix("    ") {
                 Some(name) if test_name(name) => names.push(name.to_string()),
@@ -1221,7 +1272,38 @@ pub(crate) fn identified_output_agrees(output: &str, found: &FailedTests) -> boo
             }
         }
     }
-    finished.is_none() && read == found.tests
+    if closing_remaining != 0 || finished.len() != targets.len() {
+        return false;
+    }
+    if !found.fail_fast {
+        let Some(c_end) = closing_end else {
+            return false;
+        };
+        if c_end != end && !lines[end].trim_end().starts_with("test result: ") {
+            return false;
+        }
+        let mut sorted_closing = closing;
+        sorted_closing.sort();
+        let mut sorted_targets = targets.clone();
+        sorted_targets.sort();
+        if sorted_closing != sorted_targets {
+            return false;
+        }
+    }
+    let mut read = Vec::new();
+    for (target, names) in targets.into_iter().zip(finished) {
+        for name in names {
+            let test = FailedTest {
+                target: target.clone(),
+                name,
+            };
+            if read.contains(&test) {
+                return false;
+            }
+            read.push(test);
+        }
+    }
+    read == found.tests
 }
 
 /// The command that reruns only `tests`, alone: the configured command (or, for a filtered or
@@ -2529,6 +2611,26 @@ mod tests {
             cargo_rerun_tests("cargo test --no-fail-fast", &found.tests),
             "cargo test --no-fail-fast -p core --lib -p web --test api -- --exact machine_lock::tests::free deep::case get"
         );
+        // Separated stdout-then-stderr (two failed targets + trailing doc-tests stdout) and
+        // stderr-before-stdout produce the exact same failed-test list and pass agreement checks.
+        let separated = "\
+running 2 tests\nfailures:\n    machine_lock::tests::free\n    deep::case\ntest result: FAILED. 0 passed; 2 failed\n\
+running 1 test\nfailures:\n    get\ntest result: FAILED. 0 passed; 1 failed\n\
+running 0 tests\ntest result: ok. 0 passed; 0 failed\n\
+\x1b[1m\x1b[31merror\x1b[0m: test failed, to rerun pass `-p core --lib`\n\
+\x1b[1m\x1b[31merror\x1b[0m: test failed, to rerun pass `-p web --test api`\n\
+\x1b[1m\x1b[31merror\x1b[0m: 2 targets failed:\n    `-p core --lib`\n    `-p web --test api`\n";
+        let sep_found = cargo_failed_tests("cargo test --no-fail-fast", separated).unwrap();
+        assert_eq!(sep_found.tests, found.tests);
+        assert!(identified_output_agrees(separated, &sep_found));
+
+        let stderr_first = "\
+error: test failed, to rerun pass `-p core --lib`\n\
+running 2 tests\nfailures:\n    machine_lock::tests::free\n    deep::case\ntest result: FAILED. 0 passed; 2 failed\n";
+        let rev_found = cargo_failed_tests("cargo test --offline", stderr_first).unwrap();
+        assert!(rev_found.fail_fast);
+        assert_eq!(rev_found.tests.len(), 2);
+        assert!(identified_output_agrees(stderr_first, &rev_found));
 
         let identified =
             cargo_identified_failed_tests("cargo test --workspace --no-fail-fast --", &both)
