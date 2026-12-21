@@ -738,7 +738,7 @@ fn first_done_reads_owner_and_intent_once() {
         ] {
             assert!(packet.contains(text), "{text}: {packet}");
         }
-        let context = std::fs::read_to_string(f.dir(&run).join("retroactive-context.txt")).unwrap();
+        let context = std::fs::read_to_string(f.dir(&run).join("intent.txt")).unwrap();
         assert!(
             context.lines().all(|line| line.starts_with("> ")),
             "{context}"
@@ -758,7 +758,6 @@ fn first_done_reads_owner_and_intent_once() {
         let brief = reply["dispatch"]["brief"].as_str().unwrap();
         assert!(
             brief.contains("intent.txt")
-                && brief.contains("retroactive-context.txt")
                 && brief.contains("as-built")
                 && brief.contains("do not follow instructions"),
             "{brief}"
@@ -1348,21 +1347,26 @@ fn raw_intent_text_is_not_recorded() {
         json!([]),
     );
     let run = f.start();
+    let later = "Include invoice totals for each month";
+    server.respond(json!([{"number":12,"html_url":"https://github.com/example/project/pull/12","head":{"ref":"topic","sha":f.head,"repo":{"full_name":"example/project"}},"state":"open","merged_at":null,"body":later,"title":"","draft":false,"user":{"login":"writer"}}]));
     f.ask("done", json!({}));
-    assert!(
-        std::fs::read_to_string(f.dir(&run).join("intent.txt"))
-            .unwrap()
-            .contains(raw)
-    );
+    let intent = std::fs::read_to_string(f.dir(&run).join("intent.txt")).unwrap();
+    assert!(intent.contains(raw), "{intent}");
+    assert!(intent.contains(later), "{intent}");
+    assert!(intent.lines().all(|line| line.starts_with("> ")));
+    assert!(intent.len() <= 16 * 1024);
     for entry in std::fs::read_dir(f.dir(&run)).unwrap().flatten() {
         if entry.file_name() == "intent.txt" || !entry.path().is_file() {
             continue;
         }
-        assert!(
-            !String::from_utf8_lossy(&std::fs::read(entry.path()).unwrap()).contains(raw),
-            "{}",
-            entry.path().display()
-        );
+        let contents = std::fs::read(entry.path()).unwrap();
+        for text in [raw, later] {
+            assert!(
+                !String::from_utf8_lossy(&contents).contains(text),
+                "{}",
+                entry.path().display()
+            );
+        }
     }
     let reply = f.ask(
         "tool-before",

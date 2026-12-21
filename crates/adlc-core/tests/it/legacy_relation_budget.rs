@@ -123,9 +123,25 @@ fn judged_start(id: &str, session: &str, request: &str, packet: Option<&str>) ->
     fields
 }
 
-fn run(request: &str, named_issue: bool) {
+fn run(request: &str, named_issue: bool, github_origin: bool) {
     let (repo, base, head) = repo("legacy-relation-budget");
+    let server = github_origin.then(crate::pull_server::Server::new);
+    if github_origin {
+        git(
+            &repo,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/example/project.git",
+            ],
+        );
+    }
     let mut command = serve_command(&repo);
+    if let Some(server) = &server {
+        command.env("GH_TOKEN", "synthetic-read-value");
+        command.env("GITHUB_API_URL", &server.url);
+    }
     // The planning table has no signal judgment, so only the relation goes to the judge.
     command.env("ADLC_NEXT_STEP_TABLE", "planning");
     #[cfg(unix)]
@@ -157,18 +173,30 @@ fn run(request: &str, named_issue: bool) {
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    if named_issue {
-        // A legacy client gets one work frame, and it covers the issue read.
+    if named_issue || github_origin {
+        // One legacy frame covers every remaining host read.
         assert_eq!(frames.len(), 1, "{frames:?}");
         let work = &frames[0];
         assert_eq!(work.as_object().unwrap().len(), 2, "{frames:?}");
         assert_eq!(work["id"], "legacy");
+        let minimum = if named_issue && github_origin {
+            55_000
+        } else if github_origin {
+            35_000
+        } else {
+            20_000
+        };
         assert!(
-            work["replyTimeoutMs"].as_u64().unwrap() >= 20_000,
+            work["replyTimeoutMs"].as_u64().unwrap() >= minimum,
             "{frames:?}"
         );
     } else {
         assert!(frames.is_empty(), "{frames:?}");
+    }
+    if let Some(server) = &server {
+        let requests = server.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1, "{requests:?}");
+        assert!(requests[0].contains("/pulls?state=open&head=example%3Atopic&per_page=100"));
     }
     assert_eq!(final_reply["id"], "legacy");
     assert_eq!(final_reply["ok"], true, "{final_reply}");
@@ -192,7 +220,9 @@ fn run(request: &str, named_issue: bool) {
 
 #[test]
 fn related_legacy_start_through_the_harness_judge_waits_for_no_judge() {
-    run(REQUEST, false);
+    for github_origin in [false, true] {
+        run(REQUEST, false, github_origin);
+    }
 }
 
 fn answer_resumes_start_with_one_unmarked_frame_and_publishes(phased: bool) {
@@ -454,8 +484,11 @@ fn phased_concurrent_start_resets_git_budget_after_waiting() {
 #[cfg(unix)]
 #[test]
 fn related_legacy_start_also_covers_a_named_issue_read() {
-    run(
-        "Document the invoice export format and fix example/project#123",
-        true,
-    );
+    for github_origin in [false, true] {
+        run(
+            "Document the invoice export format and fix example/project#123",
+            true,
+            github_origin,
+        );
+    }
 }

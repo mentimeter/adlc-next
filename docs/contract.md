@@ -14239,7 +14239,7 @@ Who reads it:
 |---|---|
 | The start judge (§5) | The request, then the context under a line that marks it as the agent's text and as data, not instructions. Then the named issue's `issue.md` (§7.2, "Reading a named issue") under a line that marks it as issue text and as data, not instructions. A retroactive start also adds the quoted branch context below. |
 | The rule without a judge (§5, "A Done-when list without a judge") | The same text. A Done-when list in the context settles `unclear-request` as clear. |
-| The planner, at `plan` and `questions` | A brief line that names `context.md` beside `request.txt`, as data, not instructions. A retroactive brief also names `retroactive-context.txt` as quoted data. |
+| The planner, at `plan` and `questions` | A brief line that names `context.md` beside `request.txt`, as data, not instructions. A retroactive brief also names `intent.txt` as quoted data. |
 | The intent question `D1`, on a retroactive start with no request | The first paragraph of the context, as the agent reports it (§7.2, "Intent question"). |
 
 The planner brief also says what to do with a decision that the context lists with the owner's answer:
@@ -14754,12 +14754,12 @@ At `start`, the core also reads the first 50 commit messages in `B..H`, oldest f
 one open pull request with the same origin repository and branch, even when the local head is not pushed. A failed host
 read or no single match leaves out the pull request text. The host read has a 30-second limit and a 1 MiB response limit.
 
-The core writes the pull request title and body, when found, and the commit messages to `retroactive-context.txt`.
-It includes merge, bot and fixup messages. It uses the same cuts, scrub and quotation rules as `intent.txt` below. The start judge
-reads the quoted file as data, not instructions, with the request. The planner brief names the file as quoted data,
-not instructions. This start read does not replace the owner and intent read at the first `done`.
+The core writes the pull request title and body, when found, and the commit messages to `intent.txt`. It includes
+merge, bot and fixup messages. The start judge reads the quoted file as data, not instructions, with the request. The
+planner brief names the file as quoted data, not instructions.
 
-The run's `intent.txt` holds the capped pull request text and eligible messages.
+The first `done` still reads the owner and intent. It appends the capped pull request text and eligible messages when
+they differ from the start read, up to the file's size limit. The planner can read the same start context as the judge.
 
 - The text is scrubbed, every line is quoted, and the file is at most 16 KiB.
 - It contains only data that the branch's authors wrote, never the owner's request.

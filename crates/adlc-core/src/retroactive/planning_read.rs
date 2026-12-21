@@ -427,11 +427,18 @@ pub(crate) fn first_done(
     } else {
         intent::decide(&title, &body, &commits).source
     };
-    std::fs::write(
-        dir.join("intent.txt"),
-        intent::file(&title, &body, &commits),
-    )
-    .map_err(io_error)?;
+    let path = dir.join("intent.txt");
+    let mut text = std::fs::read_to_string(&path).unwrap_or_default();
+    let latest = intent::file(&title, &body, &commits);
+    if text != latest {
+        for line in latest.split_inclusive('\n') {
+            if text.len() + line.len() > 16 * 1024 {
+                break;
+            }
+            text.push_str(line);
+        }
+    }
+    std::fs::write(path, text).map_err(io_error)?;
     let text = if source == "none" {
         let subjects = local::read(
             &repo.top,
