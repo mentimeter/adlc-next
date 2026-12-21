@@ -1200,6 +1200,17 @@ impl Engine {
             return Err(report_repair(crate::start_context::missing()));
         }
         let (run, dir) = new_run_dir(&repo.common_dir, &repo.top).map_err(&report_repair)?;
+        // The dashboard shows the run as `starting` from here, before the run has a state
+        // (contract §13, "Dashboard"). A failed write must not refuse the start.
+        let _ = crate::dashboard::starting::write(
+            &dir,
+            &crate::dashboard::starting::Note {
+                request: request.clone(),
+                branch: branch.clone(),
+                session: session.to_string(),
+                started_at: crate::engine::now_millis(),
+            },
+        );
         // This fresh ticket's folder was created exclusively by this start, so its
         // new refs belong to it. Refs already present in the snapshot are never touched.
         let before = adlc_evidence::local_refs(&repo.top, &run);
@@ -1652,6 +1663,7 @@ impl Engine {
             }
             // Preserve the startup refusal even if cleanup also fails.
             if std::fs::remove_dir_all(&dir).is_err() {
+                crate::dashboard::starting::remove(&dir);
                 // Lookups skip folders without state.json; otherwise the next start refuses run-open.
                 let state = dir.join("state.json");
                 if std::fs::remove_file(&state)
@@ -1660,13 +1672,17 @@ impl Engine {
                     refusal.next.push_str(&format!(" Remove {} by hand before retrying start; otherwise start refuses run-open.", state.display()));
                 }
             }
-        } else if let Some(path) = &self.repo_list {
-            // A personal-state failure must not refuse a persisted start.
-            let _ = if crate::dashboard::repos::named_by_environment() {
-                crate::dashboard::repos::add_named(path, &repo.common_dir)
-            } else {
-                crate::dashboard::repos::add_at(path, &repo.common_dir)
-            };
+        } else {
+            // The run has its state now, so the dashboard reads that.
+            crate::dashboard::starting::remove(&dir);
+            if let Some(path) = &self.repo_list {
+                // A personal-state failure must not refuse a persisted start.
+                let _ = if crate::dashboard::repos::named_by_environment() {
+                    crate::dashboard::repos::add_named(path, &repo.common_dir)
+                } else {
+                    crate::dashboard::repos::add_at(path, &repo.common_dir)
+                };
+            }
         }
         if let (Some(notice), Ok(reply)) = (&repair_notice, &mut result) {
             let combined = reply["notice"]

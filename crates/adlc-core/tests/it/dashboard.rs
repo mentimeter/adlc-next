@@ -212,9 +212,20 @@ fn start_registers_repo() {
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");
-    assert_eq!(
-        repos::read(&list).unwrap(),
-        vec![git::discover(&path).unwrap().common_dir]
+    let common = git::discover(&path).unwrap().common_dir;
+    assert_eq!(repos::read(&list).unwrap(), vec![common.clone()]);
+    // The persisted run shows from its state, so start removed its starting note.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let view = dashboard::collect(&path, None, false, now).unwrap();
+    assert_eq!(view.runs.len(), 1);
+    assert_ne!(view.runs[0].state, State::Starting);
+    assert!(
+        !state::run_dir(&common, &view.runs[0].run)
+            .join(dashboard::starting::FILE)
+            .exists()
     );
     // Registry failure must not fail a successfully persisted start.
     let other = support::scratch_repo("dashboard-start-no-list");
@@ -399,6 +410,65 @@ fn done_hides_after_24h_unless_all() {
         view.runs[0].times.finished,
         Some(NOW - dashboard::DONE_AFTER)
     );
+}
+
+#[test]
+fn a_starting_note_shows_the_run_until_its_state_exists() {
+    const STARTING: &str = "T-00000000000000000000000002";
+    // Note age, note text, saved state, expected state of the row.
+    for (i, (age, valid, saved, expected)) in [
+        (0, true, false, Some(State::Starting)),
+        (
+            dashboard::STALL_AFTER - 1,
+            true,
+            false,
+            Some(State::Starting),
+        ),
+        (dashboard::STALL_AFTER, true, false, None),
+        (0, false, false, None),
+        (0, true, true, Some(State::Working)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (path, common, _) = fixture(&format!("dashboard-starting-{i}"));
+        let dir = state::run_dir(&common, STARTING);
+        std::fs::create_dir_all(&dir).unwrap();
+        let note = dashboard::starting::Note {
+            request: "Add a synthetic greeting".into(),
+            branch: "topic/greeting".into(),
+            session: "child".into(),
+            started_at: NOW - age,
+        };
+        if valid {
+            dashboard::starting::write(&dir, &note).unwrap();
+        } else {
+            std::fs::write(dir.join(dashboard::starting::FILE), "{broken").unwrap();
+        }
+        if saved {
+            let mut st = sample();
+            st.run = STARTING.into();
+            save(&common, &st, NOW);
+        }
+        let view = snapshot(&path, false);
+        let row = view.runs.iter().find(|row| row.run == STARTING);
+        assert_eq!(row.map(|row| row.state), expected, "case {i}");
+        if expected == Some(State::Starting) {
+            let row = row.unwrap();
+            assert_eq!(row.group, "active");
+            assert_eq!(row.request, note.request);
+            assert_eq!(row.branch.as_deref(), Some("topic/greeting"));
+            assert_eq!(row.times.started, NOW - age);
+            let value = serde_json::to_value(&view).unwrap();
+            let json = value["runs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["run"] == STARTING)
+                .unwrap();
+            assert_eq!(json["state"], "starting", "{json}");
+        }
+    }
 }
 
 #[test]

@@ -103,7 +103,12 @@ impl View {
             let Some(row) = self.selected() else {
                 return Ok(vec![]);
             };
-            return if row.status == RunStatus::Open {
+            return if row.state == State::Starting {
+                Err(format!(
+                    "Run #{} is still starting and has no saved state, so there is nothing to stop yet. Wait until it shows another state.",
+                    row.n
+                ))
+            } else if row.status == RunStatus::Open {
                 Ok(vec![row.clone()])
             } else {
                 Err(format!(
@@ -115,7 +120,9 @@ impl View {
         let rows: Vec<Row> = self
             .visible()
             .into_iter()
-            .filter(|row| self.is_marked(row) && row.status == RunStatus::Open)
+            .filter(|row| {
+                self.is_marked(row) && row.status == RunStatus::Open && row.state != State::Starting
+            })
             .cloned()
             .collect();
         if rows.is_empty() {
