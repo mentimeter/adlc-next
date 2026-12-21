@@ -166,7 +166,8 @@ fn other_config_and_ignore_changes_are_not_setup() {
         (
             "a config key init does not write",
             ".adlc/config.json",
-            "{\"signing\":{\"mode\":\"unsigned\"},\"review\":{\"reviewers\":{\"spec-diff\":{\"files\":5}}}}\n".to_string(),
+            "{\"signing\":{\"mode\":\"unsigned\"},\"signals\":{\"wide-change\":{\"files\":5}}}\n"
+                .to_string(),
         ),
         (
             "a changed config value",

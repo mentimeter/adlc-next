@@ -124,14 +124,12 @@ pub fn rules_reply(v: &Value) -> Value {
             let manifests = manifest_dirs(paths.iter().map(String::as_str));
             let unreadable = v["manifestsUnreadable"] == true;
             RuleOutcome {
-                raised: wide_change(
+                raised: wide_signals(
                     &diff,
                     &repo,
                     &|path| tests.iter().any(|t| t == path),
                     (!unreadable).then_some(&manifests),
-                )
-                .into_iter()
-                .collect(),
+                ),
                 undecided: vec![],
             }
         }
@@ -441,7 +439,7 @@ pub fn steps_reply(v: &Value) -> Value {
     }));
     let available = strings(&v["available"]);
     let refs: Vec<_> = available.iter().map(String::as_str).collect();
-    let mut reply = json!(steps::derive(&set, &refs));
+    let mut reply = json!(steps::derive_bounded(&set, &refs, v["bounded"] == true));
     reply["id"] = v["id"].clone();
     reply
 }

@@ -1,4 +1,4 @@
-//! Path and size rules for reviewers, evaluated once at review start.
+//! Path and signal rules for reviewers, evaluated once at review start.
 use crate::{
     Result,
     config::{self, Settings},
@@ -53,24 +53,16 @@ pub fn by_rules(
         .iter()
         .filter(|p| !adlc_signals::ignored(p))
         .collect::<BTreeSet<_>>();
-    let modules = paths
-        .iter()
-        .map(|p| p.split_once('/').map_or("", |(first, _)| first))
-        .collect::<BTreeSet<_>>()
-        .len();
     let mut choices = vec![];
     for spec in crate::reviewers::all() {
-        let mut reasons = vec![];
-        if listed.contains(&spec.id) {
-            reasons.extend(
-                spec.signals
-                    .iter()
-                    .filter(|s| signals.contains(s))
-                    .map(|s| Reason::Signal { signal: s.clone() }),
-            );
-            if reasons.is_empty() {
-                reasons.push(Reason::Listed);
-            }
+        let mut reasons = spec
+            .signals
+            .iter()
+            .filter(|s| signals.contains(s))
+            .map(|s| Reason::Signal { signal: s.clone() })
+            .collect::<Vec<_>>();
+        if listed.contains(&spec.id) && reasons.is_empty() {
+            reasons.push(Reason::Listed);
         }
         if let Some(when) = &spec.when {
             let base_rules = base.reviewers.get(&spec.id);
@@ -92,40 +84,6 @@ pub fn by_rules(
                             rule: rule.clone(),
                             source: source.into(),
                             path: (*path).clone(),
-                        });
-                    }
-                }
-            }
-            for (rule, default, b, w, count) in [
-                (
-                    "files",
-                    when.files,
-                    base_rules.and_then(|r| r.files),
-                    working_rules.and_then(|r| r.files),
-                    paths.len(),
-                ),
-                (
-                    "modules",
-                    when.modules,
-                    base_rules.and_then(|r| r.modules),
-                    working_rules.and_then(|r| r.modules),
-                    modules,
-                ),
-            ] {
-                if let Some(default) = default {
-                    let limit = b.unwrap_or(default).min(w.unwrap_or(default));
-                    if count as u64 > limit {
-                        let source = if b == Some(limit) {
-                            "base"
-                        } else if w == Some(limit) {
-                            "working"
-                        } else {
-                            "built-in"
-                        };
-                        reasons.push(Reason::Size {
-                            rule: rule.into(),
-                            count,
-                            source: source.into(),
                         });
                     }
                 }
@@ -156,7 +114,7 @@ pub fn choose(
 /// The reviewers that the diff of a fix chooses, from `from` to `fixed`:
 ///
 /// - each reviewer of a signal that the diff rules raise on that diff, or cannot decide,
-/// - each reviewer that a path or size rule chooses for that diff.
+/// - each reviewer that a path rule chooses for that diff.
 ///
 /// The signal rules and the reviewer rules come from the run `base`, so a fix cannot turn
 /// them off. The working rules of `fixed` can only add reviewers. `fixed_commit` is a commit of
@@ -175,10 +133,19 @@ pub fn for_fix(
             error.message
         )
     })?;
-    let diff = adlc_signals::diff_between(top, from, fixed_commit).map_err(|error| {
+    let mut diff = adlc_signals::diff_between(top, from, fixed_commit).map_err(|error| {
         format!("Cannot read the diff of the fix to choose its reviewers: {error}. Check git and retry done.")
     })?;
-    let outcome = adlc_signals::diff_rules(&diff, &rules);
+    let mut outcome = adlc_signals::diff_rules(&diff, &rules);
+    adlc_signals::mark_generated(top, base, &mut diff);
+    let manifests = adlc_signals::manifests(top, from, &diff);
+    let packs = adlc_packs::manifest::builtin().map_err(|e| e.to_string())?;
+    outcome.raised.extend(adlc_signals::wide_signals(
+        &diff,
+        &rules,
+        &|path| packs.iter().any(|pack| pack.is_test(path)),
+        manifests.as_ref(),
+    ));
     let signals: BTreeSet<&str> = outcome
         .raised
         .iter()
@@ -268,11 +235,7 @@ pub fn reply(v: &Value) -> Value {
             .collect()
     };
     let signals = strings("signals");
-    let listed = crate::reviewers::all()
-        .iter()
-        .filter(|s| s.signals.iter().any(|s| signals.contains(s)))
-        .map(|s| s.id.clone())
-        .collect::<Vec<_>>();
+    let listed = strings("listed");
     let result = (|| {
         let base = config::parse(v.get("baseConfig").unwrap_or(&json!({})))?;
         let working = config::parse(v.get("config").unwrap_or(&json!({})))?;

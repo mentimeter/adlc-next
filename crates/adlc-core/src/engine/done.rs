@@ -1790,6 +1790,14 @@ impl Engine {
                 {
                     st.planning_dirty = None;
                 }
+                if matches!(open.id, "plan" | "questions" | "plan-approval") {
+                    crate::signals::prepare_bounded_build(
+                        repo,
+                        st,
+                        &self.table,
+                        self.eval.as_ref(),
+                    )?;
+                }
                 st.open += 1;
                 // After a move onto a newer base, test-first proved the frozen tests without
                 // the build work. Put the work back now (contract 7.1).

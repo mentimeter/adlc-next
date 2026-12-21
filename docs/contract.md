@@ -120,8 +120,9 @@ published JSON Schema.
   planner cannot set it or remove it.
 - `retractions` lists the judgment signals that the planner retracted, each with its reason (§5, "Retracting a
   judgment signal"). The planner writes it.
-- `size` is an internal summary for metrics: `small`, `standard` or `deep`. The core shows people the steps and the
-  reasons, not the size.
+- `size` is an internal summary: `small`, `bounded`, `standard` or `deep`, in that order. Size can only grow during a
+  run. The core shows people the steps and the reasons, not the size. The ticket keeps its sealed planning value; later
+  requirements live in run signals and statements.
 - `decisions` holds each owner question with the recorded answer, word for word.
   - Each decision links its answer in one of three ways. Planning cannot finish while an answer has no link.
 
@@ -168,7 +169,7 @@ published JSON Schema.
     plan approval. The refusal names the decision and the file.
   - To ask something different, the planner restores the shown question and adds a new question with a new id.
 - `tests.skipReason` is filled when no failing test is required. Examples: styling, copy, config, a dependency bump,
-  generated files.
+  generated files. A bounded change records `tests.required: false` and `tests.skipReason: "bounded change"`.
 - The ticket holds no approvals, results or timings. They are statements (§9).
 
 #### The request source
@@ -618,6 +619,7 @@ The spec is as long as the change needs. So the brief also gives a target for al
 | `size` | Target above `---` |
 |---|---|
 | `small` | 150 words |
+| `bounded` | 350 words |
 | `standard` | 350 words |
 | `deep` | 600 words |
 
@@ -1268,12 +1270,13 @@ The starting list of signals:
 
 | Id | Adds |
 |---|---|
-| `behavior-change` | `premortem`, `test-first`, `mutation`, reviewers `correctness` and `tests` |
+| `behavior-change` | `premortem`, `test-first`, `mutation`, reviewers `correctness` and `tests`. A bounded change omits `premortem` and `test-first` unless another requirement adds them |
 | `ui-change` | Not built yet. `design-loop`, `visual-check`, the accessibility rule pack |
 | `sensitive-code` | Reviewer `security`, `plan-approval`, `premortem`, `second-opinion` |
 | `contract-change` | Not built yet. Reviewer `contract`, `consumer-list` |
 | `hard-to-undo` | Not built yet. `premortem`, `plan-approval`, `second-opinion`, `rollback-note` |
-| `wide-change` | `premortem`, `review` with reviewer `spec-diff` |
+| `wide-change` | `review` with reviewer `spec-diff`; size is at least `standard` |
+| `wide-change-deep` | `premortem`; size is `deep`. Raised alongside `wide-change` |
 | `removal` | `plan`, `build` and `removal-check` |
 | `trust-root-change` | `second-opinion`, `plan-approval` |
 | `instruction-change` | `plan-approval`, without a second opinion. See "Instruction documents" below |
@@ -1846,27 +1849,49 @@ and from the working tree. It uses the union of both.
 The fixed human gate `policyChange` covers this signal: a person always approves the plan. The express lane never approves
 it (§6). The vectors in `conformance/vectors/signals/` pin these rules.
 
+#### Bounded changes
+
+A behavior change can be `bounded` when it has no owner or security gate. At `plan`, each scope entry must name a
+concrete file, and the counted scope must cover one module. The diff confirms the bound when it has at most 30 counted
+lines in one module and no `wide-change`. The gate checks the scope against the committed trees and the diff again.
+
+- At planning, a bounded change omits `premortem` and `test-first`. Other signals can still add their own steps.
+- The ticket records `tests.required: false` and `tests.skipReason: "bounded change"`. The core derives these fields;
+  the bounded path does not require an owner-gated plan approval. The skip does not change mutation mode.
+- With no required test, the existing mutation step skips mutation after its preliminary checks, also when mutation is on.
+- Size only grows. If the diff or a later signal makes the change no longer bounded, the run adds the requirements of
+  the larger size. After a passed build, a newly required `test-first` uses the existing
+  [`test-first` after `build`](#test-first-after-build) rule. It does not manufacture a failing test.
+- The sealed planning ticket does not change after the build. Later requirements live in the run signals and
+  statements (§3, "The ticket seal").
+
 #### `wide-change`
 
-The core and the gate raise `wide-change` from the diff when it has:
+The core and the gate raise `wide-change` from the diff when it has any of these:
 
-- more than 500 changed lines;
-- more than 20 files;
-- more than 3 modules.
+- more than 500 counted lines;
+- more than 20 counted files;
+- more than 3 counted modules.
+
+The signal adds the `spec-diff` reviewer and makes size at least `standard`. `signals.wide-change` in the repository
+config can lower each of these limits, never raise it (§12).
+
+A diff with more than 2,000 counted lines or more than 40 counted files also raises the separate `wide-change-deep`
+signal, alongside `wide-change`. It adds `premortem` and makes size `deep`.
 
 The core counts this way:
 
 - These do not count: tests (by the packs' `testFiles`), docs, lockfiles, generated files and exempt run data.
-- Changed lines are the removed lines plus the added lines of each file. In a modified file, only lines that differ
-  count; unchanged lines between two edits do not. If a file has more than 2000 such lines, the core counts every
-  line between its first and last change. A binary file without text adds none (see "Binary files").
+- Stories, test support, configured `nonProduction` paths, translations and ignore-list-only edits do not count when
+  they meet the no-behavior rules in [Paths that change no behavior](#paths-that-change-no-behavior).
+- Changed lines are the removed lines plus the added lines of each file. A newly added file counts half its lines,
+  rounded up. In a modified file, only lines that differ count; unchanged lines between two edits do not. If a file has
+  more than 2,000 such lines, the core counts every line between its first and last change. A binary file without text
+  adds none (see "Binary files").
 - A module is the nearest folder that holds a `package.json` or `Cargo.toml`, in the run base or the diff. When only
   the root holds one, the module is the root. Otherwise, the module is the path's first folder.
 - A rename counts both sides.
-- If the core cannot read the manifests, it adds the signal.
-
-`signals.wide-change` in the repository config can lower each limit, never raise it (§12). With `wide-change`, `size`
-is `deep`.
+- If the core cannot read the manifests, it adds `wide-change`.
 
 #### `test-setup-change`
 
@@ -2125,11 +2150,8 @@ that is already scheduled:
   and `**/*.html`, plus repository UI paths.
 - Built-in patterns ignore ASCII case. Repository patterns keep case.
 
-`spec-diff` runs above 20 changed files or 3 top-level modules, unless repository limits select it sooner.
-
-- A module is the first directory segment. Root files share one module.
-- Count distinct paths, including deletions and renamed-away paths.
-- Only run data that the signal rules below exempt is skipped. Other files under `.adlc/changes/` count normally.
+`spec-diff` is selected by the `wide-change` or `retroactive` signal, not by a separate reviewer size rule. The
+[`wide-change` rules](#wide-change) count lines, files and modules, and the repository can lower their limits.
 
 The vectors in `conformance/vectors/review/reviewers.jsonl` pin these rules. The `reviewer_choice_vectors_pass`
 library test runs them. Not built yet: a binary conformance area for these vectors.
@@ -2317,9 +2339,9 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `plan` | Writes and commits the ticket and the spec | Rule checks: fields present, each done-when line has a check, checks can run and none repeats the test command or only lists a file that the run writes; no changed path in an evidence folder; run folder clean after core updates | Any signal |
 | `questions` | Relays the core's questions, each option's effect, the recommended answer and reason; submits the answers; commits plan files | Each planner question has exactly one recommended answer and a one-line reason; every answer is linked to a spec change or marked no change; run folder clean after core updates | `unclear-request`, or the planner needs a decision |
 | `plan-approval` | Shows the approval request; relays the owner's approval or requested changes; commits any changed plan files | A person's `plan-approval` statement, from the terminal or chat, whose digest matches the covered text; run folder clean after core updates | Approval signals; technical ones go to an engineer when the owner is not one |
-| `premortem` | Calls `done`; dispatches the premortem subagent when the core names one and commits its answer | A typed answer of at most 3 items, each an ambiguity or a failure cause; the core keeps the items for the `test-first` builder | `behavior-change`, `sensitive-code`, `wide-change` |
+| `premortem` | Calls `done`; dispatches the premortem subagent when the core names one and commits its answer | A typed answer of at most 3 items, each an ambiguity or a failure cause; the core keeps the items for the builder | `behavior-change` except a bounded change, `sensitive-code`, `wide-change-deep` |
 | `design-loop` | Builds, shows a preview, takes tweaks, repeats | The owner says it looks right | Not built yet. `ui-change` |
-| `test-first` | Writes the failing test | The test command fails, no output line says a fixture did not run, format checks pass on changed tests, and opted-in static checks report no errors on them except those the pack allows; then the core locks the ticket | `behavior-change` |
+| `test-first` | Writes the failing test | The test command fails, no output line says a fixture did not run, format checks pass on changed tests, and opted-in static checks report no errors on them except those the pack allows; then the core locks the ticket | `behavior-change` except a bounded change; see also `test-first` after `build` |
 | `base-proof` | Calls `done`; repairs tests only if proof is refused | The base passes, then fails with the branch's changed tests, or the approved config-only exception applies; then the core locks the ticket | `retroactive`; replaces `test-first` |
 | `build` | Changes the code; records how it covered each premortem item | No changed image or recording file that the plan does not name; the premortem cover record is valid; the test command and every done-when check pass; the core checks that the tests of test-first ran (§11.1) | Any signal |
 | `static-checks` | Nothing | The language packs' static checks, the repository checks (§11.1), adlc-lint and the checks of the active `storybook` pack (§11.2); a marked shipped check that passed beside build's tests on the same files is reused (§11.1); after a pass, the active `visual-check` pack records its statement | Always |
@@ -2371,7 +2393,8 @@ The outcome:
 
 #### `premortem`
 
-`premortem` is one cheap spec check. It runs after the plan is approved and before the first test.
+`premortem` is one cheap spec check. When scheduled at planning, it runs after the plan is approved and before the
+first test. A signal from the diff can add it after `build`.
 
 - **Packet.** The packet holds the request, the approved `spec.md` (cut at 48 KiB, with a flag) and the run's
   signals, as JSON data. The response schema allows at most 3 items.
@@ -2905,8 +2928,9 @@ proof evidence.
 
 #### `test-first` after `build`
 
-A run can reach `build` without `test-first`, for example after a planner retracted `behavior-change` (§5). When the
-diff then raises `behavior-change`, the run reschedules `test-first`, and `build` again, after the passed `build`.
+A run can reach `build` without `test-first`, for example after a planner retracted `behavior-change` or when the
+planned change was bounded (§5). When the diff raises a test-first requirement, including when a bounded change grows,
+the run reschedules `test-first`, and `build` again, after the passed `build`.
 
 **Production code** is a changed path that the diff rules raise `behavior-change` for, or cannot decide. These paths do
 not count:
@@ -6399,7 +6423,7 @@ No reviewer round runs on a fix. A reopened round reviews the code that changed 
 diff of a feedback round (§6, "Review: fixes"). It runs the reviewers chosen at start, and adds:
 
 - each reviewer of a signal that the diff rules (§5) raise on the new diff, or cannot decide without a judgment;
-- each reviewer that a path or size rule chooses for the new diff;
+- each reviewer that a path rule chooses for the new diff;
 - the `tests` reviewer, when the new diff changes a listed test or a possible moved destination.
 
 The signal rules and the base reviewer rules come from the run's base, so a change cannot turn them off. A diff that
@@ -11726,9 +11750,10 @@ Each reason has a `by` field:
 | `signal` | `signal` |
 | `listed` | None |
 | `path` | `rule`, `source`, `path` |
-| `size` | `rule`, `count`, `source` |
+| `size` | `rule`, `count`, `source`; only in saved choices from older runs |
 
-`source` is `built-in`, `base` or `working`. For each rule, the core records the first matching path.
+`source` is `built-in`, `base` or `working`. For each path rule, the core records the first matching path. Current
+size-based reviewer choices name the `wide-change` signal instead.
 
 #### `status`: timing
 
@@ -26910,13 +26935,14 @@ refuse with `.adlc/config.json`, the key and the action to fix it.
 |---|---|---|
 | `contract.paths` | Array of repository-relative glob strings | |
 | `accessibility.paths` | Array of repository-relative glob strings | |
-| `spec-diff.files` | Integer from 1 to 10000 | 20 files |
-| `spec-diff.modules` | Integer from 1 to 10000 | 3 modules |
 
 - Unknown keys refuse with the key and its next action.
+- `review.reviewers.spec-diff.files` and `review.reviewers.spec-diff.modules` refuse with an instruction to move the
+  limit to `signals.wide-change.files` or `signals.wide-change.modules` (§12, "Repository `signals`"). The signal
+  counts the diff as in §5, "`wide-change`", and also changes the run's steps, so the moved limit is not a
+  reviewer-only setting.
 - Patterns must be nonempty relative paths. They cannot have empty, dot or parent components, or backslashes.
 - The core takes the union of the built-in, base and working paths.
-- For each limit, the core takes the lower of the base and working limits. An omitted limit uses the built-in value.
 - Settings only add coverage.
 - An absent base config uses defaults. An unreadable or invalid base config refuses. The core does not fall back.
 - These keys do not change `review.rounds`. That key stays valid, but it does not change a run (§6, "Review: rounds").

@@ -3814,6 +3814,7 @@ pub const SPECS: &[Spec] = &[
         fields: &[
             req("signals", Ty::StrList),
             req("available", Ty::StrList),
+            opt("bounded", Ty::Bool),
             req("expect", Ty::Obj),
         ],
         check: |v| {
@@ -3823,7 +3824,7 @@ pub const SPECS: &[Spec] = &[
                 &[
                     req("steps", Ty::StrList),
                     req("notRun", Ty::List),
-                    req("size", Ty::OneOf(&["small", "standard", "deep"])),
+                    req("size", Ty::OneOf(&["small", "bounded", "standard", "deep"])),
                     opt("reviewers", Ty::StrList),
                 ],
                 "expect",
@@ -4436,6 +4437,7 @@ const SIGNAL_IDS: &[&str] = &[
     "outside-dependency",
     "dependency-change",
     "wide-change",
+    "wide-change-deep",
     "lint-ignore",
     "test-lint-ignore",
     "gate-policy-change",

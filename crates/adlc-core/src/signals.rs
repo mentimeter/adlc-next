@@ -17,6 +17,10 @@ use std::{io, path::Path, process::Command};
 pub(crate) mod harness_judge;
 pub(crate) mod outside_states;
 
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunSignals {
@@ -28,6 +32,9 @@ pub struct RunSignals {
     pub signals: SignalSet,
     #[serde(flatten)]
     pub derived: RunSteps,
+    /// A new run may choose a provisional size once, when its plan is ready.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bounded_pending: bool,
     /// Who answered the start judgment: `model` (a provider) or `harness` (an agent the run controls).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_judge: Option<String>,
@@ -182,6 +189,55 @@ fn diff_failure(error: impl std::fmt::Display) -> Refusal {
     )
 }
 
+/// Check a provisional scope with the same module rules used for an actual diff.
+fn bounded_scope(top: &Path, base: Option<&str>, paths: &[String], rules: &RepoRules) -> bool {
+    let Some(base) = base else {
+        return false;
+    };
+    let Ok(is_test) = test_path_matcher() else {
+        return false;
+    };
+    adlc_signals::steps::bounded_scope(
+        paths,
+        rules,
+        &is_test,
+        |diff| adlc_signals::manifests(top, base, diff),
+        |path| {
+            !top.join(path).is_dir()
+                && !{
+                    let mut current = top.to_path_buf();
+                    path.split('/').any(|part| {
+                        current.push(part);
+                        std::fs::symlink_metadata(&current)
+                            .is_ok_and(|m| m.file_type().is_symlink())
+                    })
+                }
+                && top.join(path).parent().is_some_and(Path::is_dir)
+        },
+    )
+}
+
+/// The real diff must confirm the provisional limit; unreadable manifests fail closed.
+fn bounded_diff(
+    top: &Path,
+    dir: &Path,
+    base: Option<&str>,
+    rules: &RepoRules,
+) -> Result<bool, Refusal> {
+    let Some(base) = base else {
+        return Ok(false);
+    };
+    let mut diff = adlc_signals::read_diff(top, Some(base)).map_err(diff_failure)?;
+    crate::ignore_baseline::drop_exempt(top, dir, &mut diff)?;
+    adlc_signals::mark_generated(top, base, &mut diff);
+    let manifests = adlc_signals::manifests(top, base, &diff);
+    let is_test = test_path_matcher()?;
+    let counts = adlc_signals::wide_counts(&diff, rules, &is_test, manifests.as_ref());
+    Ok(counts.modules == Some(1)
+        && counts.lines <= 30
+        && adlc_signals::wide_signals(&diff, rules, &is_test, manifests.as_ref()).is_empty())
+}
+
 fn test_packs() -> Result<&'static [adlc_packs::manifest::Pack], Refusal> {
     adlc_packs::manifest::builtin().map_err(|e| Refusal::new("not-ready", e.message, e.next))
 }
@@ -192,7 +248,7 @@ fn wide_signal(
     base: Option<&str>,
     diff: &Diff,
     rules: &RepoRules,
-) -> Result<Option<Signal>, Refusal> {
+) -> Result<Vec<Signal>, Refusal> {
     let is_test = test_path_matcher()?;
     let manifests = match base {
         Some(base) => adlc_signals::manifests(top, base, diff),
@@ -200,7 +256,7 @@ fn wide_signal(
             diff.files.iter().map(|f| f.path.as_str()),
         )),
     };
-    Ok(adlc_signals::wide_change(
+    Ok(adlc_signals::wide_signals(
         diff,
         rules,
         &is_test,
@@ -468,6 +524,12 @@ pub(crate) fn check_existing_tests(
     let mut run = verified(&repo.top, &dir, st, &table.ids())?;
     if !run.signals.merge([existing_test_signal()]).is_empty() {
         let mut derived = derive_run_steps(&run.signals, table, mode, &st.overrides)?;
+        if run.derived.size == "bounded" {
+            let available = available(table, mode, &st.overrides)?;
+            let bounded = adlc_signals::steps::derive_bounded(&run.signals, &available, true);
+            derived.size = bounded.size;
+            derived.steps = bounded.steps;
+        }
         derived.steps =
             adlc_signals::steps::reschedule(&run.derived.steps, st.open, &derived.steps);
         run.derived = derived;
@@ -515,6 +577,7 @@ struct ChainChecks {
     ids: Vec<String>,
     retroactive: bool,
     tests_required: bool,
+    test_first_recorded: bool,
     mutation_recorded: bool,
     review_recorded: bool,
 }
@@ -534,6 +597,7 @@ fn chain_checks(top: &Path, run: &str) -> Result<ChainChecks, Refusal> {
             serde_json::from_slice(&bytes).map_err(failure)?;
         let predicate = statement.predicate;
         checks.tests_required |= predicate.step == "test-first";
+        checks.test_first_recorded |= predicate.step == "test-first";
         // Unavailable checks have explicit not-run evidence and an owner decision.
         let recorded = matches!(
             predicate.result,
@@ -679,10 +743,12 @@ pub(crate) fn tests_required(top: &Path, run: &str, dir: &Path) -> Result<bool, 
     } else {
         None // Fixed lifecycle fixtures do not run the signal engine.
     };
-    Ok(
-        signals.is_some_and(|s| s.signals.contains(SignalId::BehaviorChange))
-            || chain_checks(top, run)?.tests_required,
-    )
+    let chain = chain_checks(top, run)?;
+    Ok(match signals {
+        Some(signals) if signals.derived.size == "bounded" => chain.test_first_recorded,
+        Some(signals) => signals.signals.contains(SignalId::BehaviorChange) || chain.tests_required,
+        None => chain.tests_required,
+    })
 }
 pub(crate) fn restart_next(dir: &Path) -> String {
     format!(
@@ -1746,7 +1812,7 @@ fn derive_run_steps(
 }
 
 fn run_fields(run: &RunSignals, st: &RunState, baseline: Option<&Value>) -> Value {
-    let tests = run.signals.contains(SignalId::BehaviorChange)
+    let tests = (run.derived.size != "bounded" && run.signals.contains(SignalId::BehaviorChange))
         || baseline.is_some_and(|fields| fields["tests"]["required"] == true);
     let steps: Vec<_> = run
         .derived
@@ -1761,7 +1827,7 @@ fn run_fields(run: &RunSignals, st: &RunState, baseline: Option<&Value>) -> Valu
         "size": run.derived.size,
         "tests": {
             "required": tests,
-            "skipReason": if tests { Value::Null } else { json!("No behavior-change signal") }
+            "skipReason": if tests { Value::Null } else if run.derived.size == "bounded" { json!("bounded change") } else { json!("No behavior-change signal") }
         }
     });
     if run.judge.as_deref() == Some(UNAVAILABLE_JUDGE) {
@@ -2141,6 +2207,7 @@ pub(crate) fn start(
         start_head,
         signals,
         derived,
+        bounded_pending: st.retroactive.is_none(),
         judge: ((judge_request || judge_diff) && harness.is_none())
             .then(|| UNAVAILABLE_JUDGE.to_string()),
         start_judge,
@@ -3525,6 +3592,53 @@ pub(crate) fn after_with_eval(
             .map_err(|e| Refusal::new("evidence", e.message, e.next))?,
     );
     let mut derived = derive_run_steps(&run.signals, table, mode, &st.overrides)?;
+    let candidate = (step == "plan" && run.bounded_pending) || run.derived.size == "bounded";
+    let plan_ungated = mode.is_none()
+        && question_ids.is_empty()
+        && !retracted_now(&run)
+        && !run
+            .derived
+            .steps
+            .iter()
+            .any(|id| id == "plan-approval" || id == "questions")
+        && crate::planning::covered_plan(&repo.top, &st.run)
+            .is_ok_and(|plan| plan.changed_tests.is_none() && plan.outside_states.is_none());
+    let rules = config(&repo.top)
+        .ok()
+        .and_then(|text| RepoRules::from_config_json(text.as_deref()).ok())
+        .map(|current| base_rules(&repo.top, base).map(|base| base.union(current)))
+        .transpose()?;
+    let mut bounded =
+        candidate && plan_ungated && adlc_signals::steps::bounded_signals(&run.signals);
+    if bounded && step == "plan" && run.bounded_pending {
+        bounded = rules
+            .as_ref()
+            .is_some_and(|rules| bounded_scope(&repo.top, base, &planned, rules));
+    }
+    if bounded
+        && run
+            .derived
+            .steps
+            .iter()
+            .take(st.open + 1)
+            .any(|id| id == "build")
+    {
+        bounded = match &rules {
+            Some(rules) => bounded_diff(&repo.top, &dir, base, rules)?,
+            None => false,
+        };
+    }
+    let selected_bounded = step == "plan" && run.bounded_pending && bounded;
+    if bounded {
+        derived = adlc_signals::steps::derive_bounded(
+            &run.signals,
+            &available(table, mode, &st.overrides)?,
+            true,
+        );
+    }
+    if step == "plan" {
+        run.bounded_pending = false;
+    }
     // A run that planned keeps `plan` and `build` when retractions leave it no signal. It never
     // falls back to `minimal` (contract §5, "Retracting a judgment signal").
     if let Some(at) = derived.steps.iter().position(|id| id == "minimal")
@@ -3643,13 +3757,22 @@ pub(crate) fn after_with_eval(
                 baseline["stackBase"] = json!({"branch": stack.branch, "tip": stack.tip});
             }
         }
+        if selected_bounded {
+            // The initial schedule was provisional. Only this first plan choice may
+            // remove its pending behavior-change proof steps from the core baseline.
+            baseline["tests"]["required"] = json!(false);
+            if let Some(steps) = baseline["steps"].as_array_mut() {
+                steps.retain(|step| !matches!(step.as_str(), Some("premortem" | "test-first")));
+            }
+        }
         let fields = run_fields(&run, st, Some(&baseline));
         let steps: Vec<String> =
             serde_json::from_value(fields["steps"].clone()).map_err(failure)?;
         allow_retracted(&mut baseline, &run, &steps);
         // A retracted `behavior-change` also drops the failing test that it required.
-        let tests_required =
-            run.signals.contains(SignalId::BehaviorChange) || baseline["tests"]["required"] == true;
+        let tests_required = (run.derived.size != "bounded"
+            && run.signals.contains(SignalId::BehaviorChange))
+            || baseline["tests"]["required"] == true;
         let written = adlc_ticket::set_run_fields(
             &repo
                 .top
@@ -3771,6 +3894,54 @@ pub(crate) fn after_with_eval(
             .is_some_and(|next| ["questions", "plan-approval"].contains(&next.as_str()));
     missing(repo, st, &run, planning, mode)
 }
+
+/// Lock a bounded ticket only after planning files are clean and planning can advance.
+pub(crate) fn prepare_bounded_build(
+    repo: &Repo,
+    st: &RunState,
+    table: &StepTable,
+    mode: Option<&crate::eval::EvalMode>,
+) -> Result<(), Refusal> {
+    if !table.signal_driven() {
+        return Ok(());
+    }
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let run = verified(&repo.top, &dir, st, &table.ids())?;
+    if run.derived.size != "bounded"
+        || run
+            .derived
+            .steps
+            .get(st.open + 1)
+            .is_none_or(|step| step != "build")
+    {
+        return Ok(());
+    }
+    let ctx = CheckCtx {
+        eval: mode,
+        top: &repo.top,
+        run: &st.run,
+        folder: st.folder(),
+        state_dir: &dir,
+        answers: &st.answers,
+        on_done: true,
+    };
+    match crate::build_steps::prepare_without_test_first(&ctx) {
+        Outcome::Pass | Outcome::MutationPassed { .. } => Ok(()),
+        Outcome::Refused(refusal) => Err(refusal),
+        Outcome::Setup { message, next } => Err(Refusal::new("setup", message, next)),
+        Outcome::NotReady { message, next }
+        | Outcome::Progressed { message, next }
+        | Outcome::WaitingRefusal { message, next } => {
+            Err(Refusal::new("not-ready", message, next))
+        }
+        _ => Err(Refusal::new(
+            "not-ready",
+            "The build preparation needs a decision.",
+            "Call next and ask the owner before starting build.",
+        )),
+    }
+}
+
 pub fn signal_ids(dir: &Path, table: &StepTable) -> Result<Vec<String>, Refusal> {
     Ok(load_for_table(dir, table)?.map_or_else(Vec::new, |r| r.signals.ids()))
 }

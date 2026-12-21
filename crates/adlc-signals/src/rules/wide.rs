@@ -1,5 +1,5 @@
 //! `wide-change`: the amount of work a diff holds, by changed lines, files and modules.
-use super::{dependency, docs, generated_exempt, ignored, signal};
+use super::{dependency, docs, generated_exempt, ignored, non_production, signal, translations};
 use crate::{Diff, FileChange, RepoRules, Signal, SignalId, Source, Status};
 use std::collections::BTreeSet;
 
@@ -7,67 +7,145 @@ pub const LINES: u64 = 500;
 pub const FILES: u64 = 20;
 pub const MODULES: u64 = 3;
 
-/// Raises `wide-change` when the counted part of the diff passes a limit.
-///
-/// Tests, docs, lockfiles, generated files and run data are not counted. A module is the
-/// nearest folder that holds a manifest in `manifests`, or a path's first folder when none
-/// does. `None` means the manifests could not be read, which adds the signal.
+/// Counts used by `wide-change` and other diff-size rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WideCounts {
+    pub lines: u64,
+    pub files: u64,
+    /// `None` means the manifests could not be read.
+    pub modules: Option<u64>,
+}
+
+/// Count the diff with added-file lines at half weight, rounded up per file.
+/// A rename counts as a deletion at the old path and an addition at the new path.
+pub fn wide_counts(
+    diff: &Diff,
+    repo: &RepoRules,
+    is_test: &dyn Fn(&str) -> bool,
+    manifests: Option<&BTreeSet<String>>,
+) -> WideCounts {
+    let exempt = generated_exempt(diff);
+    let mut files = 0u64;
+    let mut lines = 0u64;
+    let mut modules = BTreeSet::new();
+    let mut add = |file: &FileChange| {
+        if counted(file, repo, exempt, is_test) {
+            files += 1;
+            lines += changed_lines(file);
+            if let Some(manifests) = manifests {
+                modules.insert(module(&file.path, manifests));
+            }
+        }
+    };
+    for file in &diff.files {
+        if let Some(from) = file.status.renamed_from() {
+            let mut old = file.clone();
+            old.path = from.into();
+            old.status = Status::Deleted;
+            old.new = None;
+            // A rename records only the destination's generated mark.
+            old.generated = false;
+            let mut new = file.clone();
+            new.status = Status::Added;
+            new.old = None;
+            add(&old);
+            add(&new);
+        } else {
+            add(file);
+        }
+    }
+    WideCounts {
+        lines,
+        files,
+        modules: manifests.map(|_| modules.len() as u64),
+    }
+}
+
+/// Raises the review-level signal. Use [`wide_signals`] to also get the deep-level signal.
 pub fn wide_change(
     diff: &Diff,
     repo: &RepoRules,
     is_test: &dyn Fn(&str) -> bool,
     manifests: Option<&BTreeSet<String>>,
 ) -> Option<Signal> {
-    let Some(manifests) = manifests else {
-        return Some(signal(
-            SignalId::WideChange,
-            Source::Diff,
-            "Cannot read the package manifests to count modules; added conservatively",
-        ));
-    };
-    let exempt = generated_exempt(diff);
-    let mut files = 0u64;
-    let mut lines = 0u64;
-    let mut modules = BTreeSet::new();
-    for file in &diff.files {
-        if !counted(file, exempt, is_test) {
-            continue;
-        }
-        files += 1;
-        lines += changed_lines(file);
-        modules.insert(module(&file.path, manifests));
-        if let Some(from) = file.status.renamed_from() {
-            modules.insert(module(from, manifests));
-        }
-    }
-    let modules = modules.len() as u64;
+    wide_signals(diff, repo, is_test, manifests)
+        .into_iter()
+        .find(|signal| signal.id == SignalId::WideChange)
+}
+
+/// Raises the review-level and, when applicable, the deep-level signal.
+pub fn wide_signals(
+    diff: &Diff,
+    repo: &RepoRules,
+    is_test: &dyn Fn(&str) -> bool,
+    manifests: Option<&BTreeSet<String>>,
+) -> Vec<Signal> {
+    let counts = wide_counts(diff, repo, is_test, manifests);
     let limit = |set: Option<u64>, default: u64| set.map_or(default, |n| n.min(default));
-    let over = [
-        ("changed lines", lines, limit(repo.wide_lines, LINES)),
-        ("files", files, limit(repo.wide_files, FILES)),
-        ("modules", modules, limit(repo.wide_modules, MODULES)),
+    let mut over = [
+        ("changed lines", counts.lines, limit(repo.wide_lines, LINES)),
+        ("files", counts.files, limit(repo.wide_files, FILES)),
     ]
     .into_iter()
     .filter(|(_, count, limit)| count > limit)
     .map(|(what, count, limit)| format!("{count} {what} (limit {limit})"))
     .collect::<Vec<_>>();
-    (!over.is_empty()).then(|| {
-        signal(
+    match counts.modules {
+        Some(modules) if modules > limit(repo.wide_modules, MODULES) => over.push(format!(
+            "{modules} modules (limit {})",
+            limit(repo.wide_modules, MODULES)
+        )),
+        None => over.push("unknown modules (cannot read package manifests)".into()),
+        _ => {}
+    }
+    let mut signals = Vec::new();
+    if !over.is_empty() {
+        signals.push(signal(
             SignalId::WideChange,
             Source::Diff,
             format!("The change has {}", over.join(", ")),
-        )
-    })
+        ));
+    }
+    let deep = [
+        ("changed lines", counts.lines, 2_000),
+        ("files", counts.files, 40),
+    ]
+    .into_iter()
+    .filter(|(_, count, limit)| count > limit)
+    .map(|(what, count, limit)| format!("{count} {what} (limit {limit})"))
+    .collect::<Vec<_>>();
+    if !deep.is_empty() {
+        signals.push(signal(
+            SignalId::WideChangeDeep,
+            Source::Diff,
+            format!("The change has {}", deep.join(", ")),
+        ));
+    }
+    signals
 }
 
-fn counted(file: &FileChange, generated_exempt: bool, is_test: &dyn Fn(&str) -> bool) -> bool {
-    let run_data = ignored(&file.path) && file.status.renamed_from().is_none_or(ignored);
-    let name = file.path.rsplit('/').next().unwrap_or(&file.path);
-    let skipped = run_data
-        || docs(&file.path)
-        || dependency::LOCKFILES.contains(&name)
-        || (generated_exempt && file.generated)
-        || is_test(&file.path);
+fn counted(
+    file: &FileChange,
+    repo: &RepoRules,
+    generated_exempt: bool,
+    is_test: &dyn Fn(&str) -> bool,
+) -> bool {
+    let skipped_path = |path: &str| {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        ignored(path)
+            || docs(path)
+            || dependency::LOCKFILES.contains(&name)
+            || is_test(path)
+            || (!file.mode_changed
+                && file.status != Status::ModeOnly
+                && non_production::non_production(path, repo))
+    };
+    let paths_skipped =
+        skipped_path(&file.path) && file.status.renamed_from().is_none_or(skipped_path);
+    let skipped = paths_skipped
+        || (generated_exempt && file.generated && file.status.renamed_from().is_none())
+        || non_production::ignore_list_only(file)
+        || translations::translation_only(file, repo);
     !skipped
 }
 
@@ -75,8 +153,9 @@ fn changed_lines(file: &FileChange) -> u64 {
     // A side without text counts no line. A binary file has text when it is UTF-8 or a code file.
     let count = |text: &Option<String>| text.as_deref().map_or(0, |t| t.lines().count());
     match (&file.status, &file.old, &file.new) {
-        (Status::Added, _, new) => count(new) as u64,
+        (Status::Added, _, new) => (count(new) as u64).div_ceil(2),
         (Status::Deleted, old, _) => count(old) as u64,
+        (Status::Renamed { .. }, old, new) => (count(old) + count(new)) as u64,
         (_, Some(old), Some(new)) => {
             let old: Vec<_> = old.lines().collect();
             let new: Vec<_> = new.lines().collect();
@@ -204,5 +283,32 @@ mod tests {
         let big_old = lines(0..3_000);
         let big_new: Vec<String> = (0..3_000).map(|i| format!("new {i}")).collect();
         assert_eq!(changed_lines(&file(&big_old, &big_new)), 6_000);
+
+        let diff = Diff {
+            files: vec![file(&old, &new)],
+            ..Diff::default()
+        };
+        let known = wide_counts(
+            &diff,
+            &RepoRules::default(),
+            &|_| false,
+            Some(&BTreeSet::new()),
+        );
+        let unknown = wide_counts(&diff, &RepoRules::default(), &|_| false, None);
+        assert_eq!(
+            known,
+            WideCounts {
+                lines: 8,
+                files: 1,
+                modules: Some(1)
+            }
+        );
+        assert_eq!(
+            unknown,
+            WideCounts {
+                modules: None,
+                ..known
+            }
+        );
     }
 }

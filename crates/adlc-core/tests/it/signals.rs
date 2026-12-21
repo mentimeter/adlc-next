@@ -3973,7 +3973,7 @@ fn a_change_in_four_packages_raises_wide_change() {
             .unwrap()
             .contains(&json!("review"))
     );
-    assert_eq!(saved["size"], "deep", "{saved}");
+    assert_eq!(saved["size"], "standard", "{saved}");
 }
 
 #[test]
@@ -5111,6 +5111,83 @@ fn a_judge_that_answers_records_no_unavailable_judge() {
     let done = r.call(&["done"]);
     assert_eq!(done["ok"], true, "{done}");
     assert!(ticket_at(&r, &id).1.get("judge").is_none());
+
+    for (label, lines, expected) in [
+        ("bounded-stays", 30, "bounded"),
+        ("bounded-grows", 31, "standard"),
+    ] {
+        let mut r = Run::with_judge(
+            label,
+            json!({"verdicts":[
+                {"signal":"behavior-change","verdict":"add","reason":"changes rows"},
+                {"signal":"unclear-request","verdict":"none","reason":"clear"}
+            ]}),
+        );
+        r.table = "builtin";
+        r.configure_test_command();
+        std::fs::create_dir_all(r.repo.join("src")).unwrap();
+        std::fs::write(r.repo.join("src/export.js"), "").unwrap();
+        r.commit_all();
+        let started = r.call(&["start", "Improve the export"]);
+        let id = started["run"].as_str().unwrap().to_string();
+        support::planning::write_plan(&r.repo, &id);
+        let folder = support::planning::folder(&r.repo, &id);
+        std::fs::write(
+            r.repo.join(format!(".adlc/changes/{folder}/spec.md")),
+            support::planning::SPEC
+                .replace("cargo test", "git --version")
+                .replace(
+                    "EMPTY_INPUT=1 git --version",
+                    "git rev-parse --show-toplevel",
+                ),
+        )
+        .unwrap();
+        let (path, mut ticket) = ticket_at(&r, &id);
+        ticket["scope"] = json!(["src/export.js"]);
+        std::fs::write(path, ticket.to_string()).unwrap();
+        let build = r.call(&["done"]);
+        assert_eq!(build["step"], "build", "{label}: {build}");
+        let ticket = ticket_at(&r, &id).1;
+        assert_eq!(ticket["size"], "bounded", "{label}: {ticket}");
+        assert_eq!(
+            ticket["tests"],
+            json!({"required":false,"skipReason":"bounded change"})
+        );
+        let state_dir = r.repo.join(format!(".git/adlc-next/runs/{id}"));
+        assert!(state_dir.join("ticket-lock.json").is_file(), "{label}");
+        std::fs::write(
+            r.repo.join("src/export.js"),
+            (0..lines)
+                .map(|i| format!("export const row{i} = {i};\n"))
+                .collect::<String>(),
+        )
+        .unwrap();
+        r.commit_all();
+        let mut packet = r.call(&["done"]);
+        if packet["step"] == "premortem" {
+            packet = r.call(&["done"]);
+        }
+        assert_eq!(r.saved(&id)["size"], expected, "{label}: {packet}");
+        if lines == 31 {
+            assert_eq!(packet["step"], "test-first", "{label}: {packet}");
+            std::fs::create_dir_all(r.repo.join("tests")).unwrap();
+            std::fs::write(r.repo.join("tests/export.rs"), "#[test]\nfn rows() {}\n").unwrap();
+            r.commit_all();
+            let refused = r.call(&["done"]);
+            assert_eq!(refused["ok"], false, "{label}: {refused}");
+            assert!(
+                state_dir.join("output/test-first/run-b.log").is_file(),
+                "{label}: {refused}"
+            );
+            assert!(
+                r.chain(&id)
+                    .iter()
+                    .all(|s| s["predicate"]["step"] != "test-first")
+            );
+        } else {
+            assert_eq!(packet["step"], "static-checks", "{label}: {packet}");
+        }
+    }
 }
 
 #[test]

@@ -35,7 +35,7 @@
       }
     },
     "steps": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
-    "size": {"enum": ["small", "standard", "deep"]},
+    "size": {"enum": ["small", "bounded", "standard", "deep"]},
     "decisions": {"type": "array", "items": {"$ref": "#/$defs/decision"}},
     "tests": {
       "type": "object", "additionalProperties": false, "required": ["required", "skipReason"],

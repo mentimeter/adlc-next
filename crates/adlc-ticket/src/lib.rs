@@ -142,6 +142,8 @@ pub fn set_run_fields(
     }
     ticket["tests"] = if behavior {
         serde_json::json!({"required":true,"skipReason":null})
+    } else if size == "bounded" {
+        serde_json::json!({"required":false,"skipReason":"bounded change"})
     } else {
         serde_json::json!({"required":false,"skipReason":"No behavior-change signal"})
     };

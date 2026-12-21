@@ -31,9 +31,10 @@ pub use diff::{
 pub use rules::non_production::{non_production, test_support};
 pub use rules::{Removed, RemovedName, code_file, definitions, removed, test_like};
 pub use rules::{
-    ScopeFacts, config_unavailable, dependency_only, diff_rules, done_when_list, ignored,
-    in_scope_text, manifest_dirs, paths_raising, plan_rules, planner_signals, request_paths,
-    request_rules, scope_path_signals, spec_path_signals, wide_change, without_judge,
+    ScopeFacts, WideCounts, config_unavailable, dependency_only, diff_rules, done_when_list,
+    ignored, in_scope_text, manifest_dirs, paths_raising, plan_rules, planner_signals,
+    request_paths, request_rules, scope_path_signals, spec_path_signals, wide_change, wide_counts,
+    wide_signals, without_judge,
 };
 use serde::{Deserialize, Serialize};
 
@@ -52,6 +53,7 @@ pub enum SignalId {
     OutsideDependency,
     DependencyChange,
     WideChange,
+    WideChangeDeep,
     LintIgnore,
     TestLintIgnore,
     GatePolicyChange,
@@ -59,7 +61,7 @@ pub enum SignalId {
     TestSetupChange,
 }
 impl SignalId {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::BehaviorChange,
         Self::SensitiveCode,
         Self::TrustRootChange,
@@ -72,6 +74,7 @@ impl SignalId {
         Self::OutsideDependency,
         Self::DependencyChange,
         Self::WideChange,
+        Self::WideChangeDeep,
         Self::LintIgnore,
         Self::TestLintIgnore,
         Self::GatePolicyChange,
@@ -92,6 +95,7 @@ impl SignalId {
             Self::OutsideDependency => "outside-dependency",
             Self::DependencyChange => "dependency-change",
             Self::WideChange => "wide-change",
+            Self::WideChangeDeep => "wide-change-deep",
             Self::LintIgnore => "lint-ignore",
             Self::TestLintIgnore => "test-lint-ignore",
             Self::GatePolicyChange => "gate-policy-change",

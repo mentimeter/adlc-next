@@ -62,6 +62,7 @@ fn changed_tests_use_covered_order_and_reasons_in_the_tests_packet_only() {
         std::fs::create_dir(&baseline_dir).unwrap();
         ctx.run_dir = &baseline_dir;
         ctx.reviewers = vec!["correctness".into()];
+        ctx.signals.clear();
         assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
         let baseline = adlc_review::state::load(&baseline_dir).unwrap().unwrap();
 
@@ -768,6 +769,7 @@ fn keyless_outside_files_restore_with_the_named_command() {
     let config = ModelsConfig::builtin();
     let mut ctx = context(&repo, &config);
     ctx.reviewers = vec!["correctness".into()];
+    ctx.signals.clear();
     assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
     answer(&repo, 1, "correctness", json!({"findings":[]}));
     // One committed new file, one edited tracked file and one untracked file.
@@ -832,6 +834,7 @@ fn keyless_frozen_outside_files_go_to_the_owner_without_a_restore() {
     let config = ModelsConfig::builtin();
     let mut ctx = context(&repo, &config);
     ctx.reviewers = vec!["correctness".into()];
+    ctx.signals.clear();
     ctx.frozen = vec!["tests/**".into()];
     assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
     answer(&repo, 1, "correctness", json!({"findings":[]}));
@@ -1439,6 +1442,7 @@ fn tests_reviewer_runs_on_explained_survivors_and_gets_each_reason() {
     let mut ctx = context(&repo, &config);
     // No signal and no list chose the tests reviewer.
     ctx.reviewers = vec!["correctness".into()];
+    ctx.signals.clear();
     assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
     let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
     let choice = state

@@ -201,7 +201,8 @@ pub fn added_by(id: SignalId) -> &'static [&'static str] {
         // (contract §5, "`dependency-change`").
         SignalId::DependencyChange => &["advisory-check"],
         // Adds the `spec-diff` reviewer.
-        SignalId::WideChange => &["premortem", "review"],
+        SignalId::WideChange => &["review"],
+        SignalId::WideChangeDeep => &["premortem", "review"],
         // Adds the `correctness` and `security` reviewers, who audit each added ignore.
         SignalId::LintIgnore => &["review"],
         // Adds the `tests` reviewer for an ignore in a pack test file.
@@ -284,7 +285,71 @@ pub fn keeps_minimal(id: SignalId) -> bool {
 pub fn not_built(step: &str) -> String {
     format!("{step} is not built in this version of adlc-next")
 }
+/// A provisional scope names concrete files in exactly one counted module. The caller checks
+/// each file against its trusted view; manifests must come from the run base and this scope.
+pub fn bounded_scope(
+    paths: &[String],
+    rules: &crate::RepoRules,
+    is_test: &dyn Fn(&str) -> bool,
+    manifests: impl FnOnce(&crate::Diff) -> Option<std::collections::BTreeSet<String>>,
+    valid_path: impl Fn(&str) -> bool,
+) -> bool {
+    if paths.is_empty()
+        || paths.iter().any(|path| {
+            path.is_empty()
+                || path.starts_with('/')
+                || path.ends_with('/')
+                || path.contains(['*', '?', '[', '{', '\\'])
+                || path.split('/').any(|part| matches!(part, "" | "." | ".."))
+                || !valid_path(path)
+        })
+    {
+        return false;
+    }
+    let diff = crate::Diff {
+        files: paths
+            .iter()
+            .map(|path| crate::FileChange {
+                path: path.clone(),
+                status: crate::Status::Modified,
+                old: Some("old\n".into()),
+                new: Some("new\n".into()),
+                binary: false,
+                mode_changed: false,
+                symlink_changed: false,
+                old_link: false,
+                new_link: false,
+                generated: false,
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let manifests = manifests(&diff);
+    crate::wide_counts(&diff, rules, is_test, manifests.as_ref()).modules == Some(1)
+}
+
+/// Whether signals permit the provisional bounded path. Plan-only gates are checked by the caller.
+pub fn bounded_signals(signals: &SignalSet) -> bool {
+    signals.contains(SignalId::BehaviorChange)
+        && !signals.contains(SignalId::WideChange)
+        && !signals.contains(SignalId::WideChangeDeep)
+        && !signals.iter().any(|signal| {
+            added_by(signal.id).iter().any(|step| {
+                ["questions", "plan-approval", "second-opinion", "consent"].contains(step)
+            })
+        })
+        && !crate::reviewers::select(signals)
+            .iter()
+            .any(|reviewer| reviewer == "security")
+}
+
 pub fn derive(signals: &SignalSet, available: &[&str]) -> RunSteps {
+    derive_bounded(signals, available, false)
+}
+
+/// `bounded` is provisional until a caller verifies the diff against the size limits.
+pub fn derive_bounded(signals: &SignalSet, available: &[&str], bounded: bool) -> RunSteps {
+    let bounded = bounded && bounded_signals(signals);
     let mut wanted = vec![];
     for s in signals.iter() {
         wanted.extend_from_slice(added_by(s.id));
@@ -292,6 +357,9 @@ pub fn derive(signals: &SignalSet, available: &[&str]) -> RunSteps {
     let minimal = signals.iter().all(|s| keeps_minimal(s.id));
     if signals.contains(SignalId::Retroactive) {
         wanted.retain(|step| *step != "test-first");
+    }
+    if bounded {
+        wanted.retain(|step| !matches!(*step, "premortem" | "test-first"));
     }
     let reviewers = crate::reviewers::select(signals);
     let mut out = RunSteps {
@@ -301,11 +369,13 @@ pub fn derive(signals: &SignalSet, available: &[&str]) -> RunSteps {
         size: if signals.contains(SignalId::SensitiveCode)
             || signals.contains(SignalId::TrustRootChange)
             || signals.contains(SignalId::OwnershipChange)
-            || signals.contains(SignalId::WideChange)
+            || signals.contains(SignalId::WideChangeDeep)
         {
             "deep"
         } else if minimal {
             "small"
+        } else if bounded {
+            "bounded"
         } else {
             "standard"
         }
