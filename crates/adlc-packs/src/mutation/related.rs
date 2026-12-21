@@ -935,9 +935,26 @@ fn with_packages<'a>(
     Some(plan)
 }
 
+/// True when one of the packages `names` builds a program, by its folder in the roots
+/// listing `roots`. A package whose folder the listing does not show inside `top` counts as
+/// one with a program when `unclear` is true.
+fn any_program<'a>(
+    top: &Path,
+    roots: &BTreeSet<String>,
+    names: impl IntoIterator<Item = &'a String>,
+    found: &DependentsPlan,
+    unclear: bool,
+) -> bool {
+    names.into_iter().any(|name| {
+        package_folder(top, roots, name).map_or(unclear, |dir| builds_programs(&dir, found))
+    })
+}
+
 /// The plan with every tested package that depends on the file's package added, so the
-/// related command runs every tested package whose tests link the mutated code. Any failed
-/// or unclear listing gives none, so the mutant runs the selected command.
+/// related command runs every tested package whose tests link the mutated code. When one of
+/// these packages builds a program, a test of any tested package can run it, so the mutant
+/// runs the selected command. Any failed or unclear listing gives none, so the mutant runs
+/// the selected command too.
 fn with_dependents(
     top: &Path,
     plan: &Planned,
@@ -951,6 +968,15 @@ fn with_dependents(
     // The selected command already runs exactly these packages, so a related run would only
     // add a baseline.
     if all {
+        return None;
+    }
+    // A package folder that the listing does not show leaves the package out of this check.
+    // Then fewer tests run, which can only add survivors, never a false kill.
+    let roots = outputs
+        .get(&(found.roots.clone(), None))
+        .cloned()
+        .flatten()?;
+    if any_program(top, &roots, &tested, found, false) {
         return None;
     }
     with_packages(plan, found, &tested)
@@ -1008,11 +1034,10 @@ pub(crate) fn package_command(
     let every = names(&roots).ok_or(NO_FORM)?;
     // A tested package that the command leaves out can still compile or read a changed file
     // by a path outside its own folder. So such a package keeps every tested package too.
-    if packages.iter().any(|name| {
-        package_folder(top, &roots, name).is_none_or(|dir| builds_programs(&dir, found))
-    }) || every
-        .difference(&packages)
-        .any(|name| package_folder(top, &roots, name).is_none_or(|dir| reaches_outside(&dir)))
+    if any_program(top, &roots, &packages, found, true)
+        || every
+            .difference(&packages)
+            .any(|name| package_folder(top, &roots, name).is_none_or(|dir| reaches_outside(&dir)))
     {
         packages = every;
     }

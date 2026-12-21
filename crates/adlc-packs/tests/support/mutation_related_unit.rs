@@ -1233,54 +1233,141 @@ fn package_form_adds_each_tested_dependent_and_no_other_package() {
     );
 }
 
+/// Each row: the change to the fixture, and the related command of the mutant, or none when
+/// the mutant runs the selected command `./cargo test`.
 #[test]
-fn package_form_runs_the_selected_command_when_the_dependents_are_unclear() {
-    for (name, dependents, exit) in [
-        ("related-dependents-fail", format!("{PACKAGE_LINE}\n"), "1"),
-        ("related-dependents-empty", String::new(), "0"),
+fn package_form_runs_the_selected_command_when_the_dependents_are_unclear_or_build_a_program() {
+    type Row<'a> = (&'a str, fn(&Path), Option<&'a str>);
+    fn dependents(top: &Path, text: &str, exit: &str) {
+        fs::write(top.join("dependents"), text).unwrap();
+        fs::write(top.join("dependents-exit"), exit).unwrap();
+    }
+    // `core` has the tested dependent `cli`, and `web` is a third tested package. The roots
+    // listing shows their folders inside the fixture.
+    fn in_repo(top: &Path) {
+        let line = |name: &str| {
+            format!(
+                "{name} v0.1.0 ({}) \n",
+                top.join("crates").join(name).display()
+            )
+        };
+        for name in ["cli", "web"] {
+            fs::create_dir_all(top.join("crates").join(name)).unwrap();
+            fs::write(
+                top.join("crates").join(name).join("Cargo.toml"),
+                format!("[package]\nname = \"{name}\"\n"),
+            )
+            .unwrap();
+        }
+        fs::write(
+            top.join("roots-list"),
+            format!("{}{}{}", line("core"), line("cli"), line("web")),
+        )
+        .unwrap();
+        fs::write(
+            top.join("dependents"),
+            format!("{}{}", line("core"), line("cli")),
+        )
+        .unwrap();
+    }
+    let rows: &[Row] = &[
+        (
+            "related-dependents-fail",
+            |top| dependents(top, &format!("{PACKAGE_LINE}\n"), "1"),
+            None,
+        ),
+        (
+            "related-dependents-empty",
+            |top| dependents(top, "", "0"),
+            None,
+        ),
         (
             "related-dependents-without-package",
-            "cli v0.1.0\n".into(),
-            "0",
+            |top| dependents(top, "cli v0.1.0\n", "0"),
+            None,
         ),
         (
             "related-dependents-odd-line",
-            format!("{PACKAGE_LINE}\n-p v0\n"),
-            "0",
+            |top| dependents(top, &format!("{PACKAGE_LINE}\n-p v0\n"), "0"),
+            None,
         ),
-    ] {
+        // When the package and its tested dependents are every tested package, the selected
+        // command already runs them.
+        (
+            "related-dependents-all",
+            |top| {
+                dependents(
+                    top,
+                    &format!("{PACKAGE_LINE}\ncli v0.1.0 (/w/crates/cli) \n"),
+                    "0",
+                )
+            },
+            None,
+        ),
+        // A package that the selected command does not test has no related command either.
+        (
+            "related-dependents-not-a-root",
+            |top| fs::write(top.join("roots-list"), "cli v0.1.0 (/w/crates/cli) \n").unwrap(),
+            None,
+        ),
+        (
+            "related-dependents-libraries",
+            in_repo,
+            Some("./cargo test -p core -p cli"),
+        ),
+        // A test of any tested package can run a program that the package builds.
+        (
+            "related-dependents-program-of-the-package",
+            |top| {
+                in_repo(top);
+                fs::write(top.join("crates/core/src/main.rs"), "fn main() {}\n").unwrap();
+            },
+            None,
+        ),
+        (
+            "related-dependents-program-of-a-dependent",
+            |top| {
+                in_repo(top);
+                let manifest = top.join("crates/cli/Cargo.toml");
+                let text = fs::read_to_string(&manifest).unwrap();
+                fs::write(manifest, format!("{text}\n[[bin]]\nname = \"tool\"\n")).unwrap();
+            },
+            None,
+        ),
+        // A program of a package that the related command leaves out runs no mutated code.
+        (
+            "related-dependents-program-of-another-package",
+            |top| {
+                in_repo(top);
+                fs::create_dir_all(top.join("crates/web/src")).unwrap();
+                fs::write(top.join("crates/web/src/main.rs"), "fn main() {}\n").unwrap();
+            },
+            Some("./cargo test -p core -p cli"),
+        ),
+    ];
+    for (name, setup, expected) in rows {
         let scratch = package_fixture(name);
         let top = &scratch.path;
-        fs::write(top.join("dependents"), dependents).unwrap();
-        fs::write(top.join("dependents-exit"), exit).unwrap();
+        setup(top);
         let (commands, records) =
             package_candidates(top, "./cargo test", &["crates/core/src/lib.rs"]);
-        assert!(
-            commands.is_empty() && records.is_empty(),
-            "{name}: {commands:?} {records:?}"
-        );
-        assert!(
-            !calls(top).iter().any(|call| call.starts_with("test")),
-            "{name}: no related baseline may run"
-        );
+        match expected {
+            Some(command) => {
+                assert_eq!(commands["crates/core/src/lib.rs"], *command, "{name}");
+                assert_eq!(records[*command]["sameBuild"], true, "{name}: {records:?}");
+            }
+            None => {
+                assert!(
+                    commands.is_empty() && records.is_empty(),
+                    "{name}: {commands:?} {records:?}"
+                );
+                assert!(
+                    !calls(top).iter().any(|call| call.starts_with("test")),
+                    "{name}: no related baseline may run"
+                );
+            }
+        }
     }
-    // When the package and its tested dependents are every tested package, the selected
-    // command already runs them.
-    let scratch = package_fixture("related-dependents-all");
-    let top = &scratch.path;
-    fs::write(
-        top.join("dependents"),
-        format!("{PACKAGE_LINE}\ncli v0.1.0 (/w/crates/cli) \n"),
-    )
-    .unwrap();
-    let (commands, records) = package_candidates(top, "./cargo test", &["crates/core/src/lib.rs"]);
-    assert!(commands.is_empty() && records.is_empty(), "{commands:?}");
-    // A package that the selected command does not test has no related command either.
-    let scratch = package_fixture("related-dependents-not-a-root");
-    let top = &scratch.path;
-    fs::write(top.join("roots-list"), "cli v0.1.0 (/w/crates/cli) \n").unwrap();
-    let (commands, records) = package_candidates(top, "./cargo test", &["crates/core/src/lib.rs"]);
-    assert!(commands.is_empty() && records.is_empty(), "{commands:?}");
 }
 
 /// Each row: the change to the fixture, the changed files, and the package command that
