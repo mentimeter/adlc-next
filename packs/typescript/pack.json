@@ -75,7 +75,7 @@
     {
       "id": "typecheck",
       "command": "node node_modules/typescript/bin/tsc --noEmit",
-      "scripts": ["typecheck:affected"],
+      "scripts": ["typecheck:affected", "typecheck"],
       "besideTests": true,
       "coversSyntaxCheck": true,
       "testFirst": {

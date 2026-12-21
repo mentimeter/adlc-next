@@ -2,69 +2,76 @@ use super::pack_tools;
 
 #[test]
 fn doctor_static_checks_explain_script_override_and_default_without_running() {
-    let top = crate::testutil::temp_dir("doctor-static-checks");
-    let write = |path, text| std::fs::write(top.join(path), text).unwrap();
-    let git = |args: &[&str]| {
-        let result = adlc_conformance::test_env::git()
-            .args(args)
-            .current_dir(&top)
-            .output()
-            .unwrap();
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
+    for script in ["typecheck:affected", "typecheck"] {
+        let top = crate::testutil::temp_dir("doctor-static-checks");
+        let write = |path: &str, text: &str| std::fs::write(top.join(path), text).unwrap();
+        let git = |args: &[&str]| {
+            let result = adlc_conformance::test_env::git()
+                .args(args)
+                .current_dir(&top)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        };
+        let lines = || super::static_check_lines(&top, false).unwrap();
+        assert!(lines().is_empty());
+        git(&["init", "-q"]);
+        write(
+            "package.json",
+            &format!(r#"{{"scripts":{{"{script}":"node does-not-exist.mjs"}}}}"#),
         );
-    };
-    let lines = || super::static_check_lines(&top, false).unwrap();
-    assert!(lines().is_empty());
-    git(&["init", "-q"]);
-    write(
-        "package.json",
-        r#"{"scripts":{"typecheck:affected":"node does-not-exist.mjs"}}"#,
-    );
-    write("pnpm-lock.yaml", "");
-    assert!(lines()[0].ends_with("(pack default)"));
-    git(&["add", "."]);
-    git(&[
-        "-c",
-        "user.name=Fixture",
-        "-c",
-        "user.email=fixture@example.test",
-        "-c",
-        "commit.gpgsign=false",
-        "commit",
-        "-qm",
-        "Add script",
-    ]);
-    assert_eq!(
-        lines(),
-        [
-            "static-check typescript/typecheck: pnpm run typecheck:affected (package.json script typecheck:affected)",
-            "static-check typescript/security-lint: adlc-lint lint.json (pack default)"
-        ]
-    );
-    write(".npmrc", "fund=false\n");
-    assert!(
-        lines()[0].contains("pack default; package manager settings changed"),
-        "{:?}",
-        lines()
-    );
-    std::fs::remove_file(top.join(".npmrc")).unwrap();
-    write(
-        "package.json",
-        r#"{"scripts":{"typecheck:affected":"node other.mjs"}}"#,
-    );
-    assert!(lines()[0].ends_with("(pack default)"));
-    std::fs::create_dir(top.join(".adlc")).unwrap();
-    write(
-        ".adlc/config.json",
-        r#"{"staticChecks":{"typescript/typecheck":"node --version"}}"#,
-    );
-    assert_eq!(
-        lines()[0],
-        "static-check typescript/typecheck: node --version (.adlc/config.json staticChecks)"
-    );
+        write("pnpm-lock.yaml", "");
+        assert!(lines()[0].ends_with("(pack default)"));
+        git(&["add", "."]);
+        git(&[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "Add script",
+        ]);
+        assert_eq!(
+            lines(),
+            [
+                format!(
+                    "static-check typescript/typecheck: pnpm run {script} (package.json script {script})"
+                ),
+                "static-check typescript/security-lint: adlc-lint lint.json (pack default)"
+                    .to_owned()
+            ],
+            "{script}"
+        );
+        write(".npmrc", "fund=false\n");
+        assert!(
+            lines()[0].contains("pack default; package manager settings changed"),
+            "{script}: {:?}",
+            lines()
+        );
+        std::fs::remove_file(top.join(".npmrc")).unwrap();
+        write(
+            "package.json",
+            &format!(r#"{{"scripts":{{"{script}":"node other.mjs"}}}}"#),
+        );
+        assert!(lines()[0].ends_with("(pack default)"), "{script}");
+        std::fs::create_dir(top.join(".adlc")).unwrap();
+        write(
+            ".adlc/config.json",
+            r#"{"staticChecks":{"typescript/typecheck":"node --version"}}"#,
+        );
+        assert_eq!(
+            lines()[0],
+            "static-check typescript/typecheck: node --version (.adlc/config.json staticChecks)",
+            "{script}"
+        );
+    }
 }
 
 #[test]
