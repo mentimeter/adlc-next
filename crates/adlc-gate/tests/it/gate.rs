@@ -4900,6 +4900,7 @@ fn not_run_step_without_a_waiver_fails_enforce_and_warns() {
         ("later pass", Verdict::Pass),
         ("other failure", Verdict::Fail),
         ("base failures", Verdict::Fail),
+        ("continued failure", Verdict::Fail),
         ("off: personal", Verdict::Pass),
         ("off: repository", Verdict::Pass),
         ("off: actor: person", Verdict::Fail),
@@ -4963,6 +4964,14 @@ fn not_run_step_without_a_waiver_fails_enforce_and_warns() {
                 "Step `mutation` failed in 1 test that fails the same way on the run base `ccccccc`."
             ),
             case == "base failures",
+            "{case}: {}",
+            report.text
+        );
+        assert_eq!(
+            report.text.contains(
+                "Step `mutation` did not complete on the failed build tree; the `build-failure-continued` evidence records why. The step still fails the gate."
+            ),
+            case == "continued failure",
             "{case}: {}",
             report.text
         );
@@ -5065,6 +5074,25 @@ fn mutation_tool_error(f: &Fixture, st: &mut Statement, case: &str) {
         )
         .unwrap();
         evidence.name = "base-test-failures".into();
+        st.predicate.evidence.push(evidence);
+        return;
+    }
+    if case == "continued failure" {
+        st.predicate.result = StepResult::Fail;
+        let record = json!({
+            "schema":"adlc.build-failure-continued/1", "step":"mutation",
+            "tree":st.subject[0].digest.git_tree, "base":"c".repeat(40),
+            "cause":"test-failed", "tests":["pipe::case"],
+            "summary":"Mutation did not complete: step build failed on this tree."
+        });
+        let mut evidence = put_evidence(
+            &f.repo.0,
+            ID,
+            EvidenceKind::TestOutput,
+            record.to_string().as_bytes(),
+        )
+        .unwrap();
+        evidence.name = "build-failure-continued".into();
         st.predicate.evidence.push(evidence);
         return;
     }

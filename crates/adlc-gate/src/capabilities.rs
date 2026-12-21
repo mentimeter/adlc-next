@@ -67,7 +67,65 @@ pub(crate) fn check(
             .into_iter()
             .filter_map(|step| on_base(reader, top, run, statements, step)),
     );
+    lines.extend(
+        ["build", "mutation"]
+            .into_iter()
+            .filter_map(|step| continued_failure(reader, top, run, statements, step)),
+    );
     lines
+}
+
+/// The line of a latest `build` or `mutation` statement that failed and continued after the
+/// owner chose `continue` (contract §10, "Continued build failures"). The statement still
+/// fails the gate.
+fn continued_failure(
+    reader: &dyn git::GitRead,
+    top: &Path,
+    run: &str,
+    statements: &[Statement],
+    step: &str,
+) -> Option<String> {
+    let statement = statements
+        .iter()
+        .rfind(|statement| statement.predicate.step == step)?;
+    if !adlc_evidence::failed_and_continued(statement) {
+        return None;
+    }
+    let bytes = checks::evidence_blob(
+        reader,
+        top,
+        run,
+        statement,
+        adlc_evidence::CONTINUED_FAILURE_EVIDENCE,
+    )?;
+    let record: adlc_evidence::ContinuedFailure = serde_json::from_slice(&bytes).ok()?;
+    if !record.matches_statement(statement) {
+        return None;
+    }
+    let detail = if !record.tests.is_empty() {
+        format!(
+            " in {} {}",
+            record.tests.len(),
+            if record.tests.len() == 1 {
+                "test"
+            } else {
+                "tests"
+            }
+        )
+    } else {
+        String::new()
+    };
+    if step == "mutation" {
+        Some(format!(
+            "Step `mutation` did not complete on the failed build tree; the `{}` evidence records why. The step still fails the gate.",
+            adlc_evidence::CONTINUED_FAILURE_EVIDENCE,
+        ))
+    } else {
+        Some(format!(
+            "Step `build` failed{detail} and the owner continued the remaining safe phases; the `{}` evidence records the failure. The step still fails the gate.",
+            adlc_evidence::CONTINUED_FAILURE_EVIDENCE,
+        ))
+    }
 }
 
 /// The line of a latest `build` or `mutation` statement that failed only in tests that fail

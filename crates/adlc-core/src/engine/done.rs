@@ -1227,6 +1227,7 @@ impl Engine {
                     | Outcome::MutationPassed { .. }
                     | Outcome::MutationToolError(_)
                     | Outcome::FailedOnBase { .. }
+                    | Outcome::ContinuedFailure { .. }
             ) {
             timing::phase("judge", || {
                 crate::signals::after_judgment(repo, st, &self.table, harness_judge.as_ref())
@@ -1289,6 +1290,12 @@ impl Engine {
         let outcome = match outcome {
             Outcome::FailedOnBase { message, next } if !self.table.signal_driven() => {
                 Outcome::NotReady { message, next }
+            }
+            Outcome::ContinuedFailure { record } if !self.table.signal_driven() => {
+                Outcome::NotReady {
+                    message: record.summary,
+                    next: "Fix the failing checks, then call done.".into(),
+                }
             }
             other => other,
         };
@@ -1456,7 +1463,8 @@ impl Engine {
             | Outcome::PullRequestHeld
             | Outcome::MutationPassed { .. }
             | Outcome::MutationToolError(_)
-            | Outcome::FailedOnBase { .. }) => {
+            | Outcome::FailedOnBase { .. }
+            | Outcome::ContinuedFailure { .. }) => {
                 let mutation = match &pass {
                     Outcome::MutationPassed { totals } => Some(totals),
                     _ => None,
@@ -1465,10 +1473,17 @@ impl Engine {
                     Outcome::MutationToolError(error) => Some(error),
                     _ => None,
                 };
+                let continued_failure = match &pass {
+                    Outcome::ContinuedFailure { record } => Some(record.as_ref()),
+                    _ => None,
+                };
                 // The check failed only in tests that fail the same way on the run base. The
                 // statement records `fail`, and the run goes on (contract §6, "Tests that fail
                 // the same way on the run base").
                 let failed_on_base = matches!(pass, Outcome::FailedOnBase { .. });
+                if open.id == "build" {
+                    st.build_fix_scope = None;
+                }
                 st.setup_refusals.remove(open.id);
                 st.plan_problems.remove(open.id);
                 st.waits.remove(open.id);
@@ -1531,6 +1546,16 @@ impl Engine {
                                 &self.table,
                                 clean.as_ref(),
                                 self.eval.as_ref(),
+                            )
+                        } else if let Some(record) = continued_failure {
+                            crate::statements::record_continued_failure(
+                                repo,
+                                st,
+                                open.id,
+                                &self.table,
+                                clean.as_ref(),
+                                self.eval.as_ref(),
+                                record,
                             )
                         } else if let Some(error) = tool_error {
                             crate::statements::record_mutation_tool_error(

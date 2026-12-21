@@ -599,6 +599,7 @@ pub(crate) fn body_with_footer(
     // that did not complete (contract §6, "Tests that fail the same way on the run base", and
     // "Mutation: confirmed tool errors"). The lines stay when the footer compacts.
     let mut incomplete = crate::statements::base_failure_lines(top, run);
+    incomplete.extend(crate::statements::continued_failure_lines(top, run));
     if crate::statements::current_mutation_tool_error(top, run).is_some() {
         incomplete.push(format!(
             "⚠️ Mutation did not complete: {}",

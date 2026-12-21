@@ -1216,9 +1216,8 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
         // only when it was ready at the last feedback round and that round knew every one.
         let checks = crate::build_steps::held_checks(ctx);
         let ids = crate::review_findings::decision_ids(ctx.state_dir);
-        // A failed step whose tests fail the same way on the run base holds the draft too
-        // (contract §6, "Tests that fail the same way on the run base").
-        let on_base = !crate::statements::current_base_failures(ctx.top, ctx.run).is_empty();
+        // A failed step (verified on the run base or continued by the owner) holds the draft too.
+        let on_base = crate::statements::has_continued_failed_step(ctx.top, ctx.run);
         if let Some((message, next)) =
             ready_refusal(ctx.state_dir, pr.number, pr.draft, &ids, &checks, on_base)
         {

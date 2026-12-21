@@ -610,14 +610,15 @@ fn chain_checks(top: &Path, run: &str) -> Result<ChainChecks, Refusal> {
     for (_, bytes) in entries {
         let statement: adlc_evidence::Statement =
             serde_json::from_slice(&bytes).map_err(failure)?;
-        // A mutation that failed only in tests that fail the same way on the run base ran and
-        // recorded its result (contract §6, "Tests that fail the same way on the run base").
-        let failed_on_base = adlc_evidence::failed_on_base(&statement);
+        // A mutation that failed on the run base, or did not complete on a continued failed
+        // build tree, ran and recorded its result.
+        let failed_continued = adlc_evidence::failed_on_base(&statement)
+            || adlc_evidence::failed_and_continued(&statement);
         let predicate = statement.predicate;
         checks.tests_required |= predicate.step == "test-first";
         checks.test_first_recorded |= predicate.step == "test-first";
         // Unavailable checks have explicit not-run evidence and an owner decision.
-        let recorded = failed_on_base
+        let recorded = failed_continued
             || matches!(
                 predicate.result,
                 adlc_evidence::StepResult::Pass | adlc_evidence::StepResult::NotRun { .. }
@@ -3323,10 +3324,11 @@ fn checked_tree(
     {
         let statement: adlc_evidence::Statement =
             serde_json::from_slice(&bytes).map_err(failure)?;
-        // A build that failed only in tests that fail the same way on the run base checked
-        // its tree too (contract §6, "Tests that fail the same way on the run base").
+        // A build that failed on the run base or continued with an owner-acknowledged failure
+        // checked its tree too.
         if statement.predicate.result != adlc_evidence::StepResult::Pass
             && !adlc_evidence::built_with_base_failures(&statement)
+            && !adlc_evidence::built_with_continued_failure(&statement)
         {
             continue;
         }
@@ -4135,7 +4137,8 @@ pub(crate) fn after_with_eval(
             | Outcome::Continue
             | Outcome::PullRequestHeld
             | Outcome::MutationToolError(_)
-            | Outcome::FailedOnBase { .. } => {
+            | Outcome::FailedOnBase { .. }
+            | Outcome::ContinuedFailure { .. } => {
                 return Err(Refusal::new(
                     "not-ready",
                     "The build preparation needs a decision.",

@@ -3436,7 +3436,7 @@ hold (`standalone_test_module` in [`steps.rs`](../crates/adlc-packs/src/steps.rs
     `path` whose value is not a plain string, such as a table, names no file.
 - These rules read only code. Comments and the text of string and character literals do not count, so fixture code
   in a test string includes nothing.
-- The search skips `.git`, `.adlc` and `target`. A symbolic link or more than 4096 Rust files means no.
+- The search skips `.git`, `.adlc` and `target`. It also skips a folder (or symlink to one) whose name a built-in pack declares as a dependency folder (`setup.dependencies` or `mutation.parallel.shared.dir`), when Git tracks no file under it, Git ignores it (`git check-ignore`), it does not hold the test module itself, and no scanned Rust file or `Cargo.toml` resolves a `path` or `include!` into it. Any other symbolic link or more than 4096 Rust files means no.
 - Each `build` check removes the old record before its commands run and again after them, so a file that a command
   wrote never counts. A record with a target name that is not letters, digits, `_` and `-` counts as no record.
 - The record names failures only. It makes no check pass, and the gate does not read it.
@@ -3478,16 +3478,21 @@ with `done`:
 The question `handover-build`:
 
 - names the untouched targets and tests, says that they are tests that this run did not write or change and that they
-  are outside the change, and shows the report;
-- says what the base test run shows about the same tests, by the table of "The base test run";
-- recommends `stop` only when that table says that the same tests failed before the change. The reason says that a
-  retry runs them again on the same base, so they fail the same way until a fix reaches the run. Otherwise it
-  recommends nothing and names no cause. The core asks only after such tests failed again on their rerun alone,
-  when the pack could name them ("`build`: a failed test command");
+  are outside the change, notes that an untouched test can still fail because of the change, and shows the builder's
+  report as an unverified hypothesis rather than a proven cause;
+- says what the base test run and exact-base required CI show about the same tests, by the table of "The base test run"
+  and "Required CI on the run base", and names any default-branch commit after the run base that changed the files of
+  the failed tests and whether `adlc-next move` is possible now;
+- recommends `continue` (or `stop` when no safe later steps remain) only when exact-base evidence shows that the same
+  named tests failed before the change (a persistent base failure). The reason explains why a blind `retry` fails the
+  same way until a fix reaches the run and names `adlc-next move` when available. Otherwise it recommends nothing and
+  names no made-up cause. The core asks only after such tests failed again on their rerun alone, when the pack could
+  name them ("`build`: a failed test command");
 - says that no answer skips a check: `build` passes only when its test command and every done-when check pass;
-- tells the owner to fix the test on the base branch in a separate pull request, or to fix the machine or its setup
-  when that is the cause;
-- offers `retry`, only when the fix reaches this run, or `stop`, to start a new run once the fix is on the base branch;
+- offers `fix` (with an explicit scope naming the failing tests, files or command that replying `fix` approves),
+  `continue` (when remaining safe phases exist: records `build` as `fail` and runs the remaining safe phases; see
+  "Build failure: fix or continue"), `retry` (only when a fix reaches this run), or `stop` (to end the run;
+  `adlc-next resume` can resume it later);
 - says that the owner can give their reason in their own words, and that the run record keeps them.
 
 The owner's own words are the answer's `reply` (§7.2, "The run record"). A `retry` with a `reply` keeps its own
@@ -3606,9 +3611,39 @@ the change").
   record. A record without `packages`, `needs_node` or `paths` reads as one with none. The gate does not
   read the record, and no check reads it to pass or skip.
 
-The pinning tests are in [`base_tests.rs`](../crates/adlc-core/src/base_tests.rs), and
-`report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure` in
+The pinning tests are in [`base_tests.rs`](../crates/adlc-core/src/base_tests.rs),
+[`base_ci.rs`](../crates/adlc-core/src/base_ci.rs), and
+`report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure` and
+`build_failure_surfaces_exact_base_ci_and_offers_fix_and_continue_through_safe_phases` in
 [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
+
+#### Required CI on the run base
+
+Before build work, `start` also checks GitHub required CI for the exact run base commit when a GitHub origin and read
+token are available ([`base_ci.rs`](../crates/adlc-core/src/base_ci.rs)).
+
+- The core resolves the required check names in order: `test.ciChecks` in `.adlc/config.json` at the run base
+  (`configured`), then GitHub branch-protection required status checks on origin's default branch
+  (`branch-protection`), then workflow test jobs detected from `.github/workflows/` (`workflow-tests`).
+- It reads GitHub check runs and commit statuses for the exact run base commit only. An open red-main issue or a CI
+  result for another commit never counts as proof that this base fails.
+- It saves the snapshot in `base-ci.json` in the run folder, schema `adlc.base-ci/1`, with `commit`, `source`
+  (`github-ci`), `scope`, `status` (`failed`, `passed`, `incomplete` or `unavailable`), `required`, `checks` and
+  `reason`. A check's `failedTests` holds only test names printed on failed-test lines in its output summary.
+- When remote CI is unavailable or offline, `start` still succeeds. When a GitHub origin exists, it saves
+  `status: "unavailable"` with a scrubbed reason and continues offline.
+- When `status` is `failed` for the exact run base commit, `start` adds a notice before build work naming the source
+  (GitHub CI and exact base commit), the scope (the required check list and failed checks) and any named failed tests.
+- In `handover-build`, `base-ci.json` combines with `base-tests.json`:
+  - A failed required CI check that names every failed test counts as the same named tests failing on the base.
+  - A failed required CI check without matching test names reports the check failure and its limit: CI did not confirm
+    whether the same test failed there, and an untouched test can still fail because of the change.
+  - A passing required CI result reports that required CI passed on the exact base and that an untouched test can still
+    fail because of the change.
+  - A CI record for another commit names both commits and proves nothing about this run's base.
+  - An incomplete or unavailable CI record states what is unknown and fabricates no cause.
+- A base move removes `base-tests.json` and `base-ci.json` from the run folder so stale base evidence never carries
+  over. The gate does not read `base-ci.json`, and no check reads it to pass or skip.
 
 #### Tests that failed before the change
 
@@ -3764,6 +3799,38 @@ The pinning tests are `a_test_that_fails_the_same_way_on_the_base_records_a_fail
 [`base_failures.rs`](../crates/adlc-evidence/src/base_failures.rs). The `statements.base-test-failures-*` vectors in
 [`statements.jsonl`](../conformance/vectors/evidence/statements.jsonl) pin the statement.
 
+#### Build failure: fix or continue
+
+When a build failure remains and reaches `handover-build` (on an unchanged repeat, a repeat after a retry, a builder's
+`--test-report`, tests that failed before the change, or exhausted tries after the automatic retry on a signal-driven
+run), the core does not leave the owner with only `retry` or `stop`
+([`test_report.rs`](../crates/adlc-core/src/test_report.rs)).
+
+- **`fix` (explicit scope).** The handover names the explicit scope (the failing test names, their tracked files, or
+  the failing command). Only the owner may choose `fix`; automated policies cannot expand scope. Replying `fix` saves
+  `buildFixScope` in run state, logs `build-fix-approved`, resets the step's tries, and surfaces the approved scope in
+  the `build` packet. Every build and merge check still runs, and editing an existing test outside the plan still needs
+  approval. `buildFixScope` clears when `build` advances or the run moves base.
+- **`continue` (remaining safe phases).** Available on signal-driven runs with remaining steps after `build`. Only the
+  owner may choose `continue`. The core verifies a clean checkout on the run branch, saves `built.json` for that tree,
+  records a `build` statement with result `fail` and one `build-failure-continued` evidence entry (§9.2), logs
+  `build-continued`, and advances to the next step.
+  - `static-checks` runs its static checks on that checked tree without re-running the failed `build` tests.
+  - `mutation` runs normally when its baseline passes; when its baseline fails on the same tree whose `build` carries
+    `build-failure-continued`, mutation records `fail` with `build-failure-continued` evidence (incomplete, never
+    passed) and advances to `review`.
+  - `review` and any other safe phases run as usual.
+  - `pull-request` holds the pull request as a draft (refusing a ready pull request) and lists each failed or
+    incomplete step in the ADLC block.
+  - The gate stays red because the `build` (and any incomplete `mutation`) statement has result `fail` (§10, "Continued
+    build failures").
+- **`retry` and `stop`.** `retry` gives fresh tries and runs the checks again; `stop` ends the run while preserving its
+  commits and run folder so `adlc-next resume --run <id>` can resume it later.
+
+The pinning test is `build_failure_surfaces_exact_base_ci_and_offers_fix_and_continue_through_safe_phases` in
+[`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs), and the `statements.build-failure-continued-*`
+vectors in [`statements.jsonl`](../conformance/vectors/evidence/statements.jsonl) pin the statement.
+
 #### Static checks that failed on the base
 
 A static check can already fail on the run base, for example with a type error, a format error or a lint finding
@@ -3851,7 +3918,10 @@ The core reruns a failed test command only when all of these hold:
 - The command exited with a nonzero exit code. A command that the core stopped at its time limit, or that ended by a
   signal, gets no rerun. The tests after the stop never ran.
 - The language pack can select the failed test files from the command's output (§11.1, "Rerun of failed test files"),
-  or it can name every failed test (§11.1, "Rerun of failed tests by name").
+  or it can name every failed test (§11.1, "Rerun of failed tests by name"), including identifiable failures from a
+  filtered or targeted Cargo command (`--test`, `--lib`, `--bin`, name filter, or `--`) when its report is complete and
+  every failure list, summary and target line agrees with the selection
+  ([`cargo_identified_failed_tests`](../crates/adlc-packs/src/test_targets.rs)).
 - No failed test file is a test of test-first, and none is a test file that the run's
   change adds or edits. When the pack names failed tests, none is such a test by the kinds of "A test outside the
   change fails". A failure of the run's own tests is always a real failure.
@@ -3862,8 +3932,11 @@ The core reruns a failed test command only when all of these hold:
   the command is complete, as that section says, and no failed test is in the module.
 - The whole output of the command agrees with the failed test files that the pack selected (§11.1, "Rerun: the whole
   output must agree"). The tests of the run print into that output, so its last lines alone prove nothing.
-- The command is not from a related-test plan (§11.1, "Related test selection"). A failed command of such a plan is
-  always a real failure.
+- For a filtered or targeted Cargo command (including commands of a related-test plan), the rerun command strips the
+  command's earlier target and name filters and runs only the failed target(s) with `-- --exact <names>`. When the
+  command stops at its first failed target (no `--no-fail-fast`), passing alone is not enough: the whole command runs
+  once more and must pass too, so a partially executed command never counts as a complete pass. Both the original
+  failure log and the rerun log remain visible in `flaky-tests.json` and `flaky-test` statement evidence.
 
 The pack selects the failed test files when it can. Otherwise it reruns the failed tests alone, by name. The rerun runs
 the pack's rerun command under the same step budget. Its log is `output/build/<id>-rerun.log`, such as
@@ -3895,16 +3968,17 @@ A flaky pass is recorded, not hidden:
 - The `tests` reviewer's packet names it in `flakyTests` (see "`tests` reviewer: `flakyTests`").
 - The gate status comment names it (§10).
 
-Only the test commands of `build` get a rerun. The same build checks that `static-checks` runs on a moved tree get it
-too. `test-first`, `base-proof`, mutation, the quick test rerun after a fix, the done-when checks and the commands of
-a related-test plan never rerun.
+Only the test commands of `build` get a rerun, including identifiable Cargo failures in a related-test plan. The same
+build checks that `static-checks` runs on a moved tree get it too. `test-first`, `base-proof`, mutation, the quick test
+rerun after a fix and the done-when checks never rerun.
 
 The pinning tests are `build_records_a_flaky_pass_after_one_rerun_of_the_failed_test_files`,
 `a_failed_test_outside_the_change_is_named_and_recorded`, `a_test_command_stopped_at_its_time_limit_gets_no_rerun`,
 `a_failed_test_of_test_first_is_recorded_as_such_and_a_pass_clears_the_record`, `a_fail_fast_cargo_run_gets_no_rerun`,
 `a_changed_test_helper_module_gets_no_rerun_of_the_failed_test_files`,
-`a_failed_unit_test_outside_the_change_that_passes_alone_is_a_flaky_pass_by_name` and
-`a_fail_fast_flake_needs_the_whole_command_to_pass_once_more` in
+`a_failed_unit_test_outside_the_change_that_passes_alone_is_a_flaky_pass_by_name`,
+`a_fail_fast_flake_needs_the_whole_command_to_pass_once_more` and
+`a_filtered_related_test_command_with_ignored_dependency_symlinks_classifies_and_reruns_safely` in
 [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs).
 
 #### `build`: a test command stopped at its time limit
@@ -7662,6 +7736,14 @@ compacts the footer. A later result of the step or a base move removes the line.
 These lines are not follow-ups: a follow-up is a review finding below the autofix level, and the follow-ups list holds
 only those. A failed check stays with the other check lines of the block, as the mutation tool-error line does.
 `base_failure_rows` in [`statements.rs`](../crates/adlc-core/src/statements.rs) pins the lines.
+
+When the latest `build` or `mutation` statement after the base boundary has valid `build-failure-continued` evidence
+(§9.2), the block also adds one line for each such step (§6, "Build failure: fix or continue"):
+
+| Step | The line |
+|---|---|
+| `build` | `` ⚠️ Build failed …; the owner chose `continue` to run the remaining safe phases. `` Says that build did not pass and that the gate stays red until the failure is fixed. |
+| `mutation` | `` ⚠️ Mutation did not complete: step `build` failed on this tree and continued with its failure recorded (`build-failure-continued`). Mutation is incomplete, not passed. `` |
 
 When the latest mutation has valid tool-error evidence (§9.2), a line after them, or else the first line, says
 `⚠️ Mutation did not complete:` and its fixed reason. The core keeps this line visible when it compacts the footer. A
@@ -16340,7 +16422,9 @@ retry or stop. The core ends the run with a report that the owner can act on
 
 - The rule applies when a counted refusal uses up the tries at a step after planning a second time: the core already
   gave the automatic retry at that step. Only a cause that gets the automatic retry ends the run. Every handover in
-  the list "These handovers always wait for the owner" above still waits for the owner.
+  the list "These handovers always wait for the owner" above still waits for the owner. At `build` on a signal-driven
+  run with remaining safe phases, the core opens `handover-build` with `fix`, `continue`, `retry` and `stop` instead
+  of ending without a choice (§6, "Build failure: fix or continue").
 - A human gate policy that settles `handover` gets its one retry first (§12, "Repository `humanGates`"). The run ends
   when the tries run out after that retry. An eval run keeps its `handover` policy (§7.5).
 - The core opens no question. It first writes `unresolved` to the run log, with `by: "core"`, `step`, `code`,
@@ -22295,6 +22379,25 @@ Unknown fields, another schema, an object id that is not a full Git object id, a
 invalid. The core reads the record only when it is valid, names the step and the tree of its statement, and matches
 the entry's digest.
 
+A `build` step whose failure the owner chose to carry forward, or a `mutation` step that could not complete on that
+same failed tree (§6, "Build failure: fix or continue"), has one `build-failure-continued` evidence entry. It appears
+only on a `build` or `mutation` statement with result `fail`, so it never rides on a pass. The chain check refuses
+another placement or a repeated entry as `bad-result`. The `statements.build-failure-continued-*` vectors in
+[`statements.jsonl`](../conformance/vectors/evidence/statements.jsonl) pin this.
+
+The evidence blob has schema `adlc.build-failure-continued/1`
+([`ContinuedFailure`](../crates/adlc-evidence/src/continued_failure.rs)):
+
+| Field | Meaning |
+|---|---|
+| `step` | `build` or `mutation`, the step of the statement |
+| `tree` | The full Git tree id that failed |
+| `base` | The full Git commit id of the run base |
+| `cause` | Optional refusal cause, such as `test-failed` |
+| `tests` | Optional sorted, deduplicated failed test names, at most 200 |
+| `summary` | Bounded, scrubbed summary of the failure, at most 4 KiB, non-empty |
+| `ownerReply` | Optional scrubbed words from the owner's `continue` reply, at most 1 KiB |
+
 #### Eval statements
 
 An eval statement carries `"eval": true` immediately after `step` in its predicate. This includes the closing
@@ -23734,6 +23837,19 @@ base") has result `fail`. The gate keeps it red:
   gives no line; the step still fails.
 
 The `base failures` row of `not_run_step_without_a_waiver_fails_enforce_and_warns` in
+[`gate.rs`](../crates/adlc-gate/tests/it/gate.rs) pins the red gate and the line.
+
+#### Continued build failures
+
+A `build` or `mutation` statement with `build-failure-continued` evidence (§6, "Build failure: fix or continue") has
+result `fail`. The gate keeps it red:
+
+- Such a statement never makes its step pass, and no `not-run-waiver` applies to it.
+- The status comment names each latest such `build` or `mutation` statement in one line, stating that the step failed
+  (or that `mutation` did not complete on the failed build tree), naming `build-failure-continued`, and stating that
+  the step still fails the gate.
+
+The `continued failure` row of `not_run_step_without_a_waiver_fails_enforce_and_warns` in
 [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs) pins the red gate and the line.
 
 #### Flaky passes

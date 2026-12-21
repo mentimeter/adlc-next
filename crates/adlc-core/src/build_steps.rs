@@ -810,11 +810,45 @@ fn mutation(ctx: &CheckCtx) -> Outcome {
             Ok(adlc_packs::mutation::MutationOutcome::ToolError(error)) => {
                 Outcome::MutationToolError(error)
             }
-            Err(verdict) => on_base(
-                "mutation",
-                pack_outcome(verdict),
-                adlc_packs::base_failures::MUTATION_CAUSE,
-            ),
+            Err(verdict) => {
+                let outcome = on_base(
+                    "mutation",
+                    pack_outcome(verdict),
+                    adlc_packs::base_failures::MUTATION_CAUSE,
+                );
+                if let Outcome::NotReady { message, .. } = &outcome
+                    && adlc_packs::trace::noted("baseline-failed")
+                    && let Ok(head) = adlc_evidence::subject(ctx.top, "HEAD", None)
+                    && let Some(build_failure) =
+                        crate::statements::current_continued_failures(ctx.top, ctx.run)
+                            .into_iter()
+                            .find(|r| r.step == "build" && r.tree == head.git_tree)
+                {
+                    let summary = adlc_evidence::continued_failure_text(
+                        &adlc_evidence::scrub(message, &[]),
+                        adlc_evidence::CONTINUED_FAILURE_SUMMARY_BYTES,
+                    );
+                    Outcome::ContinuedFailure {
+                        record: Box::new(adlc_evidence::ContinuedFailure {
+                            schema: adlc_evidence::CONTINUED_FAILURE_SCHEMA.into(),
+                            step: "mutation".into(),
+                            tree: head.git_tree,
+                            base: build_failure.base,
+                            cause: Some("baseline-failed".into()),
+                            tests: build_failure.tests,
+                            summary: if summary.trim().is_empty() {
+                                "Mutation baseline failed on the continued failed build tree."
+                                    .into()
+                            } else {
+                                summary
+                            },
+                            owner_reply: None,
+                        }),
+                    }
+                } else {
+                    outcome
+                }
+            }
         },
     )
 }
@@ -1459,11 +1493,12 @@ fn statement_state(ctx: &CheckCtx, pack: &mut Ctx) -> Result<Option<String>, Out
                 message: format!("Cannot read the run's statement: {error}."),
                 next: "Restore the original certificate ref, then call done again.".into(),
             })?;
-        // A build that failed only in tests that fail the same way on the run base built and
-        // tested its tree too (contract §6, "Tests that fail the same way on the run base").
-        // The chain check allows that record only on a failed build or mutation.
-        let failed_on_base = adlc_evidence::built_with_base_failures(&statement);
-        if statement.predicate.result != adlc_evidence::StepResult::Pass && !failed_on_base {
+        // A build that failed only in tests that fail the same way on the run base, or whose
+        // failure the owner continued through the remaining safe phases, built and checked its
+        // tree too. The chain check allows those records only on a failed build or mutation.
+        let failed_continued = adlc_evidence::built_with_base_failures(&statement)
+            || adlc_evidence::built_with_continued_failure(&statement);
+        if statement.predicate.result != adlc_evidence::StepResult::Pass && !failed_continued {
             continue;
         }
         let digest = &statement.subject[0].digest;

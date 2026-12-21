@@ -4709,6 +4709,250 @@ fn a_failed_unit_test_that_the_run_wrote_or_changed_is_never_rerun() {
     assert!(record.any_frozen() && !record.only_untouched());
 }
 
+/// Regression for #2448: a changed standalone test module is distinguished from an unchanged
+/// failing module even with git-ignored dependency symlinks present, while outside symlinks,
+/// tracked dependency files and shared helpers remain unclassified; safely identifiable
+/// failures in a filtered Cargo command of a related-test plan rerun alone and then whole.
+#[cfg(unix)]
+#[test]
+fn a_filtered_related_test_command_with_ignored_dependency_symlinks_classifies_and_reruns_safely() {
+    use adlc_packs::related_plan::{Plan, PlannedCommand, PlannedTest};
+
+    enum Case {
+        FlakyPass,
+        AlonePassWholeFail,
+        RealFailure,
+        OwnModuleFailure,
+        OutsideSymlink,
+        TrackedDepSymlink,
+        SharedHelper,
+    }
+    let rows = [
+        ("flaky-pass", Case::FlakyPass),
+        ("alone-pass-whole-fail", Case::AlonePassWholeFail),
+        ("real-failure", Case::RealFailure),
+        ("own-module-failure", Case::OwnModuleFailure),
+        ("outside-symlink", Case::OutsideSymlink),
+        ("tracked-dep-symlink", Case::TrackedDepSymlink),
+        ("shared-helper", Case::SharedHelper),
+    ];
+    for (label, case) in rows {
+        let s = Scenario::new(&format!("filtered-symlink-{label}"), true, "./cargo test");
+        std::fs::write(
+            s.top.join(".adlc/config.json"),
+            json!({
+                "test": {"command": "./cargo test"},
+                "staticChecks": {"rust/format": "true", "rust/clippy": "true"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(s.top.join(".gitignore"), "/target\nnode_modules/\n").unwrap();
+        std::fs::create_dir_all(s.top.join("tests/it")).unwrap();
+        std::fs::write(
+            s.top.join("tests/it/main.rs"),
+            "mod foo;\nmod sibling;\nmod support;\n",
+        )
+        .unwrap();
+        std::fs::write(s.top.join("tests/it/foo.rs"), "#[test]\nfn case_one() {}\n").unwrap();
+        std::fs::write(
+            s.top.join("tests/it/sibling.rs"),
+            "#[test]\nfn broken() {}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            s.top.join("tests/it/support.rs"),
+            "pub fn helper() -> u32 { 1 }\n",
+        )
+        .unwrap();
+        if matches!(case, Case::TrackedDepSymlink) {
+            std::fs::create_dir_all(s.top.join("node_modules/pkg")).unwrap();
+            std::fs::write(s.top.join("node_modules/pkg/index.js"), "1\n").unwrap();
+            support::git(&s.top, &["add", "-f", "--", "node_modules/pkg/index.js"]);
+        }
+        // Fake cargo: logs each invocation, fails on the first filtered run, then follows
+        // `.git/alone-mode` for `-- --exact` and `.git/whole-mode` for the second full run.
+        evidence_repo::write_executable(
+            &s.top.join("cargo"),
+            r#"#!/bin/sh
+printf '%s\n' "$*" >> .git/cargo-runs
+fail_test=$(cat .git/fail-test)
+case "$*" in
+  *"-- --exact"*)
+    if [ "$(cat .git/alone-mode)" = "pass" ]; then
+      printf 'running 1 test\ntest %s ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n' "$fail_test"
+      exit 0
+    fi
+    printf 'running 1 test\n\nfailures:\n\n---- %s stdout ----\nstill failed alone\n\nfailures:\n    %s\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\nerror: test failed, to rerun pass `-p shipping --test it`\n' "$fail_test" "$fail_test"
+    exit 101
+    ;;
+esac
+if [ -f .git/ran-once ] && [ "$(cat .git/whole-mode)" = "pass" ]; then
+  printf 'running 2 tests\ntest foo::case_one ... ok\ntest sibling::broken ... ok\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n'
+  exit 0
+fi
+: > .git/ran-once
+printf 'running 2 tests\ntest foo::case_one ... ok\n\nfailures:\n\n---- %s stdout ----\nfirst failure\n\nfailures:\n    %s\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\nerror: test failed, to rerun pass `-p shipping --test it`\n' "$fail_test" "$fail_test"
+exit 101
+"#,
+            0o755,
+        );
+        support::commit(&s.top);
+        changes::record_base(&s.top, &s.state).unwrap();
+        // Add an ignored dependency directory containing symlinks (as pnpm/npm installs).
+        std::fs::create_dir_all(s.top.join("node_modules/.bin")).unwrap();
+        std::fs::create_dir_all(s.top.join("node_modules/dep")).unwrap();
+        std::fs::write(s.top.join("node_modules/dep/tool.js"), "// dep\n").unwrap();
+        std::os::unix::fs::symlink("../dep/tool.js", s.top.join("node_modules/.bin/tool")).unwrap();
+        if matches!(case, Case::OutsideSymlink) {
+            std::os::unix::fs::symlink("src/lib.rs", s.top.join("linked.rs")).unwrap();
+        }
+        // Change the standalone module `tests/it/foo.rs` (or a shared helper).
+        if matches!(case, Case::SharedHelper) {
+            std::fs::write(
+                s.top.join("tests/it/support.rs"),
+                "#[macro_export]\nmacro_rules! m { () => {} }\npub fn helper() -> u32 { 2 }\n",
+            )
+            .unwrap();
+        } else {
+            std::fs::write(
+                s.top.join("tests/it/foo.rs"),
+                "#[test]\nfn case_one() { assert_eq!(1, 1); }\n",
+            )
+            .unwrap();
+        }
+        support::commit(&s.top);
+        let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+        let fail_test = match case {
+            Case::OwnModuleFailure => "foo::case_one",
+            _ => "sibling::broken",
+        };
+        let alone_mode = match case {
+            Case::RealFailure => "fail",
+            _ => "pass",
+        };
+        let whole_mode = match case {
+            Case::FlakyPass => "pass",
+            _ => "fail",
+        };
+        std::fs::write(s.top.join(".git/fail-test"), fail_test).unwrap();
+        std::fs::write(s.top.join(".git/alone-mode"), alone_mode).unwrap();
+        std::fs::write(s.top.join(".git/whole-mode"), whole_mode).unwrap();
+        let filter = if matches!(case, Case::OwnModuleFailure) {
+            "foo::"
+        } else {
+            "sibling::"
+        };
+        let cmd = format!("./cargo test --offline -p shipping --test it -- {filter}");
+        let changed_test_path = if matches!(case, Case::SharedHelper) {
+            "tests/it/support.rs"
+        } else {
+            "tests/it/foo.rs"
+        };
+        let plan = Plan {
+            tree: tree.clone(),
+            commands: vec![PlannedCommand {
+                command: cmd.clone(),
+                reason: "Related integration module".into(),
+                tests: vec![PlannedTest {
+                    path: changed_test_path.into(),
+                    name: None,
+                }],
+            }],
+            uncertainty: None,
+        };
+        let verdict = steps::build_selected(&s.ctx(), &plan);
+        let runs: Vec<String> = std::fs::read_to_string(s.top.join(".git/cargo-runs"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        match case {
+            Case::FlakyPass => {
+                assert_eq!(verdict, Verdict::Pass, "{label}: {runs:?}");
+                assert_eq!(
+                    runs.len(),
+                    3,
+                    "{label}: expected first, alone, whole: {runs:?}"
+                );
+                assert!(
+                    runs[1].contains("-- --exact sibling::broken"),
+                    "{label}: {runs:?}"
+                );
+                let bytes = steps::statement_flaky(&s.state, "build", &tree)
+                    .unwrap()
+                    .expect("flaky record saved");
+                let flaky: adlc_evidence::FlakyEvidence = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(flaky.reruns.len(), 1, "{label}: {flaky:?}");
+                assert_eq!(flaky.reruns[0].failed, ["sibling::broken"]);
+                assert!(
+                    flaky.reruns[0].first_log.contains("first failure"),
+                    "{label}: {:?}",
+                    flaky.reruns[0].first_log
+                );
+                assert!(
+                    flaky.reruns[0]
+                        .rerun
+                        .contains("-- --exact sibling::broken && "),
+                    "{label}: {:?}",
+                    flaky.reruns[0].rerun
+                );
+            }
+            Case::AlonePassWholeFail => {
+                let msg = refusal(verdict, "whole test command failed");
+                assert!(msg.contains("first failure"), "{label}: {msg}");
+                assert!(!s.state.join(steps::FLAKY_FILE).exists(), "{label}");
+                assert_eq!(runs.len(), 3, "{label}: {runs:?}");
+            }
+            Case::RealFailure => {
+                let msg = refusal(verdict, "failed too, so this is a real failure");
+                assert!(msg.contains("first failure"), "{label}: {msg}");
+                assert!(msg.contains("still failed alone"), "{label}: {msg}");
+                assert_eq!(runs.len(), 2, "{label}: {runs:?}");
+                let record = adlc_packs::test_failure::last(&s.state, &tree).unwrap();
+                assert!(record.unclassified.is_empty(), "{label}: {record:?}");
+                assert_eq!(
+                    record.tests.untouched,
+                    ["sibling::broken"],
+                    "{label}: {record:?}"
+                );
+                assert!(record.only_untouched(), "{label}: {record:?}");
+            }
+            Case::OwnModuleFailure => {
+                let msg = refusal(verdict, "failed with exit code 101");
+                assert!(!msg.contains("real failure"), "{label}: {msg}");
+                assert_eq!(
+                    runs.len(),
+                    1,
+                    "{label}: own module must never rerun: {runs:?}"
+                );
+                let record = adlc_packs::test_failure::last(&s.state, &tree).unwrap();
+                assert!(record.unclassified.is_empty(), "{label}: {record:?}");
+                assert_eq!(
+                    record.tests.frozen,
+                    ["foo::case_one"],
+                    "{label}: {record:?}"
+                );
+                assert!(!record.only_untouched(), "{label}: {record:?}");
+            }
+            Case::OutsideSymlink | Case::TrackedDepSymlink | Case::SharedHelper => {
+                let msg = refusal(verdict, "failed with exit code 101");
+                assert!(
+                    msg.contains("cannot tell which failed tests are outside the change"),
+                    "{label}: {msg}"
+                );
+                assert_eq!(
+                    runs.len(),
+                    1,
+                    "{label}: unclassified must never rerun: {runs:?}"
+                );
+                let record = adlc_packs::test_failure::last(&s.state, &tree).unwrap();
+                assert!(!record.unclassified.is_empty(), "{label}: {record:?}");
+            }
+        }
+    }
+}
+
 /// Notices in the vectors are prefixes: the loader's own message follows them.
 #[test]
 fn team_lint_vectors_pass() {

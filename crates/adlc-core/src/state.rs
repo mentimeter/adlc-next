@@ -210,6 +210,23 @@ pub struct Resume {
     pub at: u64,
 }
 
+/// Owner-approved explicit fix scope at `build` (contract §6, "Build failure: fix or continue").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BuildFixScope {
+    /// Failed test names that the owner approved investigating and fixing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tests: Vec<String>,
+    /// Tracked files of the failed tests, when known.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    /// Failed command, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// When the owner approved the scope, in Unix milliseconds.
+    pub approved_at: u64,
+}
+
 /// The route values of a refused call that the owner may accept as the run's new pin. Only
 /// the core writes it, from the values that it saw.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -573,6 +590,14 @@ pub struct RunState {
     /// "Rules for `done`: a repeat after a retry").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retried: Option<crate::repeat_failure::Retried>,
+    /// The explicit scope that the owner approved with `fix` on `handover-build` (contract §6,
+    /// "Build failure: fix or continue"). Cleared when `build` advances or the run moves base.
+    #[serde(
+        default,
+        rename = "buildFixScope",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub build_fix_scope: Option<BuildFixScope>,
     /// Last dirty run-folder refusal at a planning step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub planning_dirty: Option<PlanningDirty>,
@@ -2245,6 +2270,7 @@ pub(crate) mod tests {
             waits: BTreeMap::new(),
             counted_refusal: None,
             retried: None,
+            build_fix_scope: None,
             planning_dirty: None,
             plan_problems: BTreeMap::new(),
             test_command_commit: None,

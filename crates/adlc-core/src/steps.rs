@@ -157,6 +157,13 @@ pub enum Outcome {
         message: String,
         next: String,
     },
+    /// Mutation could not complete its baseline on a tree whose `build` failed and continued
+    /// after the owner chose `continue`. The core records a `fail` statement with
+    /// `build-failure-continued` evidence and goes on (contract §6, "Build failure: fix or
+    /// continue").
+    ContinuedFailure {
+        record: Box<adlc_evidence::ContinuedFailure>,
+    },
     Continue,
     /// A dispatched role has not written its output yet. Adds no try.
     Waiting {

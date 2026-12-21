@@ -222,6 +222,14 @@ pub(crate) fn save_built(run_dir: &Path, snapshot: &Value) -> Result<(), PackErr
     )
     .map_err(|e| fs_error(format!("Cannot save built.json: {e}."), &e))
 }
+
+/// Captures the current clean checkout into `built.json` when the owner chooses `continue`
+/// past a failed `build` step, so later safe phases (`static-checks`, `mutation`, `review`)
+/// check the exact tree whose `fail` statement was recorded.
+pub fn record_built(top: &Path, run_dir: &Path) -> Result<(), PackError> {
+    let snap = snapshot(top, run_dir)?;
+    save_built(run_dir, &snap)
+}
 fn error(message: String) -> PackError {
     PackError::new(
         message,

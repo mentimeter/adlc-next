@@ -1605,7 +1605,10 @@ fn report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure() {
     let asked = run.call(&["done", "--frozen-test-wrong", report]);
     let question = &asked["questions"][0];
     assert_eq!(question["id"], "handover-build", "{asked}");
-    assert_eq!(question["options"], json!(["retry", "stop"]));
+    assert_eq!(
+        question["options"],
+        json!(["fix", "continue", "retry", "stop"])
+    );
     assert!(question["recommended"].is_null(), "{asked}");
     assert!(question["reason"].is_null(), "{asked}");
     let text = question["text"].as_str().unwrap();
@@ -1613,6 +1616,8 @@ fn report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure() {
         "failed in tests that this run did not write or change: `lock::tests::free`",
         "They are outside the change.",
         "runs them once more, alone, before it asks",
+        "An untouched test can still fail because of the change.",
+        "treat that report as unverified, not a proven cause",
         "No base test run is recorded for this run's base",
         report,
     ] {
@@ -1632,9 +1637,10 @@ fn report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure() {
     assert!(asked["questions"][0]["recommended"].is_null(), "{asked}");
     run.call(&["answer", "handover-build", "retry"]);
     // The base test run failed in the same test by name: a retry fails the same way until a
-    // fix reaches the run, so the core recommends stop. Another failed test recommends nothing.
+    // fix reaches the run, so the core recommends continue (never blind retry). Another failed
+    // test recommends nothing.
     for (base_names, recommended) in [
-        (json!(["lock::tests::free"]), json!("stop")),
+        (json!(["lock::tests::free"]), json!("continue")),
         (json!(["lock::tests::other"]), Value::Null),
     ] {
         base_run_named("failed", 185, json!(["report"]), base_names);
@@ -1647,7 +1653,9 @@ fn report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure() {
         } else {
             let reason = question["reason"].as_str().unwrap();
             assert!(
-                reason.contains("The same tests failed in the base test run of this run's base"),
+                reason.contains(
+                    "The same tests failed in the base evidence for this run's exact base"
+                ),
                 "{asked}"
             );
             assert!(!reason.contains("machine"), "{asked}");
@@ -1688,7 +1696,10 @@ fn report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure() {
         let asked = run.call(&["done", "--test-report", report]);
         let question = asked["questions"][0].clone();
         assert_eq!(question["id"], "handover-build", "{asked}");
-        assert_eq!(question["options"], json!(["retry", "stop"]));
+        assert_eq!(
+            question["options"],
+            json!(["fix", "continue", "retry", "stop"])
+        );
         run.call(&["answer", "handover-build", "retry"]);
         let text = question["text"].as_str().unwrap().to_string();
         assert!(text.contains("No answer skips a check"), "{text}");
@@ -1744,7 +1755,10 @@ fn report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure() {
     let asked = run.call(&["done", "--test-report", report]);
     let question = &asked["questions"][0];
     assert_eq!(question["id"], "handover-build", "{asked}");
-    assert_eq!(question["options"], json!(["retry", "stop"]));
+    assert_eq!(
+        question["options"],
+        json!(["fix", "continue", "retry", "stop"])
+    );
     let text = question["text"].as_str().unwrap();
     for part in [
         "failed in tests that this run did not write or change: `report`",
@@ -1753,8 +1767,10 @@ fn report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure() {
         "fix it on the base branch in a separate pull request",
         "this machine or its setup",
         "the run record keeps your words",
+        "- `fix`: let the agent investigate and fix",
+        "- `continue`: record `build` as failed (never passed)",
         "- `retry`: the builder goes on at build. Choose it only when the fix reaches this run",
-        "- `stop`: end the run. Start a new run once the fix is on the base branch.",
+        "- `stop`: end the run. Start a new run once the fix is on the base branch",
     ] {
         assert!(text.contains(part), "{part}: {text}");
     }
@@ -5363,6 +5379,267 @@ fn a_test_that_fails_the_same_way_on_the_base_records_a_failing_build_and_the_ru
         !output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+#[test]
+fn build_failure_surfaces_exact_base_ci_and_offers_fix_and_continue_through_safe_phases() {
+    if fixture::isolated(
+        "run_passes_gate::build_failure_surfaces_exact_base_ci_and_offers_fix_and_continue_through_safe_phases",
+    ) {
+        return;
+    }
+    // 1. Exact-base required CI surfaced at `start` before build work, plus offline fallback.
+    let server = existing_steps::pull_server::Server::new();
+    let repo = fixture::Repo::new();
+    std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
+    repo.commit(
+        ".adlc/config.json",
+        &json!({
+            "signing": {"mode": "unsigned"},
+            "test": {
+                "command": "cargo test --offline --no-fail-fast",
+                "broadTests": "ci",
+                "ciChecks": ["rust (ubuntu-latest)"]
+            },
+            "staticChecks": Run::default_static_checks()
+        })
+        .to_string(),
+    );
+    git_in(
+        &repo.0,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/example/project.git",
+        ],
+        None,
+    );
+    let base_sha = git_in(&repo.0, &["rev-parse", "HEAD"], None);
+    git_in(
+        &repo.0,
+        &["update-ref", "refs/remotes/origin/main", &base_sha],
+        None,
+    );
+    git_in(
+        &repo.0,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+        None,
+    );
+    git_in(&repo.0, &["checkout", "-q", "-b", "change"], None);
+    server.respond_path(
+        &format!("/repos/example/project/commits/{base_sha}/check-runs?per_page=100"),
+        200,
+        json!({
+            "total_count": 1,
+            "check_runs": [{
+                "id": 42,
+                "name": "rust (ubuntu-latest)",
+                "status": "completed",
+                "conclusion": "failure",
+                "html_url": "https://github.com/example/project/runs/42",
+                "output": {"title": "CI failed", "summary": "test red_on_base ... FAILED"}
+            }]
+        }),
+    );
+    server.respond_path(
+        &format!("/repos/example/project/commits/{base_sha}/status?per_page=100"),
+        200,
+        json!({"state": "failure", "total_count": 0, "statuses": []}),
+    );
+    let token = ["synthetic", "base", "ci"].join("-");
+    let start_with_ci = |api_url: &str| {
+        let mut cmd = adlc_conformance::core::isolated_command(crate::support::BIN);
+        cmd.current_dir(&repo.0)
+            .env("GITHUB_API_URL", api_url)
+            .env("GH_TOKEN", &token)
+            .env("GITHUB_REPOSITORY", "example/project")
+            .args([
+                "start",
+                "--json",
+                "--request",
+                "Add feature and check base CI",
+            ]);
+        let out = cmd.output().unwrap();
+        assert!(
+            out.status.success(),
+            "stdout={} stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let started = start_with_ci(&server.url);
+    assert_eq!(started["ok"], true, "{started}");
+    let notice = started["notice"].as_str().unwrap_or_default();
+    assert!(
+        notice.contains("Required CI on this run's exact base commit")
+            && notice.contains(&base_sha[..12])
+            && notice.contains("`rust (ubuntu-latest)`")
+            && notice.contains("configured `test.ciChecks`")
+            && notice.contains("`red_on_base`"),
+        "start notice must report exact-base CI source and scope before build work: {notice}"
+    );
+    let ci_run_id = started["run"].as_str().unwrap().to_string();
+    let ci_file = repo
+        .0
+        .join(format!(".git/adlc-next/runs/{ci_run_id}/base-ci.json"));
+    assert!(ci_file.is_file(), "base-ci.json should be recorded");
+    // Confirm offline/unreachable CI never blocks `start` on a fresh branch.
+    git_in(&repo.0, &["checkout", "-q", "-b", "offline-change"], None);
+    let offline_started = start_with_ci("http://127.0.0.1:1");
+    assert_eq!(offline_started["ok"], true, "{offline_started}");
+    let offline_id = offline_started["run"].as_str().unwrap();
+    let offline_ci: Value = serde_json::from_slice(
+        &std::fs::read(
+            repo.0
+                .join(format!(".git/adlc-next/runs/{offline_id}/base-ci.json")),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(offline_ci["status"], "unavailable", "{offline_ci}");
+
+    // 2. Untouched test failing *because of the change* -> `unchanged-repeat` offers explicit
+    //    `fix` and `continue` (not only `retry` or `stop`). `fix` records explicit scope;
+    //    `continue` carries the failure through static-checks, incomplete mutation, review,
+    //    draft PR hold, and red gate!
+    let run = Run::open_with(
+        true,
+        json!({"command": "cargo test --offline --no-fail-fast"}),
+        Run::default_static_checks(),
+        |repo| {
+            // Passes on the base (`answer() == 0`), fails when the change sets `answer() == 42`.
+            repo.commit(
+                "tests/untouched_contract.rs",
+                "#[test]\nfn keeps_zero() { assert_eq!(synthetic_answer::answer(), 0); }\n",
+            );
+        },
+    );
+    run.repo.commit(
+        "tests/expected.rs",
+        "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n",
+    );
+    assert_eq!(run.call(&["done"])["step"], "build");
+    run.repo
+        .commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
+    // First build done fails in `keeps_zero` (untouched test broken by the change).
+    let first = run.call(&["done"]);
+    assert_eq!(first["refusal"]["code"], "not-ready", "{first}");
+    // Second done on unchanged checkout triggers `unchanged-repeat` -> `handover-build`.
+    let repeat = run.call(&["done"]);
+    assert_eq!(repeat["refusal"]["code"], "not-ready", "{repeat}");
+    let packet = run.call(&["next"]);
+    let question = &packet["questions"][0];
+    assert_eq!(question["id"], "handover-build", "{packet}");
+    assert_eq!(
+        question["options"],
+        json!(["fix", "continue", "retry", "stop"]),
+        "{packet}"
+    );
+    assert!(
+        question["recommended"].is_null(),
+        "unknown/changed failure must not get a blind recommendation: {packet}"
+    );
+    let q_text = question["text"].as_str().unwrap();
+    assert!(q_text.contains("- `fix`:"), "{q_text}");
+    assert!(q_text.contains("`keeps_zero`"), "{q_text}");
+    assert!(q_text.contains("- `continue`:"), "{q_text}");
+
+    // Owner picks `fix`: explicit scope is recorded in state and shown in the build packet.
+    let fixed = run.call(&["answer", "handover-build", "fix"]);
+    assert_eq!(fixed["step"], "build", "{fixed}");
+    assert!(fixed["questions"].is_null(), "{fixed}");
+    let fix_notice = fixed["notice"].as_str().unwrap_or_default();
+    assert!(
+        fix_notice.contains("explicit scope") && fix_notice.contains("`keeps_zero`"),
+        "{fixed}"
+    );
+    assert!(
+        fixed["instruction"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("explicit scope"),
+        "{fixed}"
+    );
+    assert!(
+        run.state()["buildFixScope"]["tests"]
+            .as_array()
+            .is_some_and(|tests| tests.iter().any(|t| t == "keeps_zero")),
+        "{}",
+        run.state()
+    );
+
+    // Build fails again, opens handover again; now owner chooses `continue`.
+    let again1 = run.call(&["done"]);
+    assert_eq!(again1["refusal"]["code"], "not-ready", "{again1}");
+    let again2 = run.call(&["done"]);
+    assert_eq!(again2["refusal"]["code"], "not-ready", "{again2}");
+    let continued = run.serve(json!({
+        "op": "answer",
+        "question": "handover-build",
+        "text": "continue",
+        "reply": "Proceed to review while we investigate keeps_zero."
+    }));
+    assert_eq!(continued["step"], "static-checks", "{continued}");
+    assert!(
+        continued["notice"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("`build-failure-continued`"),
+        "{continued}"
+    );
+    // Build statement is `fail` with `build-failure-continued` evidence, never `pass`.
+    let build_st = run
+        .chain()
+        .into_iter()
+        .rfind(|(_, st)| st.predicate.step == "build")
+        .unwrap()
+        .1;
+    assert_eq!(build_st.predicate.result, StepResult::Fail);
+    assert!(adlc_evidence::built_with_continued_failure(&build_st));
+
+    // Remaining safe phases run: static-checks passes, mutation records incomplete `fail`.
+    let after_static = run.call(&["done"]);
+    assert_eq!(after_static["step"], "mutation", "{after_static}");
+    let after_mutation = run.call(&["done"]);
+    assert_eq!(after_mutation["step"], "review", "{after_mutation}");
+    let mutation_st = run
+        .chain()
+        .into_iter()
+        .rfind(|(_, st)| st.predicate.step == "mutation")
+        .unwrap()
+        .1;
+    assert_eq!(mutation_st.predicate.result, StepResult::Fail);
+    assert!(adlc_evidence::failed_and_continued(&mutation_st));
+
+    // Finish review -> certificate (held pull request).
+    let mut final_packet = Value::Null;
+    for _ in 0..6 {
+        final_packet = run.call(&["done"]);
+        if final_packet["step"].is_null() {
+            break;
+        }
+    }
+    assert!(final_packet["step"].is_null(), "{final_packet}");
+    assert_eq!(final_packet["ok"], true, "{final_packet}");
+
+    // Gate MUST stay red and name the continued build and incomplete mutation failures.
+    let gate_out = run.verify();
+    assert!(
+        !gate_out.status.success(),
+        "gate must stay red for a continued build failure: {}",
+        String::from_utf8_lossy(&gate_out.stdout)
+    );
+    let gate_text = String::from_utf8_lossy(&gate_out.stdout);
+    assert!(
+        gate_text.contains("`build-failure-continued`"),
+        "{gate_text}"
     );
 }
 

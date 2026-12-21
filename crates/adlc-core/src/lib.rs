@@ -9,6 +9,7 @@ mod answer_choice;
 mod approval_request;
 pub mod approve;
 pub mod away;
+pub mod base_ci;
 pub mod base_move;
 mod base_tests;
 mod blocker_report;

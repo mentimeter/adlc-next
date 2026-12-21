@@ -125,6 +125,90 @@ pub(crate) fn current_base_failures(top: &Path, run: &str) -> Vec<adlc_evidence:
         .collect()
 }
 
+/// The latest `build` and `mutation` statements after the current base boundary that carried
+/// forward a build failure after owner `continue` (contract §6, "Build failure: fix or
+/// continue"). A later result of the step replaces its record.
+pub(crate) fn current_continued_failures(
+    top: &Path,
+    run: &str,
+) -> Vec<adlc_evidence::ContinuedFailure> {
+    let Ok(entries) = adlc_evidence::checked_chain(top, run) else {
+        return Vec::new();
+    };
+    let Some(statements) = entries
+        .iter()
+        .map(|(_, bytes)| serde_json::from_slice::<Statement>(bytes).ok())
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Vec::new();
+    };
+    let start = adlc_evidence::after_base_move(
+        statements
+            .iter()
+            .map(|statement| statement.predicate.step.as_str()),
+    );
+    ["build", "mutation"]
+        .into_iter()
+        .filter_map(|step| {
+            let statement = statements[start..]
+                .iter()
+                .rev()
+                .find(|statement| statement.predicate.step == step)?;
+            let entry = statement
+                .predicate
+                .evidence
+                .iter()
+                .find(|entry| entry.name == adlc_evidence::CONTINUED_FAILURE_EVIDENCE)?;
+            let bytes = crate::signals::step_evidence_bytes(top, run, entry).ok()?;
+            let record: adlc_evidence::ContinuedFailure = serde_json::from_slice(&bytes).ok()?;
+            record.matches_statement(statement).then_some(record)
+        })
+        .collect()
+}
+
+/// Whether the run currently has any latest `build` or `mutation` statement that failed on the
+/// run base or continued with an owner-acknowledged build failure. Both hold the PR as a draft
+/// and keep the gate red.
+pub(crate) fn has_continued_failed_step(top: &Path, run: &str) -> bool {
+    !current_base_failures(top, run).is_empty() || !current_continued_failures(top, run).is_empty()
+}
+
+/// The ADLC block lines of [`current_continued_failures`], one for each failed/incomplete step.
+pub(crate) fn continued_failure_lines(top: &Path, run: &str) -> Vec<String> {
+    current_continued_failures(top, run)
+        .iter()
+        .map(continued_failure_line)
+        .collect()
+}
+
+/// The ADLC block line of one continued-failure step (`build` or incomplete `mutation`).
+pub(crate) fn continued_failure_line(record: &adlc_evidence::ContinuedFailure) -> String {
+    if record.step == "mutation" {
+        return format!(
+            "⚠️ Mutation did not complete: step `build` failed on this tree and continued with its failure recorded (`{}`). Mutation is incomplete, not passed.",
+            adlc_evidence::CONTINUED_FAILURE_EVIDENCE
+        );
+    }
+    let tests = if record.tests.is_empty() {
+        String::new()
+    } else {
+        let shown: Vec<String> = record
+            .tests
+            .iter()
+            .take(INLINE_TESTS)
+            .map(|name| format!("`{name}`"))
+            .collect();
+        let more = match record.tests.len().saturating_sub(INLINE_TESTS) {
+            0 => String::new(),
+            n => format!(" and {n} more"),
+        };
+        format!(" in {}{more}", shown.join(", "))
+    };
+    format!(
+        "⚠️ Build failed{tests}; the owner chose `continue` to run the remaining safe phases. Build did not pass, and the gate stays red until the failure is fixed."
+    )
+}
+
 /// The ADLC block lines of [`current_base_failures`], one for each failed step.
 pub(crate) fn base_failure_lines(top: &Path, run: &str) -> Vec<String> {
     current_base_failures(top, run)
@@ -1636,11 +1720,34 @@ pub(crate) fn record_failed_on_base(
     record_inner(repo, st, step, table, proof, mode, MutationRecord::OnBase)
 }
 
+/// Record a `fail` statement of `build` or `mutation` whose failure the owner chose to carry
+/// forward through the remaining safe phases (contract §6, "Build failure: fix or continue").
+pub(crate) fn record_continued_failure(
+    repo: &Repo,
+    st: &RunState,
+    step: &str,
+    table: &StepTable,
+    proof: Option<&CleanHead<'_>>,
+    mode: Option<&crate::eval::EvalMode>,
+    record: &adlc_evidence::ContinuedFailure,
+) -> Result<Recorded, Refusal> {
+    record_inner(
+        repo,
+        st,
+        step,
+        table,
+        proof,
+        mode,
+        MutationRecord::Continued(record),
+    )
+}
+
 enum MutationRecord<'a> {
     None,
     Totals(&'a Value),
     ToolError(&'a adlc_evidence::MutationToolError),
     OnBase,
+    Continued(&'a adlc_evidence::ContinuedFailure),
 }
 
 fn record_inner(
@@ -1653,8 +1760,14 @@ fn record_inner(
     mutation: MutationRecord<'_>,
 ) -> Result<Recorded, Refusal> {
     let on_base = matches!(mutation, MutationRecord::OnBase);
+    let continued = match mutation {
+        MutationRecord::Continued(record) => Some(record),
+        _ => None,
+    };
     let (mutation, tool_error) = match mutation {
-        MutationRecord::None | MutationRecord::OnBase => (None, None),
+        MutationRecord::None | MutationRecord::OnBase | MutationRecord::Continued(_) => {
+            (None, None)
+        }
         MutationRecord::Totals(totals) => (Some(totals), None),
         MutationRecord::ToolError(error) => (None, Some(error)),
     };
@@ -1835,6 +1948,22 @@ fn record_inner(
     } else {
         None
     };
+    let continued = if let Some(record) = continued {
+        if record.shape_problem().is_some() || record.step != step || record.tree != digest.git_tree
+        {
+            return Err(Refusal::new(
+                "evidence",
+                format!(
+                    "The continued-failure record does not match step `{step}` and the checked tree."
+                ),
+                format!("Call done to run {step} again."),
+            ));
+        }
+        result = StepResult::Fail;
+        Some(record)
+    } else {
+        None
+    };
     // A mutation check that found code using a changed test file did not run (§6).
     if step == "mutation"
         && let Some(reason) = mutation.and_then(|totals| totals["notRun"].as_str())
@@ -1962,6 +2091,26 @@ fn record_inner(
             &bytes,
         )?);
         notices.push(on_base_notice(step, record));
+    }
+    if let Some(record) = continued {
+        let bytes = serde_json::to_vec(record).map_err(|error| {
+            Refusal::new(
+                "evidence",
+                format!("Cannot encode the continued-failure record: {error}."),
+                format!("Call done to run {step} again."),
+            )
+        })?;
+        evidence.push(structured_evidence(
+            &repo.top,
+            &st.run,
+            adlc_evidence::CONTINUED_FAILURE_EVIDENCE,
+            &bytes,
+        )?);
+        notices.push(if step == "mutation" {
+            "Mutation did not complete because step `build` failed on this tree and continued with its failure recorded. Mutation is recorded as `fail` (incomplete, not passed), the pull request stays a draft, and the gate stays red.".into()
+        } else {
+            "Step `build` did not pass: its failure is recorded as `fail` (`build-failure-continued`), and the run continues through the remaining safe phases. The pull request stays a draft and the gate stays red until build passes.".into()
+        });
     }
     if let (Some(source), Some(totals)) = (&off, mutation) {
         let record = adlc_evidence::MutationOff {

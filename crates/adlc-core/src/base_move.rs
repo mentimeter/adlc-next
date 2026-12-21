@@ -1559,6 +1559,9 @@ fn finish(
         st.team_review_skip = None;
         st.counted_refusal = None;
         st.retried = None;
+        st.build_fix_scope = None;
+        let _ = std::fs::remove_file(dir.join(crate::base_tests::FILE));
+        let _ = std::fs::remove_file(dir.join(crate::base_ci::FILE));
         st.planning_dirty = None;
         st.minimal_head = None;
         st.minimal_head_advanced = false;

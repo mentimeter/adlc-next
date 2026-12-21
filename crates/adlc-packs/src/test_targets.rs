@@ -1006,6 +1006,8 @@ pub fn cargo_identified_failed_tests(command: &str, output: &str) -> Option<Fail
     };
     let mut base = Vec::new();
     let mut targets = Vec::new();
+    let mut bins = Vec::new();
+    let mut lib = false;
     let mut filters = Vec::new();
     let mut after_separator = false;
     let mut exact = false;
@@ -1027,6 +1029,10 @@ pub fn cargo_identified_failed_tests(command: &str, output: &str) -> Option<Fail
                 after_separator = true;
                 targeted = true;
             }
+            "--lib" => {
+                lib = true;
+                targeted = true;
+            }
             "--test" => {
                 let name = iter.next()?;
                 target_entry(&format!("--test {name}"))?;
@@ -1037,6 +1043,18 @@ pub fn cargo_identified_failed_tests(command: &str, output: &str) -> Option<Fail
                 let name = arg.strip_prefix("--test=")?;
                 target_entry(&format!("--test {name}"))?;
                 targets.push(name);
+                targeted = true;
+            }
+            "--bin" => {
+                let name = iter.next()?;
+                target_entry(&format!("--bin {name}"))?;
+                bins.push(name);
+                targeted = true;
+            }
+            arg if arg.starts_with("--bin=") => {
+                let name = arg.strip_prefix("--bin=")?;
+                target_entry(&format!("--bin {name}"))?;
+                bins.push(name);
                 targeted = true;
             }
             "-p" | "--package" | "--features" | "-F" | "-j" | "--jobs" | "--profile"
@@ -1062,6 +1080,7 @@ pub fn cargo_identified_failed_tests(command: &str, output: &str) -> Option<Fail
     if !identified_output_agrees(output, &found) {
         return None;
     }
+    let has_target_filter = lib || !targets.is_empty() || !bins.is_empty();
     for test in &found.tests {
         let words: Vec<&str> = test.target.split(' ').collect();
         let (package, target) = match words.as_slice() {
@@ -1073,8 +1092,16 @@ pub fn cargo_identified_failed_tests(command: &str, output: &str) -> Option<Fail
         {
             return None;
         }
-        if !targets.is_empty() && !matches!(target, ["--test", name] if targets.contains(name)) {
-            return None;
+        if has_target_filter {
+            let matched = match target {
+                ["--lib"] => lib,
+                ["--test", name] => targets.contains(name),
+                ["--bin", name] => bins.contains(name),
+                _ => false,
+            };
+            if !matched {
+                return None;
+            }
         }
         if !filters.is_empty()
             && !filters.iter().any(|filter| {
@@ -1197,11 +1224,10 @@ pub(crate) fn identified_output_agrees(output: &str, found: &FailedTests) -> boo
     finished.is_none() && read == found.tests
 }
 
-/// The command that reruns only `tests`, alone: the configured command with each failed
-/// target once, in output order, then `-- --exact` and each test name once.
-/// [`cargo_failed_tests`] proved that the command has no `--`.
+/// The command that reruns only `tests`, alone: the configured command (or, for a filtered or
+/// targeted Cargo command, its base Cargo invocation without earlier target or name filters)
+/// with each failed target once, in output order, then `-- --exact` and each test name once.
 pub fn cargo_rerun_tests(command: &str, tests: &[FailedTest]) -> String {
-    let mut rerun = command.trim_end().to_string();
     let mut targets: Vec<&str> = Vec::new();
     let mut names: Vec<&str> = Vec::new();
     for test in tests {
@@ -1212,6 +1238,7 @@ pub fn cargo_rerun_tests(command: &str, tests: &[FailedTest]) -> String {
             names.push(&test.name);
         }
     }
+    let mut rerun = cargo_rerun_base(command, &targets);
     for target in targets {
         rerun.push(' ');
         rerun.push_str(target);
@@ -1222,6 +1249,72 @@ pub fn cargo_rerun_tests(command: &str, tests: &[FailedTest]) -> String {
         rerun.push_str(name);
     }
     rerun
+}
+
+/// The base command prefix for [`cargo_rerun_tests`]. A plain `cargo test` command keeps its
+/// exact text; a filtered or targeted command drops its earlier target selections, name
+/// filters and `--` tail (and redundant `-p` / `--workspace` flags when every failed target
+/// already carries `-p`).
+fn cargo_rerun_base(command: &str, targets: &[&str]) -> String {
+    let words = crate::command::words(command);
+    let Some((program, rest)) = words.split_first() else {
+        return command.trim_end().to_string();
+    };
+    let rest_str: Vec<&str> = rest.iter().map(String::as_str).collect();
+    let (toolchain, args) = match rest_str.as_slice() {
+        [tc, "test", args @ ..] if tc.starts_with('+') => (Some(*tc), args),
+        ["test", args @ ..] => (None, args),
+        _ => return command.trim_end().to_string(),
+    };
+    // Plain commands (accepted by `packages`) keep their exact original wording.
+    if packages(args).is_some() {
+        return command.trim_end().to_string();
+    }
+    let targets_name_package =
+        !targets.is_empty() && targets.iter().all(|target| target.starts_with("-p "));
+    let mut kept = vec![program.as_str()];
+    if let Some(tc) = toolchain {
+        kept.push(tc);
+    }
+    kept.push("test");
+    let mut iter = args.iter().copied();
+    while let Some(arg) = iter.next() {
+        match arg {
+            "--" => break,
+            "--lib" => {}
+            "--test" | "--bin" => {
+                let _ = iter.next();
+            }
+            arg if arg.starts_with("--test=") || arg.starts_with("--bin=") => {}
+            "-p" | "--package" => {
+                let value = iter.next();
+                if !targets_name_package {
+                    kept.push(arg);
+                    if let Some(value) = value {
+                        kept.push(value);
+                    }
+                }
+            }
+            arg if arg.starts_with("--package=") && !targets_name_package => {
+                kept.push(arg);
+            }
+            arg if arg.starts_with("--package=") => {}
+            "--workspace" | "--all" if !targets_name_package => {
+                kept.push(arg);
+            }
+            "--workspace" | "--all" => {}
+            "--features" | "-F" | "-j" | "--jobs" | "--profile" | "--target-dir" => {
+                kept.push(arg);
+                if let Some(value) = iter.next() {
+                    kept.push(value);
+                }
+            }
+            arg if arg.starts_with('-') => kept.push(arg),
+            // Positional test name filter is replaced by `-- --exact <names>`.
+            _ => {}
+        }
+    }
+    kept.join(" ")
 }
 
 /// Whether `line` is a libtest line for one passing test, such as `test api::get ... ok`.
@@ -2477,9 +2570,58 @@ mod tests {
                 Some(vec!["api".into()]),
                 "{command}"
             );
-            // The classification API must not make this command eligible for a rerun.
+            // Plain `cargo_failed_tests` stays plain; filtered commands use `cargo_identified_failed_tests`.
             assert_eq!(cargo_failed_tests(command, output), None, "{command}");
             assert_eq!(cargo_failed_targets(command, output), None, "{command}");
+        }
+        // Library and binary target selections are identified too.
+        let lib_one = failed_block(&["parser::case"], "-p core --lib");
+        let bin_one = failed_block(&["cli::help"], "-p core --bin adlc");
+        assert_eq!(
+            cargo_identified_failed_tests(
+                "cargo test --offline -p core --lib -- parser::",
+                &lib_one
+            )
+            .unwrap()
+            .tests,
+            [FailedTest {
+                target: "-p core --lib".into(),
+                name: "parser::case".into()
+            }]
+        );
+        assert_eq!(
+            cargo_identified_failed_tests("cargo test -p core --bin adlc -- cli::", &bin_one)
+                .unwrap()
+                .tests,
+            [FailedTest {
+                target: "-p core --bin adlc".into(),
+                name: "cli::help".into()
+            }]
+        );
+        // Filtered commands rebuild a clean single-`--` exact rerun command.
+        let api_tests =
+            cargo_identified_failed_tests("cargo test --offline -p web --test api -- foo::", &api)
+                .unwrap()
+                .tests;
+        for (command, expected) in [
+            (
+                "cargo test --offline -p web --test api -- foo::",
+                "cargo test --offline -p web --test api -- --exact foo::one foo::two",
+            ),
+            (
+                "cargo +stable test --package=web --test=api foo",
+                "cargo +stable test -p web --test api -- --exact foo::one foo::two",
+            ),
+            (
+                "cargo test --workspace --test api --test other --no-fail-fast -- foo::",
+                "cargo test --no-fail-fast -p web --test api -- --exact foo::one foo::two",
+            ),
+        ] {
+            assert_eq!(
+                cargo_rerun_tests(command, &api_tests),
+                expected,
+                "{command}"
+            );
         }
     }
 

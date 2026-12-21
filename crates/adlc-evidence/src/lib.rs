@@ -5,6 +5,7 @@ mod base_move;
 mod batch;
 mod chain;
 mod close;
+mod continued_failure;
 mod evidence;
 mod feedback_round;
 mod flagged;
@@ -55,6 +56,11 @@ pub use base_move::{
     BASE_MOVE_COMMIT_LIMIT, BASE_MOVE_EVIDENCE, BASE_MOVE_FROZEN_LIMIT, BASE_MOVE_SCHEMA,
     BASE_MOVE_STEP, BaseMoveRecord, FrozenFile, ReplayedCommit, after_base_move,
     base_move_evidence, regular_blobs,
+};
+pub use continued_failure::{
+    CONTINUED_FAILURE_EVIDENCE, CONTINUED_FAILURE_REPLY_BYTES, CONTINUED_FAILURE_SCHEMA,
+    CONTINUED_FAILURE_SUMMARY_BYTES, CONTINUED_FAILURE_TESTS_LIMIT, ContinuedFailure,
+    bounded_text as continued_failure_text, built_with_continued_failure, failed_and_continued,
 };
 pub use feedback_round::{
     FEEDBACK_ROUND_EVIDENCE, FEEDBACK_ROUND_STEP, RESOLUTION_EVIDENCE, RESOLUTION_SCHEMA,

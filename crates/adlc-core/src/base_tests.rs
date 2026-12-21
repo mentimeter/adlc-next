@@ -716,29 +716,51 @@ fn start_notice(run: &BaseRun) -> Option<String> {
     ))
 }
 
-/// What the base test run says about the failed tests of a `build` handover.
+/// How the available base evidence (local `doctor --run-base-tests` and exact-base required CI)
+/// relates to the failed tests of a `build` handover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BaseDiagnosisKind {
+    /// Local base tests or exact-base CI matched every failed test by name (and target).
+    SameNamedTests,
+    /// Exact-base required CI failed at check level without naming these exact tests.
+    RequiredCiFailed,
+    /// Local base tests matched only the integration test target(s), without test names.
+    TargetOnly,
+    /// Recorded local or CI evidence ran on a different commit than this run's base.
+    StaleOrDifferentBase,
+    /// Whole local base test run or exact-base required CI passed (or did not fail in these tests).
+    PassedOnBase,
+    /// No usable exact-base evidence (missing, stopped, scoped-only, incomplete or unavailable).
+    MissingOrUnavailable,
+}
+
+/// What the base test run and exact-base required CI say about the failed tests of a `build`
+/// handover.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BaseEvidence {
-    /// The handover's sentences about the base test run.
+    /// The handover's sentences about the base evidence.
     pub(crate) text: String,
-    /// Whether the base test run of this run's exact base failed in each failed test, by
-    /// name and, when the build check named them, in the same test targets.
+    /// Whether exact-base evidence matched each failed test by name (and target).
     pub(crate) same_tests: bool,
+    /// Classification of the combined base evidence, to fit the recommended action.
+    pub(crate) kind: BaseDiagnosisKind,
 }
 
 impl BaseEvidence {
-    fn unknown(text: String) -> Self {
+    fn of(kind: BaseDiagnosisKind, text: String) -> Self {
         Self {
             text,
-            same_tests: false,
+            same_tests: kind == BaseDiagnosisKind::SameNamedTests,
+            kind,
         }
     }
 }
 
-/// The base test run of the run in `run_dir`: the run folder's copy, else the shared record
-/// when it ran on the run base's commit, such as one recorded after `start`. Otherwise the
-/// sentence that says why the core has none.
-fn evidence_run(run_dir: &Path) -> Result<BaseRun, String> {
+/// The base test run of the run in `run_dir`: the run folder's copy (verified against the
+/// current run base commit when one is recorded), else the shared record when it ran on the
+/// run base's commit, such as one recorded after `start`. Otherwise the kind and sentence
+/// that say why the core has none.
+fn evidence_run(run_dir: &Path) -> Result<BaseRun, (BaseDiagnosisKind, String)> {
     if let Some(run) = for_run(run_dir) {
         return Ok(run);
     }
@@ -754,29 +776,28 @@ fn evidence_run(run_dir: &Path) -> Result<BaseRun, String> {
             let base = base.map_or_else(String::new, |base| {
                 format!(" ({})", base.get(..12).unwrap_or(&base))
             });
-            Err(format!(
-                "The recorded base test run ran on {}, not on this run's base{base}, so the core cannot say whether these tests failed before the change. `adlc-next doctor {FLAG}` on the base branch records one for the next run.",
-                run.short_commit()
+            Err((
+                BaseDiagnosisKind::StaleOrDifferentBase,
+                format!(
+                    "The recorded base test run ran on {}, not on this run's base{base}, so the core cannot say whether these tests failed before the change. `adlc-next doctor {FLAG}` on the base branch records one for the next run.",
+                    run.short_commit()
+                ),
             ))
         }
-        (None, _) => Err(format!(
-            "No base test run is recorded for this run's base, so the core cannot say whether these tests failed before the change. `adlc-next doctor {FLAG}` records one before the next run starts."
+        (None, _) => Err((
+            BaseDiagnosisKind::MissingOrUnavailable,
+            format!(
+                "No base test run is recorded for this run's base, so the core cannot say whether these tests failed before the change. `adlc-next doctor {FLAG}` records one before the next run starts."
+            ),
         )),
     }
 }
 
-/// The handover's evidence for failed tests that the run did not write or change: whether
-/// the base test run of this run's base failed in the same tests. `targets` are their
-/// integration test targets, and `tests` their names. A match of targets alone never counts
-/// as the same tests.
-pub(crate) fn handover_evidence(
-    run_dir: &Path,
-    targets: &[String],
-    tests: &[String],
-) -> BaseEvidence {
+/// Evaluates local `doctor --run-base-tests` evidence alone.
+fn local_handover_evidence(run_dir: &Path, targets: &[String], tests: &[String]) -> BaseEvidence {
     let run = match evidence_run(run_dir) {
         Ok(run) => run,
-        Err(text) => return BaseEvidence::unknown(text),
+        Err((kind, text)) => return BaseEvidence::of(kind, text),
     };
     let ran = format!(
         "The base test run before this run (`adlc-next doctor {FLAG}`, on {}, {})",
@@ -794,28 +815,37 @@ pub(crate) fn handover_evidence(
     let not_there = "Something since the base, such as the change, can cause the failure.";
     match run.outcome {
         Outcome::Stopped => {
-            return BaseEvidence::unknown(format!(
-                "{ran} stopped before it ended, so the core cannot say whether these tests failed there."
-            ));
+            return BaseEvidence::of(
+                BaseDiagnosisKind::MissingOrUnavailable,
+                format!(
+                    "{ran} stopped before it ended, so the core cannot say whether these tests failed there."
+                ),
+            );
         }
         // A passed run names no failed test. With integration test targets, the text names
         // them; a failed unit test has none.
         Outcome::Passed => {
-            return BaseEvidence::unknown(match (&only_scope, targets.is_empty()) {
-                (Some(only_scope), true) => {
-                    format!("{ran} passed. {only_scope} these tests failed there.")
-                }
-                (Some(only_scope), false) => format!(
-                    "{ran} did not name {} as failed. {only_scope} they failed there.",
-                    backticked(targets)
+            return match (&only_scope, targets.is_empty()) {
+                (Some(only_scope), true) => BaseEvidence::of(
+                    BaseDiagnosisKind::MissingOrUnavailable,
+                    format!("{ran} passed. {only_scope} these tests failed there."),
                 ),
-                (None, true) => {
-                    format!("{ran} passed, so these tests did not fail there. {not_there}")
-                }
-                (None, false) => {
-                    format!("{ran} did not fail in {}. {not_there}", backticked(targets))
-                }
-            });
+                (Some(only_scope), false) => BaseEvidence::of(
+                    BaseDiagnosisKind::MissingOrUnavailable,
+                    format!(
+                        "{ran} did not name {} as failed. {only_scope} they failed there.",
+                        backticked(targets)
+                    ),
+                ),
+                (None, true) => BaseEvidence::of(
+                    BaseDiagnosisKind::PassedOnBase,
+                    format!("{ran} passed, so these tests did not fail there. {not_there}"),
+                ),
+                (None, false) => BaseEvidence::of(
+                    BaseDiagnosisKind::PassedOnBase,
+                    format!("{ran} did not fail in {}. {not_there}", backticked(targets)),
+                ),
+            };
         }
         Outcome::Failed => {}
     }
@@ -833,10 +863,13 @@ pub(crate) fn handover_evidence(
             } else {
                 format!(" It failed in {} too.", backticked(&before))
             };
-            return BaseEvidence::unknown(format!(
-                "{ran} did not name {} as failed.{failed_too} {only_scope} they failed there.",
-                backticked(&new)
-            ));
+            return BaseEvidence::of(
+                BaseDiagnosisKind::MissingOrUnavailable,
+                format!(
+                    "{ran} did not name {} as failed.{failed_too} {only_scope} they failed there.",
+                    backticked(&new)
+                ),
+            );
         }
         // A test of the same name in another target is another test.
         let other_targets: Vec<String> = targets
@@ -849,40 +882,52 @@ pub(crate) fn handover_evidence(
             .cloned()
             .collect();
         return match (before.is_empty(), new.is_empty()) {
-            (false, true) if other_targets.is_empty() => BaseEvidence {
-                text: format!(
+            (false, true) if other_targets.is_empty() => BaseEvidence::of(
+                BaseDiagnosisKind::SameNamedTests,
+                format!(
                     "{ran} failed in the same tests: {}. They failed before the change.",
                     backticked(&before)
                 ),
-                same_tests: true,
-            },
-            (false, true) => BaseEvidence::unknown(format!(
-                "{ran} failed in tests of the same names, {}, but not in the test targets {}, so the core cannot say whether the same tests failed there.",
-                backticked(&before),
-                backticked(&other_targets)
-            )),
-            (false, false) => BaseEvidence::unknown(format!(
-                "{ran} failed in {} too, but not in {}. {not_there}",
-                backticked(&before),
-                backticked(&new)
-            )),
-            _ => BaseEvidence::unknown(format!(
-                "{ran} did not fail in {}. {not_there}",
-                backticked(&new)
-            )),
+            ),
+            (false, true) => BaseEvidence::of(
+                BaseDiagnosisKind::MissingOrUnavailable,
+                format!(
+                    "{ran} failed in tests of the same names, {}, but not in the test targets {}, so the core cannot say whether the same tests failed there.",
+                    backticked(&before),
+                    backticked(&other_targets)
+                ),
+            ),
+            (false, false) => BaseEvidence::of(
+                BaseDiagnosisKind::PassedOnBase,
+                format!(
+                    "{ran} failed in {} too, but not in {}. {not_there}",
+                    backticked(&before),
+                    backticked(&new)
+                ),
+            ),
+            _ => BaseEvidence::of(
+                BaseDiagnosisKind::PassedOnBase,
+                format!("{ran} did not fail in {}. {not_there}", backticked(&new)),
+            ),
         };
     }
     // Without names on both sides, only the targets can match, and they say less.
     let Some(failed) = run.named_failures() else {
-        return BaseEvidence::unknown(format!(
-            "{ran} failed but named no failed test target, so the core cannot say whether these tests failed there."
-        ));
+        return BaseEvidence::of(
+            BaseDiagnosisKind::MissingOrUnavailable,
+            format!(
+                "{ran} failed but named no failed test target, so the core cannot say whether these tests failed there."
+            ),
+        );
     };
     // A failed unit test has no integration test target that the record can name.
     if targets.is_empty() {
-        return BaseEvidence::unknown(format!(
-            "{ran} failed, but its record names only failed integration test targets, so the core cannot say whether these tests failed there."
-        ));
+        return BaseEvidence::of(
+            BaseDiagnosisKind::MissingOrUnavailable,
+            format!(
+                "{ran} failed, but its record names only failed integration test targets, so the core cannot say whether these tests failed there."
+            ),
+        );
     }
     let (before, new): (Vec<String>, Vec<String>) = targets
         .iter()
@@ -896,24 +941,149 @@ pub(crate) fn handover_evidence(
         } else {
             format!(" It failed in {} too.", backticked(&before))
         };
-        return BaseEvidence::unknown(format!(
-            "{ran} did not name {} as failed.{failed_too} {only_scope} they failed there.",
-            backticked(&new)
-        ));
+        return BaseEvidence::of(
+            BaseDiagnosisKind::MissingOrUnavailable,
+            format!(
+                "{ran} did not name {} as failed.{failed_too} {only_scope} they failed there.",
+                backticked(&new)
+            ),
+        );
     }
     let unnamed = "Its record does not name the failed tests, so the core cannot say whether the same tests failed there.";
-    BaseEvidence::unknown(match (before.is_empty(), new.is_empty()) {
-        (false, true) => format!(
-            "{ran} failed in the same test targets: {}. {unnamed}",
-            backticked(&before)
+    match (before.is_empty(), new.is_empty()) {
+        (false, true) => BaseEvidence::of(
+            BaseDiagnosisKind::TargetOnly,
+            format!(
+                "{ran} failed in the same test targets: {}. {unnamed}",
+                backticked(&before)
+            ),
         ),
-        (false, false) => format!(
-            "{ran} failed in the test targets {} too, but not in {}. {unnamed}",
-            backticked(&before),
-            backticked(&new)
+        (false, false) => BaseEvidence::of(
+            BaseDiagnosisKind::TargetOnly,
+            format!(
+                "{ran} failed in the test targets {} too, but not in {}. {unnamed}",
+                backticked(&before),
+                backticked(&new)
+            ),
         ),
-        _ => format!("{ran} did not fail in {}. {not_there}", backticked(&new)),
-    })
+        _ => BaseEvidence::of(
+            BaseDiagnosisKind::PassedOnBase,
+            format!("{ran} did not fail in {}. {not_there}", backticked(&new)),
+        ),
+    }
+}
+
+/// Evaluates exact-base required-CI evidence (`base-ci.json`), when recorded.
+fn ci_handover_evidence(run_dir: &Path, tests: &[String]) -> Option<(BaseDiagnosisKind, String)> {
+    let ci = crate::base_ci::for_run(run_dir)?;
+    let base = adlc_packs::changes::base(run_dir).ok();
+    if let Some(base) = base.as_deref()
+        && ci.commit != base
+    {
+        let base_short = base.get(..12).unwrap_or(base);
+        return Some((
+            BaseDiagnosisKind::StaleOrDifferentBase,
+            format!(
+                "Recorded required CI ran on {}, not on this run's base ({base_short}), so it does not show whether this base fails.",
+                ci.short_commit()
+            ),
+        ));
+    }
+    let scope = ci.scope.label();
+    match ci.status {
+        crate::base_ci::CiStatus::Failed => {
+            let failed_checks: Vec<String> = ci
+                .failed_checks()
+                .into_iter()
+                .map(|c| c.name.clone())
+                .collect();
+            let checks_text = backticked(&failed_checks);
+            let ci_tests = ci.all_failed_tests();
+            if !tests.is_empty()
+                && !ci_tests.is_empty()
+                && tests.iter().all(|name| ci_tests.contains(name))
+            {
+                return Some((
+                    BaseDiagnosisKind::SameNamedTests,
+                    format!(
+                        "Required CI on this run's exact base (`{}`, {scope}) failed in {checks_text} and named the same failed tests: {}.",
+                        ci.short_commit(),
+                        backticked(tests)
+                    ),
+                ));
+            }
+            Some((
+                BaseDiagnosisKind::RequiredCiFailed,
+                format!(
+                    "Required CI on this run's exact base (`{}`, {scope}) failed in {checks_text}. The CI check result does not confirm whether these exact tests failed there, so an untouched test can still fail because of the change.",
+                    ci.short_commit()
+                ),
+            ))
+        }
+        crate::base_ci::CiStatus::Passed => Some((
+            BaseDiagnosisKind::PassedOnBase,
+            format!(
+                "Required CI on this run's exact base (`{}`, {scope}: {}) passed. An untouched test can still fail because of the change.",
+                ci.short_commit(),
+                backticked(&ci.required)
+            ),
+        )),
+        crate::base_ci::CiStatus::Incomplete => Some((
+            BaseDiagnosisKind::MissingOrUnavailable,
+            format!(
+                "Required CI on this run's exact base (`{}`, {scope}) had not finished all required checks, so CI evidence is incomplete.",
+                ci.short_commit()
+            ),
+        )),
+        crate::base_ci::CiStatus::Unavailable => {
+            let why = ci
+                .reason
+                .as_deref()
+                .map_or_else(String::new, |r| format!(" ({r})"));
+            Some((
+                BaseDiagnosisKind::MissingOrUnavailable,
+                format!(
+                    "Remote CI evidence for this run's base (`{}`) was unavailable{why}, so the core cannot read CI results for this base.",
+                    ci.short_commit()
+                ),
+            ))
+        }
+    }
+}
+
+/// The handover's evidence for failed tests: combines local `doctor --run-base-tests`
+/// (`base-tests.json`) with exact-base required CI (`base-ci.json`), when recorded.
+/// `targets` are their integration test targets, and `tests` their names. A match of targets
+/// alone or a check-level CI failure never counts as the same named tests.
+pub(crate) fn handover_evidence(
+    run_dir: &Path,
+    targets: &[String],
+    tests: &[String],
+) -> BaseEvidence {
+    let local = local_handover_evidence(run_dir, targets, tests);
+    let Some((ci_kind, ci_text)) = ci_handover_evidence(run_dir, tests) else {
+        return local;
+    };
+    let combined_kind = match (local.kind, ci_kind) {
+        (BaseDiagnosisKind::SameNamedTests, _) | (_, BaseDiagnosisKind::SameNamedTests) => {
+            BaseDiagnosisKind::SameNamedTests
+        }
+        (BaseDiagnosisKind::PassedOnBase, BaseDiagnosisKind::RequiredCiFailed) => {
+            BaseDiagnosisKind::RequiredCiFailed
+        }
+        (BaseDiagnosisKind::MissingOrUnavailable, other) => other,
+        (BaseDiagnosisKind::StaleOrDifferentBase, BaseDiagnosisKind::RequiredCiFailed) => {
+            BaseDiagnosisKind::RequiredCiFailed
+        }
+        (BaseDiagnosisKind::StaleOrDifferentBase, BaseDiagnosisKind::PassedOnBase) => {
+            BaseDiagnosisKind::PassedOnBase
+        }
+        (BaseDiagnosisKind::TargetOnly, BaseDiagnosisKind::RequiredCiFailed) => {
+            BaseDiagnosisKind::RequiredCiFailed
+        }
+        (local_kind, _) => local_kind,
+    };
+    BaseEvidence::of(combined_kind, format!("{} {ci_text}", local.text))
 }
 
 #[cfg(test)]
@@ -1619,5 +1789,164 @@ mod tests {
             lines[0].starts_with("base-tests: not run: a --scope path"),
             "{lines:?}"
         );
+    }
+
+    #[test]
+    fn handover_evidence_combines_local_and_exact_base_ci_states() {
+        use crate::base_ci::{BaseCi, BaseCiCheck, CiScope, CiStatus};
+
+        let other_commit = "9".repeat(40);
+        let ci_record = |commit: &str,
+                         status: CiStatus,
+                         checks: Vec<BaseCiCheck>,
+                         reason: Option<&str>| BaseCi {
+            schema: "adlc.base-ci/1".into(),
+            commit: commit.into(),
+            source: "github-ci".into(),
+            repository: Some("acme/app".into()),
+            scope: CiScope::Configured,
+            status,
+            required: vec!["rust (ubuntu-latest)".into()],
+            checks,
+            reason: reason.map(str::to_string),
+        };
+        let failed_check = |tests: &[&str]| BaseCiCheck {
+            name: "rust (ubuntu-latest)".into(),
+            status: "completed".into(),
+            conclusion: Some("failure".into()),
+            url: Some("https://github.com/acme/app/runs/1".into()),
+            failed_tests: tests.iter().map(|t| (*t).to_string()).collect(),
+        };
+        let passed_check = BaseCiCheck {
+            name: "rust (ubuntu-latest)".into(),
+            status: "completed".into(),
+            conclusion: Some("success".into()),
+            url: None,
+            failed_tests: Vec::new(),
+        };
+
+        type Row<'a> = (
+            &'a str,
+            Option<BaseRun>,
+            Option<BaseCi>,
+            BaseDiagnosisKind,
+            &'a str,
+        );
+        let rows: [Row; 8] = [
+            (
+                "ci-named-same-test",
+                None,
+                Some(ci_record(
+                    COMMIT,
+                    CiStatus::Failed,
+                    vec![failed_check(&["a::b"])],
+                    None,
+                )),
+                BaseDiagnosisKind::SameNamedTests,
+                "named the same failed tests: `a::b`",
+            ),
+            (
+                "ci-check-only-failed",
+                None,
+                Some(ci_record(
+                    COMMIT,
+                    CiStatus::Failed,
+                    vec![failed_check(&[])],
+                    None,
+                )),
+                BaseDiagnosisKind::RequiredCiFailed,
+                "does not confirm whether these exact tests failed there",
+            ),
+            (
+                "ci-passed-on-base",
+                None,
+                Some(ci_record(
+                    COMMIT,
+                    CiStatus::Passed,
+                    vec![passed_check],
+                    None,
+                )),
+                BaseDiagnosisKind::PassedOnBase,
+                "An untouched test can still fail because of the change.",
+            ),
+            (
+                "ci-incomplete",
+                None,
+                Some(ci_record(COMMIT, CiStatus::Incomplete, vec![], None)),
+                BaseDiagnosisKind::MissingOrUnavailable,
+                "CI evidence is incomplete",
+            ),
+            (
+                "ci-unavailable-offline",
+                None,
+                Some(ci_record(
+                    COMMIT,
+                    CiStatus::Unavailable,
+                    vec![],
+                    Some("offline"),
+                )),
+                BaseDiagnosisKind::MissingOrUnavailable,
+                "was unavailable (offline)",
+            ),
+            (
+                "ci-stale-commit",
+                None,
+                Some(ci_record(
+                    &other_commit,
+                    CiStatus::Failed,
+                    vec![failed_check(&["a::b"])],
+                    None,
+                )),
+                BaseDiagnosisKind::StaleOrDifferentBase,
+                "not on this run's base (111111111111)",
+            ),
+            (
+                "local-target-only",
+                Some(record(Outcome::Failed, Some(&["report"]))),
+                None,
+                BaseDiagnosisKind::TargetOnly,
+                "failed in the same test targets: `report`",
+            ),
+            (
+                "missing-both",
+                None,
+                None,
+                BaseDiagnosisKind::MissingOrUnavailable,
+                "No base test run is recorded",
+            ),
+        ];
+        for (label, local, ci, expected_kind, expected_part) in rows {
+            let root = crate::testutil::temp_dir(&format!("base-ci-diag-{label}"));
+            let run_dir = root.join("runs/T-1");
+            std::fs::create_dir_all(&run_dir).unwrap();
+            std::fs::write(run_dir.join("base"), format!("{COMMIT}\n")).unwrap();
+            if let Some(local) = local {
+                std::fs::write(run_dir.join(FILE), local.to_json().to_string()).unwrap();
+            }
+            if let Some(ci) = ci {
+                std::fs::write(
+                    run_dir.join(crate::base_ci::FILE),
+                    serde_json::to_string(&ci).unwrap(),
+                )
+                .unwrap();
+            }
+            let evidence = handover_evidence(&run_dir, &["report".into()], &["a::b".into()]);
+            assert_eq!(evidence.kind, expected_kind, "{label}: {}", evidence.text);
+            assert_eq!(
+                evidence.same_tests,
+                expected_kind == BaseDiagnosisKind::SameNamedTests,
+                "{label}"
+            );
+            assert!(
+                evidence.text.contains(expected_part),
+                "{label}: expected {expected_part:?} in {:?}",
+                evidence.text
+            );
+            assert!(
+                !evidence.text.contains("machine"),
+                "{label}: must never fabricate a machine cause: {}",
+                evidence.text
+            );
+        }
     }
 }
