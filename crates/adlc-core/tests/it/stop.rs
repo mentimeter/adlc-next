@@ -189,6 +189,8 @@ fn stops_preserves_progress_and_waiting_clears_questions_and_logs() {
         "the tree stays clean"
     );
     expected.run_record = Some(written.clone());
+    // A resumption checks the branch against the tip after the record commit.
+    expected.stopped_head = Some(head.trim().to_owned());
     assert_eq!(saved, expected);
     let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
     let lines: Vec<Value> = log
@@ -529,16 +531,23 @@ fn refuses_finished_and_stopped_without_confirmation() {
     let (path, _, run) = setup("stop-closed");
     let repo = git::discover(&path).unwrap();
     let dir = state::run_dir(&repo.common_dir, &run);
-    for (status, code) in [
-        (RunStatus::Finished, "run-finished"),
-        (RunStatus::Stopped, "run-stopped"),
+    let resume = format!(
+        "Tell the owner that run {run} is stopped. To continue it, the owner runs `adlc-next resume --run {run}` in a terminal. To begin again, call start <request>."
+    );
+    for (status, code, next) in [
+        (
+            RunStatus::Finished,
+            "run-finished",
+            "Call start <request> to begin a new run.",
+        ),
+        (RunStatus::Stopped, "run-stopped", resume.as_str()),
     ] {
         let mut st = state::load(&repo.common_dir, &run).unwrap();
         st.status = status;
         state::save_atomic(&dir, &st).unwrap();
         let error = stop::stop(&repo, Some(&run), &mut Never).unwrap_err();
         assert_eq!(error.code, code);
-        assert_eq!(error.next, "Call start <request> to begin a new run.");
+        assert_eq!(error.next, next);
         assert_eq!(state::load(&repo.common_dir, &run).unwrap(), st);
     }
 }
@@ -704,7 +713,7 @@ fn stopped_run_cannot_finish_or_answer_and_start_begins_again() {
             "answer",
             json!({"run":run,"question":"handover-stub-one","text":"retry"})
         )["refusal"]["code"],
-        "unknown-question"
+        "run-stopped"
     );
     // The run-stopped refusal from done above is the proof: these stub steps
     // never issue a certificate, so an empty ref list alone cannot prove it.

@@ -102,6 +102,7 @@ mod report;
 mod resolution_round;
 mod restack;
 mod restart;
+pub mod resume;
 pub mod retroactive;
 pub mod review_eval;
 mod review_findings;

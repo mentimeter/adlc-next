@@ -1058,17 +1058,12 @@ impl Engine {
                 "Let the process-owned eval policy settle owner moments.",
             )));
         }
-        if st.eval && matches!(op, "next" | "done") && st.status == RunStatus::Stopped {
-            let mut reply = Refusal::new(
-                "run-stopped",
-                if st.stopped.as_ref().is_some_and(|s| s["by"] == "eval") {
-                    "The eval policy stopped this run."
-                } else {
-                    "The owner stopped this run."
-                },
-                "Call start <request> to begin a new run.",
-            )
-            .to_json();
+        // An answer on a stopped run, such as a late `retry`, names the resumption (contract
+        // 7.1, "Resume a stopped run").
+        if ((st.eval && matches!(op, "next" | "done")) || op == "answer")
+            && st.status == RunStatus::Stopped
+        {
+            let mut reply = crate::resume::stopped_refusal(&st).to_json();
             self.add_session_title(&mut reply, &st, &repo, &session, None);
             return Ok(log_refused_reply(&dir, req, reply));
         }

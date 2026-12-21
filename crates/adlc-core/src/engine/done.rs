@@ -497,13 +497,7 @@ impl Engine {
                 }
                 return Ok(packet);
             }
-            RunStatus::Stopped => {
-                return Err(Refusal::new(
-                    "run-stopped",
-                    "The owner stopped this run.",
-                    "Call start <request> to begin a new run.",
-                ));
-            }
+            RunStatus::Stopped => return Err(crate::resume::stopped_refusal(st)),
             RunStatus::Open => {}
         }
         match st.waiting_for {

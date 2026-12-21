@@ -94,6 +94,7 @@ mod repo_config;
 mod report;
 mod request_concerns_fixture;
 mod restart_stopped_run;
+mod resume;
 mod retroactive;
 mod retroactive_regressions;
 mod retroactive_setup;

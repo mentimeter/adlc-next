@@ -328,6 +328,13 @@ pub const VERBS: &[Verb] = &[
                           sign a stop for a run on another machine, in a person's terminal",
     },
     Verb {
+        name: "resume",
+        aliases: &[],
+        flags: &[valued("--run", Values::Runs)],
+        args: &[],
+        help: "  resume [--run ID]       resume a stopped run at its stopped step, in a person's terminal",
+    },
+    Verb {
         name: "archive",
         aliases: &[],
         flags: &[

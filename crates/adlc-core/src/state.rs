@@ -194,6 +194,22 @@ pub struct Rebase {
     pub by: Option<String>,
 }
 
+/// One resumption of a stopped run by the owner (contract 7.1, "Resume a stopped run"). It keeps
+/// the stop that it ended, so the run record lists both.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Resume {
+    /// The stop that the resumption ended, as `stopped` held it.
+    pub stopped: Value,
+    /// When the run stopped, in Unix milliseconds, when known.
+    #[serde(default, rename = "stoppedAt", skip_serializing_if = "Option::is_none")]
+    pub stopped_at: Option<u64>,
+    /// The step that the run resumed at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
+    /// The resumption time, in Unix milliseconds.
+    pub at: u64,
+}
+
 /// The route values of a refused call that the owner may accept as the run's new pin. Only
 /// the core writes it, from the values that it saw.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -614,6 +630,17 @@ pub struct RunState {
         skip_serializing_if = "Option::is_none"
     )]
     pub stopped_step: Option<String>,
+    /// The run branch tip after the owner's stop and its record commit (contract 7.1, "Resume a
+    /// stopped run"). Older runs and runs stopped without a branch have none.
+    #[serde(
+        default,
+        rename = "stoppedHead",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub stopped_head: Option<String>,
+    /// The owner's resumptions of the stopped run, in order. Runs that never resumed have none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resumes: Vec<Resume>,
     /// The run record that the core last committed. Older runs and runs without a
     /// written record have none (contract 7.2, "The run record").
     #[serde(default, rename = "runRecord", skip_serializing_if = "Option::is_none")]
@@ -2152,6 +2179,8 @@ pub(crate) mod tests {
             proxy_notes: BTreeMap::new(),
             stopped_at: None,
             stopped_step: None,
+            stopped_head: None,
+            resumes: Vec::new(),
             run_record: None,
             run_files: Default::default(),
             follow_ups: Vec::new(),

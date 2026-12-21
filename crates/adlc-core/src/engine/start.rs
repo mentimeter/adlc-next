@@ -1281,6 +1281,8 @@ impl Engine {
                 proxy_notes: Default::default(),
                 stopped_at: None,
                 stopped_step: None,
+                stopped_head: None,
+                resumes: Vec::new(),
                 run_record: None,
                 follow_ups: Vec::new(),
                 related_tests: BTreeMap::new(),

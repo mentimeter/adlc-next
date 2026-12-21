@@ -441,7 +441,13 @@ pub(crate) fn require_open(st: &RunState) -> Result<(), Refusal> {
             "run-finished",
             format!("Run {} is finished; there is nothing to stop.", st.run),
         ),
-        RunStatus::Stopped => ("run-stopped", format!("Run {} is already stopped.", st.run)),
+        RunStatus::Stopped => {
+            return Err(Refusal::new(
+                "run-stopped",
+                format!("Run {} is already stopped.", st.run),
+                crate::resume::stopped_next(st),
+            ));
+        }
     };
     Err(Refusal::new(
         code,
