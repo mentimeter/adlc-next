@@ -6,10 +6,16 @@
 //! for it, so other processes wait instead of building it too. It builds the template in a
 //! private folder and renames the folder into place, so a reader never sees half a template.
 //!
+//! Each process holds a shared lock on the use lock file of its build while it runs. A process
+//! that builds a template removes the templates of the other builds of its test binary that no
+//! process holds, so old templates do not collect on disk.
+//!
 //! A test never writes into a template. It copies the template with [`copy`] and works in the
 //! copy. [`digest`] proves that a test left a template unchanged.
 #![allow(dead_code)]
+use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 /// A prepared fixture folder. Read it or copy it, never write to it.
@@ -39,14 +45,31 @@ pub fn prepared(name: &str, build: impl FnOnce(&Path) -> String) -> Template {
         .as_nanos();
     let binary = exe.file_stem().unwrap().to_string_lossy();
     // scratch: allow; one folder of templates for each test binary build, reused by its test processes.
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("templates-{binary}-{built}"));
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    // The lock ends when the process ends.
+    static USE: OnceLock<File> = OnceLock::new();
+    USE.get_or_init(|| in_use(tmp, &binary, built));
+    prepared_in(tmp, &binary, built, name, build)
+}
+
+/// The template `name` of the build `built` of the test binary `binary`, in the folder `tmp`.
+/// The caller holds the lock of [`in_use`] for the build. [`prepared`] gives the values of this
+/// test binary.
+pub fn prepared_in(
+    tmp: &Path,
+    binary: &str,
+    built: u128,
+    name: &str,
+    build: impl FnOnce(&Path) -> String,
+) -> Template {
+    let root = tmp.join(format!("templates-{binary}-{built}"));
     let folder = root.join(name);
     let note = folder.join("note");
     if !note.is_file() {
         std::fs::create_dir_all(&root).unwrap();
         // The lock ends when the file closes, also when the build panics or the process ends.
         // No truncation: Windows can refuse to truncate a file that another process locked.
-        let lock = std::fs::OpenOptions::new()
+        let lock = OpenOptions::new()
             .create(true)
             .write(true)
             .truncate(false)
@@ -57,6 +80,7 @@ pub fn prepared(name: &str, build: impl FnOnce(&Path) -> String) -> Template {
             // Another process built the template while this one waited.
             return read(&folder);
         }
+        remove_other_builds(tmp, binary, built);
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let staged = Staged(root.join(format!(
             ".{name}-{}-{}",
@@ -73,6 +97,95 @@ pub fn prepared(name: &str, build: impl FnOnce(&Path) -> String) -> Template {
         std::mem::forget(staged);
     }
     read(&folder)
+}
+
+/// A shared lock on the use lock file of the build `built` of the test binary `binary`. While
+/// the file stays open, no process of another build removes the templates of this build. Take
+/// it before the first read of a template of the build.
+pub fn in_use(tmp: &Path, binary: &str, built: u128) -> File {
+    let path = tmp.join(format!("templates-{binary}-{built}.lock"));
+    std::fs::create_dir_all(tmp).unwrap();
+    loop {
+        let file = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(&path)
+            .unwrap();
+        file.lock_shared().unwrap();
+        // While this process waited, a process of another build can remove this file and the
+        // templates. A lock on a removed file keeps nothing, so open the file again.
+        if is_named(&file, &path) {
+            return file;
+        }
+    }
+}
+
+/// Removes the templates of the other builds of the test binary `binary` that no process uses.
+/// A build that a process uses keeps its templates.
+fn remove_other_builds(tmp: &Path, binary: &str, built: u128) {
+    let prefix = format!("templates-{binary}-");
+    let Ok(entries) = std::fs::read_dir(tmp) else {
+        return;
+    };
+    let mut others = std::collections::BTreeSet::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(key) = name.to_str().and_then(|name| name.strip_prefix(&prefix)) else {
+            continue;
+        };
+        let key = key.strip_suffix(".lock").unwrap_or(key);
+        // Only digits: the stem of another test binary can start with this prefix.
+        if !key.is_empty()
+            && key.bytes().all(|byte| byte.is_ascii_digit())
+            && key.parse::<u128>().ok() != Some(built)
+        {
+            others.insert(key.to_owned());
+        }
+    }
+    for key in others {
+        let path = tmp.join(format!("{prefix}{key}.lock"));
+        let Ok(lock) = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(&path)
+        else {
+            continue;
+        };
+        // A process of that build holds the lock, or another process removes the build now.
+        if lock.try_lock().is_err() || !is_named(&lock, &path) {
+            continue;
+        }
+        match std::fs::remove_dir_all(tmp.join(format!("{prefix}{key}"))) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            // The next build tries again.
+            Err(_) => continue,
+        }
+        // Outside Unix, a process can fail to open a file that another process removes, so
+        // the empty lock file stays.
+        #[cfg(unix)]
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
+/// Whether `path` names the open `file`. On Unix, a lock file can be removed while a process
+/// holds it open. Elsewhere no lock file is removed.
+fn is_named(file: &File, path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let (Ok(open), Ok(named)) = (file.metadata(), std::fs::metadata(path)) else {
+            return false;
+        };
+        open.dev() == named.dev() && open.ino() == named.ino()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (file, path);
+        true
+    }
 }
 
 /// The template in `folder`.
