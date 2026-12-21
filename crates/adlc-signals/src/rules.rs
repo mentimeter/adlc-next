@@ -71,6 +71,20 @@ const TRUST: &[&str] = &[
     "**/setup*.ps1",
 ];
 pub fn ignored(path: &str) -> bool {
+    if path == ".adlc/manifest.jsonl" {
+        return true;
+    }
+    for prefix in [
+        ".adlc/tickets/",
+        ".adlc/ticket-archive/",
+        ".adlc/manifest.d/",
+        ".omo/evidence/",
+    ] {
+        if let Some(rest) = path.strip_prefix(prefix) {
+            return !rest.contains('\\')
+                && rest.split('/').all(|part| !part.is_empty() && part != "." && part != "..");
+        }
+    }
     let Some(rest) = path.strip_prefix(".adlc/changes/") else {
         return false;
     };

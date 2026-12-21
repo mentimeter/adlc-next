@@ -2129,9 +2129,11 @@ The vectors in `conformance/vectors/signals/` are the exact rules for the four i
 
 The run-data exemption:
 
-- Rules ignore only `.adlc/changes/<one segment>/<file>`, where `<file>` ends in `.json` or `.md`, with no deeper
-  nesting.
-- Other files there follow the normal rules.
+- Rules ignore `.adlc/changes/<one segment>/<file>`, where `<file>` ends in `.json` or `.md`, with no deeper
+  nesting. Other files there follow the normal rules.
+- Rules also ignore `.adlc/tickets/**`, `.adlc/ticket-archive/**`, `.adlc/manifest.d/**`, `.adlc/manifest.jsonl`
+  and `.omo/evidence/**`. These paths must use exact spelling and contain no empty, `.` or `..` segments, or
+  backslashes.
 - Files whose names match `AGENTS.md`, `AGENT.md`, `CLAUDE.md` or `GEMINI.md` are agent instructions, not exempt run
   data. The match uses the case-insensitive matching below.
 - The exemption matches only the exact spelling `.adlc/changes/`. It does not fold case or Windows names. Other
