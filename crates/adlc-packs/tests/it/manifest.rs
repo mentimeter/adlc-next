@@ -864,3 +864,31 @@ fn setup_dependencies_is_a_plain_folder_next_to_the_package_file() {
         assert!(!error.next.trim().is_empty(), "{error}");
     }
 }
+
+#[test]
+fn setup_bins_name_a_listed_tool_a_relative_package_file_and_a_plain_name() {
+    let mut text: Value = serde_json::from_str(RUST).unwrap();
+    text["setup"] = json!({"tools":["vendor/check/bin/check"],"missing":["not found"],
+        "fix":"Install the tools.","bins":[{"tool":"vendor/check/bin/check",
+        "manifest":"vendor/check/package.json","name":"check"}]});
+    let pack = parse("rust", &text.to_string()).unwrap();
+    assert_eq!(pack.setup.unwrap().bins[0].name, "check");
+    let typescript = builtin().unwrap().iter().find(|p| p.id == "typescript");
+    let setup = typescript.unwrap().setup.as_ref().unwrap();
+    assert_eq!(setup.bins.len(), 1);
+    assert!(setup.tools.contains(&setup.bins[0].tool));
+    // (field, bad value)
+    for (field, value) in [
+        ("tool", "vendor/other/bin/check"),
+        ("manifest", "../check/package.json"),
+        ("manifest", "vendor\\check\\package.json"),
+        ("manifest", "/vendor/check/package.json"),
+        ("name", "bin/check"),
+    ] {
+        let mut changed = text.clone();
+        changed["setup"]["bins"][0][field] = json!(value);
+        let error = parse("rust", &changed.to_string()).unwrap_err();
+        assert!(error.message.contains("/setup/bins"), "{field}: {error}");
+        assert!(!error.next.trim().is_empty(), "{error}");
+    }
+}

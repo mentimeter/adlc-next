@@ -2,7 +2,185 @@ use crate::{
     ErrorKind, PackError, command,
     manifest::{self, Pack},
 };
-use std::{collections::BTreeMap, fs, io::Read, path::Path, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::Read,
+    path::Path,
+    sync::Mutex,
+    time::Duration,
+};
+
+/// The most bytes of a package file that the core reads for `setup.bins`.
+const MANIFEST_BYTES: u64 = 1024 * 1024;
+
+/// The notices for the tools that `setup.bins` found since the last [`take_bin_notices`].
+static FOUND: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// The notices that name each tool that `setup.bins` found under another file name, since
+/// the last call. The core adds them to its reply.
+pub fn take_bin_notices() -> Vec<String> {
+    FOUND
+        .lock()
+        .map(|mut found| std::mem::take(&mut *found).into_iter().collect())
+        .unwrap_or_default()
+}
+
+/// The file that runs `tool` in the repository-relative `folder` (`""` is the root), relative
+/// to that folder: `tool` itself when it is a file, or else the file that a `setup.bins`
+/// entry finds (contract §11, "Tool setup"). `Err` holds why the `bin` field gives no file,
+/// or is empty when no entry is for `tool`.
+pub fn tool_file(
+    top: &Path,
+    folder: &str,
+    setup: &manifest::Setup,
+    tool: &str,
+) -> Result<String, String> {
+    if top.join(join(folder, tool)).is_file() {
+        return Ok(tool.to_owned());
+    }
+    let Some(bin) = setup.bins.iter().find(|bin| bin.tool == tool) else {
+        return Err(String::new());
+    };
+    let manifest_path = join(folder, &bin.manifest);
+    let package = bin
+        .manifest
+        .rsplit_once('/')
+        .map_or("", |(package, _)| package);
+    let refuse = |why: String| Err(format!("The `bin` field of `{manifest_path}` {why}"));
+    let Ok(file) = fs::File::open(top.join(&manifest_path)) else {
+        return Err(format!("`{manifest_path}` is missing."));
+    };
+    let mut bytes = Vec::new();
+    if file
+        .take(MANIFEST_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+        || bytes.len() as u64 > MANIFEST_BYTES
+    {
+        return Err(format!("`{manifest_path}` cannot be read."));
+    }
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return Err(format!("`{manifest_path}` is not valid JSON."));
+    };
+    // A string `bin` is the one entry of the package, named after it without its scope.
+    let entries: Vec<(String, &str)> = match &value["bin"] {
+        serde_json::Value::String(path) => {
+            let name = value["name"].as_str().unwrap_or_default();
+            let name = name.rsplit('/').next().unwrap_or_default();
+            vec![(name.to_owned(), path.as_str())]
+        }
+        serde_json::Value::Object(map) => map
+            .iter()
+            .filter_map(|(name, path)| Some((name.clone(), path.as_str()?)))
+            .collect(),
+        _ => return refuse("is missing.".into()),
+    };
+    let path = match entries.iter().find(|(name, _)| *name == bin.name) {
+        Some((_, path)) => *path,
+        None => {
+            let starts: Vec<&(String, &str)> = entries
+                .iter()
+                .filter(|(name, _)| name.starts_with(&bin.name))
+                .collect();
+            match starts.as_slice() {
+                [(_, path)] => *path,
+                [] => {
+                    return refuse(format!(
+                        "has no entry named `{}` or starting with it.",
+                        bin.name
+                    ));
+                }
+                many => {
+                    let names: Vec<&str> = many.iter().map(|(name, _)| name.as_str()).collect();
+                    return refuse(format!(
+                        "has more than one entry starting with `{}`: {}.",
+                        bin.name,
+                        names.join(", ")
+                    ));
+                }
+            }
+        }
+    };
+    let relative = path.strip_prefix("./").unwrap_or(path);
+    if relative.is_empty()
+        || relative.starts_with('/')
+        || relative.contains(['\\', ':', '\'', '"'])
+        || relative.contains(char::is_whitespace)
+        || relative
+            .split('/')
+            .any(|part| matches!(part, "" | "." | ".."))
+    {
+        return refuse(format!(
+            "names `{path}`, which is not a relative path inside the package."
+        ));
+    }
+    let found = join(package, relative);
+    let disk = top.join(join(folder, &found));
+    let package_dir = top.join(join(folder, package));
+    let regular = fs::symlink_metadata(&disk).is_ok_and(|meta| meta.is_file());
+    let inside = match (disk.canonicalize(), package_dir.canonicalize()) {
+        (Ok(file), Ok(dir)) => file.starts_with(dir),
+        _ => false,
+    };
+    if !regular || !inside {
+        return refuse(format!(
+            "names `{path}`, which is not a regular file inside the package."
+        ));
+    }
+    let shown = join(folder, &found);
+    if let Ok(mut notices) = FOUND.lock() {
+        notices.insert(format!(
+            "The core runs `{shown}` for the missing `{}`, because the `bin` field of `{manifest_path}` names it.",
+            join(folder, tool)
+        ));
+    }
+    Ok(found)
+}
+
+/// `command` as it runs in `dir`: each missing tool that it names is replaced by the file
+/// that `setup.bins` finds there. A tool with no file stays as it is, so the command fails
+/// as it would without `setup.bins`.
+pub(crate) fn resolved(dir: &Path, pack: &Pack, command: &str) -> String {
+    let Some(setup) = &pack.setup else {
+        return command.to_owned();
+    };
+    let words = command::words(command);
+    let mut out = command.to_owned();
+    for tool in &setup.tools {
+        let named = words.iter().any(|word| {
+            let word = word.replace('\\', "/");
+            word.strip_prefix("./").unwrap_or(&word) == tool
+        });
+        if named && let Ok(file) = tool_file(dir, "", setup, tool) {
+            out = replace_word(&out, tool, &file);
+        }
+    }
+    out
+}
+
+/// `command` with each word that is `from`, with or without `./`, replaced by `to`.
+fn replace_word(command: &str, from: &str, to: &str) -> String {
+    let mut out = String::with_capacity(command.len());
+    let mut rest = command;
+    loop {
+        let space = rest.len() - rest.trim_start().len();
+        out.push_str(&rest[..space]);
+        rest = &rest[space..];
+        if rest.is_empty() {
+            return out;
+        }
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let word = &rest[..end];
+        let bare = word.replace('\\', "/");
+        if bare.strip_prefix("./").unwrap_or(&bare) == from {
+            out.push_str(to);
+        } else {
+            out.push_str(word);
+        }
+        rest = &rest[end..];
+    }
+}
 
 /// `folder` is the repository-relative folder where the tools belong; `""` is the root.
 fn error(
@@ -78,6 +256,8 @@ fn other_name(top: &Path, folder: &str, tool: &str) -> Option<String> {
     ))
 }
 
+/// `command` as it runs at the repository root: each missing tool that it names is replaced
+/// by the file that `setup.bins` finds. Refuses as `setup` when a named tool has no file.
 pub(crate) fn preflight(
     top: &Path,
     pack: &Pack,
@@ -85,34 +265,44 @@ pub(crate) fn preflight(
     command: &str,
     static_check: bool,
     limits: &command::Limits,
-) -> Result<(), PackError> {
+) -> Result<String, PackError> {
     let Some(setup) = &pack.setup else {
-        return Ok(());
+        return Ok(command.to_owned());
     };
     let words = command::words(command);
+    let mut resolved = command.to_owned();
     for tool in &setup.tools {
-        if words.iter().any(|word| {
+        if !words.iter().any(|word| {
             let word = word.replace('\\', "/");
             word.strip_prefix("./").unwrap_or(&word) == tool
-        }) && !top.join(tool).is_file()
-        {
-            let mut message = format!("{label} needs `{tool}`, which is missing.");
-            if let Some((dir, _)) = tool.split_once('/')
-                && !top.join(dir).exists()
-            {
-                message.push_str(&format!(" The `{dir}` directory is missing entirely."));
+        }) {
+            continue;
+        }
+        match tool_file(top, "", setup, tool) {
+            Ok(file) => resolved = replace_word(&resolved, tool, &file),
+            Err(why) => {
+                let mut message = format!("{label} needs `{tool}`, which is missing.");
+                if let Some((dir, _)) = tool.split_once('/')
+                    && !top.join(dir).exists()
+                {
+                    message.push_str(&format!(" The `{dir}` directory is missing entirely."));
+                }
+                if !why.is_empty() {
+                    message.push(' ');
+                    message.push_str(&why);
+                }
+                crate::trace::command(limits, Duration::ZERO, None);
+                return Err(error_with(
+                    Some(pack),
+                    message,
+                    static_check,
+                    Some(""),
+                    other_name(top, "", tool),
+                ));
             }
-            crate::trace::command(limits, Duration::ZERO, None);
-            return Err(error_with(
-                Some(pack),
-                message,
-                static_check,
-                Some(""),
-                other_name(top, "", tool),
-            ));
         }
     }
-    Ok(())
+    Ok(resolved)
 }
 
 /// The folders below the repository root that hold `package_file`, sorted, as
@@ -160,6 +350,9 @@ pub fn nested_package_folders(top: &Path, package_file: &str, skip: Option<&str>
 pub(crate) struct SyntaxRun {
     pub dir: String,
     pub files: Vec<String>,
+    /// The command for this folder, with each missing tool replaced by the file that
+    /// `setup.bins` finds.
+    pub command: String,
 }
 
 fn join(dir: &str, path: &str) -> String {
@@ -231,28 +424,45 @@ pub(crate) fn syntax_runs(
         .setup
         .as_ref()
         .and_then(|setup| setup.package_file.as_deref());
-    let (Some(package_file), false, false) = (package_file, named.is_empty(), files.is_empty())
-    else {
-        preflight(top, pack, label, command, static_check, limits)?;
+    let (Some(setup), Some(package_file), false, false) = (
+        pack.setup.as_ref(),
+        package_file,
+        named.is_empty(),
+        files.is_empty(),
+    ) else {
+        let command = preflight(top, pack, label, command, static_check, limits)?;
         return Ok(vec![SyntaxRun {
             dir: String::new(),
             files: files.to_vec(),
+            command,
         }]);
     };
-    let mut runs: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    // The command for a folder that holds every named tool, or `None`.
+    let command_in = |folder: &str| -> Option<String> {
+        let mut resolved = command.to_owned();
+        for tool in &named {
+            let file = tool_file(top, folder, setup, tool).ok()?;
+            resolved = replace_word(&resolved, tool, &file);
+        }
+        Some(resolved)
+    };
+    let mut runs: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
     for file in files {
         let folders = package_folders(top, package_file, file);
-        let Some(dir) = folders.iter().find(|folder| {
-            inside(top, folder)
-                && named
-                    .iter()
-                    .all(|tool| top.join(join(folder, tool)).is_file())
-        }) else {
+        let Some((dir, resolved)) = folders
+            .iter()
+            .filter(|folder| inside(top, folder))
+            .find_map(|folder| Some((folder, command_in(folder)?)))
+        else {
             let nearest = &folders[0];
-            let tool = named
+            let (tool, why) = named
                 .iter()
-                .find(|tool| !top.join(join(nearest, tool)).is_file())
-                .unwrap_or(&named[0]);
+                .find_map(|tool| {
+                    tool_file(top, nearest, setup, tool)
+                        .err()
+                        .map(|why| (*tool, why))
+                })
+                .unwrap_or((named[0], String::new()));
             let place = if nearest.is_empty() {
                 "the repository root".to_owned()
             } else {
@@ -269,6 +479,10 @@ pub(crate) fn syntax_runs(
                     join(nearest, first)
                 ));
             }
+            if !why.is_empty() {
+                message.push(' ');
+                message.push_str(&why);
+            }
             crate::trace::command(limits, Duration::ZERO, None);
             return Err(error_with(
                 Some(pack),
@@ -283,11 +497,18 @@ pub(crate) fn syntax_runs(
         } else {
             file[dir.len() + 1..].to_owned()
         };
-        runs.entry(dir.clone()).or_default().push(relative);
+        runs.entry(dir.clone())
+            .or_insert_with(|| (resolved, Vec::new()))
+            .1
+            .push(relative);
     }
     Ok(runs
         .into_iter()
-        .map(|(dir, files)| SyntaxRun { dir, files })
+        .map(|(dir, (command, files))| SyntaxRun {
+            dir,
+            files,
+            command,
+        })
         .collect())
 }
 
@@ -323,7 +544,7 @@ pub(crate) fn run_planned(
             tail_bytes: limits.tail_bytes,
             log: limits.log.clone(),
         };
-        let next = command::run_args(&top.join(&run.dir), command, &run.files, &limits)
+        let next = command::run_args(&top.join(&run.dir), &run.command, &run.files, &limits)
             .map_err(|error| program(error, Some(pack), label, static_check))?;
         if !next.passed() {
             return Ok(next);

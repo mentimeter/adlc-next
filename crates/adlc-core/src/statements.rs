@@ -923,10 +923,25 @@ fn collect(
         "--ignore-submodules=dirty",
     ])?;
     let mut untracked = reader.untracked().map_err(failure)?;
-    // Only the top level has a baseline; submodules keep the strict rule.
+    // Only the top level has a baseline and tool-owned folders; submodules keep the
+    // strict rule.
+    let owned = if depth == 0 {
+        adlc_evidence::ignore_baseline::tool_owned(&reader, top, &untracked)
+            .map_err(|error| Refusal::new(error.code, error.message, error.next))?
+    } else {
+        std::collections::BTreeSet::new()
+    };
+    let mut hidden_changes = Vec::new();
     if let Some(baseline) = baseline {
-        baseline.apply(&reader, top, &mut untracked, changed)?;
+        baseline.apply(&reader, top, &mut untracked, &mut hidden_changes)?;
     }
+    if !owned.is_empty() {
+        let inside = |path: &String| adlc_evidence::ignore_baseline::in_tool_owned(&owned, path);
+        untracked.retain(|path| !inside(path));
+        hidden_changes.retain(|path| !inside(path));
+        crate::tool_ignore::seen(&owned);
+    }
+    changed.extend(hidden_changes);
     let mut entries = status
         .split(|byte| *byte == 0)
         .filter(|entry| entry.len() >= 3);

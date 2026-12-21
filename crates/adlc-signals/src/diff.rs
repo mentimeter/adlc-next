@@ -891,13 +891,29 @@ pub fn read_diff(top: &Path, base: Option<&str>) -> io::Result<Diff> {
 }
 
 /// Drops from `diff` each untracked file or nested repository that the ignore baseline in
-/// `run_dir` exempts now (contract §9.2, "The ignore baseline"). A path that changed since
-/// `start`, or that is tracked now, always stays.
+/// `run_dir` exempts now (contract §9.2, "The ignore baseline"), and each untracked file in
+/// a tool-owned folder ("Folders that tools own"). A path that changed since `start`, or
+/// that is tracked now, always stays, unless a tool owns its folder.
 pub fn drop_baseline_exempt(
     top: &Path,
     run_dir: &Path,
     diff: &mut Diff,
 ) -> Result<(), adlc_evidence::ignore_baseline::Error> {
+    let added_ignore_file = diff.files.iter().any(|file| {
+        file.status == Status::Added
+            && file
+                .path
+                .rsplit('/')
+                .next()
+                .is_some_and(|name| name.eq_ignore_ascii_case(".gitignore"))
+    });
+    if added_ignore_file {
+        let owned = adlc_evidence::ignore_baseline::tool_owned_now(top)?;
+        diff.files.retain(|file| {
+            file.status != Status::Added
+                || !adlc_evidence::ignore_baseline::in_tool_owned(&owned, &file.path)
+        });
+    }
     let Some(baseline) = adlc_evidence::ignore_baseline::saved(run_dir) else {
         return Ok(());
     };

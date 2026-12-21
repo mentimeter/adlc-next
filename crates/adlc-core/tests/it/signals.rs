@@ -587,13 +587,19 @@ fn signal_start_local_exclude_vectors() {
     let cases = adlc_conformance::vectors::load(file).unwrap();
     let mut ran = 0;
     for case in cases.iter().filter(|case| {
-        case.str("kind").starts_with("local-") || case.str("kind") == "ignore-file-new"
+        let kind = case.str("kind");
+        kind.starts_with("local-") || kind.starts_with("tool-owned-") || kind == "ignore-file-new"
     }) {
         adlc_conformance::schema::check_vector(file, &case.value)
             .unwrap_or_else(|e| panic!("{}: {e}", case.at()));
         if case.str("kind") == "ignore-file-new" {
             ran += 1;
             new_ignore_file_case(case);
+            continue;
+        }
+        if case.str("kind").starts_with("tool-owned-") {
+            ran += 1;
+            tool_owned_case(case);
             continue;
         }
         if !cfg!(unix) && case.str("before").contains(':') {
@@ -712,7 +718,99 @@ fn signal_start_local_exclude_vectors() {
             case.at()
         );
     }
-    assert_eq!(ran, if cfg!(unix) { 12 } else { 11 });
+    assert_eq!(ran, if cfg!(unix) { 17 } else { 16 });
+}
+
+/// The bytes of a vector's ignore file: its `content`, or a rule that ignores everything.
+fn ignore_content(case: &adlc_conformance::vectors::Case) -> String {
+    case.value
+        .get("content")
+        .and_then(Value::as_str)
+        .unwrap_or("*\n")
+        .to_owned()
+}
+
+/// A folder that a tool owns holds an untracked ignore file that ignores the whole folder,
+/// and no tracked file. It never counts: when it appears after start, when its files change
+/// after start, and the reply names it once. A tracked ignore file keeps the strict rule.
+fn tool_owned_case(case: &adlc_conformance::vectors::Case) {
+    let r = Run::new("signals-tool-owned");
+    std::fs::write(r.repo.join("README.md"), "Base docs\n").unwrap();
+    r.commit_all();
+    let kind = case.str("kind");
+    let expect = case.get("expect");
+    let notice_includes = |reply: &Value| {
+        let wanted = expect["noticeIncludes"].as_str().unwrap();
+        assert!(
+            reply["notice"]
+                .as_str()
+                .is_some_and(|notice| notice.contains(wanted)),
+            "{}: {reply}",
+            case.at()
+        );
+    };
+    if kind != "tool-owned-new" {
+        let ignore = r.repo.join(case.str("before"));
+        std::fs::create_dir_all(ignore.parent().unwrap()).unwrap();
+        std::fs::write(&ignore, ignore_content(case)).unwrap();
+        std::fs::write(ignore.parent().unwrap().join("seed"), "seed\n").unwrap();
+        if kind == "tool-owned-tracked" {
+            signing_fixture::git(&r.repo, &["add", "--force", case.str("before")]);
+            signing_fixture::git(
+                &r.repo,
+                &["commit", "--quiet", "--no-gpg-sign", "-m", "Tracked ignore"],
+            );
+        }
+    }
+    let started = r.call(&["start", "Edit README.md"]);
+    assert_eq!(started["ok"], true, "{}: {started}", case.at());
+    if kind == "tool-owned-before" {
+        notice_includes(&started);
+    }
+    std::fs::write(r.repo.join("README.md"), "Edited docs\n").unwrap();
+    r.commit_all();
+    match kind {
+        "tool-owned-new" => {
+            let ignore = r.repo.join(case.str("after"));
+            std::fs::create_dir_all(ignore.parent().unwrap()).unwrap();
+            std::fs::write(&ignore, ignore_content(case)).unwrap();
+            std::fs::write(ignore.parent().unwrap().join("h"), "synthetic hook\n").unwrap();
+        }
+        "tool-owned-before" => {
+            let folder = r.repo.join(case.str("before"));
+            let folder = folder.parent().unwrap();
+            std::fs::write(folder.join("seed"), "changed\n").unwrap();
+            let after = r.repo.join(case.str("after"));
+            std::fs::create_dir_all(after.parent().unwrap()).unwrap();
+            std::fs::write(after, "{}\n").unwrap();
+        }
+        _ => {
+            let ignore = r.repo.join(case.str("before"));
+            std::fs::write(&ignore, format!("{}# edited\n", ignore_content(case))).unwrap();
+        }
+    }
+    let done = r.call(&["done"]);
+    if kind == "tool-owned-tracked" {
+        assert_eq!(
+            done["refusal"]["code"],
+            expect["code"],
+            "{}: {done}",
+            case.at()
+        );
+        assert!(
+            done["refusal"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(expect["messageIncludes"].as_str().unwrap()),
+            "{}: {done}",
+            case.at()
+        );
+        return;
+    }
+    assert_eq!(done["ok"], true, "{}: {done}", case.at());
+    if kind == "tool-owned-new" {
+        notice_includes(&done);
+    }
 }
 
 /// A tool writes a self-ignoring ignore file after start, as a hook manager does during a
@@ -724,15 +822,28 @@ fn new_ignore_file_case(case: &adlc_conformance::vectors::Case) {
     std::fs::write(r.repo.join("README.md"), "Base docs\n").unwrap();
     r.commit_all();
     std::fs::write(r.repo.join(".git/info/exclude"), case.str("initial")).unwrap();
+    let ignore = r.repo.join(case.str("after"));
+    let folder = ignore.parent().unwrap();
+    // A tracked file in the folder means that no tool owns it.
+    if let Some(tracked) = case.value.get("tracked").and_then(Value::as_str) {
+        let tracked = r.repo.join(tracked);
+        std::fs::create_dir_all(tracked.parent().unwrap()).unwrap();
+        std::fs::write(tracked, "tracked\n").unwrap();
+        r.commit_all();
+    }
     let started = r.call(&["start", "Edit README.md"]);
     assert_eq!(started["ok"], true, "{}: {started}", case.at());
     std::fs::write(r.repo.join("README.md"), "Edited docs\n").unwrap();
     r.commit_all();
-    let ignore = r.repo.join(case.str("after"));
-    let folder = ignore.parent().unwrap();
-    std::fs::create_dir_all(folder).unwrap();
-    std::fs::write(&ignore, "*\n").unwrap();
-    std::fs::write(folder.join("hook"), "synthetic hook\n").unwrap();
+    let hook = folder.join(
+        case.value
+            .get("hidden")
+            .and_then(Value::as_str)
+            .unwrap_or("hook"),
+    );
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&ignore, ignore_content(case)).unwrap();
+    std::fs::write(&hook, "synthetic hook\n").unwrap();
     let expect = case.get("expect");
     let done = r.call(&["done"]);
     assert_eq!(
@@ -751,11 +862,7 @@ fn new_ignore_file_case(case: &adlc_conformance::vectors::Case) {
             case.at()
         );
     }
-    assert!(
-        ignore.is_file() && folder.join("hook").is_file(),
-        "{}",
-        case.at()
-    );
+    assert!(ignore.is_file() && hook.is_file(), "{}", case.at());
     if let Some(answer) = case.value.get("answer").and_then(Value::as_str) {
         let next = done["refusal"]["next"].as_str().unwrap();
         let id = next

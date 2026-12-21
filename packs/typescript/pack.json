@@ -109,7 +109,10 @@
     "missing": ["Cannot find module"],
     "fix": "Install the development dependencies of the package that needs the tools (for example, run npm ci in its folder).",
     "packageFile": "package.json",
-    "dependencies": "node_modules"
+    "dependencies": "node_modules",
+    "bins": [
+      { "tool": "node_modules/typescript/bin/tsc", "manifest": "node_modules/typescript/package.json", "name": "tsc" }
+    ]
   },
   "versionChecks": [
     {

@@ -1414,9 +1414,18 @@ pub const SPECS: &[Spec] = &[
                     "local-nested-run-file",
                     "local-nested-unexcluded",
                     "ignore-file-new",
+                    "tool-owned-new",
+                    "tool-owned-before",
+                    "tool-owned-tracked",
                 ]),
             ),
             req("initial", Ty::Str),
+            // `ignore-file-new` and `tool-owned-*`: the bytes of the ignore file (default
+            // `*`), a file in its folder that git tracks before start, and the file in the
+            // folder that the ignore file hides (default `hook`).
+            opt("content", Ty::Str),
+            opt("tracked", Ty::NonEmptyStr),
+            opt("hidden", Ty::NonEmptyStr),
             // Local kinds: `initial` is `.git/info/exclude`, `before` exists at start
             // and `after` is written after start. `ignore-file-new`: `after` is a
             // self-ignoring ignore file that a tool writes after start.
@@ -1438,6 +1447,28 @@ pub const SPECS: &[Spec] = &[
             Some("local-accept" | "local-nested-accept") => check_fields(
                 &v["expect"],
                 &[req("noticeIncludes", Ty::NonEmptyStr)],
+                "expect",
+            ),
+            Some("tool-owned-new") if v["after"].is_null() => {
+                Err("tool-owned-new vectors need after".into())
+            }
+            Some("tool-owned-before") if v["before"].is_null() || v["after"].is_null() => {
+                Err("tool-owned-before vectors need before and after".into())
+            }
+            Some("tool-owned-new" | "tool-owned-before") => check_fields(
+                &v["expect"],
+                &[req("noticeIncludes", Ty::NonEmptyStr)],
+                "expect",
+            ),
+            Some("tool-owned-tracked") if v["before"].is_null() => {
+                Err("tool-owned-tracked vectors need before".into())
+            }
+            Some("tool-owned-tracked") => check_fields(
+                &v["expect"],
+                &[
+                    req("code", Ty::NonEmptyStr),
+                    req("messageIncludes", Ty::NonEmptyStr),
+                ],
                 "expect",
             ),
             Some("ignore-file-new") if v["after"].is_null() => {

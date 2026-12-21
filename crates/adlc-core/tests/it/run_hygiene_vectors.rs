@@ -573,9 +573,12 @@ fn issue_repository_vectors_execute_through_serve() {
 #[test]
 fn start_ignore_vectors_execute_through_serve() {
     for case in cases("planning/start-ignore.jsonl") {
-        // The local-exclude and new-ignore-file kinds need a signal-driven table; signals.rs
+        // The local-exclude, new-ignore-file and tool-owned kinds need a signal-driven table; signals.rs
         // runs them.
-        if case.str("kind").starts_with("local-") || case.str("kind") == "ignore-file-new" {
+        if case.str("kind").starts_with("local-")
+            || case.str("kind").starts_with("tool-owned-")
+            || case.str("kind") == "ignore-file-new"
+        {
             continue;
         }
         if case.str("kind") == "symlink" && !cfg!(unix) {

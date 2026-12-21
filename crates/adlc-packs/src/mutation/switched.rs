@@ -1408,6 +1408,9 @@ fn stages(
                 unavailable(record, "the check words of the switch form are not plain.");
                 return Ok(Some(Stages::Done));
             };
+            // A tool that the package installs under another file name runs from that file
+            // (contract §11, "Tool setup").
+            let syntax = crate::setup::resolved(&layout.copy, pack, syntax);
             let check = format!("{syntax} {}", extra.join(" "));
             loop {
                 let checks = record["checks"].as_u64().unwrap_or(0);

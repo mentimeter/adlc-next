@@ -1702,6 +1702,15 @@ impl Engine {
                 .map_or_else(|| notice.clone(), |existing| format!("{existing} {notice}"));
             reply["notice"] = json!(combined);
         }
+        // Name the tool-owned folders that the clean check of start dropped.
+        if let Ok(reply) = &mut result
+            && let Some(notice) = crate::tool_ignore::take_notice(repo)
+        {
+            let combined = reply["notice"]
+                .as_str()
+                .map_or_else(|| notice.clone(), |existing| format!("{existing} {notice}"));
+            reply["notice"] = json!(combined);
+        }
         result.map_err(report_repair)
     }
 }
