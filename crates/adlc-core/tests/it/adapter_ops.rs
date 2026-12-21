@@ -1671,10 +1671,13 @@ fn command_text_with_arguments_starts_a_run() {
     let r = ask(&e, "s-1", "command", json!({"arguments": text}));
     assert_eq!(r["ok"], true, "{r}");
     let text_out = r["text"].as_str().unwrap();
-    assert!(
-        text_out.contains(text) && text_out.contains("adlc_next") && text_out.contains("start"),
+    // The request, unchanged, then one call line: no settings list and no context hint.
+    assert_eq!(
+        text_out,
+        format!("{text}\n\nCall adlc_next with action start and the request above."),
         "{r}"
     );
+    assert_eq!(adlc_core::engine::adapter::command_text(text), text_out);
     for command in ["settings", "bug-report"] {
         let reply = ask(&e, "s-1", "command", json!({"arguments":command}));
         let text = reply["text"].as_str().unwrap();

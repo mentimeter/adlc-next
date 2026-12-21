@@ -13,9 +13,6 @@ use std::path::Path;
 pub(crate) const FIELD: &str = "context";
 pub(crate) const FILE: &str = "context.md";
 
-/// The adapter instruction that asks for a context when the chat agreed a plan.
-pub(crate) const HINT: &str = "If the chat before this request agreed a plan or decisions, always pass context, even with a request such as go: your own summary of the agreed outcome, each decision with the owner's own answer, constraints, links and open questions. Under a Decisions: line, write each agreed choice as `- D1 <question> Owner: <answer>`, also those of a ticket that the chat read. Never change the request to hold it.";
-
 /// The hint on every start with no request: the command text, the `no-run` next action and
 /// the adapters' `context` field. The OpenCode adapter holds the same sentence.
 macro_rules! retroactive_hint {

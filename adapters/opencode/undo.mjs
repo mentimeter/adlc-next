@@ -687,12 +687,18 @@ function agentTool(ctx, { ask, checking, cancelled, look, calls, undo, titles, t
         diagram: { ...text(), enum: ["off", "complex", "most", "every"] },
         // A fresh session after a long chat. The core decides.
         handoff: text(), longChat: { ...text(), enum: ["fresh-session"] },
-        // Settings that the owner asks for in their own words, for this run only. The core's /adlc-next text lists them.
+        // Settings that the owner asks for in their own words, for this run only. The list is the core's list of run settings;
+        // a core test fails when a key or a value is missing here.
         overrides: {
           type: "array",
           items: { type: "object", properties: { key: text(), value: text(), quote: text() }, required: ["key", "value", "quote"], additionalProperties: false },
-          description: "Only for start and next: each setting that the owner's own words ask to change for this run, as the /adlc-next text "
-            + "lists them, with quote their exact words. Do not ask the owner to confirm; post the settingsChanged lines of the reply. "
+          description: "Only for start and next: each setting that the owner's own words ask to change for this run, as a list of {key, value, quote}, "
+            + "with quote their exact words. Do not ask the owner to confirm; post the settingsChanged lines of the reply. "
+            + "Settings: pullRequest.hold (true, false); pullRequest.draft (true, false); pullRequest.issueComment (true, false); "
+            + "pullRequest.description (ask, update, keep); pullRequest.artifacts (off, complex, most, every); "
+            + "questions.level (default, close-calls, every-choice); planReview.diagram (off, complex, most, every); "
+            + "planReview.team (true); review.autofix (high, medium, low); notify.waiting (true, false). "
+            + "Value normal returns a setting to the value without the run's change. "
             + "On a finished run whose pull request is on hold, pullRequest.hold false with next releases the hold: the run reopens at the pull-request step only.",
         },
         // The owner's words for a model, by work role. The core matches them; the agent does not pick an id.
@@ -707,7 +713,9 @@ function agentTool(ctx, { ask, checking, cancelled, look, calls, undo, titles, t
         context: {
           ...text(),
           description: "Only for start: your own summary of what the chat agreed before this run, kept apart from the request. "
-            + "When the chat before this command agreed what the work is for, pass context. Write only what the chat agreed, never what the commits or the diff say. Its first paragraph says what the work is for, in at most two sentences; decisions, constraints and links follow.",
+            + "When the chat before this command agreed what the work is for, pass context. Write only what the chat agreed, never what the commits or the diff say. Its first paragraph says what the work is for, in at most two sentences; decisions, constraints and links follow. "
+            + "Under a Decisions: line, write each agreed choice as `- D1 <question> Owner: <answer>`, also those of a ticket that the chat read. "
+            + "Pass it even with a request such as go. Never change the request to hold it.",
         },
       },
       required: ["action"],

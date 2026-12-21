@@ -355,6 +355,62 @@ fn command_request_is_saved(name: &str, args: Value) {
     }
 }
 
+/// The run settings that an `overrides` description lists, each with its values: the text between
+/// `Settings: ` and the first `. ` after it, as `key (value, value); key (value)`.
+fn listed_settings(description: &str) -> Vec<(String, Vec<String>)> {
+    let list = description
+        .split_once("Settings: ")
+        .and_then(|(_, rest)| rest.split_once(". "))
+        .unwrap_or_else(|| panic!("no settings list: {description}"))
+        .0;
+    list.split("; ")
+        .map(|entry| {
+            let (key, values) = entry
+                .split_once(" (")
+                .and_then(|(key, values)| Some((key, values.strip_suffix(')')?)))
+                .unwrap_or_else(|| panic!("not `key (values)`: {entry}"));
+            (
+                key.to_owned(),
+                values.split(", ").map(str::to_owned).collect(),
+            )
+        })
+        .collect()
+}
+
+/// The settings that the core lists for one run, each with its values, from the schema that the
+/// Claude Code server shows.
+fn core_run_settings() -> Vec<(String, Vec<String>)> {
+    let tool = adlc_core::claude_mcp::tool();
+    listed_settings(
+        tool[adlc_core::claude_mcp::INPUT_SCHEMA]["properties"]["overrides"]["description"]
+            .as_str()
+            .unwrap(),
+    )
+}
+
+#[test]
+fn opencode_overrides_list_every_run_setting() {
+    let settings = core_run_settings();
+    assert!(
+        settings.len() > 1 && settings.iter().any(|(key, _)| key == "pullRequest.hold"),
+        "{settings:?}"
+    );
+    let repo = scratch_repo("shim-overrides");
+    let Some(replies) = drive(
+        "overrides",
+        Path::new(BIN),
+        &repo,
+        &[json!({"kind":"tool-schema"})],
+    ) else {
+        return;
+    };
+    let shown = replies[0]["properties"]["overrides"]["description"]
+        .as_str()
+        .unwrap();
+    // The OpenCode list holds exactly the core's keys, each with exactly its values.
+    assert_eq!(listed_settings(shown), settings, "{shown}");
+}
+
 #[test]
 fn opencode_resume_clears_only_its_sessions_pending_request() {
     let request = "  Export rows.\nKeep every column.\n";

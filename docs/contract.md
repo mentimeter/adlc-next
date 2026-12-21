@@ -9943,10 +9943,18 @@ Rules for a hand-off from a branch with an open run:
   refusal is the reply.
 - In OpenChamber, when the move fails, the agent calls `start` here with `params.worktreeMoveFailed: true`. That
   `start` creates a managed worktree. Its text tells the agent to call OpenChamber's `session.create` in the worktree
-  and send the start text after the line `Prompt for the new session:` as the first message. When the agent cannot
-  create the session, it gives the owner the open command.
-- A `start` hand-off keeps the call's `artifacts`, `diagram` and `context`. The text gives them as one JSON object on
-  the line before the request, word for word. Secrets are removed from `context`.
+  and send the message after the line `Message:` as the first message. When the agent cannot create the session, it
+  gives the owner the open command.
+- The message for the new session starts with the request, word for word. Then come a blank line, a line `---`, the
+  setup lines of a fresh start, if any, and the call line `Call adlc_next with action start. The request is all the
+  text above the last line ---, word for word.` The request is the text above the last line that is exactly `---`, so a
+  `---` line inside the request stays part of it. The files of a hand-off, if any, are part of the request (below).
+  A text for the agent ends with `Message:`, a blank line and the message, and its steps say to act on the message
+  after the line `Message:`. A text with no request ends with "Ask the owner for the next request." and has no
+  message. A Claude Code text ends with a command or a message for the owner.
+- A `start` hand-off keeps the call's `artifacts`, `diagram`, `models`, `overrides`, `set` and `context`. The call
+  line gives them after its own words, as `Pass these fields to that start too, exactly as this JSON gives them:` and
+  one JSON object, word for word. Secrets are removed from `context`. A Claude Code text carries no fields.
 - A `start` with a `startMessage` hands off too. The hand-off comes before Undo: an Undo of the starting message
   during the move or before the new session starts may not stop the new run.
 
@@ -9971,9 +9979,9 @@ worktree is a fresh checkout, so it does not hold them. The core copies them, be
 - The reply has `attachments`: `folder`, `folderError`, `copied` (`from` and `path` of each copy) and `notCopied`
   (`path` and `reason` of each file named but not copied).
 - The hand-off text names the folder. It tells the agent to save content that the owner pasted into the chat with no
-  file, such as an image, in that folder first, and to add its path at the end of the request. A write there passes
-  the guard, as any write outside the repository does (§8). It also tells the agent to tell the owner which files were
-  not copied.
+  file, such as an image, in that folder first, and to add its path at the end of the request, above the last line
+  `---` if the message has one. A write there passes the guard, as any write outside the repository does (§8). It
+  also tells the agent to tell the owner which files were not copied.
 - Nothing here stops the hand-off: a folder that cannot be made, or a copy that fails, is named in `attachments` and in
   the text. When the hand-off itself refuses, the core removes the hand-off folder.
 
@@ -10100,7 +10108,8 @@ The core never takes or removes a worktree that is not idle. It removes idle wor
 request, it asks the owner for the next request after the move. It does not tell the owner about the move. A hand-off
 reply has no `request`, so the adapter clears the session's saved text. It holds:
 
-- `text`: the agent's instruction. It ends with the request if there is one, or with `command` under Claude Code.
+- `text`: the agent's instruction. It ends with the message for the new session if there is a request (§7.1, "New work
+  in a worktree"), or with `command` under Claude Code.
 - `worktree`: an object with `path`, `reused`, `base` (the commit), `branch`, `command` and `move`. `branch` is the
   carried branch, or null for new work.
 
@@ -17159,8 +17168,12 @@ may describe the operation that just ended.
 - The adapter saves `request` per session, with a new request id for each `command` reply. It puts that text in the
   next `start` request, even when the agent omits the field. It keeps the agent's `context` field as it is (§7.2,
   "The start context").
-- The text of the reply tells the agent to pass `context` when the chat before the command agreed a plan or
-  decisions.
+- With a request, the text of the reply is the request, unchanged, a blank line and one call line: `Call adlc_next with
+  action start and the request above.` It has no list of settings and no hint about `context`. The `adlc_next` tool's
+  field descriptions hold them: the `context` description asks the agent to pass `context` when the chat before the
+  command agreed a plan or decisions, even with a request such as `go`, and never to change the request to hold it.
+  The texts for an empty argument, for `--handoff` and for retroactive mode give the call and nothing about the
+  packets.
 - A `command` reply without `request` clears the session's saved text.
 - A successful `start` or a `run-open` refusal uses up the saved text that the `start` carried. Any other refused
   `start` keeps it for a retry.
@@ -27367,8 +27380,9 @@ The owner can change some personal settings for one run in their own words, for 
 pull request". The change lasts for the run, through feedback rounds and reopens. It never writes the settings file.
 
 - Over the adapter, the `overrides` field of `start` or `next` holds a list of `{key, value, quote}`, at most 20.
-  `quote` holds the owner's words that ask for the change, at most 500 characters. The `/adlc-next` text lists the
-  keys and values, and tells the agent not to ask the owner to confirm.
+  `quote` holds the owner's words that ask for the change, at most 500 characters. The description of the `overrides`
+  field lists each key with its values, and tells the agent not to ask the owner to confirm. The `/adlc-next` text
+  does not list them.
 - On the command line, `start --set <key>=<value>` and `next --set <key>=<value>` change one key. A value without
   `=` prints a warning and is skipped. A later value of a key replaces the earlier one.
 - Settings are best effort and never stop a run. A field or an entry that the core cannot read is dropped: a field
