@@ -8167,6 +8167,9 @@ the later shots and names their evidence links instead. A run where every shot i
 
 A run can also publish `adlc-code-tour` (see "`pull-request`: architecture tour").
 
+A run with a `measure` statement for a practice that has `measure.report` also publishes that report, at every level
+(§11.2, "The measurement report"). A refused publish puts the report in the description instead.
+
 The core publishes each artifact with `PUT /repos/<repo>/pulls/<number>/artifacts/<name>`, type `embedded_html`:
 
 - At `pull-request`, after the pull request check passes, tied to the certified commit. Each certified head publishes
@@ -8238,6 +8241,7 @@ Each other artifact has one **link line**:
 |---|---|
 | `adlc-code-tour` | `- 🗺️ [Visual code tour](<url>).` |
 | `adlc-visual-diff` | `- 🖼️ [Visual diff](<url>).` |
+| A measurement report | `- 📏 [<artifact>](<url>).` where `<artifact>` is `measure.report.artifact` (§11.2, "The measurement report"). |
 
 The core puts the line in the first place that applies, and changes no other line:
 
@@ -27547,9 +27551,34 @@ verdict").
 | `base` | `overlay` (default) or `none`. With `none` only the head side runs. |
 | `groupBy`, `thresholds`, `trials` | As in "Measurement results and verdict". `thresholds` needs one limit. |
 | `timeoutSeconds` | The time limit of one command run, from 60 to 3600. The default is 600. |
+| `report` | `{artifact, heading}`. The pull request artifact and the description section of the measurement report (see "The measurement report"). `artifact` is 1 to 60 characters: lowercase letters, digits and `-`, starting with a letter. It is not `adlc-run-report`, `adlc-visual-diff` or `adlc-code-tour`. `heading` is 1 to 80 characters on one line. It does not start with `#` or `ADLC`. Both keys are required. |
 | `at` | Only `after-review`, which is the default. |
 
-An unknown key, and `gate`, `report` and `mode`, refuse the pack. A `targets` entry with `judge` refuses it too.
+An unknown key, and `gate` and `mode`, refuse the pack. A `targets` entry with `judge` refuses it too.
+
+#### The measurement report
+
+A practice whose `measure` has `report` gets a report page on each run that has a `measure` statement for it. The
+core renders the page from the stored `adlc.measure/1` record of the latest such statement. No model writes any part
+of it. The page has:
+
+- the verdict, and the reason when the measurement did not run or did not finish;
+- one row for each group, added target and check of the record: the base counts, the head counts, the difference in
+  points, and the result with its limit. A group that the record marks `tooSmall` reads `reported, not decided`;
+- the trials, the targets, the cost that the command reported (shown, never a limit) and a link to the plan of the run.
+
+The core publishes the page as the pull request artifact `report.artifact` (§6, "`pull-request`: artifacts"), at every
+artifacts level, `off` included. A run in eval mode publishes nothing. A run with no `measure` statement for the
+practice publishes nothing.
+
+When the host refuses the artifact, the core writes the section `## <report.heading>` into the footer block of the
+description, before the ADLC block. It holds the verdict line and the same table, cut at 40 rows. The page stays in the
+run folder. A later publish that the host accepts removes the section. The core escapes every value that a command
+wrote, so a cell holds no markup and no Markdown link.
+
+The tests are in
+[measure_report.rs](../crates/adlc-core/src/pull_request_step/measure_report.rs) and
+[pull_request_step.rs](../crates/adlc-core/src/pull_request_step.rs).
 
 #### The `measure` step
 

@@ -640,6 +640,7 @@ mod tests {
                 .unwrap(),
                 targets: vec![],
                 timeout_seconds: 60,
+                report: None,
             },
         };
         let one = super::question_id(&measured("a-b", "c"));

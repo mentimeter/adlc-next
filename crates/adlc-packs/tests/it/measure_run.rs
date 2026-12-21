@@ -28,6 +28,7 @@ fn measure(rules: Value, timeout_seconds: u64, paths: &[&str]) -> Measure {
             run: vec!["area:a".into()],
         }],
         timeout_seconds,
+        report: None,
     }
 }
 

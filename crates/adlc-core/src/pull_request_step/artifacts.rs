@@ -423,13 +423,18 @@ pub(crate) fn publish(
 
 /// The start of the description line that links artifact `name`: its emoji and its label.
 /// The run report has none: the ADLC block links it.
-fn link_start(name: &str) -> Option<&'static str> {
+fn link_start(name: &str) -> Option<String> {
     match name {
-        super::tour::NAME => Some("- 🗺️ [Visual code tour]("),
-        super::visual_report::NAME => Some("- 🖼️ [Visual diff]("),
-        _ => None,
+        super::tour::NAME => Some("- 🗺️ [Visual code tour](".into()),
+        super::visual_report::NAME => Some("- 🖼️ [Visual diff](".into()),
+        super::run_report::NAME => None,
+        // A measurement report: its artifact name is the label.
+        name => Some(format!("{MEASURE_LINK}{name}](")),
     }
 }
+
+/// The start of the link line of a measurement report, before its artifact name.
+const MEASURE_LINK: &str = "- 📏 [";
 
 /// The URL of artifact `name` that the run's `pull-request.json` records as published for
 /// `commit`.
@@ -454,7 +459,7 @@ fn link_in_description(
         return Ok(None);
     };
     let body = host.description(number)?;
-    let wanted = with_link(&body, start, &format!("{start}{url})."));
+    let wanted = with_link(&body, &start, &format!("{start}{url})."));
     if wanted == body {
         return Ok(Some(false));
     }
@@ -472,13 +477,13 @@ pub(crate) fn with_link(body: &str, start: &str, line: &str) -> String {
         lines[at] = line;
         return lines.join(newline);
     }
-    let starts: Vec<&str> = [super::tour::NAME, super::visual_report::NAME]
+    let starts: Vec<String> = [super::tour::NAME, super::visual_report::NAME]
         .into_iter()
         .filter_map(link_start)
         .collect();
-    let other = lines
-        .iter()
-        .rposition(|text| starts.iter().any(|start| text.starts_with(start)));
+    let other = lines.iter().rposition(|text| {
+        text.starts_with(MEASURE_LINK) || starts.iter().any(|start| text.starts_with(start))
+    });
     if let Some(at) = other {
         lines.insert(at + 1, line);
         return lines.join(newline);
@@ -525,20 +530,45 @@ fn pages(
     run: &str,
     level: ArtifactsLevel,
     commit: &str,
-) -> Vec<(&'static str, String)> {
+) -> Vec<(String, String)> {
     let mut report = super::run_report::Report::read(top, dir, run, commit);
     report.detail = wants_run_report(level, &report);
-    let mut pages = vec![(super::run_report::NAME, report.render())];
+    let mut pages = vec![(super::run_report::NAME.to_owned(), report.render())];
+    // A measurement report goes out at every level, `off` too: the pack asked for it.
+    let measured = super::measure_report::read(top, dir, run, commit)
+        .into_iter()
+        .map(|page| (page.artifact.clone(), page.render()));
     if level == ArtifactsLevel::Off {
+        pages.extend(measured);
         return pages;
     }
     if let Some(page) = super::visual_report::VisualPage::read(top, dir, run) {
-        pages.push((super::visual_report::NAME, page.render()));
+        pages.push((super::visual_report::NAME.to_owned(), page.render()));
     }
     if let Some(html) = super::tour::render_for(top, dir, commit) {
-        pages.push((super::tour::NAME, html));
+        pages.push((super::tour::NAME.to_owned(), html));
     }
+    pages.extend(measured);
     pages
+}
+
+/// The artifact names that the run's `pull-request.json` records as not published for `commit`.
+pub(crate) fn refused_names(dir: &Path, commit: &str) -> Vec<String> {
+    names_not_published(
+        &recorded(dir)
+            .into_iter()
+            .filter(|record| record["commit"] == commit)
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// The names of the `records` that the host did not publish.
+pub(crate) fn names_not_published(records: &[Value]) -> Vec<String> {
+    records
+        .iter()
+        .filter(|record| record["status"] != "published")
+        .filter_map(|record| record["name"].as_str().map(str::to_owned))
+        .collect()
 }
 
 /// Publish the pages of the run in `dir` at `commit` on pull request `pull` (see [`pages`]).
@@ -553,7 +583,7 @@ pub(crate) fn publish_all(
 ) -> Vec<Value> {
     pages(top, dir, run, level, commit)
         .into_iter()
-        .map(|(name, html)| publish(dir, host, pull, name, &html, Some(commit)))
+        .map(|(name, html)| publish(dir, host, pull, &name, &html, Some(commit)))
         .collect()
 }
 
@@ -570,7 +600,7 @@ pub(crate) enum Consent<'a> {
 /// The question before the description changes.
 fn description_question(number: u64) -> String {
     format!(
-        "Rewrite the ADLC block in the description of pull request #{number} so it links the run report? [y/N] "
+        "Rewrite the footer block in the description of pull request #{number} so it matches the run report and the measurement reports? [y/N] "
     )
 }
 
@@ -633,13 +663,22 @@ pub(crate) fn rebuild(
             (number, &url),
             &commit,
         );
-        if let Some(at) = records
+        let at = records
             .iter()
-            .position(|r| r["name"] == super::run_report::NAME && r["url"].is_string())
-        {
-            let link = records[at]["url"].as_str().unwrap_or_default().to_owned();
+            .position(|r| r["name"] == super::run_report::NAME && r["url"].is_string());
+        let link = at.and_then(|at| records[at]["url"].as_str().map(str::to_owned));
+        let refused = names_not_published(&records);
+        if let Some(at) = at.or_else(|| (!refused.is_empty()).then_some(0)) {
             let (status, reason) = link_report(
-                &repo.top, &dir, &run.run, &host, number, &commit, &link, consent,
+                &repo.top,
+                &dir,
+                &run.run,
+                &host,
+                number,
+                &commit,
+                link.as_deref(),
+                &refused,
+                consent,
             );
             records[at]["descriptionLink"] = json!(status);
             if let Some(reason) = reason {
@@ -724,7 +763,8 @@ fn link_report(
     host: &dyn PullRequests,
     number: u64,
     commit: &str,
-    link: &str,
+    link: Option<&str>,
+    refused: &[String],
     consent: Consent,
 ) -> (&'static str, Option<String>) {
     let wanted = host.description(number).and_then(|body| {
@@ -737,7 +777,8 @@ fn link_report(
             &body,
             false,
             &checks,
-            Some(link),
+            link,
+            refused,
         )?;
         Ok((!super::follow_ups::same_body(&wanted, &body)).then_some(wanted))
     });
@@ -1171,7 +1212,8 @@ mod tests {
                 &host,
                 7,
                 &"a".repeat(40),
-                link,
+                Some(link),
+                &[],
                 Consent::Ask(&mut ask),
             );
             assert_eq!(got, (status, None), "{answer}");

@@ -138,7 +138,21 @@ pub struct Measure {
     pub rules: adlc_evidence::measure::Rules,
     pub targets: Vec<TargetEntry>,
     pub timeout_seconds: u64,
+    /// The pull request artifact and description section for the report, when the pack names one.
+    pub report: Option<Report>,
 }
+
+/// `measure.report`: where the core publishes the measurement report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Report {
+    /// The artifact name.
+    pub artifact: String,
+    /// The heading of the description section that holds the report when publishing fails.
+    pub heading: String,
+}
+
+/// The artifact names that the core uses itself. A report never takes one of them.
+pub const RESERVED_ARTIFACTS: &[&str] = &["adlc-run-report", "adlc-visual-diff", "adlc-code-tour"];
 
 /// The time limit of one measurement command run, when the pack names none.
 pub const MEASURE_TIMEOUT_SECONDS: u64 = 600;
@@ -553,7 +567,7 @@ fn parse_measure(id: &str, value: &Value) -> Result<Measure, String> {
     let object = value
         .as_object()
         .ok_or_else(|| format!("Practice `{id}` measure must be an object."))?;
-    for key in ["gate", "report", "mode", "plan"] {
+    for key in ["gate", "mode", "plan"] {
         if object.contains_key(key) {
             return Err(later(id, &format!("measure.{key}")));
         }
@@ -569,6 +583,7 @@ fn parse_measure(id: &str, value: &Value) -> Result<Measure, String> {
             "thresholds",
             "trials",
             "timeoutSeconds",
+            "report",
         ],
         &format!("practices[{id}].measure."),
     )?;
@@ -649,11 +664,66 @@ fn parse_measure(id: &str, value: &Value) -> Result<Measure, String> {
                 )
             })?,
     };
+    let report = object
+        .get("report")
+        .map(|value| parse_report(id, value))
+        .transpose()?;
     Ok(Measure {
         command,
         rules,
         targets,
         timeout_seconds,
+        report,
+    })
+}
+
+fn parse_report(id: &str, value: &Value) -> Result<Report, String> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| format!("Practice `{id}` measure.report must be an object."))?;
+    only_keys(
+        object,
+        &["artifact", "heading"],
+        &format!("practices[{id}].measure.report."),
+    )?;
+    let artifact = object
+        .get("artifact")
+        .and_then(Value::as_str)
+        .filter(|name| {
+            (1..=60).contains(&name.len())
+                && name.starts_with(|c: char| c.is_ascii_lowercase())
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        })
+        .ok_or_else(|| {
+            format!(
+                "Practice `{id}` measure.report.artifact must be 1 to 60 characters: lowercase letters, digits and `-`, starting with a letter."
+            )
+        })?;
+    if RESERVED_ARTIFACTS.contains(&artifact) {
+        return Err(format!(
+            "Practice `{id}` measure.report.artifact `{artifact}` is a name that the core uses for its own page. Choose another name."
+        ));
+    }
+    let heading = object
+        .get("heading")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| {
+            (1..=80).contains(&text.chars().count())
+                && !text.starts_with('#')
+                && !text.chars().any(char::is_control)
+                && !text.to_ascii_lowercase().starts_with("adlc")
+        })
+        .ok_or_else(|| {
+            format!(
+                "Practice `{id}` measure.report.heading must be 1 to 80 characters on one line. It must not start with `#` or `ADLC`."
+            )
+        })?;
+    Ok(Report {
+        artifact: artifact.to_owned(),
+        heading: heading.to_owned(),
     })
 }
 

@@ -1827,6 +1827,7 @@ mod tests {
                 false,
                 &[],
                 None,
+                &[],
             )
             .unwrap();
             assert!(!summary.contains(" · Size:"), "{saved:?}");

@@ -576,7 +576,9 @@ fn join_footer(sections: &str, block: &str) -> String {
 /// Add the core's footer without changing the author's text or exceeding the host's limit.
 /// `checks` are the Appendix checks that the owner decides on (contract §4, "Appendix checks at
 /// build"). `report` is the URL of the published run report for `certified`: with it, the ADLC
-/// block links the report in place of the folded follow-ups.
+/// block links the report in place of the folded follow-ups. `refused` names the artifacts that
+/// the host refused for `certified`: a measurement report among them goes in a core-owned
+/// section of the footer.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn body_with_footer(
     top: &Path,
@@ -587,6 +589,7 @@ pub(crate) fn body_with_footer(
     kept: bool,
     checks: &[crate::build_steps::HeldCheck],
     report: Option<&str>,
+    refused: &[String],
 ) -> Result<String, Refusal> {
     use super::{follow_ups, footer_summary};
     use adlc_review::findings::Severity;
@@ -613,6 +616,13 @@ pub(crate) fn body_with_footer(
     let mutation_off = crate::statements::mutation_off_line(top, dir, run);
     let heavy_load = crate::run_stats::heavy_load(dir);
     let size = super::run_report::current_size(dir);
+    let measured: String =
+        super::measure_report::read(top, dir, run, certified.unwrap_or_default())
+            .iter()
+            .filter(|page| refused.contains(&page.artifact))
+            .map(super::measure_report::Page::section)
+            .collect::<Vec<_>>()
+            .join("\n");
     let with_footer = |compact: Option<(&str, &BTreeMap<String, footer_summary::Shortened>)>,
                        checks: &[crate::build_steps::HeldCheck]| {
         let sections = follow_ups::sections(top, &groups, checks, certified, compact, report);
@@ -626,7 +636,14 @@ pub(crate) fn body_with_footer(
             heavy_load,
             size,
         );
-        follow_ups::apply(author, &join_footer(&sections, &block))
+        let shown = if measured.is_empty() {
+            sections
+        } else if sections.is_empty() {
+            measured.clone()
+        } else {
+            format!("{sections}\n{measured}")
+        };
+        follow_ups::apply(author, &join_footer(&shown, &block))
     };
     let full = with_footer(None, checks);
     if full.len() <= MAX_DESCRIPTION_BYTES {
@@ -741,6 +758,11 @@ pub(crate) fn save_description(
         .certified
         .as_deref()
         .and_then(|commit| super::artifacts::published_url(dir, super::run_report::NAME, commit));
+    let refused = facts
+        .certified
+        .as_deref()
+        .map(|commit| super::artifacts::refused_names(dir, commit))
+        .unwrap_or_default();
     let full = body_with_footer(
         top,
         dir,
@@ -750,6 +772,7 @@ pub(crate) fn save_description(
         false,
         &checks,
         report.as_deref(),
+        &refused,
     )?;
     let mut report = body::check(&full, &facts.rules());
     if let Some(problem) = body::core_sections_problem(text) {
