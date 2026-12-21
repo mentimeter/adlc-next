@@ -131,7 +131,11 @@ fn rust_related_contract_matches_the_rust_pack() {
             "args":["tree","-q","-i","{package}","-e","normal,build,dev","--prefix","none","-f","{p}"],
             "each":["-p","{package}"],
             "programPaths":["src/main.rs","src/bin","examples"],
-            "programTables":["[[bin]]","[[example]]"]
+            "programTables":["[[bin]]","[[example]]"],
+            "buildFiles":[
+                "**/Cargo.toml","**/Cargo.lock","**/rust-toolchain","**/rust-toolchain.toml",
+                "**/.cargo/**"
+            ]
         })
     );
 }

@@ -336,6 +336,25 @@ fn plan_file(
     program: usize,
     script: Option<(&manifest::RelatedForm, &[String])>,
 ) -> Result<Planned, Why> {
+    plan_subject(top, pack, Subject::File(file), words, program, script)
+}
+
+/// What a related plan is for: a file, or a package by its name.
+#[derive(Clone, Copy)]
+enum Subject<'a> {
+    File(&'a str),
+    Package(&'a str),
+}
+
+/// [`plan_file`] for `subject`. A package subject needs a form with a package.
+fn plan_subject(
+    top: &Path,
+    pack: &Pack,
+    subject: Subject<'_>,
+    words: &[Word],
+    program: usize,
+    script: Option<(&manifest::RelatedForm, &[String])>,
+) -> Result<Planned, Why> {
     let (start, rule, bound, mut trailing) = form(pack, &words[program..]).ok_or(NO_FORM)?;
     let manager = program_name(&words[program].text);
     let dir = match bound {
@@ -381,12 +400,18 @@ fn plan_file(
     let keep = literals(&trailing.keep)?;
     let all = literals(&trailing.all)?;
     let (placeholder, value) = if let Some(package) = &rule.package {
+        let name = match subject {
+            Subject::File(file) => package_name(top, file, package),
+            Subject::Package(name) => plain_name(name).then(|| name.to_owned()),
+        };
         (
             "{package}",
-            package_name(top, file, package)
-                .ok_or("the core cannot read the package name of the file")?,
+            name.ok_or("the core cannot read the package name of the file")?,
         )
     } else {
+        let Subject::File(file) = subject else {
+            return Err(NO_FORM);
+        };
         let relative = if let Some(dir) = dir {
             scoped_file(top, dir, file).ok_or(OUTSIDE_FOLDER)?
         } else {
@@ -880,16 +905,8 @@ fn tested_dependents(
     deadline: Instant,
     outputs: &mut Outputs,
 ) -> Option<(BTreeSet<String>, bool)> {
-    let mut list = |command: &str| {
-        outputs
-            .entry((command.to_owned(), None))
-            .or_insert_with(|| output_lines(top, command, None, deadline))
-            .clone()
-            .as_ref()
-            .and_then(names)
-    };
-    let roots = list(&found.roots)?;
-    let dependents = list(&found.dependents)?;
+    let roots = listing(top, &found.roots, deadline, outputs)?;
+    let dependents = listing(top, &found.dependents, deadline, outputs)?;
     if !roots.contains(&found.package) || !dependents.contains(&found.package) {
         return None;
     }
@@ -982,11 +999,172 @@ fn with_dependents(
     with_packages(plan, found, &tested)
 }
 
-/// The one command that runs every test of the selected command that can reach the source
-/// `files`: the packages of the files and every tested package that depends on them, or
-/// every tested package when one of those packages builds a program (contract §11.1,
-/// "Related test selection"). Its same-build checks must pass first. Any file or listing
-/// that the core cannot read gives why.
+/// Why a changed file gives no package command because it can change how the packages build.
+const BUILD_FILE: Why = "the file can change how the packages build";
+/// Why a changed file in the folder of the core gives no package command.
+const RUN_FILE: Why = "the file is in the .adlc folder";
+/// Why a changed file that is not a source file gives no package command when the pack does not
+/// name its build files.
+const NO_BUILD_FILES: Why =
+    "the file is no source file of the pack, and the pack names no build files";
+/// Why the core cannot tell which package holds or reads a changed file.
+const UNCLEAR_PACKAGE: Why = "the core cannot read the package that holds or reads the file";
+/// Why a scan for the source files that read a changed file is incomplete.
+const READERS_INCOMPLETE: Why = "the core cannot read every source file that may read the file";
+
+/// The names that a listing prints, run once per call.
+fn listing(
+    top: &Path,
+    command: &str,
+    deadline: Instant,
+    outputs: &mut Outputs,
+) -> Option<BTreeSet<String>> {
+    outputs
+        .entry((command.to_owned(), None))
+        .or_insert_with(|| output_lines(top, command, None, deadline))
+        .clone()
+        .as_ref()
+        .and_then(names)
+}
+
+/// The package whose folder holds `file`: the nearest manifest above it that is not only a
+/// workspace manifest. `None` when no package holds the file. Any unclear case gives why.
+fn holder(top: &Path, file: &str, key: &manifest::PackageKey) -> Result<Option<String>, Why> {
+    // Do not rely on Windows canonical paths to verify the no-symlink rule.
+    if cfg!(windows) {
+        return Err(UNCLEAR_PACKAGE);
+    }
+    let canonical = top.canonicalize().map_err(|_| UNCLEAR_PACKAGE)?;
+    let mut dir = Path::new(file).parent();
+    while let Some(folder) = dir {
+        let path = canonical.join(folder).join(&key.manifest);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() => {
+                let text = fs::read_to_string(&path).map_err(|_| UNCLEAR_PACKAGE)?;
+                // Only a manifest with a workspace table and no line of the package table
+                // holds no package. A line counts without its spaces.
+                let table = &key.table;
+                let starts = [
+                    format!("[{table}]"),
+                    format!("[{table}."),
+                    format!("{table}."),
+                    format!("{table}="),
+                ];
+                let lines: Vec<String> = text
+                    .lines()
+                    .map(|line| line.chars().filter(|c| !c.is_whitespace()).collect())
+                    .collect();
+                let workspace_only = lines.iter().any(|line| line.starts_with("[workspace]"))
+                    && !lines
+                        .iter()
+                        .any(|line| starts.iter().any(|start| line.starts_with(start.as_str())));
+                if !workspace_only {
+                    return nearest_package(top, file, key)
+                        .map(|(_, name)| Some(name))
+                        .ok_or(UNCLEAR_PACKAGE);
+                }
+            }
+            Ok(_) => return Err(UNCLEAR_PACKAGE),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(UNCLEAR_PACKAGE),
+        }
+        dir = folder.parent();
+    }
+    Ok(None)
+}
+
+/// The packages that hold or may read the changed files `data`, which are no source files of
+/// `pack` (contract §11.1, "Rust changes"): the package whose folder holds a file, and the
+/// package of each source file that may read one by its path, at build or run time. `true`
+/// when a source file outside every package may read one: then every tested package counts.
+fn data_packages(
+    top: &Path,
+    pack: &Pack,
+    key: &manifest::PackageKey,
+    build_files: &[String],
+    data: &[String],
+) -> Result<(BTreeSet<String>, bool), Why> {
+    let mut packages = BTreeSet::new();
+    if data.is_empty() {
+        return Ok((packages, false));
+    }
+    if build_files.is_empty() {
+        return Err(NO_BUILD_FILES);
+    }
+    for file in data {
+        if file.starts_with(".adlc/") {
+            return Err(RUN_FILE);
+        }
+        if adlc_paths::glob::any_match(build_files, file) {
+            return Err(BUILD_FILE);
+        }
+        packages.extend(holder(top, file, key)?);
+    }
+    let found = crate::related_reach::readers(
+        top,
+        &|path: &str| pack.owns(path) && !path.starts_with(".adlc/"),
+        data,
+    );
+    if found.cap_reached || found.scan_error {
+        return Err(READERS_INCOMPLETE);
+    }
+    let mut every = false;
+    for reach in found.reaches {
+        // A source file outside every package builds only into a package that names it by a
+        // path, and the core does not follow that path back.
+        match holder(top, &reach.test, key)? {
+            Some(name) => {
+                packages.insert(name);
+            }
+            None => every = true,
+        }
+    }
+    Ok((packages, every))
+}
+
+/// The tested packages whose tests can reach the package of `plan`: the package and the tested
+/// packages that depend on it. A package that the selected command does not test counts by its
+/// tested dependents, and adds none when the selected command does not build it. Any failed or
+/// unclear listing gives none.
+fn reaching_tested(
+    top: &Path,
+    plan: &Planned,
+    deadline: Instant,
+    outputs: &mut Outputs,
+) -> Option<BTreeSet<String>> {
+    let found = plan.dependents.as_ref()?;
+    let roots = listing(top, &found.roots, deadline, outputs)?;
+    if roots.contains(&found.package) {
+        return tested_dependents(top, found, deadline, outputs).map(|(tested, _)| tested);
+    }
+    // The selected forms of the same-build checks list every package that the selected
+    // command builds.
+    let mut built = BTreeSet::new();
+    for same in &plan.same_build {
+        let lines = outputs
+            .entry((same.selected.clone(), same.ignore.clone()))
+            .or_insert_with(|| output_lines(top, &same.selected, same.ignore.as_deref(), deadline))
+            .clone()?;
+        built.extend(names(&lines)?);
+    }
+    if plan.same_build.is_empty() {
+        return None;
+    }
+    if !built.contains(&found.package) {
+        return Some(BTreeSet::new());
+    }
+    let dependents = listing(top, &found.dependents, deadline, outputs)?;
+    dependents
+        .contains(&found.package)
+        .then(|| dependents.intersection(&roots).cloned().collect())
+}
+
+/// The one command that runs every test of the selected command that can reach the changed
+/// `files`: the packages that hold or read the files and every tested package that depends on
+/// them, or every tested package when one of those packages builds a program (contract §11.1,
+/// "Related test selection"). Its same-build checks must pass first. `None` when no test of
+/// the selected command can reach a file. Any file or listing that the core cannot read gives
+/// why.
 pub(crate) fn package_command(
     top: &Path,
     packs: &[Pack],
@@ -994,21 +1172,31 @@ pub(crate) fn package_command(
     files: &[String],
     deadline: Instant,
     reaches_outside: &dyn Fn(&Path) -> bool,
-) -> Result<String, Why> {
+) -> Result<Option<String>, Why> {
     let words = words(selected).map_err(|_| UNSAFE_WORD)?;
     let program = words
         .iter()
         .position(|word| !word.assignment_ok)
         .ok_or(NO_FORM)?;
+    // The pack whose package form the selected command has. Each other file is data that a
+    // package of this pack may hold or read.
+    let (pack, key, build_files) = packs
+        .iter()
+        .find_map(|pack| {
+            let (_, rule, _, _) = form(pack, &words[program..])?;
+            let key = rule.package.as_ref()?;
+            let found = rule.dependents.as_ref()?;
+            Some((pack, key, found.build_files.as_slice()))
+        })
+        .ok_or(NO_FORM)?;
+    let (sources, data): (Vec<String>, Vec<String>) =
+        files.iter().cloned().partition(|file| pack.owns(file));
     let mut outputs = BTreeMap::new();
     let mut packages = BTreeSet::new();
-    // The plan of each package of the files, by name. The first one renders the command.
+    // The plan of each package that holds or reads a file, by name. The first one renders the
+    // command.
     let mut plans = BTreeMap::new();
-    for file in files {
-        let pack = packs
-            .iter()
-            .find(|pack| pack.owns(file))
-            .ok_or("no pack owns the file")?;
+    for file in &sources {
         let plan = plan_file(top, pack, file, &words, program, None)?;
         let found = plan
             .dependents
@@ -1022,25 +1210,45 @@ pub(crate) fn package_command(
         packages.extend(tested);
         plans.entry(found.package.clone()).or_insert(plan);
     }
-    let first = plans.into_values().next().ok_or(NO_FORM)?;
-    let found = first.dependents.as_ref().ok_or(NO_FORM)?;
-    // A test of another tested package can run a program that this build makes from the
-    // change. So a program among these packages keeps every tested package.
-    let roots = outputs
+    let (readers, every) = data_packages(top, pack, key, build_files, &data)?;
+    for name in readers {
+        let plan = plan_subject(top, pack, Subject::Package(&name), &words, program, None)?;
+        let tested = reaching_tested(top, &plan, deadline, &mut outputs)
+            .ok_or("the package listings name no smaller set of tests than the selected command")?;
+        packages.extend(tested);
+    }
+    // The roots listing names no package, so the plan of any plain name renders it.
+    let any = match plans.values().next() {
+        Some(plan) => plan.clone(),
+        None => plan_subject(top, pack, Subject::Package("_"), &words, program, None)?,
+    };
+    let found = any.dependents.as_ref().ok_or(NO_FORM)?;
+    let roots = listing(top, &found.roots, deadline, &mut outputs).ok_or(NO_FORM)?;
+    let lines = outputs
         .get(&(found.roots.clone(), None))
         .cloned()
         .flatten()
         .ok_or(NO_FORM)?;
-    let every = names(&roots).ok_or(NO_FORM)?;
-    // A tested package that the command leaves out can still compile or read a changed file
-    // by a path outside its own folder. So such a package keeps every tested package too.
-    if any_program(top, &roots, &packages, found, true)
-        || every
+    // A test of another tested package can run a program that this build makes from the
+    // change. So a program among these packages keeps every tested package. A tested package
+    // that the command leaves out can still compile or read a changed file by a path outside
+    // its own folder. So such a package keeps every tested package too.
+    if every
+        || any_program(top, &lines, &packages, found, true)
+        || roots
             .difference(&packages)
-            .any(|name| package_folder(top, &roots, name).is_none_or(|dir| reaches_outside(&dir)))
+            .any(|name| package_folder(top, &lines, name).is_none_or(|dir| reaches_outside(&dir)))
     {
-        packages = every;
+        packages = roots;
     }
+    let first = match plans.into_values().next() {
+        Some(plan) => plan,
+        None => match packages.first() {
+            Some(name) => plan_subject(top, pack, Subject::Package(name), &words, program, None)?,
+            None => return Ok(None),
+        },
+    };
+    let found = first.dependents.as_ref().ok_or(NO_FORM)?;
     let plan = with_packages(&first, found, &packages).ok_or(UNSAFE_WORD)?;
     if !plan
         .same_build
@@ -1049,7 +1257,7 @@ pub(crate) fn package_command(
     {
         return Err("the related command builds other features than the selected command");
     }
-    Ok(plan.command)
+    Ok(Some(plan.command))
 }
 
 /// The folder of the package `name` from the line that a listing prints for it,

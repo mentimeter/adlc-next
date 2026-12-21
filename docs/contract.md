@@ -5944,7 +5944,10 @@ Packs are data. The TypeScript and Rust forms live in each pack's `pack.json`:
   dependent, with its name as `{package}`. Only a form with `package` has `dependents`. The optional `programPaths`
   and `programTables` word lists name the signs that the test command builds a program of a package: a path in the
   package folder, or a whole line of its manifest ("Related test selection", "Rust changes"). A form without either
-  list counts every package as one with a program. A path is relative, with `/` and no empty, `.` or `..` part.
+  list counts every package as one with a program. A path is relative, with `/` and no empty, `.` or `..` part. The
+  optional `buildFiles` list holds globs of the files that can change how the packages build, such as `**/Cargo.toml`.
+  Each glob is relative to the repository root, with `/`. A form without the list selects no package command for a
+  change to a file that is not a source file of the pack ("Rust changes").
 - `mutation.related[].recheck`, with `args` and an optional `project` word list. `args` contains `{file}` once, as its
   own word, for the killing file as the runner reports it. `project` contains `{project}` once, as its own word. A form
   with `package` has no `recheck`.
@@ -25822,8 +25825,8 @@ selection. Mutation and the quick test rerun after a review fix reuse the select
   (§6, "Test data files").
 - The core applies the rules of "Scoped test commands" to the changed files and the files of test-first. For each
   command that the rules select, the pack can limit the command to the files that it covers. The supported forms are
-  in the table below. A Minitest command qualifies only for one file. A test data file has no form, so a covered test
-  data file needs an agent's plan.
+  in the table below. A Minitest command qualifies only for one file. A test data file has no form, so this rule
+  selects no plan for a covered test data file. "Rust changes" can still select one.
 
 Each command of the plan is then the limited command. It lists the covered files, with the reason `changed tests
 only`.
@@ -25831,19 +25834,21 @@ only`.
 **Rust changes.** When the rules above select no plan, the core also selects the commands itself when all of these
 hold ([`package_command`](../crates/adlc-packs/src/mutation/related.rs)):
 
-- Each changed file, other than run data under `.adlc/changes/`, is a Rust file (`*.rs`). So is each file of
-  test-first that the record does not mark deleted. A deleted file counts.
-- The core applies the rules of "Scoped test commands" to these files. Each command that the rules select has the
-  Rust form of "Mutation: related tests": `cargo test` with only the words of its table.
-- For each file, the core finds the package and its tested dependents as "Mutation: related tests" says. Both
-  listings must name the package.
+- The core applies the rules of "Scoped test commands" to the changed files, other than run data under
+  `.adlc/changes/`, and to the files of test-first that the record does not mark deleted. A deleted file counts.
+  Each command that the rules select has the Rust form of "Mutation: related tests": `cargo test` with only the
+  words of its table.
+- For each Rust file (`*.rs`) that a command's scope covers, the core finds the package and its tested dependents as
+  "Mutation: related tests" says. Both listings must name the package.
+- Each other covered file, such as a document, a test data file or a file that a crate embeds, is a **data file**.
+  The core finds the packages that can read it (see "Data files" below).
 - The same-build checks of "Mutation: related tests" pass for the command below. So it builds with the same
   features as the selected command.
 
 Each command of the plan is then `cargo test -p <package>` for each package of the files that its scope covers and
-each of their tested dependents, with the kept words at the end. It lists the covered test files and the files of
-test-first, such as a source file whose inline test module changed. Its reason is `changed Rust packages and the
-tested packages that depend on them`.
+each of their tested dependents, with the kept words at the end. It lists the covered test files and test data files
+and the files of test-first, such as a source file whose inline test module changed. Its reason is `changed Rust
+packages and the tested packages that depend on them`.
 
 - A test can link a changed file only from its own package or from a package that depends on it. This includes an
   inline test module, a target in the `tests/` folder and a doc test.
@@ -25862,11 +25867,33 @@ tested packages that depend on them`.
 - So the plan runs every test of the selected command that links the change, runs a program built from it, or names
   a changed file by a path. It never runs a test that the selected command does not run. When it leaves out nothing,
   the core still selects it itself.
-- A test that reads a file at run time, such as with `std::fs`, is outside this rule. "Paths built at run time" covers
-  it.
-- Each other changed file, such as a document, a test data file, `Cargo.toml` or `Cargo.lock`, needs an agent's
-  plan. So does a failed or unclear listing, and a failed same-build check.
+- A test that reads a changed Rust file at run time, such as with `std::fs`, is outside this rule. "Paths built at run
+  time" covers it.
+- These files need an agent's plan: a file that a glob of the pack's `dependents.buildFiles` matches, such as
+  `Cargo.toml`, `Cargo.lock` or a file under `.cargo/`; another file under `.adlc/`; and any data file when the pack
+  names no build files. So do a failed or unclear listing, a failed same-build check, a package that the core cannot
+  read, and a search for readers that stops at a limit or that Git cannot run.
 - The commands are `verified: false`, because they are not narrowed forms (see "The record" below).
+
+**Data files.** A test of the selected command can read a data file only through a package that holds the file or
+that names its path. So the core counts these packages for each data file
+([`data_packages`](../crates/adlc-packs/src/mutation/related.rs)):
+
+- The package whose folder holds the file. This is the nearest `Cargo.toml` above the file that is not only a
+  workspace manifest. A manifest is only a workspace manifest when it has a `[workspace]` line and no line that starts
+  with `[package]`, `[package.`, `package.` or `package=`, without spaces.
+- The package of each Rust file that may read the file at build or at run time. The core finds these Rust files with
+  the text rules of "Paths built at run time", for a file that is not compiled, in every Rust file of the
+  repository. The limits are the same, except that the core reads at most 4 MiB of each Rust file.
+- A package that the selected command tests counts with its tested dependents, as for a Rust file. A package that the
+  command only builds counts by its tested dependents. The selected forms of the same-build checks show the packages
+  that the command builds. A package that the command does not build adds no package.
+- A Rust file outside every package that may read the file keeps every tested package. The core does not follow the
+  path by which a package compiles such a file.
+- When a command's scope covers only data files, and no package can read them, the plan has no command for that
+  scope. A covered test file or a file of test-first still needs a command. When the plan then has no command at all,
+  the core asks an agent.
+- The rules for a program and for a left-out package that reaches outside its folder apply to these packages too.
 
 **Other changes.** Otherwise, before any done-when check or test command runs, the core asks an agent for a plan:
 

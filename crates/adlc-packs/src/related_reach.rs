@@ -144,7 +144,80 @@ impl Gaps {
 /// `testModules` rule whose text holds the rule's attribute. Git finds the files that hold a
 /// sign or a name at all. The rules then read only those, at most [`FILE_BYTES`] each.
 pub fn scan(top: &Path, packs: &[Pack], changed: &[String]) -> Found {
+    let compiled = |path: &str| {
+        packs
+            .iter()
+            .any(|pack| pack.compiled && pack.owns(path) && !pack.is_test(path))
+    };
+    let candidate = |path: &str| {
+        packs
+            .iter()
+            .any(|pack| pack.is_test(path) || pack.has_test_modules(path))
+    };
     let mut found = Found::default();
+    let Some(files) = search(top, changed, &compiled, &candidate, &mut found) else {
+        return found;
+    };
+    for (test, text) in &files {
+        let test = test.as_str();
+        let is_test = packs.iter().any(|pack| pack.is_test(test));
+        let has_modules = || {
+            packs.iter().any(|pack| {
+                pack.test_modules.as_ref().is_some_and(|rule| {
+                    adlc_paths::glob::any_match(&rule.files, test)
+                        && text
+                            .split_whitespace()
+                            .collect::<String>()
+                            .contains(&rule.attribute)
+                })
+            })
+        };
+        if !is_test && !has_modules() {
+            continue;
+        }
+        if let Some(path) = changed_paths(changed)
+            .into_iter()
+            .find(|path| reaches(test, text, path, compiled(path)))
+        {
+            found.reaches.push(Reach {
+                test: test.to_string(),
+                changed: path.to_string(),
+            });
+        }
+    }
+    found
+}
+
+/// The most bytes of a source file that [`readers`] reads. The scan of a longer file is
+/// incomplete.
+const SOURCE_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Each source file of the repository that may read one of the files `changed`, which are no
+/// source files, at build or run time (contract §11.1, "Related test selection", "Rust
+/// changes"). `source` tells whether a path is a source file. The rules are those of
+/// [`reaches`] for a file that is not compiled. Each pair of a source file and a changed file
+/// that it may read is one entry, in path order.
+pub fn readers(top: &Path, source: &dyn Fn(&str) -> bool, changed: &[String]) -> Found {
+    let mut found = Found::default();
+    let Some(files) = search_with(top, changed, &|_| false, source, SOURCE_BYTES, &mut found)
+    else {
+        return found;
+    };
+    for (file, text) in &files {
+        for path in changed_paths(changed) {
+            if reaches(file, text, path, false) {
+                found.reaches.push(Reach {
+                    test: file.to_string(),
+                    changed: path.to_string(),
+                });
+            }
+        }
+    }
+    found
+}
+
+/// The changed paths that a scan looks for, sorted, without run data.
+fn changed_paths(changed: &[String]) -> Vec<&str> {
     let mut changed: Vec<&str> = changed
         .iter()
         .map(String::as_str)
@@ -152,11 +225,43 @@ pub fn scan(top: &Path, packs: &[Pack], changed: &[String]) -> Found {
         .collect();
     changed.sort_unstable();
     changed.dedup();
+    changed.truncate(MAX_CHANGED);
+    changed
+}
+
+/// [`search_with`] with the bound of a test file.
+fn search(
+    top: &Path,
+    changed: &[String],
+    compiled: &dyn Fn(&str) -> bool,
+    candidate: &dyn Fn(&str) -> bool,
+    found: &mut Found,
+) -> Option<Vec<(String, String)>> {
+    search_with(top, changed, compiled, candidate, FILE_BYTES, found)
+}
+
+/// The text of each `candidate` file that Git finds with a sign, a loader or a name of a
+/// changed file. A file name without its extensions counts for a changed file that is not
+/// `compiled`. A scan that cannot run, or that stops at a limit, marks `found`. `None` when
+/// there is nothing to look for or Git cannot search.
+fn search_with(
+    top: &Path,
+    changed: &[String],
+    compiled: &dyn Fn(&str) -> bool,
+    candidate: &dyn Fn(&str) -> bool,
+    bytes: u64,
+    found: &mut Found,
+) -> Option<Vec<(String, String)>> {
+    let all = changed
+        .iter()
+        .filter(|path| !path.starts_with(".adlc/") && !path.is_empty())
+        .collect::<std::collections::BTreeSet<_>>()
+        .len();
+    let changed = changed_paths(changed);
     if changed.is_empty() {
-        return found;
+        return None;
     }
-    if changed.len() > MAX_CHANGED {
-        changed.truncate(MAX_CHANGED);
+    if all > MAX_CHANGED {
         found.cap_reached = true;
     }
     let mut patterns: Vec<String> = SIGNS
@@ -164,12 +269,6 @@ pub fn scan(top: &Path, packs: &[Pack], changed: &[String]) -> Found {
         .chain(LOADERS)
         .map(|sign| (*sign).to_string())
         .collect();
-    // A source file that a pack compiles into a program is reached only by its file name.
-    let compiled = |path: &str| {
-        packs
-            .iter()
-            .any(|pack| pack.compiled && pack.owns(path) && !pack.is_test(path))
-    };
     for path in &changed {
         let file = path.rsplit('/').next().unwrap_or(path);
         patterns.push(file.to_string());
@@ -188,55 +287,28 @@ pub fn scan(top: &Path, packs: &[Pack], changed: &[String]) -> Found {
         Ok(output) if output.status.success() || output.status.code() == Some(1) => output,
         _ => {
             found.scan_error = true;
-            return found;
+            return None;
         }
     };
     let mut candidates: Vec<&str> = std::str::from_utf8(&output.stdout)
         .unwrap_or_default()
         .split_terminator('\0')
         .filter(|path| !path.starts_with(".adlc/"))
-        .filter(|path| {
-            packs
-                .iter()
-                .any(|pack| pack.is_test(path) || pack.has_test_modules(path))
-        })
+        .filter(|path| candidate(path))
         .collect();
     candidates.sort_unstable();
     if candidates.len() > MAX_CANDIDATES {
         candidates.truncate(MAX_CANDIDATES);
         found.cap_reached = true;
     }
-    for test in candidates {
-        let Some(text) = read_bounded(&top.join(test)) else {
-            found.cap_reached = true;
-            continue;
-        };
-        let is_test = packs.iter().any(|pack| pack.is_test(test));
-        let has_modules = || {
-            packs.iter().any(|pack| {
-                pack.test_modules.as_ref().is_some_and(|rule| {
-                    adlc_paths::glob::any_match(&rule.files, test)
-                        && text
-                            .split_whitespace()
-                            .collect::<String>()
-                            .contains(&rule.attribute)
-                })
-            })
-        };
-        if !is_test && !has_modules() {
-            continue;
-        }
-        if let Some(path) = changed
-            .iter()
-            .find(|path| reaches(test, &text, path, compiled(path)))
-        {
-            found.reaches.push(Reach {
-                test: test.to_string(),
-                changed: (*path).to_string(),
-            });
+    let mut files = Vec::new();
+    for path in candidates {
+        match read_bounded(&top.join(path), bytes) {
+            Some(text) => files.push((path.to_string(), text)),
+            None => found.cap_reached = true,
         }
     }
-    found
+    Some(files)
 }
 
 /// Whether a command of `plan` runs the test file `test`, as far as the core can tell:
@@ -273,7 +345,7 @@ fn owning_package(top: &Path, test: &str) -> Option<(String, String)> {
     loop {
         let manifest = top.join(dir).join("Cargo.toml");
         if manifest.is_file() {
-            let text = read_bounded(&manifest)?;
+            let text = read_bounded(&manifest, FILE_BYTES)?;
             return crate::test_targets::manifest_package(&text)
                 .map(|package| (dir.to_string(), package));
         }
@@ -284,19 +356,19 @@ fn owning_package(top: &Path, test: &str) -> Option<(String, String)> {
     }
 }
 
-/// The text of a regular file of at most [`FILE_BYTES`] bytes, or `None`.
-fn read_bounded(path: &Path) -> Option<String> {
+/// The text of a regular file of at most `limit` bytes, or `None`.
+fn read_bounded(path: &Path, limit: u64) -> Option<String> {
     let meta = std::fs::symlink_metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > FILE_BYTES {
+    if !meta.is_file() || meta.len() > limit {
         return None;
     }
     let mut bytes = Vec::new();
     std::fs::File::open(path)
         .ok()?
-        .take(FILE_BYTES + 1)
+        .take(limit + 1)
         .read_to_end(&mut bytes)
         .ok()?;
-    (bytes.len() as u64 <= FILE_BYTES).then(|| String::from_utf8_lossy(&bytes).into_owned())
+    (bytes.len() as u64 <= limit).then(|| String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// The file name `file` without its extensions, when it can name the file alone.

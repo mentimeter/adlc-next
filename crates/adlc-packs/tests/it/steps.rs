@@ -889,14 +889,22 @@ fn related_opt_in_cases() {
         Option<&'a str>,
         bool,
     );
-    let rows: [Row; 6] = [
+    let rows: [Row; 7] = [
         ("a listing that fails", None, None, None, None, false),
         (
-            "a changed file of no pack",
+            "a changed toolchain file",
+            Some("same"),
+            Some("rust-toolchain.toml"),
+            None,
+            None,
+            false,
+        ),
+        (
+            "a changed document of the package",
             Some("same"),
             Some("notes.md"),
             None,
-            None,
+            Some("test -p shipping"),
             false,
         ),
         (
