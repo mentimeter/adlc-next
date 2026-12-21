@@ -8,7 +8,7 @@ use crate::{approve, git::Repo, refusal::Refusal, signals::LateCause, state};
 use adlc_signals::{FileChange, SignalId};
 use adlc_ticket::approval::{self, Covered};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// The most changed paths that a question lists. The changes file lists all of them.
@@ -186,7 +186,8 @@ impl Kind {
 
 /// The kind of non-critical file that a scope entry names by common naming, or `None` for
 /// code that changes. The first kind that matches wins, so no entry counts twice. A
-/// `fixtures` folder alone does not make a test: its files are fixtures.
+/// `fixtures` or `__snapshots__` folder alone does not make a test: its files are fixtures or
+/// snapshots.
 fn support_file(entry: &str) -> Option<Kind> {
     let name = entry
         .rsplit('/')
@@ -194,12 +195,12 @@ fn support_file(entry: &str) -> Option<Kind> {
         .unwrap_or(entry)
         .to_ascii_lowercase();
     let in_folder = |names: &[&str]| entry.split('/').any(|part| names.contains(&part));
-    let without_fixtures = entry
+    let without_own_folders = entry
         .split('/')
-        .filter(|part| !matches!(*part, "fixtures" | "__fixtures__"))
+        .filter(|part| !matches!(*part, "fixtures" | "__fixtures__" | "__snapshots__"))
         .collect::<Vec<_>>()
         .join("/");
-    if adlc_signals::test_like(&without_fixtures) {
+    if adlc_signals::test_like(&without_own_folders) {
         Some(Kind::Test)
     } else if [".stories.", ".story."]
         .iter()
@@ -232,15 +233,16 @@ fn is_glob(entry: &str) -> bool {
 /// The folder before the first glob character of an entry.
 fn glob_folder(entry: &str) -> &str {
     let end = entry.find(GLOB_CHARS).unwrap_or(entry.len());
-    entry[..end]
+    let folder = entry[..end]
         .rfind('/')
-        .map_or(ROOT, |slash| &entry[..slash])
+        .map_or("", |slash| entry[..slash].trim_matches('/'));
+    if folder.is_empty() { ROOT } else { folder }
 }
 
 /// The first two folders of a path, one folder when there is only one, or the root.
 fn area(entry: &str) -> String {
-    let folders: Vec<&str> = entry.trim_end_matches('/').split('/').collect();
-    let folders = &folders[..folders.len() - 1];
+    let parts: Vec<&str> = entry.split('/').filter(|part| !part.is_empty()).collect();
+    let folders = &parts[..parts.len().saturating_sub(1)];
     if folders.is_empty() {
         ROOT.to_string()
     } else {
@@ -278,7 +280,11 @@ fn area_names(counts: &BTreeMap<String, usize>, with_counts: bool) -> Vec<String
         })
         .collect();
     if sorted.len() > LISTED_AREAS {
-        names.push(format!("{} more areas", sorted.len() - LISTED_AREAS));
+        names.push(count_of(
+            sorted.len() - LISTED_AREAS,
+            "more area",
+            "more areas",
+        ));
     }
     names
 }
@@ -321,17 +327,20 @@ fn scope_line(scope: &[String], kind_of: impl Fn(&str) -> Option<Kind>) -> Optio
         if counts[at] > 0 {
             tail.push(count_of(counts[at], one, many));
         }
-        let mut seen: Vec<&str> = vec![];
-        for (_, folder) in kind_globs.iter().filter(|(k, _)| k == kind) {
-            if seen.contains(folder) {
-                continue;
-            }
-            seen.push(folder);
-            if own_folder.as_deref() == Some(*folder) {
-                its.push(many.to_string());
-            } else {
-                tail.push(format!("any {one} under `{folder}`"));
-            }
+        let mut folders: BTreeSet<&str> = kind_globs
+            .iter()
+            .filter(|(k, _)| k == kind)
+            .map(|(_, folder)| *folder)
+            .collect();
+        if own_folder.as_deref().is_some_and(|own| folders.remove(own)) {
+            its.push(many.to_string());
+        }
+        // Folders other than the main glob's own are counted past one, so the line keeps a
+        // fixed length for any number of globs.
+        match folders.into_iter().collect::<Vec<_>>().as_slice() {
+            [] => {}
+            [folder] => tail.push(format!("any {one} under `{folder}`")),
+            several => tail.push(format!("any {one} under {} folders", several.len())),
         }
     }
     if !its.is_empty() {
@@ -1000,8 +1009,36 @@ mod tests {
                 Some("Changes `run.rs` in `src/engine`, plus 1 test."),
             ),
             (
-                named(&["src/engine/run.rs", "src/__fixtures__/rows.json"]),
+                named(&["src/engine/run.rs", "src/fixtures/rows.json"]),
                 Some("Changes `run.rs` in `src/engine`, plus 1 fixture."),
+            ),
+            (
+                named(&["src/Button.tsx", "src/__snapshots__/Button.snap"]),
+                Some("Changes `Button.tsx` in `src`, plus 1 snapshot."),
+            ),
+            (
+                named(&["a/f.rs", "b/f.rs", "c/f.rs", "d/f.rs"]),
+                Some("Changes 4 files in 4 areas: `a` (1), `b` (1), `c` (1) and 1 more area."),
+            ),
+            (
+                named(&["src/**", "ui/**/*.stories.tsx", "web/**/*.stories.tsx"]),
+                Some("Can change any file under `src`, plus any story under 2 folders."),
+            ),
+            (
+                numbered("pkg", 200, "/**/*.test.ts"),
+                Some("Changes any test under 200 folders, no product code."),
+            ),
+            (
+                named(&["/Cargo.toml"]),
+                Some("Changes `Cargo.toml` in `the repository root`."),
+            ),
+            (
+                named(&["src//**"]),
+                Some("Can change any file under `src`."),
+            ),
+            (
+                named(&["/*.rs"]),
+                Some("Can change any file under `the repository root`."),
             ),
             (
                 named(&["Cargo.toml"]),
