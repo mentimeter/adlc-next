@@ -508,6 +508,27 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "run-state/blocker-report.jsonl",
+        id_prefix: "blocker-report.",
+        fields: &[
+            // The blocker report that the agent sends in `reason` with `done`.
+            req("reason", Ty::NonEmptyStr),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    // Whether the core accepts the report and asks the owner.
+                    req("accepted", Ty::Bool),
+                    opt("messageIncludes", Ty::StrList),
+                    opt("nextIncludes", Ty::StrList),
+                ],
+                "expect",
+            )
+        },
+    },
+    Spec {
         file: "run-state/handover-text.jsonl",
         id_prefix: "handover-text.",
         fields: &[

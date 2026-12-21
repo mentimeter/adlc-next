@@ -117,6 +117,21 @@ fn a_missing_nested_tool_refuses_and_names_the_nearest_package() {
         error.next
     );
     assert!(!error.next.contains("root"), "{}", error.next);
+    assert!(
+        error
+            .next
+            .contains("Try each fix that the step allows before you report a blocker."),
+        "{}",
+        error.next
+    );
+    // The package ships the tool under another name: the refusal names both files and the copy.
+    write(&top, &format!("pkg/{TOOL}6"));
+    let error = runs(&top, &pack(), &["pkg/src/a.ts"]).unwrap_err();
+    assert!(
+        error.next.contains("The package ships `vendor/checker/bin/check6` but not `vendor/checker/bin/check`. Try this first: in the `pkg` folder, run `cp vendor/checker/bin/check6 vendor/checker/bin/check`"),
+        "{}",
+        error.next
+    );
 }
 
 #[test]
@@ -142,6 +157,14 @@ fn a_missing_root_tool_refuses_and_names_the_root() {
         error
             .next
             .contains("Install them in the repository root folder."),
+        "{}",
+        error.next
+    );
+    assert!(!error.next.contains("Try this first"), "{}", error.next);
+    write(&top, &format!("{TOOL}-next"));
+    let error = runs(&top, &pack(), &["src/a.ts"]).unwrap_err();
+    assert!(
+        error.next.contains("in the repository root folder, run `cp vendor/checker/bin/check-next vendor/checker/bin/check`, or link it with `ln -s check-next vendor/checker/bin/check`"),
         "{}",
         error.next
     );

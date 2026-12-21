@@ -28,6 +28,7 @@ pub const INTERNAL: &[(&str, &str)] = &[
     ("base-proof", "the phase name, such as P3 Test"),
     ("static-checks", "the phase name, such as P4 Build"),
     ("plan-approval", "plan approval"),
+    ("run base", "the commit that the run started from"),
     ("second-opinion", "another review"),
 ];
 
