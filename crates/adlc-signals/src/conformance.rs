@@ -10,35 +10,9 @@ fn strings(v: &Value) -> Vec<String> {
         .map(String::from)
         .collect()
 }
-/// The provider error that a vector's `judge.error` kind names.
-fn judge_error(kind: &str) -> ProviderError {
-    match kind {
-        "http" => ProviderError::Http {
-            status: 500,
-            body: "synthetic server error".into(),
-        },
-        "bad-reply" => ProviderError::BadReply {
-            message: "synthetic reply that is not JSON".into(),
-            usage: None,
-            next: "Run the step again.",
-        },
-        _ => ProviderError::NoKey,
-    }
-}
-pub fn rules_reply(v: &Value) -> Value {
-    if v["baseConfigUnreadable"] == true {
-        return json!({"id":v["id"],"signals":[],"judgeAsked":[],"error":"base-config-unreadable"});
-    }
-    let config = |key| RepoRules::from_config_json(v.get(key).map(Value::to_string).as_deref());
-    let repo = match config("baseConfig")
-        .and_then(|base| config("config").map(|current| base.union(current)))
-    {
-        Ok(r) => r,
-        Err(_) => {
-            return json!({"id":v["id"],"signals":[],"judgeAsked":[],"error":"config-invalid"});
-        }
-    };
-    let diff = Diff {
+/// The diff that a vector's `files`, `baseLinks`, `baseRuleImports` and `basePaths` describe.
+fn diff_of(v: &Value) -> Diff {
+    Diff {
         files: v["files"]
             .as_array()
             .into_iter()
@@ -94,7 +68,37 @@ pub fn rules_reply(v: &Value) -> Value {
             .filter(|file| file["status"] == "R" && file["generatedFrom"] == true)
             .filter_map(|file| file["from"].as_str().map(String::from))
             .collect(),
+    }
+}
+/// The provider error that a vector's `judge.error` kind names.
+fn judge_error(kind: &str) -> ProviderError {
+    match kind {
+        "http" => ProviderError::Http {
+            status: 500,
+            body: "synthetic server error".into(),
+        },
+        "bad-reply" => ProviderError::BadReply {
+            message: "synthetic reply that is not JSON".into(),
+            usage: None,
+            next: "Run the step again.",
+        },
+        _ => ProviderError::NoKey,
+    }
+}
+pub fn rules_reply(v: &Value) -> Value {
+    if v["baseConfigUnreadable"] == true {
+        return json!({"id":v["id"],"signals":[],"judgeAsked":[],"error":"base-config-unreadable"});
+    }
+    let config = |key| RepoRules::from_config_json(v.get(key).map(Value::to_string).as_deref());
+    let repo = match config("baseConfig")
+        .and_then(|base| config("config").map(|current| base.union(current)))
+    {
+        Ok(r) => r,
+        Err(_) => {
+            return json!({"id":v["id"],"signals":[],"judgeAsked":[],"error":"config-invalid"});
+        }
     };
+    let diff = diff_of(v);
     let request = v["request"].as_str().unwrap_or("");
     let mut outcome = match v["phase"].as_str() {
         Some("request") => request_rules(request, &repo),
@@ -540,8 +544,14 @@ pub fn steps_reply(v: &Value) -> Value {
 /// A planner retraction against the run's signals (contract §5, "Retracting a judgment signal").
 pub fn retract_reply(v: &Value) -> Value {
     let mut signals = SignalSet::default();
-    let given: Vec<Signal> = serde_json::from_value(v["signals"].clone()).unwrap_or_default();
-    signals.merge(given);
+    let given: Vec<Value> = serde_json::from_value(v["signals"].clone()).unwrap_or_default();
+    for entry in given {
+        if let Ok(signal) = serde_json::from_value::<Signal>(entry.clone()) {
+            signals.merge([signal]);
+        } else if let Ok(signal) = serde_json::from_value::<PracticeSignal>(entry) {
+            signals.merge_practice([signal]);
+        }
+    }
     let raised: Vec<Signal> = strings(&v["raised"])
         .iter()
         .filter_map(|id| SignalId::parse(id))
@@ -599,4 +609,116 @@ pub fn reply(v: &Value) -> Value {
     } else {
         steps_reply(v)
     }
+}
+
+/// The practice rules of a vector, as the core builds them from a pack.
+fn practice_rules(v: &Value) -> Vec<practice::Rule> {
+    v["rules"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|rule| practice::Rule {
+            id: rule["id"].as_str().unwrap_or("").into(),
+            scope: strings(&rule["scope"]),
+            paths: strings(&rule["paths"]),
+            exclude: strings(&rule["exclude"]),
+            changed_lines: strings(&rule["changedLines"]),
+            signals: strings(&rule["signals"]),
+            criterion: rule["criterion"].as_str().map(String::from),
+        })
+        .collect()
+}
+
+/// A practice vector: which practice signals the rules raise at one point, which practices go
+/// to the judge, and what a harness reply does (contract §5, "Practice signals").
+pub fn practices_reply(v: &Value) -> Value {
+    let rules = practice_rules(v);
+    let diff = diff_of(v);
+    let (outcome, from) = match v["phase"].as_str() {
+        Some("request") => (
+            practice::at_request(&rules, v["request"].as_str().unwrap_or("")),
+            Source::Request,
+        ),
+        Some("spec") => (
+            practice::Outcome {
+                raised: practice::at_paths(
+                    &rules,
+                    &spec_scan_paths(v["spec"].as_str().unwrap_or("")),
+                    "The spec names",
+                ),
+                undecided: vec![],
+            },
+            Source::Request,
+        ),
+        Some("scope") => (
+            practice::Outcome {
+                raised: practice::at_paths(
+                    &rules,
+                    &scope_paths(&strings(&v["scope"]), &strings(&v["tracked"]), 200),
+                    "The plan scope names",
+                ),
+                undecided: vec![],
+            },
+            Source::Request,
+        ),
+        Some("signals") => {
+            let present: Vec<(String, Source)> = strings(&v["present"])
+                .into_iter()
+                .map(|id| (id, Source::Diff))
+                .collect();
+            (
+                practice::Outcome {
+                    raised: practice::from_signals(&rules, &present),
+                    undecided: vec![],
+                },
+                Source::Diff,
+            )
+        }
+        _ => (practice::at_diff(&rules, &diff), Source::Diff),
+    };
+    let asked: Vec<&str> = outcome.undecided.iter().map(|q| q.id.as_str()).collect();
+    let mut signals = SignalSet::default();
+    signals.merge_practice(outcome.raised);
+    let mut left_out = Vec::new();
+    if v["judgeRoute"] == "harness" {
+        let checked =
+            judge::checked_with(&[], &outcome.undecided, from, v["harnessReply"].as_str());
+        signals.merge_practice(checked.practices.raised);
+        left_out = checked.practices.left_out;
+    } else if !outcome.undecided.is_empty() {
+        signals.merge_practice(judge::add_all_practices(
+            &outcome.undecided,
+            from,
+            judge::NOT_CONFIGURED,
+        ));
+    }
+    let criteria: serde_json::Map<String, Value> = if outcome.undecided.is_empty() {
+        Default::default()
+    } else {
+        let (packet, _) = judge::packet_with(&[], &outcome.undecided, "", &diff);
+        let data: Value =
+            serde_json::from_str(packet.split_once('\n').unwrap().1).unwrap_or(Value::Null);
+        data["undecided"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|item| {
+                (
+                    item["signal"].as_str().unwrap_or("").to_owned(),
+                    item["criterion"].clone(),
+                )
+            })
+            .collect()
+    };
+    let signals: Vec<Value> = signals
+        .practices()
+        .map(|s| json!({"id": s.id, "from": s.from, "reason": s.reason}))
+        .collect();
+    json!({
+        "id": v["id"],
+        "signals": signals,
+        "judgeAsked": asked,
+        "leftOut": left_out.iter().map(|j| json!({"id": j.id, "reason": j.reason})).collect::<Vec<_>>(),
+        "judgeCriteria": criteria,
+    })
 }

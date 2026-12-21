@@ -1339,7 +1339,7 @@ impl Engine {
                 crate::signals::after_judgment(repo, st, &self.table, harness_judge.as_ref())
             })?
         } else {
-            vec![]
+            crate::signals::Added::default()
         };
         // Review can finish with an owner question or a stale-snapshot refusal,
         // not just Pass. Record its terminal facts before returning any of them.

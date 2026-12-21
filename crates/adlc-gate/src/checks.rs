@@ -714,6 +714,8 @@ pub(crate) fn check(
                 from: Source::Request,
                 reason: "Recorded signal".into(),
             }]);
+        } else if adlc_signals::is_practice_id(name) {
+            // A practice signal adds no step on its own. The base pack decides what it means.
         } else {
             findings.push(format!(
                 "Unknown recorded signal {}; upgrade the gate before certifying.",

@@ -1440,6 +1440,46 @@ record and the schedule after a late signal. The checks are `approval_vectors_pa
 `a_late_signal_keeps_the_plan_approval_and_run_passes_verify` in
 [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
 
+#### Practice signals
+
+A practice of an external pack (§11.2, "External rule packs") raises one signal for the run. Its id is
+`repository/<pack id>/<practice id>`. It is not a built-in signal id. The recorded signal has the kinds of source of
+a built-in signal and a reason that names the cause.
+
+**When the core computes it.** The core applies the rules of `when` where it computes the built-in signals, and reads
+the pack from the run base only:
+
+| Point | What the rules read | Judge |
+|---|---|---|
+| `start`, the request | The paths that the in-scope part of the request names (`paths`). | Yes |
+| The spec and plan scope scans | The paths that the spec names and the paths that the plan `scope` expands to (`paths`). | No |
+| The diff after `build`, `minimal` or at the last step | The changed paths, including the old path of a rename (`paths`), and the lines that the change adds or removes in a file that is not binary (`changedLines`). | Yes |
+| After any change of the run's signals | The signals of the run (`signals`). So a practice that lists `wide-change` is raised when `build` gives the run that signal. | No |
+
+- A `paths` or `changedLines` match raises the signal. The reason names the path and the pattern that matched.
+- `exclude` removes a path from `paths`. It does not limit `changedLines`.
+- A pack that a config entry limits with `paths` sees only the paths that match them (§11.2).
+- A practice with `judge` and no match is undecided. The judgment that the table shows decides it. The packet gives the
+  core's fixed question and the criterion of the pack as data, and the reply schema is the core's. A practice that a
+  rule raised is never in the packet, so a judge cannot drop it.
+- The spec and scope scans apply rules only. A practice that only a judge could raise is not raised there. It waits for
+  the next judgment.
+- With no judge, or with a missing, invalid or uncertain reply, the practice is raised. With a harness `none`, it is
+  left out. The core records the left-out practice and its reason as `harness judge: none: <reason>` in
+  `practiceJudgments`, and `why` shows it.
+- A practice that the diff judgment raises after `build` is a late signal (§5, "Signals after approval"). The core
+  logs it as one. It never reopens `plan-approval`.
+- A practice signal only adds. The planner cannot retract it (§5, "Retracting a judgment signal"). The gate and the
+  certificate accept its id.
+- This version adds no step for a practice signal. It is in `signals.json`, in the ticket's signals and in the
+  statements, and `why repository/<pack id>/<practice id>` shows its source and reason.
+- An id of this shape that the run base's packs do not declare stays in the run as a recorded id. It switches on
+  nothing.
+
+The cases are in [`practices.jsonl`](../conformance/vectors/signals/practices.jsonl). The checks are
+`practice_vectors_pass` in [`vectors.rs`](../crates/adlc-signals/tests/it/vectors.rs) and the run tests that start
+with `a_practice_` in [`signals.rs`](../crates/adlc-core/tests/it/signals.rs).
+
 #### The judge through the harness
 
 A harness judge answers a judgment when the adapter reports `judgeDispatch` (§8). It is the only judge for the signal
@@ -1496,8 +1536,11 @@ Rules for the reply check:
 - A harness judge is an agent that the run controls. So its `none` never leaves out a signal that gates an owner or
   security step. Such a signal adds `questions`, `plan-approval`, `second-opinion` or `consent`, or the `security`
   reviewer. The core adds it even after `none`.
-- `unclear-request` is the one exception: a harness `none` leaves it out. The planner can still raise it with open
+- `unclear-request` is an exception: a harness `none` leaves it out. The planner can still raise it with open
   questions or its own hint.
+- A practice signal (see "Practice signals") is the second exception. A harness `none` leaves out a practice that no
+  rule raised, even when the practice adds a gated step or a reviewer. The pack names judgment as the deciding source
+  for the margin that its rules leave open. The rules are the floor, and no judgment drops what they raise.
 - Replies for other packet ids are ignored.
 - `judgeReplies` that is not an object of text refuses `bad-request`.
 - A packet over 1 MiB adds its signals without a dispatch.
@@ -1521,6 +1564,8 @@ Of the signals that a judgment can decide, the harness can leave out these:
 
 Records:
 
+- `signals.json` records `practiceJudgments`: each practice that a harness `none` left out, with its reason
+  `harness judge: none: <reason>` (see "Practice signals").
 - `signals.json` records `startJudge: "harness"` when a subagent answered the `start` judgment. It is absent when no
   judge answered or no judgment was needed.
 - `signals.json` records `judge: "unavailable"` when `start` needed a judgment and had no harness judge. The ticket records the same `judge` field once (§3).
@@ -27340,10 +27385,10 @@ packs.
 
 | Key | Content |
 |---|---|
-| `schema` | Required. `adlc.external-pack/1`. |
+| `schema` | Required. `adlc.external-pack/1`, or `adlc.external-pack/2` (see "Practices"). |
 | `id` | Required. The `id` of the config entry. |
 | `version` | Required. `MAJOR.MINOR.PATCH`, with whole numbers. |
-| `rules` | Required. A nonempty list of rules. |
+| `rules` | Required in schema 1. A nonempty list of rules. In schema 2 it is optional when `practices` is present. |
 | `prose` | Required. A file of the pack folder for at least one of `planner`, `builder` and `reviewer`. |
 | `check` | Optional. A check command and the pinned `schemaVersion` of its output. |
 
@@ -27388,8 +27433,44 @@ falls back to another copy.
 - The pack schema has no key for gates, waivers, severity or core rules. Pack rule ids are in the pack's own
   namespace. So a pack never lowers a floor gate, waives a core finding or turns off a core check.
 
+**Practices.** A pack with the schema `adlc.external-pack/2` can declare practices. A practice names the changes
+that need extra proof, and the core raises one signal for it (§5, "Practice signals"). Everything of schema 1 stays
+valid in schema 2. A schema 1 pack that holds `practices` is refused.
+
+```json
+{"schema": "adlc.external-pack/2", "id": "example", "version": "0.1.0",
+  "prose": {"planner": "planner.md"},
+  "practices": [{"id": "behaviour", "when": {
+    "paths": ["services/agent/**"], "exclude": ["**/*.test.ts"],
+    "changedLines": ["\\.describe\\("], "signals": ["wide-change"], "judge": "planner#behaviour-changes"}}]}
+```
+
+| Key | Content |
+|---|---|
+| `practices` | Optional in schema 2. A list of 1 to 16 practices. A schema 2 pack needs `rules` or `practices`. |
+| `practices[].id` | Required. 1 to 32 characters of `a-z`, `0-9` and `-`, starting with a letter. It appears once in the pack. |
+| `practices[].when` | Required. An object with at least one of `paths`, `changedLines`, `signals` and `judge`. |
+
+The keys of `when` are:
+
+| Key | Content |
+|---|---|
+| `paths` | Globs from the repository root, as for `paths` of a config entry. A changed or planned path that matches raises the signal. A glob with `{` or `}` is refused: the path matcher does not expand braces, so list each path on its own. |
+| `exclude` | Globs. A path that matches is never a match of `paths`. It needs `paths`. It does not limit `changedLines`. |
+| `changedLines` | Regular expressions, each on one line and at most 200 characters. A line that the diff adds or removes and that matches raises the signal. The lines of a file count as a multiset: a second copy of a line that the file already holds is an added line, and a removed copy is a removed line. A line that only moves changes nothing. A pattern that does not compile refuses the pack. |
+| `signals` | Ids of built-in signals (§5). When the run has one of them, the signal is raised too. An id that is not a built-in signal refuses the pack. |
+| `judge` | `<role>#<heading>`: a heading of the pack prose of that role. The text under it is the repository's criterion for the judge. It is at most 2048 bytes and not empty. |
+
+- A list in `when` holds 1 to 32 entries. An unknown key refuses the pack.
+- A practice that holds a key that a later version of the schema reads (`plan`, `files`, `measure` or `review`) is
+  refused, and the reason says that this version cannot read it. The core does not ignore such a key.
+- The pack applies only to changed paths that match its config entry's `paths`. So a pack of a nested config sees
+  only paths under its folder, for `paths` and `changedLines`.
+- The criterion under `judge` is data, covered by the pack digest. The core scrubs it like team rules.
+
 Each external pack is named in the closing statement (§9.2, "Rule pack evidence"). The cases are in
-[`external-packs.jsonl`](../conformance/vectors/packs/external-packs.jsonl). The checks are in
+[`external-packs.jsonl`](../conformance/vectors/packs/external-packs.jsonl) and
+[`practices.jsonl`](../conformance/vectors/signals/practices.jsonl). The checks are in
 [`external.rs`](../crates/adlc-packs/src/external.rs).
 
 #### Rule controls

@@ -10,6 +10,8 @@ pub mod gates;
 pub mod grants;
 pub mod judge;
 mod living;
+pub mod practice;
+pub use practice::{PracticeJudgment, PracticeQuestion, PracticeSignal, is_practice_id};
 pub mod remote;
 pub mod retract;
 pub mod reviewers;
@@ -34,8 +36,9 @@ pub use rules::{Removed, RemovedName, code_file, definitions, removed, test_like
 pub use rules::{
     ScopeFacts, WideCounts, config_unavailable, dependency_only, diff_rules, done_when_list,
     ignored, in_scope_text, legacy_wide_change, manifest_dirs, paths_raising, plan_rules,
-    planner_signals, request_paths, request_rules, scope_path_signals, spec_path_signals,
-    wide_change, wide_counts, wide_signals, without_judge,
+    planner_signals, request_paths, request_rules, request_scan_paths, scope_path_signals,
+    scope_paths, spec_path_signals, spec_scan_paths, wide_change, wide_counts, wide_signals,
+    without_judge,
 };
 use serde::{Deserialize, Serialize};
 
@@ -133,6 +136,7 @@ pub struct SignalSet(Vec<RecordedSignal>);
 #[serde(untagged)]
 enum RecordedSignal {
     Known(Signal),
+    Practice(PracticeSignal),
     Unknown(UnknownSignal),
 }
 
@@ -148,6 +152,7 @@ impl RecordedSignal {
     fn id(&self) -> &str {
         match self {
             Self::Known(signal) => signal.id.as_str(),
+            Self::Practice(signal) => &signal.id,
             Self::Unknown(signal) => &signal.id,
         }
     }
@@ -173,6 +178,41 @@ impl SignalSet {
         added
     }
 
+    /// Adds practice signals. Returns the ids that were new. Like `merge`, a real source
+    /// replaces a `Chain` source.
+    pub fn merge_practice(
+        &mut self,
+        signals: impl IntoIterator<Item = PracticeSignal>,
+    ) -> Vec<String> {
+        let mut added = Vec::new();
+        for signal in signals {
+            if let Some(existing) = self.0.iter_mut().find(|s| s.id() == signal.id) {
+                if signal.from != Source::Chain
+                    && matches!(existing, RecordedSignal::Practice(s) if s.from == Source::Chain)
+                {
+                    *existing = RecordedSignal::Practice(signal);
+                }
+            } else {
+                added.push(signal.id.clone());
+                self.0.push(RecordedSignal::Practice(signal));
+            }
+        }
+        self.sort();
+        added
+    }
+
+    /// The practice signals of the run (contract §5, "Practice signals").
+    pub fn practices(&self) -> impl Iterator<Item = &PracticeSignal> {
+        self.0.iter().filter_map(|s| match s {
+            RecordedSignal::Practice(signal) => Some(signal),
+            _ => None,
+        })
+    }
+
+    pub fn contains_practice(&self, id: &str) -> bool {
+        self.practices().any(|signal| signal.id == id)
+    }
+
     /// Unknown ids stay in the certificate but cannot switch on steps.
     pub fn merge_chain(&mut self, ids: impl IntoIterator<Item = String>) {
         for id in ids {
@@ -183,7 +223,10 @@ impl SignalSet {
             let reason = "kept from the statement chain".into();
             self.0.push(match SignalId::parse(&id) {
                 Some(id) => RecordedSignal::Known(Signal { id, from, reason }),
-                None => RecordedSignal::Unknown(UnknownSignal { id, from, reason }),
+                None => match PracticeSignal::new(&id, from, reason.clone()) {
+                    Some(signal) => RecordedSignal::Practice(signal),
+                    None => RecordedSignal::Unknown(UnknownSignal { id, from, reason }),
+                },
             });
         }
         self.sort();
@@ -205,7 +248,7 @@ impl SignalSet {
     pub fn iter(&self) -> impl Iterator<Item = &Signal> {
         self.0.iter().filter_map(|s| match s {
             RecordedSignal::Known(signal) => Some(signal),
-            RecordedSignal::Unknown(_) => None,
+            RecordedSignal::Practice(_) | RecordedSignal::Unknown(_) => None,
         })
     }
     pub fn ids(&self) -> Vec<String> {

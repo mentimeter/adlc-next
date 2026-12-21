@@ -1103,6 +1103,167 @@ fn docs_change_that_only_adds_an_ignore_gets_a_review() {
     }
 }
 
+/// Commit a pack with two practices to the repository: `behaviour` is raised by a path and
+/// `judged` only by the judge. `closed` is raised by the signals that it lists.
+fn commit_practice_pack(r: &Run) {
+    let pack = r.repo.join("tools/sample-pack");
+    std::fs::create_dir_all(&pack).unwrap();
+    std::fs::create_dir_all(r.repo.join(".adlc")).unwrap();
+    std::fs::write(
+        r.repo.join(".adlc/config.json"),
+        r#"{"packs": {"use": ["accessibility"], "external": [{"id": "sample", "path": "tools/sample-pack"}]}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        pack.join("pack.json"),
+        r##"{"schema": "adlc.external-pack/2", "id": "sample", "version": "0.1.0",
+            "prose": {"planner": "planner.md"},
+            "practices": [
+              {"id": "behaviour", "when": {"paths": ["services/agent/**", "README.md"]}},
+              {"id": "closed", "when": {"signals": ["lint-ignore"]}},
+              {"id": "judged", "when": {"judge": "planner#behaviour-changes"}}
+            ]}"##,
+    )
+    .unwrap();
+    std::fs::write(
+        pack.join("planner.md"),
+        "# Sample\n\n## Behaviour changes\n\nA change counts when it alters what the agent says.\n",
+    )
+    .unwrap();
+    r.commit_all();
+}
+
+fn practice_signals(saved: &Value) -> Vec<(String, String, String)> {
+    saved["signals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["id"].as_str().unwrap().starts_with("repository/"))
+        .map(|s| {
+            let text = |key: &str| s[key].as_str().unwrap().to_owned();
+            (text("id"), text("from"), text("reason"))
+        })
+        .collect()
+}
+
+#[test]
+fn a_practice_of_a_pack_raises_its_signal_at_the_request_and_the_judge_settles_the_rest() {
+    if signing_fixture::isolated(
+        "signals::a_practice_of_a_pack_raises_its_signal_at_the_request_and_the_judge_settles_the_rest",
+    ) {
+        return;
+    }
+    let verdict = |signal: &str, verdict: &str, reason: &str| json!({"signal": signal, "verdict": verdict, "reason": reason});
+    let judged = "repository/sample/judged";
+    let cases = [
+        // (label, request, the judge's verdict on the practice, whether it is raised)
+        ("path", "Edit services/agent/a.ts", "none", true),
+        ("judge-none", "Reword the greeting", "none", false),
+        ("judge-add", "Reword the greeting", "add", true),
+    ];
+    for (label, request, answer, raised) in cases {
+        let r = Run::with_judge(
+            &format!("signals-practice-{label}"),
+            json!({"verdicts": [
+                verdict("behavior-change", "none", "docs"),
+                verdict("unclear-request", "none", "clear"),
+                verdict(judged, answer, "The greeting."),
+            ]}),
+        );
+        commit_practice_pack(&r);
+        let started = r.call(&["start", request]);
+        assert_eq!(started["ok"], true, "{label}: {started}");
+        let id = started["run"].as_str().unwrap();
+        let saved = r.saved(id);
+        let found = practice_signals(&saved);
+        let ids: Vec<&str> = found.iter().map(|(id, _, _)| id.as_str()).collect();
+        let mut wanted = Vec::new();
+        if label == "path" {
+            wanted.push("repository/sample/behaviour");
+        } else if raised {
+            wanted.push(judged);
+        }
+        // The judge is asked only about a practice that no rule raised.
+        assert_eq!(ids, wanted, "{label}: {saved}");
+        for (_, from, reason) in &found {
+            assert_eq!(from, "request", "{label}: {saved}");
+            assert!(!reason.is_empty(), "{label}: {saved}");
+        }
+        let why = r.call(&["why", judged]);
+        assert_eq!(why["ok"], true, "{label}: {why}");
+        assert_eq!(
+            why["present"],
+            json!(raised && label != "path"),
+            "{label}: {why}"
+        );
+        if label == "judge-none" {
+            assert_eq!(
+                why["leftOut"],
+                json!(["harness judge: none: The greeting."]),
+                "{why}"
+            );
+        }
+        if label == "path" {
+            let why = r.call(&["why", "repository/sample/behaviour"]);
+            assert!(
+                why["reason"]
+                    .as_str()
+                    .is_some_and(|reason| reason.contains("services/agent/a.ts")),
+                "{why}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_practice_is_raised_by_the_diff_and_by_a_signal_that_the_run_gets_later() {
+    if signing_fixture::isolated(
+        "signals::a_practice_is_raised_by_the_diff_and_by_a_signal_that_the_run_gets_later",
+    ) {
+        return;
+    }
+    let at_start = json!({"verdicts": [
+        {"signal": "behavior-change", "verdict": "none", "reason": "docs"},
+        {"signal": "unclear-request", "verdict": "none", "reason": "clear"},
+        {"signal": "repository/sample/judged", "verdict": "none", "reason": "docs"}
+    ]});
+    let mut r = Run::with_judge("signals-practice-diff", at_start.clone());
+    // The diff judgment after the build asks about the practice again.
+    let at_done = json!({"verdicts": [
+        {"signal": "behavior-change", "verdict": "none", "reason": "docs"},
+        {"signal": "repository/sample/judged", "verdict": "none", "reason": "docs"}
+    ]});
+    r.judge = std::cell::RefCell::new(HarnessJudge::answering([at_start, at_done]));
+    r.table = "builtin";
+    commit_practice_pack(&r);
+    let p = r.call(&["start", "Edit CHANGELOG.md"]);
+    assert_eq!(p["step"], "minimal", "{p}");
+    let id = p["run"].as_str().unwrap();
+    assert_eq!(
+        practice_signals(&r.saved(id)),
+        vec![],
+        "no rule matched yet"
+    );
+    std::fs::write(
+        r.repo.join("README.md"),
+        "<!-- adlc-lint-ignore-file run-data-reference -- This guide names the run folder on purpose -->\nNew docs\n",
+    )
+    .unwrap();
+    r.commit_all();
+    let done = r.call(&["done"]);
+    assert_eq!(done["ok"], true, "{done}");
+    let saved = r.saved(id);
+    let found = practice_signals(&saved);
+    let ids: Vec<&str> = found.iter().map(|(id, _, _)| id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["repository/sample/behaviour", "repository/sample/closed"],
+        "{saved}"
+    );
+    assert!(found[0].2.contains("README.md"), "{saved}");
+    assert!(found[1].2.contains("lint-ignore"), "{saved}");
+}
+
 #[test]
 fn a_test_runner_config_change_gets_the_tests_reviewer() {
     if signing_fixture::isolated("signals::a_test_runner_config_change_gets_the_tests_reviewer") {

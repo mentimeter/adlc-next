@@ -13,6 +13,16 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The schema of `pack.json`.
 pub const SCHEMA: &str = "adlc.external-pack/1";
+/// The schema of a `pack.json` that may declare practices.
+pub const SCHEMA_2: &str = "adlc.external-pack/2";
+/// The most practices of one pack.
+pub const MAX_PRACTICES: usize = 16;
+/// The most entries in a list of a practice's `when`.
+pub const MAX_WHEN_ENTRIES: usize = 32;
+/// The most bytes of the prose under a `when.judge` heading.
+pub const MAX_JUDGE_BYTES: usize = 2048;
+/// The most characters of a `changedLines` pattern, as for `pullRequest.titlePattern`.
+pub const MAX_PATTERN_CHARS: usize = 200;
 /// The pack file in the pack folder.
 pub const MANIFEST: &str = "pack.json";
 /// The most files in a pack folder, `pack.json` included. It is the import limit of team rules.
@@ -90,6 +100,39 @@ pub struct ExternalPack {
     pub prose: BTreeMap<String, (String, String)>,
     /// The check command, when the pack has one. The first word is a file of the pack.
     pub check: Option<Vec<String>>,
+    /// The practices of a schema 2 pack, sorted by id.
+    pub practices: Vec<Practice>,
+}
+
+/// One practice of a pack: when extra proof is needed (contract §11.2, "Practices").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Practice {
+    pub id: String,
+    pub when: When,
+}
+
+/// The rules that raise a practice's signal.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct When {
+    /// Globs. A changed or planned path that matches raises the signal.
+    pub paths: Vec<String>,
+    /// Globs. A path that matches is never a match of `paths`.
+    pub exclude: Vec<String>,
+    /// Regular expressions. A changed line of the diff that matches raises the signal.
+    pub changed_lines: Vec<String>,
+    /// Ids of built-in signals. When the run has one, the practice's signal is raised too.
+    pub signals: Vec<String>,
+    /// `<role>#<heading slug>`: the heading of the pack prose that holds the judge's question.
+    pub judge: Option<String>,
+    /// The prose under that heading: the repository's criterion for the judge. It is data.
+    pub judge_text: Option<String>,
+}
+
+impl Practice {
+    /// The id of the signal that the practice raises: `repository/<pack id>/<practice id>`.
+    pub fn signal_id(&self, pack: &str) -> String {
+        format!("repository/{pack}/{}", self.id)
+    }
 }
 
 /// The state of a configured external pack in a run.
@@ -300,6 +343,43 @@ pub fn heading_text(text: &str, wanted: &str) -> Option<String> {
         .map(|heading| heading.trim().to_owned())
 }
 
+/// The text under the first Markdown heading in `text` whose slug is `wanted`, up to the next
+/// heading of the same or a higher level. `None` when there is no such heading.
+pub fn heading_section(text: &str, wanted: &str) -> Option<String> {
+    let mut fence: Option<&str> = None;
+    let mut level: Option<usize> = None;
+    let mut body: Vec<&str> = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if let Some(marker) = fence {
+            if trimmed.starts_with(marker) {
+                fence = None;
+            }
+        } else if let Some(marker) = ["```", "~~~"].into_iter().find(|m| trimmed.starts_with(m)) {
+            fence = Some(marker);
+        } else {
+            let hashes = trimmed.chars().take_while(|c| *c == '#').count();
+            if (1..=6).contains(&hashes) && trimmed[hashes..].starts_with(' ') {
+                let title = trimmed[hashes..].trim_end_matches('#').trim();
+                match level {
+                    Some(open) if hashes <= open => break,
+                    Some(_) => {}
+                    None => {
+                        if slug(title) == wanted {
+                            level = Some(hashes);
+                        }
+                        continue;
+                    }
+                }
+            }
+        }
+        if level.is_some() {
+            body.push(line);
+        }
+    }
+    level.map(|_| body.join("\n").trim().to_owned())
+}
+
 /// The headings of Markdown text, outside fenced code blocks, without their `#` marks.
 fn headings(text: &str) -> Vec<String> {
     let mut headings = Vec::new();
@@ -372,6 +452,181 @@ fn version_valid(version: &str) -> bool {
         })
 }
 
+/// The keys of a practice that a later version of the pack schema reads.
+const LATER_PRACTICE_KEYS: [&str; 4] = ["plan", "files", "measure", "review"];
+
+fn glob_list(value: Option<&Value>, what: &str) -> Result<Vec<String>, String> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    let list = value
+        .as_array()
+        .filter(|list| !list.is_empty() && list.len() <= MAX_WHEN_ENTRIES)
+        .ok_or_else(|| format!("{what} must be a list of 1 to {MAX_WHEN_ENTRIES} globs."))?;
+    let mut out = Vec::new();
+    for item in list {
+        let pattern = item.as_str().unwrap_or_default();
+        let plain = pattern.replace("**", "x").replace('*', "x");
+        if pattern.contains(['{', '}']) {
+            return Err(format!(
+                "{what} glob `{pattern}` uses braces, which the path matcher does not expand. List each glob on its own."
+            ));
+        }
+        if !path_valid(&plain) {
+            return Err(format!(
+                "{what} glob `{pattern}` must be relative to the repository root, without `.` or `..` parts."
+            ));
+        }
+        out.push(pattern.to_owned());
+    }
+    Ok(out)
+}
+
+fn parse_practices(
+    list: &Value,
+    prose: &BTreeMap<String, (String, String)>,
+) -> Result<Vec<Practice>, String> {
+    let entries = list
+        .as_array()
+        .filter(|list| !list.is_empty() && list.len() <= MAX_PRACTICES)
+        .ok_or_else(|| {
+            format!("{MANIFEST} practices must be a list of 1 to {MAX_PRACTICES} practices.")
+        })?;
+    let mut practices: Vec<Practice> = Vec::new();
+    for entry in entries {
+        let fields = entry
+            .as_object()
+            .ok_or_else(|| format!("Each {MANIFEST} practice must be an object."))?;
+        let id = fields.get("id").and_then(Value::as_str).unwrap_or_default();
+        if !id_valid(id) {
+            return Err(format!(
+                "Practice id `{id}` must be 1 to 32 characters of a-z, 0-9 and -, and start with a letter."
+            ));
+        }
+        if practices.iter().any(|done| done.id == id) {
+            return Err(format!("Practice `{id}` is in {MANIFEST} more than once."));
+        }
+        if let Some(key) = fields
+            .keys()
+            .find(|key| LATER_PRACTICE_KEYS.contains(&key.as_str()))
+        {
+            return Err(format!(
+                "Practice `{id}` has the key `{key}`, which this version of adlc-next cannot read. Remove it, or update adlc-next."
+            ));
+        }
+        only_keys(fields, &["id", "when"], &format!("practices[{id}]."))?;
+        let when = fields
+            .get("when")
+            .and_then(Value::as_object)
+            .ok_or_else(|| format!("Practice `{id}` needs a `when` object."))?;
+        only_keys(
+            when,
+            &["paths", "exclude", "changedLines", "signals", "judge"],
+            &format!("practices[{id}].when."),
+        )?;
+        let what = |key: &str| format!("Practice `{id}` when.{key}");
+        let paths = glob_list(when.get("paths"), &what("paths"))?;
+        let exclude = glob_list(when.get("exclude"), &what("exclude"))?;
+        let mut changed_lines = Vec::new();
+        if let Some(value) = when.get("changedLines") {
+            let list = value
+                .as_array()
+                .filter(|list| !list.is_empty() && list.len() <= MAX_WHEN_ENTRIES)
+                .ok_or_else(|| {
+                    format!(
+                        "{} must be a list of 1 to {MAX_WHEN_ENTRIES} regular expressions.",
+                        what("changedLines")
+                    )
+                })?;
+            for item in list {
+                let pattern = item.as_str().unwrap_or_default();
+                let one_line = !pattern.trim().is_empty()
+                    && pattern.chars().count() <= MAX_PATTERN_CHARS
+                    && !pattern
+                        .chars()
+                        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'));
+                if !one_line {
+                    return Err(format!(
+                        "{} pattern must be 1 to {MAX_PATTERN_CHARS} characters on one line.",
+                        what("changedLines")
+                    ));
+                }
+                regex::Regex::new(pattern).map_err(|_| {
+                    format!(
+                        "{} pattern `{pattern}` is not a valid regular expression.",
+                        what("changedLines")
+                    )
+                })?;
+                changed_lines.push(pattern.to_owned());
+            }
+        }
+        let mut signals = Vec::new();
+        if let Some(value) = when.get("signals") {
+            let list = value
+                .as_array()
+                .filter(|list| !list.is_empty() && list.len() <= MAX_WHEN_ENTRIES)
+                .ok_or_else(|| format!("{} must be a list of signal ids.", what("signals")))?;
+            for item in list {
+                let signal = item.as_str().unwrap_or_default();
+                if adlc_signals::SignalId::parse(signal).is_none() {
+                    return Err(format!(
+                        "{} names `{signal}`, which is not a signal id of this version.",
+                        what("signals")
+                    ));
+                }
+                signals.push(signal.to_owned());
+            }
+        }
+        let (judge, judge_text) = match when.get("judge") {
+            None => (None, None),
+            Some(value) => {
+                let anchor = value.as_str().unwrap_or_default();
+                let section = anchor.split_once('#').and_then(|(role, heading)| {
+                    prose
+                        .get(role)
+                        .and_then(|(_, text)| heading_section(text, heading))
+                });
+                let Some(section) = section.filter(|text| !text.is_empty()) else {
+                    return Err(format!(
+                        "{} must be `<role>#<heading>` and name a heading of that role's prose, with text under it.",
+                        what("judge")
+                    ));
+                };
+                if section.len() > MAX_JUDGE_BYTES {
+                    return Err(format!(
+                        "The prose under `{anchor}` holds {} bytes, more than the limit of {MAX_JUDGE_BYTES} bytes for a judge criterion. Shorten it.",
+                        section.len()
+                    ));
+                }
+                (Some(anchor.to_owned()), Some(section))
+            }
+        };
+        if paths.is_empty() && changed_lines.is_empty() && signals.is_empty() && judge.is_none() {
+            return Err(format!(
+                "Practice `{id}` when needs at least one of paths, changedLines, signals and judge."
+            ));
+        }
+        if !exclude.is_empty() && paths.is_empty() {
+            return Err(format!(
+                "Practice `{id}` when.exclude needs when.paths. Add paths, or remove exclude."
+            ));
+        }
+        practices.push(Practice {
+            id: id.to_owned(),
+            when: When {
+                paths,
+                exclude,
+                changed_lines,
+                signals,
+                judge,
+                judge_text,
+            },
+        });
+    }
+    practices.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(practices)
+}
+
 /// Check the files of a pack folder as a whole. `files` maps paths relative to the pack
 /// folder to bytes. The error is the reason that refuses the pack, in one sentence.
 pub fn validate(
@@ -404,13 +659,28 @@ pub fn validate(
     let object = value
         .as_object()
         .ok_or_else(|| format!("{MANIFEST} must hold a JSON object."))?;
+    let schema_2 = object.get("schema").and_then(Value::as_str) == Some(SCHEMA_2);
     only_keys(
         object,
-        &["schema", "id", "version", "rules", "prose", "check"],
+        if schema_2 {
+            &[
+                "schema",
+                "id",
+                "version",
+                "rules",
+                "prose",
+                "check",
+                "practices",
+            ]
+        } else {
+            &["schema", "id", "version", "rules", "prose", "check"]
+        },
         "",
     )?;
-    if object.get("schema").and_then(Value::as_str) != Some(SCHEMA) {
-        return Err(format!("{MANIFEST} must set schema to `{SCHEMA}`."));
+    if !schema_2 && object.get("schema").and_then(Value::as_str) != Some(SCHEMA) {
+        return Err(format!(
+            "{MANIFEST} must set schema to `{SCHEMA}` or `{SCHEMA_2}`."
+        ));
     }
     let id = object.get("id").and_then(Value::as_str).unwrap_or_default();
     if id != config.id {
@@ -503,11 +773,22 @@ pub fn validate(
         }
     };
 
-    let entries = object
-        .get("rules")
-        .and_then(Value::as_array)
-        .filter(|rules| !rules.is_empty())
-        .ok_or_else(|| format!("{MANIFEST} needs a nonempty `rules` list."))?;
+    let practices = match object.get("practices") {
+        None if schema_2 && !object.contains_key("rules") => {
+            return Err(format!(
+                "{MANIFEST} needs a nonempty `rules` list or a nonempty `practices` list."
+            ));
+        }
+        None => Vec::new(),
+        Some(list) => parse_practices(list, &prose)?,
+    };
+    let entries: &[Value] = match object.get("rules") {
+        None if schema_2 => &[],
+        rules => rules
+            .and_then(Value::as_array)
+            .filter(|rules| !rules.is_empty())
+            .ok_or_else(|| format!("{MANIFEST} needs a nonempty `rules` list."))?,
+    };
     let mut rules: Vec<Rule> = Vec::new();
     for entry in entries {
         let fields = entry
@@ -589,6 +870,7 @@ pub fn validate(
         rules,
         prose,
         check,
+        practices,
     })
 }
 

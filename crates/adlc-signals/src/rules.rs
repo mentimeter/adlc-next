@@ -334,12 +334,23 @@ fn text_path_signals<'a>(
     repo: &RepoRules,
     ignore: impl Fn(&str) -> bool,
 ) -> Vec<Signal> {
-    let mut raised = vec![];
-    // An absolute path names a file on a machine, not a path of this repository. The diff
-    // check still raises the signal when the build changes such a file.
+    text_paths(words, ignore)
+        .iter()
+        .flat_map(|path| path_rules(path, repo, true, false))
+        .collect()
+}
+
+/// The paths that the words of a text name, in order. An absolute path names a file on a
+/// machine, not a path of this repository, so it is left out. The diff check still raises
+/// the signal when the build changes such a file.
+fn text_paths<'a>(
+    words: impl Iterator<Item = &'a str>,
+    ignore: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    let mut found = vec![];
     let mut add = |path: &str| {
         if !ignore(path) && !path.starts_with('/') {
-            raised.extend(path_rules(path, repo, true, false));
+            found.push(path.to_owned());
         }
     };
     for word in words {
@@ -370,7 +381,19 @@ fn text_path_signals<'a>(
             }
         }
     }
-    raised
+    found
+}
+
+/// The paths that the in-scope part of a request names (contract §5, "Rules for the request scan").
+pub fn request_scan_paths(text: &str) -> Vec<String> {
+    text_paths(in_scope_text(text).split_whitespace(), |_| false)
+}
+
+/// The paths that the covered part of a spec names (contract §5, "Rules for the spec scan").
+pub fn spec_scan_paths(spec: &str) -> Vec<String> {
+    let scanned = adlc_ticket::spec::covered_in_scope(spec);
+    let text = scanned.as_deref().unwrap_or(spec);
+    text_paths(text.split_whitespace(), under_run_folder)
 }
 
 /// Whether `path` is the run folder or under it. The spec and scope scans leave it out.
@@ -410,11 +433,22 @@ pub fn scope_path_signals(
 ) -> Vec<(String, Signal)> {
     let cap = usize::try_from(repo.scope_files_cap()).unwrap_or(usize::MAX);
     let mut out: Vec<(String, Signal)> = vec![];
-    let mut add = |path: &str| {
-        for signal in path_rules(path, repo, true, false) {
-            if !out.iter().any(|(p, s)| p == path && s.id == signal.id) {
-                out.push((path.to_string(), signal));
+    for path in scope_paths(entries, tracked, cap) {
+        for signal in path_rules(&path, repo, true, false) {
+            if !out.iter().any(|(p, s)| *p == path && s.id == signal.id) {
+                out.push((path.clone(), signal));
             }
+        }
+    }
+    out
+}
+
+/// The paths that a plan's `scope` names, expanded as [`scope_path_signals`] expands them.
+pub fn scope_paths(entries: &[String], tracked: &[String], cap: usize) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let mut add = |path: &str| {
+        if !out.iter().any(|p| p == path) {
+            out.push(path.to_string());
         }
     };
     for path in entries.iter().map(|entry| entry.trim_start_matches("./")) {

@@ -3668,6 +3668,28 @@ pub const SPECS: &[Spec] = &[
         check: check_signal_rules,
     },
     Spec {
+        file: "signals/practices.jsonl",
+        id_prefix: "practices.",
+        fields: &[
+            req(
+                "phase",
+                Ty::OneOf(&["request", "scope", "spec", "diff", "signals"]),
+            ),
+            req("rules", Ty::List),
+            opt("request", Ty::Str),
+            opt("spec", Ty::Str),
+            opt("scope", Ty::StrList),
+            opt("tracked", Ty::StrList),
+            opt("files", Ty::List),
+            // Built-in signal ids that the run holds, for the `signals` phase.
+            opt("present", Ty::StrList),
+            opt("judgeRoute", Ty::OneOf(&["harness", "none"])),
+            opt("harnessReply", Ty::Str),
+            req("expect", Ty::Obj),
+        ],
+        check: check_practices,
+    },
+    Spec {
         file: "signals/gates.jsonl",
         id_prefix: "gates.",
         fields: &[
@@ -4863,19 +4885,21 @@ fn check_retractions(v: &Value) -> Result<(), String> {
         check_fields(
             signal,
             &[
-                req("id", Ty::OneOf(SIGNAL_IDS)),
+                req("id", Ty::NonEmptyStr),
                 req("from", Ty::OneOf(SOURCES)),
                 req("reason", Ty::NonEmptyStr),
             ],
             "signals[]",
         )?;
+        check_signal_ids(&serde_json::json!([signal["id"]]))?;
     }
     for entry in v["retractions"].as_array().unwrap() {
         check_fields(
             entry,
-            &[req("id", Ty::OneOf(SIGNAL_IDS)), req("reason", Ty::Str)],
+            &[req("id", Ty::NonEmptyStr), req("reason", Ty::Str)],
             "retractions[]",
         )?;
+        check_signal_ids(&serde_json::json!([entry["id"]]))?;
     }
     for entry in v["earlier"].as_array().into_iter().flatten() {
         check_fields(
@@ -4906,12 +4930,10 @@ fn check_retractions(v: &Value) -> Result<(), String> {
     for signal in v["expect"]["signals"].as_array().unwrap() {
         check_fields(
             signal,
-            &[
-                req("id", Ty::OneOf(SIGNAL_IDS)),
-                req("from", Ty::OneOf(SOURCES)),
-            ],
+            &[req("id", Ty::NonEmptyStr), req("from", Ty::OneOf(SOURCES))],
             "signal",
         )?;
+        check_signal_ids(&serde_json::json!([signal["id"]]))?;
     }
     if v["expect"].get("error").is_some() && v["expect"]["retracted"] != serde_json::json!([]) {
         return Err("a refused retraction retracts nothing".into());
@@ -4920,11 +4942,108 @@ fn check_retractions(v: &Value) -> Result<(), String> {
 }
 fn check_signal_ids(value: &Value) -> Result<(), String> {
     let ids = value.as_array().ok_or("signal ids must be a list")?;
-    if ids
-        .iter()
-        .any(|id| !id.as_str().is_some_and(|id| SIGNAL_IDS.contains(&id)))
-    {
+    if ids.iter().any(|id| {
+        !id.as_str()
+            .is_some_and(|id| SIGNAL_IDS.contains(&id) || practice_signal_id(id))
+    }) {
         return Err("use only known signal ids".into());
+    }
+    Ok(())
+}
+
+/// Whether `id` is `repository/<pack id>/<practice id>`, the id of a practice signal (contract
+/// §5, "Practice signals"). Each part is 1 to 32 characters of a-z, 0-9 and -, from a letter.
+fn practice_signal_id(id: &str) -> bool {
+    let part = |part: &str| {
+        let mut chars = part.chars();
+        (1..=32).contains(&part.len())
+            && chars.next().is_some_and(|c| c.is_ascii_lowercase())
+            && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    };
+    id.strip_prefix("repository/")
+        .and_then(|rest| rest.split_once('/'))
+        .is_some_and(|(pack, practice)| part(pack) && part(practice))
+}
+
+/// The checks of a practice vector: one point of the run, the rules, and what comes out.
+fn check_practices(v: &Value) -> Result<(), String> {
+    if v.get("harnessReply").is_some() && v["judgeRoute"] != "harness" {
+        return Err("harnessReply needs judgeRoute harness".into());
+    }
+    let rules = v["rules"].as_array().ok_or("rules must be a list")?;
+    for rule in rules {
+        check_fields(
+            rule,
+            &[
+                req("id", Ty::NonEmptyStr),
+                opt("scope", Ty::StrList),
+                opt("paths", Ty::StrList),
+                opt("exclude", Ty::StrList),
+                opt("changedLines", Ty::StrList),
+                opt("signals", Ty::StrList),
+                opt("criterion", Ty::NonEmptyStr),
+            ],
+            "rules[]",
+        )?;
+        check_signal_ids(&serde_json::json!([rule["id"]]))?;
+        if !rule["signals"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .all(|id| id.as_str().is_some_and(|id| SIGNAL_IDS.contains(&id)))
+        {
+            return Err("rules[].signals names built-in signal ids".into());
+        }
+    }
+    if v.get("present").is_some() {
+        check_signal_ids(&v["present"])?;
+    }
+    for file in v["files"].as_array().into_iter().flatten() {
+        check_fields(
+            file,
+            &[
+                req("path", Ty::NonEmptyStr),
+                req("status", Ty::OneOf(&["A", "M", "D", "R"])),
+                opt("from", Ty::Str),
+                opt("old", Ty::Str),
+                opt("new", Ty::Str),
+                opt("binary", Ty::Bool),
+            ],
+            "files[]",
+        )?;
+        if file["status"] == "R" && !file["from"].is_string() {
+            return Err("rename needs from".into());
+        }
+    }
+    check_fields(
+        &v["expect"],
+        &[
+            req("signals", Ty::List),
+            req("judgeAsked", Ty::StrList),
+            opt("reasonHas", Ty::Obj),
+            opt("leftOut", Ty::List),
+            opt("judgeCriteria", Ty::Obj),
+        ],
+        "expect",
+    )?;
+    for signal in v["expect"]["signals"].as_array().into_iter().flatten() {
+        check_fields(
+            signal,
+            &[
+                req("id", Ty::NonEmptyStr),
+                req("from", Ty::OneOf(&["request", "diff"])),
+            ],
+            "expect.signals[]",
+        )?;
+        check_signal_ids(&serde_json::json!([signal["id"]]))?;
+    }
+    check_signal_ids(&v["expect"]["judgeAsked"])?;
+    for judgment in v["expect"]["leftOut"].as_array().into_iter().flatten() {
+        check_fields(
+            judgment,
+            &[req("id", Ty::NonEmptyStr), req("reason", Ty::NonEmptyStr)],
+            "expect.leftOut[]",
+        )?;
     }
     Ok(())
 }

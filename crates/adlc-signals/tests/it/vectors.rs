@@ -97,3 +97,10 @@ fn retraction_vectors_pass() {
         adlc_signals::conformance::reply,
     );
 }
+#[test]
+fn practice_vectors_pass() {
+    check(
+        include_str!("../../../../conformance/vectors/signals/practices.jsonl"),
+        adlc_signals::conformance::practices_reply,
+    );
+}

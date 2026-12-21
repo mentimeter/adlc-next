@@ -375,6 +375,9 @@ A **pack** is a folder of data. It holds no program code. It names the commands 
 - An **external rule pack** is a rule pack in a folder of the repository. The core reads it from the run's base
   commit, checks it as a whole and names its digest in the certificate. It only adds rules and prose. See
   [the contract](contract.md#external-rule-packs).
+- A **practice** is a part of an external rule pack that names the changes which need extra proof, by path, by changed
+  line, by another signal or by a judge's answer. The core raises one signal for it, `repository/<pack>/<practice>`, and
+  shows its cause in `why`. See [the contract](contract.md#practice-signals).
 
 ## Settings
 
