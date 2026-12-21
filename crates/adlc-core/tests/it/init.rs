@@ -972,6 +972,8 @@ fn init_writes_the_recommended_rule_packs_once() {
             "src/feature-flags/api.ts",
             "src/flags.test.ts",
             "src/__tests__/flags.ts",
+            "src/__mocks__/flags.ts",
+            "src/node_modules/flags.ts",
             "src/fixture/flags.ts",
             "src/fixtures/flags.ts",
             "src/analytics-helper.md",
@@ -1025,6 +1027,8 @@ fn init_writes_the_recommended_rule_packs_once() {
         for path in [
             "src/flags.test.ts",
             "src/__tests__/flags.ts",
+            "src/__mocks__/flags.ts",
+            "src/node_modules/flags.ts",
             "src/fixture/flags.ts",
             "src/fixtures/flags.ts",
             "src/analytics-helper.md",
