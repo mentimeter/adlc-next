@@ -97,7 +97,14 @@ impl BaseFailures {
 /// run base. Such a build built and tested its tree, so later steps read that tree as built.
 /// It never counts as a pass.
 pub fn built_with_base_failures(statement: &Statement) -> bool {
-    statement.predicate.step == "build" && valid_reference(statement)
+    statement.predicate.step == "build" && failed_on_base(statement)
+}
+
+/// Whether `statement` is a `build` or `mutation` that failed only in tests that fail the same
+/// way on the run base, with its one record. The step ran and its result is recorded; it never
+/// counts as a pass.
+pub fn failed_on_base(statement: &Statement) -> bool {
+    valid_reference(statement)
 }
 
 /// The end of `text`, at most [`BASE_FAILURES_LOG_BYTES`] long.

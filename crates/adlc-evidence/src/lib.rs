@@ -49,7 +49,7 @@ mod write_batch;
 pub use atomic::{sync_dir, write_atomic};
 pub use base_failures::{
     BASE_FAILURES_EVIDENCE, BASE_FAILURES_LOG_BYTES, BASE_FAILURES_SCHEMA, BaseFailedTest,
-    BaseFailureCommand, BaseFailures, base_failures_log, built_with_base_failures,
+    BaseFailureCommand, BaseFailures, base_failures_log, built_with_base_failures, failed_on_base,
 };
 pub use base_move::{
     BASE_MOVE_COMMIT_LIMIT, BASE_MOVE_EVIDENCE, BASE_MOVE_FROZEN_LIMIT, BASE_MOVE_SCHEMA,

@@ -610,14 +610,18 @@ fn chain_checks(top: &Path, run: &str) -> Result<ChainChecks, Refusal> {
     for (_, bytes) in entries {
         let statement: adlc_evidence::Statement =
             serde_json::from_slice(&bytes).map_err(failure)?;
+        // A mutation that failed only in tests that fail the same way on the run base ran and
+        // recorded its result (contract §6, "Tests that fail the same way on the run base").
+        let failed_on_base = adlc_evidence::failed_on_base(&statement);
         let predicate = statement.predicate;
         checks.tests_required |= predicate.step == "test-first";
         checks.test_first_recorded |= predicate.step == "test-first";
         // Unavailable checks have explicit not-run evidence and an owner decision.
-        let recorded = matches!(
-            predicate.result,
-            adlc_evidence::StepResult::Pass | adlc_evidence::StepResult::NotRun { .. }
-        );
+        let recorded = failed_on_base
+            || matches!(
+                predicate.result,
+                adlc_evidence::StepResult::Pass | adlc_evidence::StepResult::NotRun { .. }
+            );
         checks.mutation_recorded |= predicate.step == "mutation" && recorded;
         checks.review_recorded |= predicate.step == "review" && recorded;
     }
