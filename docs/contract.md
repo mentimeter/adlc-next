@@ -7627,9 +7627,15 @@ the block starts with one line for each such step, `build` first (§6, "Tests th
 | `build` | `` ⚠️ Build failed, only in tests that fail the same way on the run base `<base>`: <tests>. `` Then it says that the core ran the same command there and compared the failures, and that the gate stays red until a fix on the base branch reaches this change. |
 | `mutation` | `` ⚠️ Mutation did not complete: its test command fails without mutants, only in tests that fail the same way on the run base `<base>`: <tests>. `` |
 
-`<base>` is the first 7 characters of the run base commit. `<tests>` names at most 10 failed tests as
-`` `<name>` in `<target>` ``, joined with `, `, then `and N more` for the others. The core keeps these lines visible
-when it compacts the footer. A later result of the step or a base move removes the line.
+`<base>` is the first 7 characters of the run base commit. `<tests>` names the first 10 failed tests as
+`` `<name>` in `<target>` ``, joined with `, `, then `and N more, listed below` for the others. A folded `<details>`
+list under the line names each of the others, up to 200 tests in all. Past that, its last item says that the
+`base-test-failures` evidence of the step's statement lists every one. The core keeps these lines visible when it
+compacts the footer. A later result of the step or a base move removes the line.
+
+These lines are not follow-ups: a follow-up is a review finding below the autofix level, and the follow-ups list holds
+only those. A failed check stays with the other check lines of the block, as the mutation tool-error line does.
+`base_failure_rows` in [`statements.rs`](../crates/adlc-core/src/statements.rs) pins the lines.
 
 When the latest mutation has valid tool-error evidence (§9.2), a line after them, or else the first line, says
 `⚠️ Mutation did not complete:` and its fixed reason. The core keeps this line visible when it compacts the footer. A
