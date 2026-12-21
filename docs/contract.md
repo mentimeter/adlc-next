@@ -23420,8 +23420,14 @@ base") has result `fail`. The gate keeps it red:
 - No waiver applies to it. A `not-run-waiver` binds only a `not-run` statement (§9.2).
 - So a run with such a statement as the latest of a required step fails the check under `enforce`, and gets the
   comment under `warn`, as any required step without a pass does.
-- The chain check refuses the evidence on any other statement (§9.2). The gate does not read the record, so no record
-  can make a check pass.
+- The chain check refuses the evidence on any other statement (§9.2). No record can make a check pass.
+- The status comment names each such step in one line: the step, the number of failed tests and the run base commit,
+  such as ``Step `build` failed in 1 test that fails the same way on the run base `c0ffee0`.``. The gate reads the
+  record for this line only, when its digest, shape, step and tree match the statement. A record that does not match
+  gives no line; the step still fails.
+
+The `base failures` row of `not_run_step_without_a_waiver_fails_enforce_and_warns` in
+[`gate.rs`](../crates/adlc-gate/tests/it/gate.rs) pins the red gate and the line.
 
 #### Flaky passes
 
