@@ -22,7 +22,7 @@ macro_rules! blocker_note {
         "Before a blocker, try each local fix inside mayWrite. Still blocked? Call done with `reason`; do not ask."
     };
     (full) => {
-        "Try each local fix the step allows (tool setup in node_modules, never tracked files outside mayWrite). Still blocked? Call done with `reason`: what stopped, what you tried, one owner command in a ```bash block or a `Decide:` line. Do not ask."
+        "Try local fixes first (untracked setup, nothing tracked outside mayWrite). Still blocked? Call done with `reason`: what stopped, what you tried, an owner ```bash command or `Decide:` line. Do not ask."
     };
 }
 

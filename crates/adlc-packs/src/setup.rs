@@ -226,14 +226,14 @@ fn error_with(
             " Or replace the command under staticChecks in .adlc/config.json before restarting the run.",
         );
     }
-    next.push_str(" Try each fix that the step allows before you report a blocker. A fix to local, untracked tool setup, such as `node_modules`, links or caches, is allowed. A change to a tracked file outside the step's write list is not. If no fix works, call done with a blocker report in `reason` that says what you tried. Otherwise call done.");
+    next.push_str(" Try each fix that the step allows before you report a blocker. A fix to local, untracked tool setup, such as installed packages, links or caches, is allowed. A change to a tracked file outside the step's write list is not. If no fix works, call done with a blocker report for the owner in `reason` that says what you tried. Otherwise call done.");
     let mut error = PackError::new(message, next).with_cause("setup");
     error.kind = ErrorKind::Setup;
     error
 }
 
 /// The fix for a missing `tool` in `folder` when its package ships the tool under another
-/// name that starts with the same name, such as `bin/tsc6` for `bin/tsc`. It names both files
+/// name that starts with the same name, such as `bin/fmt2` for `bin/fmt`. It names both files
 /// and the copy that makes the check run.
 fn other_name(top: &Path, folder: &str, tool: &str) -> Option<String> {
     let (dir, name) = tool.rsplit_once('/')?;
