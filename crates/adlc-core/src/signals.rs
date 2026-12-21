@@ -21,7 +21,7 @@ fn is_false(value: &bool) -> bool {
     !value
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunSignals {
     pub base: Option<String>,
@@ -3763,11 +3763,21 @@ pub(crate) fn after_with_eval(
         .and_then(|s| serde_json::from_slice(&s).ok())
         .unwrap_or(Value::Null);
     // The ticket echoes the run's own signals back. Only an entry that differs is a planner hint.
-    added.extend(adlc_signals::planner_signals(
+    let mut plan_added = adlc_signals::planner_signals(
         &adlc_signals::retract::fresh_hints(&ticket["signals"], &run.signals, &run.retracted),
         &run.signals,
-    ));
-    added.extend(adlc_signals::plan_rules(&question_ids, &[]));
+    );
+    plan_added.extend(adlc_signals::plan_rules(&question_ids, &[]));
+    // Late diff signals that arrive when `plan-approval` is the closing step live in
+    // `signals.json` and later statements, never in `ticket.json` (contract §5, "Signals after
+    // approval"): rewriting `ticket.json` from them can flip `tests.required` and invalidate the
+    // approval that just passed.
+    let mut approved_ticket_signals = (step == "plan-approval").then(|| {
+        let mut signals = run.signals.clone();
+        signals.merge(plan_added.clone());
+        signals
+    });
+    added.extend(plan_added);
     if (step == "minimal" || (last && !run.derived.steps.iter().any(|step| step == "build")))
         && let Some(head) = head(&repo.top)?
         && let tests = TestFiles::of_run(&repo.top, &state::run_dir(&repo.common_dir, &st.run))?
@@ -3801,10 +3811,12 @@ pub(crate) fn after_with_eval(
         added.insert(0, signal);
     }
     run.signals.merge(added);
-    run.signals.merge_chain(
-        adlc_evidence::chain_signals(&repo.top, &st.run)
-            .map_err(|e| Refusal::new("evidence", e.message, e.next))?,
-    );
+    let chain = adlc_evidence::chain_signals(&repo.top, &st.run)
+        .map_err(|e| Refusal::new("evidence", e.message, e.next))?;
+    run.signals.merge_chain(chain.clone());
+    if let Some(signals) = &mut approved_ticket_signals {
+        signals.merge_chain(chain);
+    }
     let mut derived = derive_run_steps(&run.signals, table, mode, &st.overrides)?;
     let candidate = run.derived.size == "light";
     let plan_ungated = mode.is_none()
@@ -3997,14 +4009,43 @@ pub(crate) fn after_with_eval(
                 steps.retain(|step| !matches!(step.as_str(), Some("premortem" | "test-first")));
             }
         }
-        let fields = run_fields(&run, st, Some(&baseline));
+        let ticket_run = if initial_approval && let Some(signals) = approved_ticket_signals {
+            let derived = derive_run_steps(&signals, table, mode, &st.overrides)?;
+            let size = if adlc_signals::steps::size_rank(&derived.size)
+                >= adlc_signals::steps::size_rank(&run.derived.size)
+            {
+                derived.size
+            } else {
+                run.derived.size.clone()
+            };
+            let steps =
+                adlc_signals::steps::reschedule(&run.derived.steps, st.open, &derived.steps);
+            RunSignals {
+                signals,
+                derived: RunSteps {
+                    steps,
+                    size,
+                    ..derived
+                },
+                ..run.clone()
+            }
+        } else {
+            run.clone()
+        };
+        let fields = run_fields(&ticket_run, st, Some(&baseline));
         let steps: Vec<String> =
             serde_json::from_value(fields["steps"].clone()).map_err(failure)?;
-        allow_retracted(&mut baseline, &run, &steps);
+        allow_retracted(&mut baseline, &ticket_run, &steps);
         // A retracted `behavior-change` also drops the failing test that it required.
-        let tests_required = (run.derived.size != "light"
-            && run.signals.contains(SignalId::BehaviorChange))
-            || baseline["tests"]["required"] == true;
+        // At `plan-approval`, keep the approved `tests.required` so a late signal never
+        // invalidates the approval that just passed (contract §5, "Signals after approval").
+        let tests_required = if initial_approval {
+            baseline["tests"]["required"] == true
+        } else {
+            (ticket_run.derived.size != "light"
+                && ticket_run.signals.contains(SignalId::BehaviorChange))
+                || baseline["tests"]["required"] == true
+        };
         let written = adlc_ticket::set_run_fields(
             &repo
                 .top

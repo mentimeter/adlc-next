@@ -271,9 +271,11 @@ impl Run {
                 let id = q["id"].as_str().unwrap();
                 let choice = if id.starts_with("not-run-") {
                     "continue"
-                } else if id == "settle-first" {
-                    "Go on"
                 } else {
+                    assert_ne!(
+                        id, "settle-first",
+                        "unchanged plan must not open a second approval or settle-first: {packet}"
+                    );
                     "approve"
                 };
                 packet = self.call(&["answer", q["id"].as_str().unwrap(), choice]);
@@ -5062,10 +5064,16 @@ fn a_section_raises_gate_policy_change_and_the_approval_records_it() {
     for id in ["gate-policy-change", "trust-root-change"] {
         assert!(signals.iter().any(|s| s["id"] == id), "{id}: {actual}");
     }
-    let approval = statements
+    let approvals: Vec<&Value> = statements
         .iter()
-        .rfind(|s| s["step"] == "plan-approval")
-        .unwrap_or_else(|| panic!("no plan approval: {actual}"));
+        .filter(|s| s["step"] == "plan-approval")
+        .collect();
+    assert_eq!(
+        approvals.len(),
+        1,
+        "strict mode must ask for one plan approval when the plan did not change: {actual}"
+    );
+    let approval = approvals[0];
     assert!(
         approval["signals"]
             .as_array()
