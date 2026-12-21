@@ -202,7 +202,8 @@ impl Run {
             Start::Schema2,
         )
     }
-    /// A documentation run at build, whose plan lists `AGENTS.md` in its `scope`.
+    /// A documentation run at build, whose plan lists `.github/copilot-instructions.md` in its
+    /// `scope`: a trust-root path that is no instruction document.
     fn scoped_root_open() -> Self {
         Self::open_with_mode(
             false,
@@ -468,7 +469,7 @@ impl Run {
             ticket["tests"] = json!({"required":false,"skipReason":"Documentation only"});
         }
         if start == Start::ScopedRoot {
-            ticket["scope"] = json!(["AGENTS.md"]);
+            ticket["scope"] = json!([".github/copilot-instructions.md"]);
         }
         if start == Start::RepoRule {
             ticket["signals"] = json!([{"id":"behavior-change","from":"request","reason":"The guide controls the expected mode."}]);
@@ -3218,7 +3219,7 @@ fn a_planned_trust_root_file_is_covered_by_the_first_approval() {
         .as_str()
         .unwrap_or_else(|| panic!("{asked}"));
     assert!(
-        prompt.contains("This plan edits `AGENTS.md`, a trust-root path. Approving covers that."),
+        prompt.contains("This plan edits `.github/copilot-instructions.md`, a trust-root path. Approving covers that."),
         "{prompt}"
     );
     assert!(
@@ -3240,7 +3241,11 @@ fn a_planned_trust_root_file_is_covered_by_the_first_approval() {
         run.saved_signals()
     );
     // The build edits the planned file: the approval covers it, so it does not reopen.
-    run.repo.commit("AGENTS.md", "# Synthetic agent notes\n");
+    std::fs::create_dir_all(run.repo.0.join(".github")).unwrap();
+    run.repo.commit(
+        ".github/copilot-instructions.md",
+        "# Synthetic agent notes\n",
+    );
     let packet = run.call(&["done"]);
     assert_eq!(packet["step"], "static-checks", "{packet}");
     assert_eq!(
