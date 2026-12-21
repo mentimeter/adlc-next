@@ -4436,6 +4436,134 @@ fn a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_record
     }
 }
 
+/// A fake `cargo`, committed at the run base, modelled on a review rerun of a kept related
+/// selection. Every target passes, but target `it` fails
+/// `adapter_ops::turn_ended_keeps_a_concurrent_claim` with the text of `fail.txt`, when that
+/// file exists. With `extra.txt`, `adapter_ops::new_failure` fails too.
+#[cfg(unix)]
+const KEPT_SELECTION_CARGO: &str = r#"#!/bin/sh
+pass() { printf '%s\n' 'running 1 test' 'test lock::held ... ok' '' 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s'; exit 0; }
+case "$*" in *'--test it'*) ;; *) pass ;; esac
+[ -f fail.txt ] || pass
+n=1
+[ -f extra.txt ] && n=2
+printf '%s\n' "running $((n + 1)) tests" 'test adapter_ops::other ... ok' 'test adapter_ops::turn_ended_keeps_a_concurrent_claim ... FAILED'
+[ -f extra.txt ] && printf '%s\n' 'test adapter_ops::new_failure ... FAILED'
+printf '%s\n' '' 'failures:' ''
+[ -f extra.txt ] && printf '%s\n' '---- adapter_ops::new_failure stdout ----' "thread 'adapter_ops::new_failure' ($$) panicked at tests/it/adapter_ops.rs:10:9:" 'a new failure' ''
+printf '%s\n' '---- adapter_ops::turn_ended_keeps_a_concurrent_claim stdout ----' "thread 'adapter_ops::turn_ended_keeps_a_concurrent_claim' ($$) panicked at tests/it/adapter_ops.rs:2898:9:" "$(cat fail.txt)" '' '' 'failures:'
+[ -f extra.txt ] && printf '%s\n' '    adapter_ops::new_failure'
+printf '%s\n' '    adapter_ops::turn_ended_keeps_a_concurrent_claim' '' "test result: FAILED. 1 passed; $n failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.50s" '' 'error: test failed, to rerun pass `-p shipping --test it`'
+exit 101
+"#;
+
+#[cfg(unix)]
+#[test]
+fn a_review_rerun_of_a_kept_selection_goes_on_past_tests_that_fail_the_same_way_on_the_base() {
+    use adlc_packs::related_plan::PlannedCommand;
+    let pipe = "called `Result::unwrap()` on an `Err` value: Os { code: 32, kind: BrokenPipe, message: \"Broken pipe\" }";
+    // (case, fail.txt at the base, the change's files, the kept commands, verified)
+    type Row<'a> = (
+        &'a str,
+        Option<&'a str>,
+        &'a [(&'a str, &'a str)],
+        &'a [&'a str],
+        bool,
+    );
+    let broad: &[&str] = &[
+        "./cargo test --offline -p shipping --test passing",
+        "./cargo test --offline -p shipping --test it",
+    ];
+    let filtered: &[&str] = &["./cargo test --offline -p shipping --test it -- adapter_ops::"];
+    let fix: &[(&str, &str)] = &[("src/flaky.rs", "// Synthetic fix.\n")];
+    let rows: [Row; 4] = [
+        ("the whole target, as kept", Some(pipe), fix, broad, true),
+        (
+            "the target with a name filter",
+            Some(pipe),
+            fix,
+            filtered,
+            true,
+        ),
+        (
+            "a base that passes",
+            None,
+            &[("fail.txt", pipe)],
+            broad,
+            false,
+        ),
+        (
+            "one more failure on the head only",
+            Some(pipe),
+            &[("extra.txt", "")],
+            broad,
+            false,
+        ),
+    ];
+    for (name, base, change, commands, verified) in rows {
+        let s = Scenario::new(
+            &format!("kept-on-base-{}", name.replace(' ', "-")),
+            false,
+            "./cargo test --offline",
+        );
+        evidence_repo::write_executable(&s.top.join("cargo"), KEPT_SELECTION_CARGO, 0o755);
+        if let Some(text) = base {
+            std::fs::write(s.top.join("fail.txt"), format!("{text}\n")).unwrap();
+        }
+        support::commit(&s.top);
+        changes::record_base(&s.top, &s.state).unwrap();
+        for (path, text) in change {
+            std::fs::write(s.top.join(path), text).unwrap();
+        }
+        support::commit(&s.top);
+        assert_eq!(
+            steps::prepare_without_test_first(&s.ctx()),
+            Verdict::Pass,
+            "{name}"
+        );
+        let selection = adlc_packs::related_selection::Reuse {
+            tree: support::git(&s.top, &["rev-parse", "HEAD^{tree}"]),
+            source: "agent".into(),
+            commands: commands
+                .iter()
+                .map(|command| PlannedCommand {
+                    command: (*command).into(),
+                    reason: "Kept from build".into(),
+                    tests: Vec::new(),
+                })
+                .collect(),
+            extended: Vec::new(),
+            carried: Vec::new(),
+            selected_again: false,
+            binary_changed: None,
+        };
+        let (result, trace) = adlc_packs::trace::recording(|| {
+            steps::review_selected_tests(&s.ctx(), "review", &selection)
+        });
+        // The rerun still fails; only the cause tells the core that the fix did not cause it.
+        let error = result.expect_err(name);
+        assert_eq!(
+            error.cause == Some(adlc_packs::base_failures::REVIEW_CAUSE),
+            verified,
+            "{name}: {error:?}"
+        );
+        assert_eq!(
+            trace
+                .causes
+                .contains(&adlc_packs::base_failures::REVIEW_CAUSE),
+            verified,
+            "{name}"
+        );
+        assert!(
+            error
+                .message
+                .contains("adapter_ops::turn_ended_keeps_a_concurrent_claim"),
+            "{name}: {}",
+            error.message
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_failed_unit_test_outside_the_change_that_passes_alone_is_a_flaky_pass_by_name() {

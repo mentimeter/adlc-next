@@ -5145,9 +5145,10 @@ fn build_checked<'a>(
     };
     let mut selected_counts =
         vec![crate::related_results::Count::Unknown; plan.map_or(0, |plan| plan.commands.len())];
-    // Only `build` itself verifies its failed tests on the run base, and never the commands of
-    // a related-test plan (contract §6, "Tests that fail the same way on the run base").
-    let mut verify = (step == "build" && plan.is_none()).then(|| VerifyBase {
+    // Only `build` itself verifies its failed tests on the run base, also the commands of a
+    // related-test plan: the base runs the same command, filters included (contract §6, "Tests
+    // that fail the same way on the run base").
+    let mut verify = (step == "build").then(|| VerifyBase {
         verifier: crate::base_failures::Verifier::new(),
         own: None,
     });

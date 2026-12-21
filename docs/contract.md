@@ -3691,8 +3691,9 @@ these hold:
 
 - No done-when check failed. No command stopped at its time limit, could not run or did not run, and no setup error
   happened.
-- The build runs no related-test plan (§11.1, "Related test selection"). With a plan, every failure keeps the usual
-  path.
+- With a related-test plan (§11.1, "Related test selection"), the base runs each failed command of the plan as the
+  plan names it, with its targets and name filters. A filter such as `-- adapter_ops::` runs the same tests on both
+  sides. A command whose output the Cargo pack cannot read as a complete report keeps the usual path.
 - The proof that the tests of test-first ran and passed holds ("`test-first`: only a run test is proof"). Without it,
   the failure refuses as any other.
 - The run uses the built-in step table. Another step table keeps the usual failure path.
@@ -25951,8 +25952,14 @@ base to the fix. When every failed command fails only in verified failures:
 - The run log adds a `review-tests-failed-on-base` event with the step, the round and the message.
 - Build after the review step runs the tests again. It records the failure as `fail`, with its evidence.
 
-This holds only when `build` comes before the review step in the run. It does not hold for the commands of a kept
-selection ("One selection per tree"): their failure keeps the usual path. Any other failure keeps the usual path too.
+This holds only when `build` comes before the review step in the run. It holds for the commands of a kept selection
+("One selection per tree") too: the base runs each failed command as kept, with its targets and name filters. The order
+on a retry changes nothing: every command runs, and each failed command is verified on its own. Any other failure keeps
+the usual path.
+
+`a_review_rerun_of_a_kept_selection_goes_on_past_tests_that_fail_the_same_way_on_the_base` in
+[`steps.rs`](../crates/adlc-packs/tests/it/steps.rs) pins a kept broad target, the same target with a name filter, a
+base that passes and one more failure on the head only.
 
 #### Build after the quick test rerun
 
