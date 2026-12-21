@@ -43,14 +43,23 @@ fn typescript_test_first_requires_red_and_build_runs_an_edited_test() {
     ) {
         return;
     }
-    for (test, red) in [("passing", false), ("failing", true)] {
+    // (test, red, the compiler installed under an alias that ships only `bin/tsc6`)
+    let mut rows = vec![("passing", false, false), ("failing", true, false)];
+    if cfg!(unix) {
+        rows.push(("failing", true, true));
+    }
+    for (test, red, alias) in rows {
         let s = Scenario::new(
             "red-edit",
             true,
             &format!("node --test test/{test}.test.ts"),
             json!({}),
         );
-        s.tools();
+        if alias {
+            alias_tools(&s.top);
+        } else {
+            s.tools();
+        }
         let file = s.top.join(format!("test/{test}.test.ts"));
         let text = std::fs::read_to_string(&file).unwrap();
         std::fs::write(&file, text + "\n// Changed test.\n").unwrap();
@@ -69,6 +78,30 @@ fn typescript_test_first_requires_red_and_build_runs_an_edited_test() {
             refusal(steps::test_first(&s.ctx()), "passed; it must fail first");
         }
     }
+}
+
+/// Installs the fixture's compiler under a package alias that ships only `bin/tsc6`, which
+/// loads the real compiler, and names that file in its `bin` field.
+fn alias_tools(top: &std::path::Path) {
+    let installed = support::typescript_repo()
+        .join("node_modules")
+        .canonicalize()
+        .unwrap();
+    let package = top.join("node_modules/typescript");
+    std::fs::create_dir_all(package.join("bin")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(installed.join("@types"), top.join("node_modules/@types")).unwrap();
+    std::fs::write(
+        package.join("package.json"),
+        "{\"name\":\"@example/typescript6\",\"version\":\"6.0.2\",\"bin\":{\"tsc6\":\"bin/tsc6\"}}\n",
+    )
+    .unwrap();
+    let compiler = installed.join("typescript/lib/tsc.js");
+    std::fs::write(
+        package.join("bin/tsc6"),
+        format!("require({:?});\n", compiler.to_str().unwrap()),
+    )
+    .unwrap();
 }
 
 #[test]
