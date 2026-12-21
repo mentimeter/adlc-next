@@ -321,7 +321,7 @@ A spec is Markdown prose with no ids in it. A `---` line splits it into two part
 | `### Changes` | Optional. The files touched and the mechanism | No |
 | `### Implementation choices` | Optional. One line per choice that only the code shows | No |
 | `### Test plan` | Optional. The tests to write, with each new test file as ``Test: `<path>` `` (see New test files). The CI step that installs each outside tool. A skip when the tool is missing outside CI, and a failure when it is missing in CI. The edge values that filters must reject | No |
-| `### Checks` | Last. One ``Check N: `<command>` `` or ``- Check N: `<command>` `` line for each done-when line. An evidence check, `Check N: pull-request: <record>`, can take the place of the command (see [Evidence checks](#evidence-checks)) | No |
+| `### Checks` | Last. One ``Check N: `<command>` `` or ``- Check N: `<command>` `` line for each done-when line. An evidence check, `Check N: pull-request: <record>`, or a measurement check, `Check N: measure: <pack>/<practice>`, can take the place of the command (see [Evidence checks](#evidence-checks) and [Measurement checks](#measurement-checks)) | No |
 
 #### Checks that repeat the test command
 
@@ -546,6 +546,8 @@ number, after an optional list marker. The refusal gives one reason for each suc
 | Text after the closing backtick | text follows the closing backtick |
 | `pull-request:` with no letter or digit after it | `pull-request:` names no words for the description to record |
 | Another spelling of `pull-request:`, such as `Pull-request:` or `pull-request -` | an evidence check is written `pull-request: <record>` |
+| `measure:` with anything but `<pack id>/<practice id>` after it | `measure:` needs exactly `<pack id>/<practice id>` after it |
+| Another spelling of `measure:`, such as `Measure:`, `measure :` or `measure -` | a measurement check is written `measure: <pack id>/<practice id>` |
 
 The core gives the first reason of the table that applies. [`NearMissKind`](../crates/adlc-ticket/src/spec.rs) holds the
 reasons.
@@ -572,6 +574,27 @@ them. An evidence check ties such an outcome to the pull request description ins
 
 [`EvidenceCheck`](../crates/adlc-ticket/src/spec.rs) holds an evidence check. The `check-lines.evidence` vectors in
 [`check-lines.jsonl`](../conformance/vectors/planning/check-lines.jsonl) hold the cases.
+
+#### Measurement checks
+
+An outcome can be proved by the measurement of a practice of an external pack (§11.2, "Practices"), such as a set of
+scenarios that a model answers. No command of the spec proves it.
+
+- The form is `Check N: measure: <pack id>/<practice id>`, with an optional `- ` before it. Each id has 1 to 32
+  characters of `a-z`, `0-9` and `-`, from a letter. Nothing follows the practice id.
+- A measurement check counts as the one check of outcome N. An outcome with a command check and a measurement check
+  has two checks, and is refused.
+- `plan`, `questions` and `plan-approval` refuse a measurement check whose pack is not an active external pack of the
+  run base, or whose practice that pack does not declare. The refusal lists the practices that the base declares.
+- A measurement check counts as a check that runs, for the `behavior-change` rule of evidence checks: a spec whose
+  checks are all measurement checks is not refused for that rule.
+- No step of the spec runs a measurement check. `build` and the related preflight read only the command checks.
+- The approval covers each measurement check, with its outcome number and its `<pack>/<practice>`.
+
+[`MeasureCheck`](../crates/adlc-ticket/src/spec.rs) holds a measurement check. The `check-lines.measure` vectors in
+[`check-lines.jsonl`](../conformance/vectors/planning/check-lines.jsonl) hold the cases of the form. The check against
+the packs is `plan_checks_a_measure_check_against_the_practices_of_the_run_base` in
+[`planning.rs`](../crates/adlc-core/tests/it/planning.rs).
 
 #### Readability of the approved text
 
@@ -709,9 +732,12 @@ An approval covers:
 - the ticket's `tests.required` and `tests.skipReason`;
 - the ticket's `retractions`, each id with its reason (§5, "Retracting a judgment signal");
 - each evidence check of the Appendix, with its outcome number and its record (see
-  [Evidence checks](#evidence-checks)).
+  [Evidence checks](#evidence-checks));
+- each measurement check of the Appendix, with its outcome number and its `<pack>/<practice>` (see
+  [Measurement checks](#measurement-checks)).
 
-Only a non-empty `retractions` list adds its part to the digest. Other approval digests stay unchanged. A change to a
+Only a non-empty `retractions` list adds its part to the digest, and so does only a spec with measurement checks. Other
+approval digests stay unchanged. A change to a
 retraction after approval voids the approval.
 
 Only a spec with evidence checks adds their part to the digest. The approval request lists them under
@@ -23280,6 +23306,9 @@ records.
 - A spec with evidence checks (§4, "Evidence checks") adds one more part: `evidence:`, the number of evidence checks,
   then each evidence check's number and record in number order. Each number and record is prefixed with its length.
   A spec without evidence checks keeps its digest.
+- A spec with measurement checks (§4, "Measurement checks") adds `measure:`, the number of measurement checks, then
+  each check's number and `<pack>/<practice>` in number order, in the same way. The covered digest adds the same part
+  as `measures`, and the approval request shows the checks under `Checked by a measurement, not by a command`.
 - The first approval after the owner answers the settle question (§7.1, "The settle question") has one more entry
   after `approval-schema`: `{name: "settle-answer", digest: "settle-first"}` or `{..., digest: "go-on"}`. Its
   `digest` field holds the answer, not a hash. Any other value is not a plan approval.

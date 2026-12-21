@@ -35,6 +35,9 @@ pub struct Covered {
     /// The spec's evidence checks, as (outcome number, what the description records). Only a
     /// non-empty list enters the digest, so other approval digests stay unchanged.
     pub evidence: Vec<(usize, String)>,
+    /// The spec's measurement checks, as (outcome number, `<pack>/<practice>`). Only a non-empty
+    /// list enters the digest, so other approval digests stay unchanged.
+    pub measures: Vec<(usize, String)>,
 }
 
 /// The ticket's `tests.required` and `tests.skipReason`, as the owner approves them.
@@ -71,6 +74,9 @@ pub const RETRACTED: &str = "Retracted signals";
 
 /// The heading of the evidence checks in an approval request.
 pub const EVIDENCE: &str = "Checked in the pull request, not by a command";
+
+/// The heading of the measurement checks in an approval request.
+pub const MEASURES: &str = "Checked by a measurement, not by a command";
 
 /// The approval schema that `Covered::hash` writes. Version 3 adds the
 /// ticket's `tests` field to the digest.
@@ -420,7 +426,30 @@ pub fn checks_hash(spec: &Spec) -> String {
             }
         }
     }
+    // Only a spec with measurement checks adds this part, so other digests stay unchanged.
+    let measures = measures_of(spec);
+    if !measures.is_empty() {
+        hash.update(b"measure:");
+        hash.update(format!("{}:", measures.len()).as_bytes());
+        for (number, target) in &measures {
+            for text in [number.to_string().as_str(), target.as_str()] {
+                hash.update(format!("{}:", text.len()).as_bytes());
+                hash.update(text.as_bytes());
+            }
+        }
+    }
     format!("sha256:{}", adlc_evidence::lower_hex(&hash.finalize()))
+}
+
+/// The measurement checks of `spec`, as (outcome number, `<pack>/<practice>`), in number order.
+pub fn measures_of(spec: &Spec) -> Vec<(usize, String)> {
+    let mut measures: Vec<_> = spec
+        .measure_checks()
+        .into_iter()
+        .map(|check| (check.number, check.target()))
+        .collect();
+    measures.sort();
+    measures
 }
 
 /// The evidence checks of `spec`, as (outcome number, record), in number order.
@@ -555,6 +584,7 @@ pub fn covered(spec: &Spec, decisions: &[Decision]) -> Covered {
         tests: None,
         retractions: Vec::new(),
         evidence: evidence_of(spec),
+        measures: measures_of(spec),
     }
     .normalized()
 }
@@ -632,6 +662,11 @@ impl Covered {
                 evidence.sort();
                 evidence
             },
+            measures: {
+                let mut measures = self.measures.clone();
+                measures.sort();
+                measures
+            },
         }
     }
     /// The evidence checks as the owner reads them, one per line.
@@ -640,6 +675,15 @@ impl Covered {
             .evidence
             .iter()
             .map(|(number, record)| format!("- Done when {number}: {record}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+    /// The measurement checks as the owner reads them, one per line.
+    pub fn measures_text(&self) -> String {
+        self.normalized()
+            .measures
+            .iter()
+            .map(|(number, target)| format!("- Done when {number}: measure {target}"))
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -749,6 +793,9 @@ impl Covered {
         if !now.evidence.is_empty() {
             text.push_str(&format!("## {EVIDENCE}\n{}\n\n", now.evidence_text()));
         }
+        if !now.measures.is_empty() {
+            text.push_str(&format!("## {MEASURES}\n{}\n\n", now.measures_text()));
+        }
         if !now.retractions.is_empty() {
             text.push_str(&format!("## {RETRACTED}\n{}\n\n", now.retractions_text()));
         }
@@ -792,6 +839,9 @@ impl Covered {
         }
         if !now.evidence.is_empty() {
             blocks.push(format!("## {EVIDENCE}\n{}", now.evidence_text()));
+        }
+        if !now.measures.is_empty() {
+            blocks.push(format!("## {MEASURES}\n{}", now.measures_text()));
         }
         if !now.retractions.is_empty() {
             blocks.push(format!("## {RETRACTED}\n{}", now.retractions_text()));
@@ -893,6 +943,15 @@ impl Covered {
                 field(record);
             }
         }
+        // Only a spec with measurement checks adds this part (contract §4, "Measurement checks").
+        if schema != SCHEMA_V2 && !normalized.measures.is_empty() {
+            field("measures");
+            field(&normalized.measures.len().to_string());
+            for (number, target) in &normalized.measures {
+                field(&number.to_string());
+                field(target);
+            }
+        }
         format!("sha256:{}", adlc_evidence::lower_hex(&hash.finalize()))
     }
     fn json(&self) -> Value {
@@ -917,6 +976,9 @@ impl Covered {
         }
         if !self.evidence.is_empty() {
             value["evidence"] = json!(self.evidence);
+        }
+        if !self.measures.is_empty() {
+            value["measures"] = json!(self.measures);
         }
         if !self.questions.is_empty() {
             value["questions"] = json!(self.questions);
@@ -1002,6 +1064,27 @@ impl Covered {
                     .collect::<io::Result<_>>()?,
             },
             evidence: match value.get("evidence") {
+                None => Vec::new(),
+                Some(list) => list
+                    .as_array()
+                    .ok_or_else(invalid)?
+                    .iter()
+                    .map(|entry| {
+                        let pair = entry
+                            .as_array()
+                            .filter(|p| p.len() == 2)
+                            .ok_or_else(invalid)?;
+                        Ok((
+                            pair[0]
+                                .as_u64()
+                                .and_then(|n| usize::try_from(n).ok())
+                                .ok_or_else(invalid)?,
+                            pair[1].as_str().ok_or_else(invalid)?.into(),
+                        ))
+                    })
+                    .collect::<io::Result<_>>()?,
+            },
+            measures: match value.get("measures") {
                 None => Vec::new(),
                 Some(list) => list
                     .as_array()

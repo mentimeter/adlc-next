@@ -826,6 +826,7 @@ fn check_with_ticket_write(
     }
     // A config that cannot be read is refused where the test command runs; this rule only skips it.
     let mut extra_problems = repeated_test_checks(ctx.top, ctx.folder).unwrap_or_default();
+    extra_problems.extend(unknown_measure_practices(ctx));
     if approved_digest.is_none() {
         extra_problems.extend(crate::issue_done_when::check_plan(
             ctx.top,
@@ -1048,6 +1049,49 @@ fn refusal_text(problems: &[adlc_ticket::Problem]) -> (String, String) {
         .collect::<Vec<_>>()
         .join("\n");
     (lines.join("\n"), next)
+}
+
+/// A `Check N: measure: <pack>/<practice>` line must name a practice of an active external pack
+/// of the run base (contract §4, "Measurement checks").
+fn unknown_measure_practices(ctx: &CheckCtx) -> Vec<adlc_ticket::Problem> {
+    let Some(spec) = std::fs::read_to_string(
+        ctx.top
+            .join(format!(".adlc/changes/{}/spec.md", ctx.folder)),
+    )
+    .ok()
+    .and_then(|text| adlc_ticket::spec::parse(&text).ok()) else {
+        return Vec::new();
+    };
+    let measures = spec.measure_checks();
+    if measures.is_empty() {
+        return Vec::new();
+    }
+    let base = crate::signals::recorded_run_base(ctx.top, ctx.state_dir, None).unwrap_or(None);
+    let declared = crate::signals::practices::declared(ctx.top, base.as_deref());
+    measures
+        .into_iter()
+        .filter(|check| !declared.contains(&check.target()))
+        .map(|check| {
+            let known = if declared.is_empty() {
+                "The run base's packs declare no practice.".to_owned()
+            } else {
+                format!("The run base's packs declare: {}.", declared.join(", "))
+            };
+            adlc_ticket::Problem {
+                file: "spec.md",
+                line: Some(check.line),
+                message: format!(
+                    "Check {} names the practice `{}`, which no active external pack of the run base declares. {known}",
+                    check.number,
+                    check.target()
+                ),
+                next: format!(
+                    "Name a practice of an active pack in Check {0}: measure: <pack>/<practice>, or give outcome {0} a command check, then call done.",
+                    check.number
+                ),
+            }
+        })
+        .collect()
 }
 
 fn repeated_test_checks(

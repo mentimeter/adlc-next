@@ -81,6 +81,40 @@ pub struct Check {
 enum CheckBody {
     Command(String),
     Evidence(String),
+    Measure(String, String),
+}
+
+/// The word after `Check N:` that marks a measurement check (contract §4, "Measurement checks").
+pub const MEASURE_MARK: &str = "measure:";
+
+/// A `Check N: measure: <pack id>/<practice id>` line under `### Checks`. It names a practice
+/// of an external pack (§11.2, "Practices") whose measurement proves outcome N. The core runs
+/// the practice's measurement, not a command of the spec.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MeasureCheck {
+    pub number: usize,
+    pub line: usize,
+    pub pack: String,
+    pub practice: String,
+}
+
+impl MeasureCheck {
+    /// `<pack id>/<practice id>`, as the line wrote it.
+    pub fn target(&self) -> String {
+        format!("{}/{}", self.pack, self.practice)
+    }
+}
+
+/// `(pack id, practice id)` when `text` is exactly `<pack id>/<practice id>`.
+fn measure_target(text: &str) -> Option<(&str, &str)> {
+    let (pack, practice) = text.trim().split_once('/')?;
+    let id = |id: &str| {
+        let mut chars = id.chars();
+        (1..=32).contains(&id.len())
+            && chars.next().is_some_and(|c| c.is_ascii_lowercase())
+            && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    };
+    (id(pack) && id(practice)).then_some((pack, practice))
 }
 
 /// The word after `Check N:` that marks an evidence check (contract §4, "Evidence checks").
@@ -113,18 +147,22 @@ pub enum NearMissKind {
     NoBackticks,
     NoRecord,
     EvidenceForm,
+    NoPractice,
+    MeasureForm,
     Lowercase,
     NoColon,
     OtherMarker,
 }
 
 impl NearMissKind {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::TextAfterCommand,
         Self::InnerBacktick,
         Self::NoBackticks,
         Self::NoRecord,
         Self::EvidenceForm,
+        Self::NoPractice,
+        Self::MeasureForm,
         Self::Lowercase,
         Self::NoColon,
         Self::OtherMarker,
@@ -138,6 +176,8 @@ impl NearMissKind {
             Self::NoBackticks => "no-backticks",
             Self::NoRecord => "no-record",
             Self::EvidenceForm => "evidence-form",
+            Self::NoPractice => "no-practice",
+            Self::MeasureForm => "measure-form",
             Self::Lowercase => "lowercase",
             Self::NoColon => "no-colon",
             Self::OtherMarker => "other-marker",
@@ -151,6 +191,10 @@ impl NearMissKind {
             Self::NoBackticks => "the command is not in one pair of backticks",
             Self::NoRecord => "`pull-request:` names no words for the description to record",
             Self::EvidenceForm => "an evidence check is written `pull-request: <record>`",
+            Self::NoPractice => "`measure:` needs exactly `<pack id>/<practice id>` after it",
+            Self::MeasureForm => {
+                "a measurement check is written `measure: <pack id>/<practice id>`"
+            }
             Self::Lowercase => "`Check` needs a capital C",
             Self::NoColon => "a `:` must follow the number",
             Self::OtherMarker => "the only list marker allowed is `- `",
@@ -947,7 +991,7 @@ impl Spec {
                     line,
                     command,
                 }),
-                CheckBody::Evidence(_) => None,
+                CheckBody::Evidence(_) | CheckBody::Measure(..) => None,
             })
             .collect()
     }
@@ -962,7 +1006,23 @@ impl Spec {
                     line,
                     record,
                 }),
-                CheckBody::Command(_) => None,
+                CheckBody::Command(_) | CheckBody::Measure(..) => None,
+            })
+            .collect()
+    }
+    /// The `Check N: measure: <pack>/<practice>` lines under `### Checks` (contract §4,
+    /// "Measurement checks"). No step of the spec runs them.
+    pub fn measure_checks(&self) -> Vec<MeasureCheck> {
+        self.check_lines()
+            .into_iter()
+            .filter_map(|(line, number, body)| match body {
+                CheckBody::Measure(pack, practice) => Some(MeasureCheck {
+                    number,
+                    line,
+                    pack,
+                    practice,
+                }),
+                CheckBody::Command(_) | CheckBody::Evidence(_) => None,
             })
             .collect()
     }
@@ -991,6 +1051,11 @@ impl Spec {
                 let body = match rest.strip_prefix(EVIDENCE_MARK) {
                     Some(record) if has_words(record) => CheckBody::Evidence(record.trim().into()),
                     Some(_) => return None,
+                    None if rest.starts_with(MEASURE_MARK) => {
+                        let target = rest.strip_prefix(MEASURE_MARK)?;
+                        let (pack, practice) = measure_target(target)?;
+                        CheckBody::Measure(pack.into(), practice.into())
+                    }
                     None => {
                         let command = rest.strip_prefix('`')?.strip_suffix('`')?;
                         if command.contains('`') {
@@ -1028,6 +1093,7 @@ impl Spec {
     pub fn check(&self, lookup: &program::Lookup) -> Vec<Problem> {
         let checks = self.checks();
         let evidence = self.evidence_checks();
+        let measures = self.measure_checks();
         let near_misses = self.near_misses();
         let mut problems = Vec::new();
         let outcomes = self.done_when();
@@ -1042,6 +1108,10 @@ impl Spec {
         for outcome in outcomes {
             let matches = checks.iter().filter(|c| c.number == outcome.number).count()
                 + evidence
+                    .iter()
+                    .filter(|c| c.number == outcome.number)
+                    .count()
+                + measures
                     .iter()
                     .filter(|c| c.number == outcome.number)
                     .count();
@@ -1105,7 +1175,12 @@ impl Spec {
     /// "Evidence checks"). A change of behavior needs at least one check that runs it.
     pub(crate) fn check_evidence_only(&self, behavior_change: bool) -> Vec<Problem> {
         let evidence = self.evidence_checks();
-        if !behavior_change || evidence.is_empty() || !self.checks().is_empty() {
+        // A measurement check runs the practice's measurement, so it counts as a check that runs.
+        if !behavior_change
+            || evidence.is_empty()
+            || !self.checks().is_empty()
+            || !self.measure_checks().is_empty()
+        {
             return Vec::new();
         }
         vec![problem(
@@ -1228,7 +1303,14 @@ fn near_miss(line: &str) -> Option<(usize, NearMissKind)> {
                 None => match command.strip_prefix(EVIDENCE_MARK) {
                     Some(record) if !has_words(record) => Some(NearMissKind::NoRecord),
                     Some(_) => None,
+                    None if command.starts_with(MEASURE_MARK) => {
+                        match measure_target(&command[MEASURE_MARK.len()..]) {
+                            Some(_) => None,
+                            None => Some(NearMissKind::NoPractice),
+                        }
+                    }
                     None if evidence_spelling(command) => Some(NearMissKind::EvidenceForm),
+                    None if measure_spelling(command) => Some(NearMissKind::MeasureForm),
                     None => Some(NearMissKind::NoBackticks),
                 },
                 Some(inner) => match inner.strip_suffix('`') {
@@ -1259,6 +1341,15 @@ fn evidence_spelling(text: &str) -> bool {
         .flat_map(char::to_lowercase)
         .collect();
     head.starts_with("pullrequest")
+}
+
+/// Text that starts like `measure:` in another spelling, such as `Measure:`, `measure :` or
+/// `measure -`. Plain prose that starts with the word does not count.
+fn measure_spelling(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    lower
+        .strip_prefix("measure")
+        .is_some_and(|rest| rest.trim_start().starts_with([':', '-']))
 }
 
 /// Two commands are the same when they split into the same words. A command that does not

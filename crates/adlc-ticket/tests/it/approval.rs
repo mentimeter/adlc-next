@@ -186,6 +186,7 @@ fn hash_is_pinned() {
         tests: None,
         retractions: Vec::new(),
         evidence: Vec::new(),
+        measures: Vec::new(),
     };
     assert_eq!(
         value.hash_v2(),
@@ -329,6 +330,32 @@ fn approval_freezes_the_appendix_checks() {
     assert!(approval::covered(&swapped, &[]).text().contains(
         "## Checked in the pull request, not by a command\n- Done when 2: Rows of an empty export"
     ),);
+
+    // A swap to a measurement check changes both digests, and the approval shows the practice.
+    let measured = spec::parse(&SPEC.replace(
+        "Check 2: `EMPTY_INPUT=1 cargo test`",
+        "Check 2: measure: sample/behaviour",
+    ))
+    .unwrap();
+    let other = spec::parse(&SPEC.replace(
+        "Check 2: `EMPTY_INPUT=1 cargo test`",
+        "Check 2: measure: sample/other",
+    ))
+    .unwrap();
+    for (a, b) in [
+        (&measured, &approved),
+        (&measured, &swapped),
+        (&measured, &other),
+    ] {
+        assert_ne!(approval::checks_hash(a), approval::checks_hash(b));
+        assert_ne!(
+            approval::covered(a, &[]).hash(),
+            approval::covered(b, &[]).hash()
+        );
+    }
+    assert!(approval::covered(&measured, &[]).text().contains(
+        "## Checked by a measurement, not by a command\n- Done when 2: measure sample/behaviour"
+    ));
 
     let removed = spec::parse(&SPEC.replace("Check 2: `EMPTY_INPUT=1 cargo test`\n", "")).unwrap();
     let problems = approval::changed_checks(&approved, &removed);
@@ -474,6 +501,7 @@ fn approval_digest_vectors_contract() {
                 .enumerate()
                 .map(|(n, record)| (n + 1, record.as_str().unwrap().to_owned()))
                 .collect(),
+            measures: Vec::new(),
         };
         let digest = match case["schema"].as_str().unwrap() {
             approval::SCHEMA => value.hash(),
@@ -509,6 +537,7 @@ fn approval_evidence_vectors_contract() {
         }),
         retractions: Vec::new(),
         evidence: Vec::new(),
+        measures: Vec::new(),
     };
     assert_ne!(covered.hash(), covered.hash_v2());
     let mut seen = 0;

@@ -13,6 +13,16 @@ pub(crate) fn rules_at(top: &Path, base: Option<&str>) -> Vec<practice::Rule> {
         .unwrap_or_default()
 }
 
+/// `<pack id>/<practice id>` of every practice of an active external pack at `base`, sorted.
+pub(crate) fn declared(top: &Path, base: Option<&str>) -> Vec<String> {
+    let mut names: Vec<String> = rules_at(top, base)
+        .into_iter()
+        .filter_map(|rule| rule.id.strip_prefix(practice::PREFIX).map(String::from))
+        .collect();
+    names.sort();
+    names
+}
+
 fn rules_of(packs: &[adlc_packs::external::External]) -> Vec<practice::Rule> {
     let mut rules = Vec::new();
     for external in packs {

@@ -3619,6 +3619,80 @@ fn plan_with_check(label: &str, check: &str) -> Value {
     model.one(Call::send("done"))
 }
 
+/// A plan whose Check 1 is `check`, on a run base that holds an external pack with the practice
+/// `sample/behaviour`.
+fn plan_with_pack_and_check(label: &str, check: &str) -> Value {
+    let mut model = Model::asking_first(label);
+    let pack = model.repo.join("tools/sample-pack");
+    std::fs::create_dir_all(&pack).unwrap();
+    std::fs::write(
+        model.repo.join(".adlc/config.json"),
+        r#"{"signing":{"mode":"unsigned"},"test":{"command":"cargo test --offline"},"packs":{"use":["accessibility"],"external":[{"id":"sample","path":"tools/sample-pack"}]}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        pack.join("pack.json"),
+        r#"{"schema":"adlc.external-pack/2","id":"sample","version":"0.1.0","prose":{"planner":"planner.md"},"practices":[{"id":"behaviour","when":{"paths":["services/agent/**"]}}]}"#,
+    )
+    .unwrap();
+    std::fs::write(pack.join("planner.md"), "# Sample\n\nPlan with care.\n").unwrap();
+    support::planning::commit(&model.repo, ".adlc/config.json");
+    support::planning::commit(&model.repo, "tools");
+    let reply = model.one(Call::send_with(
+        "start",
+        json!({"request":"Export rows as text"}),
+    ));
+    let run = reply["run"].as_str().unwrap().to_owned();
+    valid_files(&mut model, &run);
+    write(
+        &mut model,
+        &run,
+        "spec.md",
+        &SPEC.replace("Check 1: `cargo test`", check).replace(
+            "Check 2: `EMPTY_INPUT=1 cargo test`",
+            "Check 2: `cargo fmt --check`",
+        ),
+    );
+    model.one(Call::send("done"))
+}
+
+#[test]
+fn plan_checks_a_measure_check_against_the_practices_of_the_run_base() {
+    let reply = plan_with_pack_and_check(
+        "planning-measure-known",
+        "Check 1: measure: sample/behaviour",
+    );
+    assert_packet(&reply, "questions", [2, 7]);
+    for (label, check, named) in [
+        (
+            "planning-measure-practice",
+            "Check 1: measure: sample/other",
+            "sample/other",
+        ),
+        (
+            "planning-measure-pack",
+            "Check 1: measure: nosuch/behaviour",
+            "nosuch/behaviour",
+        ),
+    ] {
+        let reply = plan_with_pack_and_check(label, check);
+        assert_refusal(&reply, "not-ready");
+        let message = reply["refusal"]["message"].as_str().unwrap();
+        assert!(
+            message.contains(&format!("names the practice `{named}`"))
+                && message.contains("The run base's packs declare: sample/behaviour."),
+            "{reply}"
+        );
+        assert!(
+            reply["refusal"]["next"]
+                .as_str()
+                .unwrap()
+                .contains("Check 1: measure:"),
+            "{reply}"
+        );
+    }
+}
+
 #[test]
 fn plan_refuses_a_check_that_repeats_a_scoped_test_command() {
     let reply = plan_with_check("planning-repeated-scoped-test", "cargo test -p x");

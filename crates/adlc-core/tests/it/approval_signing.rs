@@ -2518,6 +2518,7 @@ fn chat_prompt_shows_the_tests_fields() {
         tests: None,
         retractions: Vec::new(),
         evidence: Vec::new(),
+        measures: Vec::new(),
     };
     for (row, covered, body) in [
         (
