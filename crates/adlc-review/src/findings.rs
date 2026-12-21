@@ -19,6 +19,8 @@ struct ReportedFinding {
     path: String,
     line: u32,
     text: String,
+    #[serde(default)]
+    risk: Option<String>,
 }
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -46,6 +48,11 @@ pub struct Finding {
     pub path: String,
     pub line: u32,
     pub text: String,
+    /// The short kind of risk that the finding names, such as `overflow`. With the path and
+    /// the line, it is the finding's risk key: the final summary lists findings with the same
+    /// key as one item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk: Option<String>,
     /// The other reviewers' findings that make the same claim. Their ids and
     /// reviewers stay here, so each source stays traceable after the merge.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -58,7 +65,34 @@ pub struct Source {
     pub id: String,
     pub reviewer: String,
 }
+/// The most characters of a finding's risk kind.
+pub const MAX_RISK_CHARS: usize = 40;
+/// What the reviewer schema says about `risk`.
+pub const RISK_RULE: &str = "A short kind of risk in lowercase words joined by hyphens, such as `overflow` or `missing-test`, or null. Findings on the same path and line with the same risk are one risk.";
+/// A reported risk kind as the risk key holds it: lowercase ASCII letters, digits and single
+/// hyphens, at most [`MAX_RISK_CHARS`] characters. `None` when nothing is left.
+pub fn risk_kind(text: &str) -> Option<String> {
+    let mut kind = String::new();
+    for ch in text.trim().chars().flat_map(char::to_lowercase) {
+        if ch.is_ascii_lowercase() || ch.is_ascii_digit() {
+            kind.push(ch);
+        } else if !kind.is_empty() && !kind.ends_with('-') {
+            kind.push('-');
+        }
+        if kind.chars().count() >= MAX_RISK_CHARS {
+            break;
+        }
+    }
+    let kind = kind.trim_end_matches('-');
+    (!kind.is_empty()).then(|| kind.to_owned())
+}
 impl Finding {
+    /// The finding's risk key: its path, its line and its risk kind. `None` without a kind.
+    pub fn risk_key(&self) -> Option<(&str, u32, &str)> {
+        self.risk
+            .as_deref()
+            .map(|risk| (self.path.as_str(), self.line, risk))
+    }
     /// Each reviewer that raised this claim: its own reviewer first, then the merged sources.
     pub fn reviewers(&self) -> impl Iterator<Item = &str> {
         std::iter::once(self.reviewer.as_str())
@@ -93,6 +127,9 @@ pub fn merge_duplicates(findings: Vec<Finding>) -> Vec<Finding> {
             Some(at) => {
                 let first = &mut out[at];
                 first.severity = first.severity.max(finding.severity);
+                if first.risk.is_none() {
+                    first.risk = finding.risk;
+                }
                 first.merged.push(Source {
                     id: finding.id,
                     reviewer: finding.reviewer,
@@ -135,11 +172,11 @@ pub fn parse_reply(value: &Value, packet: &Packet, reviewer: &str) -> Result<Vec
         if f.text.trim().is_empty() || !packet.files.iter().any(|file| file.path == f.path && file.changed_lines.contains(&f.line)) {
             return Err("A finding does not cite a changed line or deletion anchor. Retry this reviewer with changed paths and their listed lines only.".into());
         }
-        Ok(Finding { id: format!("R{}-{reviewer}-{}", packet.round, i+1), reviewer: reviewer.into(), severity: f.severity, path: f.path, line: f.line, text: crate::scrub::evidence_text(&scrub(&f.text)), merged: vec![] })
+        Ok(Finding { id: format!("R{}-{reviewer}-{}", packet.round, i+1), reviewer: reviewer.into(), severity: f.severity, path: f.path, line: f.line, text: crate::scrub::evidence_text(&scrub(&f.text)), risk: f.risk.as_deref().and_then(risk_kind), merged: vec![] })
     }).collect()
 }
 pub fn schema() -> Value {
-    json!({"type":"object","additionalProperties":false,"required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["severity","path","line","text"],"properties":{"severity":{"type":"string","enum":["low","medium","high","critical"]},"path":{"type":"string"},"line":{"type":"integer","minimum":1,"description":DELETION_RULE},"text":{"type":"string"}}}}}})
+    json!({"type":"object","additionalProperties":false,"required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["severity","path","line","text","risk"],"properties":{"severity":{"type":"string","enum":["low","medium","high","critical"]},"path":{"type":"string"},"line":{"type":"integer","minimum":1,"description":DELETION_RULE},"text":{"type":"string"},"risk":{"type":["string","null"],"description":RISK_RULE}}}}}})
 }
 /// The schema of a harness reviewer's answer: the findings schema with a required
 /// `complete` that must be true.

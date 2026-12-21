@@ -54,10 +54,10 @@ pub(crate) fn phase_instruction(dir: &std::path::Path) -> Option<String> {
             );
         }
     };
-    // Answers taken from the pre-review are already in their files; the agent commits them.
+    // Answers taken from the pre-review are already in their files, and the core commits them.
     let staged = if state.phase == Phase::Answering && !state.staged.is_empty() {
         format!(
-            " The core wrote the answers of {} from the pre-review; commit them with the other reviewer answers. If no dispatch is left, commit them and call done.",
+            " The core took the answers of {} from the pre-review and committed them. If no dispatch is left, call done.",
             state
                 .staged
                 .iter()
@@ -105,9 +105,11 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
                 },
             );
         }
-        with_context(ctx, provider, |review, signals, plan| {
+        let action = with_context(ctx, provider, |review, signals, plan| {
             advance(ctx, review, Kind::Review, signals, plan)
-        })
+        });
+        commit_pre_review_answers(ctx.top, ctx.state_dir, ctx.folder);
+        action
     }();
     match result {
         Ok(Action::Pass) => Outcome::Pass,
@@ -185,6 +187,69 @@ fn with_context<T>(
         signals.as_ref(),
         plan.as_ref(),
     )
+}
+
+/// The subject of the commit that records reviewer answers.
+const ANSWERS_SUBJECT: &str = "chore(adlc): record review answers";
+
+/// Commits the round-1 answer files that the core took from the pre-review, so `done` does
+/// not refuse them as uncommitted changes (contract §6, "`mutation`: pre-review"). It commits
+/// only those files, each only when it differs from `HEAD`, with the person's own Git config.
+/// It commits nothing when the repository's `commit.subjectPattern` refuses the subject. Any
+/// Git failure leaves the files for the agent to commit. Returns whether it made a commit.
+pub(crate) fn commit_pre_review_answers(
+    top: &std::path::Path,
+    state_dir: &std::path::Path,
+    folder: &str,
+) -> bool {
+    let Some(state) = adlc_review::state::load(state_dir).ok().flatten() else {
+        return false;
+    };
+    let in_head = |path: &str| {
+        adlc_evidence::git_read_command(top)
+            .ok()
+            .and_then(|mut command| {
+                command.args(["cat-file", "blob", &format!("HEAD:{path}")]);
+                adlc_evidence::git_output(&mut command, &[]).ok()
+            })
+            .filter(|output| output.status.success())
+            .map(|output| output.stdout)
+    };
+    let paths: Vec<String> = state
+        .staged
+        .iter()
+        .map(|id| format!(".adlc/changes/{folder}/review-r1-{id}.json"))
+        .filter(|path| {
+            std::fs::read(top.join(path)).is_ok_and(|bytes| in_head(path) != Some(bytes))
+        })
+        .collect();
+    if paths.is_empty() {
+        return false;
+    }
+    match crate::commit_subjects::pattern(top, state_dir) {
+        Ok(None) => {}
+        Ok(Some(pattern)) if pattern.is_match(ANSWERS_SUBJECT) => {}
+        _ => return false,
+    }
+    let git = || adlc_evidence::git_publish_command(top).ok();
+    let (Some(mut add), Some(mut commit)) = (git(), git()) else {
+        return false;
+    };
+    add.args(["--literal-pathspecs", "add", "--"]).args(&paths);
+    commit
+        .args([
+            "--literal-pathspecs",
+            "commit",
+            "--no-verify",
+            "-m",
+            ANSWERS_SUBJECT,
+            "--",
+        ])
+        .args(&paths);
+    [add, commit].iter_mut().all(|command| {
+        let _refs = adlc_evidence::git_runs(command);
+        command.output().is_ok_and(|output| output.status.success())
+    })
 }
 
 /// The pre-review dispatches of `mutation`: read-only reviewers of the later `review` that
@@ -592,6 +657,81 @@ mod tests {
             ),
         ] {
             assert_eq!(super::action(message), next);
+        }
+    }
+
+    /// The core commits the pre-review answers that it took, and only those. A subject that
+    /// the repository's pattern refuses, or an answer that `HEAD` already holds, commits nothing.
+    #[test]
+    fn the_core_commits_only_the_pre_review_answers_it_took() {
+        use crate::testutil::git;
+        // (name, the base's commit.subjectPattern, whether the answer is already committed,
+        // whether the core commits)
+        let cases = [
+            ("no pattern", None, false, true),
+            (
+                "a pattern that takes the subject",
+                Some("^chore"),
+                false,
+                true,
+            ),
+            (
+                "a pattern that refuses the subject",
+                Some("^feat"),
+                false,
+                false,
+            ),
+            ("an answer that HEAD holds", None, true, false),
+        ];
+        for (name, pattern, committed, commits) in cases {
+            let top = crate::testutil::temp_repo("pre-review-answers-commit");
+            let mut config = serde_json::json!({"signing":{"mode":"unsigned"}});
+            if let Some(pattern) = pattern {
+                config["commit"] = serde_json::json!({"subjectPattern": pattern});
+            }
+            std::fs::create_dir_all(top.join(".adlc")).unwrap();
+            std::fs::write(top.join(".adlc/config.json"), config.to_string()).unwrap();
+            git(&top, &["add", "--", ".adlc/config.json"]).unwrap();
+            git(&top, &["commit", "-q", "--no-gpg-sign", "-m", "base"]).unwrap();
+            let base = git(&top, &["rev-parse", "HEAD"]).unwrap();
+            let state_dir = crate::testutil::temp_dir("pre-review-answers-state");
+            std::fs::write(state_dir.join("base"), base.trim()).unwrap();
+            crate::review_findings::tests::write_state(&state_dir, "review", &[]);
+            let file = state_dir.join("review.json");
+            let mut state: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            state["staged"] = serde_json::json!(["correctness"]);
+            std::fs::write(&file, state.to_string()).unwrap();
+            let answer = ".adlc/changes/run-1/review-r1-correctness.json";
+            let other = ".adlc/changes/run-1/review-r1-tests.json";
+            for path in [answer, other] {
+                std::fs::create_dir_all(top.join(path).parent().unwrap()).unwrap();
+                std::fs::write(top.join(path), r#"{"findings":[],"complete":true}"#).unwrap();
+            }
+            if committed {
+                git(&top, &["add", "--", answer]).unwrap();
+                git(&top, &["commit", "-q", "--no-gpg-sign", "-m", "answer"]).unwrap();
+            }
+            let head = git(&top, &["rev-parse", "HEAD"]).unwrap();
+            assert_eq!(
+                super::commit_pre_review_answers(&top, &state_dir, "run-1"),
+                commits,
+                "{name}"
+            );
+            let status = git(&top, &["status", "--porcelain", "--untracked-files=all"]).unwrap();
+            assert_eq!(
+                status.contains("review-r1-correctness"),
+                !commits && !committed,
+                "{name}: {status}"
+            );
+            // A file that the pre-review did not give stays for the agent.
+            assert!(status.contains("review-r1-tests"), "{name}: {status}");
+            let moved = git(&top, &["rev-parse", "HEAD"]).unwrap() != head;
+            assert_eq!(moved, commits, "{name}");
+            if commits {
+                let subject = git(&top, &["log", "-1", "--format=%s"]).unwrap();
+                assert_eq!(subject.trim(), super::ANSWERS_SUBJECT, "{name}");
+            }
         }
     }
 }

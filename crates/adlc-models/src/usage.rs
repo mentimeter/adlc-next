@@ -369,6 +369,10 @@ pub struct IssuedBrief<'a> {
     pub sha256: &'a str,
     pub role: &'a str,
     pub model: &'a str,
+    /// The brief's usage counts under `step` in whichever window it falls: the first window of
+    /// `step` that ends after the message, else the last one. Without a window of `step`, the
+    /// usage stays in the window of its time.
+    pub charged: bool,
 }
 
 pub struct Attribution<'a> {
@@ -631,7 +635,10 @@ fn role<'a>(
     let Some(d) = dispatch else {
         return AssignedRole::unknown("no-matching-dispatch");
     };
-    let briefs = attribution.briefs.iter().filter(|b| step == Some(b.step));
+    let briefs = attribution
+        .briefs
+        .iter()
+        .filter(|b| step == Some(b.step) || b.charged);
     for (by, value) in [
         ("brief", d.brief_sha256.as_deref()),
         ("model", d.model.as_deref()),
@@ -730,6 +737,18 @@ pub fn summarize_with_parents(
             parents.insert(session(scope), parent);
         }
     }
+    // The window of a dispatch whose brief is charged to a step, for a message at `at`.
+    let charged = |d: &DispatchRecord, at: u64| {
+        let sha = d.brief_sha256.as_deref()?;
+        let brief = attribution
+            .briefs
+            .iter()
+            .find(|b| b.charged && b.sha256 == sha)?;
+        windows
+            .iter()
+            .position(|w| w.step == brief.step && end(w) > at)
+            .or_else(|| windows.iter().rposition(|w| w.step == brief.step))
+    };
     let belongs = |scope| belongs(scope, &parents, attribution.holders, &parent_of);
     let mut candidates = BTreeMap::<_, Vec<_>>::new();
     for (i, d) in log
@@ -755,8 +774,6 @@ pub fn summarize_with_parents(
             outside_run += 1;
             continue;
         }
-        let index = window(r.created);
-        let step = index.map(|i| windows[i].step);
         let dispatch = candidates
             .get(&session(&r.scope))
             .map(Vec::as_slice)
@@ -771,6 +788,10 @@ pub fn summarize_with_parents(
             .filter(|i| key(i).0 <= r.created)
             .max_by_key(key)
             .or_else(|| dispatch.iter().copied().min_by_key(key));
+        let index = selected
+            .and_then(|i| charged(&log.dispatches[i], r.created))
+            .or_else(|| window(r.created));
+        let step = index.map(|i| windows[i].step);
         let matched = selected.map(|i| {
             let (totals, first) = &mut usage[i];
             totals.add(r);
@@ -793,8 +814,11 @@ pub fn summarize_with_parents(
             s.roles.entry(role.name).or_default().add(r, role);
             s.timing_partial |= !r.complete;
             if let Some(completed) = r.completed.filter(|&time| time >= r.created) {
-                s.intervals
-                    .push((r.created.max(w.since), completed.min(end(w))));
+                // A charged message outside the window adds no model time to it.
+                let (from, to) = (r.created.max(w.since), completed.min(end(w)));
+                if from <= to {
+                    s.intervals.push((from, to));
+                }
             } else {
                 s.timing_partial = true;
             }
@@ -814,7 +838,7 @@ pub fn summarize_with_parents(
         if !in_run(at) {
             continue;
         }
-        let index = window(at);
+        let index = charged(d, at).or_else(|| window(at));
         let role = role(
             &d.scope,
             index.map(|i| windows[i].step),

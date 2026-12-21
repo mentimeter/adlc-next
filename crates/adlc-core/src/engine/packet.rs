@@ -1506,6 +1506,34 @@ impl Engine {
             ));
             packet["nextStep"] = json!(line);
         }
+        // The model approver's dispatch that a subagent handed back waits on an open
+        // question. The main agent dispatches it and shows the owner nothing yet (contract §6,
+        // "Related test selection").
+        if st.status == RunStatus::Open
+            && blocker.is_none()
+            && !st.questions.is_empty()
+            && !blocker_subagent
+            && let Some(step) = step.as_str()
+            && let Some((dispatch, text)) =
+                crate::related_handoff::handed_back(&state_dir, step, st.open)
+            && dispatch["role"] == "approver"
+        {
+            packet["dispatch"] = dispatch;
+            if let Some(object) = packet.as_object_mut() {
+                for field in [
+                    "dispatches",
+                    "nextStep",
+                    "nativeQuestion",
+                    "questionPrompt",
+                    "questionPage",
+                    "approvalPrompt",
+                    "answerElsewhere",
+                ] {
+                    object.remove(field);
+                }
+            }
+            packet["instruction"] = json!(text);
+        }
         Ok(packet)
     }
 }

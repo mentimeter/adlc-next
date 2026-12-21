@@ -214,3 +214,26 @@ fn merge_keeps_only_findings_with_the_same_path_line_and_normalized_text() {
     );
     assert!(merged[1].merged.is_empty() && merged[2].merged.is_empty());
 }
+
+/// A reported risk becomes the risk kind of the finding's risk key: lowercase words joined by
+/// single hyphens, capped. Nothing left means no kind.
+#[test]
+fn a_reported_risk_becomes_a_short_risk_kind() {
+    let long = "a".repeat(adlc_review::findings::MAX_RISK_CHARS + 10);
+    let capped = "a".repeat(adlc_review::findings::MAX_RISK_CHARS);
+    for (reported, kind) in [
+        ("overflow", Some("overflow")),
+        ("  Integer Overflow!! ", Some("integer-overflow")),
+        ("missing_test", Some("missing-test")),
+        ("`rm -rf`\n", Some("rm-rf")),
+        ("!!", None),
+        ("", None),
+        (long.as_str(), Some(capped.as_str())),
+    ] {
+        assert_eq!(
+            adlc_review::findings::risk_kind(reported).as_deref(),
+            kind,
+            "{reported:?}"
+        );
+    }
+}
