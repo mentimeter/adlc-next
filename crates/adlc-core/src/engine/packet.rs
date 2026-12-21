@@ -407,6 +407,7 @@ impl Engine {
                 (false, false) => format!("{SURFACE} {CHAT} {REPLY}"),
             };
             instruction.push_str(&crate::engine::chat_notes(&relay_state.questions));
+            instruction.push_str(&alone_note(&relay_state.questions));
         }
         // `unclear-request` can schedule `questions` with nothing to ask or link.
         let nothing_to_relay = step == "questions"
@@ -1530,5 +1531,23 @@ impl Engine {
             packet["instruction"] = json!(text);
         }
         Ok(packet)
+    }
+}
+
+/// The `questions` instruction for open questions that `answer` does not take in `answers`
+/// (contract §7.2, "Several answers in one call"): the agent sends each in its own call.
+fn alone_note(questions: &[Question]) -> String {
+    let alone: Vec<String> = questions
+        .iter()
+        .filter(|q| !crate::answer_choice::in_batch(&q.id))
+        .map(|q| format!("`{}`", q.id))
+        .collect();
+    match alone.as_slice() {
+        [] => String::new(),
+        [id] => format!(" Send the answer to {id} in its own answer call, not in answers."),
+        ids => format!(
+            " Send the answers to {} each in its own answer call, not in answers.",
+            ids.join(", ")
+        ),
     }
 }

@@ -1820,7 +1820,7 @@ impl Engine {
         recorded
     }
 
-    /// Records the owner's answers to several planner questions in one call, all or nothing
+    /// Records the owner's answers to several questions in one call, all or nothing
     /// (contract §7.2, "Several answers in one call"). Each entry follows the rules of a single
     /// `answer`. The reply is the packet after the last answer.
     fn answer_batch(
@@ -1830,7 +1830,7 @@ impl Engine {
         obj: &Map<String, Value>,
         batch: &Value,
     ) -> Result<Value, Refusal> {
-        const NEXT: &str = "Send answers as a list of {question, text, reply} entries, one for each open planner question that the owner answered, each id once. Send any other question in its own answer call.";
+        const NEXT: &str = "Send answers as a list of {question, text, reply} entries, one for each open planner question or `pr-description` that the owner answered, each id once. Send any other question in its own answer call.";
         if let Some(key) = ["question", "text", "reply", "source", "proxy", "proxyNote"]
             .into_iter()
             .find(|key| obj.contains_key(*key))
@@ -1863,12 +1863,12 @@ impl Engine {
                     NEXT,
                 ));
             }
-            if !crate::answer_choice::is_planner_question(id) {
+            if !crate::answer_choice::in_batch(id) {
                 return Err(bad_request(
                     &format!(
                         "Question `{id}` cannot be answered in a batch. Nothing was recorded."
                     ),
-                    NEXT,
+                    format!("Send `{id}` in its own answer call, then send the others as a batch."),
                 ));
             }
             // Replacing an away answer rewrites the sealed ticket files, which a batch

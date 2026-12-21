@@ -250,6 +250,13 @@ pub(crate) fn is_planner_question(id: &str) -> bool {
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// Whether `answer` takes this question in `answers` (contract §7.2, "Several answers in one
+/// call"). Its answer changes only the run state, which a refused batch puts back: a planner
+/// question, or the core's `pr-description`. Any other core question goes in its own call.
+pub(crate) fn in_batch(id: &str) -> bool {
+    is_planner_question(id) || id == crate::pull_request_step::DESCRIPTION_QUESTION
+}
+
 fn starts_with_number(option: &str) -> bool {
     option
         .trim_start()
