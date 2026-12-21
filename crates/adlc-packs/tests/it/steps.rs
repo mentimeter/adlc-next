@@ -4432,6 +4432,27 @@ fn a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_record
             assert_eq!(record.base, support::git(&s.top, &["rev-parse", "HEAD~1"]));
             // The tree was built and its tests ran, so mutation can read it.
             assert!(s.state.join("built.json").exists(), "{name}");
+            // A related-test plan runs the same target with a name filter. The base runs the
+            // command as the plan names it.
+            let plan = adlc_packs::related_plan::Plan {
+                tree: tree.clone(),
+                commands: vec![adlc_packs::related_plan::PlannedCommand {
+                    command: format!("{command} -- lock::"),
+                    reason: "The changed module".into(),
+                    tests: vec![],
+                }],
+                uncertainty: None,
+            };
+            let (verdict, trace) =
+                adlc_packs::trace::recording(|| steps::build_selected(&s.ctx(), &plan));
+            assert!(
+                matches!(verdict, Verdict::NotReady { .. })
+                    && trace
+                        .causes
+                        .contains(&adlc_packs::base_failures::BUILD_CAUSE),
+                "{name}: a related plan: {verdict:?} {:?}",
+                trace.causes
+            );
         }
     }
 }
