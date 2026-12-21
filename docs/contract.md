@@ -10101,6 +10101,18 @@ For a merged branch, step 1 uses the commit from the merge check (§9.3, "A stal
 It does not fetch again or move the local ref. A hand-off from a linked worktree still uses the main checkout's folder
 name for step 3.
 
+**The configuration at the base.** A new worktree has the `.adlc/config.json` of its base commit, not the one in the
+session checkout. So, for new work, the core compares the two files after step 1:
+
+- The session checkout has no `.adlc/config.json`, or the core cannot read it: no notice.
+- The base has a file with the same JSON value: no notice. Spaces and key order do not count.
+- Otherwise, the hand-off text and the OpenChamber move text tell the agent to tell the owner that the file in the
+  session checkout differs from the one at origin's default branch. They name the fix: commit and push the file, or
+  merge it into origin's default branch first, then send the request again.
+
+The notice never stops the hand-off. `start_on_default_branch_hands_off_new_work_before_clean_check` in
+[`worktree.rs`](../crates/adlc-core/tests/it/worktree.rs) pins it.
+
 Worktree writes run the person's git, so the repository's own checkout hooks run. When a step fails, the request
 starts here and the text names the failure.
 
@@ -10146,6 +10158,7 @@ it, OpenChamber creates the worktree, and the core creates no managed worktree:
 
 - **New work.** The core takes the lock and fetches origin's default branch, as in step 1 of the hand-off of new work.
   The move starts from `origin/<default>`. No file is carried; uncommitted changes stay in the session checkout.
+  The move text has the configuration notice of "Hand-off of new work".
   For a merged branch, the move uses the checked commit when `origin/<default>` still points to an older commit.
   If a move fails and there is a request, the agent calls `start` here with the same request and
   `params.worktreeMoveFailed: true`. On origin's default branch in the main checkout, with `reuse` or `new`, a checkout
