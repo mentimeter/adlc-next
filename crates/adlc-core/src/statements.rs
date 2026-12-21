@@ -2271,6 +2271,7 @@ mod tests {
     fn unproven_notice_names_the_commands_and_at_most_ten_files() {
         if std::env::var_os("ADLC_TEST_MUTATION_TOOL_ERROR_CHILD").is_some() {
             mutation_tool_error_rows();
+            base_failure_rows();
             return;
         }
         let mut record = adlc_evidence::UnprovenTests {
@@ -2415,6 +2416,198 @@ mod tests {
                     assert_eq!(notices, expected, "{name}");
                 }
                 None => assert!(saved.is_err(), "{name}"),
+            }
+        }
+    }
+
+    /// A failing `build` and `mutation` statement with verified base failures: the record must
+    /// match the step and the tree, the pull request lines name each test, and mutation matches
+    /// only the same command and failure (contract §6, "Tests that fail the same way on the run
+    /// base").
+    fn base_failure_rows() {
+        use adlc_evidence::{BaseFailureCommand, BaseFailures, Statement, StepResult};
+        use serde_json::json;
+
+        let top = crate::testutil::temp_repo("base-failure-statement");
+        std::fs::create_dir_all(top.join(".adlc")).unwrap();
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            r#"{"signing":{"mode":"unsigned"}}"#,
+        )
+        .unwrap();
+        crate::testutil::git(&top, &["add", "."]).unwrap();
+        crate::testutil::git(
+            &top,
+            &["commit", "--quiet", "--no-gpg-sign", "-m", "Synthetic base"],
+        )
+        .unwrap();
+        let repo = crate::git::discover(&top).unwrap();
+        let run = "T-00000000000000000000000002";
+        let dir = crate::state::run_dir(&repo.common_dir, run);
+        std::fs::create_dir_all(&dir).unwrap();
+        adlc_packs::changes::record_base(&top, &dir).unwrap();
+        let st: crate::state::RunState = serde_json::from_value(json!({
+            "run":run,"request":"Synthetic request","branch":null,"session":"holder","open":0,
+            "status":"open","flail":{},"waiting_for":"agent","questions":[],"answers":[]
+        }))
+        .unwrap();
+        let table = crate::steps::StepTable::new(
+            ["build", "mutation"]
+                .into_iter()
+                .map(|id| crate::steps::Step {
+                    id,
+                    instruction: "Call done.",
+                    may_write: &[],
+                    why: "Record the outcome.",
+                    check: |_| crate::steps::Outcome::Continue,
+                    dispatch: None,
+                })
+                .collect(),
+        )
+        .unwrap();
+        let git = |args: &[&str]| crate::testutil::git(&top, args).unwrap().trim().to_owned();
+        let tree = git(&["rev-parse", "HEAD^{tree}"]);
+        let command = "cargo test --offline -p shipping --test it";
+        // A libtest report of target `it` with the failed tests `names`, each with `message`.
+        let output = |names: &[String], message: &str| {
+            let mut out = format!("running {} tests\n", names.len());
+            for name in names {
+                out.push_str(&format!("test {name} ... FAILED\n"));
+            }
+            out.push_str("\nfailures:\n\n");
+            for name in names {
+                out.push_str(&format!(
+                    "---- {name} stdout ----\nthread '{name}' (77) panicked at tests/it/a.rs:9:5:\n{message}\n\n"
+                ));
+            }
+            out.push_str("\nfailures:\n");
+            for name in names {
+                out.push_str(&format!("    {name}\n"));
+            }
+            out.push_str(&format!("\ntest result: FAILED. 0 passed; {} failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\nerror: test failed, to rerun pass `-p shipping --test it`\n", names.len()));
+            out
+        };
+        let names: Vec<String> = (0..12).map(|n| format!("pipe::case_{n:02}")).collect();
+        let tests = adlc_packs::base_failures::report(command, &output(&names, "Broken pipe"), &[])
+            .unwrap();
+        let record = |step: &str, tree: &str| BaseFailures {
+            schema: adlc_evidence::BASE_FAILURES_SCHEMA.into(),
+            step: step.into(),
+            tree: tree.into(),
+            base: git(&["rev-parse", "HEAD"]),
+            base_tree: tree.into(),
+            commands: vec![BaseFailureCommand {
+                command: command.into(),
+                exit: 101,
+                base_exit: 101,
+                tests: tests.clone(),
+                log: "log".into(),
+                base_log: "base log".into(),
+            }],
+        };
+        let save = |record: &BaseFailures| {
+            std::fs::write(
+                dir.join(adlc_packs::base_failures::FILE),
+                serde_json::to_vec(record).unwrap(),
+            )
+            .unwrap();
+        };
+        let proof = super::clean_head(&repo, "build").unwrap();
+        let chain = || adlc_evidence::read_chain(&top, run).unwrap();
+        // (case, the saved record's step and tree, the recorded step, whether it records)
+        let other = "0".repeat(tree.len());
+        let rows: [(&str, &str, &str, &str, bool); 4] = [
+            ("another tree", "build", &other, "build", false),
+            ("another step", "mutation", &tree, "build", false),
+            ("build", "build", &tree, "build", true),
+            ("mutation", "mutation", &tree, "mutation", true),
+        ];
+        for (name, saved, saved_tree, step, records) in rows {
+            save(&record(saved, saved_tree));
+            let before = chain();
+            let result = super::record_failed_on_base(&repo, &st, step, &table, Some(&proof), None);
+            let recorded = match result {
+                Ok(recorded) => recorded,
+                Err(refusal) => {
+                    assert!(!records, "{name}: {refusal:?}");
+                    assert_eq!(refusal.code, "evidence", "{name}");
+                    assert_eq!(chain(), before, "{name}");
+                    continue;
+                }
+            };
+            assert!(records, "{name}");
+            assert!(
+                recorded.notice.unwrap().contains("`pipe::case_00`"),
+                "{name}"
+            );
+            let statement: Statement = serde_json::from_slice(&chain().last().unwrap().1).unwrap();
+            assert_eq!(statement.predicate.step, step, "{name}");
+            assert_eq!(statement.predicate.result, StepResult::Fail, "{name}");
+            assert!(adlc_evidence::failed_on_base(&statement), "{name}");
+        }
+        adlc_evidence::check_chain(&top, run, &adlc_evidence::Verify::Unsigned).unwrap();
+        // The pull request names both steps and each of the twelve tests: ten inline, the
+        // other two in a folded list.
+        let lines = super::base_failure_lines(&top, run);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].starts_with("⚠️ Build failed"), "{}", lines[0]);
+        assert!(
+            lines[1].starts_with("⚠️ Mutation did not complete"),
+            "{}",
+            lines[1]
+        );
+        for line in &lines {
+            assert!(line.contains("and 2 more, listed below"), "{line}");
+            assert!(
+                line.contains("<details><summary>2 more failed tests"),
+                "{line}"
+            );
+            for name in &names {
+                assert!(line.contains(&format!("`{name}`")), "{name}: {line}");
+            }
+        }
+        // Mutation matches only the same command with the same failures, on the build's tree.
+        let ran = |output: String| adlc_packs::command::Ran {
+            exit: adlc_packs::command::Exit::Code(101),
+            tail: output,
+            took: std::time::Duration::ZERO,
+            stderr: Some(String::new()),
+            late_output: false,
+        };
+        let one = vec![names[0].clone()];
+        for (case, command, output, matches) in [
+            (
+                "the same failure",
+                command,
+                output(&one, "Broken pipe"),
+                true,
+            ),
+            (
+                "another message",
+                command,
+                output(&one, "Connection reset"),
+                false,
+            ),
+            (
+                "another test",
+                command,
+                output(&["pipe::new".to_string()], "Broken pipe"),
+                false,
+            ),
+            (
+                "another command",
+                "cargo test --offline -p shipping --test it -- pipe::",
+                output(&one, "Broken pipe"),
+                false,
+            ),
+        ] {
+            let found =
+                adlc_packs::base_failures::mutation_incomplete(&top, run, command, &ran(output));
+            assert_eq!(found.is_some(), matches, "{case}");
+            if let Some(found) = found {
+                assert_eq!(found.step, "mutation");
+                assert_eq!(found.tree, tree);
+                assert_eq!(found.shape_problem(), None);
             }
         }
     }
