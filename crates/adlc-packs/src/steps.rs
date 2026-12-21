@@ -1587,7 +1587,7 @@ fn unowned_test_file(path: &str) -> bool {
 
 /// The dependency folder names declared by built-in packs (`setup.dependencies` and
 /// `mutation.parallel.shared.dir`), such as installed package dependencies.
-fn dependency_dir_names() -> Vec<String> {
+pub(crate) fn dependency_dir_names() -> Vec<String> {
     let Ok(packs) = manifest::builtin() else {
         return Vec::new();
     };

@@ -4072,8 +4072,9 @@ folder only, so the check fails at the root. The agent can fix this, so the owne
   `<program>: not found` and `Couldn't find a script named "<program>"`. A check whose program is missing from the
   `PATH` counts too.
 - The core reads the workspace packages from `pnpm-workspace.yaml`, or from the `workspaces` list of the root
-  `package.json`. A package holds the program when its folder has `node_modules/.bin/<program>`, or when its
-  `package.json` names it in `bin`, `dependencies` or `devDependencies`.
+  `package.json`. A package holds the program when its folder has `<dir>/.bin/<program>`, or when its
+  `package.json` names it in `bin`, `dependencies` or `devDependencies`. `<dir>` is a dependency folder that a
+  built-in pack declares, such as `node_modules`.
 - The rule does not apply when the root holds the program too, when no package holds it, or when the core cannot read
   the workspace. Then the refusal is as before.
 - The refusal adds a line that starts with `Each check runs from the repository root`. The line names the package and

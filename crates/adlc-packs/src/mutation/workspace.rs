@@ -642,7 +642,8 @@ pub(crate) struct Member {
 }
 
 /// The package manager of the workspace at `top`, and the packages other than the root that
-/// hold the program `tool`. A package holds it when `node_modules/.bin/<tool>` is in its folder,
+/// hold the program `tool`. A package holds it when `<dir>/.bin/<tool>` is in its folder, for a
+/// dependency folder name `<dir>` that a built-in pack declares,
 /// or when its `package.json` names it in `bin`, `dependencies` or `devDependencies`. `None`
 /// when the core cannot read the workspace, or when the root holds the program too, so the
 /// cause of the failure is something else.
@@ -662,8 +663,11 @@ pub(crate) fn tool_holders(top: &Path, tool: &str) -> Option<(Manager, Vec<Membe
         };
         (manager, packages(top, &patterns, true).ok()?)
     };
+    let dirs = crate::steps::dependency_dir_names();
     let holds = |folder: &str| -> Option<bool> {
-        if fs::symlink_metadata(top.join(join(folder, "node_modules/.bin")).join(tool)).is_ok() {
+        if dirs.iter().any(|dir| {
+            fs::symlink_metadata(top.join(join(folder, dir)).join(".bin").join(tool)).is_ok()
+        }) {
             return Some(true);
         }
         let manifest = read_json(top, &join(folder, "package.json")).ok()??;
