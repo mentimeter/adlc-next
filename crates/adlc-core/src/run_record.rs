@@ -1179,6 +1179,76 @@ pub fn certified_reason(top: &Path, st: &RunState) -> Option<String> {
     }
 }
 
+/// Whether a passing `done` at `step` folds the run files at the branch tip into the record
+/// (contract §7.2, "Folded run files"). The planner edits `questions.json` until plan approval,
+/// so `plan` and `questions` fold nothing.
+pub fn folds_after_done(step: &str) -> bool {
+    !matches!(step, "plan" | "questions")
+}
+
+/// After a `done` that accepted `step`: folds the run files at the branch tip into the record
+/// and deletes them, in one record commit, then saves the state. Nothing happens when the tip
+/// holds no run file to fold. A failure never changes the step's result: the run log keeps the
+/// reason, and the next accepting `done` folds the files.
+pub(crate) fn after_done(top: &Path, dir: &Path, st: &mut RunState, step: &str) {
+    if st.eval || !folds_after_done(step) {
+        return;
+    }
+    let Some(branch) = st.branch.clone() else {
+        return;
+    };
+    let tip = match read(
+        top,
+        &[
+            "rev-parse",
+            "--verify",
+            "-q",
+            &format!("refs/heads/{branch}^{{commit}}"),
+        ],
+    ) {
+        Ok(output) if output.status.success() => line(output.stdout),
+        _ => return,
+    };
+    if !run_files_at(top, &tip, st.folder()).is_ok_and(|files| !files.is_empty()) {
+        return;
+    }
+    let mut event = json!({"ts": crate::engine::now_millis(), "event": "run-record", "moment": "done", "step": step});
+    if let Some(reason) = certified_reason(top, st) {
+        event["outcome"] = json!("skipped");
+        event["reason"] = json!(reason);
+        let _ = crate::state::append_log(dir, &event);
+        return;
+    }
+    refresh_follow_ups(st, dir, false);
+    match write(top, st) {
+        Ok(commit) => {
+            event["outcome"] = json!(if commit.is_some() {
+                "written"
+            } else {
+                "unchanged"
+            });
+            event["commit"] = json!(st.run_record.as_ref().map(|w| &w.commit));
+            // The state names the new record at once, so the next check reads the committed
+            // copy as the core's own.
+            if let Err(error) = crate::state::save_atomic(dir, st) {
+                event["outcome"] = json!("failed");
+                event["reason"] = json!(format!(
+                    "The record is committed, but the run state could not be saved: {error}."
+                ));
+            }
+        }
+        Err(refusal) if matches!(refusal.code, SKIPPED_DEFAULT_BRANCH | "run-record-forged") => {
+            event["outcome"] = json!("skipped");
+            event["reason"] = json!(refusal.message);
+        }
+        Err(refusal) => {
+            event["outcome"] = json!("failed");
+            event["reason"] = json!(refusal.message);
+        }
+    }
+    let _ = crate::state::append_log(dir, &event);
+}
+
 /// Writes the record after the run stopped and saves the state again. An eval run, an eval
 /// stop, a branch without the run folder, or a certified run writes nothing. A failure never
 /// undoes the stop: the run log keeps the reason.
@@ -1799,6 +1869,51 @@ mod tests {
         }
         assert!(st.run_files.is_empty());
         assert_eq!(st.run_record, None);
+
+        // A passing done folds the files at once, except while the planner still edits them and
+        // in an eval run (contract §7.2, "Folded run files").
+        let dir = top.join(".git/adlc-test-run");
+        std::fs::create_dir_all(&dir).unwrap();
+        let rows: &[(&str, &str, bool, bool)] = &[
+            ("plan", "plan", false, false),
+            ("questions", "questions", false, false),
+            ("eval run", "review", true, false),
+            ("plan approval", "plan-approval", false, true),
+            ("nothing left to fold", "review", false, false),
+        ];
+        for (name, step, eval, folds) in rows {
+            let before = head(top);
+            let mut st = written_state();
+            st.eval = *eval;
+            after_done(top, &dir, &mut st, step);
+            assert_eq!(head(top) != before, *folds, "{name}");
+            assert_eq!(status(top), "", "{name}: the tree stays clean");
+            if *folds {
+                let kept = git(
+                    top,
+                    &["ls-tree", "--name-only", "HEAD", ".adlc/changes/T-1/"],
+                )
+                .unwrap();
+                assert_eq!(
+                    kept.lines().collect::<Vec<_>>(),
+                    [
+                        ".adlc/changes/T-1/run-record.json",
+                        ".adlc/changes/T-1/spec.md",
+                        ".adlc/changes/T-1/ticket.json",
+                    ],
+                    "{name}"
+                );
+                let saved: Value =
+                    serde_json::from_slice(&std::fs::read(dir.join("state.json")).unwrap())
+                        .unwrap();
+                assert_eq!(
+                    saved["runRecord"]["commit"].as_str(),
+                    st.run_record.as_ref().map(|w| w.commit.as_str()),
+                    "{name}"
+                );
+                assert!(saved["runFiles"]["questions.json"].is_array(), "{name}");
+            }
+        }
     }
 
     #[test]
