@@ -880,7 +880,7 @@ impl Engine {
             Decision::Here(Here::Failed, Some(why)) => json!({
                 "ok":true,
                 "text":format!(
-                    "Tell the owner: adlc-next could not prepare a worktree for this request ({why}), so it runs here.\n\n{}",
+                    "{}\n\nTell the owner: adlc-next could not prepare a worktree for this request ({why}), so it runs here.",
                     command_text(args)
                 ),
                 "request":args,

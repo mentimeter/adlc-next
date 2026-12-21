@@ -9952,9 +9952,9 @@ Rules for a hand-off from a branch with an open run:
   A text for the agent ends with `Message:`, a blank line and the message, and its steps say to act on the message
   after the line `Message:`. A text with no request ends with "Ask the owner for the next request." and has no
   message. A Claude Code text ends with a command or a message for the owner.
-- A `start` hand-off keeps the call's `artifacts`, `diagram` and `context`. The call line gives them after its own
-  words, as `Pass these fields to that start too, exactly as this JSON gives them:` and one JSON object, word for
-  word. Secrets are removed from `context`. A Claude Code text carries no fields.
+- A `start` hand-off keeps the call's `artifacts`, `diagram`, `models`, `overrides`, `set` and `context`. The call
+  line gives them after its own words, as `Pass these fields to that start too, exactly as this JSON gives them:` and
+  one JSON object, word for word. Secrets are removed from `context`. A Claude Code text carries no fields.
 - A `start` with a `startMessage` hands off too. The hand-off comes before Undo: an Undo of the starting message
   during the move or before the new session starts may not stop the new run.
 
@@ -9979,9 +9979,9 @@ worktree is a fresh checkout, so it does not hold them. The core copies them, be
 - The reply has `attachments`: `folder`, `folderError`, `copied` (`from` and `path` of each copy) and `notCopied`
   (`path` and `reason` of each file named but not copied).
 - The hand-off text names the folder. It tells the agent to save content that the owner pasted into the chat with no
-  file, such as an image, in that folder first, and to add its path at the end of the request, above the line `---`. A write there passes
-  the guard, as any write outside the repository does (§8). It also tells the agent to tell the owner which files were
-  not copied.
+  file, such as an image, in that folder first, and to add its path at the end of the request, above the last line
+  `---` if the message has one. A write there passes the guard, as any write outside the repository does (§8). It
+  also tells the agent to tell the owner which files were not copied.
 - Nothing here stops the hand-off: a folder that cannot be made, or a copy that fails, is named in `attachments` and in
   the text. When the hand-off itself refuses, the core removes the hand-off folder.
 
