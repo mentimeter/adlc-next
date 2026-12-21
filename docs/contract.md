@@ -15846,8 +15846,8 @@ A **refusal** always names the next action and its audience:
 - When the agent cannot finish a step after planning without an owner decision or action, it calls `done` with a short
   blocker report in `reason`, instead of asking the owner itself. The builder briefs say this too.
 - Before the agent reports a blocker, it tries each fix that the step allows. A fix to local, untracked tool setup,
-  such as `node_modules`, links or caches, is allowed. A change to a tracked file outside the step's write list is not.
-  The builder briefs and the setup refusals say this.
+  such as installed packages, links or caches, is allowed. A change to a tracked file outside the step's write list is
+  not. The builder briefs and the setup refusals say this.
 - The report holds, in this order:
   - What stopped the run, in one sentence.
   - What the agent tried.
