@@ -16324,7 +16324,9 @@ The `tries-twice` and `no-approval` rows of `the_core_retries_only_the_first_try
 pins the blocker report after the automatic retry. `standard_retries_a_handover_once` and
 `strict_ends_the_run_after_the_automatic_retry` in [`human_gates.rs`](../crates/adlc-core/tests/it/human_gates.rs) pin
 the policy retry and the steps that did not run. The `run-record.unresolved-end-adds-a-core-stop` vector in
-[`run-record.jsonl`](../conformance/vectors/run-state/run-record.jsonl) pins the stop entry.
+[`run-record.jsonl`](../conformance/vectors/run-state/run-record.jsonl) pins the stop entry. The row "a run that the core ended at a failure it could not fix" of
+`a_resumption_refuses_what_no_longer_matches_the_stop` in [`resume.rs`](../crates/adlc-core/tests/it/resume.rs) pins
+that `adlc-next resume` opens the step again.
 
 #### Owner waits after planning
 
