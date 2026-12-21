@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { MAX_FILTER_BYTES, TARGET_SECONDS, collectTimings, filterset, plan, readTimings, shardCount, shardFilter } from "./shard-plan.ts";
+import { MAX_FILTER_BYTES, TARGET_SECONDS, TOGETHER, collectTimings, filterset, plan, readTimings, shardCount, shardFilter } from "./shard-plan.ts";
 
 const script = new URL("./shard-plan.ts", import.meta.url).pathname;
 
@@ -50,6 +50,25 @@ test("the plan depends only on its inputs, not on their order", () => {
   const tests = ["bin d", "bin a", "bin c", "bin b"];
   const timings = new Map([["bin a", 2], ["bin b", 2], ["bin c", 2], ["bin d", 2]]);
   assert.deepEqual(plan(tests, timings, 3), plan([...tests].reverse(), timings, 3));
+});
+
+test("the tests of a set that shares a template land in one shard, weighed as one", () => {
+  const set = ["bin set::a", "bin set::b", "bin set::c"];
+  const others = ["bin x", "bin y", "bin z"];
+  const timings = new Map([...set, ...others].map((test) => [test, 10]));
+  const together = [/^bin set::/];
+  const planned = plan([...others, ...set], timings, 3, together);
+  assert.deepEqual(planned.map((tests) => tests.sort()), [set, ["bin x", "bin z"], ["bin y"]]);
+  assert.deepEqual(plan([...set, ...others].reverse(), timings, 3, together), planned);
+  // Without the set, the plan spreads its tests over the shards.
+  assert.ok(plan([...others, ...set], timings, 3, []).every((tests) => tests.length === 2));
+  // The default sets hold the tests that copy the shared review state of run_passes_gate.
+  const reopen = ["chat_reopen_by_the_owners_relayed_words", "chat_reopen_needs_the_requesting_chats_page_and_binds_the_round",
+    "feedback_round_reopens_a_certified_run_and_passes_gate", "reopen_recover_vectors_pass"]
+    .map((name) => `adlc-core::it run_passes_gate::${name}`);
+  const own = "adlc-core::it run_passes_gate::remote_reopen_binds_to_the_certificate_and_items_and_acts_once";
+  const shards = plan([...reopen, own], new Map(), 5, TOGETHER);
+  assert.deepEqual(shards.find((tests) => tests.includes(reopen[0]))!.sort(), reopen);
 });
 
 test("a filterset groups a shard's tests by binary", () => {
