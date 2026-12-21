@@ -198,6 +198,7 @@ pub mod telemetry;
 pub fn workers_at_base(top: &Path, base: &str) -> Result<usize, PackError> {
     parallel::workers_at_base(top, base)
 }
+mod passed_baseline;
 pub(crate) mod related;
 pub(crate) mod saved_baselines;
 pub(crate) mod scope_fallback;
@@ -925,6 +926,13 @@ fn baseline(
     .map(|baseline| baseline.took)
 }
 
+/// The run of a classic baseline: the run folder that keeps its failed tests, and the test
+/// files that the run wrote, changed or froze.
+pub(crate) struct BaselineRun<'a> {
+    pub run_dir: &'a Path,
+    pub tests: Vec<String>,
+}
+
 /// The failed-test line of the first pack that has one, when each command that can print it
 /// can also run one test alone (contract, "Mutation: stopping at the first failed test"). A
 /// chain of selected commands stops in the part that printed the line, so each part needs
@@ -1030,7 +1038,7 @@ fn baseline_watched(
     budget: Duration,
     packs: &[(&Pack, Vec<String>)],
     stop: Option<&manifest::StopAt>,
-    run_dir: Option<&Path>,
+    run: Option<&BaselineRun<'_>>,
 ) -> Result<Baseline, PackError> {
     baseline_syntax(top, deadline, packs)?;
     let budget_cut = || {
@@ -1053,8 +1061,16 @@ fn baseline_watched(
         _ => {
             let mut message = "The test command fails without mutants.".to_owned();
             // Only named failed tests can point at the new test files.
-            let named = !crate::failed_tests::names(&ran.tail).is_empty();
-            let mut next = if named {
+            let names = crate::failed_tests::names(&ran.tail);
+            // The implementation is the one that build checked, so a failure only in tests
+            // that the run did not write, change or freeze is outside the change.
+            let outside = run.is_some_and(|run| {
+                let own = crate::setup::RunTests::read(top, &run.tests);
+                !names.is_empty() && !names.iter().any(|name| own.named_in(name))
+            });
+            let mut next = if outside {
+                "Read the failed tests below. None of them is a test that this run wrote, changed or froze, so the failure is outside the change. Do not change those tests or the implementation. Such a failure can be flaky, such as a timeout on a busy machine, so call done once more. If the same tests fail again, ask the owner how to go on."
+            } else if !names.is_empty() {
                 "Read the failed tests below. If a new test file fails, fix it, then call done. If all failed tests are tests that this run did not write, restore the implementation from build. Then retry."
             } else {
                 "The output names no failed test. Thus the cause is not known. Read the end of the output in `failed-tests.json` in the run folder and in the baseline log. Fix what it shows, then call done."
@@ -1062,7 +1078,7 @@ fn baseline_watched(
             .to_owned();
             // The failed tests and the end of the output stay in the run folder, and the
             // refusal names them (contract §6, "The failed tests of a step").
-            if let Some(run_dir) = run_dir {
+            if let Some(run_dir) = run.map(|run| run.run_dir) {
                 let exit = match ran.exit {
                     Exit::Code(code) => format!("exit code {code}"),
                     Exit::Signal => "a signal".into(),
@@ -1093,6 +1109,21 @@ fn baseline_watched(
         passed: names,
     })
 }
+/// The files whose tests are the run's own: each changed file of the snapshot `before`,
+/// which holds the inline tests of changed code, and each test that the run froze.
+fn run_files(watched: &test_record::Frozen, before: &Value) -> Vec<String> {
+    let mut files = before["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|file| file["path"].as_str().map(str::to_owned))
+        .chain(watched.files.iter().map(|file| file.path.clone()))
+        .collect::<Vec<_>>();
+    files.sort();
+    files.dedup();
+    files
+}
+
 /// Runs the selected baseline of the run path on the unmutated tree and checks that it
 /// changed no file. Its time is in whole milliseconds, the value that later calls read.
 fn run_classic(
@@ -1109,7 +1140,10 @@ fn run_classic(
         crate::steps::step_budget(ctx.top, ctx.run_dir),
         &[],
         stop_at(packs, command),
-        Some(ctx.run_dir),
+        Some(&BaselineRun {
+            run_dir: ctx.run_dir,
+            tests: run_files(watched, before),
+        }),
     )?;
     baseline.took =
         Duration::from_millis(u64::try_from(baseline.took.as_millis()).unwrap_or(u64::MAX));
@@ -1446,6 +1480,23 @@ pub fn mutate_reply(input: &Value) -> Value {
         // The selected baseline: saved, run now, or owed until a classic verdict needs it. It
         // waits only for a switched build that no coverage measurement comes before.
         let defer = input["switched"] == true && input["coverage"] != true;
+        // With a run folder, a failed selected baseline keeps its failed tests there, and the
+        // changed files hold the run's own tests (contract §6, "The failed tests of a step").
+        let run = match &input["runDir"] {
+            Value::Null => None,
+            Value::String(dir) => Some(BaselineRun {
+                run_dir: Path::new(dir),
+                tests: changed
+                    .iter()
+                    .filter_map(|entry| entry["file"].as_str().map(str::to_owned))
+                    .collect(),
+            }),
+            _ => {
+                return Err(error(
+                    "Send runDir as the path of the run folder, or leave it out.",
+                ));
+            }
+        };
         let selected_baseline = || -> Result<Baseline, PackError> {
             let mut baseline = baseline_watched(
                 top,
@@ -1454,7 +1505,7 @@ pub fn mutate_reply(input: &Value) -> Value {
                 crate::steps::STEP_BUDGET,
                 &[],
                 stop_at(packs, command),
-                None,
+                run.as_ref(),
             )?;
             // A reused baseline gives the same limit as the run that it saved.
             baseline.took =
@@ -3161,6 +3212,24 @@ pub(crate) fn choose_command(ctx: &Ctx, before: &Value) -> Result<Chosen, PackEr
             config::test_command(ctx.top, config::At::Run(ctx.run_dir))?.ok_or_else(missing)
         })?,
     };
+    // With `test.broadTests: "ci"`, CI runs the whole suite. So the selected scope commands
+    // replace `test.command` as the selected command, and the classic baseline runs them
+    // (contract §11, "Broad tests in CI").
+    let choice = if !choice.scopes.is_empty()
+        && config::ci_checks(ctx.top, config::At::Run(ctx.run_dir))?.is_some()
+    {
+        let commands = choice
+            .scopes
+            .iter()
+            .map(|(command, _)| command.clone())
+            .collect::<Vec<_>>();
+        scope_fallback::Choice {
+            command: command::chain(&commands),
+            ..choice
+        }
+    } else {
+        choice
+    };
     let selection_unavailable = match &selection {
         Some(Err(reason)) => Some(reason.clone()),
         _ => None,
@@ -3472,12 +3541,19 @@ fn mutation_checked(
         // The classic baseline of the key: saved by an earlier call, run now, or owed. A pack
         // with a switch form may decide every mutant on the switched build, so its baseline
         // waits until a classic verdict needs it.
-        let saved_baseline = cached.as_ref().filter(|_| reuse).and_then(|saved| {
-            Some(Baseline {
-                took: Duration::from_millis(saved["baselineMs"].as_u64()?),
-                passed: serde_json::from_value::<Vec<String>>(saved["passedTests"].clone()).ok(),
+        // A call of the key that stopped before it saved its result may have kept its passed
+        // baseline.
+        let saved_baseline = cached
+            .as_ref()
+            .filter(|_| reuse)
+            .and_then(|saved| {
+                Some(Baseline {
+                    took: Duration::from_millis(saved["baselineMs"].as_u64()?),
+                    passed: serde_json::from_value::<Vec<String>>(saved["passedTests"].clone())
+                        .ok(),
+                })
             })
-        });
+            .or_else(|| passed_baseline::load(&state, &key));
         let may_switch = packs.iter().any(|pack| {
             pack.mutation
                 .related
@@ -3537,13 +3613,18 @@ fn mutation_checked(
         // A resumed key keeps the source of the baseline that it saved.
         let classic_from_build = from_build.is_some()
             || (saved_baseline.is_some()
+                && reuse
                 && cached
                     .as_ref()
                     .is_some_and(|saved| saved["baselineFromBuild"] == true));
         let saved_baseline = saved_baseline.or(from_build);
         let mut classic = match saved_baseline {
             None if !may_switch && !generated.mutants.is_empty() => {
-                Some(run_classic(ctx, &command, packs, &watched, &before)?)
+                let baseline = run_classic(ctx, &command, packs, &watched, &before)?;
+                // The result is saved only after the related baselines. Keep this one now,
+                // so a call that stops before then does not run it again.
+                passed_baseline::save(&state, &key, &baseline);
+                Some(baseline)
             }
             saved => saved,
         };
