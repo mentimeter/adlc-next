@@ -452,6 +452,20 @@ fn is_retry(text: &str) -> bool {
     text == "retry"
 }
 
+/// Whether the policy already answered `retry` to the handover `question` in this run.
+fn policy_retried(st: &RunState, question: &str) -> bool {
+    st.answers
+        .iter()
+        .any(|a| a.by == AnswerBy::Policy && a.question == question && is_retry(&a.text))
+}
+
+/// Whether the policy of this run would answer `retry` to the handover `question`: it settles
+/// handovers and has not retried this one yet (contract §12, "Repository `humanGates`").
+pub(crate) fn retries_handover(repo: &Repo, st: &RunState, question: &str) -> bool {
+    !policy_retried(st, question)
+        && Policy::of_run(repo, st).is_some_and(|policy| policy.decides(HANDOVER))
+}
+
 /// The decisions the policy made in this run, in order (contract §7.2, `status`). A
 /// plan approval gives one entry for each of its gates. A decision after the plan also
 /// has `reason`: why it was needed.
@@ -852,11 +866,7 @@ impl PolicySettler<'_> {
             }
             Some(HANDOVER) if self.policy.decides(HANDOVER) => {
                 // One retry for each handover; then a person decides.
-                let used = st
-                    .answers
-                    .iter()
-                    .any(|a| a.by == AnswerBy::Policy && a.question == q.id && is_retry(&a.text));
-                if !used && q.options.iter().any(|o| o == "retry") {
+                if !policy_retried(st, &q.id) && q.options.iter().any(|o| o == "retry") {
                     Choice::Answer {
                         policy: APPROVER,
                         text: "retry".into(),

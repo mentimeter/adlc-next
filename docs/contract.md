@@ -14011,7 +14011,7 @@ has these fields:
 |---|---|
 | `id` | The question id, `stop` for a stop entry, or `resume` for a resumption |
 | `kind` | `planning` for a planner question, `approval` for plan approval, `handover` for a handover, `stop` for a stop entry, `resume` for a resumption (§7.1, "Resume a stopped run"), `rebase` for a move onto a newer base, `repin` for an owner re-pin of the routes, else `core` |
-| `source` | `owner`, `away`, `express`, `policy`, `proxy`, `agent`, `context` or `recommended`: who gave the answer (`by` in run state). `agent` for a `rebase` entry, or `owner` for one that an owner's `adlc-next move` made (§7.1). Always `owner` for a `repin` or `resume` entry |
+| `source` | `owner`, `away`, `express`, `policy`, `proxy`, `agent`, `context` or `recommended`: who gave the answer (`by` in run state). `agent` for a `rebase` entry, or `owner` for one that an owner's `adlc-next move` made (§7.1). Always `owner` for a `repin` or `resume` entry. `core` for the stop entry of an unresolved end (§7.2, "Rules for `done`: an unresolved end") |
 | `proxy` | The proxy's name. Only for `source: proxy` |
 | `proxyNote` | The proxy's own note on its answer, in its words. Only for `source: proxy` with a note |
 | `question` | The planner's question text. Only for `planning` |
@@ -16114,9 +16114,10 @@ A **refusal** always names the next action and its audience:
 - `audience: agent` means the agent follows the next action without relaying the refusal. It may still need to ask the
   owner for a decision or action. A handover refusal tells the agent to show the separate owner question.
 - After plan approval, the agent asks the owner no question of its own about an `audience: agent` refusal. A failed
-  check stays with the agent until the tries run out. The core then asks the owner with the handover question ("Rules
-  for `done`: tries and handover"). The first time at a step, the core retries it itself ("Rules for `done`: the
-  automatic retry").
+  check stays with the agent until the tries run out. The first time at a step, the core retries it itself ("Rules
+  for `done`: the automatic retry"). The next time, the core ends the run without a question ("Rules for `done`: an
+  unresolved end"). Other causes go to the owner with the handover question ("Rules for `done`: tries and
+  handover").
 - When the agent cannot finish a step after planning without an owner decision or action, it calls `done` with a short
   blocker report in `reason`, instead of asking the owner itself. The builder briefs say this too.
 - Before the agent reports a blocker, it tries each fix that the step allows. A fix to local, untracked tool setup,
@@ -16165,7 +16166,7 @@ A **refusal** always names the next action and its audience:
 
 A refusal that counts as a flail adds one to the open step's try count. At 3, the run hands over with question
 `handover-<step>` and options `retry` and `stop`. After planning, the core retries the first such handover at a step
-itself ("the automatic retry" below).
+itself ("the automatic retry" below). It ends the run in place of the next one ("an unresolved end" below).
 
 - The question text keeps the last refusal's message, as "the handover text" below says. It never holds the
   refusal's next action. The next action is for the agent.
@@ -16251,8 +16252,8 @@ it applies to every run, also to a run without a `plan-approval` step.
   with code `state-io`.
 - The core keeps the saved counted refusal. So a `done` on an unchanged checkout still hands over at once ("an
   unchanged repeat" below).
-- The core retries once for each step in a run. Run state lists the step in `auto_retried`. The next try handover at
-  the step waits for the owner as usual. `retry` gives 3 more tries, and no new plan approval is necessary.
+- The core retries once for each step in a run. Run state lists the step in `auto_retried`. When the tries at the
+  step run out again, the core ends the run ("Rules for `done`: an unresolved end").
 - A feedback round clears `auto_retried` for each step that it queues again (§6, "`pull-request`: a feedback round").
   A move onto a newer base clears all of it, together with the try counts. So each new round of a step gets its own
   automatic retry.
@@ -16278,6 +16279,53 @@ These handovers always wait for the owner:
 `the_core_retries_only_the_first_try_handover_after_planning` in [`engine.rs`](../crates/adlc-core/src/engine.rs)
 pins these rows. It checks run state `auto_retried` and the `auto-retry` log event.
 
+#### Rules for `done`: an unresolved end
+
+After planning, a failure that the agent can fix stays with the agent. A failure that remains does not ask the owner to
+retry or stop. The core ends the run with a report that the owner can act on
+([`unresolved.rs`](../crates/adlc-core/src/unresolved.rs)).
+
+- The rule applies when a counted refusal uses up the tries at a step after planning a second time: the core already
+  gave the automatic retry at that step. Only a cause that gets the automatic retry ends the run. Every handover in
+  the list "These handovers always wait for the owner" above still waits for the owner.
+- A human gate policy that settles `handover` gets its one retry first (§12, "Repository `humanGates`"). The run ends
+  when the tries run out after that retry. An eval run keeps its `handover` policy (§7.5).
+- The core opens no question. It first writes `unresolved` to the run log, with `by: "core"`, `step`, `code`,
+  `cause`, `tests` and `notRun`: the steps of the run after the open step. If the log cannot be written, the core
+  refuses with code `state-io`, and the run stays open.
+- Then the run has `status: stopped` and `stopped: {by: "core", moment, policy: "unresolved", question: null, reason,
+  report}`. `moment` is the step. The stop entry of the run record has `source: "core"` ("The run record").
+- The refusal keeps the code and the message of the last check. Its next action tells the agent to show the owner the
+  report word for word, to wait for no reply and to do no more work on the run. A builder or planner subagent returns
+  to the main agent. The next packet of the main agent holds the report.
+- Later `done` calls refuse `run-stopped`, as for any stopped run.
+
+The report is for the owner. It holds, in this order:
+
+1. The step, the cause and the tries, and that the run asks nothing.
+2. The failure as the handover text shows it ("the handover text" above): the failed tests, the excerpt and the logs,
+   or the problems of the message. It has no choices.
+3. The steps that did not run.
+4. That no check passed: the step has no pass, and the failed check stays failed.
+5. The draft pull request, when the core opened one before review (§6, "`pull-request`: the early draft").
+6. The stop notice (§7.1, "Stop a run: `adlc-next stop`"): the run keeps its commits and its folder.
+7. The next actions: `adlc-next resume --run <id>` gives the agent new tries at the step (§7.1, "Resume a stopped
+   run"). A fix that the owner commits needs a new run, because a resumption refuses a branch that changed after the
+   stop.
+
+The run records no pass and writes no statement for the step. It skips no check and weakens none.
+
+A change to the approved design still needs the owner. The agent asks with a blocker report ("Refusals"), which
+opens `handover-<step>`. A review finding that needs a design change keeps the pull request a draft (§6, "Review:
+design changes").
+
+The `tries-twice` and `no-approval` rows of `the_core_retries_only_the_first_try_handover_after_planning` in
+[`engine.rs`](../crates/adlc-core/src/engine.rs) pin the end, the log event and the report. Its `design-decision` row
+pins the blocker report after the automatic retry. `standard_retries_a_handover_once` and
+`strict_ends_the_run_after_the_automatic_retry` in [`human_gates.rs`](../crates/adlc-core/tests/it/human_gates.rs) pin
+the policy retry and the steps that did not run. The `run-record.unresolved-end-adds-a-core-stop` vector in
+[`run-record.jsonl`](../conformance/vectors/run-state/run-record.jsonl) pins the stop entry.
+
 #### Owner waits after planning
 
 After planning, the core may ask only the owner questions and save only the wait states in this list. The list is
@@ -16291,7 +16339,7 @@ run:
 
 | Question id | When |
 | --- | --- |
-| `handover-<step>` | A handover at the open step: after the tries, for an immediate cause, after setup refusals or after spent reminders. When the open step is past the last step, it can be any step of the run |
+| `handover-<step>` | A handover at the open step: after the tries of a cause with no automatic retry, for an immediate cause, after setup refusals, after spent reminders or for a blocker report. When the open step is past the last step, it can be any step of the run |
 | `not-run-<step>` | A step that could not run, such as review without a provider key. The step is one of `test-first`, `base-proof`, `build`, `static-checks`, `removal-check`, `advisory-check`, `mutation`, `review`, `second-opinion` and `visual-check`. It can also be a step that the signals want and the run's step table does not have (§5), but not `premortem`: the core never asks about it |
 | `advisory-<id>` | An advisory that blocks the run |
 | `approval-<digest>` | A plan approval that a lapsed policy decision or a late signal opens again |
@@ -27838,7 +27886,7 @@ The human gates, in the order of the table, with the value of each level preset:
 |---|---|---|---|---|
 | `questions` | Planning questions | `person` | `policy` | `policy` |
 | `planApproval.unclear-request` | Plan approval for `unclear-request` | `person` | `policy` | `policy` |
-| `handover` | A handover to a person. After planning, the core first retries a step itself, so this gate sees only the second try handover at a step (§7.2, "Rules for `done`: the automatic retry"). At `standard`, a step can thus get the core's retry and the policy's retry before a person decides | `person` | `policy` | `policy` |
+| `handover` | A handover to a person. After planning, the core first retries a step itself, so this gate sees only the second try handover at a step (§7.2, "Rules for `done`: the automatic retry"). At `standard`, a step can thus get the core's retry and the policy's retry. For a cause with the automatic retry, the run then ends without a person (§7.2, "Rules for `done`: an unresolved end") | `person` | `policy` | `policy` |
 | `planApproval.sensitive-code` | Plan approval for `sensitive-code` | `person` | `person` | `grant` |
 | `planApproval.retroactive` | Plan approval for `retroactive` | `person` | `person` | `grant` |
 | `planApproval.existing-test-change` | None: `existing-test-change` asks for no plan approval. The key stays valid so older files parse | `person` | `person` | `grant` |

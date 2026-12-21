@@ -298,6 +298,19 @@ pub(crate) fn question(intro: &str, message: &str, facts: &RefusalFacts, retry: 
     text
 }
 
+/// The text of [`question`] without its choices, for a failure that the owner reads but does
+/// not answer.
+pub(crate) fn report(intro: &str, message: &str, facts: &RefusalFacts) -> String {
+    let text = question(intro, message, facts, "");
+    match text.find(CHOICES) {
+        Some(at) => text[..at].trim_end().to_owned(),
+        None => text,
+    }
+}
+
+/// The line that starts the choices of a handover text.
+const CHOICES: &str = "\nReply with one choice:";
+
 /// The last [`EXCERPT_LINES`] lines of a refusal message that say something about the
 /// failure, and how many such lines are left out. Passing tests, slow-test notes, signing
 /// notes and the lines that only list failed tests or point to their record are left out.

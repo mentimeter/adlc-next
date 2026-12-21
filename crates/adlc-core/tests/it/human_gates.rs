@@ -498,28 +498,40 @@ fn standard_retries_a_handover_once() {
     assert_eq!(status["status"], "open", "{status}");
     assert_eq!(status["automated"][0]["gate"], "handover", "{status}");
     assert_eq!(status["automated"][0]["answer"], "retry", "{status}");
+    // After the policy's retry, the run ends without a person (contract §7.2, "Rules for
+    // `done`: an unresolved end").
     for _ in 0..adlc_core::engine::FLAIL_LIMIT {
         send(&engine, "done");
     }
     let status = send(&engine, "status");
-    assert_eq!(status["waitingFor"], "owner", "{status}");
+    assert_eq!(status["status"], "stopped", "{status}");
+    assert_eq!(status["stopped"]["by"], "core", "{status}");
     assert_eq!(status["automated"].as_array().unwrap().len(), 1, "{status}");
 }
 
 #[test]
-fn strict_leaves_a_handover_to_a_person() {
+fn strict_ends_the_run_after_the_automatic_retry() {
     let (engine, repo) = handover_engine("gates-handover-strict", Some(json!({"level":"strict"})));
     let started = support::handle(
         &engine,
         &json!({"op":"start","session":"gates-test","request":"Synthetic change"}),
     );
     spend_the_automatic_retry(&engine, &repo, started["run"].as_str().unwrap());
+    // No policy decides the handover, so the run ends without a person.
     for _ in 0..adlc_core::engine::FLAIL_LIMIT {
         send(&engine, "done");
     }
     let status = send(&engine, "status");
-    assert_eq!(status["waitingFor"], "owner", "{status}");
+    assert_eq!(status["status"], "stopped", "{status}");
+    assert_eq!(status["stopped"]["by"], "core", "{status}");
     assert!(status.get("automated").is_none(), "{status}");
+    // The report names the steps that did not run and claims no pass.
+    let report = status["stopped"]["report"].as_str().unwrap();
+    assert!(
+        report.contains("These steps did not run: `stub-two`"),
+        "{report}"
+    );
+    assert!(report.contains("No check passed."), "{report}");
 }
 
 /// A grant key made at run time in `dir`, outside the repository, and its public key

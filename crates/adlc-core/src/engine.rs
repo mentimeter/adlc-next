@@ -67,6 +67,9 @@ enum Counted {
     AutoRetried,
     /// The tries ran out: the owner decides on the handover question with this id and text.
     Handover(String, String),
+    /// The tries ran out again at a step after planning, after the automatic retry, and no
+    /// policy retries the step: the core ends the run and asks no one.
+    Unresolved,
 }
 
 /// The causes that get no automatic retry: a time-out that the same checks would repeat. More
@@ -1169,9 +1172,19 @@ impl Engine {
                 !NO_AUTO_RETRY.contains(&cause) && !handover::OWNER_DECISIONS.contains(&cause)
             })
             && crate::owner_waits::after_planning(step);
-        // The state before this try, so a retry that the log does not record is not saved.
+        // After the automatic retry, the next try handover ends the run instead of asking the
+        // owner. A policy that retries handovers still gets its retry first. An eval run keeps
+        // its handover policy (contract §7.2, "Rules for `done`: an unresolved end").
+        let ends = auto
+            && !free
+            && st.auto_retried.contains(step)
+            && !st.eval
+            && !crate::human_gates::retries_handover(repo, st, &format!("{HANDOVER_PREFIX}{step}"));
+        let facts = failure.facts.clone().unwrap_or_default();
+        // The state before this try, so a retry or an end that the log does not record is not
+        // saved.
         let before = auto.then(|| st.clone());
-        let counted = Self::count_refusal_unless(st, failure, free, auto, || {
+        let counted = Self::count_refusal_unless(st, failure, free, auto, ends, || {
             adlc_packs::changes::checkout_fingerprint_in(&repo.top, Some(&run_dir))
         });
         let next = match counted {
@@ -1190,8 +1203,35 @@ impl Engine {
                 format!("{next} {}", Self::auto_retry_note(step))
             }
             Counted::Handover(id, text) => Self::handover_next(st, &id, &text),
+            Counted::Unresolved => {
+                match crate::unresolved::end(repo, st, step, code, &message, &facts) {
+                    Ok(report) => Self::unresolved_next(st, &report),
+                    Err(error) => {
+                        if let Some(before) = before {
+                            *st = before;
+                        }
+                        return Refusal::new(
+                            "state-io",
+                            format!("Cannot record the end of the run in the run log: {error}."),
+                            "Make the run folder writable, then call done again.",
+                        );
+                    }
+                }
+            }
         };
         Refusal::new(code, message, next)
+    }
+
+    /// What the agent reads after the core ended the run at an unresolved failure. A builder or
+    /// planner subagent returns to the main agent, whose next packet holds the report.
+    fn unresolved_next(st: &RunState, report: &str) -> String {
+        if Self::is_subagent_holder(st) {
+            crate::build_steps::HAND_BACK.into()
+        } else {
+            format!(
+                "The core ended the run. Show the owner the text below, word for word. It asks no question, so wait for no reply, and do no more work on this run.\n\n{report}"
+            )
+        }
     }
 
     /// What the agent reads after the core retried the step itself.
@@ -1455,12 +1495,14 @@ impl Engine {
 
     /// With `free`, the refusal is saved and starts new nudges, but adds no try. With `auto`,
     /// the first time that the tries at the step run out, the core gives the agent new tries
-    /// itself and opens no handover.
+    /// itself and opens no handover. With `ends`, tries that run out after that open no
+    /// handover either: the caller ends the run.
     fn count_refusal_unless(
         st: &mut RunState,
         mut failure: state::CountedRefusal,
         free: bool,
         auto: bool,
+        ends: bool,
         fingerprint: impl FnOnce() -> Option<String>,
     ) -> Counted {
         let state::CountedRefusal {
@@ -1501,6 +1543,13 @@ impl Engine {
             }
             st.counted_refusal = Some(failure);
             return Counted::AutoRetried;
+        }
+        if ends {
+            if failure.fingerprint.is_none() {
+                failure.fingerprint = fingerprint();
+            }
+            st.counted_refusal = Some(failure);
+            return Counted::Unresolved;
         }
         let paths = next
             .ends_with(crate::statements::OUT_OF_SCOPE_NEXT)
@@ -1612,6 +1661,22 @@ impl Engine {
         let Some(step) = step else {
             return;
         };
+        // An end of the run in the request stays: the run log already records it.
+        if st.status == RunStatus::Open
+            && crate::unresolved::report_of(&counted).is_some()
+            && counted.stopped_step.as_deref() == Some(step)
+        {
+            st.status = counted.status;
+            st.stopped = counted.stopped;
+            st.stopped_at = counted.stopped_at;
+            st.stopped_step = counted.stopped_step;
+            st.questions.clear();
+            st.counted_refusal = counted.counted_refusal;
+            if let Some(tries) = counted.flail.get(step) {
+                st.flail.insert(step.to_string(), *tries);
+            }
+            return;
+        }
         let raised = |before: &BTreeMap<String, u32>, after: &BTreeMap<String, u32>| {
             after
                 .get(step)
@@ -3785,12 +3850,14 @@ mod tests {
         }
     }
 
-    /// Contract §7.2, "Rules for `done`: the automatic retry". Each row: the step, whether the
-    /// table has `plan-approval`, its check, and the replies in order. `d` is a `done` that
-    /// leaves the run with the agent, `H` a `done` that opens the handover, `t` and `T` the
-    /// same for a turn end, and `r` the owner's `retry`. Only the first handover that the
-    /// tries open at a step after planning is retried by the core, with or without
-    /// `plan-approval`.
+    /// Contract §7.2, "Rules for `done`: the automatic retry" and "Rules for `done`: an
+    /// unresolved end". Each row: the step, whether the table has `plan-approval`, its check,
+    /// and the replies in order. `d` is a `done` that leaves the run with the agent, `H` a
+    /// `done` that opens the handover, `U` a `done` that ends the run with no question, `B` a
+    /// `done` with a blocker report that asks for a design decision and opens the handover, `t`
+    /// and `T` the same as `d` and `H` for a turn end, and `r` the owner's `retry`. Only the first
+    /// handover that the tries open at a step after planning is retried by the core, with or
+    /// without `plan-approval`. The tries that run out after that retry end the run.
     #[test]
     fn the_core_retries_only_the_first_try_handover_after_planning() {
         type Row = (
@@ -3802,9 +3869,10 @@ mod tests {
             bool,
         );
         // (name, step, plan-approval, check, replies, retried by the core)
-        let rows: [Row; 9] = [
-            ("tries", "custom", true, fails, "dddddHrddH", true),
-            ("no-approval", "custom", false, fails, "dddddHrddH", true),
+        let rows: [Row; 10] = [
+            ("tries-twice", "custom", true, fails, "dddddU", true),
+            ("no-approval", "custom", false, fails, "dddddU", true),
+            ("design-decision", "custom", true, fails, "dddddBrddU", true),
             ("spent-reminders", "custom", true, fails, "tttTrtttT", false),
             (
                 "unchanged-repeat",
@@ -3850,12 +3918,19 @@ mod tests {
                         json!({"turnId":format!("turn-{index}")}),
                     );
                     assert_ne!(ended["ok"], false, "{at}: {ended}");
+                } else if reply == 'B' {
+                    let done = ask(&engine, "done", json!({"reason": DESIGN_DECISION}));
+                    assert_eq!(done["ok"], true, "{at}: {done}");
                 } else {
                     let done = ask(&engine, "done", json!({}));
                     assert_eq!(done["ok"], false, "{at}: {done}");
+                    if reply == 'U' {
+                        assert_unresolved_end(&engine, &common, &run, id, &done, &at);
+                        continue;
+                    }
                 }
                 let packet = ask(&engine, "next", json!({}));
-                if matches!(reply, 'H' | 'T') {
+                if matches!(reply, 'H' | 'T' | 'B') {
                     assert_eq!(packet["waitingFor"], "owner", "{at}: {packet}");
                     assert_eq!(packet["questions"][0]["id"], handover, "{at}: {packet}");
                 } else {
@@ -3881,6 +3956,68 @@ mod tests {
         }
     }
 
+    /// A blocker report that asks the owner to choose a change of the approved design.
+    const DESIGN_DECISION: &str = "The approved plan and the request disagree on the file format. I tried both readings, and each one breaks a test.\n\n- Decide: keep CSV, or change the export to TSV.\n\nReply `retry` after you choose, or `stop`.";
+
+    /// The `done` reply `done` at `step` ended the run with no question: the core logged the
+    /// failure, the run is stopped by the core, and the owner reads a report with the failure
+    /// and no choices (contract §7.2, "Rules for `done`: an unresolved end").
+    fn assert_unresolved_end(
+        engine: &Engine,
+        common: &Path,
+        run: &str,
+        step: &str,
+        done: &Value,
+        at: &str,
+    ) {
+        assert_eq!(
+            done["refusal"]["message"], "Synthetic check failed.",
+            "{at}: {done}"
+        );
+        let next = done["refusal"]["next"].as_str().unwrap();
+        assert!(next.contains("asks no question"), "{at}: {next}");
+        let st = state::load(common, run).unwrap();
+        assert_eq!(st.status, RunStatus::Stopped, "{at}");
+        assert!(st.questions.is_empty(), "{at}: {:?}", st.questions);
+        let stopped = st.stopped.clone().unwrap();
+        assert_eq!(stopped["by"], "core", "{at}: {stopped}");
+        assert_eq!(stopped["policy"], "unresolved", "{at}: {stopped}");
+        assert_eq!(stopped["moment"], step, "{at}: {stopped}");
+        assert_eq!(st.stopped_step.as_deref(), Some(step), "{at}");
+        let report = stopped["report"].as_str().unwrap();
+        assert!(next.ends_with(report), "{at}: {next}");
+        for part in [
+            format!("The run ended at step `{step}`."),
+            "Synthetic check failed.".to_string(),
+            "No check passed.".to_string(),
+            format!("`adlc-next resume --run {run}`"),
+        ] {
+            assert!(report.contains(&part), "{at}: {part}: {report}");
+        }
+        for choice in ["Reply with one choice", "`retry`", "`stop`"] {
+            assert!(!report.contains(choice), "{at}: {choice}: {report}");
+        }
+        let log = std::fs::read_to_string(state::run_dir(common, run).join("log.jsonl")).unwrap();
+        let ended: Vec<Value> = log
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|event| event["event"] == "unresolved")
+            .collect();
+        assert_eq!(ended.len(), 1, "{at}: {log}");
+        assert_eq!(ended[0]["by"], "core", "{at}: {}", ended[0]);
+        assert_eq!(ended[0]["step"], step, "{at}: {}", ended[0]);
+        assert_eq!(ended[0]["notRun"], json!([]), "{at}: {}", ended[0]);
+        // The main agent's packet holds the report, and later `done` calls refuse.
+        let packet = ask(engine, "next", json!({}));
+        assert!(packet["step"].is_null(), "{at}: {packet}");
+        assert!(
+            packet["instruction"].as_str().unwrap().ends_with(report),
+            "{at}: {packet}"
+        );
+        let again = ask(engine, "done", json!({}));
+        assert_eq!(again["refusal"]["code"], "run-stopped", "{at}: {again}");
+    }
+
     fn refuses_config(_: &CheckCtx) -> Outcome {
         Outcome::Refused(Refusal::new(
             "config",
@@ -3903,15 +4040,13 @@ mod tests {
             let st = state::load(&repo.common_dir, &run).unwrap();
             assert_eq!(st.flail.get("custom").copied(), Some(count), "{reply}");
         }
+        // The tries ran out after the automatic retry, so the run ended with no question. The
+        // rollback of the refused request keeps the end (contract §7.2, "Rules for `done`: an
+        // unresolved end").
         let st = state::load(&repo.common_dir, &run).unwrap();
-        assert_eq!(st.waiting_for, WaitingFor::Owner);
-        assert!(
-            st.questions
-                .iter()
-                .any(|q| q.id == format!("{HANDOVER_PREFIX}custom")),
-            "{:?}",
-            st.questions
-        );
+        assert_eq!(st.status, RunStatus::Stopped);
+        assert_eq!(st.stopped.as_ref().unwrap()["by"], "core");
+        assert!(st.questions.is_empty(), "{:?}", st.questions);
     }
 
     fn build_times_out(_: &CheckCtx) -> Outcome {
@@ -4534,15 +4669,19 @@ mod tests {
             let reply = ask(&engine, "done", json!({}));
             assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
             let status = ask(&engine, "status", json!({}));
-            assert_eq!(status["flail"]["count"], count, "{status}");
+            if count < 3 {
+                assert_eq!(status["flail"]["count"], count, "{status}");
+            } else {
+                assert_eq!(status["status"], "stopped", "{status}");
+            }
             let packet = ask(&engine, "next", json!({}));
             if count < 3 {
                 assert_eq!(packet["waitingFor"], "agent", "{packet}");
                 assert!(packet["questions"].is_null(), "{packet}");
             } else {
-                assert_eq!(packet["waitingFor"], "owner", "{packet}");
-                assert_eq!(packet["questions"][0]["id"], "handover-custom");
-                assert_eq!(packet["questions"][0]["options"], json!(["retry", "stop"]));
+                // The tries ran out after the automatic retry: the run ended with no question.
+                assert!(packet["step"].is_null(), "{packet}");
+                assert!(packet["questions"].is_null(), "{packet}");
             }
         }
     }
@@ -4613,10 +4752,11 @@ mod tests {
 
     #[test]
     fn retry_grants_a_fresh_set_of_tries() {
+        // A plan step gets no automatic retry and no unresolved end: its handover waits for the
+        // owner.
         let repo = temp_repo("engine-fresh-tries");
-        let engine = engine(&repo);
+        let engine = custom_step(&repo, "plan", fails);
         ask(&engine, "start", json!({"request":"x"}));
-        spend_the_automatic_retry(&engine);
         for round in 0..2 {
             for count in 1..=FLAIL_LIMIT {
                 let reply = ask(&engine, "done", json!({}));
@@ -4629,12 +4769,12 @@ mod tests {
                     assert!(packet["questions"].is_null(), "{packet}");
                 } else {
                     assert_eq!(packet["waitingFor"], "owner", "{packet}");
-                    assert_eq!(packet["questions"][0]["id"], "handover-stub-one");
+                    assert_eq!(packet["questions"][0]["id"], "handover-plan");
                     assert_eq!(packet["questions"][0]["options"], json!(["retry", "stop"]));
                     let text = packet["questions"][0]["text"].as_str().unwrap();
                     assert!(
                         text.starts_with(&format!(
-                            "The agent could not finish step `stub-one` after {FLAIL_LIMIT} tries.\n\n- "
+                            "The agent could not finish step `plan` after {FLAIL_LIMIT} tries.\n\n- "
                         )),
                         "{text}"
                     );
@@ -4658,7 +4798,7 @@ mod tests {
                 let reply = ask(
                     &engine,
                     "answer",
-                    json!({"question":"handover-stub-one","text":"retry"}),
+                    json!({"question":"handover-plan","text":"retry"}),
                 );
                 assert_eq!(reply["ok"], true, "{reply}");
                 assert_eq!(reply["waitingFor"], "agent", "{reply}");
