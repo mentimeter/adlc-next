@@ -5683,6 +5683,7 @@ Packs are data. The TypeScript and Rust forms live in each pack's `pack.json`:
 - `mutation.stopAt`, with `prefix`, `suffix`, `passed` and `alone`. `alone` contains `{test}` once, as its own word.
 - `mutation.addedTestNames`,
 - `mutation.addedTestForbiddenDirs`,
+- `mutation.styleOnly`, a boolean. `true` skips the pack's style-only mutants (see "Mutation: style-only mutants").
 - `mutation.parallel`, an object that allows workers. Its optional `shared` holds `dir`, `nextTo` and `ownDirs`, each
   a plain name or a list of plain names. See "Mutation: parallel workers".
 
@@ -5874,8 +5875,8 @@ in [`test_imports.rs`](../crates/adlc-packs/src/test_imports.rs).
 
 #### Mutation: style-only mutants
 
-A **style-only mutant** is a mutant of the TypeScript pack whose only effect is to add or drop CSS class names. The
-core does not run it. A test can kill it only by checking class names, and a class-name test does not prove the look.
+A **style-only mutant** is a mutant whose only effect is to add or drop CSS class names. The core does not run it
+when its pack sets `mutation.styleOnly: true`. The TypeScript pack sets it. A test can kill it only by checking class names, and a class-name test does not prove the look.
 
 - A **class value** is an argument of a class-joining call (`clsx`, `cn`, `classnames`, `classNames` or `cx`), or
   the value of a `className={...}` or `class={...}` attribute. It holds only string literals, each picked by guards

@@ -1403,7 +1403,7 @@ pub fn mutate_reply(input: &Value) -> Value {
         // The pack's selection applies or, in shadow mode, only marks (contract, "Mutation: mutant
         // selection").
         let mut engine = builtin(id)?;
-        let mut generated = style_only::generate(id, &mut engine, inputs)?;
+        let mut generated = style_only::generate(pack, &mut engine, inputs)?;
         generated.skipped.extend(skipped);
         let files = generated
             .mutants
@@ -3225,7 +3225,7 @@ pub(crate) fn generate<'p, E>(
             Ok(engine) => engine,
             Err(failure) => return Ok(Err((pack, failure))),
         };
-        let out = style_only::generate(&pack.id, &mut engine, inputs)?;
+        let out = style_only::generate(pack, &mut engine, inputs)?;
         generated.mutants.extend(out.mutants);
         generated.skipped.extend(out.skipped);
         generated.unmatched.extend(out.unmatched);
