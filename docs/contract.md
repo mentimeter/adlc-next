@@ -16488,7 +16488,9 @@ At `done` for any planning step, and before refreshing plan approval on `next`, 
 for:
 
 - files not in [`run_data::listed`](../crates/adlc-evidence/src/run_data.rs);
-- `run-record.json`, which only the core writes (see "The run record");
+- `run-record.json`, which only the core writes (see "The run record"), unless it holds the bytes of the record that
+  the core last committed (run state `runRecord`). A passing `done` from `plan-approval` on commits that record (see
+  "Folded run files"), and a planning step can run again after it;
 - symlinks and other non-regular artifacts.
 
 Rules:

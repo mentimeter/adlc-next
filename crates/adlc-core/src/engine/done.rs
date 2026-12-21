@@ -1011,7 +1011,8 @@ impl Engine {
             on_done: true,
         };
         if matches!(open.id, "plan" | "questions" | "plan-approval")
-            && let Err(refusal) = crate::plan_hygiene::check(ctx.top, ctx.folder)
+            && let Err(refusal) =
+                crate::plan_hygiene::check(ctx.top, ctx.folder, st.run_record.as_ref())
         {
             return Err(self.flail(
                 st,

@@ -37,7 +37,27 @@ fn allows_only_real_run_artifact_names_and_regular_files() {
     ] {
         put(&dir, name);
     }
-    check(&top, "T-test").unwrap();
+    check(&top, "T-test", None).unwrap();
+
+    // The run record is the core's own only when it holds the bytes that the core wrote.
+    put(&dir, "run-record.json");
+    let written = |bytes: &[u8]| crate::run_record::Written {
+        commit: "0".repeat(40),
+        sha256: adlc_evidence::sha256(bytes),
+    };
+    let rows: &[(&str, Option<crate::run_record::Written>, bool)] = &[
+        ("no record written", None, false),
+        ("other bytes", Some(written(b"other")), false),
+        ("the core's own bytes", Some(written(b"synthetic")), true),
+    ];
+    for (name, written, allowed) in rows {
+        let result = check(&top, "T-test", written.as_ref());
+        assert_eq!(result.is_ok(), *allowed, "{name}: {result:?}");
+        if let Err(refusal) = result {
+            assert_eq!(refusal.code, "plan-extra-files", "{name}");
+            assert!(refusal.message.contains("run-record.json"), "{name}");
+        }
+    }
 }
 
 #[test]
@@ -62,7 +82,7 @@ fn rejects_state_names_lookalikes_and_nested_files_in_sorted_order() {
     for name in names {
         put(&dir, name);
     }
-    let refusal = check(&top, "T-test").unwrap_err();
+    let refusal = check(&top, "T-test", None).unwrap_err();
     assert_eq!(refusal.code, "plan-extra-files");
     let expected = [
         ".ignored",
@@ -105,10 +125,10 @@ fn rejects_state_names_lookalikes_and_nested_files_in_sorted_order() {
 #[test]
 fn absent_folder_is_left_to_the_plan_check_and_allowed_names_cannot_be_directories() {
     let top = crate::testutil::temp_dir("plan-hygiene-absent");
-    check(&top, "T-test").unwrap();
+    check(&top, "T-test", None).unwrap();
     let dir = top.join(".adlc/changes/T-test");
     fs::create_dir_all(dir.join("mutation.json")).unwrap();
-    let refusal = check(&top, "T-test").unwrap_err();
+    let refusal = check(&top, "T-test", None).unwrap_err();
     assert!(refusal.message.contains("mutation.json"));
 }
 
@@ -130,7 +150,7 @@ fn reports_symlinks_without_following_them_even_at_allowed_names_and_ancestors()
             .unwrap()
             .success()
     );
-    let refusal = check(&top, "T-test").unwrap_err();
+    let refusal = check(&top, "T-test", None).unwrap_err();
     assert!(refusal.message.contains("nested-link"));
     assert!(refusal.message.contains("spec.md"));
     assert!(refusal.message.contains("broken"));
@@ -143,7 +163,7 @@ fn reports_symlinks_without_following_them_even_at_allowed_names_and_ancestors()
 
     let other = crate::testutil::temp_dir("plan-hygiene-parent-link");
     symlink(top.join(".adlc"), other.join(".adlc")).unwrap();
-    let refusal = check(&other, "T-test").unwrap_err();
+    let refusal = check(&other, "T-test", None).unwrap_err();
     assert!(refusal.message.contains(".adlc"));
     assert!(!refusal.message.contains("nested-link"));
 }
@@ -155,6 +175,6 @@ fn non_utf8_names_are_reported_without_losing_their_bytes() {
     let (top, dir) = fixture("plan-hygiene-bytes");
     let name = std::ffi::OsString::from_vec(vec![b'x', 0xff]);
     fs::write(dir.join(name), "synthetic").unwrap();
-    let refusal = check(&top, "T-test").unwrap_err();
+    let refusal = check(&top, "T-test", None).unwrap_err();
     assert!(refusal.message.contains("\\xFF"), "{refusal:?}");
 }
