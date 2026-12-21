@@ -127,6 +127,7 @@ These rules refuse the description:
 | `lead` | The first line that is not a heading is not prose. |
 | `relative-link` | A visible link that is not `https:`, `http:`, `mailto:` or `#`. |
 | `unclosed-details` | A `<details>` block that never closes. |
+| `draft-banner` | The draft warning that the core put at the top of the early draft. |
 | `test-command` | A visible test command. |
 | `test-file-list` | More than two test file names under Testing or Evidence. A line with a review finding id does not count. |
 | `evidence` | An evidence outcome of the spec with no visible heading of its words and text under it. The facts name each one. |

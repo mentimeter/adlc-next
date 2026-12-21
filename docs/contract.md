@@ -7148,8 +7148,23 @@ After a `done` that leaves `review` open, or `second-opinion` when the run has n
    with a stack base (§3, "The stack base") opens it against the parent branch while HEAD still carries the parent's
    tip. The `pull-request` instruction then names `gh pr create --base <parent branch>` the same way.
 
-The interim title is the plan title. The interim description says that review still runs, and links the spec at the
-pushed commit. No model writes either one.
+The interim title is the plan title. The interim description has the shape of the final description. No model writes
+either one. The core builds the description this way ([`early_draft.rs`](../crates/adlc-core/src/pull_request_step/early_draft.rs)):
+
+1. It starts with this banner:
+
+   ```
+   > [!WARNING]
+   > This pull request is a draft. Review is still running, and the run replaces this description when it ends.
+   ```
+
+2. Then it has one `##` section for each visible heading of the run base's template, in order. Without a single
+   template, it has the five parts of the body guide, [guide.md](../crates/adlc-core/src/pull_request_step/guide.md):
+   Why, What it solves, What changes, Evidence, Unknowns.
+3. The spec at the pushed commit fills these parts. Why holds the Intent, What it solves holds the Done-when
+   outcomes, and What changes holds the Behavior choices. The first section holds the Intent when no Why heading
+   takes it, and the `- See [spec](url).` line.
+4. Each other section says that the run writes it when review ends.
 
 The core tries once per run, and never when any of these hold:
 
@@ -7165,7 +7180,8 @@ step's result. The `pull-request` step then opens the pull request with `gh pr c
 At `pull-request`, the instruction names the draft. The agent writes the title and the description by the guide, and
 runs `gh pr edit <number> --body-file <body file>`. Then personal `pullRequest.draft` decides: `false` names
 `gh pr ready <number>`, and `true` leaves the draft. An open design change always leaves the draft (§6, "Review:
-design changes"). The check of the step does not change.
+design changes"). The check of the step refuses a description that still holds the banner, with the structure rule
+`draft-banner` (see "`pull-request`: the description check").
 `the_core_opens_one_draft_before_review_and_pull_request_reuses_it` in
 [`early_draft.rs`](../crates/adlc-core/src/pull_request_step/early_draft.rs) pins the rule.
 
@@ -7279,6 +7295,7 @@ in the reply of `done` with `text`; the check of the open pull request does not 
 | `lead` | The first visible line that is not a heading is not prose: a list item, a table, a quote, a fence or HTML. |
 | `relative-link` | A visible link target does not start with `https:`, `http:`, `mailto:` or `#`. |
 | `unclosed-details` | A `<details>` block never closes. |
+| `draft-banner` | A visible line holds the sentence of the early draft banner (see "`pull-request`: the early draft"). |
 | `test-command` | A visible code span or fence line runs tests: `pnpm`, `npm`, `npx`, `yarn`, `bun`, `node`, `vitest`, `jest` or `pytest` with an argument, or `go test`, `cargo test`, `cargo nextest` or `make test`. Environment assignments and a `cd … &&` before it do not count. |
 | `test-file-list` | More than two distinct test file names are under a Testing or Evidence heading. A line that names a review finding id does not count. |
 | `evidence` | The spec at the certified commit has an evidence check (§4, "Evidence checks"), and no visible heading whose whole text is its record has content under it. Headings match as above. Content is a line with a letter or a digit outside tags and a `<summary>` label. A folded block counts; a comment, a rule or a fence line does not. The refusal names each missing record. |
