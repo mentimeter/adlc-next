@@ -133,9 +133,10 @@ fn openchamber_run_shows_the_plan_once_and_the_one_line_prompt_approves() {
     let line = question["question"].as_str().unwrap();
     // The question holds the plan summary and the spec link, so it stands alone when the
     // agent does not post the reply text.
-    assert!(line.starts_with("Approve this plan?"), "{line}");
+    assert!(line.starts_with("## "), "{line}");
+    assert!(!line.contains("Approve this plan?"), "{line}");
     assert!(line.contains("Keep exported rows readable."), "{line}");
-    assert!(line.contains("Done when:\n- "), "{line}");
+    assert!(line.contains("### Done when\n- "), "{line}");
     let spec = packet["openSpec"]["path"].as_str().unwrap();
     let run_folder = adlc_evidence::run_folder::name(&run, None);
     assert!(spec.ends_with(&format!("{run_folder}/spec.md")), "{packet}");
