@@ -1430,17 +1430,51 @@ fn typescript_change(top: &Path) {
 #[test]
 fn typescript_base_proof_uses_a_copy_of_installed_dependencies() {
     let s = typescript(
-        "set -e\ntest -f node_modules/dep/index.js\ntest \"$(readlink node_modules/.bin/dep)\" = ../dep/index.js\ntest -f node_modules/.bin/dep\ntest -f node_modules/@synthetic/lib/index.ts\ntest -f packages/lib/node_modules/inner/index.js\nif test -f src/answer.test.ts; then\n  test ! -e node_modules/.cache || exit 0\n  exit 1\nfi\nmkdir node_modules/.cache\necho run-a > node_modules/.cache/results\necho changed > node_modules/dep/index.js",
+        "set -e\ntest -f node_modules/dep/index.js\ntest \"$(readlink node_modules/.bin/dep)\" = ../dep/index.js\ntest -f node_modules/.bin/dep\ntest -f node_modules/@synthetic/lib/index.ts\ntest -f packages/lib/node_modules/inner/index.js\ntest \"$(readlink node_modules/example/bin/tool)\" = ../lib/tool\ntest \"$(readlink node_modules/example/bin/alias)\" = ../lib/tool\ntest \"$(readlink node_modules/inner)\" = ../packages/lib/node_modules/inner/index.js\ntest \"$(readlink packages/lib/node_modules/dep)\" = ../../../node_modules/dep\ntest -f node_modules/inner\ntest -f packages/lib/node_modules/dep/index.js\nif test -f src/answer.test.ts; then\n  test \"$(cat node_modules/example/bin/tool)\" = tool || exit 0\n  test ! -e node_modules/.cache || exit 0\n  exit 1\nfi\ntest \"$(cat node_modules/example/bin/alias)\" = tool\nmkdir node_modules/.cache\necho run-a > node_modules/.cache/results\necho changed > node_modules/dep/index.js\necho changed > node_modules/example/bin/tool",
     );
     install(&s.top);
+    // Absolute links into the checkout, also through another name for it and
+    // across dependency folders, become relative links in the export.
+    let alias = support::scratch("base-proof-alias");
+    std::fs::remove_dir_all(&*alias).unwrap();
+    std::os::unix::fs::symlink(&*s.top, &*alias).unwrap();
+    write(&s.top, "node_modules/example/lib/tool", "tool\n");
+    std::fs::create_dir_all(s.top.join("node_modules/example/bin")).unwrap();
+    for (link, root, target) in [
+        (
+            "node_modules/example/bin/tool",
+            &s.top,
+            "node_modules/example/lib/tool",
+        ),
+        (
+            "node_modules/example/bin/alias",
+            &alias,
+            "node_modules/example/lib/tool",
+        ),
+        (
+            "node_modules/inner",
+            &s.top,
+            "packages/lib/node_modules/inner/index.js",
+        ),
+        ("packages/lib/node_modules/dep", &s.top, "node_modules/dep"),
+    ] {
+        std::os::unix::fs::symlink(root.join(target), s.top.join(link)).unwrap();
+    }
     typescript_change(&s.top);
     let proof = s.proof();
     assert_eq!(proof.evidence()["kind"], "no-test-report");
     assert_eq!(proof.evidence()["testPaths"], json!(["src/answer.test.ts"]));
     assert!(!s.top.join("node_modules/.cache").exists());
-    assert_eq!(
-        std::fs::read_to_string(s.top.join("node_modules/dep/index.js")).unwrap(),
-        "module.exports = 1;\n"
+    for (path, text) in [
+        ("node_modules/dep/index.js", "module.exports = 1;\n"),
+        ("node_modules/example/lib/tool", "tool\n"),
+    ] {
+        assert_eq!(std::fs::read_to_string(s.top.join(path)).unwrap(), text);
+    }
+    assert!(
+        std::fs::read_link(s.top.join("node_modules/example/bin/tool"))
+            .unwrap()
+            .is_absolute()
     );
 }
 
@@ -1476,28 +1510,63 @@ fn typescript_base_proof_without_installed_dependencies_names_the_install() {
 #[cfg(unix)]
 #[test]
 fn typescript_dependency_links_out_of_the_repository_are_refused() {
+    const OUT: &str = "points outside the repository";
+    const UNRESOLVED: &str = "missing or is a cycle of links";
     let outside = support::scratch("base-proof-outside");
-    for (link, target) in [
-        ("node_modules/abs", outside.display().to_string()),
-        ("node_modules/up", "../../escape".to_string()),
-        ("node_modules/.bin/chain", "hop/../../escape".to_string()),
-        ("packages/lib/node_modules/top", "../../../..".to_string()),
+    // `{top}` is the checkout and `{out}` a folder outside it. The extra link
+    // is part of a chain.
+    for (link, target, extra, message) in [
+        ("node_modules/abs", "{out}", None, OUT),
+        ("node_modules/up", "../../escape", None, OUT),
+        // Each link stays inside on its own, but `hop` is the export root, so
+        // `hop/../../escape` leaves it.
+        (
+            "node_modules/.bin/chain",
+            "hop/../../escape",
+            Some(("node_modules/.bin/hop", "../..")),
+            OUT,
+        ),
+        ("packages/lib/node_modules/top", "../../../..", None, OUT),
+        (
+            "node_modules/abs-chain",
+            "{top}/node_modules/hop/../../escape",
+            Some(("node_modules/hop", "..")),
+            OUT,
+        ),
+        (
+            "node_modules/abs-out",
+            "{top}/node_modules/away",
+            Some(("node_modules/away", "{out}")),
+            OUT,
+        ),
+        (
+            "node_modules/loop",
+            "{top}/node_modules/loop",
+            None,
+            UNRESOLVED,
+        ),
+        ("node_modules/local", "{top}/local.txt", None, UNRESOLVED),
+        (
+            "node_modules/gone",
+            "{top}/node_modules/gone-target",
+            None,
+            UNRESOLVED,
+        ),
     ] {
         let s = typescript("echo ran > ran.txt\nexit 0");
         install(&s.top);
-        std::fs::create_dir_all(s.top.join(link).parent().unwrap()).unwrap();
-        if link.ends_with("chain") {
-            // Each link stays inside on its own, but `hop` is the export root, so
-            // `hop/../../escape` leaves it.
-            std::os::unix::fs::symlink("../..", s.top.join("node_modules/.bin/hop")).unwrap();
+        let path = |text: &str| {
+            text.replace("{top}", &s.top.display().to_string())
+                .replace("{out}", &outside.display().to_string())
+        };
+        write(&s.top, "local.txt", "only in the checkout\n");
+        for (link, target) in extra.into_iter().chain([(link, target)]) {
+            std::fs::create_dir_all(s.top.join(link).parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(path(target), s.top.join(link)).unwrap();
         }
-        std::os::unix::fs::symlink(&target, s.top.join(link)).unwrap();
         typescript_change(&s.top);
         let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
-        assert!(
-            error.message.contains("points outside the repository"),
-            "{link}: {error}"
-        );
+        assert!(error.message.contains(message), "{link}: {error}");
         assert!(error.next.contains("npm ci"), "{link}: {error}");
         assert!(!s.state.join("output/base-proof/run-a.log").exists());
         assert!(!s.top.join("ran.txt").exists());

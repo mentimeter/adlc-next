@@ -121,27 +121,31 @@ pub(super) fn missing<'a>(
 
 /// Copy each installed dependency folder of the checkout into the export at
 /// `tree`. Read only for the checkout. Refuses a dependency link that could lead
-/// out of the export.
+/// out of the export. An absolute link to a path in the checkout becomes a
+/// relative link to the same path in the export.
 pub(super) fn copy<'a>(
     checkout: &Path,
     tree: &Path,
     base: impl Iterator<Item = &'a String> + Clone,
 ) -> Result<(), PackError> {
     let layouts = layouts()?;
-    for folder in folders(&layouts, base) {
-        let source = checkout.join(&folder.path);
+    let folders = folders(&layouts, base);
+    let checkout = Checkout::new(checkout);
+    let mut links = Vec::new();
+    for folder in &folders {
+        let source = checkout.path.join(&folder.path);
         let mut prefix = PathBuf::new();
         let mut found = true;
         for part in folder.path.split('/') {
             prefix.push(part);
-            match std::fs::symlink_metadata(checkout.join(&prefix)) {
+            match std::fs::symlink_metadata(checkout.path.join(&prefix)) {
                 Ok(meta) if meta.is_symlink() => {
                     return Err(refusal(
                         format!(
                             "The dependency folder `{}` in the checkout is a symlink or has a symlinked parent, so base-proof cannot copy it into the base export.",
                             folder.path
                         ),
-                        &folder,
+                        folder,
                     ));
                 }
                 Ok(_) => {}
@@ -155,7 +159,7 @@ pub(super) fn copy<'a>(
                             "Cannot inspect the dependency folder `{}`: {e}.",
                             folder.path
                         ),
-                        &folder,
+                        folder,
                     ));
                 }
             }
@@ -164,33 +168,85 @@ pub(super) fn copy<'a>(
             continue;
         }
         super::tree::no_links(tree, &folder.path)?;
-        let mut links = Vec::new();
         let copy = Copy {
             tree,
-            folder: &folder,
+            checkout: &checkout,
+            folder,
         };
         copy.dir(&source, &tree.join(&folder.path), &folder.path, &mut links)?;
-        for (link, shown) in links {
-            if !resolves_inside(tree, &link) {
-                return Err(outside(&shown, &folder));
+    }
+    // A link can lead into another dependency folder, so the links are checked
+    // only when every folder is in the export.
+    for link in links {
+        if link.absolute {
+            match resolve(tree, &link.path) {
+                Some(Ok(())) => {}
+                Some(Err(())) => return Err(outside(&link.shown, link.folder)),
+                None => return Err(unresolved(&link.shown, link.folder)),
             }
+        } else if !resolves_inside(tree, &link.path) {
+            return Err(outside(&link.shown, link.folder));
         }
     }
     Ok(())
 }
 
-struct Copy<'a> {
-    tree: &'a Path,
+/// The checkout as the caller names it, and its real path. An absolute link can
+/// name the checkout either way.
+struct Checkout {
+    path: PathBuf,
+    real: Option<PathBuf>,
+}
+
+impl Checkout {
+    fn new(path: &Path) -> Self {
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        let real = path.canonicalize().ok();
+        Self { path, real }
+    }
+
+    /// The path in the repository that an absolute link target names, or `None`
+    /// when the target is not in the checkout.
+    fn inside(&self, target: &Path) -> Option<PathBuf> {
+        let plain = target.components().all(|part| {
+            matches!(
+                part,
+                Component::RootDir | Component::Normal(_) | Component::CurDir
+            )
+        });
+        let roots = || std::iter::once(&self.path).chain(self.real.as_ref());
+        if plain && let Some(rel) = roots().find_map(|root| target.strip_prefix(root).ok()) {
+            return Some(rel.components().collect());
+        }
+        // A target with `..`, or one that names the checkout through another
+        // link, counts only when its real path is in the checkout.
+        let real = target.canonicalize().ok()?;
+        let root = self.real.as_ref()?;
+        real.strip_prefix(root).ok().map(Path::to_path_buf)
+    }
+}
+
+/// A copied link, checked when every dependency folder is in the export.
+struct Link<'a> {
+    path: PathBuf,
+    shown: String,
+    absolute: bool,
     folder: &'a Folder<'a>,
 }
 
-impl Copy<'_> {
+struct Copy<'a> {
+    tree: &'a Path,
+    checkout: &'a Checkout,
+    folder: &'a Folder<'a>,
+}
+
+impl<'a> Copy<'a> {
     fn dir(
         &self,
         source: &Path,
         target: &Path,
         shown: &str,
-        links: &mut Vec<(PathBuf, String)>,
+        links: &mut Vec<Link<'a>>,
     ) -> Result<(), PackError> {
         std::fs::create_dir(target).map_err(|e| io(shown, e))?;
         for entry in std::fs::read_dir(source).map_err(|e| io(shown, e))? {
@@ -206,8 +262,13 @@ impl Copy<'_> {
             let kind = entry.file_type().map_err(|e| io(&shown, e))?;
             let to = target.join(&name);
             if kind.is_symlink() {
-                self.link(&entry.path(), &to, &shown)?;
-                links.push((to, shown));
+                let absolute = self.link(&entry.path(), &to, &shown)?;
+                links.push(Link {
+                    path: to,
+                    shown,
+                    absolute,
+                    folder: self.folder,
+                });
             } else if kind.is_dir() {
                 self.dir(&entry.path(), &to, &shown, links)?;
             } else if kind.is_file() {
@@ -225,12 +286,22 @@ impl Copy<'_> {
     }
 
     /// A relative link that stays inside the export keeps the same meaning there.
-    fn link(&self, source: &Path, target: &Path, shown: &str) -> Result<(), PackError> {
-        let link = std::fs::read_link(source).map_err(|e| io(shown, e))?;
+    /// An absolute link to a path in the checkout becomes a relative link to the
+    /// same path in the export. Returns whether the link was absolute.
+    fn link(&self, source: &Path, target: &Path, shown: &str) -> Result<bool, PackError> {
+        let mut link = std::fs::read_link(source).map_err(|e| io(shown, e))?;
         let parent = target
             .parent()
             .and_then(|parent| parent.strip_prefix(self.tree).ok())
             .ok_or_else(|| outside(shown, self.folder))?;
+        let absolute = link.is_absolute();
+        if absolute {
+            let inside = self
+                .checkout
+                .inside(&link)
+                .ok_or_else(|| outside(shown, self.folder))?;
+            link = relative(parent, &inside);
+        }
         let mut depth = parent.components().count();
         for part in link.components() {
             match part {
@@ -242,7 +313,8 @@ impl Copy<'_> {
         }
         #[cfg(unix)]
         {
-            std::os::unix::fs::symlink(&link, target).map_err(|e| io(shown, e))
+            std::os::unix::fs::symlink(&link, target).map_err(|e| io(shown, e))?;
+            Ok(absolute)
         }
         #[cfg(not(unix))]
         {
@@ -255,6 +327,20 @@ impl Copy<'_> {
             ))
         }
     }
+}
+
+/// The relative link from the folder `from` to `to`, both relative to the export.
+fn relative(from: &Path, to: &Path) -> PathBuf {
+    let from: Vec<_> = from.components().collect();
+    let to: Vec<_> = to.components().collect();
+    let common = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+    let mut link: PathBuf = std::iter::repeat_n(Component::ParentDir, from.len() - common)
+        .chain(to[common..].iter().copied())
+        .collect();
+    if link.as_os_str().is_empty() {
+        link.push(".");
+    }
+    link
 }
 
 /// The nearest existing ancestor of the link's target must be inside the export.
@@ -275,6 +361,28 @@ fn resolves_inside(tree: &Path, link: &Path) -> bool {
             return false;
         }
     }
+}
+
+/// A translated absolute link must resolve, through its whole chain, to a path
+/// that exists in the export. `None` when it does not resolve: the target is
+/// missing, or the chain is a cycle. `Some(Err)` when it resolves outside.
+fn resolve(tree: &Path, link: &Path) -> Option<Result<(), ()>> {
+    let root = tree.canonicalize().ok()?;
+    let real = link.canonicalize().ok()?;
+    Some(if real.starts_with(&root) {
+        Ok(())
+    } else {
+        Err(())
+    })
+}
+
+fn unresolved(shown: &str, folder: &Folder) -> PackError {
+    refusal(
+        format!(
+            "The dependency link `{shown}` is absolute, and its target in the base export is missing or is a cycle of links, so base-proof cannot copy it."
+        ),
+        folder,
+    )
 }
 
 fn outside(shown: &str, folder: &Folder) -> PackError {
