@@ -4,6 +4,7 @@ pub mod base_failures;
 pub mod base_proof;
 pub mod changes;
 mod check_files;
+pub mod check_tool;
 pub mod command;
 pub mod config;
 pub mod external;

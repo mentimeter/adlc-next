@@ -625,6 +625,74 @@ fn yaml_scalar(text: &str) -> Option<String> {
     .then(|| text.to_owned())
 }
 
+/// The package manager of a workspace, for a command that runs a program in one package folder
+/// from the repository root.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Manager {
+    Pnpm,
+    Npm,
+    Yarn(Yarn),
+}
+
+/// A workspace package other than the root: its `package.json` `name` and its folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Member {
+    pub name: Option<String>,
+    pub folder: String,
+}
+
+/// The package manager of the workspace at `top`, and the packages other than the root that
+/// hold the program `tool`. A package holds it when `node_modules/.bin/<tool>` is in its folder,
+/// or when its `package.json` names it in `bin`, `dependencies` or `devDependencies`. `None`
+/// when the core cannot read the workspace, or when the root holds the program too, so the
+/// cause of the failure is something else.
+pub(crate) fn tool_holders(top: &Path, tool: &str) -> Option<(Manager, Vec<Member>)> {
+    if cfg!(windows) || tool.is_empty() || tool.contains(['/', '\\', '\0']) || tool.starts_with('.')
+    {
+        return None;
+    }
+    let (manager, packages) = if working(top, "pnpm-workspace.yaml").ok()?.is_some() {
+        (Manager::Pnpm, pnpm_packages(top).ok()?)
+    } else {
+        let (_, patterns) = root_workspaces(top).ok()?;
+        let manager = if working(top, "yarn.lock").ok()?.is_some() {
+            Manager::Yarn(yarn_major(top).ok()?)
+        } else {
+            Manager::Npm
+        };
+        (manager, packages(top, &patterns, true).ok()?)
+    };
+    let holds = |folder: &str| -> Option<bool> {
+        if fs::symlink_metadata(top.join(join(folder, "node_modules/.bin")).join(tool)).is_ok() {
+            return Some(true);
+        }
+        let manifest = read_json(top, &join(folder, "package.json")).ok()??;
+        let named = |field: &str| {
+            manifest[field]
+                .as_object()
+                .is_some_and(|map| map.contains_key(tool))
+        };
+        Some(
+            named("bin")
+                || named("dependencies")
+                || named("devDependencies")
+                || (manifest["bin"].is_string() && manifest["name"].as_str() == Some(tool)),
+        )
+    };
+    if holds("").unwrap_or(false) {
+        return None;
+    }
+    let members: Vec<Member> = packages
+        .into_iter()
+        .filter(|package| !package.folder.is_empty() && holds(&package.folder) == Some(true))
+        .map(|package| Member {
+            name: package.name,
+            folder: package.folder,
+        })
+        .collect();
+    Some((manager, members))
+}
+
 /// The workspace packages that `patterns` select, with the root package when `root` is true.
 /// A pattern part is a plain name or `*`. A symbolic link on the way gives a reason.
 fn packages(top: &Path, patterns: &[String], root: bool) -> Result<Vec<Package>, Why> {

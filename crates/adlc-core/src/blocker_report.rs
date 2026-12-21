@@ -71,6 +71,26 @@ pub(crate) fn check(report: &str) -> Result<(), (String, String)> {
     Ok(())
 }
 
+/// [`check`], after the saved refusal `saved` of the open step. A done-when check whose program
+/// is in a package folder fails because the core runs it from the repository root. The agent
+/// can rewrite the check, so the core refuses a report about it and names the package
+/// (contract §7.2, "Refusals").
+pub(crate) fn check_after(saved: Option<&str>, report: &str) -> Result<(), (String, String)> {
+    if let Some(line) = saved.and_then(|saved| {
+        saved
+            .lines()
+            .find(|line| line.starts_with(adlc_packs::check_tool::LINE_START))
+    }) {
+        return Err((
+            format!(
+                "The owner has nothing to resolve: a done-when check failed because it runs from the repository root. {line}"
+            ),
+            "Rewrite that check in spec.md under ### Checks so that it selects the package from the repository root, commit, then call done without `reason`.".into(),
+        ));
+    }
+    check(report)
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::Value;
@@ -83,7 +103,27 @@ mod tests {
             let v: Value = serde_json::from_str(line).unwrap();
             let id = v["id"].as_str().unwrap();
             let expect = &v["expect"];
-            let result = super::check(v["reason"].as_str().unwrap());
+            // A failed check runs in a scratch repository with the vector's files. Its refusal
+            // is the saved refusal of the open step.
+            let failed = &v["failedCheck"];
+            let saved = failed.is_object().then(|| {
+                let top = crate::testutil::temp_dir("blocker-report-check");
+                for (path, text) in failed["files"].as_object().unwrap() {
+                    let path = top.join(path);
+                    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    std::fs::write(path, text.as_str().unwrap()).unwrap();
+                }
+                let command = failed["command"].as_str().unwrap();
+                let output = failed["output"].as_str().unwrap();
+                let hint = adlc_packs::check_tool::missing_tool(output)
+                    .and_then(|tool| adlc_packs::check_tool::hint(&top, command, &tool));
+                assert_eq!(hint.is_some(), failed["namesPackage"], "{id}: {hint:?}");
+                format!(
+                    "Check 1 (`{command}`) failed with exit code 1.\n{output}\n{}",
+                    hint.unwrap_or_default()
+                )
+            });
+            let result = super::check_after(saved.as_deref(), v["reason"].as_str().unwrap());
             assert_eq!(result.is_ok(), expect["accepted"], "{id}: {result:?}");
             let (message, next) = result.err().unwrap_or_default();
             for (key, text) in [("messageIncludes", &message), ("nextIncludes", &next)] {
