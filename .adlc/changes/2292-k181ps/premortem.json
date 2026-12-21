@@ -1,1 +1,0 @@
-{"items":[{"kind":"ambiguity","text":"The spec requires a test row for each case in the issue’s “The line” table, but does not include that table’s cases or expected lines. The exact output rules therefore depend on issue content not captured in the approved spec."}]}

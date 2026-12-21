@@ -1,1 +1,0 @@
-{"schema":"adlc.premortem-cover/1","items":[{"item":1,"status":"covered","by":"scope_line_reads_each_case in crates/adlc-core/src/approval_request.rs holds one row per case of the issue's table with its expected line"}]}

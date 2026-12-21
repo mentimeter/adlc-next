@@ -1,0 +1,86 @@
+{
+  "decisions": [
+    {
+      "answer": "Ship every listed case",
+      "answeredAt": 1797799645638,
+      "askedAt": 1797799408327,
+      "id": "D1",
+      "kind": "planning",
+      "options": [
+        "Ship every listed case",
+        "Concrete files first",
+        "One count, no kinds"
+      ],
+      "question": "The issue lists many cases and rules. Which of them must this run ship, and which can wait?",
+      "source": "owner"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1797799726841,
+      "id": "approval-749d2151ccc7",
+      "kind": "approval",
+      "source": "owner"
+    },
+    {
+      "answer": "retry",
+      "answeredAt": 1797826933771,
+      "id": "handover-build",
+      "kind": "handover",
+      "reply": "continue",
+      "retries": 2,
+      "source": "owner"
+    },
+    {
+      "answer": "stop",
+      "answeredAt": 1797827044123,
+      "id": "handover-build",
+      "kind": "handover",
+      "reply": "stop and continue without adlc",
+      "source": "owner"
+    }
+  ],
+  "run": "T-01MAAJZKBVXQF6K078PTK181PS",
+  "runFiles": {
+    "premortem-cover.json": {
+      "items": [
+        {
+          "by": "scope_line_reads_each_case in crates/adlc-core/src/approval_request.rs holds one row per case of the issue's table with its expected line",
+          "item": 1,
+          "status": "covered"
+        }
+      ],
+      "schema": "adlc.premortem-cover/1"
+    },
+    "premortem.json": {
+      "items": [
+        {
+          "kind": "ambiguity",
+          "text": "The spec requires a test row for each case in the issue’s “The line” table, but does not include that table’s cases or expected lines. The exact output rules therefore depend on issue content not captured in the approved spec."
+        }
+      ]
+    },
+    "questions.json": [
+      {
+        "id": "D1",
+        "options": [
+          {
+            "effect": "All eight line forms, the five kinds, the area rules and the contract text ship in this run.",
+            "label": "Ship every listed case"
+          },
+          {
+            "effect": "Globs and `.` count as plain entries of their area. The wide `Can change any file` forms wait for a later change.",
+            "label": "Concrete files first"
+          },
+          {
+            "effect": "Non-critical files read as one total, such as `plus 6 test or support files`. The split by kind waits.",
+            "label": "One count, no kinds"
+          }
+        ],
+        "reason": "The request says to implement the issue as it plans it, and all cases live in one function with one table.",
+        "recommended": "Ship every listed case",
+        "text": "The issue lists many cases and rules. Which of them must this run ship, and which can wait?"
+      }
+    ]
+  },
+  "schema": "adlc.run-record/1"
+}
