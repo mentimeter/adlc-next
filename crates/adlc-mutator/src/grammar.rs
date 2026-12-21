@@ -1,11 +1,12 @@
 //! The one grammar loader. The mutator and the lint both load and parse through [`Sandboxed`].
 use crate::{MutatorError, wasm};
 use std::{
+    collections::HashMap,
     ops::ControlFlow,
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
-use tree_sitter::{Language, ParseOptions, Parser, Tree, WasmStore};
+use tree_sitter::{Language, ParseOptions, Parser, Query, QueryError, Tree, WasmStore};
 
 /// Why a grammar did not load.
 #[derive(Debug)]
@@ -49,7 +50,41 @@ fn kept() -> std::sync::MutexGuard<'static, Kept> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// The most queries that a process keeps. The rules of a repository hold far fewer.
+const QUERIES_MAX: usize = 4096;
+
+/// Each compiled query, by its language and its source text. The key holds a copy of the
+/// language, so the language stays loaded and no other language can take its address.
+type KeptQueries = HashMap<(Language, String), Arc<Query>>;
+
+fn kept_queries() -> std::sync::MutexGuard<'static, KeptQueries> {
+    static QUERIES: OnceLock<Mutex<KeptQueries>> = OnceLock::new();
+    QUERIES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 impl Sandboxed {
+    /// `source` compiled as a query on this grammar's language.
+    ///
+    /// Compiling a query analyses each pattern against the whole grammar, and every request
+    /// loads the same rules again. So a process keeps each query that it compiled. A query is
+    /// the same for the same language and source, and nothing changes a query after it is
+    /// compiled.
+    pub fn query(&self, source: &str) -> Result<Arc<Query>, QueryError> {
+        let key = (self.language.clone(), source.to_owned());
+        if let Some(query) = kept_queries().get(&key) {
+            return Ok(Arc::clone(query));
+        }
+        let query = Arc::new(Query::new(&self.language, source)?);
+        let mut kept = kept_queries();
+        if kept.len() >= QUERIES_MAX {
+            kept.clear();
+        }
+        Ok(Arc::clone(kept.entry(key).or_insert(query)))
+    }
+
     /// Check the module imports, then load the module in a store on the shared engine.
     pub fn load(name: &str, bytes: &[u8]) -> Result<Self, LoadError> {
         let symbol = wasm::inspect(bytes).map_err(LoadError::Module)?;

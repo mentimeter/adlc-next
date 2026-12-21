@@ -174,7 +174,7 @@ pub struct Generated {
 pub struct Mutator {
     grammars: Vec<grammar::Loaded>,
     rules: Vec<rules::LoadedRule>,
-    code: Vec<Option<tree_sitter::Query>>,
+    code: Vec<Option<std::sync::Arc<tree_sitter::Query>>>,
     select: Option<rules::Selection>,
 }
 impl Mutator {

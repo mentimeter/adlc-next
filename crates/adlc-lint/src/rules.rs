@@ -6,7 +6,10 @@ use crate::{
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 use tree_sitter::Query;
 
@@ -197,11 +200,12 @@ pub(crate) fn compile_query(
     source: &str,
     grammar: &Loaded,
     capture: &str,
-) -> Result<Query, LintError> {
+) -> Result<Arc<Query>, LintError> {
     if !text_predicates_only(source) {
         return Err(rule.error("only the ten text predicates are allowed."));
     }
-    let query = Query::new(&grammar.language, source)
+    let query = grammar
+        .query(source)
         .map_err(|e| rule.error(format!("query does not compile on {}: {e}", grammar.name)))?;
     if query.capture_index_for_name(capture).is_none() {
         return Err(rule.error(format!("query needs @{capture}.")));
