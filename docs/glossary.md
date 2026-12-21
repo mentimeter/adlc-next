@@ -45,6 +45,7 @@ maintainers use them to talk about a run. They are **spec**, **plan approval**, 
 | **Lint core** | The lint rules that always run: secrets, disable comments, ignores without a reason and workflow files. No pack choice turns them off. See [the contract](contract.md#lint-core). |
 | **Living spec** | A file under `.adlc/specs/` that describes a capability. It is documentation, so it is not a trust root and not a floor path. See [the contract](contract.md#living-specs). |
 | **Managed worktree** | A linked git worktree that adlc-next made for a request: new work, or a branch with its uncommitted changes. adlc-next reuses an idle one. See [the contract](contract.md#new-work-in-a-worktree). |
+| **Killing file identity** | The record `killingFileIdentity` of a killed mutant: the path that its killing file reaches after every symbolic link, the digest of its content and, on Unix, its device and inode. A kill carries over to a new mutation key only when the record is still the same. See [the contract](contract.md#mutation-carry-over). |
 | **Mutation testing** | A check that makes small deliberate bugs in changed code. A good test fails for each one. |
 | **Next action** | The instruction that the core returns with a refusal. It says what to do next. |
 | **Out of scope** | The spec section that lists what the plan does not do, so that nobody assumes it. |

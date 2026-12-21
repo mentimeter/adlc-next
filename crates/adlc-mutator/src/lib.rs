@@ -81,6 +81,14 @@ pub struct Mutant {
         skip_serializing_if = "Option::is_none"
     )]
     pub killing_file: Option<TestFile>,
+    /// What `killingFile` reached when the call that made the kill finished its mutant runs.
+    /// A later call carries the kill over only when the file still reaches the same content.
+    #[serde(
+        default,
+        rename = "killingFileIdentity",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub killing_file_identity: Option<FileIdentity>,
     /// The earlier killing file that a recheck runs alone first. Set only from a unique match with an
     /// earlier kill, so a resumed call keeps the plan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -199,6 +207,20 @@ pub struct TestFile {
     pub file: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+}
+/// The file that a path reaches after every symbolic link, and its content.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FileIdentity {
+    /// The resolved path, relative to the repository top when it is inside it.
+    pub target: String,
+    /// SHA-256 of the bytes of the resolved file.
+    pub sha256: String,
+    /// The device of the resolved file. Present only on Unix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<u64>,
+    /// The inode of the resolved file. Present only on Unix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inode: Option<u64>,
 }
 /// One test by the name that the runner prints, and the selected command that runs it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]

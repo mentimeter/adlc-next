@@ -2212,6 +2212,8 @@ fn reuse_outcome(mutant: &mut adlc_mutator::Mutant, old: &Value) -> Result<(), P
         mutant.tests = serde_json::from_value(old["tests"].clone()).ok();
         mutant.carried = old["carried"] == true;
         mutant.killing_file = serde_json::from_value(old["killingFile"].clone()).ok();
+        mutant.killing_file_identity =
+            serde_json::from_value(old["killingFileIdentity"].clone()).ok();
         mutant.killing_test = serde_json::from_value(old["killingTest"].clone()).ok();
         mutant.build_ms = old["buildMs"].as_u64().map(u128::from);
         mutant.test_ms = old["testMs"].as_u64().map(u128::from);
@@ -3538,7 +3540,7 @@ fn mutation_checked(
             for mutant in &mut generated.mutants {
                 if let Some(old) = old.get(mutant.id.as_str())
                     && (reuse
-                        || (carry::carries(old, &edited)
+                        || (carry::carries(ctx.top, old, &edited)
                             && old["file"] == mutant.file
                             && old["original"] == mutant.original
                             && old["replacement"] == mutant.replacement))
@@ -3937,6 +3939,7 @@ fn mutation_checked(
                         .unwrap_or(baseline_of(&value).0)
                 })
                 .fold(0u64, u64::saturating_add);
+            carry::record_identities(ctx.top, &mut generated.mutants);
             value["mutants"] = serde_json::to_value(&generated.mutants).expect("mutants JSON");
             let runaway = Runaway {
                 limit_ms: runaway_minutes.map_or_else(
@@ -4118,6 +4121,7 @@ fn mutation_checked(
             .count()
             - recorded_before;
         let mut result = value;
+        carry::record_identities(ctx.top, &mut generated.mutants);
         result["mutants"] = serde_json::to_value(generated.mutants).expect("mutants JSON");
         (result, ran)
     };

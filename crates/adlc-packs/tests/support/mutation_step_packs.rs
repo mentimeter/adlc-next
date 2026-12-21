@@ -2352,8 +2352,10 @@ fn a_new_key_keeps_the_earlier_result_and_records_the_base() {
     assert!(!previous.exists());
     let mut first = fixture.scenario.report();
     assert_eq!(first["base"], changes::base(state).unwrap());
-    let killing = json!({"file":"tests/strong.test.ts","project":"unit"});
+    let killing = json!({"file":"tests/passing.rs","project":"unit"});
     first["mutants"][0]["killingFile"] = killing.clone();
+    let identity = json!(crate::mutation::carry::identity(top, "tests/passing.rs").unwrap());
+    first["mutants"][0]["killingFileIdentity"] = identity.clone();
     fs::write(state.join("mutation/result.json"), first.to_string()).unwrap();
     let new_key = |name: &str| {
         fs::write(top.join("tests").join(name), "// freshly added\n").unwrap();
@@ -2369,6 +2371,7 @@ fn a_new_key_keeps_the_earlier_result_and_records_the_base() {
     // A carried kill keeps the file that made it.
     assert_eq!(second["mutants"][0]["carried"], true, "{second}");
     assert_eq!(second["mutants"][0]["killingFile"], killing);
+    assert_eq!(second["mutants"][0]["killingFileIdentity"], identity);
     // Without a saved result, no earlier evidence is kept.
     fs::remove_file(state.join("mutation/result.json")).unwrap();
     new_key("another.rs");

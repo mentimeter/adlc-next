@@ -5342,13 +5342,30 @@ So each edited file must match its pack's `mutation.addedTestNames`. Otherwise n
 those names, such as the Rust pack, never carries a kill over an edit. `result.json` lists the
 edited files in `carry.edited`. Any other kill, such as a kill by a test in an edited file or a kill that names only
 its killing test, does not carry over. It gets a recheck when it has a plan (see "Mutation: rechecking earlier
-kills"), and else runs in full. Without an edited file, every kill carries over.
+kills"), and else runs in full. Without an edited file, every kill carries over when its killing file record
+holds, as below.
+
+A kill that records `killingFile` also needs proof that this file still reaches the same content. Git and the test
+snapshot do not see a symbolic link or a hard link that changed outside them. So when a call finishes its mutant runs,
+each new kill records `killingFileIdentity` for its killing file:
+
+| Field | Meaning |
+| --- | --- |
+| `target` | The path of the file after every symbolic link, relative to the repository top when it is inside it |
+| `sha256` | The SHA-256 of the bytes of that file |
+| `device`, `inode` | The device and inode of that file. Present only on Unix |
+
+The kill carries over only when the saved record is the same as the record of the file now. A link that now points
+elsewhere, a changed target and a hard link whose content changed through another name all stop the carry. A kill with
+a killing file and no record, or a killing file that cannot be read now, does not carry over either. It gets a recheck
+or runs in full, as above. A carried mutant keeps its record.
 
 A carried mutant keeps its saved outcome, command and time, and records `carried: true`. Survivors and `pending`,
 `invalid`, `unviable` and `timeout` mutants run again. When any condition fails, no mutant carries over. A new key with
 a carried mutant always runs the classic baseline again.
 
-The checks are `after_an_edit_only_a_kill_by_an_unedited_test_file_carries_over` and
+The checks are `after_an_edit_only_a_kill_by_an_unedited_test_file_carries_over`, which also holds the rows for links
+and the killing file record, and
 `appended_mock_spy_or_exit_keeps_the_kills_of_that_file_from_carrying` in
 [`mutation_carry_unit.rs`](../crates/adlc-packs/tests/support/mutation_carry_unit.rs), and
 `carry_requires_unchanged_inputs_and_an_added_test_file` in
