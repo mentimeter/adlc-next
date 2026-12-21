@@ -4522,6 +4522,16 @@ fn not_run_step_without_a_waiver_fails_enforce_and_warns() {
         ("later not-run", Verdict::Fail),
         ("later pass", Verdict::Pass),
         ("other failure", Verdict::Fail),
+        ("off: personal", Verdict::Pass),
+        ("off: repository", Verdict::Pass),
+        ("off: actor: person", Verdict::Fail),
+        ("off: reason only", Verdict::Fail),
+        ("off: missing blob", Verdict::Fail),
+        ("off: wrong tree", Verdict::Fail),
+        ("off: eval source", Verdict::Fail),
+        ("off: unknown source", Verdict::Fail),
+        ("off: wrong reason", Verdict::Fail),
+        ("off: unsigned", Verdict::Fail),
     ] {
         let f = Fixture::standard();
         let mut steps = STEPS.to_vec();
@@ -4530,12 +4540,18 @@ fn not_run_step_without_a_waiver_fails_enforce_and_warns() {
             "stale patch with waiver" | "invalid with waiver" => steps.insert(4, WAIVER_STEP),
             _ => {}
         }
+        // A mutation-off row names its case after `off: `.
+        let off = case.strip_prefix("off: ");
+        let unsigned = off.unwrap_or(case) == "unsigned";
         f.chain_steps(&steps[..3], true, |_, _| {});
-        f.chain_steps(&["mutation"], case != "unsigned", |_, st| {
+        f.chain_steps(&["mutation"], !unsigned, |_, st| {
             if case == "stale patch with waiver" {
                 st.subject[0].digest = subject(&f.repo.0, &f.first, Some(&f.base)).unwrap();
             }
-            mutation_tool_error(&f, st, case);
+            match off {
+                Some(off) => mutation_off(&f, st, off),
+                None => mutation_tool_error(&f, st, case),
+            }
         });
         f.chain_steps(&steps[4..], true, |_, st| {
             match st.predicate.step.as_str() {
@@ -4554,7 +4570,7 @@ fn not_run_step_without_a_waiver_fails_enforce_and_warns() {
                 _ => {}
             }
         });
-        if let Some(actor) = case.strip_prefix("actor: ") {
+        if let Some(actor) = off.unwrap_or(case).strip_prefix("actor: ") {
             let trailer = match actor {
                 "missing" => String::new(),
                 "duplicate" => "Adlc-Actor: run\nAdlc-Actor: person\n".into(),
@@ -4564,6 +4580,14 @@ fn not_run_step_without_a_waiver_fails_enforce_and_warns() {
         }
         let report = f.report(Mode::Enforce);
         assert_eq!(report.verdict, expected, "{case}: {}", report.text);
+        assert_eq!(
+            report
+                .text
+                .contains("Mutation testing was off for this run. No mutant tested the tests."),
+            off.is_some() && expected == Verdict::Pass,
+            "{case}: {}",
+            report.text
+        );
         if case == "invalid with waiver" || case.starts_with("actor: ") {
             assert!(
                 report.text.contains("mutation-tool-error evidence")
@@ -4593,6 +4617,46 @@ fn not_run_step_without_a_waiver_fails_enforce_and_warns() {
             );
         }
     }
+}
+
+fn mutation_off(f: &Fixture, st: &mut Statement, case: &str) {
+    let reason = if case == "wrong reason" {
+        "Synthetic other reason."
+    } else {
+        "Mutation testing was off for this run."
+    };
+    st.predicate.result = StepResult::NotRun {
+        reason: reason.into(),
+    };
+    if case == "reason only" {
+        return;
+    }
+    let source = match case {
+        "repository" => "repository",
+        "eval source" => "eval",
+        "unknown source" => "synthetic",
+        _ => "personal",
+    };
+    let tree = if case == "wrong tree" {
+        "b".repeat(40)
+    } else {
+        st.subject[0].digest.git_tree.clone()
+    };
+    let value = json!({
+        "schema":"adlc.mutation-off/1", "source":source, "tree":tree, "mutants":3, "files":1
+    });
+    let mut evidence = put_evidence(
+        &f.repo.0,
+        ID,
+        EvidenceKind::TestOutput,
+        value.to_string().as_bytes(),
+    )
+    .unwrap();
+    evidence.name = "mutation-off".into();
+    if case == "missing blob" {
+        evidence.digest = format!("sha256:{}", "f".repeat(64));
+    }
+    st.predicate.evidence.push(evidence);
 }
 
 fn mutation_tool_error(f: &Fixture, st: &mut Statement, case: &str) {

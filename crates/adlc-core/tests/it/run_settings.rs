@@ -52,6 +52,11 @@ fn owner_words_change_settings_for_one_run() {
         held: bool,
         /// The refusal code of `next`, when it refuses.
         refused: Option<&'static str>,
+        /// The `mutation.mode` of the run base's config, and of the personal settings.
+        repository: Option<&'static str>,
+        personal: Option<&'static str>,
+        /// The run's `mutationMode` at the end of the row, when the row checks it.
+        mode: Value,
     }
     let rows = [
         Row {
@@ -232,6 +237,94 @@ fn owner_words_change_settings_for_one_run() {
             refused: Some("pull-request-release"),
             ..Default::default()
         },
+        Row {
+            name: "mutation is off by default",
+            request: "Export rows",
+            start: json!([]),
+            start_values: json!({}),
+            next_values: json!({}),
+            mode: json!({"mode":"off","source":"default"}),
+            ..Default::default()
+        },
+        Row {
+            name: "the owner's words turn mutation on for one run",
+            request: "Export rows and run mutation",
+            start: json!([{"key":"mutation.mode","value":"on","quote":"run mutation"}]),
+            start_values: json!({"mutation.mode":"on"}),
+            start_lines: &[&["This run: mutation.mode", "from off", "to on"]],
+            next_values: json!({"mutation.mode":"on"}),
+            mode: json!({"mode":"on","source":"run"}),
+            ..Default::default()
+        },
+        Row {
+            name: "the repository turns mutation on",
+            request: "Export rows",
+            start: json!([]),
+            start_values: json!({}),
+            next_values: json!({}),
+            repository: Some("on"),
+            mode: json!({"mode":"on","source":"repository"}),
+            ..Default::default()
+        },
+        Row {
+            name: "a personal off wins over the repository",
+            request: "Export rows",
+            start: json!([]),
+            start_values: json!({}),
+            next_values: json!({}),
+            repository: Some("on"),
+            personal: Some("off"),
+            mode: json!({"mode":"off","source":"personal"}),
+            ..Default::default()
+        },
+        Row {
+            name: "a personal inherit takes the repository's mode",
+            request: "Export rows",
+            start: json!([]),
+            start_values: json!({}),
+            next_values: json!({}),
+            repository: Some("on"),
+            personal: Some("inherit"),
+            mode: json!({"mode":"on","source":"repository"}),
+            ..Default::default()
+        },
+        Row {
+            name: "the owner's words win over a personal off",
+            request: "Run mutation on this one",
+            start: json!([{"key":"mutation.mode","value":"on","quote":"run mutation"}]),
+            start_values: json!({"mutation.mode":"on"}),
+            start_lines: &[&["This run: mutation.mode", "from off", "to on"]],
+            next_values: json!({"mutation.mode":"on"}),
+            personal: Some("off"),
+            mode: json!({"mode":"on","source":"run"}),
+            ..Default::default()
+        },
+        Row {
+            name: "past the plan approval, mutation keeps its mode",
+            request: "Export rows",
+            start: json!([]),
+            start_values: json!({}),
+            open: Some(3),
+            next: Some(json!([{"key":"mutation.mode","value":"on","quote":"run mutation"}])),
+            next_values: json!({}),
+            next_lines: &[&[
+                "This run: mutation.mode keeps its value",
+                "after the plan approval",
+            ]],
+            mode: json!({"mode":"off","source":"default"}),
+            ..Default::default()
+        },
+        Row {
+            name: "an eval run takes its mutation policy over the owner's words",
+            request: "Export rows without mutation",
+            start: json!([{"key":"mutation.mode","value":"off","quote":"without mutation"}]),
+            start_values: json!({}),
+            next_values: json!({}),
+            eval: true,
+            dropped: Some(1),
+            mode: json!({"mode":"on","source":"eval"}),
+            ..Default::default()
+        },
     ];
     for row in rows {
         let mut model = Model::builtin("run-settings");
@@ -284,6 +377,31 @@ fn owner_words_change_settings_for_one_run() {
         }
         if !env.is_empty() {
             model = model.with_env(env);
+        }
+        if let Some(mode) = row.repository {
+            let config = model.repo.join(".adlc/config.json");
+            let mut value: Value =
+                serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+            value["mutation"] = json!({"mode": mode});
+            std::fs::write(&config, value.to_string()).unwrap();
+            for args in [
+                vec!["add", ".adlc/config.json"],
+                vec!["commit", "--no-gpg-sign", "-m", "mutation mode"],
+            ] {
+                let status = adlc_conformance::test_env::git()
+                    .args(args)
+                    .current_dir(&model.repo)
+                    .env("GIT_CONFIG_NOSYSTEM", "1")
+                    .status()
+                    .unwrap();
+                assert!(status.success(), "{}", row.name);
+            }
+        }
+        if let Some(mode) = row.personal {
+            let settings = model.repo.join(".git/personal/settings.json");
+            std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+            std::fs::write(&settings, json!({"mutation": {"mode": mode}}).to_string()).unwrap();
+            model = model.with_personal_settings();
         }
         let reply = model.one(Call::send_with(
             "start",
@@ -359,6 +477,9 @@ fn owner_words_change_settings_for_one_run() {
             )
             .unwrap();
             assert!(read.contains(body), "{}: {read}", row.name);
+        }
+        if !row.mode.is_null() {
+            assert_eq!(state()["mutationMode"], row.mode, "{}", row.name);
         }
         if let Some(dropped) = row.dropped {
             let log = model.log(&run);

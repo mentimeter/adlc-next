@@ -34,7 +34,8 @@ impl Scenario {
         std::fs::create_dir_all(top.join(".adlc")).unwrap();
         std::fs::write(
             top.join(".adlc/config.json"),
-            r#"{"test":{"command":"cargo test --offline"}}"#,
+            // These scenarios test the mutation step, so mutation is on.
+            r#"{"test":{"command":"cargo test --offline"},"mutation":{"mode":"on"}}"#,
         )
         .unwrap();
         for (path, text) in files {

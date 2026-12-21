@@ -1563,6 +1563,15 @@ impl Engine {
                                 totals["nothingToMutate"].as_str().map(str::to_owned)
                             })
                         })
+                        .or_else(|| {
+                            // A fixed table records no statement; the off line still shows.
+                            mutation.filter(|totals| totals["off"].is_string()).map(|totals| {
+                                format!(
+                                    "{} The run continues without a mutation pass.",
+                                    adlc_packs::mutation::preview::line(&totals["preview"])
+                                )
+                            })
+                        })
                 };
                 let plan_prefix = matches!(open.id, "plan" | "questions" | "plan-approval")
                     .then(|| format!(".adlc/changes/{}", st.folder()));

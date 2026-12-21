@@ -91,6 +91,8 @@ pub struct Settings {
     /// The personal `review.autofix` level, or `None` when the personal file does not set
     /// it. It wins over the repository default when a run starts.
     pub review_autofix: Option<Autofix>,
+    /// The personal `mutation.mode`, or `None` for `inherit`: the repository's value applies.
+    pub mutation_mode: Option<adlc_packs::config::MutationMode>,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -116,6 +118,7 @@ impl Default for Settings {
             notify_waiting: false,
             human_gates_level: None,
             review_autofix: None,
+            mutation_mode: None,
         }
     }
 }
@@ -301,6 +304,29 @@ fn definitions() -> Vec<Definition> {
                     json!("low"),
                     "Low",
                     "Fix every confirmed finding, low ones too.",
+                ),
+            ],
+        },
+        Definition {
+            key: "mutation.mode",
+            title: "🧬 Mutation testing",
+            meaning: "Should the mutation step run mutants on the changed lines, or only write a preview of what it would run? A run keeps the mode it has at plan approval.",
+            default: json!("inherit"),
+            options: vec![
+                option(
+                    json!("inherit"),
+                    "Inherit",
+                    "Use the repository's mutation.mode. Without one, mutation is off.",
+                ),
+                option(
+                    json!("off"),
+                    "Off",
+                    "Run no mutants. The step writes a preview and the run goes on.",
+                ),
+                option(
+                    json!("on"),
+                    "On",
+                    "Run mutants on the changed lines. A survivor needs a test or a reason.",
                 ),
             ],
         },
@@ -622,7 +648,7 @@ fn invalid(path: &Path, key: &str) -> Refusal {
         "settings-invalid",
         format!("Cannot read settings at {} ({key}).", path.display()),
         format!(
-            "Fix {} as a JSON object; use booleans for pullRequest.hold, pullRequest.draft, pullRequest.issueComment, planReview.team, approval.express and notify.waiting, reuse, new, ask or off for worktree.mode, off, complex, most or every for pullRequest.artifacts and planReview.diagram, ask, update or keep for pullRequest.description, off, 5m, 10m, 30m or 1h for owner.away, high, medium or low for review.autofix, default, close-calls or every-choice for questions.level, and off, strict, standard or autonomous for humanGates.level. Rules take one line of at most 200 characters with no control characters; the session title rule accepts only {{label}}, {{request}}, {{repo}} and {{run}} placeholders. Check {key}, then retry.",
+            "Fix {} as a JSON object; use booleans for pullRequest.hold, pullRequest.draft, pullRequest.issueComment, planReview.team, approval.express and notify.waiting, reuse, new, ask or off for worktree.mode, off, complex, most or every for pullRequest.artifacts and planReview.diagram, ask, update or keep for pullRequest.description, off, 5m, 10m, 30m or 1h for owner.away, high, medium or low for review.autofix, inherit, off or on for mutation.mode, default, close-calls or every-choice for questions.level, and off, strict, standard or autonomous for humanGates.level. Rules take one line of at most 200 characters with no control characters; the session title rule accepts only {{label}}, {{request}}, {{repo}} and {{run}} placeholders. Check {key}, then retry.",
             path.display()
         ),
     )
@@ -643,6 +669,7 @@ fn read_object(path: &Path, optional: bool) -> Result<Value, Refusal> {
             "task",
             "questions",
             "notify",
+            "mutation",
         ],
     )
 }
@@ -980,6 +1007,7 @@ impl Settings {
                         selected(&value, definition, path)?
                             .and_then(|value| value.as_str().and_then(Autofix::parse))
                     },
+                    mutation_mode: adlc_packs::config::MutationMode::parse(&text("mutation.mode")?),
                     ..Self::default()
                 }
             }
@@ -1026,6 +1054,41 @@ pub(crate) fn run_autofix(
         .transpose()?
         .flatten()
         .unwrap_or_default())
+}
+
+/// The mutation mode that a new run fixes (contract §6, "Mutation: off"). An eval run takes
+/// its `mutation` policy. Otherwise a personal `off` or `on` wins over the run base's
+/// `mutation.mode`, and the default is `off`. The working tree never changes it.
+pub(crate) fn run_mutation(
+    personal: Option<adlc_packs::config::MutationMode>,
+    repo: &crate::git::Repo,
+    st: &crate::state::RunState,
+    eval: Option<&crate::eval::EvalMode>,
+) -> Result<crate::state::MutationChoice, Refusal> {
+    use crate::state::MutationChoice;
+    if let Some(mode) = eval {
+        return Ok(MutationChoice::new(mode.mutation_mode(), "eval"));
+    }
+    if let Some(mode) = personal {
+        return Ok(MutationChoice::new(mode, "personal"));
+    }
+    let repository = crate::signals::run_base_config(repo, st)?
+        .as_ref()
+        .map(repository_mutation)
+        .transpose()?
+        .flatten();
+    Ok(match repository {
+        Some(mode) => MutationChoice::new(mode, "repository"),
+        None => MutationChoice::new(adlc_packs::config::MutationMode::Off, "default"),
+    })
+}
+
+/// The `mutation.mode` value of a repository config.
+pub(crate) fn repository_mutation(
+    value: &Value,
+) -> Result<Option<adlc_packs::config::MutationMode>, Refusal> {
+    adlc_packs::config::mutation_mode(value)
+        .map_err(|message| Refusal::new("config", message, "Fix .adlc/config.json, then retry."))
 }
 
 /// The `review.autofix` value of a repository config.
@@ -1189,6 +1252,7 @@ impl Context {
                         "worktree",
                         "owner",
                         "review",
+                        "mutation",
                         adlc_signals::gates::KEY,
                     ],
                 )
@@ -1197,6 +1261,7 @@ impl Context {
             .unwrap_or(json!({}));
         let review = repository_plan_review(&config)?;
         let autofix = repository_autofix(&config)?;
+        let mutation = repository_mutation(&config)?;
         let artifacts = repository_artifacts(&config)?;
         let repository_gates = repository_human_gates(&config)?;
         // Mirror BasePolicy's repository-relative data-path rules, but read the working tree.
@@ -1295,6 +1360,15 @@ impl Context {
                 source = "personal";
             }
             let mut note = None;
+            if definition.key == "mutation.mode"
+                && current == "inherit"
+                && let Some(mode) = mutation
+            {
+                note = Some(format!(
+                    "Inherit uses mutation.mode {} from .adlc/config.json.",
+                    mode.as_str()
+                ));
+            }
             let mut lock_conflict = false;
             let key = definition.key;
             let locked_by = if let Some(value) = policy.get("lock").and_then(|lock| lock.get(key)) {

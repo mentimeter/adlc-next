@@ -3159,7 +3159,8 @@ the ticket that waives tests, before it can use a cache or a skip.
 
 The run's checks read the test commands and the checks from `.adlc/config.json` at the run's **config commit**
 (`At::Run` in [`config.rs`](../crates/adlc-packs/src/config.rs)). They never read the working tree. The config commit
-also gives `test.budgetSeconds`, `test.selection` and `mutation.runawayMinutes`.
+also gives `test.budgetSeconds`, `test.selection` and `mutation.runawayMinutes`. The mutation mode comes from the run
+base only, when `start` fixes it (§6, "Mutation: off").
 
 - The config commit starts as the run base.
 - The run follows origin's default branch. At each `next` and `done`, before any check, the core reads the
@@ -5764,6 +5765,97 @@ The Rust pack also deletes a changed expression statement that ends in `;`, so a
 mutant. The [`statement-deletion-is-killed` vector](../conformance/vectors/mutator/rust-test-repo.jsonl) pins that the
 deletion compiles and that a test kills it.
 
+#### Mutation: off
+
+The **mutation mode** says whether the mutation step runs mutants. It is `off` or `on`. `start` fixes it for the run,
+from the first of these that gives a value:
+
+| Source | Value |
+|---|---|
+| `eval` | The `mutation` policy of `eval.json` (§7.5). A missing policy means `on`. An eval run reads no other source. |
+| `run` | The owner's words for this run (§12, "Settings for one run"), until the plan approval is recorded |
+| `personal` | The personal `mutation.mode`, when it is `off` or `on`. `inherit` gives no value. |
+| `repository` | `mutation.mode` in `.adlc/config.json` at the run base |
+| `default` | `off` |
+
+- Run state keeps the mode and its source. A later change of the settings or of the config does not change it.
+- A run without a recorded mode, such as a run of an older core, runs mutation.
+- With `on`, the step runs as the other "Mutation" sections say.
+
+With `off`, the step runs every check that comes before the mutants: the recovery, the new-test lint, the checks on
+changed tests and the static checks on changed files. Then it runs no mutant and no test:
+
+- It writes the preview ("Mutation: preview") and passes on, with no question to the owner.
+- The core records a `mutation` statement with result `notRun` and the reason
+  `Mutation testing was off for this run.` The statement has no `mutation` evidence entry.
+- The statement has one `mutation-off` evidence entry. Its JSON is `{schema, source, tree, mutants, files}`: the schema
+  `adlc.mutation-off/1`, the source of the mode, the statement's tree, and the mutants and files that the preview
+  lists. Only an eval statement can name the source `eval`.
+- The core refuses to record such a statement when the run's mode is not `off`, or when its source differs.
+- The packet's `notice` is the preview's line, followed by `The run continues without a mutation pass.`
+
+The gate accepts a `notRun` mutation statement that has valid `mutation-off` evidence, with no waiver (§10). The
+evidence is valid when the statement has the signature and the actor of a run statement, the record fits the statement
+and its JSON is the object that the core writes. Invalid evidence on the latest mutation statement is a finding.
+
+The pinning tests are:
+
+- `mutation_off_writes_the_preview_in_place_of_mutants` in
+  [`mutation_step.rs`](../crates/adlc-core/tests/it/mutation_step.rs),
+- `mutation_off_records_not_run_evidence_that_passes_verify` in
+  [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs),
+- the `mutation` rows of `owner_words_change_settings_for_one_run` in
+  [`run_settings.rs`](../crates/adlc-core/tests/it/run_settings.rs), and
+- the `off:` rows of `not_run_step_without_a_waiver_fails_enforce_and_warns` in
+  [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs).
+
+#### Mutation: preview
+
+The **preview** says what the mutation step would run. It comes from static work only: the step builds nothing and
+runs no test for it. The step writes it to `mutation/preview.json` in the run folder:
+
+- With `off`, in place of the mutants.
+- With `on`, each time the step generates the mutants, before it runs them. So a reader, such as an eval, can compare
+  the preview with the result.
+
+The preview has these fields. Its lists are sorted, so two previews of the same change differ only in `ms`.
+
+| Field | Meaning |
+|---|---|
+| `schema` | `adlc.mutation-preview/1` |
+| `mode`, `source` | The run's mutation mode, and with `off`, its source |
+| `tree` | The tree of the checkout |
+| `partial`, `reason` | Whether a part failed or reached the time limit, and why |
+| `ms` | The time that the preview took |
+| `command` | The command that the mutants would run, as "Scoped test commands" and "One selection per tree" choose it |
+| `selection` | How the command was chosen: `kept` (the selection of a kept related selection), `unavailable` (why none applies) and `fallback` (why `test.command` runs) |
+| `tests` | The tests that the kept related selection lists, with `path` and `name`, by path and name. Without a kept selection, the list is empty. |
+| `files` | Each file with mutants, and its count of mutants, by path |
+| `skipped`, `unmatched` | The files that mutation skips, with the reason, and the files that no grammar matches |
+| `mutants` | Each mutant that the step would run, after the pack's selection: `id`, `file`, `line` and `rule`, by file, line and id. The ids are the ids of a real run. |
+| `estimate` | `baselineMs`, the time of build's passing run of the command; `mutantsMs`, that time for each mutant; `limitMs`, the runaway limit ("Mutation: runaway pause"); and `wouldPause`, whether the first check would pause. Without a baseline from build, `baselineMs`, `mutantsMs` and `wouldPause` are `null`. |
+
+- The preview never stops the step. A part that fails sets `partial` and `reason`, and the step goes on.
+- The mutant generation of a preview with `off` has a time limit of 30 s. At the limit, the preview lists no mutant.
+- The `tests` come from the kept related selection, so they name the tests of the command, not the tests of each line.
+
+With `off`, one line names the preview, such as
+`Mutation testing did not run (off). Preview: 42 mutants on 6 files, would have paused: no.` It reads the counts from
+the `mutation-off` evidence and `wouldPause` from the preview of the same tree. The line appears:
+
+- in the ADLC block of the pull request, after a 🧬, in place of a not-run caveat (§6, "`pull-request`: the ADLC
+  block");
+- in the caveats of the run report, where the mutation step shows `off`;
+- in the gate comment, as `Mutation testing was off for this run. No mutant tested the tests.`;
+- in the instruction of a finished run.
+
+A description that claims that mutation passed refuses with `mutation-not-passed`, as for a tool error.
+
+The pinning tests are `the_preview_line_names_its_counts` in
+[`preview.rs`](../crates/adlc-packs/src/mutation/preview.rs) and
+`mutation_off_writes_the_preview_in_place_of_mutants` in
+[`mutation_step.rs`](../crates/adlc-core/tests/it/mutation_step.rs).
+
 #### Mutation: evidence
 
 The step-input key covers every file in the run folder except `mutation.json`. The carry-over check needs that file left
@@ -7001,7 +7093,7 @@ in the reply of `done` with `text`; the check of the open pull request does not 
 | `evidence` | The spec at the certified commit has an evidence check (§4, "Evidence checks"), and no visible heading whose whole text is its record has content under it. Headings match as above. Content is a line with a letter or a digit outside tags and a `<summary>` label. A folded block counts; a comment, a rule or a fence line does not. The refusal names each missing record. |
 | `review-findings` | The run has a review finding that it did not fix, and no visible line, entry in a core follow-up section or row of the folded follow-ups table names its id as a whole word. A run with no such finding needs no group. When the run report is published for the certified commit, a follow-up needs no line: the ADLC block links the report that lists it. |
 | `core-sections` | The agent's `text` holds a section that has the title of one of the core's sections, `ADLC` included, or a `<summary>` titled `ADLC run stats` outside a code fence. Only `done` with `text` runs this rule. |
-| `mutation-not-passed` | The latest mutation has valid tool-error evidence (§9.2), and author prose explicitly says mutation passed. It reads folded prose too, but skips code, comments and the core's footer. It is a syntactic guard, not a semantic check of every possible claim. |
+| `mutation-not-passed` | The latest mutation has valid tool-error evidence (§9.2) or valid mutation-off evidence (§6, "Mutation: off"), and author prose explicitly says mutation passed. It reads folded prose too, but skips code, comments and the core's footer. It is a syntactic guard, not a semantic check of every possible claim. |
 | `mutation-stale-error` | An earlier valid mutation tool error is no longer current, but author prose describes it as current. Remove the claim or mark it as an earlier attempt. This is a syntactic guard, not a semantic check. |
 
 | Length notice | It reports |
@@ -7133,7 +7225,7 @@ The same size check applies when the core saves a new description or checks an o
 
 #### `pull-request`: the ADLC block
 
-The ADLC block is the last part of the footer block. It gives a reader of the pull request the run in up to five lines,
+The ADLC block is the last part of the footer block. It gives a reader of the pull request the run in up to six lines,
 and links the run report for the rest (see "`pull-request`: artifacts"):
 
 ```markdown
@@ -7155,6 +7247,9 @@ and links the run report for the rest (see "`pull-request`: artifacts"):
 When the latest mutation has valid tool-error evidence (§9.2), the first line says `⚠️ Mutation did not complete:` and
 its fixed reason. The core keeps this line visible when it compacts the footer. A later mutation result or a base move
 removes the line. The author's text stays unchanged.
+
+When the latest mutation has valid mutation-off evidence, the next line is `🧬` and the preview's line (§6, "Mutation:
+preview"). A later mutation result or a base move removes it.
 
 The next line is the follow-ups part. Its form depends on whether the run report is published for the certified commit:
 
@@ -16794,8 +16889,8 @@ Only the process that starts the core can enable eval mode. That process sets
 The config is strict JSON. It requires `"schema":"adlc.eval/1"`.
 
 - The loader refuses unknown keys, also inside sections.
-- A missing section means `stop`. The exceptions are `pullRequest`, whose default is `hold`, and `review`, whose
-  default is `autofix` `medium`.
+- A missing section means `stop`. The exceptions are `pullRequest`, whose default is `hold`, `review`, whose
+  default is `autofix` `medium`, and `mutation`, whose default is `mode` `on`.
 
 The complete format is:
 
@@ -16809,7 +16904,8 @@ The complete format is:
   "pullRequest": {"policy": "hold"},
   "notRun": {"policy": "stop"},
   "signing": {"key": "/abs/eval/eval_key"},
-  "review": {"autofix": "medium"}
+  "review": {"autofix": "medium"},
+  "mutation": {"mode": "on"}
 }
 ```
 
@@ -16824,6 +16920,7 @@ The loader supports every policy below.
 | `pullRequest` | `hold`, `open` |
 | `notRun` | `continue`, `stop` |
 | `review` | `autofix` is required: `high`, `medium` or `low`. A missing section means `medium`. |
+| `mutation` | `mode` is required: `off` or `on`. A missing section means `on`. The personal and repository `mutation.mode` do not change an eval run (§6, "Mutation: off"). |
 
 In `questions`, `script` and `owner-model` both accept `otherwise: recommended | stop`. The default is `stop`.
 
@@ -23533,6 +23630,12 @@ This exception is not a waiver and never makes mutation pass. The gate reports t
 trusts the authorized signer to report the two failures and restoration truthfully, as it trusts that signer for a pass;
 the gate does not reproduce the failure. A later mutation statement replaces this result.
 
+**Mutation off.** A latest `not-run` mutation after the base boundary needs no waiver when its signed `mutation-off`
+evidence is valid (§6, "Mutation: off"). The gate checks its blob digest and shape, the statement's tree, reason and
+evidence entries, and the statement's signature and explicit `run` actor, or the `eval` actor of an eval chain. A
+malformed or missing record gives a finding, not a pass. The gate comment says that mutation testing was off. It
+trusts the authorized signer to record the run's mode truthfully, as it trusts that signer for a pass.
+
 #### Approved checks
 
 Plan approval records the Appendix checks (§4, "Appendix checks at build"). The gate reads the latest passing
@@ -27322,6 +27425,7 @@ Examples for each level:
 | `planReview.team` | boolean | `false` |
 | `approval.express` | boolean | `false` |
 | `review.autofix` | `high`, `medium`, `low` | `medium` |
+| `mutation.mode` | `inherit`, `off`, `on` | `inherit` |
 | `planReview.diagram` | `off`, `complex`, `most`, `every` | unset |
 
 - `pullRequest.hold`: `true` finishes the run after certification, without a pull request.
@@ -27333,6 +27437,9 @@ Examples for each level:
 - `approval.express`: the core may approve a plan without risk (§6).
 - `review.autofix`: the autofix level, the lowest severity that the review verifier checks and the fixer fixes (§6,
   "Review: rounds"). `start` fixes it for the run.
+- `mutation.mode`: whether the mutation step runs mutants (§6, "Mutation: off"). `inherit` takes the run base's
+  `mutation.mode`. When the working tree's config sets `mutation.mode`, `settings` adds a note with the value that
+  `inherit` takes.
 
 The settings JSON lists each personal key with title, meaning, labelled and described options, default, current,
 source and `lockedBy`. It lists `pullRequest.hold`, `worktree.mode` and `owner.away` first. Then it lists
@@ -27348,6 +27455,8 @@ Sources are `default`, `repository`, `personal` and `organisation`, in increasin
   run base, not from the working tree (§6, "Review: rounds").
 - A `review.autofix` that is not `high`, `medium` or `low` refuses `config` with the key and its fix. `settings` refuses
   for the working tree's config, and `start` and review refuse for the run base's config.
+- It may also set `{"mutation":{"mode":"off"}}` or `"on"`, the team default of `mutation.mode`. A personal `off` or
+  `on` wins. Another value refuses `settings` for the working tree's config and `start` for the run base's config.
 - Its `policy` key names a repository-relative JSON object. In it, `{"lock":{"worktree.mode":"off"}}` locks that
   choice.
 - `lockedBy` is null or `{"level":"organisation","file":"<policy path>"}`.
@@ -27402,6 +27511,7 @@ pull request". The change lasts for the run, through feedback rounds and reopens
 | `planReview.diagram` | `off`, `complex`, `most`, `every` | the plan approval is recorded |
 | `planReview.team` | `true` | the plan approval is recorded |
 | `review.autofix` | `high`, `medium`, `low` | `review` opens |
+| `mutation.mode` | `off`, `on` | the plan approval is recorded |
 | `notify.waiting` | `true`, `false` | the run ends |
 
 The value `normal` removes the run's value of a key, so the key takes its value without the run's change.

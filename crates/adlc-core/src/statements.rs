@@ -86,6 +86,50 @@ fn mutation_tool_error_for(
     .then_some(error)
 }
 
+/// The latest mutation result after the current base boundary, when mutation was off for it
+/// and its bounded evidence is readable and matches the statement (§6, "Mutation: off").
+pub(crate) fn current_mutation_off(top: &Path, run: &str) -> Option<adlc_evidence::MutationOff> {
+    let entries = adlc_evidence::checked_chain(top, run).ok()?;
+    let statements: Vec<Statement> = entries
+        .iter()
+        .map(|(_, bytes)| serde_json::from_slice(bytes).ok())
+        .collect::<Option<_>>()?;
+    let start = adlc_evidence::after_base_move(
+        statements
+            .iter()
+            .map(|statement| statement.predicate.step.as_str()),
+    );
+    let statement = statements[start..]
+        .iter()
+        .rev()
+        .find(|statement| statement.predicate.step == "mutation")?;
+    let entry = statement
+        .predicate
+        .evidence
+        .iter()
+        .find(|entry| entry.name == adlc_evidence::MUTATION_OFF_EVIDENCE)?;
+    let bytes = crate::signals::step_evidence_bytes(top, run, entry).ok()?;
+    let record: adlc_evidence::MutationOff = serde_json::from_slice(&bytes).ok()?;
+    (record.matches_statement(statement)
+        && serde_json::from_slice::<Value>(&bytes).ok() == serde_json::to_value(&record).ok())
+    .then_some(record)
+}
+
+/// The one line that says that mutation was off for the run in `dir`, with the counts of its
+/// preview, when the latest mutation result was off.
+pub(crate) fn mutation_off_line(top: &Path, dir: &Path, run: &str) -> Option<String> {
+    let record = current_mutation_off(top, run)?;
+    let mut counts = serde_json::json!({"mutants": record.mutants, "files": record.files});
+    // The saved preview of the same tree adds whether the run would have paused.
+    if let Some(preview) = adlc_packs::mutation::preview::read(dir)
+        && preview["tree"] == record.tree.as_str()
+    {
+        counts["wouldPause"] = preview["estimate"]["wouldPause"].clone();
+        counts["partial"] = preview["partial"].clone();
+    }
+    Some(adlc_packs::mutation::preview::line(&counts))
+}
+
 /// Whether a valid earlier mutation tool error no longer describes the current result.
 pub(crate) fn mutation_tool_error_superseded(top: &Path, run: &str) -> bool {
     if current_mutation_tool_error(top, run).is_some() {
@@ -1652,8 +1696,45 @@ fn record_inner(
             reason: reason.into(),
         };
     }
+    // A mutation step with mutation off ran no mutant (§6, "Mutation: off"). Only a run that
+    // fixed the mode off records it.
+    let off = match mutation
+        .filter(|_| step == "mutation")
+        .map(|totals| &totals["off"])
+    {
+        None | Some(Value::Null) => None,
+        Some(source) => {
+            let fixed = st
+                .mutation_mode
+                .as_ref()
+                .filter(|choice| choice.mode() == adlc_packs::config::MutationMode::Off);
+            match (source.as_str(), fixed) {
+                (Some(source), Some(choice)) if choice.source == source => {
+                    result = StepResult::NotRun {
+                        reason: adlc_evidence::MUTATION_OFF_REASON.into(),
+                    };
+                    Some(source.to_owned())
+                }
+                _ => {
+                    return Err(Refusal::new(
+                        "evidence",
+                        "The mutation check ran no mutant, but this run's mutation mode is not off.",
+                        "Call done to run mutation again.",
+                    ));
+                }
+            }
+        }
+    };
     let reviewed_pass = review.is_some() && result == StepResult::Pass;
     let mut notices = Vec::new();
+    if off.is_some()
+        && let Some(totals) = mutation
+    {
+        notices.push(format!(
+            "{} The run continues without a mutation pass.",
+            adlc_packs::mutation::preview::line(&totals["preview"])
+        ));
+    }
     if let Some(error) = tool_error {
         notices.push(format!(
             "Mutation did not complete: {} The run continues without a mutation pass.",
@@ -1716,6 +1797,28 @@ fn record_inner(
             &repo.top,
             &st.run,
             adlc_evidence::MUTATION_TOOL_ERROR_EVIDENCE,
+            &bytes,
+        )?);
+    }
+    if let (Some(source), Some(totals)) = (&off, mutation) {
+        let record = adlc_evidence::MutationOff {
+            schema: adlc_evidence::MUTATION_OFF_SCHEMA.into(),
+            source: source.clone(),
+            tree: digest.git_tree.clone(),
+            mutants: totals["preview"]["mutants"].as_u64().unwrap_or(0),
+            files: totals["preview"]["files"].as_u64().unwrap_or(0),
+        };
+        let bytes = serde_json::to_vec(&record).map_err(|error| {
+            Refusal::new(
+                "evidence",
+                format!("Cannot encode the mutation-off record: {error}."),
+                "Retry mutation to record its result.",
+            )
+        })?;
+        evidence.push(structured_evidence(
+            &repo.top,
+            &st.run,
+            adlc_evidence::MUTATION_OFF_EVIDENCE,
             &bytes,
         )?);
     }

@@ -435,6 +435,11 @@ impl Report {
                 adlc_evidence::StepResult::NotRun { .. } if tool_error => {
                     "incomplete in an earlier attempt (ADLC tool error)"
                 }
+                adlc_evidence::StepResult::NotRun { ref reason }
+                    if reason == adlc_evidence::MUTATION_OFF_REASON =>
+                {
+                    "off"
+                }
                 adlc_evidence::StepResult::NotRun { .. } => "not run",
             };
             report.steps.push((statement.predicate.step, result.into()));

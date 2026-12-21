@@ -47,6 +47,8 @@ pub(crate) struct Facts {
     pub mutation_error_superseded: bool,
     /// Whether the current mutation result is another not-run.
     pub mutation_other_not_run: bool,
+    /// Whether the latest mutation result ran no mutant because mutation was off.
+    pub mutation_off: bool,
     pub notices: Vec<String>,
 }
 
@@ -91,6 +93,7 @@ impl Facts {
             crate::statements::mutation_tool_error_superseded(top, run);
         facts.mutation_other_not_run = facts.mutation_error_superseded
             && crate::statements::current_mutation_not_run(top, run);
+        facts.mutation_off = crate::statements::current_mutation_off(top, run).is_some();
         // The published run report holds the follow-ups, so the description only links them
         // (contract §6, "`pull-request`: the ADLC block").
         let linked = facts
@@ -136,6 +139,7 @@ impl Facts {
             mutation_incomplete: self.mutation_incomplete,
             mutation_error_superseded: self.mutation_error_superseded,
             mutation_other_not_run: self.mutation_other_not_run,
+            mutation_off: self.mutation_off,
         }
     }
 }
@@ -319,7 +323,12 @@ pub(crate) fn check_caveats(top: &Path, dir: &Path, run: &str) -> Vec<String> {
             .evidence
             .iter()
             .any(|entry| entry.name == adlc_evidence::MUTATION_TOOL_ERROR_EVIDENCE);
+        // A mutation step with mutation off gets its one line below, with the preview's counts.
+        let off = step == "mutation"
+            && matches!(&statement.predicate.result,
+                adlc_evidence::StepResult::NotRun { reason } if reason == adlc_evidence::MUTATION_OFF_REASON);
         if let adlc_evidence::StepResult::NotRun { reason } = &statement.predicate.result
+            && !off
             && (!tool_error || latest_mutation.is_some_and(|(latest, _)| latest == index))
         {
             let result = if tool_error {
@@ -343,6 +352,8 @@ pub(crate) fn check_caveats(top: &Path, dir: &Path, run: &str) -> Vec<String> {
             .iter()
             .map(|value| capability_line(value, mutation_incomplete)),
     );
+    // The one line of a run with mutation off (contract §6, "Mutation: preview").
+    lines.extend(crate::statements::mutation_off_line(top, dir, run));
     if crate::statements::current_mutation_tool_error(top, run).is_none()
         && let Some(totals) = adlc_packs::mutation::totals(dir)
         && totals["run"] == 0
@@ -492,6 +503,7 @@ fn adlc_block(
     follow_ups: &str,
     first: bool,
     mutation_incomplete: bool,
+    mutation_off: Option<&str>,
     heavy_load: bool,
 ) -> String {
     let duration = stats.and_then(crate::run_stats::duration_line);
@@ -503,6 +515,7 @@ fn adlc_block(
                 adlc_evidence::MUTATION_TOOL_ERROR_REASON
             )
         }),
+        mutation_off.map(|line| format!("🧬 {line}")),
         Some(follow_ups.to_owned()).filter(|part| !part.is_empty()),
         duration,
         heavy_load.then(|| HEAVY_LOAD_LINE.to_owned()),
@@ -555,6 +568,7 @@ pub(crate) fn body_with_footer(
     let groups = crate::review_findings::grouped(dir);
     let stats = crate::run_record::committed_stats(top, &crate::state::folder_in_dir(dir, run));
     let mutation_incomplete = crate::statements::current_mutation_tool_error(top, run).is_some();
+    let mutation_off = crate::statements::mutation_off_line(top, dir, run);
     let heavy_load = crate::run_stats::heavy_load(dir);
     let with_footer = |compact: Option<(&str, &BTreeMap<String, footer_summary::Shortened>)>,
                        checks: &[crate::build_steps::HeldCheck]| {
@@ -565,6 +579,7 @@ pub(crate) fn body_with_footer(
             &part,
             sections.is_empty(),
             mutation_incomplete,
+            mutation_off.as_deref(),
             heavy_load,
         );
         follow_ups::apply(author, &join_footer(&sections, &block))
@@ -780,7 +795,7 @@ mod tests {
             ),
             ("a busy machine and no stats", None, true, String::new()),
         ] {
-            let block = adlc_block(stats, "", true, false, heavy);
+            let block = adlc_block(stats, "", true, false, None, heavy);
             let body = block.split_once("\n\n").map_or("", |(_, rest)| rest);
             assert_eq!(body, expected, "{name}");
         }

@@ -17,6 +17,7 @@ mod grant;
 mod identity;
 pub mod ignore_baseline;
 mod memo;
+mod mutation_off;
 mod mutation_tool_error;
 mod not_run;
 mod object_answer;
@@ -52,6 +53,10 @@ pub use base_move::{
 pub use feedback_round::{
     FEEDBACK_ROUND_EVIDENCE, FEEDBACK_ROUND_STEP, RESOLUTION_EVIDENCE, RESOLUTION_SCHEMA,
     RESOLUTION_STEP, feedback_round_evidence, reopens, resolution_evidence,
+};
+pub use mutation_off::{
+    MUTATION_OFF_EVIDENCE, MUTATION_OFF_REASON, MUTATION_OFF_SCHEMA, MUTATION_OFF_SOURCES,
+    MutationOff,
 };
 pub use mutation_tool_error::{
     MUTATION_TOOL_ERROR_EVIDENCE, MUTATION_TOOL_ERROR_REASON, MUTATION_TOOL_ERROR_SCHEMA,

@@ -16,6 +16,7 @@ pub(crate) fn check(
     statements: &[Statement],
     secret: &Secret,
     mutation_incomplete: bool,
+    mutation_off: bool,
 ) -> Vec<String> {
     let passing = || {
         statements
@@ -52,6 +53,11 @@ pub(crate) fn check(
         lines.push(format!(
             "Mutation did not complete: {}",
             adlc_evidence::MUTATION_TOOL_ERROR_REASON
+        ));
+    } else if mutation_off {
+        lines.push(format!(
+            "{} No mutant tested the tests.",
+            adlc_evidence::MUTATION_OFF_REASON
         ));
     } else {
         lines.extend(no_mutants(reader, top, run, statements, secret));
