@@ -1,14 +1,21 @@
 use super::*;
 
-/// The mutants to run and the style-only skips of `source` in the TypeScript pack.
+/// The mutants to run and the style-only skips of `source` in the built-in pack that sets
+/// `mutation.styleOnly`.
 fn generated(file: &str, source: &str) -> Generated {
-    let mut engine = crate::mutation::builtin(PACK).unwrap();
+    let packs = crate::manifest::builtin().unwrap();
+    let mut style = packs.iter().filter(|pack| pack.mutation.style_only);
+    let pack = style
+        .next()
+        .expect("a built-in pack skips style-only mutants");
+    assert!(style.next().is_none(), "one built-in pack skips them");
+    let mut engine = crate::mutation::builtin(&pack.id).unwrap();
     let input = Input {
         file: file.into(),
         bytes: source.as_bytes().to_vec(),
         lines: None,
     };
-    generate(PACK, &mut engine, vec![input]).unwrap()
+    generate(pack, &mut engine, vec![input]).unwrap()
 }
 
 #[test]
