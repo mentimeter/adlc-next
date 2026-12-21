@@ -4350,8 +4350,12 @@ file is left in the tree. The message names:
   `rustup component add llvm-tools` for missing coverage tools, and why related tests were unavailable,
 - the estimate of the time left, as "Mutation: progress and tries" gives it.
 
-Mutation never ends a run. The refusal adds no try and opens `handover-mutation` with `retry` and `continue` at once.
-The owner can still stop the run with `confirm`, kind `stop`. The core saves the estimate of the pause in
+In a signal-driven run, the core checks the saved mutation records and source restoration, then records mutation as
+`not-run` and continues without an owner question. It does not record a mutation pass. The gate stays red until a
+waiver covers that result (§10). A failed integrity check still refuses.
+
+A fixed step table keeps the handover: the refusal adds no try and opens `handover-mutation` with `retry` and
+`continue`. The owner can still stop the run with `confirm`, kind `stop`. The core saves the estimate of the pause in
 `mutation/runaway-pause.json` of the run folder, and the owner's answer in `mutation/runaway-answer.json`. The answer
 holds for every cache key of the run.
 
@@ -4789,6 +4793,25 @@ failure, source parse timeout, missing project tool, deadline or unknown error i
 The statement has result `not-run` and one `mutation-tool-error` evidence record (§9.2). Its fixed reason says that ADLC
 could not initialize its built-in mutation engine. If build or static checks do not cover the current tree, the run
 repeats them and mutation before review. A failed recovery never advances the run.
+
+#### Mutation: continue after a blocker
+
+A signal-driven run can continue without a mutation pass after an agent reports a mutation blocker or the mutation check
+exhausts its tries on a recognized blocker. It also recovers recognized `handover-mutation` questions from older runs.
+The core records no owner answer for this recovery.
+
+- The pending skip names the current step position and tree. A changed tree cannot use it.
+- Before a skip, the core runs the normal outer guards, source recovery, changed-test lint and static checks. It checks
+  the saved mutation result and explanations without changing their bytes.
+- A failed preflight, an unresolved survivor, invalid saved evidence or an unsafe source state still refuses. When saved
+  evidence exists and changed files need lint or static checks, the preflight refuses rather than risk those commands
+  changing the evidence.
+- An older `not-run-mutation` question with saved evidence stays open. A separate owner question stays open too.
+- On success, the core records a `not-run` mutation statement with the blocker reason, without a mutation pass. The
+  gate stays red until a waiver covers that result (§10). The run report and pull request say mutation did not complete.
+
+The behavior rows are in [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs) and the mutation pack
+tests in [`mutation_tool_error_steps.rs`](../crates/adlc-packs/tests/support/mutation_tool_error_steps.rs).
 
 #### Mutation: a baseline that fails on the run base
 
@@ -6089,8 +6112,9 @@ This holds also when other files have mutants.
 - The reason names each such file with the code file that uses it, at most 20, then the count of the rest. It tells the
   builder to move the code to a file outside the test paths, or to remove the import.
 - The summary starts with `Mutation not run: code uses a changed test file.`
-- The core records a `not-run` mutation statement, then asks `not-run-mutation` with options `continue` and `stop`.
-  On `continue`, the gate reports mutation as not run until the owner or the eval `notRun` policy waives it (§7.5).
+- A signal-driven run records a `not-run` mutation statement and continues without an owner question. A fixed step
+  table asks `not-run-mutation` with options `continue` and `stop`. The gate reports mutation as not run until the
+  owner or the eval `notRun` policy waives it (§7.5).
 
 The core finds a use with text rules, not with a compiler. A **code file** is a file that a pack's `files` match and
 that is no test file. The core searches the tracked and the untracked files of the checkout. A code file uses a changed
@@ -7563,7 +7587,7 @@ in the reply of `done` with `text`; the check of the open pull request does not 
 | `evidence` | The spec at the certified commit has an evidence check (§4, "Evidence checks"), and no visible heading whose whole text is its record has content under it. Headings match as above. Content is a line with a letter or a digit outside tags and a `<summary>` label. A folded block counts; a comment, a rule or a fence line does not. The refusal names each missing record. |
 | `review-findings` | The run has a review finding that it did not fix, and no visible line or list entry in a core follow-up section or in the folded follow-ups list names its id as a whole word. A table row does not count. A run with no such finding needs no group. When the run report is published for the certified commit, only a design change needs a line: the ADLC block links the report that lists the follow-ups, the other not-fixed findings and the disputed findings. |
 | `core-sections` | The agent's `text` holds a section that has the title of one of the core's sections, `ADLC` included, or a `<summary>` titled `ADLC run stats` outside a code fence. Only `done` with `text` runs this rule. |
-| `mutation-not-passed` | The latest mutation has valid tool-error evidence (§9.2) or valid mutation-off evidence (§6, "Mutation: off"), and author prose explicitly says mutation passed. It reads folded prose too, but skips code, comments and the core's footer. It is a syntactic guard, not a semantic check of every possible claim. |
+| `mutation-not-passed` | The latest mutation is incomplete or has valid mutation-off evidence (§6, "Mutation: off"), and author prose explicitly says mutation passed. It reads folded prose too, but skips code, comments and the core's footer. It is a syntactic guard, not a semantic check of every possible claim. |
 | `mutation-stale-error` | An earlier valid mutation tool error is no longer current, but author prose describes it as current. Remove the claim or mark it as an earlier attempt. This is a syntactic guard, not a semantic check. |
 
 | Length notice | It reports |
@@ -7745,9 +7769,9 @@ When the latest `build` or `mutation` statement after the base boundary has vali
 | `build` | `` ⚠️ Build failed …; the owner chose `continue` to run the remaining safe phases. `` Says that build did not pass and that the gate stays red until the failure is fixed. |
 | `mutation` | `` ⚠️ Mutation did not complete: step `build` failed on this tree and continued with its failure recorded (`build-failure-continued`). Mutation is incomplete, not passed. `` |
 
-When the latest mutation has valid tool-error evidence (§9.2), a line after them, or else the first line, says
-`⚠️ Mutation did not complete:` and its fixed reason. The core keeps this line visible when it compacts the footer. A
-later mutation result or a base move removes the line. The author's text stays unchanged.
+When the latest mutation has valid tool-error evidence (§9.2) or an ordinary `not-run` result, a line after them, or
+else the first line, says `⚠️ Mutation did not complete:` and its reason. The core keeps this line visible when it
+compacts the footer. A later mutation result or a base move removes the line. The author's text stays unchanged.
 
 When the latest mutation has valid mutation-off evidence, the next line is `🧬` and the preview's line (§6, "Mutation:
 preview"). A later mutation result or a base move removes it.
@@ -8020,7 +8044,7 @@ The core renders the report from run data only, and no model writes any of it. T
 | Files changed (N), folded: a table with added and deleted lines | `git diff --numstat` from the run base to the commit |
 | Planned or unplanned, for each file | The ticket's `scope`. A path, a folder, a glob or `.` plans a file. The run's own folder is always planned |
 | Settings for this run: each key, its value, the owner's words or `--set`, and the step | `overrides` in run state (§7.2, "Models for one run", and §12, "Settings for one run"). A run without overrides has no section |
-| Steps | The statements of the certificate chain, with their results. A mutation tool error is incomplete, and an older one is marked as an earlier attempt |
+| Steps | The statements of the certificate chain, with their results. A mutation that did not complete is incomplete, and an older one is marked as an earlier attempt |
 | Explained mutants | The records that the description lists |
 | Large files that grew, with the limit and the note | The diff from the run base to the commit (§6, "Review: large files that grow") |
 | Validation overview: statements by result | The statements of the certificate chain. It counts statements, not single tests or checks |
@@ -16301,7 +16325,8 @@ A **refusal** always names the next action and its audience:
 
 A refusal that counts as a flail adds one to the open step's try count. At 3, the run hands over with question
 `handover-<step>` and options `retry` and `stop`. After planning, the core retries the first such handover at a step
-itself ("the automatic retry" below). It ends the run in place of the next one ("an unresolved end" below).
+itself ("the automatic retry" below). It ends the run in place of the next one ("an unresolved end" below). A
+signal-driven mutation run can instead continue after a recognized blocker (§6, "Mutation: continue after a blocker").
 
 - The question text keeps the last refusal's message, as "the handover text" below says. It never holds the
   refusal's next action. The next action is for the agent.
@@ -16418,7 +16443,8 @@ pins these rows. It checks run state `auto_retried` and the `auto-retry` log eve
 
 After planning, a failure that the agent can fix stays with the agent. A failure that remains does not ask the owner to
 retry or stop. The core ends the run with a report that the owner can act on
-([`unresolved.rs`](../crates/adlc-core/src/unresolved.rs)).
+([`unresolved.rs`](../crates/adlc-core/src/unresolved.rs)). A signal-driven mutation run can instead continue after a
+recognized blocker (§6, "Mutation: continue after a blocker").
 
 - The rule applies when a counted refusal uses up the tries at a step after planning a second time: the core already
   gave the automatic retry at that step. Only a cause that gets the automatic retry ends the run. Every handover in

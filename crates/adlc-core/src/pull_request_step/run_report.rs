@@ -438,6 +438,16 @@ impl Report {
                 {
                     "off"
                 }
+                adlc_evidence::StepResult::NotRun { .. }
+                    if statement.predicate.step == "mutation" && latest_mutation == Some(index) =>
+                {
+                    "incomplete"
+                }
+                adlc_evidence::StepResult::NotRun { .. }
+                    if statement.predicate.step == "mutation" =>
+                {
+                    "incomplete in an earlier attempt"
+                }
                 adlc_evidence::StepResult::NotRun { .. } => "not run",
             };
             report.steps.push((statement.predicate.step, result.into()));

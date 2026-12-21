@@ -308,6 +308,22 @@ fn done_reply_budget(step: &str, commands: Duration, closes_run: bool) -> Option
 }
 
 impl Engine {
+    /// Bind a pending mutation skip to the current commit tree and step position.
+    fn pending_mutation_skip(
+        st: &RunState,
+        repo: &Repo,
+        reason: &str,
+    ) -> Result<state::PendingMutationSkip, Refusal> {
+        let subject = adlc_evidence::subject(&repo.top, "HEAD", None)
+            .map_err(|error| Refusal::new("evidence", error.message, error.next))?;
+        Ok(state::PendingMutationSkip {
+            position: st.open,
+            tree: subject.git_tree,
+            reason: adlc_review::scrub::evidence_text(reason.trim()),
+            question: None,
+        })
+    }
+
     /// Construct an engine without personal state: it reads no personal settings and writes
     /// no repository list. Person-facing callers opt in with resolved paths.
     pub fn new(cwd: PathBuf, table: StepTable) -> Self {
@@ -1224,6 +1240,31 @@ impl Engine {
         message: String,
         next: String,
     ) -> Refusal {
+        self.flail_with_source(st, repo, (step, code, false), message, next)
+    }
+
+    /// A refusal returned by the step's own check, after the outer guards passed.
+    fn flail_from_check(
+        &self,
+        st: &mut RunState,
+        repo: &Repo,
+        step: &str,
+        code: &'static str,
+        message: String,
+        next: String,
+    ) -> Refusal {
+        self.flail_with_source(st, repo, (step, code, true), message, next)
+    }
+
+    fn flail_with_source(
+        &self,
+        st: &mut RunState,
+        repo: &Repo,
+        source: (&str, &'static str, bool),
+        message: String,
+        next: String,
+    ) -> Refusal {
+        let (step, code, from_check) = source;
         if next == crate::tool_ignore::NEXT
             && let Some(text) =
                 crate::tool_ignore::question_text(&state::run_dir(&repo.common_dir, &st.run), step)
@@ -1387,63 +1428,194 @@ impl Engine {
                         "Make the run folder writable, then call done again.",
                     );
                 }
-                format!("{next} {}", Self::auto_retry_note(step))
+                let note = if step == "mutation" && self.table.signal_driven() && from_check {
+                    format!(
+                        "The core gave you {FLAIL_LIMIT} more tries at step `mutation`. If they also fail, it checks whether the run can continue without a mutation pass."
+                    )
+                } else {
+                    Self::auto_retry_note(step)
+                };
+                format!("{next} {note}")
             }
             Counted::Handover(id, text) => {
-                if step == "build" && !next.ends_with(crate::statements::OUT_OF_SCOPE_NEXT) {
-                    st.counted_refusal = Some(state::CountedRefusal {
-                        step: step.into(),
-                        message: message.clone(),
-                        next: next.clone(),
-                        fingerprint: facts.tree.clone(),
-                        facts: Some(facts.clone()),
-                    });
-                    let git_ctx = crate::repeat_failure::context(repo, &run_dir, st, step);
-                    let with_ctx = if git_ctx.is_empty() {
-                        text
-                    } else if let Some((head, tail)) = text.split_once("\nReply with one choice:") {
-                        format!("{head}\n\n{git_ctx}\n\nReply with one choice:{tail}")
-                    } else {
-                        format!("{text}\n\n{git_ctx}")
-                    };
-                    let decorated = crate::test_report::decorate_build_handover(
-                        repo,
-                        st,
-                        with_ctx,
-                        &facts,
-                        can_continue_build,
-                        true,
-                        true,
-                    );
-                    let (id, text) = Self::open_handover_recommended(
-                        st,
-                        step,
-                        decorated.text,
-                        decorated.options,
-                        decorated.recommended,
-                    );
-                    Self::handover_next(st, &id, &text)
+                let deferred = if from_check {
+                    self.defer_fresh_mutation_blocker(st, repo, step, code, &id)
                 } else {
-                    Self::handover_next(st, &id, &text)
+                    Ok(false)
+                };
+                match deferred {
+                    Ok(true) if st.waiting_for == WaitingFor::Agent => "Mutation could not complete. Call done to run its safety and preflight checks. If those checks pass, the run records mutation as not run; the gate remains red until waived.".into(),
+                    Ok(true) => "Call next to see the remaining owner questions. After they are resolved, call done for the mutation safety and preflight checks.".into(),
+                    Ok(false) if step == "build" && !next.ends_with(crate::statements::OUT_OF_SCOPE_NEXT) => {
+                        st.counted_refusal = Some(state::CountedRefusal {
+                            step: step.into(),
+                            message: message.clone(),
+                            next: next.clone(),
+                            fingerprint: facts.tree.clone(),
+                            facts: Some(facts.clone()),
+                        });
+                        let git_ctx = crate::repeat_failure::context(repo, &run_dir, st, step);
+                        let with_ctx = if git_ctx.is_empty() {
+                            text
+                        } else if let Some((head, tail)) = text.split_once("\nReply with one choice:") {
+                            format!("{head}\n\n{git_ctx}\n\nReply with one choice:{tail}")
+                        } else {
+                            format!("{text}\n\n{git_ctx}")
+                        };
+                        let decorated = crate::test_report::decorate_build_handover(
+                            repo,
+                            st,
+                            with_ctx,
+                            &facts,
+                            can_continue_build,
+                            true,
+                            true,
+                        );
+                        let (id, text) = Self::open_handover_recommended(
+                            st,
+                            step,
+                            decorated.text,
+                            decorated.options,
+                            decorated.recommended,
+                        );
+                        Self::handover_next(st, &id, &text)
+                    }
+                    Ok(false) => Self::handover_next(st, &id, &text),
+                    Err(refusal) => return refusal,
                 }
             }
             Counted::Unresolved => {
-                match crate::unresolved::end(repo, st, step, code, &message, &facts) {
-                    Ok(report) => Self::unresolved_next(st, &report),
-                    Err(error) => {
-                        if let Some(before) = before {
-                            *st = before;
+                // A recognized mutation-check blocker goes to guarded preflight before the
+                // unresolved-stop path. Other failures keep the normal stop behavior.
+                let deferred = if from_check {
+                    self.defer_unresolved_mutation_blocker(st, repo, step, code)
+                } else {
+                    Ok(false)
+                };
+                match deferred {
+                    Ok(true) if st.waiting_for == WaitingFor::Agent => "Mutation could not complete. Call done to run its safety and preflight checks. If those checks pass, the run records mutation as not run; the gate remains red until waived.".into(),
+                    Ok(true) => "Call next to see the remaining owner questions. After they are resolved, call done for the mutation safety and preflight checks.".into(),
+                    Err(refusal) => return refusal,
+                    Ok(false) => match crate::unresolved::end(repo, st, step, code, &message, &facts) {
+                        Ok(report) => Self::unresolved_next(st, &report),
+                        Err(error) => {
+                            if let Some(before) = before {
+                                *st = before;
+                            }
+                            return Refusal::new(
+                                "state-io",
+                                format!("Cannot record the end of the run in the run log: {error}."),
+                                "Make the run folder writable, then call done again.",
+                            );
                         }
-                        return Refusal::new(
-                            "state-io",
-                            format!("Cannot record the end of the run in the run log: {error}."),
-                            "Make the run folder writable, then call done again.",
-                        );
-                    }
+                    },
                 }
             }
         };
         Refusal::new(code, message, next)
+    }
+
+    /// Replace a newly generated, recognized mutation blocker with a tree-bound preflight.
+    /// A safety refusal or an already pending preflight keeps its normal handover.
+    fn defer_fresh_mutation_blocker(
+        &self,
+        st: &mut RunState,
+        repo: &Repo,
+        step: &str,
+        code: &str,
+        id: &str,
+    ) -> Result<bool, Refusal> {
+        if !self.mutation_blocker_allowed(st, step, code) {
+            return Ok(false);
+        }
+        let Some(index) = st.questions.iter().position(|question| {
+            question.id == id && dispatch::saved_mutation_blocker(st, question)
+        }) else {
+            return Ok(false);
+        };
+        let reason = dispatch::saved_mutation_reason(&st.questions[index]).ok_or_else(|| {
+            Refusal::new(
+                "mutation-skip-evidence",
+                "The mutation handover has no clear blocker reason.",
+                "Keep the handover and resolve it, or report the blocker again.",
+            )
+        })?;
+        let pending = Self::pending_mutation_skip(st, repo, &reason)?;
+        st.questions.remove(index);
+        st.pending_mutation_skip = Some(pending);
+        st.flail.remove(step);
+        st.nudges.remove(step);
+        st.waits.remove(step);
+        st.counted_refusal = None;
+        if st.questions.is_empty() {
+            st.waiting_for = WaitingFor::Agent;
+        }
+        Ok(true)
+    }
+
+    /// Only mutation-check blockers can bypass the unresolved stop. Integrity and owner-fix
+    /// refusals still follow the normal stop or handover path.
+    fn mutation_blocker_allowed(&self, st: &RunState, step: &str, code: &str) -> bool {
+        step == "mutation"
+            && code == "not-ready"
+            && self.table.signal_driven()
+            && st.pending_mutation_skip.is_none()
+            && !["code-changed", "tests-changed", "mutation-evidence-changed"]
+                .iter()
+                .any(|cause| adlc_packs::trace::noted(cause))
+    }
+
+    /// `Unresolved` has saved the final refusal but has not stopped the run yet. Reconstruct
+    /// the same handover text only to classify it; never open a question for the owner.
+    fn defer_unresolved_mutation_blocker(
+        &self,
+        st: &mut RunState,
+        repo: &Repo,
+        step: &str,
+        code: &str,
+    ) -> Result<bool, Refusal> {
+        if !self.mutation_blocker_allowed(st, step, code) {
+            return Ok(false);
+        }
+        let Some(failure) = st
+            .counted_refusal
+            .as_ref()
+            .filter(|failure| failure.step == step)
+        else {
+            return Ok(false);
+        };
+        let Some(facts) = failure.facts.as_ref() else {
+            return Ok(false);
+        };
+        let question = Question {
+            id: format!("{HANDOVER_PREFIX}{step}"),
+            text: handover::question(
+                &handover::tries_sentence(step, facts.cause.as_deref(), FLAIL_LIMIT),
+                &failure.message,
+                facts,
+                &format!("give the agent {FLAIL_LIMIT} more tries."),
+            ),
+            options: vec!["retry".into(), "stop".into()],
+            ..Default::default()
+        };
+        if !dispatch::saved_mutation_blocker(st, &question) {
+            return Ok(false);
+        }
+        let Some(reason) = dispatch::saved_mutation_reason(&question) else {
+            return Ok(false);
+        };
+        let pending = Self::pending_mutation_skip(st, repo, &reason)?;
+        st.pending_mutation_skip = Some(pending);
+        st.flail.remove(step);
+        st.nudges.remove(step);
+        st.waits.remove(step);
+        st.counted_refusal = None;
+        st.waiting_for = if st.questions.is_empty() {
+            WaitingFor::Agent
+        } else {
+            WaitingFor::Owner
+        };
+        Ok(true)
     }
 
     /// What the agent reads after the core ended the run at an unresolved failure. A builder or
@@ -1942,6 +2114,22 @@ impl Engine {
             if let Some(tries) = counted.flail.get(step) {
                 st.flail.insert(step.to_string(), *tries);
             }
+            return;
+        }
+        // A refused request may have replaced an exhausted mutation handover with a pending
+        // preflight. Keep that decision across rollback, but never carry it to another step.
+        if step == "mutation"
+            && counted.open == st.open
+            && let Some(pending) = counted.pending_mutation_skip.as_ref()
+            && pending.position == st.open
+            && pending.question.is_none()
+            && st.pending_mutation_skip.is_none()
+        {
+            st.pending_mutation_skip = Some(pending.clone());
+            st.flail.remove(step);
+            st.nudges.remove(step);
+            st.waits.remove(step);
+            st.counted_refusal = None;
             return;
         }
         let raised = |before: &BTreeMap<String, u32>, after: &BTreeMap<String, u32>| {
@@ -2500,7 +2688,22 @@ impl Engine {
         if crate::test_command::is_legacy_handover(&question) && choice == "retry" {
             st.test_command_recovery = true;
         }
+        // A different safety handover can temporarily occupy this id while the original
+        // saved question is held by the pending skip. Show the original after it is answered.
+        let held_mutation_question = (id == "handover-mutation")
+            .then(|| st.pending_mutation_skip.as_ref()?.question.as_ref())
+            .flatten()
+            .filter(|held| *held != &question)
+            .cloned();
         st.questions.remove(index);
+        if id == "handover-mutation"
+            && st
+                .pending_mutation_skip
+                .as_ref()
+                .is_some_and(|pending| pending.question.as_ref() == Some(&question))
+        {
+            st.pending_mutation_skip = None;
+        }
         crate::retroactive::planning_read::answer(repo, st, id, text)?;
         // The owner's `retry` keeps the failure that it answers, so a repeat of it on the same
         // checkout and base asks the owner at once (contract §7.2, "Rules for `done`: a repeat
@@ -2612,6 +2815,13 @@ impl Engine {
             st.questions.clear();
         }
         if let Some(question) = issue_retry {
+            st.questions.push(question);
+            st.waiting_for = WaitingFor::Owner;
+        }
+        if st.status == RunStatus::Open
+            && let Some(question) = held_mutation_question
+            && !st.questions.iter().any(|open| open.id == question.id)
+        {
             st.questions.push(question);
             st.waiting_for = WaitingFor::Owner;
         }
@@ -4613,6 +4823,24 @@ mod tests {
                 assert!(block.lines().count() as u64 <= most, "{id}: {block}");
             }
         }
+        for (text, expected) in [
+            (
+                "Mutation paused so you can decide.\n\n- Mutation paused before running 5 pending mutants. Estimated time: 10 min.\n\nReply with one choice:\n- `retry`\n- `continue`",
+                "Mutation paused before running 5 pending mutants",
+            ),
+            ("Mutation paused.", "Mutation paused before completion."),
+        ] {
+            let question = state::Question {
+                id: "handover-mutation".into(),
+                text: text.into(),
+                options: vec!["retry".into(), "continue".into()],
+                ..Default::default()
+            };
+            assert_eq!(
+                dispatch::saved_runaway_reason(&question).as_deref(),
+                Some(expected)
+            );
+        }
     }
 
     fn build_fails_before_the_change(_: &CheckCtx) -> Outcome {
@@ -4779,6 +5007,108 @@ mod tests {
             st.counted_refusal.map(|refusal| refusal.step),
             Some("custom".to_string())
         );
+
+        // A freshly deferred mutation handover survives a refused request's rollback.
+        let mut before = original.clone();
+        before.flail.insert("mutation".into(), FLAIL_LIMIT - 1);
+        before.questions.push(state::Question {
+            id: "other-question".into(),
+            text: "Synthetic unrelated question?".into(),
+            options: vec!["yes".into(), "no".into()],
+            ..Default::default()
+        });
+        before.waiting_for = WaitingFor::Owner;
+        let mut counted = before.clone();
+        counted.flail.remove("mutation");
+        counted.pending_mutation_skip = Some(state::PendingMutationSkip {
+            position: counted.open,
+            tree: "synthetic-tree".into(),
+            reason: "Synthetic blocker.".into(),
+            question: None,
+        });
+        Engine::keep_counted_tries(&mut before, counted.clone(), Some("mutation"));
+        assert_eq!(before.pending_mutation_skip, counted.pending_mutation_skip);
+        assert!(!before.flail.contains_key("mutation"));
+        assert_eq!(before.waiting_for, WaitingFor::Owner);
+        assert!(
+            before
+                .questions
+                .iter()
+                .any(|question| question.id == "other-question")
+        );
+        let mut later = original.clone();
+        later.open += 1;
+        Engine::keep_counted_tries(&mut later, counted, Some("mutation"));
+        assert!(later.pending_mutation_skip.is_none());
+
+        // Identical text from an outer guard must not become a mutation skip.
+        crate::testutil::git(
+            &top,
+            &[
+                "commit",
+                "--quiet",
+                "--allow-empty",
+                "--no-gpg-sign",
+                "-m",
+                "Synthetic base",
+            ],
+        )
+        .unwrap();
+        let engine = Engine::new(top.to_path_buf(), crate::steps::builtin());
+        for (from_check, hard_cause) in [
+            (false, None),
+            (true, None),
+            (true, Some("code-changed")),
+            (true, Some("tests-changed")),
+        ] {
+            let mut current = original.clone();
+            current.flail.insert("mutation".into(), FLAIL_LIMIT - 1);
+            current.auto_retried.insert("mutation".into());
+            let refuse = if from_check {
+                Engine::flail_from_check
+            } else {
+                Engine::flail
+            };
+            let (result, _) = adlc_packs::trace::recording(|| {
+                if let Some(cause) = hard_cause {
+                    // Even when lint is the first displayed cause, a source-integrity
+                    // failure must not become a mutation skip.
+                    adlc_packs::trace::cause("lint-failed");
+                    adlc_packs::trace::cause(cause);
+                }
+                refuse(
+                    &engine,
+                    &mut current,
+                    &repo,
+                    "mutation",
+                    "not-ready",
+                    "Surviving mutants: synthetic blocker.".into(),
+                    "Fix the problem.".into(),
+                )
+            });
+            let deferred = from_check && hard_cause.is_none();
+            assert_eq!(
+                current.pending_mutation_skip.is_some(),
+                deferred,
+                "{result:?}"
+            );
+            assert!(
+                !current
+                    .questions
+                    .iter()
+                    .any(|q| q.id == "handover-mutation"),
+                "{result:?}"
+            );
+            assert_eq!(
+                current.status,
+                if deferred {
+                    RunStatus::Open
+                } else {
+                    RunStatus::Stopped
+                },
+                "{result:?}"
+            );
+        }
     }
 
     /// A check command group that a killed core left in the run folder.

@@ -324,6 +324,36 @@ pub(crate) fn mutation_tool_error_superseded(top: &Path, run: &str) -> bool {
     })
 }
 
+/// The reason for the latest ordinary not-run mutation after the current base boundary.
+pub(crate) fn current_mutation_incomplete(top: &Path, run: &str) -> Option<String> {
+    let entries = adlc_evidence::checked_chain(top, run).ok()?;
+    let statements: Vec<Statement> = entries
+        .iter()
+        .map(|(_, bytes)| serde_json::from_slice(bytes).ok())
+        .collect::<Option<_>>()?;
+    let start = adlc_evidence::after_base_move(
+        statements
+            .iter()
+            .map(|statement| statement.predicate.step.as_str()),
+    );
+    let statement = statements[start..]
+        .iter()
+        .rev()
+        .find(|statement| statement.predicate.step == "mutation")?;
+    if statement.predicate.evidence.iter().any(|entry| {
+        matches!(
+            entry.name.as_str(),
+            adlc_evidence::MUTATION_OFF_EVIDENCE | adlc_evidence::MUTATION_TOOL_ERROR_EVIDENCE
+        )
+    }) {
+        return None;
+    }
+    match &statement.predicate.result {
+        StepResult::NotRun { reason } => Some(reason.clone()),
+        _ => None,
+    }
+}
+
 /// Whether the latest mutation after the current base boundary is not-run.
 pub(crate) fn current_mutation_not_run(top: &Path, run: &str) -> bool {
     adlc_evidence::checked_chain(top, run).is_ok_and(|entries| {
@@ -1706,6 +1736,33 @@ pub(crate) fn record_mutation_tool_error(
     )
 }
 
+/// Record an incomplete mutation without claiming a pass or special waiver evidence.
+pub(crate) fn record_mutation_incomplete(
+    repo: &Repo,
+    st: &RunState,
+    table: &StepTable,
+    proof: Option<&CleanHead<'_>>,
+    mode: Option<&crate::eval::EvalMode>,
+    reason: &str,
+) -> Result<Recorded, Refusal> {
+    if reason.trim().is_empty() {
+        return Err(Refusal::new(
+            "evidence",
+            "An incomplete mutation needs a reason.",
+            "Give the reason mutation did not complete, then retry done.",
+        ));
+    }
+    record_inner(
+        repo,
+        st,
+        "mutation",
+        table,
+        proof,
+        mode,
+        MutationRecord::Incomplete(reason),
+    )
+}
+
 /// Record a `fail` statement of `build` or `mutation` whose check failed only in tests that
 /// fail the same way on the run base (contract §6, "Tests that fail the same way on the run
 /// base"). The check's record must name the step and the checked tree.
@@ -1746,6 +1803,7 @@ enum MutationRecord<'a> {
     None,
     Totals(&'a Value),
     ToolError(&'a adlc_evidence::MutationToolError),
+    Incomplete(&'a str),
     OnBase,
     Continued(&'a adlc_evidence::ContinuedFailure),
 }
@@ -1764,12 +1822,13 @@ fn record_inner(
         MutationRecord::Continued(record) => Some(record),
         _ => None,
     };
-    let (mutation, tool_error) = match mutation {
+    let (mutation, tool_error, incomplete) = match mutation {
         MutationRecord::None | MutationRecord::OnBase | MutationRecord::Continued(_) => {
-            (None, None)
+            (None, None, None)
         }
-        MutationRecord::Totals(totals) => (Some(totals), None),
-        MutationRecord::ToolError(error) => (None, Some(error)),
+        MutationRecord::Totals(totals) => (Some(totals), None, None),
+        MutationRecord::ToolError(error) => (None, Some(error), None),
+        MutationRecord::Incomplete(reason) => (None, None, Some(reason)),
     };
     if !checked(step) {
         return Ok(Recorded::default());
@@ -1926,6 +1985,11 @@ fn record_inner(
             reason: error.reason.clone(),
         };
     }
+    if let Some(reason) = incomplete {
+        result = StepResult::NotRun {
+            reason: reason.into(),
+        };
+    }
     // The check failed, only in tests that fail the same way on the run base. The statement
     // records the failure; it never passes.
     let on_base = if on_base {
@@ -2015,6 +2079,11 @@ fn record_inner(
         notices.push(format!(
             "Mutation did not complete: {} The run continues without a mutation pass.",
             error.reason
+        ));
+    }
+    if let Some(reason) = incomplete {
+        notices.push(format!(
+            "Mutation did not complete: {reason} The run continues without a mutation pass."
         ));
     }
     // Changed code without mutants passed; tell the person which files.
@@ -2859,8 +2928,10 @@ mod tests {
         let record = |receipt: &MutationToolError| {
             super::record_mutation_tool_error(&repo, &st, &table, Some(&proof), None, receipt)
         };
+        assert_eq!(super::current_mutation_incomplete(&top, run), None);
         let first = record(&receipt).expect("valid receipt");
         assert!(first.notice.unwrap().contains("did not complete"));
+        assert_eq!(super::current_mutation_incomplete(&top, run), None);
         let chain = adlc_evidence::read_chain(&top, run).unwrap();
         assert_eq!(chain.len(), 1, "valid receipt");
         assert_statement(&top, run, &chain[0].1, &receipt);
@@ -2979,6 +3050,223 @@ mod tests {
                 );
             }
         }
+
+        let dir = crate::state::run_dir(&repo.common_dir, run);
+        std::fs::create_dir_all(dir.join("mutation")).unwrap();
+        for (file, contents) in [
+            ("mutation/result.json", "prior mutation results"),
+            ("mutation/explained.json", "prior explained results"),
+        ] {
+            std::fs::write(dir.join(file), contents).unwrap();
+        }
+        for (name, reason, added) in [
+            ("blocked", "The mutation check is blocked.", true),
+            ("retry", "The mutation check is blocked.", false),
+            ("changed reason", "The mutation check timed out.", true),
+        ] {
+            let before = adlc_evidence::read_chain(&top, run).unwrap();
+            let recorded =
+                super::record_mutation_incomplete(&repo, &st, &table, Some(&proof), None, reason)
+                    .unwrap();
+            assert!(recorded.notice.unwrap().contains(reason), "{name}");
+            let after = adlc_evidence::read_chain(&top, run).unwrap();
+            assert_eq!(after.len(), before.len() + usize::from(added), "{name}");
+            assert_eq!(&after[..before.len()], before, "{name}");
+            let statement: Statement = serde_json::from_slice(&after.last().unwrap().1).unwrap();
+            assert_eq!(statement.predicate.step, "mutation", "{name}");
+            assert_eq!(
+                statement.predicate.result,
+                StepResult::NotRun {
+                    reason: reason.into()
+                },
+                "{name}"
+            );
+            assert!(statement.predicate.evidence.is_empty(), "{name}");
+            assert_eq!(
+                super::current_mutation_incomplete(&top, run).as_deref(),
+                Some(reason),
+                "{name}"
+            );
+            let target = adlc_evidence::waiver_target(&top, run, "mutation")
+                .unwrap()
+                .expect("ordinary not-run can require a waiver");
+            assert_eq!(target.reason, reason, "{name}");
+            assert!(target.existing.is_none(), "{name}");
+            adlc_evidence::check_chain(&top, run, &adlc_evidence::Verify::Unsigned).unwrap();
+        }
+        let before = adlc_evidence::read_chain(&top, run).unwrap();
+        for reason in ["", "  \n "] {
+            let refusal = match super::record_mutation_incomplete(
+                &repo,
+                &st,
+                &table,
+                Some(&proof),
+                None,
+                reason,
+            ) {
+                Err(refusal) => refusal,
+                Ok(_) => panic!("an empty reason must be refused"),
+            };
+            assert_eq!(refusal.code, "evidence");
+            assert_eq!(adlc_evidence::read_chain(&top, run).unwrap(), before);
+        }
+        std::fs::write(top.join("base.txt"), "dirty\n").unwrap();
+        let refusal = match super::record_mutation_incomplete(
+            &repo,
+            &st,
+            &table,
+            None,
+            None,
+            "The mutation check is blocked.",
+        ) {
+            Err(refusal) => refusal,
+            Ok(_) => panic!("a dirty tree must be refused"),
+        };
+        assert_eq!(refusal.code, "uncommitted-changes");
+        assert_eq!(adlc_evidence::read_chain(&top, run).unwrap(), before);
+        for (file, contents) in [
+            ("mutation/result.json", "prior mutation results"),
+            ("mutation/explained.json", "prior explained results"),
+        ] {
+            assert_eq!(std::fs::read_to_string(dir.join(file)).unwrap(), contents);
+        }
+        crate::testutil::git(&top, &["restore", "base.txt"]).unwrap();
+        crate::testutil::git(
+            &top,
+            &[
+                "commit",
+                "--quiet",
+                "--allow-empty",
+                "--no-gpg-sign",
+                "-m",
+                "Later commit",
+            ],
+        )
+        .unwrap();
+        let refusal = match super::record_mutation_incomplete(
+            &repo,
+            &st,
+            &table,
+            Some(&proof),
+            None,
+            "The mutation check is blocked.",
+        ) {
+            Err(refusal) => refusal,
+            Ok(_) => panic!("a stale clean-head proof must be refused"),
+        };
+        assert_eq!(refusal.code, "uncommitted-changes");
+        assert_eq!(adlc_evidence::read_chain(&top, run).unwrap(), before);
+
+        let proof = super::clean_head(&repo, "mutation").unwrap();
+        let reason = "Mutation remains blocked.";
+        for (name, step, result, expected) in [
+            ("another step", "build", StepResult::Pass, Some(reason)),
+            ("passed mutation", "mutation", StepResult::Pass, None),
+            ("failed mutation", "mutation", StepResult::Fail, None),
+        ] {
+            super::record_mutation_incomplete(&repo, &st, &table, Some(&proof), None, reason)
+                .unwrap();
+            let chain = adlc_evidence::read_chain(&top, run).unwrap();
+            let mut statement: Statement =
+                serde_json::from_slice(&chain.last().unwrap().1).unwrap();
+            statement.predicate.step = step.into();
+            statement.predicate.result = result;
+            adlc_evidence::append_local(&top, run, statement, &adlc_evidence::Signer::Unsigned)
+                .unwrap();
+            assert_eq!(
+                super::current_mutation_incomplete(&top, run).as_deref(),
+                expected,
+                "{name}"
+            );
+        }
+        super::record_mutation_incomplete(&repo, &st, &table, Some(&proof), None, reason).unwrap();
+        super::record_mutation_tool_error(&repo, &st, &table, Some(&proof), None, &receipt)
+            .unwrap();
+        assert!(super::current_mutation_tool_error(&top, run).is_some());
+        assert_eq!(super::current_mutation_incomplete(&top, run), None);
+
+        super::record_mutation_incomplete(&repo, &st, &table, Some(&proof), None, reason).unwrap();
+        let mut off_st = st.clone();
+        off_st.mutation_mode = Some(crate::state::MutationChoice::new(
+            adlc_packs::config::MutationMode::Off,
+            "run",
+        ));
+        super::record(
+            &repo,
+            &off_st,
+            "mutation",
+            &table,
+            Some(&proof),
+            None,
+            Some(&json!({"off":"run","preview":{"mutants":1,"files":1}})),
+        )
+        .unwrap();
+        assert!(super::current_mutation_off(&top, run).is_some());
+        assert_eq!(super::current_mutation_incomplete(&top, run), None);
+
+        // Even an unreadable special record is not reported as an ordinary incomplete result.
+        for (name, reason) in [
+            (
+                adlc_evidence::MUTATION_OFF_EVIDENCE,
+                adlc_evidence::MUTATION_OFF_REASON,
+            ),
+            (MUTATION_TOOL_ERROR_EVIDENCE, MUTATION_TOOL_ERROR_REASON),
+        ] {
+            let chain = adlc_evidence::read_chain(&top, run).unwrap();
+            let mut statement: Statement =
+                serde_json::from_slice(&chain.last().unwrap().1).unwrap();
+            statement.predicate.result = StepResult::NotRun {
+                reason: reason.into(),
+            };
+            statement.predicate.evidence =
+                vec![super::structured_evidence(&top, run, name, b"{}").unwrap()];
+            adlc_evidence::append_local(&top, run, statement, &adlc_evidence::Signer::Unsigned)
+                .unwrap();
+            assert_eq!(
+                super::current_mutation_incomplete(&top, run),
+                None,
+                "{name}"
+            );
+        }
+
+        super::record_mutation_incomplete(&repo, &st, &table, Some(&proof), None, reason).unwrap();
+        let chain = adlc_evidence::read_chain(&top, run).unwrap();
+        let mut statement: Statement = serde_json::from_slice(&chain.last().unwrap().1).unwrap();
+        statement.predicate.step = "plan-approval".into();
+        statement.predicate.result = StepResult::Pass;
+        adlc_evidence::append_person_local(
+            &top,
+            run,
+            statement.clone(),
+            &adlc_evidence::Signer::Unsigned,
+            adlc_evidence::ApprovalSource::Terminal,
+        )
+        .unwrap();
+        statement.predicate.step = adlc_evidence::BASE_MOVE_STEP.into();
+        statement.predicate.evidence = vec![
+            super::structured_evidence(&top, run, adlc_evidence::BASE_MOVE_EVIDENCE, b"{}")
+                .unwrap(),
+        ];
+        adlc_evidence::append_base_move(&top, run, statement, &adlc_evidence::Signer::Unsigned)
+            .unwrap();
+        assert_eq!(
+            super::current_mutation_incomplete(&top, run),
+            None,
+            "base boundary"
+        );
+        super::record_mutation_incomplete(&repo, &st, &table, Some(&proof), None, reason).unwrap();
+        assert_eq!(
+            super::current_mutation_incomplete(&top, run).as_deref(),
+            Some(reason)
+        );
+
+        let reference = format!("refs/adlc/cert/{run}");
+        crate::testutil::git(&top, &["update-ref", &reference, "HEAD"]).unwrap();
+        assert_eq!(
+            super::current_mutation_incomplete(&top, run),
+            None,
+            "corrupt chain"
+        );
     }
 
     fn usage_scrub_case(case: &str, secret: &str) {

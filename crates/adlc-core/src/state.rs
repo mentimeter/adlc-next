@@ -440,6 +440,16 @@ pub struct ShownQuestion {
     pub hash: String,
 }
 
+/// A mutation blocker awaiting the normal guards and off-mode preflight.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct PendingMutationSkip {
+    pub position: usize,
+    pub tree: String,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<Question>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunState {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -586,6 +596,13 @@ pub struct RunState {
     /// Last counted refusal, until another `done` or handover.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub counted_refusal: Option<CountedRefusal>,
+    /// A blocker to record only after mutation's preflight on the same step and tree.
+    #[serde(
+        default,
+        rename = "pendingMutationSkip",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) pending_mutation_skip: Option<PendingMutationSkip>,
     /// The failure that the owner's last `retry` answered, until the step passes (contract §7.2,
     /// "Rules for `done`: a repeat after a retry").
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2269,6 +2286,7 @@ pub(crate) mod tests {
             recommended_frozen: false,
             waits: BTreeMap::new(),
             counted_refusal: None,
+            pending_mutation_skip: None,
             retried: None,
             build_fix_scope: None,
             planning_dirty: None,
@@ -2833,6 +2851,24 @@ pub(crate) mod tests {
         changed.open = 2;
         save_atomic(&dir, &changed).unwrap();
         assert_eq!(load(&common, &state.run).unwrap(), changed);
+        for question in [
+            None,
+            Some(Question {
+                id: "handover-mutation".into(),
+                text: "Synthetic blocker.".into(),
+                options: vec!["retry".into(), "stop".into()],
+                ..Default::default()
+            }),
+        ] {
+            changed.pending_mutation_skip = Some(PendingMutationSkip {
+                position: 2,
+                tree: "synthetic-tree".into(),
+                reason: "Synthetic blocker.".into(),
+                question,
+            });
+            save_atomic(&dir, &changed).unwrap();
+            assert_eq!(load(&common, &state.run).unwrap(), changed);
+        }
         let names: Vec<String> = std::fs::read_dir(&dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())

@@ -425,6 +425,188 @@ fn missing(_: usize) -> Read {
     Read::Missing(MISSING)
 }
 
+/// A skip preflight keeps the prior result and explanations on both success and refusal.
+pub(super) fn skip_preflight_rows() {
+    for (name, make, edit, passes) in [
+        (
+            "no result",
+            unmatched as fn() -> Scenario,
+            nothing as fn(&Scenario),
+            true,
+        ),
+        ("valid result", passed_without_mutants, nothing, true),
+        (
+            "valid explanations",
+            || passed_on_explanations(|_| {}),
+            nothing,
+            true,
+        ),
+        (
+            "explained and pending",
+            explained_and_pending,
+            nothing,
+            true,
+        ),
+        ("invalid result", invalid_saved_result, nothing, false),
+        (
+            "malformed result",
+            passed_without_mutants,
+            |scenario| {
+                let path = scenario.state.join("mutation/result.json");
+                let mut result: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                result["key"] = Value::Null;
+                fs::write(path, result.to_string()).unwrap();
+            },
+            false,
+        ),
+        (
+            "unexplained survivors",
+            unexplained_survivors,
+            nothing,
+            false,
+        ),
+        (
+            "mismatched explanations",
+            listed_survivor_pending_again,
+            nothing,
+            false,
+        ),
+        (
+            "orphan explanations",
+            unmatched,
+            |scenario| {
+                fs::create_dir_all(scenario.state.join("mutation")).unwrap();
+                fs::write(explained_file(scenario), "[]").unwrap();
+            },
+            false,
+        ),
+        #[cfg(unix)]
+        (
+            "symlink result",
+            passed_without_mutants,
+            |scenario| {
+                let state = scenario.state.join("mutation");
+                fs::remove_file(state.join("result.json")).unwrap();
+                std::os::unix::fs::symlink(state.join("summary.json"), state.join("result.json"))
+                    .unwrap();
+            },
+            false,
+        ),
+        (
+            "orphan restore backup",
+            passed_without_mutants,
+            |scenario| {
+                fs::write(
+                    scenario.state.join("mutation/restore.bin"),
+                    "synthetic backup",
+                )
+                .unwrap();
+            },
+            false,
+        ),
+        #[cfg(unix)]
+        (
+            "symlink restore journal",
+            passed_without_mutants,
+            |scenario| {
+                std::os::unix::fs::symlink(
+                    "missing-synthetic-journal",
+                    scenario.state.join("mutation/restore.json"),
+                )
+                .unwrap();
+            },
+            false,
+        ),
+        (
+            "ordinary not-run",
+            passed_without_mutants,
+            |scenario| {
+                let path = scenario.state.join("mutation/result.json");
+                let mut result: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                result["skipped"].as_array_mut().unwrap().push(json!({
+                "file":"tests/helper.rs","reason":"test file that code uses","usedBy":"src/lib.rs"
+            }));
+                fs::write(path, result.to_string()).unwrap();
+            },
+            false,
+        ),
+        (
+            "changed test",
+            passed_without_mutants,
+            |scenario| {
+                fs::write(
+                    scenario.scratch.path.join("tests/new.rs"),
+                    "// Changed synthetic test.\n",
+                )
+                .unwrap();
+            },
+            false,
+        ),
+        (
+            "changed source",
+            passed_without_mutants,
+            |scenario| {
+                fs::write(
+                    scenario.scratch.path.join("src/lib.rs"),
+                    "// Changed synthetic source.\n",
+                )
+                .unwrap();
+            },
+            false,
+        ),
+    ] {
+        let scenario = make();
+        edit(&scenario);
+        let state = scenario.state.join("mutation");
+        let files = [
+            "result.json",
+            "explained.json",
+            "totals.json",
+            "summary.json",
+            "preview.json",
+            "restore.json",
+            "restore.bin",
+        ];
+        let before: Vec<_> = files
+            .iter()
+            .map(|name| fs::read(state.join(name)).ok())
+            .collect();
+        let source = changes::snapshot(&scenario.scratch.path, &scenario.state).unwrap();
+        let actual = crate::mutation::check_skip_preflight(&scenario.ctx());
+        assert_eq!(actual.is_ok(), passes, "{name}: {actual:?}");
+        if name == "changed test" {
+            assert!(
+                matches!(&actual, Err(Verdict::NotReady { message, .. }) if message.contains("cannot be protected")),
+                "{actual:?}"
+            );
+        }
+        let after: Vec<_> = files
+            .iter()
+            .map(|name| fs::read(state.join(name)).ok())
+            .collect();
+        assert_eq!(after, before, "{name}: mutation records changed");
+        #[cfg(unix)]
+        if matches!(name, "symlink result" | "symlink restore journal") {
+            let file = if name == "symlink result" {
+                "result.json"
+            } else {
+                "restore.json"
+            };
+            assert!(
+                fs::symlink_metadata(state.join(file))
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
+        }
+        assert_eq!(
+            changes::snapshot(&scenario.scratch.path, &scenario.state).unwrap(),
+            source,
+            "{name}: checkout changed"
+        );
+    }
+}
+
 const ASSET: MutationToolErrorStage = MutationToolErrorStage::PackAsset;
 const LOAD: MutationToolErrorStage = MutationToolErrorStage::MutatorLoad;
 

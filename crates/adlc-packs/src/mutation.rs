@@ -216,6 +216,24 @@ pub use tool_error::MutationOutcome;
 pub(crate) mod workspace;
 pub use switched::verdict_reply as switch_verdict_reply;
 
+thread_local! {
+    // Standalone callers retain the checked pause; the engine scopes this to its step table.
+    static VALIDATE_RUNAWAY: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// Select whether a mutation call validates the saved evidence before its runaway pause.
+/// Fixed tables keep their retry/continue handover; signal-driven runs validate before skipping.
+pub fn with_runaway_validation<T>(enabled: bool, f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            VALIDATE_RUNAWAY.with(|value| value.set(self.0));
+        }
+    }
+    let _restore = Restore(VALIDATE_RUNAWAY.with(|value| value.replace(enabled)));
+    f()
+}
+
 /// True when a failed test command's captured output reports a test failure that proves
 /// the mutant loaded, so the outcome needs no `syntaxCheck`.
 pub fn reports_test_failure(output: &str) -> bool {
@@ -2263,8 +2281,24 @@ pub enum Mode {
 /// comes before the mutants, writes the preview and passes with `off` in its totals.
 pub fn check_with_mode(ctx: &Ctx, mode: &Mode) -> Result<MutationOutcome, Verdict> {
     let packs = manifest::builtin().map_err(Verdict::from)?;
-    check_inner_mode(ctx, packs, &mut builtin_asset, true, mode)
+    check_inner_mode(ctx, packs, &mut builtin_asset, true, mode, false)
         .map(Checked::outcome)
+        .map_err(Verdict::from)
+}
+
+/// Run mutation's guards, lint and static checks without running or passing mutants.
+/// Saved result and explanation bytes are never written by this check.
+pub fn check_skip_preflight(ctx: &Ctx) -> Result<(), Verdict> {
+    if !adlc_evidence::run_folder::valid(ctx.folder)
+        || !adlc_evidence::run_folder::belongs(ctx.folder, ctx.run)
+    {
+        return Err(Verdict::from(error(
+            "The mutation run folder does not belong to this run.",
+        )));
+    }
+    let packs = manifest::builtin().map_err(Verdict::from)?;
+    check_inner_mode(ctx, packs, &mut builtin_asset, true, &Mode::On, true)
+        .and_then(|checked| checked.totals().map(|_| ()))
         .map_err(Verdict::from)
 }
 
@@ -3132,7 +3166,7 @@ fn check_inner(
     read: &mut impl FnMut(&Pack, &str) -> Result<Vec<u8>, PackError>,
     builtin: bool,
 ) -> Result<Checked, PackError> {
-    check_inner_mode(ctx, packs, read, builtin, &Mode::On)
+    check_inner_mode(ctx, packs, read, builtin, &Mode::On, false)
 }
 
 fn check_inner_mode(
@@ -3141,13 +3175,14 @@ fn check_inner_mode(
     read: &mut impl FnMut(&Pack, &str) -> Result<Vec<u8>, PackError>,
     builtin: bool,
     mode: &Mode,
+    skip_preflight: bool,
 ) -> Result<Checked, PackError> {
     // The snapshots of a mutation call share the reads that a full object id keys, also
     // when no request opened a scope. Inside a request this scope is the request's own.
     // Each mutant's command starts after a check boundary, so every other read is fresh.
     adlc_evidence::reuse_object_reads(|| {
         crate::steps::removing_check_outputs(ctx, || {
-            mutation_check(ctx, packs, read, builtin, mode)
+            mutation_check(ctx, packs, read, builtin, mode, skip_preflight)
         })
     })
 }
@@ -3336,9 +3371,17 @@ fn mutation_check(
     read: &mut impl FnMut(&Pack, &str) -> Result<Vec<u8>, PackError>,
     builtin: bool,
     mode: &Mode,
+    skip_preflight: bool,
 ) -> Result<Checked, PackError> {
-    let keeps_list = std::cell::Cell::new(false);
-    let checked = mutation_checked(ctx, packs, read, builtin, &keeps_list, mode);
+    let state = ctx.run_dir.join("mutation");
+    let saved = skip_preflight
+        .then(|| tool_error::SavedRecords::read(&state))
+        .transpose()?;
+    let keeps_list = std::cell::Cell::new(skip_preflight);
+    let checked = mutation_checked(ctx, packs, read, builtin, &keeps_list, mode, saved.as_ref());
+    if let Some(saved) = &saved {
+        saved.unchanged(&state)?;
+    }
     // A refusal must not show the explained survivors of an older call in status. A built-in
     // mutator that failed twice checked nothing, so that call leaves the list as it is.
     if checked.is_err() && !keeps_list.get() {
@@ -3354,12 +3397,14 @@ fn mutation_checked(
     builtin: bool,
     keeps_list: &std::cell::Cell<bool>,
     mode: &Mode,
+    saved: Option<&tool_error::SavedRecords>,
 ) -> Result<Checked, PackError> {
     let started = Instant::now();
     let state = ctx.run_dir.join("mutation");
     // A refusal before a result is available must not show an older call's
-    // totals in status. A passing statement receives its own totals directly.
-    if let Err(e) = fs::remove_file(state.join("totals.json"))
+    // totals in status. A skip preflight preserves all earlier mutation records.
+    if saved.is_none()
+        && let Err(e) = fs::remove_file(state.join("totals.json"))
         && e.kind() != std::io::ErrorKind::NotFound
     {
         return Err(error(format!(
@@ -3380,7 +3425,7 @@ fn mutation_checked(
     })?;
     let skip = !ctx.tests_required && ticket["tests"]["required"] == false;
     // A pre-build skip has no static-check scope or checked tree to record.
-    if skip && ctx.built_tree.is_none() {
+    if skip && ctx.built_tree.is_none() && saved.is_none() {
         match fs::symlink_metadata(ctx.run_dir.join("built.json")) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return skipped(ctx, started).map(Checked::Passed);
@@ -3390,6 +3435,19 @@ fn mutation_checked(
         }
     }
     // Recover before comparing snapshots: an interrupted mutant is not an agent edit.
+    // A skip never follows a linked or non-file journal or backup.
+    if saved.is_some() {
+        for name in ["restore.json", "restore.bin"] {
+            match fs::symlink_metadata(state.join(name)) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Ok(metadata) if metadata.file_type().is_file() => {}
+                Ok(_) => return Err(error(format!("Mutation {name} is not a regular file."))),
+                Err(problem) => {
+                    return Err(error(format!("Cannot inspect mutation {name}: {problem}.")));
+                }
+            }
+        }
+    }
     adlc_mutator::recover(ctx.top, &state).map_err(engine_error)?;
     // Worker copies are outside the builder's tree. An interrupted call can leave one, with
     // a mutant in it, and no later call reads it.
@@ -3444,6 +3502,15 @@ fn mutation_checked(
         .filter(|file| *file != &notes && is_test(packs, file))
         .cloned()
         .collect::<Vec<_>>();
+    // With saved evidence, no worker or user command may run until it can be isolated from
+    // that evidence. An unchanged test set needs no lint, and the static scope below must
+    // also be empty. A refusal leaves the earlier files byte for byte.
+    if saved.is_some_and(|saved| saved.any()) && !new_tests.is_empty() {
+        return Err(PackError::new(
+            "Saved mutation evidence cannot be protected while changed tests need lint.",
+            "Keep the saved evidence and continue mutation normally, or rerun the checks in a new run.",
+        ));
+    }
     // A command that edits the tests it runs cannot prove them.
     let mut watched = frozen
         .into_iter()
@@ -3470,6 +3537,12 @@ fn mutation_checked(
     } else {
         new_tests.clone()
     };
+    if saved.is_some_and(|saved| saved.any()) && !static_paths.is_empty() {
+        return Err(PackError::new(
+            "Saved mutation evidence cannot be protected while changed files need static checks.",
+            "Keep the saved evidence and continue mutation normally, or rerun the checks in a new run.",
+        ));
+    }
     if !static_paths.is_empty() {
         let checked =
             crate::steps::mutation_static_checks(ctx, &watched, &base, &mut changed, &static_paths);
@@ -3478,6 +3551,37 @@ fn mutation_checked(
             return Err(error("The static checks changed files. Restore them and stop the checks from editing files.").with_cause("code-changed"));
         }
         checked?;
+    }
+    if let Some(saved) = saved {
+        let intact = || -> Result<(), PackError> {
+            watched.unchanged(ctx.top, "mutation")?;
+            if changes::snapshot(ctx.top, ctx.run_dir)? != before {
+                return Err(error(
+                    "Files changed during mutation preflight. Restore them before continuing.",
+                )
+                .with_cause("code-changed"));
+            }
+            if adlc_mutator::pending(ctx.top, &state)
+                .map_err(engine_error)?
+                .is_some()
+            {
+                return Err(error("A mutation restore journal remains after preflight."));
+            }
+            for name in ["restore.json", "restore.bin"] {
+                match fs::symlink_metadata(state.join(name)) {
+                    Err(problem) if problem.kind() == std::io::ErrorKind::NotFound => {}
+                    Ok(_) => return Err(error(format!("Mutation {name} remains after recovery."))),
+                    Err(problem) => {
+                        return Err(error(format!("Cannot inspect mutation {name}: {problem}.")));
+                    }
+                }
+            }
+            Ok(())
+        };
+        intact()?;
+        saved.validate(ctx, &state)?;
+        intact()?;
+        return Ok(Checked::Passed(Value::Null));
     }
     if skip {
         return skipped(ctx, started).map(Checked::Passed);
@@ -4155,6 +4259,44 @@ fn mutation_checked(
             value["ms"] = json!(elapsed_ms());
             adlc_mutator::save(&state, &value).map_err(engine_error)?;
             if let Some(paused) = paused {
+                // Every table keeps source and restoration guards. Only a signal-driven skip
+                // needs the additional saved-result and explanation validation.
+                keeps_list.set(true);
+                let saved = VALIDATE_RUNAWAY
+                    .with(std::cell::Cell::get)
+                    .then(|| tool_error::SavedRecords::read(&state))
+                    .transpose()?;
+                watched.unchanged(ctx.top, "mutation")?;
+                if changes::snapshot(ctx.top, ctx.run_dir)? != before {
+                    return Err(error(
+                        "Files changed before mutation paused. Restore them before continuing.",
+                    )
+                    .with_cause("code-changed"));
+                }
+                if let Some(saved) = &saved {
+                    saved.validate(ctx, &state)?;
+                }
+                watched.unchanged(ctx.top, "mutation")?;
+                if changes::snapshot(ctx.top, ctx.run_dir)? != before {
+                    return Err(error("Files changed while the mutation pause was checked. Restore them before continuing.")
+                        .with_cause("code-changed"));
+                }
+                for name in ["restore.json", "restore.bin"] {
+                    match fs::symlink_metadata(state.join(name)) {
+                        Err(problem) if problem.kind() == std::io::ErrorKind::NotFound => {}
+                        Ok(_) => {
+                            return Err(error(format!("Mutation {name} remains at the pause.")));
+                        }
+                        Err(problem) => {
+                            return Err(error(format!(
+                                "Cannot inspect mutation {name}: {problem}."
+                            )));
+                        }
+                    }
+                }
+                if let Some(saved) = &saved {
+                    saved.unchanged(&state)?;
+                }
                 let pending = generated
                     .mutants
                     .iter()

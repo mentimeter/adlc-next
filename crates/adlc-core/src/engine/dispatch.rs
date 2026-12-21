@@ -14,6 +14,152 @@ use crate::timing;
 use serde_json::{Map, Value, json};
 use std::time::Duration;
 
+/// Keep the first cause, not later owner-choice instructions, in signed evidence.
+pub(super) fn mutation_blocker_reason(report: &str) -> Option<String> {
+    let candidate = report
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with("```"))?;
+    let candidate = candidate
+        .split_once(". ")
+        .map_or(candidate, |(first, _)| first);
+    let lower = candidate.to_ascii_lowercase();
+    if lower.starts_with("reply ")
+        || lower.starts_with("decide:")
+        || lower.starts_with("retry ")
+        || lower.starts_with("stop ")
+        || lower.starts_with("please retry")
+        || lower.starts_with("please stop")
+        || lower.contains("`retry`")
+        || lower.contains("`stop`")
+        || (lower.contains("retry") && lower.contains("stop"))
+        || lower.contains("reply with one choice")
+    {
+        return None;
+    }
+    let reason: String = candidate
+        .chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        .take(400)
+        .collect();
+    let reason = adlc_review::scrub::evidence_text(reason.trim());
+    (!reason.trim().is_empty()).then_some(reason)
+}
+
+/// The cause in an old handover, without its instructions to the owner.
+pub(super) fn saved_mutation_reason(question: &state::Question) -> Option<String> {
+    let intro = question.text.lines().next()?.trim();
+    let candidate = if question.owner_required {
+        let prefix = "The agent cannot finish step `mutation` without a decision or action. Its report is below.\n\n";
+        let report = question.text.strip_prefix(prefix)?;
+        let report = report
+            .rsplit_once("\n\nReply with one choice:")
+            .map_or(report, |(report, _)| report);
+        report
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty() && !line.starts_with("```"))?
+    } else if let Some((_, cause)) = intro.split_once(": ") {
+        cause
+    } else {
+        question
+            .text
+            .lines()
+            .skip(1)
+            .map(str::trim)
+            .find_map(|line| {
+                let line = line.strip_prefix("- ").unwrap_or(line).trim();
+                (!line.is_empty()
+                    && !line.starts_with("```")
+                    && !line.starts_with("Reply with")
+                    && !line.starts_with("`retry`")
+                    && !line.starts_with("`stop`")
+                    && !matches!(line, "Problem:" | "Output:"))
+                .then_some(line)
+            })?
+    };
+    mutation_blocker_reason(candidate)
+}
+
+/// The old runaway question identifies a paused check without recording an owner answer.
+pub(super) fn saved_runaway_reason(question: &state::Question) -> Option<String> {
+    if question.id != "handover-mutation"
+        || question.owner_required
+        || question.options != ["retry", "continue"]
+        || !question.text.contains("Mutation paused")
+    {
+        return None;
+    }
+    question
+        .text
+        .lines()
+        .find_map(|line| {
+            [
+                "Mutation paused before running",
+                "Mutation paused after about",
+            ]
+            .iter()
+            .find_map(|prefix| {
+                line.find(prefix)
+                    .and_then(|at| mutation_blocker_reason(&line[at..]))
+            })
+        })
+        .or_else(|| Some("Mutation paused before completion.".into()))
+}
+
+/// Only recognized mutation blockers are released. Source, evidence, dirty and ignore-file
+/// handovers remain owner decisions, including older handovers without enough provenance.
+pub(super) fn saved_mutation_blocker(st: &state::RunState, question: &state::Question) -> bool {
+    if question.id != "handover-mutation"
+        || question.options != ["retry", "stop"]
+        || saved_mutation_reason(question).is_none()
+        || st
+            .planning_dirty
+            .as_ref()
+            .is_some_and(|dirty| dirty.step == "mutation")
+        || st.counted_refusal.as_ref().is_some_and(|failure| {
+            failure.step == "mutation"
+                && (failure.next.ends_with(crate::statements::OUT_OF_SCOPE_NEXT)
+                    || failure.facts.as_ref().is_some_and(|facts| {
+                        facts.owner_fix.is_some()
+                            || matches!(
+                                facts.cause.as_deref(),
+                                Some("code-changed" | "tests-changed" | "evidence")
+                            )
+                    }))
+        })
+    {
+        return false;
+    }
+    if question.owner_required {
+        return question.text.starts_with(
+            "The agent cannot finish step `mutation` without a decision or action. Its report is below.\n\n",
+        );
+    }
+    let Some(intro) = question.text.lines().next() else {
+        return false;
+    };
+    if !intro.starts_with("The agent could not finish step `mutation` after ") {
+        return false;
+    }
+    [
+        ": the test command fails without mutants.",
+        ": mutants were still pending when the step time limit ran out.",
+        ": the step time limit ran out before the checks finished.",
+        ": the test command failed.",
+        ": a static check failed.",
+        ": the lint failed.",
+    ]
+    .iter()
+    .any(|ending| intro.ends_with(ending))
+        || (intro.ends_with(" tries.")
+            && (question.text.contains("Surviving mutants")
+                || question.text.contains("mutation.json needs schema")))
+}
+
 #[cfg(test)]
 thread_local! {
     static BEFORE_VIEW_LOCK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
@@ -1093,6 +1239,88 @@ impl Engine {
         if matches!(op, "done" | "answer") {
             crate::retroactive::local::check_moved(&repo, &st).map_err(logged)?;
         }
+        // Older pending skips may hold the whole question as their reason. Keep the question
+        // for recovery, but never sign its owner-choice instructions as the blocker reason.
+        if matches!(op, "next" | "done")
+            && let Some(pending) = st.pending_mutation_skip.as_mut()
+            && let Some(question) = pending.question.as_ref()
+            && pending.reason == adlc_review::scrub::evidence_text(question.text.trim())
+        {
+            pending.reason = saved_mutation_reason(question).ok_or_else(|| {
+                logged(Refusal::new(
+                    "mutation-skip-evidence",
+                    "The saved mutation handover has no clear blocker reason.",
+                    "Keep the handover and resolve it, or report the blocker again.",
+                ))
+            })?;
+        }
+        // Release only recognized old mutation questions, without inventing an answer.
+        // A saved blocker becomes a tree-bound pending skip, not a passed check.
+        if matches!(op, "next" | "done")
+            && interrupted.is_none()
+            && st.status == RunStatus::Open
+            && st.waiting_for == WaitingFor::Owner
+            && self.table.signal_driven()
+            && self
+                .open_step(&st, &repo)
+                .is_some_and(|step| step.id == "mutation")
+        {
+            let pending_matches = st.pending_mutation_skip.as_ref().is_none_or(|pending| {
+                pending.position == st.open
+                    && adlc_evidence::subject(&repo.top, "HEAD", None)
+                        .is_ok_and(|subject| subject.git_tree == pending.tree)
+            });
+            let mutation_dir = dir.join("mutation");
+            let safe_dir = match std::fs::symlink_metadata(&mutation_dir) {
+                Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+                Ok(metadata) => metadata.file_type().is_dir(),
+            };
+            let no_saved_records = safe_dir
+                && ["result.json", "explained.json"].iter().all(|name| {
+                    std::fs::symlink_metadata(mutation_dir.join(name))
+                        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+                });
+            let index = st.questions.iter().position(|question| {
+                // A question already held by the pending skip was restored after a refusal.
+                // Leave it open for the owner instead of automatically releasing it again.
+                let restored = st
+                    .pending_mutation_skip
+                    .as_ref()
+                    .and_then(|pending| pending.question.as_ref())
+                    == Some(question);
+                !restored
+                    && ((pending_matches
+                        && (saved_mutation_blocker(&st, question)
+                            || saved_runaway_reason(question).is_some()))
+                        || (no_saved_records
+                            && question.id == crate::build_steps::MUTATION_NOT_RUN))
+            });
+            if let Some(index) = index {
+                let question = &st.questions[index];
+                let reason = if saved_mutation_blocker(&st, question) {
+                    saved_mutation_reason(question)
+                } else {
+                    saved_runaway_reason(question)
+                };
+                if let Some(reason) = reason {
+                    let question = question.clone();
+                    if let Some(pending) = st.pending_mutation_skip.as_mut() {
+                        if pending.question.is_none() {
+                            pending.question = Some(question);
+                        }
+                    } else {
+                        let mut pending =
+                            Self::pending_mutation_skip(&st, &repo, &reason).map_err(logged)?;
+                        pending.question = Some(question);
+                        st.pending_mutation_skip = Some(pending);
+                    }
+                }
+                st.questions.remove(index);
+                if st.questions.is_empty() {
+                    st.waiting_for = WaitingFor::Agent;
+                }
+            }
+        }
         let settings = Self::open_personal_settings(&st);
         let notify = settings
             .as_ref()
@@ -1413,6 +1641,45 @@ impl Engine {
             "status" => Ok(self.status(&st, &repo)),
             _ => self.why(&st, &repo, obj),
         };
+        let mutation_skip_refused =
+            op == "done" && result.is_err() && st.pending_mutation_skip.is_some();
+        let recover_skip = op == "done"
+            && st.open == original.open
+            && result.as_ref().is_err_and(|refusal| {
+                !matches!(
+                    refusal.code,
+                    "waiting-for-owner"
+                        | "waiting-for-ci"
+                        | "waiting-for-engineer"
+                        | "judge-dispatch"
+                        | "judge-timeout"
+                )
+            });
+        // A new exhausted-tries handover creates a pending skip in this refusal; keep it.
+        // A skip that was already pending, or was explicitly reported, must not trap the
+        // agent after its checks refuse. The next done runs ordinary mutation instead.
+        let fresh_pending = |st: &state::RunState| {
+            st.pending_mutation_skip.as_ref().is_some_and(|pending| {
+                pending.position == original.open && pending.question.is_none()
+            })
+        };
+        let clear_fresh_skip = recover_skip
+            && (fresh_pending(&original) || (obj.contains_key("reason") && fresh_pending(&st)));
+        let mut restored_skip = None;
+        if recover_skip
+            && let Some(pending) = st.pending_mutation_skip.as_ref()
+            && pending.position == st.open
+            && let Some(question) = pending.question.as_ref()
+        {
+            restored_skip = Some(pending.clone());
+            if !st.questions.iter().any(|open| open.id == question.id) {
+                st.questions.push(question.clone());
+            }
+            st.waiting_for = WaitingFor::Owner;
+        }
+        if clear_fresh_skip {
+            st.pending_mutation_skip = None;
+        }
         if let Err(refusal) = &result
             && refusal.code == "away-question-missing"
         {
@@ -1438,7 +1705,13 @@ impl Engine {
             )
         });
         let (settled, settle_error) = match &self.eval {
-            _ if judge_timeout || hygiene_refusal || interrupted_mutant.is_some() => (false, None),
+            _ if judge_timeout
+                || hygiene_refusal
+                || mutation_skip_refused
+                || interrupted_mutant.is_some() =>
+            {
+                (false, None)
+            }
             Some(mode) => self.settle_eval_reporting(&repo, &mut st, mode, after_done.as_ref()),
             None => (false, None),
         };
@@ -1451,7 +1724,7 @@ impl Engine {
                 .is_err_and(|refusal| refusal.code == "waiting-for-owner");
         let (policy_settled, unrecorded) = if self.eval.is_none()
             && interrupted_mutant.is_none()
-            && !(judge_timeout || hygiene_refusal)
+            && !(judge_timeout || hygiene_refusal || mutation_skip_refused)
             && (result.is_ok() || waiting_done)
         {
             match self.settle_policy(&repo, &mut st, after_done.as_ref()) {
@@ -1494,6 +1767,12 @@ impl Engine {
         let committed_test_answer = crate::test_command::pending(&original)
             && crate::test_command::answered(&st)
             && !crate::test_command::pending(&st);
+        let mutation_blocker_done = op == "done"
+            && obj.contains_key("reason")
+            && st.open != original.open
+            && self
+                .open_step(&original, &repo)
+                .is_some_and(|step| step.id == "mutation");
         let rolls_back = !settled
             && !policy_settled
             && !recommended_taken
@@ -1576,6 +1855,21 @@ impl Engine {
             } else {
                 adopted = None;
             }
+        }
+        // A rollback must not revive a refused fresh skip or hide a restored owner question.
+        if clear_fresh_skip {
+            st.pending_mutation_skip = None;
+        }
+        if let Some(pending) = restored_skip
+            && st.status == RunStatus::Open
+            && pending.position == st.open
+            && let Some(question) = pending.question.as_ref()
+        {
+            if !st.questions.iter().any(|open| open.id == question.id) {
+                st.questions.push(question.clone());
+            }
+            st.waiting_for = WaitingFor::Owner;
+            st.pending_mutation_skip = Some(pending);
         }
         let uncertain_io = result
             .as_ref()
@@ -1661,8 +1955,9 @@ impl Engine {
         }
         // The core pushes the run branch so that commits survive a lost checkout (contract §9.1,
         // "The run branch at done"). The push never changes the reply's result.
-        // A blocker report did not finish work. It must not publish the branch or open a draft.
-        let did_done = (op == "done" && !obj.contains_key("reason")) || closes_approval;
+        // A mutation blocker can finish after its preflight; other blocker reports cannot.
+        let did_done = (op == "done" && (!obj.contains_key("reason") || mutation_blocker_done))
+            || closes_approval;
         // A commit whose subject breaks the repository's pattern never leaves the machine.
         let subject_refused =
             reply["refusal"]["code"].as_str() == Some(crate::commit_subjects::REFUSAL);
