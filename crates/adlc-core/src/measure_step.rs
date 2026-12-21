@@ -89,15 +89,26 @@ struct Attempt {
 }
 
 fn attempts(top: &Path, run: &str) -> Result<Vec<Attempt>, Refusal> {
-    let mut out = Vec::new();
+    let mut statements = Vec::new();
     for (_, bytes) in adlc_evidence::read_chain(top, run).map_err(evidence)? {
-        let statement: Statement = serde_json::from_slice(&bytes).map_err(|e| {
+        statements.push(serde_json::from_slice::<Statement>(&bytes).map_err(|e| {
             Refusal::new(
                 "evidence",
                 format!("The certificate chain has an unreadable statement: {e}."),
                 "Restore the certificate chain, then call done again.",
             )
-        })?;
+        })?);
+    }
+    Ok(attempts_in(&statements))
+}
+
+/// The `measure` statements after the last `base-move`: a move changes the base that the
+/// measurement compares with, so an attempt before it counts for nothing.
+fn attempts_in(statements: &[Statement]) -> Vec<Attempt> {
+    let start =
+        adlc_evidence::after_base_move(statements.iter().map(|s| s.predicate.step.as_str()));
+    let mut out = Vec::new();
+    for statement in &statements[start..] {
         if statement.predicate.step != STEP {
             continue;
         }
@@ -115,7 +126,7 @@ fn attempts(top: &Path, run: &str) -> Result<Vec<Attempt>, Refusal> {
             record: record.name.clone(),
         });
     }
-    Ok(out)
+    out
 }
 
 /// Whether the owner's newest answer to `question` is a `retry` that no attempt has used yet, or
@@ -577,7 +588,70 @@ fn sign(
 
 #[cfg(test)]
 mod tests {
-    use super::queue_after_measure;
+    use super::{attempts_in, queue_after_measure};
+    use adlc_evidence::{
+        EvidenceRef, Predicate, STATEMENT_TYPE, Statement, StepResult, Subject, Tool,
+    };
+
+    fn statement(step: &str, result: StepResult, evidence: &[&str]) -> Statement {
+        Statement {
+            _type: STATEMENT_TYPE.into(),
+            predicate_type: adlc_evidence::PREDICATE_TYPE.into(),
+            subject: vec![Subject {
+                name: "change".into(),
+                digest: adlc_evidence::Digest {
+                    git_commit: "a".repeat(40),
+                    git_tree: "b".repeat(40),
+                    patch_id: None,
+                },
+            }],
+            predicate: Predicate {
+                ticket: "T-1".into(),
+                step: step.into(),
+                eval: false,
+                result,
+                signals: vec![],
+                reviewers: vec![],
+                missing_capabilities: vec![],
+                evidence: evidence
+                    .iter()
+                    .map(|name| EvidenceRef {
+                        name: (*name).into(),
+                        digest: format!("sha256:{}", "c".repeat(64)),
+                    })
+                    .collect(),
+                tool: Tool {
+                    version: "0.0.0".into(),
+                    policy: None,
+                },
+                previous: None,
+                time: adlc_evidence::timestamp(),
+            },
+        }
+    }
+
+    #[test]
+    fn a_passed_measurement_before_a_base_move_counts_for_nothing() {
+        let measured = || statement("measure", StepResult::Pass, &["measure/sample/proof"]);
+        let moved = || statement(adlc_evidence::BASE_MOVE_STEP, StepResult::Pass, &[]);
+        // (name, the chain, the attempts that count)
+        for (name, chain, counted) in [
+            ("no move", vec![measured()], 1),
+            ("a move after it", vec![measured(), moved()], 0),
+            (
+                "a move, then a new attempt",
+                vec![measured(), moved(), measured()],
+                1,
+            ),
+            (
+                "a statement of another step",
+                vec![statement("build", StepResult::Pass, &[])],
+                0,
+            ),
+        ] {
+            assert_eq!(attempts_in(&chain).len(), counted, "{name}");
+        }
+    }
 
     /// A held schedule, the open step, a plan revision, and the expected steps and `build` index.
     type Row<'a> = (&'a [String], usize, bool, Option<(&'a [&'a str], usize)>);

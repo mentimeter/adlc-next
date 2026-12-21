@@ -557,6 +557,26 @@ mod tests {
                 );
                 assert!(dir.join("artifacts/sample-report.html").is_file(), "{name}");
             }
+            // The link line shows the heading of the pack, never the artifact name.
+            let edits: Vec<String> = server
+                .bodies
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|body| body["body"].as_str().filter(|_| body.get("type").is_none()))
+                .map(str::to_owned)
+                .collect();
+            let line =
+                "- 📏 [Sample report](https://github.com/example/project/pull/7/artifacts/3).";
+            assert_eq!(
+                edits.iter().any(|body| body.contains(line)),
+                published,
+                "{name}: {edits:?}"
+            );
+            assert!(
+                edits.iter().all(|body| !body.contains("[sample-report]")),
+                "{name}"
+            );
             let refused = artifacts::names_not_published(&records);
             assert_eq!(
                 refused.contains(&"sample-report".to_owned()),

@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// The usage line of the verb.
-pub const USAGE: &str = "Use measure verdict --pack FILE [--practice ID] --results DIR [--set KEY=VALUE]… [--target TARGET]… [--added TARGET]…, or measure try --base REV [--practice ID] [--set KEY=VALUE]… [--added TARGET]….";
+pub const USAGE: &str = "Use measure verdict --pack FILE [--practice ID] --results DIR [--set KEY=VALUE]… [--target TARGET]… [--added TARGET]…, or measure try [--base REV] [--practice ID] [--set KEY=VALUE]… [--target TARGET]… [--added TARGET]….";
 
 /// Exit code of an inconclusive verdict. Exit code 2 stays a usage error.
 const INCONCLUSIVE_EXIT: i32 = 3;
@@ -208,16 +208,29 @@ fn execute(args: &Args) -> Result<Verdict, String> {
 /// signed or stored.
 fn try_measure(args: &Args) -> Result<(String, i32), String> {
     use adlc_packs::measure_run::{self, Ran};
-    let (Some(base), None, None) = (&args.base, &args.pack, &args.results) else {
+    if args.pack.is_some() || args.results.is_some() {
         return Err(format!(
-            "measure try needs --base, and takes no --pack and no --results. {USAGE}"
+            "measure try takes no --pack and no --results. {USAGE}"
         ));
-    };
+    }
     let cwd = std::env::current_dir()
         .map_err(|error| format!("Cannot read the current folder: {error}."))?;
     let repo = crate::git::discover(&cwd).map_err(|r| format!("{} {}", r.message, r.next))?;
     crate::statements::require_clean(&repo, "measure", crate::statements::DONE_CLEAN_NEXT)
         .map_err(|r| format!("{} {}", r.message, r.next))?;
+    let (base, label) = match &args.base {
+        Some(base) => (base.clone(), base.clone()),
+        None => {
+            let head =
+                crate::statements::head(&repo).map_err(|r| format!("{} {}", r.message, r.next))?;
+            let (commit, label) = crate::signals::run_base(&repo.top, &head)
+                .map_err(|r| format!("{} {}", r.message, r.next))?;
+            (
+                commit,
+                format!("{label} (the run base that start would choose)"),
+            )
+        }
+    };
     let chosen: Vec<_> = crate::signals::practices::measured(&repo.top, Some("HEAD"))
         .map_err(|r| format!("{} {}", r.message, r.next))?
         .into_iter()
@@ -238,8 +251,16 @@ fn try_measure(args: &Args) -> Result<(String, i32), String> {
         measure.rules.set(key, value)?;
     }
     let added: BTreeSet<String> = args.added.iter().cloned().collect();
-    let ran = measure_run::measure(&repo.top, base, &measure, practice.files.as_ref(), &added)
-        .map_err(|e| format!("{} {}", e.message, e.next))?;
+    let extra: BTreeSet<String> = args.targets.iter().cloned().collect();
+    let ran = measure_run::measure_with(
+        &repo.top,
+        &base,
+        &measure,
+        practice.files.as_ref(),
+        &added,
+        &extra,
+    )
+    .map_err(|e| format!("{} {}", e.message, e.next))?;
     let (mut text, code) = match ran {
         Ran::NothingToMeasure => (format!("pass\n  {}\n", measure_run::NOTHING_TO_MEASURE), 0),
         Ran::Inconclusive(reason) => (format!("inconclusive\n  {reason}\n"), INCONCLUSIVE_EXIT),
@@ -252,6 +273,7 @@ fn try_measure(args: &Args) -> Result<(String, i32), String> {
             (render(&measured.verdict), code)
         }
     };
+    text = format!("base {label}\n{text}");
     text.push_str("This run is not evidence: nothing was signed or stored.\n");
     Ok((text, code))
 }

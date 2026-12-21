@@ -1773,7 +1773,7 @@ fn measure_try_runs_the_practice_on_both_sides_and_stores_nothing() {
             "{name}: {text} {}",
             String::from_utf8_lossy(&out.stderr)
         );
-        assert_eq!(text.lines().next(), Some(*first), "{name}: {text}");
+        assert_eq!(text.lines().nth(1), Some(*first), "{name}: {text}");
         assert!(text.contains(part), "{name}: {text}");
         assert!(
             text.ends_with("This run is not evidence: nothing was signed or stored.\n"),
@@ -1787,18 +1787,52 @@ fn measure_try_runs_the_practice_on_both_sides_and_stores_nothing() {
         );
         assert!(!r.repo.join(".git/adlc-next/runs").exists(), "{name}");
     }
-    // A missing base is a usage error that names the flag.
-    let r = Run::new("measure-try-usage");
-    let out = support::command()
-        .args(["measure", "try"])
-        .current_dir(&r.repo)
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(1), "{out:?}");
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains("--base"),
-        "{out:?}"
-    );
+    // Without `--base`, the base is the run base of `start`: origin's default branch. `--target`
+    // adds a target that the command must report, so a command that does not is inconclusive.
+    // (name, extra arguments, exit code, the first line, a part of the text)
+    let rows: &[(&str, &[&str], i32, &str, &str)] = &[
+        ("default base", &[], 0, "pass", "base origin/main"),
+        (
+            "extra target",
+            &["--target", "area:b"],
+            3,
+            "inconclusive",
+            "area:b",
+        ),
+    ];
+    for (name, extra, code, first, part) in rows {
+        let r = Run::new(&format!("measure-try-origin-{}", name.replace(' ', "-")));
+        commit_measure_pack(&r, MEASURE_SCRIPT, "bad\n");
+        let remote = r.repo.join(".git/missing-remote.git");
+        signing_fixture::git(
+            &r.repo,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        );
+        signing_fixture::git(&r.repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        std::fs::write(r.repo.join("docs/product.txt"), "good\n").unwrap();
+        std::fs::write(r.repo.join("evals/proof.txt"), "new proof\n").unwrap();
+        std::fs::remove_file(r.repo.join("evals/old.txt")).unwrap();
+        r.commit_all();
+        let out = support::command()
+            .args(["measure", "try"])
+            .args(*extra)
+            .current_dir(&r.repo)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert_eq!(
+            out.status.code(),
+            Some(*code),
+            "{name}: {text} {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(text.lines().nth(1), Some(*first), "{name}: {text}");
+        assert!(
+            text.lines().next().unwrap().starts_with("base "),
+            "{name}: {text}"
+        );
+        assert!(text.contains(part), "{name}: {text}");
+    }
 }
 
 #[test]

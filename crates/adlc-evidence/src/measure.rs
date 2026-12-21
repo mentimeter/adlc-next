@@ -273,7 +273,8 @@ pub enum BaseMode {
 pub struct ExistingLimits {
     pub max_drop_points: Option<u64>,
     pub max_new_failed: Option<u64>,
-    /// A group with fewer decided checks than this on either side is reported, not decided.
+    /// A group with fewer decided checks than this on either side is reported, not decided, by
+    /// the `maxDropPoints` rule. The count and the added rules ignore it.
     pub min_decided: Option<u64>,
 }
 
@@ -477,6 +478,11 @@ impl Rules {
         {
             return Err(rules_error(
                 "has `base` set to `none`, so no base side exists to compare. Remove `existing` and `added.minGainPoints`, or set `base` to `overlay`",
+            ));
+        }
+        if self.existing.min_decided.is_some() && self.existing.max_drop_points.is_none() {
+            return Err(rules_error(
+                "has `existing.minDecided` without `existing.maxDropPoints`. The minimum applies to the drop rule only. Add `existing.maxDropPoints`, or remove `existing.minDecided`",
             ));
         }
         Ok(())

@@ -521,9 +521,10 @@ pub const VERBS: &[Verb] = &[
                           apply the thresholds of a pack's practice to result files in DIR/<trial>/<side>.json
                           and print the verdict and one line per group; --set tries another threshold;
                           exits 0 for pass, 1 for fail and 3 for inconclusive
-  measure try --base REV [--practice ID] [--set KEY=VALUE]… [--added TARGET]…
-                          run the measurement of the working tree's practice for the change since REV, on both
-                          sides, and print the verdict; it signs and stores nothing and is not evidence",
+  measure try [--base REV] [--practice ID] [--set KEY=VALUE]… [--target TARGET]… [--added TARGET]…
+                          run the measurement of the working tree's practice for the change since REV (default:
+                          the run base of start), on both sides, and print the verdict; it signs and stores
+                          nothing and is not evidence",
     },
     Verb {
         name: "doctor",

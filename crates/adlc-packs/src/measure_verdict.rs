@@ -489,51 +489,46 @@ fn evaluate(
                     continue;
                 }
             };
-            if let Some(min) = existing.min_decided
-                && (b.decided() < u128::from(min) || h.decided() < u128::from(min))
-            {
-                let drop = if b.decided() > 0 && h.decided() > 0 {
-                    let drop = (u128::from(b.passed) * h.decided()) as i128
-                        - (u128::from(h.passed) * b.decided()) as i128;
-                    format!(", drop {} points", points(drop, b.decided() * h.decided()))
-                } else {
-                    String::new()
-                };
-                let mut small = line(
-                    subject,
-                    Outcome::Pass,
-                    format!(
+            // A group too small for the rate rule is reported. The count rule still applies.
+            let small = existing
+                .min_decided
+                .filter(|min| b.decided() < u128::from(*min) || h.decided() < u128::from(*min));
+            let mut failed = false;
+            let mut notes = Vec::new();
+            let mut small_text = None;
+            if let Some(limit) = existing.max_drop_points {
+                if let Some(min) = small {
+                    let drop = if b.decided() > 0 && h.decided() > 0 {
+                        let drop = (u128::from(b.passed) * h.decided()) as i128
+                            - (u128::from(h.passed) * b.decided()) as i128;
+                        format!(", drop {} points", points(drop, b.decided() * h.decided()))
+                    } else {
+                        String::new()
+                    };
+                    small_text = Some(format!(
                         "too small to decide: {} and {} decided checks, minimum {min}{drop}",
                         b.decided(),
                         h.decided()
-                    ),
-                    Some(b),
-                    Some(h),
-                );
-                small.small = true;
-                lines.push(small);
-                continue;
-            }
-            let mut failed = false;
-            let mut notes = Vec::new();
-            if let Some(limit) = existing.max_drop_points {
-                if b.decided() == 0 || h.decided() == 0 {
-                    lines.push(line(
-                        subject,
-                        Outcome::Inconclusive,
-                        "a side decided no check",
-                        Some(b),
-                        Some(h),
                     ));
-                    continue;
-                }
-                let (bp, bd) = (u128::from(b.passed), b.decided());
-                let (hp, hd) = (u128::from(h.passed), h.decided());
-                let drop = (bp * hd) as i128 - (hp * bd) as i128;
-                let den = bd * hd;
-                notes.push(format!("drop {} points, limit {limit}", points(drop, den)));
-                if drop * 100 > (u128::from(limit) * den) as i128 {
-                    failed = true;
+                } else {
+                    if b.decided() == 0 || h.decided() == 0 {
+                        lines.push(line(
+                            subject,
+                            Outcome::Inconclusive,
+                            "a side decided no check",
+                            Some(b),
+                            Some(h),
+                        ));
+                        continue;
+                    }
+                    let (bp, bd) = (u128::from(b.passed), b.decided());
+                    let (hp, hd) = (u128::from(h.passed), h.decided());
+                    let drop = (bp * hd) as i128 - (hp * bd) as i128;
+                    let den = bd * hd;
+                    notes.push(format!("drop {} points, limit {limit}", points(drop, den)));
+                    if drop * 100 > (u128::from(limit) * den) as i128 {
+                        failed = true;
+                    }
                 }
             }
             if let Some(limit) = existing.max_new_failed {
@@ -546,17 +541,19 @@ fn evaluate(
                     failed = true;
                 }
             }
-            lines.push(line(
+            let mut out = line(
                 subject,
                 if failed { Outcome::Fail } else { Outcome::Pass },
                 if failed {
                     notes.join("; ")
                 } else {
-                    "ok".to_string()
+                    small_text.clone().unwrap_or_else(|| "ok".to_string())
                 },
                 Some(b),
                 Some(h),
-            ));
+            );
+            out.small = small_text.is_some() && !failed;
+            lines.push(out);
         }
     }
 

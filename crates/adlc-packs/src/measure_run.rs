@@ -188,10 +188,26 @@ pub fn measure(
     files: Option<&Files>,
     added: &BTreeSet<String>,
 ) -> Result<Ran, PackError> {
+    measure_with(top, base, measure, files, added, &BTreeSet::new())
+}
+
+/// [`measure`] with `extra` targets that the command also gets, as if a changed file had named
+/// them. They are not added targets.
+pub fn measure_with(
+    top: &Path,
+    base: &str,
+    measure: &Measure,
+    files: Option<&Files>,
+    added: &BTreeSet<String>,
+    extra: &BTreeSet<String>,
+) -> Result<Ran, PackError> {
     let base = resolve_commit(top, base)?;
     let head = resolve_commit(top, "HEAD")?;
     let changed = changed_between(top, &base, &head)?;
-    let targets = targets_of(measure, &changed, added);
+    let mut targets = targets_of(measure, &changed, added);
+    targets.extend(extra.iter().cloned());
+    targets.sort();
+    targets.dedup();
     if targets.is_empty() {
         return Ok(Ran::NothingToMeasure);
     }

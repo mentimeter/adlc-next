@@ -8241,7 +8241,7 @@ Each other artifact has one **link line**:
 |---|---|
 | `adlc-code-tour` | `- 🗺️ [Visual code tour](<url>).` |
 | `adlc-visual-diff` | `- 🖼️ [Visual diff](<url>).` |
-| A measurement report | `- 📏 [<artifact>](<url>).` where `<artifact>` is `measure.report.artifact` (§11.2, "The measurement report"). |
+| A measurement report | `- 📏 [<heading>](<url>). <!-- adlc-artifact: <name> -->` where `<heading>` is `measure.report.heading` and `<name>` is `measure.report.artifact` (§11.2, "The measurement report"). The core escapes `[`, `]` and `\` in the heading. The hidden mark tells the line of one report from another with the same heading. |
 
 The core puts the line in the first place that applies, and changes no other line:
 
@@ -9780,15 +9780,18 @@ command and writes nothing.
 
 #### Measurement try: `adlc-next measure try`
 
-`adlc-next measure try --base REV [--practice ID] [--set KEY=VALUE]… [--added TARGET]…` runs the measurement of the
+`adlc-next measure try [--base REV] [--practice ID] [--set KEY=VALUE]… [--target TARGET]… [--added TARGET]…` runs the measurement of the
 current change, on both sides, as the `measure` step does (§11.2, "The `measure` step"). The command runs. The verb
 signs nothing, stores no evidence and changes no run.
 
-- `--base` names the commit to compare with. It is required.
+- `--base` names the commit to compare with. Without it, the base is the run base that `start` chooses (§5): the
+  merge base of `HEAD` and origin's default branch, with the same refusals when the clone cannot name it. The first
+  line of the output names the base.
 - The rules and the command come from the practice in the `.adlc/config.json` at `HEAD` and its pack. `--practice`
   names the practice, as `PACK/ID` or as `ID`. Without it, exactly one practice with a `measure` section must exist.
 - The working tree must be clean at `HEAD`. A tracked file that the command changes makes the verdict `inconclusive`.
-- `--set` and `--added` act as in `measure verdict`.
+- `--set` and `--added` act as in `measure verdict`. `--target` adds a target to those that the files name, so the
+  command gets it on both sides. It is not an added target.
 - It prints the verdict as `measure verdict` does. Its last line says that the run is not evidence.
 - The exit codes are those of `measure verdict`. Any other problem exits 1 and says how to fix it.
 
@@ -27305,7 +27308,7 @@ The **rules** of a measurement come from the `measure` section of a practice. Th
 | `groupBy` | Up to 8 different label keys. With none, all observations form one group |
 | `thresholds.existing.maxDropPoints` | The most points (0 to 100) that the pass rate of a group may drop from base to head |
 | `thresholds.existing.maxNewFailed` | The most `failed` that a group may gain from base to head |
-| `thresholds.existing.minDecided` | The fewest decided checks (`passed` plus `failed`) that a group needs on each side to be decided. A smaller group is reported, not decided. It is no limit by itself |
+| `thresholds.existing.minDecided` | The fewest decided checks (`passed` plus `failed`) that a group needs on each side for `maxDropPoints` to decide it. A smaller group is reported, not decided, by that rule. `maxNewFailed` and the `added` limits ignore it. It needs `maxDropPoints` and is no limit by itself |
 | `thresholds.added.minPassRate` | The least head pass rate of an added target, in percent |
 | `thresholds.added.minGainPoints` | The least gain of an added target, in points, from base to head |
 | `thresholds.head.minPassRate` | The least head pass rate of every group, in percent |
@@ -27315,7 +27318,8 @@ The **rules** of a measurement come from the `measure` section of a practice. Th
 
 - Every threshold is a whole number. The core refuses a fraction.
 - The rules need at least one of the `existing.maxDropPoints`, `existing.maxNewFailed`, `added` and `head` limits.
-  Without one, no result could fail. `existing.minDecided` alone is not a limit.
+  Without one, no result could fail. `existing.minDecided` alone is not a limit, and without `existing.maxDropPoints`
+  the core refuses it, because it applies to the drop rule only.
 - With `base` set to `none`, `existing` and `added.minGainPoints` are refused, because no base side exists.
 - Unknown keys under `thresholds` are refused.
 
@@ -27345,10 +27349,12 @@ compares a rate by cross multiplication of whole numbers. The steps run in this 
    - With `maxDropPoints`: no decided check on a side gives `inconclusive`. A base rate minus a head rate above the
      limit gives `fail`.
    - With `minDecided`: a group that has fewer decided checks than the minimum on either side, after the pool, is
-     reported, not decided. It never gives `fail` or `inconclusive`, also when a side decided no check. The line shows
-     both counts, the drop when both sides decided a check, and the minimum, and says that the group is too small to
-     decide. A group that one side lacks is not a small group: it stays `inconclusive`. The check comes before the
-     two limits below.
+     reported, not decided, by `maxDropPoints`. That rule gives neither `fail` nor `inconclusive` for it, also when a
+     side decided no check. The line shows both counts, the drop when both sides decided a check, and the minimum, and
+     says that the group is too small to decide. A group that one side lacks is not a small group: it stays
+     `inconclusive`. The check comes before the drop check. It does not change `maxNewFailed`, which counts exactly at
+     any size, and it does not change the `added` limits. A group that `maxNewFailed` fails is a `fail` line, not a
+     reported one.
    - With `maxNewFailed`: `failed` of the head minus `failed` of the base above the limit gives `fail`. Problems that
      the base already had stay allowed.
 7. **Head floor.** With `head.minPassRate`, the core groups all head observations by the `groupBy` values. A group
@@ -27551,7 +27557,7 @@ verdict").
 | `base` | `overlay` (default) or `none`. With `none` only the head side runs. |
 | `groupBy`, `thresholds`, `trials` | As in "Measurement results and verdict". `thresholds` needs one limit. |
 | `timeoutSeconds` | The time limit of one command run, from 60 to 3600. The default is 600. |
-| `report` | `{artifact, heading}`. The pull request artifact and the description section of the measurement report (see "The measurement report"). `artifact` is 1 to 60 characters: lowercase letters, digits and `-`, starting with a letter. It is not `adlc-run-report`, `adlc-visual-diff` or `adlc-code-tour`. `heading` is 1 to 80 characters on one line. It does not start with `#` or `ADLC`. Both keys are required. |
+| `report` | `{artifact, heading}`. The pull request artifact and the description section of the measurement report (see "The measurement report"). `artifact` is 1 to 60 characters: lowercase letters, digits and `-`, starting with a letter. It is not `adlc-run-report`, `adlc-visual-diff` or `adlc-code-tour`, and no other active practice of the run base uses it: a practice of the same pack, or of a later pack, with a taken name refuses its pack. `heading` is 1 to 80 characters on one line. It does not start with `#` or `ADLC`. Both keys are required. |
 | `at` | Only `after-review`, which is the default. |
 
 An unknown key, and `gate` and `mode`, refuse the pack. A `targets` entry with `judge` refuses it too.
@@ -27585,7 +27591,9 @@ The tests are in
 A practice with a `measure` section adds the step `measure` to a run that raises its signal. The step comes after
 `second-opinion` and before the closing `certificate`, in phase P5. Such a practice also takes the run off the
 `minimal` path, as `removal` does, so that the run always has a `plan` and a `build`, and a failed measurement has a
-`build` to go back to. The step runs for each such practice, in pack and practice order.
+`build` to go back to. The step runs for each such practice, in pack and practice order. A `base-move` statement ends every earlier attempt of the step (§7.1, "Move an approved run onto a newer base"): the base that the
+measurement compares with has changed, so the step runs again after the move. An owner can move a run that is at
+`measure`.
 
 For one practice the core does this:
 

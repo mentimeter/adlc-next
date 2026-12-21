@@ -1155,7 +1155,7 @@ fn origin_configured(top: &Path) -> Result<bool, Refusal> {
 }
 /// The run base and its label. `start` never fetches: in a shallow clone that
 /// lacks the history the base needs, it refuses with the fetch command.
-fn run_base(top: &Path, head: &str) -> Result<(String, String), Refusal> {
+pub(crate) fn run_base(top: &Path, head: &str) -> Result<(String, String), Refusal> {
     // Look up trusted git first, so a missing git refuses `trusted-git`.
     reader(top)?;
     let shallow_clone = shallow(top)?;
