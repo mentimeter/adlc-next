@@ -266,6 +266,15 @@ fn failed_start_does_not_list_the_repository_on_the_dashboard() {
         !list.exists(),
         "a failed start must not list the repository"
     );
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let view = adlc_core::dashboard::collect(&repo.0, None, false, now).unwrap();
+    assert!(
+        view.runs.is_empty(),
+        "a failed start leaves no starting row"
+    );
 
     let reply = engine(&repo.0, None)
         .with_repo_list(Some(list.clone()))

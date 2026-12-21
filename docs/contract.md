@@ -11138,13 +11138,14 @@ does not guess a link from the branch name. JSON does not carry the page.
 | waiting | 🙋 | `?` |
 | stalled | 🧊 | `~` |
 | failed | ❌ | `!` |
+| starting | 🚀 | `>` |
 | working | ⚙️ | `*` |
 | idle | ⏸️ | `-` |
 | done | ✅ | `+` |
 | abandoned | 💤 | `z` |
 
 - The ASCII symbols apply with `--ascii`, `TERM=dumb`, or a non-UTF-8 locale. In state order they are
-  `? ~ ! * - + z`. The shortening mark then becomes `~`.
+  `? ~ ! > * - + z`. The shortening mark then becomes `~`.
 - Locale precedence is a nonempty `LC_ALL`, then `LC_CTYPE`, then `LANG`.
 
 **Colour.**
@@ -11227,8 +11228,8 @@ A row has more fields that appear only when they apply:
 
 The fields follow these rules:
 
-- States are `waiting`, `stalled`, `failed`, `working`, `idle`, `done` and `abandoned`. §13 gives their derivation and
-  clearing.
+- States are `waiting`, `stalled`, `failed`, `starting`, `working`, `idle`, `done` and `abandoned`. §13 gives their
+  derivation and clearing.
 - Groups always appear in the JSON, including empty groups.
 - `n` is the one-based number of the visible row.
 - `step` is null when the saved schedule is unreadable or has no matching step. Its index is zero-based. Its label is
@@ -28469,6 +28470,17 @@ A new run does not need statements yet. Full `done` checks also verify the signa
 
 The dashboard snapshot is a view of `state.json` and of counted `log.jsonl` timestamps. The core does not store it.
 
+**A run that is starting.** `start` makes the run folder before it saves `state.json`. Between the two, the run shows
+from a note.
+
+- Right after `start` makes the run folder, it writes `starting.json` there. The note holds `request`, `branch`,
+  `session` and `startedAt`, in Unix milliseconds.
+- `start` deletes the note when it saves `state.json`. A refused `start` deletes the run folder with the note.
+- A run folder with a readable note and no `state.json` gives a `starting` row in the `active` group. Its `started` and
+  `lastEvent` are `startedAt`. It has no steps, no questions and no handover.
+- The row disappears when the note is `STALL_AFTER` old, because a start that crashed leaves its note.
+- The live view cannot stop a `starting` run, because the run has no state yet.
+
 The dashboard counts these entries:
 
 - The requests `start`, `next`, `done`, `answer`, `turn-ended` and `stop`. Refused calls of these verbs count too.
@@ -28531,7 +28543,7 @@ The dashboard orders the groups as in this table, from top to bottom:
 |---|---|
 | `waiting` | `waitingSince` ascending |
 | `stalled` and `failed` | `lastEvent` ascending |
-| `working` and `idle` | `lastEvent` descending |
+| `starting`, `working` and `idle` | `lastEvent` descending |
 | `done` | Finish time descending |
 | `abandoned` | `lastEvent` ascending |
 

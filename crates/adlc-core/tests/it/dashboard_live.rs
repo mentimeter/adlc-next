@@ -952,16 +952,26 @@ fn marked_runs_stop_together_with_one_question() {
 
 #[test]
 fn stop_is_not_offered_for_a_run_that_is_not_open() {
-    let mut rows = vec![row(1, State::Done)];
-    rows[0].status = RunStatus::Finished;
-    let mut view = View::new(snapshot(rows), true);
-    view.handle(Key::Char('x'));
-    let screen = view.draw(100, 30, plain_style());
-    assert!(!screen.contains("y/n"), "{screen:?}");
-    assert!(
-        screen.contains("Run #1 is not open, so there is nothing to stop."),
-        "{screen:?}"
-    );
+    for (state, status, message) in [
+        (
+            State::Done,
+            RunStatus::Finished,
+            "Run #1 is not open, so there is nothing to stop.",
+        ),
+        (
+            State::Starting,
+            RunStatus::Open,
+            "Run #1 is still starting and has no saved state, so there is nothing to stop yet.",
+        ),
+    ] {
+        let mut rows = vec![row(1, state)];
+        rows[0].status = status;
+        let mut view = View::new(snapshot(rows), true);
+        view.handle(Key::Char('x'));
+        let screen = view.draw(200, 30, plain_style());
+        assert!(!screen.contains("y/n"), "{screen:?}");
+        assert!(screen.contains(message), "{state:?}: {screen:?}");
+    }
 }
 
 #[test]

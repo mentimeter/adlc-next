@@ -6,6 +6,7 @@ pub mod live;
 pub mod opencode;
 pub mod render;
 pub mod repos;
+pub mod starting;
 pub mod view;
 pub mod width;
 
@@ -54,6 +55,8 @@ pub enum State {
     Waiting,
     Stalled,
     Failed,
+    /// `start` has made the run folder, but has not yet saved `state.json`.
+    Starting,
     Working,
     Idle,
     Done,
@@ -64,7 +67,7 @@ impl State {
         match self {
             Self::Waiting => "waiting",
             Self::Stalled | Self::Failed => "stalled-failed",
-            Self::Working | Self::Idle => "active",
+            Self::Starting | Self::Working | Self::Idle => "active",
             Self::Done => "done",
             Self::Abandoned => "abandoned",
         }
@@ -80,6 +83,7 @@ impl State {
             Self::Waiting => "waiting",
             Self::Stalled => "stalled",
             Self::Failed => "failed",
+            Self::Starting => "starting",
             Self::Working => "working",
             Self::Idle => "idle",
             Self::Done => "done",
@@ -268,7 +272,10 @@ fn lossy_optional_path<S: serde::Serializer>(
 /// their time key without reordering survivors. Groups always take precedence.
 pub fn order(prev: &[String], mut rows: Vec<Row>) -> Vec<Row> {
     let compare = |a: &Row, b: &Row| {
-        let times = if matches!(a.state, State::Working | State::Idle | State::Done) {
+        let times = if matches!(
+            a.state,
+            State::Starting | State::Working | State::Idle | State::Done
+        ) {
             b.time_key().cmp(&a.time_key())
         } else {
             a.time_key().cmp(&b.time_key())
@@ -411,7 +418,8 @@ pub fn collect(cwd: &Path, list: Option<&Path>, all: bool, now: u64) -> Result<D
                         }
                     }
                     Err(_) if dir.join("state.json").exists() => rows.push(unreadable(&repo, run)),
-                    Err(_) => {} // A start may not yet have persisted its state.
+                    // A start that has not yet persisted its state shows from its note.
+                    Err(_) => rows.extend(starting::row(&repo, &dir, run, now)),
                 }
             }
         }
