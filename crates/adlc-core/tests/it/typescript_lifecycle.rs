@@ -42,7 +42,8 @@ fn at_test_first_with_models(
     } else {
         Model::builtin("typescript-lifecycle")
     };
-    let mut config = json!({"signing":{"mode":"unsigned"},"test":{"command":"node --test test/new.test.ts test/hollow.test.ts"}});
+    // These runs check every step, mutation included, so mutation is on.
+    let mut config = json!({"signing":{"mode":"unsigned"},"test":{"command":"node --test test/new.test.ts test/hollow.test.ts"},"mutation":{"mode":"on"}});
     if models.is_some() {
         config["test"]["command"] = json!("node --test");
     }
