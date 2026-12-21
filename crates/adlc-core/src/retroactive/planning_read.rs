@@ -257,6 +257,83 @@ pub fn read_host_with(
     (facts, title, body)
 }
 
+/// Read the first 50 messages from the pinned range, oldest first.
+fn read_commits(
+    repo: &Repo,
+    base: &str,
+    head: &str,
+    include_merges: bool,
+) -> Result<Vec<intent::Commit>, Refusal> {
+    let range = format!("{base}..{head}");
+    let mut args = vec!["rev-list", "--reverse"];
+    if !include_merges {
+        args.push("--no-merges");
+    }
+    args.push(&range);
+    let hashes = local::read(&repo.top, &args)?;
+    let mut commits = Vec::new();
+    for hash in hashes.lines().take(50) {
+        let text = local::read(
+            &repo.top,
+            &["show", "-s", "--format=%an%x00%ae%x00%B", hash],
+        )?;
+        let mut fields = text.splitn(3, '\0');
+        let author = format!(
+            "{} {}",
+            fields.next().unwrap_or_default(),
+            fields.next().unwrap_or_default()
+        );
+        commits.push(intent::Commit {
+            author,
+            author_type: "User".into(),
+            merge: false,
+            message: fields.next().unwrap_or_default().into(),
+        });
+    }
+    Ok(commits)
+}
+
+/// Start context is best effort for the host. The owner and intent read still happens at done.
+pub(crate) fn start_context(
+    repo: &Repo,
+    work: &Value,
+    branch: &str,
+    eval: bool,
+) -> Result<String, Refusal> {
+    let base = work["base"].as_str().unwrap_or_default();
+    let head = work["head"].as_str().unwrap_or_default();
+    let commits = read_commits(repo, base, head, true)?;
+    let pull = (!eval)
+        .then(|| {
+            let origin = crate::named_issue::origin(&repo.top)?;
+            let host = GitHubPullRequests::for_retroactive(&repo.top).ok()?;
+            if !origin.eq_ignore_ascii_case(host.repository()) {
+                return None;
+            }
+            let pulls = host.planning_branch(branch).ok()?;
+            let matching: Vec<_> = pulls
+                .iter()
+                .filter(|pr| {
+                    pr["state"] == "open"
+                        && pr["head"]["ref"] == branch
+                        && pr["head"]["repo"]["full_name"]
+                            .as_str()
+                            .is_some_and(|name| name.eq_ignore_ascii_case(&origin))
+                })
+                .collect();
+            let [pr] = matching.as_slice() else {
+                return None;
+            };
+            Some((
+                pr["title"].as_str().unwrap_or_default().to_owned(),
+                pr["body"].as_str().unwrap_or_default().to_owned(),
+            ))
+        })
+        .flatten();
+    let (title, body) = pull.unwrap_or_default();
+    Ok(intent::start_file(&title, &body, &commits))
+}
+
 /// Reads the owner of `head` from the host: the record, the pull request title and its body.
 fn read_owner(repo: &Repo, head: &str, branch: &str, patch_id: &Value) -> (Value, String, String) {
     let (mut facts, title, body) = read_host(repo, head, branch);
@@ -336,34 +413,7 @@ pub(crate) fn first_done(
     before_read();
     let branch = st.branch.as_deref().unwrap_or_default();
     let (owner, title, body) = read_owner(repo, head, branch, &work["patchId"]);
-    let hashes = local::read(
-        &repo.top,
-        &[
-            "rev-list",
-            "--reverse",
-            "--no-merges",
-            &format!("{base}..{head}"),
-        ],
-    )?;
-    let mut commits = Vec::new();
-    for hash in hashes.lines().take(50) {
-        let text = local::read(
-            &repo.top,
-            &["show", "-s", "--format=%an%x00%ae%x00%B", hash],
-        )?;
-        let mut fields = text.splitn(3, '\0');
-        let author = format!(
-            "{} {}",
-            fields.next().unwrap_or_default(),
-            fields.next().unwrap_or_default()
-        );
-        commits.push(intent::Commit {
-            author,
-            author_type: "User".into(),
-            merge: false,
-            message: fields.next().unwrap_or_default().into(),
-        });
-    }
+    let commits = read_commits(repo, base, head, false)?;
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let has_request = work["intent"]["source"] == "request";
     // On a start with no request, a start context always asks the owner to confirm it.

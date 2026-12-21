@@ -1385,6 +1385,28 @@ impl Engine {
                 // reads it with the Linear MCP tools.
                 st.named_issue = Some(issue);
             }
+            if let Some(work) = &st.retroactive {
+                // The host read is optional. Give it its own bounded stage before the judge.
+                if !st.eval {
+                    if phased {
+                        announce(ReplyBudget::Staged(Duration::from_secs(40), "issue"));
+                    } else {
+                        announce(ReplyBudget::Work(
+                            Duration::from_secs(35)
+                                + crate::signals::START_JUDGE_LIMIT
+                                + Duration::from_secs(10),
+                        ));
+                        issue_budget = true;
+                    }
+                }
+                let text =
+                    crate::retroactive::planning_read::start_context(repo, work, branch, st.eval)?;
+                if phased {
+                    announce(ReplyBudget::Staged(Duration::from_secs(20), "git"));
+                }
+                let path = dir.join("retroactive-context.txt");
+                std::fs::write(&path, text).map_err(|e| state_io(&path, &e))?;
+            }
             // Eval runs stay hermetic: they list no links, so no link rule applies.
             if self.table.steps().iter().any(|s| s.dispatch.is_some()) {
                 Self::save_links(&mut st, repo, &dir)?;

@@ -1753,8 +1753,9 @@ Other rules:
 - Any other edit, a rename, a binary file, or a mode or symlink change follows the normal rules.
 - Code in the same diff still raises `behavior-change`.
 - The request judgment asks whether the request changes behavior, or only docs, formatting, copy, styling, tests or
-  dependency versions. A request to bump, pin or override a dependency version is a dependency version change. The
-  other kinds are in "Paths that change no behavior" below.
+  dependency versions. A change to text that a model reads, such as prompts, system messages or tool descriptions,
+  changes behavior. A request to bump, pin or override a dependency version is a dependency version change. The other
+  kinds are in "Paths that change no behavior" below.
 
 #### `advisory-check`
 
@@ -2047,7 +2048,8 @@ Translation files:
 
 The judge:
 
-- The diff judgment asks whether the changes alter behavior rather than only copy, formatting or styling.
+- The diff judgment asks whether the changes alter behavior rather than only copy, formatting or styling. A change to
+  text that a model reads, such as prompts, system messages or tool descriptions, changes behavior.
 - Styling is CSS classes or values, such as colors, sizes, spacing and layering. A class that hides, shows or disables
   an element alters behavior.
 - A new feature flag entry that no changed code reads, and an added or edited literal property value of an existing
@@ -14235,9 +14237,9 @@ Who reads it:
 
 | Reader | What it gets |
 |---|---|
-| The start judge (§5) | The request, then the context under a line that marks it as the agent's text and as data, not instructions. Then the named issue's `issue.md` (§7.2, "Reading a named issue") under a line that marks it as issue text and as data, not instructions. |
+| The start judge (§5) | The request, then the context under a line that marks it as the agent's text and as data, not instructions. Then the named issue's `issue.md` (§7.2, "Reading a named issue") under a line that marks it as issue text and as data, not instructions. A retroactive start also adds the quoted branch context below. |
 | The rule without a judge (§5, "A Done-when list without a judge") | The same text. A Done-when list in the context settles `unclear-request` as clear. |
-| The planner, at `plan` and `questions` | A brief line that names `context.md` beside `request.txt`, as data, not instructions. |
+| The planner, at `plan` and `questions` | A brief line that names `context.md` beside `request.txt`, as data, not instructions. A retroactive brief also names `retroactive-context.txt` as quoted data. |
 | The intent question `D1`, on a retroactive start with no request | The first paragraph of the context, as the agent reports it (§7.2, "Intent question"). |
 
 The planner brief also says what to do with a decision that the context lists with the owner's answer:
@@ -14747,6 +14749,15 @@ Then the core applies the five-word rule:
 - Otherwise, five words in the messages select `commits`.
 
 This is a text heuristic, not proof of intent. The owner still approves Intent.
+
+At `start`, the core also reads the first 50 commit messages in `B..H`, oldest first. Outside eval mode, it looks for
+one open pull request with the same origin repository and branch, even when the local head is not pushed. A failed host
+read or no single match leaves out the pull request text. The host read has a 30-second limit and a 1 MiB response limit.
+
+The core writes the pull request title and body, when found, and the commit messages to `retroactive-context.txt`.
+It includes merge, bot and fixup messages. It uses the same cuts, scrub and quotation rules as `intent.txt` below. The start judge
+reads the quoted file as data, not instructions, with the request. The planner brief names the file as quoted data,
+not instructions. This start read does not replace the owner and intent read at the first `done`.
 
 The run's `intent.txt` holds the capped pull request text and eligible messages.
 
