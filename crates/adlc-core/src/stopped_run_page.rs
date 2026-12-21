@@ -146,6 +146,39 @@ fn facts(repo: &Repo, run: &str) -> Result<Value, Refusal> {
     }))
 }
 
+/// A leader acts in its child's branch worktree. Other requests keep their own checkout.
+fn checkout(repo: &Repo, run: &str, session: &str) -> Result<(Repo, Option<String>), Refusal> {
+    let st = state::load(&repo.common_dir, run)
+        .map_err(|_| not_carried(run, "this repository has no readable run with that id"))?;
+    if st.eval {
+        return Err(crate::approve::eval_refusal());
+    }
+    if st.status != state::RunStatus::Stopped {
+        return Err(not_carried(run, "the run is not stopped"));
+    }
+    let leader = if st.session == session {
+        false
+    } else {
+        let ancestors = state::checked_ancestors(&st.session, &mut |id| {
+            state::ancestor_links(&repo.common_dir, id)
+        })
+        .map_err(|_| session_refusal())?;
+        ancestors.iter().any(|ancestor| ancestor == session)
+    };
+    if leader {
+        let target = crate::remote_run::worktree(repo, &st)?.ok_or_else(|| {
+            Refusal::new(
+                "remote-worktree-missing",
+                format!("No worktree has the branch of stopped run {run} checked out."),
+                "Check out the run's branch in a worktree, then request the confirmation again.",
+            )
+        })?;
+        Ok((target, Some(st.session)))
+    } else {
+        Ok((repo.clone(), None))
+    }
+}
+
 /// Checks a request and builds its page. Nothing changes.
 pub(crate) fn request(
     repo: &Repo,
@@ -160,7 +193,12 @@ pub(crate) fn request(
     if crate::eval::process_env().is_some() {
         return Err(crate::approve::eval_refusal());
     }
-    let bound = facts(repo, parsed["run"].as_str().unwrap_or_default())?;
+    let run = parsed["run"].as_str().unwrap_or_default();
+    let (target, holder) = checkout(repo, run, session)?;
+    let mut bound = facts(&target, run)?;
+    if let Some(holder) = holder {
+        bound["holder"] = json!(holder);
+    }
     let cut: String = reason.chars().take(REASON).collect();
     let mut shown_reason = crate::remote_run::one_line(&cut);
     if reason.chars().count() > REASON {
@@ -203,13 +241,11 @@ pub(crate) fn confirmed(repo: &Repo, pending: &Value, answerer: &str) -> Result<
         .to_owned();
     // The stopped run's lock keeps another removal or a resume of that run out.
     let _lock = state::lock(&state::run_dir(&repo.common_dir, &run))?;
-    let current = facts(repo, &run).map_err(|error| {
-        if error.code == "stopped-run-folder" {
-            stale()
-        } else {
-            error
-        }
-    })?;
+    let (target, holder) = checkout(repo, &run, answerer).map_err(|_| stale())?;
+    let mut current = facts(&target, &run).map_err(|_| stale())?;
+    if let Some(holder) = holder {
+        current["holder"] = json!(holder);
+    }
     if current != *params {
         return Err(stale());
     }
@@ -220,7 +256,8 @@ pub(crate) fn confirmed(repo: &Repo, pending: &Value, answerer: &str) -> Result<
             "stopped-run-remove",
             format!("Cannot {verb} the removal of `{folder}/`: {error}."),
             format!(
-                "Check `git status -- {folder}`. Restore the folder with `git restore --staged --worktree -- {folder}`, or commit its removal with `git commit -m \"{message}\" -- {folder}`, then call start again."
+                "In worktree `{}`, check `git status -- {folder}`. Restore the folder with `git restore --staged --worktree -- {folder}`, or commit its removal with `git commit -m \"{message}\" -- {folder}`, then call start again.",
+                crate::remote_run::one_line(&target.top.display().to_string()),
             ),
         )
     };
@@ -231,7 +268,7 @@ pub(crate) fn confirmed(repo: &Repo, pending: &Value, answerer: &str) -> Result<
             vec!["commit", "--no-verify", "-q", "-m", &message, "--", folder],
         ),
     ] {
-        let mut command = adlc_evidence::git_checkout_command(&repo.top)
+        let mut command = adlc_evidence::git_checkout_command(&target.top)
             .map_err(|e| failure(verb, &e.message))?;
         command.args(["-c", "core.fsmonitor=false", "--literal-pathspecs"]);
         command.args(&args);
@@ -246,7 +283,7 @@ pub(crate) fn confirmed(repo: &Repo, pending: &Value, answerer: &str) -> Result<
             ));
         }
     }
-    let commit = local::read(&repo.top, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+    let commit = local::read(&target.top, &["rev-parse", "--verify", "HEAD^{commit}"])?;
     Ok(json!({
         "ok": true,
         "kind": KIND,

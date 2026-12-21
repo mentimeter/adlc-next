@@ -453,6 +453,7 @@ impl Engine {
             return Ok(json!({"ok": true, "decision": "allow"}));
         }
         let repo = git::discover(&self.cwd)?;
+        Self::note_leader(&repo, obj, &session, op == "tool-before")?;
         check_start_git_deadline(phased)?;
         // The adapter uses a distinct op while its done is queued or running. An older core
         // refuses the unknown op instead of accidentally dispatching work during that window.
@@ -822,7 +823,7 @@ impl Engine {
             let result = crate::chat_approval::stop(&repo, &st, &session, obj, self.eval.is_some());
             return match result {
                 Ok(reply) => Ok(reply),
-                refused => log_relay_approval(&dir, req, refused),
+                refused => log_relay_approval(&dir, req, refused, self.eval.is_some() || st.eval),
             };
         }
         // An owner's signed decision from another machine acts before the run lock is
@@ -972,7 +973,7 @@ impl Engine {
                     json!({"ok":true,"run":st.run,"commit":commit,"text":"The core signed the plan approval. Call adlc_next with action done."}),
                 )
             })();
-            return log_relay_approval(&dir, req, result);
+            return log_relay_approval(&dir, req, result, self.eval.is_some() || st.eval);
         }
         // A typed chat answer that waits for the harness judge settles first, with the judge's
         // reply in this `done`. Signing takes the run lock itself (contract §7.1, "Other typed
@@ -1137,6 +1138,12 @@ impl Engine {
         };
         crate::next_step::prune_shown(&mut st, &[]);
         let original = st.clone();
+        let handovers_before: Vec<String> = st
+            .questions
+            .iter()
+            .filter(|q| q.id.starts_with(HANDOVER_PREFIX))
+            .map(|q| q.id.clone())
+            .collect();
         let subagent_caller = Self::is_run_subagent(&st, &repo, &session);
         // The answers before this call, to find the questions it closed.
         let answers_before = original.answers.clone();
@@ -1602,6 +1609,15 @@ impl Engine {
             Ok(reply) => reply,
             Err(refusal) => refusal.to_json(),
         };
+        let handover_opened = op == "done"
+            && st
+                .questions
+                .iter()
+                .any(|q| q.id.starts_with(HANDOVER_PREFIX) && !handovers_before.contains(&q.id));
+        super::owner_ask::open_question_refusal(&st, &mut reply, handover_opened);
+        if !st.eval {
+            super::owner_ask::owner_refusal(&mut reply, Some(&st.run), Some(op));
+        }
         if matches!(op, "status" | "next")
             && let Some(marker) = &interrupted
         {

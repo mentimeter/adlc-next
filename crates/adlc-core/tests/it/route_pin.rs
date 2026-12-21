@@ -682,4 +682,104 @@ fn the_owner_re_pins_on_the_core_page_in_a_top_level_chat() {
     assert!(!st.to_string().contains("127.0.0.1"), "{st}");
     let replay = click(&repo, "owner", &prompt, "Yes, re-pin the routes");
     assert_ne!(replay["ok"], true, "{replay}");
+
+    // A distinct leader follows the re-pin vector for a later offer from the holder.
+    let root = serve(
+        &repo,
+        serde_json::json!({"session": "leader", "op": "tool-before", "parentSession": null,
+            "tool": "read", "args": {"filePath": "README.md"}}),
+        &moved,
+    );
+    assert_eq!(root["ok"], true, "{root}");
+    let linked = serve(
+        &repo,
+        serde_json::json!({"session": "cli", "op": "tool-before", "parentSession": null,
+            "leaderSession": "leader", "tool": "read", "args": {"filePath": "README.md"}}),
+        &moved,
+    );
+    assert_eq!(linked["ok"], true, "{linked}");
+    assert_eq!(state(&repo, &run_id)["session"], "cli");
+    let later = at("11");
+    let later_env = [("HTTPS_PROXY", later.as_str())];
+    let (_, refused) = run(&repo, &["next"], &later_env);
+    assert_eq!(refused["refusal"]["code"], "route-changed", "{refused}");
+    let later_question = offered(&refused).expect("a later re-pin offer");
+    assert_ne!(later_question, question);
+
+    let file = "planning/owner-ask.jsonl";
+    let mut matches = adlc_conformance::vectors::load(file)
+        .unwrap()
+        .into_iter()
+        .filter(|case| case.id() == "owner-ask.confirm-repin");
+    let vector = matches.next().expect("missing re-pin vector");
+    assert!(matches.next().is_none(), "duplicate re-pin vector");
+    adlc_conformance::schema::check_vector(file, &vector.value).unwrap();
+    let confirmation = vector.get("confirmation");
+    assert_eq!(confirmation["kind"], "repin");
+    let mut params = confirmation["params"].clone();
+    assert_eq!(params, serde_json::json!({}));
+    params["addresses"] = serde_json::json!([format!("HTTPS_PROXY={later}")]);
+    let choice = &vector.get("expect")["options"][0];
+    assert_eq!(choice["label"], "Yes");
+    let mut request = choice["leaderCall"].clone();
+    assert_eq!(request["action"], "confirm");
+    assert_eq!(request["kind"], "remote-run");
+    assert_eq!(request["params"]["action"], "confirm");
+    assert_eq!(request["params"]["run"], "$run");
+    assert_eq!(request["params"]["kind"], "$kind");
+    assert_eq!(request["params"]["params"], "$params");
+    request["params"]["run"] = serde_json::json!(run_id);
+    request["params"]["kind"] = confirmation["kind"].clone();
+    request["params"]["params"] = params;
+    let action = request.as_object_mut().unwrap().remove("action").unwrap();
+    request["op"] = action;
+    request["session"] = serde_json::json!("leader");
+
+    // An unrelated root cannot use the leader's route, and the holder cannot click its page.
+    let mut unrelated = request.clone();
+    unrelated["session"] = serde_json::json!("other");
+    let refused = serve(&repo, unrelated, &later_env);
+    assert_eq!(
+        refused["refusal"]["code"], "confirmation-session",
+        "{refused}"
+    );
+    let prompt = serve(&repo, request, &later_env);
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let html = prompt["confirmPage"]["parameters"]["html"]
+        .as_str()
+        .unwrap();
+    assert!(html.contains(&later_question), "{html}");
+    assert!(html.contains("Holder chat: cli"), "{html}");
+    assert!(html.contains("HTTPS_PROXY=http://127.0.0.1:11"), "{html}");
+    let refused = click(&repo, "cli", &prompt, "Yes, re-pin the routes");
+    assert_eq!(
+        refused["refusal"]["code"], "confirmation-session",
+        "{refused}"
+    );
+    assert_eq!(
+        state(&repo, &run_id)["routeRepins"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let done = click(&repo, "leader", &prompt, "Yes, re-pin the routes");
+    assert_eq!(done["ok"], true, "{done}");
+    assert_eq!(done["repin"], later_question, "{done}");
+    assert!(
+        done["text"].as_str().unwrap().contains("holder chat cli"),
+        "{done}"
+    );
+    let st = state(&repo, &run_id);
+    assert_eq!(st["session"], "cli", "{st}");
+    assert_eq!(st["routeRepins"].as_array().unwrap().len(), 2, "{st}");
+    assert_eq!(st["routeRepins"][1]["question"], later_question, "{st}");
+    assert_eq!(st["routeRepins"][1]["route"], "page", "{st}");
+    assert_eq!(st["routeRepins"][1]["session"], "leader", "{st}");
+    assert!(!st.to_string().contains("127.0.0.1"), "{st}");
+    let (_, reply) = run(&repo, &["next"], &later_env);
+    assert_ne!(reply["refusal"]["code"], "route-changed", "{reply}");
+    let replay = click(&repo, "leader", &prompt, "Yes, re-pin the routes");
+    assert_ne!(replay["ok"], true, "{replay}");
 }

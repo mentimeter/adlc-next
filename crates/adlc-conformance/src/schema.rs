@@ -205,6 +205,157 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "planning/owner-ask.jsonl",
+        id_prefix: "owner-ask.",
+        fields: &[
+            req(
+                "scenario",
+                Ty::OneOf(&["handover", "not-run", "approval", "confirmation"]),
+            ),
+            opt("question", Ty::Obj),
+            opt("confirmation", Ty::Obj),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            if v["scenario"] == "confirmation" {
+                check_fields(
+                    &v["confirmation"],
+                    &[
+                        req("kind", Ty::NonEmptyStr),
+                        req("params", Ty::Obj),
+                        opt("agentQuestion", Ty::Obj),
+                    ],
+                    "confirmation",
+                )?;
+                if let Some(question) = v["confirmation"].get("agentQuestion") {
+                    if v["confirmation"]["kind"] != "agent-question" {
+                        return Err("agentQuestion needs kind agent-question".into());
+                    }
+                    check_fields(
+                        question,
+                        &[
+                            req("id", Ty::NonEmptyStr),
+                            req("text", Ty::NonEmptyStr),
+                            req("options", Ty::StrList),
+                            opt("effects", Ty::StrList),
+                            opt("recommended", Ty::NonEmptyStr),
+                            opt("reason", Ty::NonEmptyStr),
+                            opt("earlierAnswer", Ty::NonEmptyStr),
+                            opt("scopeOnly", Ty::Bool),
+                            opt("multiple", Ty::Bool),
+                            opt("askedByAgent", Ty::Bool),
+                        ],
+                        "confirmation.agentQuestion",
+                    )?;
+                }
+                check_fields(
+                    &v["expect"],
+                    &[
+                        req("id", Ty::NonEmptyStr),
+                        req("kind", Ty::OneOf(&["confirmation"])),
+                        req("confirmKind", Ty::NonEmptyStr),
+                        req("text", Ty::NonEmptyStr),
+                        req("options", Ty::List),
+                        req("freeText", Ty::Bool),
+                        req("multiple", Ty::Bool),
+                        req("reason", Ty::NonEmptyStrOrNull),
+                        req("continuation", Ty::NonEmptyStr),
+                        opt("confirmLabel", Ty::NonEmptyStr),
+                        opt("leaderPageCall", Ty::Obj),
+                        opt("subject", Ty::Obj),
+                    ],
+                    "expect",
+                )?;
+                if let Some(subject) = v["expect"].get("subject") {
+                    check_fields(
+                        subject,
+                        &[
+                            req("id", Ty::NonEmptyStr),
+                            req("text", Ty::NonEmptyStr),
+                            req("earlierAnswer", Ty::NonEmptyStrOrNull),
+                            req("recommended", Ty::NonEmptyStrOrNull),
+                            req("scopeOnly", Ty::Bool),
+                            req("pageRun", Ty::NonEmptyStr),
+                            req("worktree", Ty::NonEmptyStrOrNull),
+                        ],
+                        "expect.subject",
+                    )?;
+                }
+                for option in v["expect"]["options"].as_array().unwrap() {
+                    check_fields(
+                        option,
+                        &[
+                            req("label", Ty::NonEmptyStr),
+                            req("effect", Ty::NonEmptyStrOrNull),
+                            req("recommended", Ty::Bool),
+                            req("call", Ty::Obj),
+                            req("leaderCall", Ty::Obj),
+                            opt("reported", Ty::Bool),
+                            opt("choiceIndex", Ty::Count),
+                            opt("suggestion", Ty::Bool),
+                            opt("wait", Ty::Bool),
+                        ],
+                        "expect.options[]",
+                    )?;
+                }
+                if v.get("question").is_some() {
+                    return Err("confirmation cannot have a question".into());
+                }
+                return Ok(());
+            }
+            if v.get("confirmation").is_some() {
+                return Err("question cannot have a confirmation".into());
+            }
+            check_fields(
+                &v["question"],
+                &[
+                    req("id", Ty::NonEmptyStr),
+                    req("text", Ty::NonEmptyStr),
+                    req("options", Ty::StrList),
+                ],
+                "question",
+            )?;
+            check_fields(
+                &v["expect"],
+                &[
+                    req("id", Ty::NonEmptyStr),
+                    req("kind", Ty::OneOf(&["handover", "not-run", "approval"])),
+                    req("text", Ty::NonEmptyStr),
+                    req("freeText", Ty::Bool),
+                    req("multiple", Ty::Bool),
+                    req("reason", Ty::NonEmptyStrOrNull),
+                    req("options", Ty::List),
+                ],
+                "expect",
+            )?;
+            for option in v["expect"]["options"].as_array().unwrap() {
+                check_fields(
+                    option,
+                    &[
+                        req("label", Ty::NonEmptyStr),
+                        req("effect", Ty::NonEmptyStrOrNull),
+                        req("recommended", Ty::Bool),
+                        req("call", Ty::Obj),
+                    ],
+                    "expect.options[]",
+                )?;
+                check_fields(
+                    &option["call"],
+                    &[
+                        req("action", Ty::OneOf(&["answer", "approve", "confirm"])),
+                        opt("question", Ty::NonEmptyStr),
+                        opt("text", Ty::NonEmptyStr),
+                        opt("reply", Ty::NonEmptyStr),
+                        opt("kind", Ty::NonEmptyStr),
+                        opt("params", Ty::Obj),
+                    ],
+                    "expect.options[].call",
+                )?;
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "planning/owner-wait.jsonl",
         id_prefix: "owner-wait.",
         fields: &[
@@ -241,6 +392,7 @@ pub const SPECS: &[Spec] = &[
                     // The scenarios that add core questions only: the question ids that one
                     // answer call with `answers`, sent as the packet says, records.
                     opt("records", Ty::StrList),
+                    opt("ask", Ty::Obj),
                 ],
                 "expect",
             )?;

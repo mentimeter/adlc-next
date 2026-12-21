@@ -294,6 +294,8 @@ pub fn serve_watched(
                         Err(error) => reply = error.to_json(),
                     }
                 }
+                // Bind the original prompt before a session with no UI relays its ask.
+                crate::engine::owner_ask::relay_for_request(&mut reply, &request);
                 with_id(reply, id)
             }
             Err(e) => with_id(

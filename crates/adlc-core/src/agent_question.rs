@@ -185,10 +185,55 @@ pub(crate) const FIELD_OTHER: &str = "other";
 /// The page field that holds the owner's conditions or notes.
 pub(crate) const FIELD_CONDITION: &str = "condition";
 
-/// The page, built from the chat's own controls like the `Planner questions` page. The earlier
-/// answer is selected, and each option shows its effect and its tags. A click on a button
-/// sends the field values.
-pub(crate) fn page(nonce: &str, run: &str, q: &Question) -> Value {
+/// Reconstruct the presentation data from the decision, not from a second question source.
+fn question_from_ask(ask: &Value) -> Question {
+    let subject = &ask["subject"];
+    let mut options: Vec<_> = ask["options"]
+        .as_array()
+        .expect("agent question options")
+        .iter()
+        .filter_map(|option| option["choiceIndex"].as_u64().map(|index| (index, option)))
+        .collect();
+    options.sort_by_key(|(index, _)| *index);
+    Question {
+        id: subject["id"].as_str().expect("question id").to_owned(),
+        text: subject["text"].as_str().expect("question text").to_owned(),
+        options: options
+            .iter()
+            .map(|(_, option)| option["label"].as_str().expect("option label").to_owned())
+            .collect(),
+        effects: options
+            .iter()
+            .map(|(_, option)| option["effect"].as_str().unwrap_or_default().to_owned())
+            .collect(),
+        recommended: subject["recommended"].as_str().map(str::to_owned),
+        earlier_answer: subject["earlierAnswer"].as_str().map(str::to_owned),
+        reason: ask["reason"].as_str().map(str::to_owned),
+        scope_only: subject["scopeOnly"] == true,
+        multiple: ask["multiple"] == true,
+        ..Default::default()
+    }
+}
+
+/// The page, built from the decision's question and choices.
+pub(crate) fn page(ask: &Value) -> Value {
+    let q = question_from_ask(ask);
+    let nonce = ask["id"]
+        .as_str()
+        .and_then(|id| id.strip_prefix("C-"))
+        .expect("confirmation id");
+    let run = ask["subject"]["pageRun"].as_str().expect("page run");
+    let worktree = ask["subject"]["worktree"]
+        .as_str()
+        .map(std::path::Path::new);
+    let yes = ask["confirmLabel"].as_str().expect("confirm label");
+    let no = ask["options"]
+        .as_array()
+        .expect("agent question options")
+        .iter()
+        .find(|option| option["wait"] == true)
+        .and_then(|option| option["label"].as_str())
+        .expect("wait label");
     let quote = |text: &str| serde_json::to_string(text).expect("text serializes");
     let shown = |text: &str| crate::remote_run::one_line(text);
     let earlier = q
@@ -218,6 +263,12 @@ pub(crate) fn page(nonce: &str, run: &str, q: &Question) -> Value {
         shown(run),
         shown(&earlier_labels.join(", "))
     );
+    if let Some(worktree) = worktree {
+        intro.push_str(&format!(
+            "\n\nWorktree: {}",
+            shown(&worktree.display().to_string())
+        ));
+    }
     if let Some(recommended) = q.recommended.as_deref().filter(|r| *r != earlier) {
         let label = if q.scope_only {
             "Smallest scope"
@@ -294,8 +345,8 @@ pub(crate) fn page(nonce: &str, run: &str, q: &Question) -> Value {
         quote(&format!("{} · {}", shown(&q.id), shown(&q.text))),
         quote(&intro),
         quote(FIELD_CONDITION),
-        quote(YES),
-        quote(NO),
+        quote(yes),
+        quote(no),
     );
     json!({"action":"render.page","parameters":{"ui":ui,"title":"Owner confirmation","awaitAnswer":true}})
 }
@@ -491,7 +542,15 @@ fn submission(
 /// answer first, then the other options, then [`NO`]. The owner can also type another
 /// answer, which the harness adds to every form. `text` names the confirmation, so an old
 /// form never matches a newer one.
-pub(crate) fn form(text: &str, q: &Question) -> Value {
+pub(crate) fn form(ask: &Value) -> Value {
+    let q = question_from_ask(ask);
+    let text = ask["text"].as_str().expect("confirmation text");
+    let wait = ask["options"]
+        .as_array()
+        .expect("agent question options")
+        .iter()
+        .find(|option| option["wait"] == true)
+        .expect("wait option");
     let earlier = q
         .earlier_answer
         .as_deref()
@@ -526,7 +585,7 @@ pub(crate) fn form(text: &str, q: &Question) -> Value {
             ));
         }
     }
-    options.push(json!({"label": NO, "description": "Records nothing. The run keeps waiting."}));
+    options.push(json!({"label": wait["label"], "description": wait["effect"]}));
     json!({"questions":[{"header":confirm::HEADER,"question":format!("{text}\n\nPick an answer, or type another one. Only the answer you give here is recorded."),"multiple":q.multiple,"options":options}]})
 }
 
@@ -609,6 +668,13 @@ fn record(
     };
     let request = json!({"op":"answer","session":answerer,"run":run,"question":id,"source":source});
     let mut result = engine.agent_page_answer(repo, run, id, &answer, &mut check, &request)?;
-    result["text"] = json!("The owner's answer was recorded from the confirmation. Call next.");
+    let holder = result["holder"]["session"].as_str().unwrap_or(answerer);
+    result["text"] = json!(if holder == answerer {
+        "The owner's answer was recorded from the confirmation. Call next.".to_string()
+    } else {
+        format!(
+            "The owner's answer was recorded. Send any message to the holder chat {holder} to continue. Do not call next here: it would move the run to this chat."
+        )
+    });
     Ok(result)
 }

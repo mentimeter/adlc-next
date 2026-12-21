@@ -57,83 +57,83 @@ impl<'a> StoreLookup<'a> {
         parent: Option<&'a str>,
         allow_stale: bool,
     ) -> (Self, Option<Refusal>) {
-        // Cache absent links too: shared ancestors cost one read per call.
-        let mut parents = BTreeMap::new();
-        let mut parent_of = |current: &str| {
-            parents
-                .entry(current.to_string())
-                .or_insert_with(|| {
-                    if current == session && parent.is_some() {
-                        parent.map(str::to_string)
-                    } else {
-                        state::parent_of(&repo.common_dir, current)
-                    }
-                })
-                .clone()
+        // Cache both links so binding and decision use the same ancestry snapshot.
+        let mut cached: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut links = |current: &str| -> std::io::Result<Vec<String>> {
+            if let Some(found) = cached.get(current) {
+                return Ok(found.clone());
+            }
+            let found = if let Some(parent) = parent.filter(|_| current == session) {
+                let mut found = vec![parent.to_string()];
+                if let Some(leader) = state::leader_checked(&repo.common_dir, current)?
+                    && !found.contains(&leader)
+                {
+                    found.push(leader);
+                }
+                found
+            } else {
+                state::ancestor_links(&repo.common_dir, current)?
+            };
+            cached.insert(current.to_string(), found.clone());
+            Ok(found)
         };
-        let runs = adlc_paths::decide::session_chain(session, &mut parent_of).and_then(|chain| {
-            let mut seen = BTreeSet::new();
-            let mut runs = Vec::new();
-            for run in state::open_runs(&repo.common_dir) {
-                let members = run.session_members(&mut parent_of);
-                let dir = state::run_dir(&repo.common_dir, &run.run);
-                if chain.is_disjoint(&members) {
-                    // A damaged policy must not hide a session it previously named.
-                    let indexed = crate::adoption::mentions_any(&dir, &chain).map_err(|error| {
-                        Decision::Deny {
-                            reason: error.message,
-                            next: error.next,
+        let denial = |error: std::io::Error| Decision::Deny {
+            reason: format!("Cannot read the session's parent chain: {error}."),
+            next: "Repair the session ancestry, then retry.".into(),
+        };
+        let runs = state::checked_ancestors(session, &mut links)
+            .map_err(denial)
+            .and_then(|ordered| {
+                let chain: BTreeSet<_> = ordered.iter().cloned().collect();
+                let mut seen = BTreeSet::new();
+                let mut runs = Vec::new();
+                for run in state::open_runs(&repo.common_dir) {
+                    let seeds = run
+                        .sessions
+                        .iter()
+                        .cloned()
+                        .chain(std::iter::once(run.session.clone()))
+                        .collect();
+                    let members = expand_members(seeds, &mut links).map_err(denial)?;
+                    let dir = state::run_dir(&repo.common_dir, &run.run);
+                    if chain.is_disjoint(&members) {
+                        // A damaged policy must not hide a session it previously named.
+                        let indexed =
+                            crate::adoption::mentions_any(&dir, &chain).map_err(|error| {
+                                Decision::Deny {
+                                    reason: error.message,
+                                    next: error.next,
+                                }
+                            })?;
+                        if indexed {
+                            crate::adoption::Policy::load(&dir).map_err(|error| {
+                                Decision::Deny {
+                                    reason: error.message,
+                                    next: error.next,
+                                }
+                            })?;
                         }
-                    })?;
-                    if indexed {
+                        continue;
+                    }
+                    if !seen.insert(run.run.clone()) {
+                        continue;
+                    }
+                    let policy =
                         crate::adoption::Policy::load(&dir).map_err(|error| Decision::Deny {
                             reason: error.message,
                             next: error.next,
                         })?;
+                    if covered_by_paths(session, &run, &policy, &members, &mut links)
+                        .map_err(denial)?
+                    {
+                        runs.push(run);
                     }
-                    continue;
                 }
-                if !seen.insert(run.run.clone()) {
-                    continue;
-                }
-                let policy =
-                    crate::adoption::Policy::load(&dir).map_err(|error| Decision::Deny {
-                        reason: error.message,
-                        next: error.next,
-                    })?;
-                // A blocked subtree retains coverage from holders known before its
-                // refused start, but not coverage created solely by a later adoption.
-                let mut prior: Option<BTreeSet<String>> = None;
-                let mut current = session.to_string();
-                while chain.contains(&current) {
-                    if current == run.session {
-                        break;
-                    }
-                    if let Some(block) = policy.blocked.get(&current) {
-                        prior = Some(match prior {
-                            Some(existing) => existing
-                                .intersection(&block.prior_members)
-                                .cloned()
-                                .collect(),
-                            None => block.prior_members.clone(),
-                        });
-                    } else if run.sessions.contains(&current) || policy.granted.contains(&current) {
-                        break;
-                    }
-                    let Some(parent) = parent_of(&current) else {
-                        break;
-                    };
-                    current = parent;
-                }
-                let effective =
-                    prior.map_or(members, |seeds| expand_members(seeds, &mut parent_of));
-                if !chain.is_disjoint(&effective) {
-                    runs.push(run);
-                }
-            }
-            runs.sort_by_key(|run| std::cmp::Reverse((run.session == session, run.run.clone())));
-            Ok(runs)
-        });
+                runs.sort_by_key(|run| {
+                    std::cmp::Reverse((run.session == session, run.run.clone()))
+                });
+                Ok(runs)
+            });
         // A run that does not load may govern this caller. Deny, as for a damaged policy.
         let mut warning = None;
         let damaged = state::damaged_runs(&repo.common_dir).find(|refusal| {
@@ -247,25 +247,64 @@ impl<'a> StoreLookup<'a> {
     }
 }
 
-fn expand_members(
-    mut members: BTreeSet<String>,
-    parent_of: &mut impl FnMut(&str) -> Option<String>,
-) -> BTreeSet<String> {
-    for seed in members.clone() {
-        let mut current = seed;
-        let mut seen = BTreeSet::new();
-        for _ in 0..=adlc_paths::decide::MAX_SESSION_DEPTH {
-            if !seen.insert(current.clone()) {
-                break;
+/// Judge each ancestry path separately so a blocked branch cannot hide coverage from
+/// an independent parent or leader branch. The complete graph was checked above.
+fn covered_by_paths(
+    session: &str,
+    run: &state::RunState,
+    policy: &crate::adoption::Policy,
+    members: &BTreeSet<String>,
+    links: &mut impl FnMut(&str) -> std::io::Result<Vec<String>>,
+) -> std::io::Result<bool> {
+    let mut pending = vec![(
+        session.to_owned(),
+        Vec::<String>::new(),
+        None::<BTreeSet<String>>,
+        false,
+    )];
+    while let Some((current, mut path, mut prior, mut stopped)) = pending.pop() {
+        path.push(current.clone());
+        if !stopped {
+            if current == run.session {
+                stopped = true;
+            } else if let Some(block) = policy.blocked.get(&current) {
+                prior = Some(match prior {
+                    Some(existing) => existing
+                        .intersection(&block.prior_members)
+                        .cloned()
+                        .collect(),
+                    None => block.prior_members.clone(),
+                });
+            } else if run.sessions.contains(&current) || policy.granted.contains(&current) {
+                stopped = true;
             }
-            members.insert(current.clone());
-            let Some(parent) = parent_of(&current) else {
-                break;
+        }
+        let next = links(&current)?;
+        if next.is_empty() {
+            let covered = match prior {
+                Some(seeds) => expand_members(seeds, links)?,
+                None => members.clone(),
             };
-            current = parent;
+            if path.iter().any(|id| covered.contains(id)) {
+                return Ok(true);
+            }
+        } else {
+            for id in next {
+                pending.push((id, path.clone(), prior.clone(), stopped));
+            }
         }
     }
-    members
+    Ok(false)
+}
+
+fn expand_members(
+    mut members: BTreeSet<String>,
+    links: &mut impl FnMut(&str) -> std::io::Result<Vec<String>>,
+) -> std::io::Result<BTreeSet<String>> {
+    for seed in members.clone() {
+        members.extend(state::checked_ancestors(&seed, links)?);
+    }
+    Ok(members)
 }
 
 impl RunLookup for StoreLookup<'_> {
@@ -744,6 +783,125 @@ mod tests {
         assert_eq!(reply["decision"], "deny", "{reply}");
         assert_eq!(reply["reason"], expected["reason"]);
         assert_eq!(reply["next"], expected["next"]);
+
+        let top = temp_repo("leader-session-guard");
+        let engine = Engine::new(top.to_path_buf(), steps::build_steps());
+        let hook = |extra: serde_json::Value| {
+            let mut request =
+                json!({"session":"holder", "op":"tool-before", "tool":"read", "args":{}});
+            request
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            engine.handle(&request)
+        };
+        assert_eq!(
+            hook(json!({"parentSession":null,"leaderSession":"leader"}))["decision"],
+            "allow"
+        );
+        let started =
+            engine.handle(&json!({"session":"holder", "op":"start", "request":"Add a check"}));
+        assert_eq!(started["ok"], true, "{started}");
+        let common = crate::git::discover(&top).unwrap().common_dir;
+        let st = crate::state::load(&common, started["run"].as_str().unwrap()).unwrap();
+        assert_eq!(st.session, "holder");
+        assert_eq!(st.root_session.as_deref(), Some("holder"));
+        for (session, ancestor) in [("leader", true), ("holder", true), ("stranger", false)] {
+            assert_eq!(
+                crate::state::is_self_or_ancestor(&common, "holder", session),
+                ancestor,
+                "{session}"
+            );
+        }
+        assert!(!crate::state::is_self_or_parent_ancestor(
+            &common, "holder", "leader"
+        ));
+        let write = |session| {
+            engine.handle(&json!({"session":session,"op":"tool-before","tool":"write","args":{"filePath":"src/lib.rs","content":"x"}}))
+        };
+        assert_eq!(write("leader")["decision"], "deny");
+        assert_eq!(write("stranger")["decision"], "allow");
+        assert_eq!(hook(json!({}))["decision"], "allow");
+        assert!(crate::state::is_self_or_ancestor(
+            &common, "holder", "leader"
+        ));
+        assert_eq!(hook(json!({"leaderSession":null}))["decision"], "allow");
+        assert!(!crate::state::is_self_or_ancestor(
+            &common, "holder", "leader"
+        ));
+        let forged =
+            engine.handle(&json!({"session":"holder", "op":"status", "leaderSession":"leader"}));
+        assert_eq!(forged["ok"], false, "{forged}");
+        assert!(!crate::state::is_self_or_ancestor(
+            &common, "holder", "leader"
+        ));
+        for invalid in [json!("holder"), json!("../bad"), json!(12), json!("")] {
+            let reply = hook(json!({"leaderSession":invalid}));
+            assert_eq!(reply["ok"], false, "{reply}");
+            assert!(!crate::state::is_self_or_ancestor(
+                &common, "holder", "leader"
+            ));
+        }
+        assert_eq!(
+            hook(json!({"parentSession":"dispatcher","leaderSession":"leader"}))["decision"],
+            "allow"
+        );
+        assert_eq!(
+            crate::state::parent_of(&common, "holder").as_deref(),
+            Some("dispatcher")
+        );
+        for ancestor in ["dispatcher", "leader"] {
+            assert!(crate::state::is_self_or_ancestor(
+                &common, "holder", ancestor
+            ));
+        }
+        assert!(crate::state::is_self_or_parent_ancestor(
+            &common,
+            "holder",
+            "dispatcher"
+        ));
+        assert!(!crate::state::is_self_or_parent_ancestor(
+            &common, "holder", "leader"
+        ));
+        crate::state::record_parent(&common, "dispatcher", "leader").unwrap();
+        assert!(
+            crate::adoption::checked_chain(&common, "holder").is_ok(),
+            "a shared ancestor is not a cycle"
+        );
+        let mut policy = crate::adoption::Policy::default();
+        policy.blocked.insert(
+            "blocked".into(),
+            crate::adoption::Block {
+                prior_members: std::collections::BTreeSet::from(["old-holder".into()]),
+            },
+        );
+        let mut run = st.clone();
+        run.session = "new-holder".into();
+        run.sessions.clear();
+        crate::state::record_parent(&common, "blocked", "new-holder").unwrap();
+        crate::state::record_parent(&common, "probe", "blocked").unwrap();
+        let members = std::collections::BTreeSet::from(["new-holder".into()]);
+        let mut links = |id: &str| crate::state::ancestor_links(&common, id);
+        for (leader, covered) in [("new-holder", true), ("outside", false)] {
+            crate::state::record_leader(&common, "probe", leader).unwrap();
+            assert_eq!(
+                super::covered_by_paths("probe", &run, &policy, &members, &mut links).unwrap(),
+                covered
+            );
+        }
+        policy.granted.insert("dispatcher".into());
+        crate::state::record_parent(&common, "probe", "dispatcher").unwrap();
+        crate::state::record_leader(&common, "probe", "blocked").unwrap();
+        assert!(policy.blocks_session(&common, &run, "probe").unwrap());
+        crate::state::clear_leader(&common, "probe").unwrap();
+        assert!(!policy.blocks_session(&common, &run, "probe").unwrap());
+
+        crate::state::record_parent(&common, "leader", "holder").unwrap();
+        assert!(!crate::state::is_self_or_ancestor(
+            &common, "holder", "leader"
+        ));
+        assert!(crate::adoption::checked_chain(&common, "holder").is_err());
+        assert_eq!(write("holder")["decision"], "deny");
     }
 
     #[test]

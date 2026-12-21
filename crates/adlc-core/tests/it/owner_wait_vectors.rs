@@ -77,8 +77,69 @@ fn plan_with_a_question(label: &str, eval: bool) -> (Value, Value, Engine, Scrat
     (reply, next, engine, repo)
 }
 
+fn check_ask(actual: &Value, expected: &Value, run: &str, name: &str) {
+    let mut rest = actual.clone();
+    let id = actual["id"].as_str().unwrap();
+    if expected["freeText"] == true || expected["multiple"] == true {
+        let template = rest
+            .as_object_mut()
+            .unwrap()
+            .remove("leaderAnswerTemplate")
+            .unwrap();
+        assert_eq!(template["action"], "confirm", "{name}: {template}");
+        assert_eq!(template["kind"], "remote-run", "{name}: {template}");
+        assert_eq!(
+            template["params"],
+            json!({"run":run,"action":"answer","question":id}),
+            "{name}: {template}"
+        );
+    }
+    for option in rest["options"].as_array_mut().unwrap() {
+        let leader = option
+            .as_object_mut()
+            .unwrap()
+            .remove("leaderCall")
+            .unwrap();
+        assert_eq!(leader["action"], "confirm", "{name}: {leader}");
+        assert_eq!(leader["kind"], "remote-run", "{name}: {leader}");
+        assert_eq!(leader["params"]["run"], run, "{name}: {leader}");
+        let action = if option["call"]["action"] == "approve" {
+            "approve"
+        } else if option["label"] == "stop" {
+            "stop"
+        } else {
+            "answer"
+        };
+        assert_eq!(leader["params"]["action"], action, "{name}: {leader}");
+        if action == "stop" {
+            assert!(
+                leader["params"].get("question").is_none(),
+                "{name}: {leader}"
+            );
+            assert!(leader["params"].get("answer").is_none(), "{name}: {leader}");
+        } else {
+            assert_eq!(leader["params"]["question"], id, "{name}: {leader}");
+        }
+        if action == "answer" {
+            assert_eq!(
+                leader["params"]["answer"], option["label"],
+                "{name}: {leader}"
+            );
+        }
+    }
+    assert_eq!(&rest, expected, "{name}: {actual}");
+}
+
 fn check(case: &Case, reply: &Value) {
     let expect = case.get("expect");
+    if let Some(ask) = expect.get("ask") {
+        check_ask(
+            &reply["ask"],
+            ask,
+            reply["run"].as_str().unwrap(),
+            &case.at(),
+        );
+    }
     assert_eq!(reply["waitingFor"], expect["waitingFor"], "{}", case.at());
     match expect["dispatch"].as_str().unwrap() {
         "none" => assert!(reply["dispatch"].is_null(), "{}: {reply}", case.at()),
@@ -140,6 +201,74 @@ fn planner_questions_wait_for_the_owner_without_a_dispatch() {
     ] {
         follow_the_packet(scenario);
     }
+    ask_vectors();
+}
+
+fn ask_vectors() {
+    let (initial, _, engine, repo) = plan_with_a_question("owner-wait-ask-vectors", false);
+    let run = initial["run"].as_str().unwrap();
+    let git = adlc_core::git::discover(&repo.path).unwrap();
+    let mut state = adlc_core::state::load(&git.common_dir, run).unwrap();
+    for scenario in ["handover", "not-run", "approval"] {
+        let case = planning_hygiene_vectors::case("planning/owner-ask.jsonl", scenario);
+        state.questions = vec![serde_json::from_value(case.get("question").clone()).unwrap()];
+        let packet = engine.packet(&state, &git).unwrap();
+        check_ask(&packet["ask"], case.get("expect"), run, &case.at());
+    }
+    // A marked question must use its own page even when it has no options.
+    state.questions = vec![
+        serde_json::from_value(
+            json!({"id":"D1","text":"Type the format.","options":[],"askedByAgent":true}),
+        )
+        .unwrap(),
+    ];
+    let marked = engine.packet(&state, &git).unwrap();
+    assert_eq!(marked["ask"]["kind"], "agent-question", "{marked}");
+    assert_eq!(
+        marked["ask"]["leaderPageCall"]["params"]["kind"], "agent-question",
+        "{marked}"
+    );
+    // A planner option named stop is not permission to stop the run.
+    state.questions = vec![
+        serde_json::from_value(
+            json!({"id":"D1","text":"Which behavior?","options":["stop","continue"]}),
+        )
+        .unwrap(),
+    ];
+    let planner = engine.packet(&state, &git).unwrap();
+    assert_eq!(
+        planner["ask"]["options"][0]["leaderCall"]["params"]["action"], "answer",
+        "{planner}"
+    );
+    assert_eq!(
+        planner["ask"]["options"][0]["leaderCall"]["params"]["answer"], "stop",
+        "{planner}"
+    );
+    assert_eq!(
+        planner["ask"]["options"][1]["leaderCall"]["params"]["action"], "answer",
+        "{planner}"
+    );
+    let case = planning_hygiene_vectors::case("planning/owner-ask.jsonl", "handover");
+    state.questions = vec![serde_json::from_value(case.get("question").clone()).unwrap()];
+    let path = repo.join(format!(".git/adlc-next/runs/{run}/state.json"));
+    std::fs::write(path, serde_json::to_vec(&state).unwrap()).unwrap();
+    let refusal = support::handle(
+        &engine,
+        &json!({"op":"answer","session":"owner-wait", "question":"handover-build", "text":"retry", "reply":"continue"}),
+    );
+    assert_eq!(refusal["refusal"]["code"], "answer-mismatch", "{refusal}");
+    check_ask(&refusal["ask"], case.get("expect"), run, &case.at());
+    let next = refusal["refusal"]["next"].as_str().unwrap();
+    assert!(
+        next.contains("retry") && next.contains("continue"),
+        "{refusal}"
+    );
+    let invalid = support::handle(
+        &engine,
+        &json!({"op":"answer", "session":"owner-wait", "question":"handover-build", "text":7}),
+    );
+    assert_eq!(invalid["refusal"]["code"], "bad-request", "{invalid}");
+    assert!(invalid.get("ask").is_none(), "{invalid}");
 }
 
 /// The core's questions that the vector scenario adds to the planner's `D1`. `pr-description`

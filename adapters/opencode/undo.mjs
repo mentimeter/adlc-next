@@ -95,6 +95,18 @@ export function plugin(ctx, url, shared = {}) {
   const undo = undoReports(ctx, core.ask, titles, undoEvents);
   // Each session's parent, as the guard read it. A subagent's tool calls report their end.
   const parents = new Map();
+  // OpenCode's context hook sees the tools selected for each model request, after session permissions.
+  // Keep the draft itself: later hooks can still remove tools before the model sees it.
+  const sessionTools = shared.sessionTools ??= new Map();
+  let hasContextHook = false, contextHook;
+  if (typeof ctx.session.hook === "function") {
+    hasContextHook = true;
+    contextHook = Promise.resolve(ctx.session.hook("context", e => {
+      sessionTools.delete(e.sessionID);
+      sessionTools.set(e.sessionID, e.tools);
+      if (sessionTools.size > 256) sessionTools.delete(sessionTools.keys().next().value);
+    })).catch(() => { hasContextHook = false; return null; });
+  }
   const guarded = guard(ctx, { core, look, calls, undo, notices, snapshotCalls, parents });
   // The nonces issued before each prompt call started. A prompt shown earlier cannot hold a
   // nonce of a later reply, so an old prompt cannot pass for a newer one with the same text.
@@ -129,7 +141,9 @@ export function plugin(ctx, url, shared = {}) {
     judgeDispatch: ctx.options?.judgeDispatch !== false,
   };
   const tool = () => agentTool(ctx, {
-    ask: core.ask, checking: core.checking, cancelled: core.cancelled, look, calls, undo, titles, tasks, requests, nonces, capabilities, snapshotCalls, openSpec: specOpener(ctx),
+    ask: core.ask, checking: core.checking, cancelled: core.cancelled, look, calls, undo, titles, tasks, requests, nonces, capabilities, sessionTools,
+    hasContextHook: () => contextHook ? contextHook.then(() => hasContextHook) : Promise.resolve(false),
+    snapshotCalls, openSpec: specOpener(ctx),
   });
   const command = () => ({
     name: "adlc-next",
@@ -159,6 +173,7 @@ export function plugin(ctx, url, shared = {}) {
     observe: () => observe(ctx, abort.signal, wake, usage.reportTurn, undo),
     close: () => {
       abort.abort();
+      void contextHook?.then(registration => registration?.dispose()).catch(() => {});
       core.stop();
     },
   };
@@ -485,11 +500,16 @@ function guard(ctx, { core, look, calls, undo, notices, snapshotCalls, parents }
         observation ? () => core.connection("tool-before", toolRequest, rememberSnapshot()) : undefined,
         observation ? rememberSnapshot : undefined,
       );
-      if (!parents.has(sessionID)) parents.set(sessionID, (await look(sessionID)).parentID ?? null);
+      const session = await look(sessionID);
+      parents.set(sessionID, session.parentID ?? null);
+      // OpenChamber's ownWork link is not OpenCode's dispatched-subagent parent.
+      const owner = session.metadata?.openchamber;
+      const leaderSession = owner?.kind === "operator-child" && typeof owner.parentID === "string"
+        && owner.parentID.trim() && owner.parentID !== sessionID ? owner.parentID : null;
       // A work frame or undo event can arrive while the guard reads the session.
       c = await core.connection("tool-before", toolRequest, rememberSnapshot());
       // A subagent's call id lets the core keep its planner or builder running through one long call.
-      const r = await core.ask(sessionID, "tool-before", { ...toolRequest, parentSession: parents.get(sessionID), ...childCall(e) }, c,
+      const r = await core.ask(sessionID, "tool-before", { ...toolRequest, parentSession: parents.get(sessionID), leaderSession, ...childCall(e) }, c,
         undefined, false, rememberSnapshot());
       if (r.ok !== true || r.decision !== "allow") {
         throw new Error([
@@ -603,7 +623,7 @@ function endChildren(ctx, r, cancelled) {
 
 // The `adlc_next` tool. It forwards each action to the core with the facts that only OpenCode knows: the
 // request of a `/adlc-next` command, the session's model provider, the capabilities and the start message.
-function agentTool(ctx, { ask, checking, cancelled, look, calls, undo, titles, tasks, requests, nonces, capabilities, snapshotCalls, openSpec }) {
+function agentTool(ctx, { ask, checking, cancelled, look, calls, undo, titles, tasks, requests, nonces, capabilities, sessionTools, hasContextHook, snapshotCalls, openSpec }) {
   const text = () => ({ type: "string" });
   const execute = async ({ action, ...args }, context) => {
     const { sessionID } = context, key = callKey(context);
@@ -617,10 +637,16 @@ function agentTool(ctx, { ask, checking, cancelled, look, calls, undo, titles, t
     try {
       const captured = action === "start" ? await undo.capture(context) : {};
       if (["start", "next"].includes(action)) args.harness = await harness(ctx, look, sessionID);
+      // A registry listing is location-wide. Only the model request's tool snapshot is session-specific.
+      // When the context hook is active and a session has no snapshot, report no question tool rather than
+      // offering an unusable prompt. Without a context hook API, keep the plugin-level default.
+      const tools = sessionTools.get(sessionID);
+      const questions = await hasContextHook() ? (!!tools && Object.hasOwn(tools, "question")) : capabilities.questions;
+      args.capabilities = { questions };
       if (action === "start") {
-        const tools = await ctx.tool.list().catch(() => []);
-        args.capabilities = { ...capabilities, approvalPage: tools.some(t => RENDER.test(t.id)) };
-        if (tools.some(t => NOTIFY.test(t.id))) args.capabilities.notifyTool = true;
+        const registered = await ctx.tool.list().catch(() => []);
+        args.capabilities = { ...capabilities, questions, approvalPage: registered.some(t => RENDER.test(t.id)) };
+        if (registered.some(t => NOTIFY.test(t.id))) args.capabilities.notifyTool = true;
       }
       // Runs before the core's next reply, so a later call sees the run that this one opened.
       const settle = r => {

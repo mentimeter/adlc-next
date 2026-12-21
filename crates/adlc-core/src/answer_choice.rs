@@ -126,6 +126,52 @@ pub(crate) fn resolve(question: &Question, text: &str) -> Result<Chosen, Refusal
     ))
 }
 
+/// Refuse only when both fields unambiguously name different options.
+pub(crate) fn check_reply(
+    question: &Question,
+    text: &str,
+    reply: Option<&str>,
+) -> Result<(), Refusal> {
+    let named = |words: &str| {
+        let words = words.trim();
+        if question.multiple && is_planner_question(&question.id) {
+            return picks(&question.options, words);
+        }
+        if let Some(i) = question
+            .options
+            .iter()
+            .position(|o| o.eq_ignore_ascii_case(words))
+        {
+            return Some([i].into_iter().collect::<std::collections::BTreeSet<_>>());
+        }
+        if is_planner_question(&question.id)
+            && !question.options.iter().any(|o| starts_with_number(o))
+            && let Some(Selection::Number(n)) = selection(&question.id, words)
+            && (1..=question.options.len()).contains(&n)
+        {
+            return Some([n - 1].into_iter().collect());
+        }
+        None
+    };
+    if let Some(reply) = reply
+        && let (Some(text_pick), Some(reply_pick)) = (named(text), named(reply))
+        && text_pick != reply_pick
+    {
+        return Err(Refusal::new(
+            "answer-mismatch",
+            format!(
+                "The answer and the owner's words name different options for {}.",
+                question.id
+            ),
+            format!(
+                "Do not choose for the owner. Ask which option they mean: {}. Submit their reply word for word. The question stays open.",
+                numbered(&question.options)
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// The owner's own words to keep beside the answer. The agent's `reply` wins
 /// over a number's reply. Words equal to the recorded answer add nothing.
 pub(crate) fn owner_reply(chosen: &Chosen, words: Option<&str>) -> Option<String> {
@@ -510,6 +556,36 @@ mod tests {
 
     #[test]
     fn the_owner_words_are_kept_beside_the_answer() {
+        for (name, id, text, reply, mismatch) in [
+            (
+                "handover conflict",
+                "handover-build",
+                "retry",
+                "continue",
+                true,
+            ),
+            ("handover same", "handover-build", "Retry", "retry", false),
+            ("planner number", "D1", "retry", "2", true),
+            ("planner agreeing", "D1", "retry", "yes", false),
+            (
+                "planner condition",
+                "D1",
+                "retry",
+                "continue if needed",
+                false,
+            ),
+        ] {
+            let q = question(id, &["retry", "continue"]);
+            let result = check_reply(&q, text, Some(reply));
+            assert_eq!(result.is_err(), mismatch, "{name}: {result:?}");
+            if let Err(refusal) = result {
+                assert_eq!(refusal.code, "answer-mismatch", "{name}");
+                assert!(
+                    refusal.next.contains("retry") && refusal.next.contains("continue"),
+                    "{name}"
+                );
+            }
+        }
         let option = chosen("D3", &["One", "Many"], "Many");
         assert_eq!(
             owner_reply(&option, Some("many, plus e/E keys")).as_deref(),

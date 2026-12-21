@@ -10,13 +10,17 @@ const ANSWER: &str = "Yes, send this answer";
 const STOP: &str = "Yes, stop this run";
 
 fn chat_in(dir: &Path, repo: &Path, request: Value) -> Value {
+    chat_in_table(dir, repo, request, "stubs")
+}
+
+fn chat_in_table(dir: &Path, repo: &Path, request: Value, table: &str) -> Value {
     let mut child = support::command()
         .current_dir(dir)
         .env(
             "ADLC_NEXT_SETTINGS",
             repo.join(".git/personal/settings.json"),
         )
-        .env("ADLC_NEXT_STEP_TABLE", "stubs")
+        .env("ADLC_NEXT_STEP_TABLE", table)
         .args(["approve", "--chat"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -99,9 +103,471 @@ fn remote_entries(model: &Model, run: &str) -> Vec<Value> {
         .collect()
 }
 
+fn approval_leader_case() {
+    let mut model = Model::asking_first("remote-approval-leader");
+    root(&mut model, "remote");
+    model.one(Call::send_with("tool-before", json!({"session":"holder","parentSession":null,"leaderSession":"remote","tool":"read","args":{"path":"README.md"}})));
+    let started = model.one(Call::send_with(
+        "start",
+        json!({"session":"holder","request":"Export rows"}),
+    ));
+    let run = started["run"].as_str().unwrap().to_owned();
+    support::planning::write_plan(&model.repo, &run);
+    // Covered text may look like the confirmation renderer's own reference lines.
+    let spec = model
+        .repo
+        .join(".adlc/changes")
+        .join(support::planning::folder(&model.repo, &run))
+        .join("spec.md");
+    let text = std::fs::read_to_string(&spec).unwrap();
+    std::fs::write(&spec, text.replace("Keep exported rows readable.", "Keep exported rows readable.\nRun: a covered condition\nConfirmation C-synthetic covered text")).unwrap();
+    let done = || Call::send_with("done", json!({"session":"holder"}));
+    let questions = model.one(done());
+    assert_eq!(questions["step"], "questions", "{questions}");
+    let packet = model.one(done());
+    assert_eq!(packet["step"], "plan-approval", "{packet}");
+    let id = state(&model.repo, &run)["questions"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let vector = crate::planning_hygiene_vectors::case("planning/owner-ask.jsonl", "approval");
+    let choice = &vector.get("expect")["options"][0];
+    let action = choice["call"]["action"].as_str().unwrap();
+    assert!(
+        state(&model.repo, &run)["questions"][0]["options"]
+            .as_array()
+            .unwrap()
+            .contains(&choice["label"])
+    );
+    let params = json!({"run":run,"action":action,"question":id});
+    let before = state(&model.repo, &run);
+    edit_state(&model.repo, &run, |st| {
+        st["capabilities"]["nativeQuestion"] = json!(true)
+    });
+    let unavailable = request(&mut model, "remote", params.clone());
+    assert_eq!(unavailable["ok"], false, "{unavailable}");
+    assert!(unavailable.get("confirmPage").is_none(), "{unavailable}");
+    std::fs::write(state_path(&model.repo, &run), before.to_string()).unwrap();
+    root(&mut model, "unrelated");
+    let refused = request(&mut model, "unrelated", params.clone());
+    assert_eq!(
+        refused["refusal"]["code"], "confirmation-session",
+        "{refused}"
+    );
+    let revoked = request(&mut model, "remote", params.clone());
+    assert_eq!(revoked["ok"], true, "{revoked}");
+    model.one(Call::send_with("tool-before", json!({"session":"holder","parentSession":null,"leaderSession":null,"tool":"read","args":{"path":"README.md"}})));
+    let refused = click(&model, "remote", &revoked, "Yes, approve this plan");
+    assert_eq!(
+        refused["refusal"]["code"], "confirmation-session",
+        "{refused}"
+    );
+    model.one(Call::send_with("tool-before", json!({"session":"holder","parentSession":null,"leaderSession":"remote","tool":"read","args":{"path":"README.md"}})));
+    // An unanswered planner question refuses before the owner sees an approval page.
+    let folder = model
+        .repo
+        .join(".adlc/changes")
+        .join(support::planning::folder(&model.repo, &run));
+    let questions_file = folder.join("questions.json");
+    let original_questions = std::fs::read(&questions_file).ok();
+    std::fs::write(
+        &questions_file,
+        r#"[{"id":"D99","text":"Which format?","options":[]}]"#,
+    )
+    .unwrap();
+    let refused = request(&mut model, "remote", params.clone());
+    assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+    if let Some(bytes) = original_questions {
+        std::fs::write(&questions_file, bytes).unwrap();
+    } else {
+        std::fs::remove_file(&questions_file).unwrap();
+    }
+    // An open team review cannot be bypassed by a page request or click.
+    let digest = adlc_core::planning::covered_plan(&model.repo, &run)
+        .unwrap()
+        .hash();
+    let review = model
+        .repo
+        .join(format!(".git/adlc-next/runs/{run}/plan-review.json"));
+    let failed_review = json!({"schema":"adlc.plan-review/1","digest":digest,"commit":null,"number":null,"url":null,"reviewers":[],"state":"failed","openedAt":null,"checkedAt":null});
+    std::fs::write(&review, failed_review.to_string()).unwrap();
+    let refused = request(&mut model, "remote", params.clone());
+    assert_eq!(
+        refused["refusal"]["code"], "team-review-pending",
+        "{refused}"
+    );
+    std::fs::remove_file(&review).unwrap();
+    let gated = request(&mut model, "remote", params.clone());
+    assert_eq!(gated["ok"], true, "{gated}");
+    std::fs::write(&review, failed_review.to_string()).unwrap();
+    let refused = click(&model, "remote", &gated, "Yes, approve this plan");
+    assert_eq!(
+        refused["refusal"]["code"], "team-review-pending",
+        "{refused}"
+    );
+    std::fs::remove_file(&review).unwrap();
+    let spec = model
+        .repo
+        .join(".adlc/changes")
+        .join(support::planning::folder(&model.repo, &run))
+        .join("spec.md");
+    let original = std::fs::read_to_string(&spec).unwrap();
+    let prompt = request(&mut model, "remote", params.clone());
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let html = prompt["confirmPage"]["parameters"]["html"]
+        .as_str()
+        .unwrap();
+    for text in [
+        "Keep exported rows readable.",
+        "Rows are exported.",
+        "Remote storage.",
+        "Plan digest:",
+    ] {
+        assert!(html.contains(text), "{text}: {html}");
+    }
+    let buttons = html.find("<div class=\"choices\"").unwrap();
+    for text in [
+        "| Run: a covered condition",
+        "| Confirmation C-synthetic covered text",
+    ] {
+        assert!(
+            html.find(text).is_some_and(|pos| pos < buttons),
+            "{text}: {html}"
+        );
+    }
+    let no_nonce = chat_in(
+        &model.repo,
+        &model.repo,
+        json!({"session":"remote","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, approve this plan"}}),
+    );
+    assert!(
+        no_nonce["text"]
+            .as_str()
+            .unwrap()
+            .contains("Nothing was signed or confirmed"),
+        "{no_nonce}"
+    );
+    let wrong_session = click(&model, "holder", &prompt, "Yes, approve this plan");
+    assert_eq!(wrong_session["ok"], false, "{wrong_session}");
+    std::fs::write(
+        &spec,
+        original.replace(
+            "Keep exported rows readable.",
+            "Keep changed rows readable.",
+        ),
+    )
+    .unwrap();
+    let changed = click(&model, "remote", &prompt, "Yes, approve this plan");
+    assert_eq!(
+        changed["refusal"]["code"], "confirmation-stale",
+        "{changed}"
+    );
+    std::fs::write(&spec, &original).unwrap();
+    let prompt = request(&mut model, "remote", params.clone());
+    let cancel = click(&model, "remote", &prompt, "Do not approve");
+    assert_eq!(
+        cancel["refusal"]["code"], "confirmation-cancelled",
+        "{cancel}"
+    );
+    let prompt = request(&mut model, "remote", params.clone());
+    edit_state(&model.repo, &run, |st| {
+        st["session"] = json!("other-holder")
+    });
+    let changed = click(&model, "remote", &prompt, "Yes, approve this plan");
+    assert_eq!(
+        changed["refusal"]["code"], "confirmation-stale",
+        "{changed}"
+    );
+    edit_state(&model.repo, &run, |st| st["session"] = json!("holder"));
+    // The branch leaves this worktree after the page opens.
+    let prompt = request(&mut model, "remote", params.clone());
+    let branch = state(&model.repo, &run)["branch"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let git = |args: &[&str]| {
+        let output = adlc_conformance::test_env::git()
+            .current_dir(&model.repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["checkout", "-q", "-b", "elsewhere"]);
+    let changed = click(&model, "remote", &prompt, "Yes, approve this plan");
+    assert_eq!(
+        changed["refusal"]["code"], "confirmation-stale",
+        "{changed}"
+    );
+    git(&["checkout", "-q", &branch]);
+    root(&mut model, "second-remote");
+    let linked = model.one(Call::send_with("tool-before", json!({"session":"holder","parentSession":"second-remote","leaderSession":"remote","tool":"read","args":{"path":"README.md"}})));
+    assert_eq!(linked["ok"], true, "{linked}");
+    let prompt = request(&mut model, "remote", params.clone());
+    let second = request(&mut model, "second-remote", params);
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    assert_eq!(second["ok"], true, "{second}");
+    let repo = model.repo.as_path();
+    let page = |session: &str, prompt: &Value| {
+        chat_in(
+            repo,
+            repo,
+            json!({"session":session,"tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, approve this plan"},"nonces":[prompt["forward"]]}),
+        )
+    };
+    let replies = std::thread::scope(|scope| {
+        let first = scope.spawn(|| page("remote", &prompt));
+        let second = scope.spawn(|| page("second-remote", &second));
+        [first.join().unwrap(), second.join().unwrap()]
+    });
+    let winners: Vec<_> = replies.iter().filter(|reply| reply["ok"] == true).collect();
+    assert_eq!(winners.len(), 1, "{replies:?}");
+    assert_eq!(winners[0]["holder"]["session"], "holder", "{replies:?}");
+    let saved = state(&model.repo, &run);
+    assert_eq!(saved["session"], "holder", "{saved}");
+    assert!(
+        saved["answers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["question"] == id && a["text"] == "approve"),
+        "{saved}"
+    );
+    let approved: Vec<_> = model
+        .log(&run)
+        .into_iter()
+        .filter(|entry| entry["event"] == "plan-approved")
+        .collect();
+    assert_eq!(approved.len(), 1, "{approved:?}");
+    assert_eq!(approved[0]["source"], "chat");
+    let replay = click(&model, "remote", &prompt, "Yes, approve this plan");
+    assert_eq!(replay["ok"], false, "{replay}");
+
+    // Exercise the handover vector at its actual build step, through the leader page.
+    let vector = crate::planning_hygiene_vectors::case("planning/owner-ask.jsonl", "handover");
+    let question = vector.get("question").clone();
+    let id = question["id"].as_str().unwrap().to_owned();
+    let answer = vector.get("expect")["options"][1]["label"]
+        .as_str()
+        .unwrap();
+    let dir = state_path(&model.repo, &run).parent().unwrap().to_owned();
+    let steps = adlc_core::state::step_ids(&dir).unwrap();
+    let build = steps.iter().position(|step| step == "build").unwrap();
+    edit_state(&model.repo, &run, |st| {
+        st["open"] = json!(build);
+        st["questions"] = json!([question]);
+        st["waiting_for"] = json!("owner");
+    });
+    let prompt = request(
+        &mut model,
+        "remote",
+        json!({"run":run,"action":"answer","question":id,"answer":answer}),
+    );
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let reply = chat_in_table(
+        &model.repo,
+        &model.repo,
+        json!({"session":"remote","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":ANSWER},"nonces":[prompt["forward"]]}),
+        "planning",
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["holder"]["session"], "holder", "{reply}");
+    assert!(
+        state(&model.repo, &run)["answers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["question"] == id && a["text"] == answer)
+    );
+}
+
+fn approval_recommended_leader_cases() {
+    for change_both in [false, true] {
+        let mut model =
+            Model::builtin(&format!("remote-recommended-{change_both}")).with_personal_settings();
+        std::fs::create_dir_all(model.repo.join(".git/personal")).unwrap();
+        std::fs::write(model.repo.join(".git/personal/settings.json"), "{}").unwrap();
+        root(&mut model, "remote");
+        model.one(Call::send_with("tool-before", json!({"session":"holder","parentSession":null,"leaderSession":"remote","tool":"read","args":{"path":"README.md"}})));
+        let started = model.one(Call::send_with("start", json!({"session":"holder","request":"Export rows","capabilities":{"approvalPrompt":true}})));
+        let run = started["run"].as_str().unwrap().to_owned();
+        support::planning::write_plan(&model.repo, &run);
+        let folder = model
+            .repo
+            .join(".adlc/changes")
+            .join(support::planning::folder(&model.repo, &run));
+        std::fs::write(folder.join("questions.json"), json!([
+            {"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV","reason":"Keeps rows portable."},
+            {"id":"D2","text":"Add a header row?","options":[{"label":"Add a header row","effect":"Each column gets a name."},{"label":"No header row","effect":"Rows start with data."}],"recommended":"Add a header row","reason":"Names each column."}
+        ]).to_string()).unwrap();
+        let first = model.one(Call::send_with("done", json!({"session":"holder"})));
+        assert_eq!(first["step"], "questions", "{first}");
+        assert_eq!(first["waitingFor"], "agent", "{first}");
+        let ticket = folder.join("ticket.json");
+        let mut value: Value = serde_json::from_slice(&std::fs::read(&ticket).unwrap()).unwrap();
+        for decision in value["decisions"].as_array_mut().unwrap() {
+            decision["noChange"] = json!(true);
+        }
+        std::fs::write(&ticket, value.to_string()).unwrap();
+        let packet = model.one(Call::send_with(
+            "done",
+            json!({"session":"holder","capabilities":{"questions":false}}),
+        ));
+        assert_eq!(packet["step"], "plan-approval", "{packet}");
+        assert!(packet.get("approvalPrompt").is_none(), "{packet}");
+        let fields = packet["ask"]["additionalAsks"].as_array().unwrap();
+        assert_eq!(fields.len(), 2, "{packet}");
+        let params = |field: &Value, label: &str| {
+            let option = field["options"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|option| option["label"] == label)
+                .unwrap();
+            assert_eq!(option["leaderCall"]["kind"], "remote-run", "{option}");
+            option["leaderCall"]["params"].clone()
+        };
+        let first_params = params(&fields[0], "TSV");
+        let before = state(&model.repo, &run);
+        edit_state(&model.repo, &run, |st| {
+            st["capabilities"]["nativeQuestion"] = json!(true)
+        });
+        let unavailable = request(&mut model, "remote", first_params.clone());
+        assert_eq!(
+            unavailable["refusal"]["code"], "confirmation-unavailable",
+            "{unavailable}"
+        );
+        std::fs::write(state_path(&model.repo, &run), before.to_string()).unwrap();
+        let approve = request(&mut model, "remote", json!({"run":run,"action":"approve"}));
+        assert_eq!(approve["ok"], true, "{approve}");
+        root(&mut model, "unrelated");
+        let refused = request(&mut model, "unrelated", first_params.clone());
+        assert_eq!(
+            refused["refusal"]["code"], "confirmation-session",
+            "{refused}"
+        );
+        let prompt = request(&mut model, "remote", first_params.clone());
+        assert_eq!(prompt["ok"], true, "{prompt}");
+        let html = prompt["confirmPage"]["parameters"]["html"]
+            .as_str()
+            .unwrap();
+        for text in ["Which format?", "CSV", "TSV", "Nothing is signed"] {
+            assert!(html.contains(text), "{text}: {html}");
+        }
+        let no_nonce = chat_in_table(
+            &model.repo,
+            &model.repo,
+            json!({"session":"remote","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":ANSWER}}),
+            "planning",
+        );
+        assert!(
+            no_nonce["text"]
+                .as_str()
+                .unwrap()
+                .contains("Nothing was signed or confirmed"),
+            "{no_nonce}"
+        );
+        let cancelled = chat_in_table(
+            &model.repo,
+            &model.repo,
+            json!({"session":"remote","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Do not answer"},"nonces":[prompt["forward"]]}),
+            "planning",
+        );
+        assert_eq!(
+            cancelled["refusal"]["code"], "confirmation-cancelled",
+            "{cancelled}"
+        );
+        let prompt = request(&mut model, "remote", first_params);
+        let answer = chat_in_table(
+            &model.repo,
+            &model.repo,
+            json!({"session":"remote","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":ANSWER},"nonces":[prompt["forward"]]}),
+            "planning",
+        );
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert_eq!(answer["holder"]["session"], "holder", "{answer}");
+        let saved = state(&model.repo, &run);
+        assert!(
+            saved["answers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a["question"] == "D1" && a["text"] == "TSV" && a["by"] == "owner"),
+            "{saved}"
+        );
+        assert!(
+            saved["recommended_changes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c.as_str().unwrap().contains("TSV")),
+            "{saved}"
+        );
+        assert!(
+            !model
+                .log(&run)
+                .iter()
+                .any(|e| e["event"] == "plan-approved")
+        );
+        assert_eq!(
+            click(&model, "remote", &approve, "Yes, approve this plan")["ok"],
+            false
+        );
+        if change_both {
+            let prompt = request(&mut model, "remote", params(&fields[1], "No header row"));
+            assert_eq!(prompt["ok"], true, "{prompt}");
+            let reply = chat_in_table(
+                &model.repo,
+                &model.repo,
+                json!({"session":"remote","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":ANSWER},"nonces":[prompt["forward"]]}),
+                "planning",
+            );
+            assert_eq!(reply["ok"], true, "{reply}");
+            let saved = state(&model.repo, &run);
+            assert!(
+                saved["answers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|a| a["question"] == "D2"
+                        && a["text"] == "No header row"
+                        && a["by"] == "owner"),
+                "{saved}"
+            );
+            assert_eq!(saved["session"], "holder");
+        } else {
+            let mut value: Value =
+                serde_json::from_slice(&std::fs::read(&ticket).unwrap()).unwrap();
+            for decision in value["decisions"].as_array_mut().unwrap() {
+                decision["noChange"] = json!(true);
+            }
+            std::fs::write(&ticket, value.to_string()).unwrap();
+            let reopened = model.one(Call::send_with("done", json!({"session":"holder"})));
+            assert_eq!(reopened["step"], "plan-approval", "{reopened}");
+            let refused = request(&mut model, "remote", params(&fields[1], "No header row"));
+            assert_eq!(
+                refused["refusal"]["code"], "recommended-answer-final",
+                "{refused}"
+            );
+        }
+        assert!(
+            !model
+                .log(&run)
+                .iter()
+                .any(|e| e["event"] == "plan-approved")
+        );
+    }
+}
+
 #[test]
 fn remote_answer_records_the_owner_answer_without_moving_the_run() {
     let (mut model, run) = setup("remote-answer");
+    let linked = model.one(Call::send_with("tool-before", json!({"session":"holder","parentSession":null,"leaderSession":"remote","tool":"read","args":{"path":"README.md"}})));
+    assert_eq!(linked["ok"], true, "{linked}");
     ask_question(&model.repo, &run, "D1", &["Markdown", "Plain text"]);
     edit_state(&model.repo, &run, |st| {
         st["namedIssue"] = json!({"ref":"#7","url":"https://example.invalid/issues/7","read":true});
@@ -140,7 +606,7 @@ fn remote_answer_records_the_owner_answer_without_moving_the_run() {
     assert!(
         reply["text"]
             .as_str()
-            .is_some_and(|text| text.contains("send any message in that chat")),
+            .is_some_and(|text| text.contains("send `continue` to that chat")),
         "{reply}"
     );
     assert!(reply.get("packet").is_none() && reply.get("step").is_none());
@@ -165,6 +631,460 @@ fn remote_answer_records_the_owner_answer_without_moving_the_run() {
     let replay = click(&model, "remote", &prompt, ANSWER);
     assert_eq!(replay["refusal"]["code"], "confirmation-stale", "{replay}");
     assert_eq!(remote_entries(&model, &run).len(), 1);
+
+    // The not-run vector uses its exact id and options; the stub handover is the
+    // same owner choice at the stub's open step.
+    let vector = crate::planning_hygiene_vectors::case("planning/owner-ask.jsonl", "not-run");
+    let q = vector.get("question");
+    let id = q["id"].as_str().unwrap();
+    let options: Vec<&str> = q["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    let answer = vector.get("expect")["options"][0]["label"]
+        .as_str()
+        .unwrap();
+    for (id, options, answer) in [
+        ("handover-stub-one", vec!["continue", "stop"], "continue"),
+        (id, options, answer),
+    ] {
+        ask_question(&model.repo, &run, id, &options);
+        let prompt = request(
+            &mut model,
+            "remote",
+            json!({"run":run,"action":"answer","question":id,"answer":answer}),
+        );
+        assert_eq!(prompt["ok"], true, "{id}: {prompt}");
+        let reply = click(&model, "remote", &prompt, ANSWER);
+        assert_eq!(reply["ok"], true, "{id}: {reply}");
+        let saved = state(&model.repo, &run);
+        assert_eq!(saved["session"], "holder", "{id}: {saved}");
+        assert!(
+            saved["answers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a["question"] == id && a["text"] == answer),
+            "{id}: {saved}"
+        );
+    }
+    // "stop" can be the content of a planner option or a free-text answer.
+    for (id, options, answer) in [
+        ("D2", vec!["stop", "continue"], "1"),
+        ("D3", vec![], "stop"),
+    ] {
+        ask_question(&model.repo, &run, id, &options);
+        let prompt = request(
+            &mut model,
+            "remote",
+            json!({"run":run,"action":"answer","question":id,"answer":answer}),
+        );
+        assert_eq!(prompt["ok"], true, "{id}: {prompt}");
+        let reply = click(&model, "remote", &prompt, ANSWER);
+        assert_eq!(reply["ok"], true, "{id}: {reply}");
+        assert_eq!(reply["answer"], "stop", "{id}: {reply}");
+        assert_eq!(state(&model.repo, &run)["status"], "open");
+    }
+    // A reason-required advisory binds and records the words the owner confirmed.
+    ask_question(&model.repo, &run, "advisory-example", &["accept", "stop"]);
+    let no_reason = request(
+        &mut model,
+        "remote",
+        json!({"run":run,"action":"answer","question":"advisory-example","answer":"accept"}),
+    );
+    assert_eq!(no_reason["refusal"]["code"], "not-an-answer", "{no_reason}");
+    let reason = "The affected path is not used here.";
+    let prompt = request(
+        &mut model,
+        "remote",
+        json!({"run":run,"action":"answer","question":"advisory-example","answer":"accept","reply":reason}),
+    );
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    assert!(
+        prompt["confirmPage"]["parameters"]["html"]
+            .as_str()
+            .unwrap()
+            .contains(reason)
+    );
+    let confirmation = model
+        .repo
+        .join(".git/adlc-next/confirmations/72656d6f7465.json");
+    let mut pending: Value =
+        serde_json::from_slice(&std::fs::read(&confirmation).unwrap()).unwrap();
+    pending["params"]["reply"] = json!("A different reason.");
+    std::fs::write(&confirmation, pending.to_string()).unwrap();
+    let stale = click(&model, "remote", &prompt, ANSWER);
+    assert_eq!(stale["refusal"]["code"], "confirmation-stale", "{stale}");
+    let prompt = request(
+        &mut model,
+        "remote",
+        json!({"run":run,"action":"answer","question":"advisory-example","answer":"accept","reply":reason}),
+    );
+    let reply = click(&model, "remote", &prompt, ANSWER);
+    assert_eq!(reply["ok"], true, "{reply}");
+    let saved = state(&model.repo, &run);
+    assert!(
+        saved["answers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["question"] == "advisory-example"
+                && a["text"] == "accept"
+                && a["reply"] == reason),
+        "{saved}"
+    );
+    approval_leader_case();
+    approval_cases();
+    approval_recommended_leader_cases();
+    approval_recommended_cases();
+    approval_policy_cases();
+}
+
+fn approval_recommended_cases() {
+    for change in [false, true] {
+        let mut model = Model::builtin(if change {
+            "remote-recommend-change"
+        } else {
+            "remote-recommend-accept"
+        })
+        .with_personal_settings();
+        let settings = model.repo.join(".git/personal/settings.json");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        std::fs::write(settings, "{}").unwrap();
+        root(&mut model, "remote");
+        model.one(Call::send_with("tool-before", json!({"session":"holder","parentSession":null,"leaderSession":"remote","tool":"read","args":{"path":"README.md"}})));
+        let started = model.one(Call::send_with("start", json!({"session":"holder","request":"Export rows","capabilities":{"approvalPrompt":true}})));
+        let run = started["run"].as_str().unwrap().to_owned();
+        support::planning::write_plan(&model.repo, &run);
+        let folder = model
+            .repo
+            .join(".adlc/changes")
+            .join(support::planning::folder(&model.repo, &run));
+        std::fs::write(folder.join("questions.json"), json!([
+            {"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in a spreadsheet."},{"label":"TSV","effect":"Rows keep commas in cells."}],"recommended":"CSV","reason":"Keeps rows portable."},
+            {"id":"D2","text":"Add a header?","options":[{"label":"Header","effect":"Names the columns."},{"label":"No header","effect":"Rows start with data."}],"recommended":"Header","reason":"Names the columns."}
+        ]).to_string()).unwrap();
+        let done = || {
+            Call::send_with(
+                "done",
+                json!({"session":"holder","capabilities":{"questions":false}}),
+            )
+        };
+        let first = model.one(done());
+        assert_eq!(first["step"], "questions", "{first}");
+        assert_eq!(first["waitingFor"], "agent", "{first}");
+        let before = state(&model.repo, &run);
+        assert!(
+            before["answers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a["question"] == "D1" && a["text"] == "CSV" && a["by"] == "recommended"),
+            "{before}"
+        );
+        let ticket_path = folder.join("ticket.json");
+        let relink = || {
+            let mut ticket: Value =
+                serde_json::from_slice(&std::fs::read(&ticket_path).unwrap()).unwrap();
+            for decision in ticket["decisions"].as_array_mut().unwrap() {
+                decision["noChange"] = json!(true);
+            }
+            std::fs::write(&ticket_path, ticket.to_string()).unwrap();
+        };
+        relink();
+        let packet = model.one(done());
+        assert_eq!(packet["step"], "plan-approval", "{packet}");
+        let fields = packet["ask"]["additionalAsks"].as_array().unwrap();
+        assert_eq!(fields.len(), 2, "{packet}");
+        let option = fields[0]["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["label"] == "TSV")
+            .unwrap();
+        let params = json!({"run":run,"action":"answer","question":"D1","answer":"TSV"});
+        // The leader must be able to request the confirmed alternative from the relayed ask.
+        assert_eq!(option["leaderCall"]["params"], params, "{packet}");
+        if !change {
+            let params = packet["ask"]["options"][0]["leaderCall"]["params"].clone();
+            let prompt = request(&mut model, "remote", params);
+            let reply = click(&model, "remote", &prompt, "Yes, approve this plan");
+            assert_eq!(reply["ok"], true, "{reply}");
+            assert_eq!(state(&model.repo, &run)["session"], "holder");
+            assert!(
+                model
+                    .log(&run)
+                    .iter()
+                    .any(|entry| entry["event"] == "plan-approved")
+            );
+            continue;
+        }
+        root(&mut model, "unrelated");
+        let refused = request(&mut model, "unrelated", params.clone());
+        assert_eq!(
+            refused["refusal"]["code"], "confirmation-session",
+            "{refused}"
+        );
+        let prompt = request(&mut model, "remote", params.clone());
+        assert_eq!(prompt["ok"], true, "{prompt}");
+        let html = prompt["confirmPage"]["parameters"]["html"]
+            .as_str()
+            .unwrap();
+        assert!(
+            html.contains("Selected answer in the plan: CSV")
+                && html.contains("Answer: TSV")
+                && html.contains("Nothing is signed"),
+            "{html}"
+        );
+        let without_nonce = chat_in_table(
+            &model.repo,
+            &model.repo,
+            json!({"session":"remote","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":ANSWER}}),
+            "planning",
+        );
+        assert!(
+            without_nonce["text"]
+                .as_str()
+                .unwrap()
+                .contains("Nothing was signed or confirmed"),
+            "{without_nonce}"
+        );
+        let spec_path = folder.join("spec.md");
+        let spec = std::fs::read_to_string(&spec_path).unwrap();
+        std::fs::write(
+            &spec_path,
+            spec.replace(
+                "Keep exported rows readable.",
+                "Keep changed rows readable.",
+            ),
+        )
+        .unwrap();
+        let stale = chat_in_table(
+            &model.repo,
+            &model.repo,
+            json!({"session":"remote","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":ANSWER},"nonces":[prompt["forward"]]}),
+            "planning",
+        );
+        assert_eq!(stale["refusal"]["code"], "confirmation-stale", "{stale}");
+        std::fs::write(spec_path, spec).unwrap();
+        let prompt = request(&mut model, "remote", params);
+        let reply = chat_in_table(
+            &model.repo,
+            &model.repo,
+            json!({"session":"remote","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":ANSWER},"nonces":[prompt["forward"]]}),
+            "planning",
+        );
+        assert_eq!(reply["ok"], true, "{reply}");
+        let saved = state(&model.repo, &run);
+        assert_eq!(saved["session"], "holder", "{saved}");
+        assert!(
+            saved["answers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a["question"] == "D1" && a["text"] == "TSV" && a["by"] == "owner"),
+            "{saved}"
+        );
+        assert!(
+            !model
+                .log(&run)
+                .iter()
+                .any(|entry| entry["event"] == "plan-approved")
+        );
+        relink();
+        let revised = model.one(done());
+        assert_eq!(revised["step"], "plan-approval", "{revised}");
+        let frozen = request(
+            &mut model,
+            "remote",
+            json!({"run":run,"action":"answer","question":"D2","answer":"No header"}),
+        );
+        assert_eq!(
+            frozen["refusal"]["code"], "recommended-answer-final",
+            "{frozen}"
+        );
+    }
+}
+
+fn approval_policy_cases() {
+    for (label, gates, required) in [
+        ("remote", json!({"remoteApproval":"required"}), true),
+        ("countersign", json!({"ownerCountersign":"required"}), true),
+        ("chat-off", json!({"chatApproval":"off"}), false),
+    ] {
+        let mut model = Model::asking_first(&format!("remote-approval-policy-{label}"));
+        let config = json!({"signing":{"mode":"unsigned"},"test":{"command":"git status --short"},"humanGates":gates});
+        std::fs::write(model.repo.join(".adlc/config.json"), config.to_string()).unwrap();
+        for args in [
+            vec!["add", "--", ".adlc/config.json"],
+            vec!["commit", "-q", "--no-gpg-sign", "-m", "Synthetic policy"],
+        ] {
+            let out = adlc_conformance::test_env::git()
+                .current_dir(&model.repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        root(&mut model, "remote");
+        model.one(Call::send_with("tool-before", json!({"session":"holder","parentSession":null,"leaderSession":"remote","tool":"read","args":{"path":"README.md"}})));
+        let started = model.one(Call::send_with(
+            "start",
+            json!({"session":"holder","request":"Export rows"}),
+        ));
+        let run = started["run"].as_str().unwrap().to_owned();
+        support::planning::write_plan(&model.repo, &run);
+        let first = model.one(Call::send_with("done", json!({"session":"holder"})));
+        assert_eq!(first["step"], "questions", "{label}: {first}");
+        let packet = model.one(Call::send_with("done", json!({"session":"holder"})));
+        assert_eq!(packet["step"], "plan-approval", "{label}: {packet}");
+        let prompt = request(&mut model, "remote", json!({"run":run,"action":"approve"}));
+        if required {
+            assert_eq!(
+                prompt["refusal"]["code"], "person-remote-required",
+                "{label}: {prompt}"
+            );
+        } else {
+            assert_eq!(prompt["ok"], true, "{label}: {prompt}");
+        }
+        assert!(
+            !model
+                .log(&run)
+                .iter()
+                .any(|entry| entry["event"] == "plan-approved"),
+            "{label}"
+        );
+    }
+}
+
+fn approval_cases() {
+    let mut model = Model::asking_first("remote-approval");
+    root(&mut model, "remote");
+    let linked = model.one(Call::send_with("tool-before", json!({"session":"holder","parentSession":null,"leaderSession":"remote","tool":"read","args":{"path":"README.md"}})));
+    assert_eq!(linked["ok"], true, "{linked}");
+    let started = model.one(Call::send_with(
+        "start",
+        json!({"session":"holder","request":"Export rows"}),
+    ));
+    let run = started["run"].as_str().unwrap().to_owned();
+    support::planning::write_plan(&model.repo, &run);
+    let first = model.one(Call::send_with("done", json!({"session":"holder"})));
+    assert_eq!(first["step"], "questions", "{first}");
+    let packet = model.one(Call::send_with("done", json!({"session":"holder"})));
+    assert_eq!(packet["step"], "plan-approval", "{packet}");
+    let question = state(&model.repo, &run)["questions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| {
+            q["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("approval-"))
+        })
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let params = json!({"run":run,"action":"approve","question":question});
+    let yes = "Yes, approve this plan";
+    let prompt = request(&mut model, "remote", params.clone());
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let html = prompt["confirmPage"]["parameters"]["html"]
+        .as_str()
+        .unwrap();
+    assert!(html.contains("Covered plan and notices:"), "{html}");
+    assert!(html.contains("Plan digest:"), "{html}");
+    // Neither a page without its forward nonce nor another session can consent.
+    let forged = chat_in(
+        &model.repo,
+        &model.repo,
+        json!({"session":"remote","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":yes}}),
+    );
+    assert!(
+        forged["text"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("Nothing was signed")),
+        "{forged}"
+    );
+    assert_eq!(click(&model, "holder", &prompt, yes)["ok"], false);
+    // The covered plan changes while the page is open.
+    let spec = model
+        .repo
+        .join(".adlc/changes")
+        .join(support::planning::folder(&model.repo, &run))
+        .join("spec.md");
+    let original = std::fs::read_to_string(&spec).unwrap();
+    std::fs::write(
+        &spec,
+        original.replacen("## Intent", "## Intent\nChanged after the page.", 1),
+    )
+    .unwrap();
+    let stale = click(&model, "remote", &prompt, yes);
+    assert_eq!(stale["refusal"]["code"], "confirmation-stale", "{stale}");
+    std::fs::write(&spec, original).unwrap();
+    // A change in the holder or question also invalidates the approval.
+    for field in ["holder", "question"] {
+        let prompt = request(&mut model, "remote", params.clone());
+        assert_eq!(prompt["ok"], true, "{field}: {prompt}");
+        let before = state(&model.repo, &run);
+        edit_state(&model.repo, &run, |st| {
+            if field == "holder" {
+                st["session"] = json!("other");
+            } else {
+                st["questions"][0]["text"] = json!("Changed question");
+            }
+        });
+        let stale = click(&model, "remote", &prompt, yes);
+        assert_eq!(
+            stale["refusal"]["code"], "confirmation-stale",
+            "{field}: {stale}"
+        );
+        std::fs::write(state_path(&model.repo, &run), before.to_string()).unwrap();
+    }
+    let cancelled = request(&mut model, "remote", params.clone());
+    assert_eq!(
+        click(&model, "remote", &cancelled, "Do not approve")["refusal"]["code"],
+        "confirmation-cancelled"
+    );
+    let old = request(&mut model, "remote", params);
+    let prompt = request(
+        &mut model,
+        "remote",
+        json!({"run":run,"action":"answer","question":question,"answer":"change"}),
+    );
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    assert_eq!(click(&model, "remote", &old, yes)["ok"], false);
+    let reply = chat_in_table(
+        &model.repo,
+        &model.repo,
+        json!({"session":"remote","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":ANSWER},"nonces":[prompt["forward"]]}),
+        "planning",
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["holder"]["session"], "holder");
+    let saved = state(&model.repo, &run);
+    assert_eq!(saved["session"], "holder");
+    assert!(
+        saved["answers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["question"] == question && a["text"] == "change"),
+        "{saved}"
+    );
+    assert_eq!(click(&model, "remote", &prompt, ANSWER)["ok"], false);
+    assert!(
+        !model
+            .log(&run)
+            .iter()
+            .any(|e| e["event"] == "plan-approved")
+    );
 }
 
 #[test]
@@ -266,6 +1186,7 @@ fn unsupported_questions_and_answers_refuse_before_a_page() {
     ask_question(&model.repo, &run, "handover-stub-one", &["stop"]);
     ask_question(&model.repo, &run, "D3", &["1 file", "2 files"]);
     ask_question(&model.repo, &run, "D4", &["First", "Second"]);
+    ask_question(&model.repo, &run, "unknown-synthetic", &["accept"]);
     edit_state(&model.repo, &run, |st| {
         st["questions"]
             .as_array_mut()
@@ -277,19 +1198,20 @@ fn unsupported_questions_and_answers_refuse_before_a_page() {
     for (params, code) in [
         (
             json!({"run":run,"action":"answer","question":"approval-0123456789ab","answer":"approve"}),
-            "remote-question-unsupported",
+            "person-approval-required",
         ),
         (
             json!({"run":run,"action":"answer","question":"handover-stub-one","answer":"stop"}),
-            "remote-question-unsupported",
+            "remote-action",
         ),
-        (
-            json!({"run":run,"action":"retry"}),
-            "remote-question-unsupported",
-        ),
+        (json!({"run":run,"action":"retry"}), "remote-action"),
         (
             json!({"run":run,"action":"answer","question":"D9","answer":"x"}),
             "unknown-question",
+        ),
+        (
+            json!({"run":run,"action":"answer","question":"unknown-synthetic","answer":"accept"}),
+            "remote-question-unsupported",
         ),
         (
             json!({"run":run,"action":"answer","question":"D3","answer":"2"}),
@@ -297,7 +1219,7 @@ fn unsupported_questions_and_answers_refuse_before_a_page() {
         ),
         (
             json!({"run":run,"action":"answer","question":"D4","answer":"First"}),
-            "remote-question-unsupported",
+            "confirmation-required",
         ),
         (
             json!({"run":run,"action":"stop","question":"D1"}),
@@ -311,6 +1233,32 @@ fn unsupported_questions_and_answers_refuse_before_a_page() {
     ] {
         let reply = request(&mut model, "remote", params.clone());
         assert_eq!(reply["refusal"]["code"], code, "{params}: {reply}");
+    }
+    // An unreadable mutant journal blocks the real stop path. A stop answer must not bypass it.
+    let mutation = model
+        .repo
+        .join(format!(".git/adlc-next/runs/{run}/mutation"));
+    std::fs::create_dir_all(&mutation).unwrap();
+    std::fs::write(mutation.join("restore.json"), "{}").unwrap();
+    let blocked = request(&mut model, "remote", json!({"run":run,"action":"stop"}));
+    assert_eq!(blocked["refusal"]["code"], "mutant-leftover", "{blocked}");
+    for id in [
+        "not-run-review",
+        "advisory-review",
+        "pull-request-merged",
+        "named-issue",
+        "mcp-12345678-123456",
+        "host-12345678",
+        "model-12345678",
+    ] {
+        ask_question(&model.repo, &run, id, &["stop"]);
+        let reply = request(
+            &mut model,
+            "remote",
+            json!({"run":run,"action":"answer","question":id,"answer":"stop"}),
+        );
+        assert_eq!(reply["refusal"]["code"], "remote-action", "{id}: {reply}");
+        assert_eq!(state(&model.repo, &run)["status"], "open", "{id}");
     }
 }
 

@@ -1131,6 +1131,7 @@ impl Engine {
                 packet["instruction"] = json!(crate::eval::stopped_instruction(stop));
             }
         }
+        let mut approval_ready = true;
         let review = (step == "plan-approval" && !st.eval)
             .then(|| crate::team_review::stored(&state_dir))
             .flatten()
@@ -1151,6 +1152,13 @@ impl Engine {
                 .and_then(|()| crate::approval_request::build(repo, st, &covered))
             {
                 Ok(request) => {
+                    if !st
+                        .questions
+                        .iter()
+                        .any(|q| q.id.starts_with(HANDOVER_PREFIX))
+                    {
+                        packet["ask"] = request.ask;
+                    }
                     packet["approvalPrompt"] =
                         json!({"tool": "question", "args": request.args, "id": request.id});
                     // The reply text leaves out the Appendix and the tests, so the spec opens
@@ -1159,6 +1167,7 @@ impl Engine {
                     packet["openSpec"] = json!({"path": request.open.to_string_lossy()});
                 }
                 Err(refusal) => {
+                    approval_ready = false;
                     packet["instruction"] = json!(format!(
                         "Do not ask the owner to approve yet: the core could not sign this plan. Tell the owner: {} Then follow this instruction: {}",
                         refusal.message, refusal.next
@@ -1540,6 +1549,28 @@ impl Engine {
                 }
             }
             packet["instruction"] = json!(text);
+        }
+        if !st.eval
+            && st.status == RunStatus::Open
+            && st.waiting_for == WaitingFor::Owner
+            && packet.get("ask").is_none()
+            && packet["dispatch"].is_null()
+            && let Some(question) = st
+                .questions
+                .iter()
+                .find(|q| q.id.starts_with(HANDOVER_PREFIX))
+                .or_else(|| st.questions.first())
+            && !(question.id.starts_with("approval-")
+                && (!approval_ready
+                    || packet["planReview"]["state"]
+                        .as_str()
+                        .is_some_and(|state| matches!(state, "waiting" | "failed"))))
+        {
+            let mut question = question.clone();
+            question.asked_by_agent = crate::agent_question::marked(st, &question);
+            let mut ask = super::owner_ask::question(&question);
+            super::owner_ask::leader_routes(&mut ask, &st.run);
+            packet["ask"] = ask;
         }
         Ok(packet)
     }

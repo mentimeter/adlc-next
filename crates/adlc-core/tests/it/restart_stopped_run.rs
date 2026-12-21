@@ -85,9 +85,17 @@ impl Fixture {
     }
 
     fn plan(&self, run: &str) -> String {
-        let run_folder = adlc_evidence::run_folder::name(run, None);
+        let run_folder = state::folder_of(&self.repo.common_dir, run);
         support::planning::write_plan(&self.path, run);
         let folder = format!(".adlc/changes/{run_folder}");
+        let written = support::planning::folder(&self.path, run);
+        if written != run_folder {
+            fs::rename(
+                self.path.join(".adlc/changes").join(written),
+                self.path.join(&folder),
+            )
+            .unwrap();
+        }
         git(&self.path, &["add", "-f", "--", &folder]);
         git(&self.path, &["commit", "-m", "Record plan", "--", &folder]);
         folder
@@ -148,6 +156,214 @@ fn click(repo: &Path, session: &str, prompt: &Value, button: &str) -> Value {
         .write_all(request.to_string().as_bytes())
         .unwrap();
     serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap()
+}
+
+/// Build the leader's request from the removal vector, binding its placeholders to this run.
+fn leader_removal_vector_request(run: &str, session: &str) -> Value {
+    let file = "planning/owner-ask.jsonl";
+    let mut matches = adlc_conformance::vectors::load(file)
+        .unwrap()
+        .into_iter()
+        .filter(|case| case.id() == "owner-ask.confirm-remove-stopped-run");
+    let vector = matches.next().expect("missing stopped-run removal vector");
+    assert!(
+        matches.next().is_none(),
+        "duplicate stopped-run removal vector"
+    );
+    adlc_conformance::schema::check_vector(file, &vector.value).unwrap();
+    let confirmation = vector.get("confirmation");
+    assert_eq!(confirmation["kind"], "remove-stopped-run");
+    let choice = &vector.get("expect")["options"][0];
+    assert_eq!(choice["label"], "Yes");
+    let mut request = choice["leaderCall"].clone();
+    assert_eq!(request["params"]["run"], "$run");
+    assert_eq!(request["params"]["kind"], "$kind");
+    assert_eq!(request["params"]["params"], "$params");
+    request["params"]["run"] = json!(run);
+    request["params"]["kind"] = confirmation["kind"].clone();
+    request["params"]["params"] = confirmation["params"].clone();
+    let action = request.as_object_mut().unwrap().remove("action").unwrap();
+    request["op"] = action;
+    request["session"] = json!(session);
+    request["id"] = json!("confirm");
+    request
+}
+
+/// A leader shows the page in its checkout, but the action belongs to the child checkout.
+fn leader_removal_in_linked_worktree() {
+    for case in [
+        "current",
+        "remote current",
+        "remote vector",
+        "head moved",
+        "worktree moved",
+        "worktree removed",
+        "branch changed",
+        "leader changed",
+        "missing before request",
+        "unrelated root",
+    ] {
+        let mut f = Fixture::new();
+        let leader = f.path.clone();
+        let child = leader.join("child-worktree");
+        git(&leader, &["checkout", "--detach"]);
+        git(
+            &leader,
+            &["worktree", "add", child.to_str().unwrap(), "topic"],
+        );
+        f.path = child.clone();
+        f.repo = git::discover(&child).unwrap();
+        f.serve = Serve::start_with_env(Path::new(support::BIN), &child, &[]).unwrap();
+        f.root("leader");
+        let link = f.ask(
+            json!({"op":"tool-before","session":"holder","parentSession":null,
+            "leaderSession":"leader","tool":"read","args":{"filePath":"note.txt"}}),
+        );
+        assert_eq!(link["ok"], true, "{case}: {link}");
+        let run = f.start_open();
+        let folder = f.plan(&run);
+        f.stop(&run);
+        let old_child_head = git(&child, &["rev-parse", "HEAD"]);
+        let session = if case == "unrelated root" {
+            git(&leader, &["checkout", "-b", "other", &old_child_head]);
+            f.root("other");
+            "other"
+        } else {
+            "leader"
+        };
+        let old_leader_head = git(&leader, &["rev-parse", "HEAD"]);
+        fs::write(leader.join("note.txt"), "Leader's own work\n").unwrap();
+        git(&leader, &["add", "note.txt"]);
+        fs::write(child.join("unrelated.txt"), "Child's own work\n").unwrap();
+        let mut leader_serve =
+            Serve::start_with_env(Path::new(support::BIN), &leader, &[]).unwrap();
+        if case == "missing before request" {
+            git(
+                &leader,
+                &["worktree", "remove", "--force", child.to_str().unwrap()],
+            );
+        }
+        let request = if case == "remote vector" {
+            leader_removal_vector_request(&run, session)
+        } else if case == "remote current" {
+            json!({"id":"confirm","op":"confirm","session":session,"kind":"remote-run",
+                "params":{"run":run,"action":"confirm","kind":"remove-stopped-run","params":{}},
+                "reason":"Check earlier work."})
+        } else {
+            json!({"id":"confirm","op":"confirm","session":session,
+                "kind":"remove-stopped-run","params":{"run":run},"reason":"Check earlier work."})
+        };
+        let prompt = leader_serve
+            .ask(&request.to_string(), Duration::from_secs(30))
+            .unwrap();
+        if case == "missing before request" {
+            assert_eq!(
+                prompt["refusal"]["code"], "remote-worktree-missing",
+                "{case}: {prompt}"
+            );
+            assert_eq!(git(&leader, &["rev-parse", "HEAD"]), old_leader_head);
+            continue;
+        }
+        assert_eq!(prompt["ok"], true, "{case}: {prompt}");
+        let html = prompt["confirmPage"]["parameters"]["html"]
+            .as_str()
+            .unwrap();
+        let shown_worktree = if case == "unrelated root" {
+            &leader
+        } else {
+            &child
+        };
+        assert!(
+            html.contains(shown_worktree.to_str().unwrap()),
+            "{case}: {html}"
+        );
+        match case {
+            "head moved" => {
+                git(&child, &["commit", "--allow-empty", "-m", "Later"]);
+            }
+            "worktree moved" => {
+                git(
+                    &leader,
+                    &[
+                        "worktree",
+                        "move",
+                        child.to_str().unwrap(),
+                        leader.join("moved").to_str().unwrap(),
+                    ],
+                );
+            }
+            "worktree removed" => {
+                git(
+                    &leader,
+                    &["worktree", "remove", "--force", child.to_str().unwrap()],
+                );
+            }
+            "branch changed" => {
+                git(&child, &["checkout", "--detach"]);
+            }
+            "leader changed" => {
+                f.root("other");
+                let changed = f.ask(
+                    json!({"op":"tool-before","session":"holder","parentSession":null,
+                    "leaderSession":"other","tool":"read","args":{"filePath":"note.txt"}}),
+                );
+                assert_eq!(changed["ok"], true, "{case}: {changed}");
+            }
+            _ => {}
+        }
+        let reply = click(&leader, session, &prompt, "Yes, remove this folder");
+        if case != "unrelated root" {
+            assert_eq!(
+                git(&leader, &["rev-parse", "HEAD"]),
+                old_leader_head,
+                "{case}"
+            );
+        }
+        assert_eq!(
+            git(&leader, &["diff", "--cached", "--name-only"]),
+            "note.txt",
+            "{case}"
+        );
+        if case == "unrelated root" {
+            assert_eq!(reply["ok"], true, "{case}: {reply}");
+            assert_eq!(reply["commit"], git(&leader, &["rev-parse", "HEAD"]));
+            assert_eq!(git(&leader, &["rev-parse", "HEAD~1"]), old_leader_head);
+            assert_eq!(git(&child, &["rev-parse", "HEAD"]), old_child_head);
+            assert!(child.join(&folder).is_dir());
+            assert!(!leader.join(&folder).exists());
+        } else if matches!(case, "current" | "remote current" | "remote vector") {
+            assert_eq!(reply["ok"], true, "{case}: {reply}");
+            assert_eq!(
+                reply["commit"],
+                git(&child, &["rev-parse", "HEAD"]),
+                "{case}"
+            );
+            assert_eq!(
+                git(&child, &["rev-parse", "HEAD~1"]),
+                old_child_head,
+                "{case}"
+            );
+            assert_eq!(
+                git(&child, &["log", "-1", "--format=%s"]),
+                format!("chore: remove stopped run {run}")
+            );
+            assert!(!child.join(&folder).exists());
+            assert!(child.join("unrelated.txt").exists());
+        } else {
+            assert_eq!(
+                reply["refusal"]["code"], "confirmation-stale",
+                "{case}: {reply}"
+            );
+            assert!(
+                !git(
+                    &leader,
+                    &["ls-tree", "--name-only", "refs/heads/topic", "--", &folder]
+                )
+                .is_empty(),
+                "{case}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -292,6 +508,8 @@ fn refuses_mixed_restart_then_checks_from_the_merge_base_after_removal() {
     assert_eq!(work["head"], git(&f.path, &["rev-parse", "HEAD"]));
     let dir = state::run_dir(&f.repo.common_dir, new);
     assert_eq!(fs::read_to_string(dir.join("base")).unwrap().trim(), f.base);
+
+    leader_removal_in_linked_worktree();
 }
 
 /// Each row stops a run whose branch holds its folder, then starts again. The notice reads the

@@ -120,6 +120,71 @@ fn blocked_resume_needs_the_owner_to_confirm_the_current_page() {
         "Yes, resume this run",
     );
     assert_eq!(replay["ok"], false, "{replay}");
+
+    // A leader can open and click the blocked child's page; the child cannot click it.
+    for vector_driven in [false, true] {
+        let mut model = Model::new("owner-confirm-resume-leader").with_personal_settings();
+        let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+        let run = started["run"].as_str().unwrap().to_owned();
+        for args in [
+            json!({"session":"leader","parentSession":null,"tool":"read","args":{}}),
+            json!({"session":"child","parentSession":null,"leaderSession":"leader","tool":"read","args":{}}),
+        ] {
+            let linked = model.one(Call::send_with("tool-before", args));
+            assert_eq!(linked["ok"], true, "{linked}");
+        }
+        let refused = model.one(Call::send_with(
+            "start",
+            json!({"session":"child","request":"Fix a chart"}),
+        ));
+        assert_eq!(refused["refusal"]["code"], "run-open", "{refused}");
+        let request = if vector_driven {
+            let file = "planning/owner-ask.jsonl";
+            let mut cases = adlc_conformance::vectors::load(file)
+                .unwrap()
+                .into_iter()
+                .filter(|case| case.id() == "owner-ask.confirm-resume-run");
+            let vector = cases.next().unwrap();
+            assert!(cases.next().is_none());
+            adlc_conformance::schema::check_vector(file, &vector.value).unwrap();
+            let confirmation = vector.get("confirmation");
+            assert_eq!(confirmation["kind"], "resume-run");
+            let mut call = vector.get("expect")["options"][0]["leaderCall"].clone();
+            assert_eq!(call["action"], "confirm");
+            assert_eq!(call["params"]["run"], "$run");
+            assert_eq!(call["params"]["kind"], "$kind");
+            assert_eq!(call["params"]["params"], "$params");
+            call["params"]["run"] = json!(run);
+            call["params"]["kind"] = confirmation["kind"].clone();
+            call["params"]["params"] = confirmation["params"].clone();
+            call.as_object_mut().unwrap().remove("action");
+            call["session"] = json!("leader");
+            call
+        } else {
+            json!({"session":"leader","kind":"remote-run","params":{"run":run,"action":"confirm","kind":"resume-run","params":{"session":"child"}},"reason":"Resume"})
+        };
+        let prompt = model.one(Call::send_with("confirm", request));
+        assert_eq!(prompt["ok"], true, "{prompt}");
+        assert_eq!(
+            page_from(
+                &model,
+                "child",
+                &prompt["confirmPage"],
+                "Yes, resume this run"
+            )["ok"],
+            false
+        );
+        let confirmed = page_from(
+            &model,
+            "leader",
+            &prompt["confirmPage"],
+            "Yes, resume this run",
+        );
+        assert_eq!(confirmed["ok"], true, "{confirmed}");
+        let next = model.one(Call::send_with("next", json!({"session":"child"})));
+        assert_eq!(next["ok"], true, "{next}");
+        assert_eq!(next["run"], run, "{next}");
+    }
 }
 
 #[test]
@@ -249,6 +314,34 @@ fn confirming_one_blocked_sibling_allows_its_resume() {
         json!({"session":"s-1","tool":"write","args":{"filePath":"src/new.txt","content":"note"}}),
     ));
     assert_eq!(holder_guard["decision"], "deny", "{holder_guard}");
+
+    // The leader can ask for the remaining blocked session's own page.
+    let root = model.one(Call::send_with(
+        "tool-before",
+        json!({"session":"other-root","parentSession":null,"tool":"read","args":{}}),
+    ));
+    assert_eq!(root["ok"], true, "{root}");
+    let prompt = model.one(Call::send_with(
+        "confirm",
+        json!({"session":"other-root","kind":"resume-run","params":{"run":run,"session":"child-b"},"reason":"Resume"}),
+    ));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let wrong = page_from(
+        &model,
+        "child-b",
+        &prompt["confirmPage"],
+        "Yes, resume this run",
+    );
+    assert_eq!(wrong["refusal"]["code"], "confirmation-session", "{wrong}");
+    let confirmed = page_from(
+        &model,
+        "other-root",
+        &prompt["confirmPage"],
+        "Yes, resume this run",
+    );
+    assert_eq!(confirmed["ok"], true, "{confirmed}");
+    let next = model.one(Call::send_with("next", json!({"session":"child-b"})));
+    assert_eq!(next["ok"], true, "{next}");
 }
 
 #[test]
@@ -909,7 +1002,11 @@ fn symlinked_session_directory_cannot_authorize_a_confirmation() {
     std::fs::rename(&sessions, &actual).unwrap();
     std::os::unix::fs::symlink(&actual, &sessions).unwrap();
     let repo = adlc_core::git::discover(&model.repo).unwrap();
-    assert!(adlc_core::state::is_self_or_ancestor(
+    assert_eq!(
+        adlc_core::state::parent_of(&repo.common_dir, "child").as_deref(),
+        Some("s-1")
+    );
+    assert!(!adlc_core::state::is_self_or_ancestor(
         &repo.common_dir,
         "child",
         "s-1"
@@ -1232,6 +1329,15 @@ fn a_refused_prompt_report_keeps_the_confirmation_and_refuses_a_mismatch() {
             json!({"kind":"stop","promptRefused":error}),
         ));
         assert_eq!(reply["promptRefused"], true, "{reply}");
+        assert_eq!(reply["ask"], prompt["ask"], "{reply}");
+        assert_eq!(
+            reply["ask"]["options"][0]["leaderCall"]["params"]["action"], "confirm",
+            "{reply}"
+        );
+        assert_eq!(
+            reply["ask"]["options"][0]["leaderCall"]["params"]["kind"], "stop",
+            "{reply}"
+        );
         assert_eq!(current(&model, &run)["status"], "open");
     }
     let accepted = page(&model, &prompt["confirmPage"], "Yes, stop this run");

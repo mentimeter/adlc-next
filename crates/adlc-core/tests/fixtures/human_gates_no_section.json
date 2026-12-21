@@ -29,6 +29,58 @@
       "waitingFor": "agent"
     },
     {
+      "ask": {
+        "freeText": false,
+        "id": "not-run-test-first",
+        "kind": "not-run",
+        "multiple": false,
+        "options": [
+          {
+            "call": {
+              "action": "answer",
+              "question": "not-run-test-first",
+              "reply": "continue",
+              "text": "continue"
+            },
+            "effect": null,
+            "label": "continue",
+            "leaderCall": {
+              "action": "confirm",
+              "kind": "remote-run",
+              "params": {
+                "action": "answer",
+                "answer": "continue",
+                "question": "not-run-test-first",
+                "run": "<run>"
+              },
+              "reason": "Owner decision for not-run-test-first"
+            },
+            "recommended": false
+          },
+          {
+            "call": {
+              "action": "answer",
+              "question": "not-run-test-first",
+              "reply": "stop",
+              "text": "stop"
+            },
+            "effect": null,
+            "label": "stop",
+            "leaderCall": {
+              "action": "confirm",
+              "kind": "remote-run",
+              "params": {
+                "action": "stop",
+                "run": "<run>"
+              },
+              "reason": "Owner decision for not-run-test-first"
+            },
+            "recommended": false
+          }
+        ],
+        "reason": null,
+        "text": "test-first is not built in this version of adlc-next. Continue without it, or stop the run?"
+      },
       "dispatch": null,
       "folder": "<folder>",
       "handle": "<folder>",
@@ -103,6 +155,58 @@
       "waitingFor": "owner"
     },
     {
+      "ask": {
+        "freeText": false,
+        "id": "not-run-build",
+        "kind": "not-run",
+        "multiple": false,
+        "options": [
+          {
+            "call": {
+              "action": "answer",
+              "question": "not-run-build",
+              "reply": "continue",
+              "text": "continue"
+            },
+            "effect": null,
+            "label": "continue",
+            "leaderCall": {
+              "action": "confirm",
+              "kind": "remote-run",
+              "params": {
+                "action": "answer",
+                "answer": "continue",
+                "question": "not-run-build",
+                "run": "<run>"
+              },
+              "reason": "Owner decision for not-run-build"
+            },
+            "recommended": false
+          },
+          {
+            "call": {
+              "action": "answer",
+              "question": "not-run-build",
+              "reply": "stop",
+              "text": "stop"
+            },
+            "effect": null,
+            "label": "stop",
+            "leaderCall": {
+              "action": "confirm",
+              "kind": "remote-run",
+              "params": {
+                "action": "stop",
+                "run": "<run>"
+              },
+              "reason": "Owner decision for not-run-build"
+            },
+            "recommended": false
+          }
+        ],
+        "reason": null,
+        "text": "build is not built in this version of adlc-next. Continue without it, or stop the run?"
+      },
       "dispatch": null,
       "folder": "<folder>",
       "handle": "<folder>",
@@ -163,6 +267,58 @@
       "waitingFor": "owner"
     },
     {
+      "ask": {
+        "freeText": false,
+        "id": "not-run-mutation",
+        "kind": "not-run",
+        "multiple": false,
+        "options": [
+          {
+            "call": {
+              "action": "answer",
+              "question": "not-run-mutation",
+              "reply": "continue",
+              "text": "continue"
+            },
+            "effect": null,
+            "label": "continue",
+            "leaderCall": {
+              "action": "confirm",
+              "kind": "remote-run",
+              "params": {
+                "action": "answer",
+                "answer": "continue",
+                "question": "not-run-mutation",
+                "run": "<run>"
+              },
+              "reason": "Owner decision for not-run-mutation"
+            },
+            "recommended": false
+          },
+          {
+            "call": {
+              "action": "answer",
+              "question": "not-run-mutation",
+              "reply": "stop",
+              "text": "stop"
+            },
+            "effect": null,
+            "label": "stop",
+            "leaderCall": {
+              "action": "confirm",
+              "kind": "remote-run",
+              "params": {
+                "action": "stop",
+                "run": "<run>"
+              },
+              "reason": "Owner decision for not-run-mutation"
+            },
+            "recommended": false
+          }
+        ],
+        "reason": null,
+        "text": "mutation is not built in this version of adlc-next. Continue without it, or stop the run?"
+      },
       "dispatch": null,
       "folder": "<folder>",
       "handle": "<folder>",
@@ -212,6 +368,58 @@
       "waitingFor": "owner"
     },
     {
+      "ask": {
+        "freeText": false,
+        "id": "not-run-review",
+        "kind": "not-run",
+        "multiple": false,
+        "options": [
+          {
+            "call": {
+              "action": "answer",
+              "question": "not-run-review",
+              "reply": "continue",
+              "text": "continue"
+            },
+            "effect": null,
+            "label": "continue",
+            "leaderCall": {
+              "action": "confirm",
+              "kind": "remote-run",
+              "params": {
+                "action": "answer",
+                "answer": "continue",
+                "question": "not-run-review",
+                "run": "<run>"
+              },
+              "reason": "Owner decision for not-run-review"
+            },
+            "recommended": false
+          },
+          {
+            "call": {
+              "action": "answer",
+              "question": "not-run-review",
+              "reply": "stop",
+              "text": "stop"
+            },
+            "effect": null,
+            "label": "stop",
+            "leaderCall": {
+              "action": "confirm",
+              "kind": "remote-run",
+              "params": {
+                "action": "stop",
+                "run": "<run>"
+              },
+              "reason": "Owner decision for not-run-review"
+            },
+            "recommended": false
+          }
+        ],
+        "reason": null,
+        "text": "review is not built in this version of adlc-next. Continue without it, or stop the run?"
+      },
       "dispatch": null,
       "folder": "<folder>",
       "handle": "<folder>",
@@ -296,6 +504,58 @@
       "waitingFor": "agent"
     },
     {
+      "ask": {
+        "freeText": false,
+        "id": "approval-c349c7af728e",
+        "kind": "approval",
+        "multiple": false,
+        "options": [
+          {
+            "call": {
+              "action": "approve",
+              "question": "approval-c349c7af728e",
+              "reply": "approve"
+            },
+            "effect": null,
+            "label": "approve",
+            "leaderCall": {
+              "action": "confirm",
+              "kind": "remote-run",
+              "params": {
+                "action": "approve",
+                "question": "approval-c349c7af728e",
+                "run": "<run>"
+              },
+              "reason": "Owner decision for approval-c349c7af728e"
+            },
+            "recommended": false
+          },
+          {
+            "call": {
+              "action": "answer",
+              "question": "approval-c349c7af728e",
+              "reply": "change",
+              "text": "change"
+            },
+            "effect": null,
+            "label": "change",
+            "leaderCall": {
+              "action": "confirm",
+              "kind": "remote-run",
+              "params": {
+                "action": "answer",
+                "answer": "change",
+                "question": "approval-c349c7af728e",
+                "run": "<run>"
+              },
+              "reason": "Owner decision for approval-c349c7af728e"
+            },
+            "recommended": false
+          }
+        ],
+        "reason": null,
+        "text": "# Export rows\n\n## Intent\nKeep exported rows readable.\n\n## Done when\nRows are exported.\nEmpty input works.\n\n## Behavior choices\n- Rows export as plain text.\n\n## Out of scope\n- Remote storage.\n\nNot shown here: whether the change needs a failing test first, and the Appendix of the full spec, which says how the change is built. This approval does not cover the Appendix.\n\n⬆️ **This run now needs more checks: quick → full.** A person approves the plan once.\n  - **Adds:** a plan, plan approval, correctness review, security review, tests review\n  - **Why?:** The run has a behavior change.\n\nIf no buttons show, reply `approve` here or say what to change.\n\n[See full spec](<repo>/.adlc/changes/<folder>/spec.md)"
+      },
       "dispatch": null,
       "folder": "<folder>",
       "handle": "<folder>",

@@ -1,5 +1,5 @@
-//! Remote run actions: stop, an offered retry, or an answer to a current planner
-//! question, for a run that another chat holds (contract §7.2, "Remote run actions").
+//! Remote run actions: stop, retry, answer or approve a plan, for a run that another
+//! chat holds (contract §7.2, "Remote run actions").
 //!
 //! Only the core's confirmation page confirms these actions. The page binds the
 //! requesting chat, the exact action and a snapshot of the run. The click is
@@ -15,7 +15,7 @@ use std::path::PathBuf;
 
 pub(crate) const KIND: &str = "remote-run";
 const BOUND: &str = "What the click does (checked again before it acts):";
-const PARAMS: [&str; 5] = ["run", "action", "question", "answer", "commonDir"];
+const PARAMS: [&str; 6] = ["run", "action", "question", "answer", "reply", "commonDir"];
 const ANSWER_LIMIT: usize = 2000;
 
 /// What a request shows and binds.
@@ -34,6 +34,7 @@ enum Action {
     Stop,
     Answer,
     Retry,
+    Approve,
 }
 
 impl Action {
@@ -42,6 +43,7 @@ impl Action {
             "stop" => Some(Self::Stop),
             "answer" => Some(Self::Answer),
             "retry" => Some(Self::Retry),
+            "approve" => Some(Self::Approve),
             _ => None,
         }
     }
@@ -51,6 +53,7 @@ impl Action {
             Self::Stop => "stop",
             Self::Answer => "answer",
             Self::Retry => "retry",
+            Self::Approve => "approve",
         }
     }
 }
@@ -88,7 +91,7 @@ fn bad(message: impl Into<String>) -> Refusal {
     refused(
         "bad-request",
         message,
-        "Pass params.run with a run id from `adlc-next runs`, params.action as stop, answer or retry, and for answer params.question and params.answer.",
+        "Pass params.run with a run id from `adlc-next runs`, params.action as stop, answer, retry or approve, and for answer params.question and params.answer.",
     )
 }
 
@@ -98,6 +101,83 @@ fn stale() -> Refusal {
         "The run, its question or its worktree changed after the confirmation was shown.",
         "List the runs again with `adlc-next runs`, then request a new confirmation with kind remote-run.",
     )
+}
+
+/// Mirrors the question kinds whose `stop` answer ends the run in `record_answer`.
+/// They must use the stop path, which checks and restores a leftover mutant.
+pub(crate) fn stop_ends_run(id: &str) -> bool {
+    id.starts_with(crate::engine::HANDOVER_PREFIX)
+        || id.starts_with("not-run-")
+        || id.starts_with(crate::advisory_step::QUESTION_PREFIX)
+        || id == "pull-request-merged"
+        || id == crate::named_issue::QUESTION
+        || crate::links::is_mcp_question(id)
+        || crate::links::hosts::is_question(id)
+        || crate::run_models::is_question(id)
+}
+
+fn approval_session(repo: &Repo, st: &RunState, session: &str) -> Result<(), Refusal> {
+    if top_level(repo, session)
+        && state::is_self_or_ancestor(&repo.common_dir, &st.session, session)
+    {
+        Ok(())
+    } else {
+        Err(refused(
+            "confirmation-session",
+            "Only the run holder or a checked ancestor can approve this plan.",
+            "Request approval in the holder's top-level chat or its leader chat.",
+        ))
+    }
+}
+
+/// A recommendation change needs the same forwarded page proof as an approval.
+fn recommendation_session(repo: &Repo, st: &RunState, session: &str) -> Result<(), Refusal> {
+    approval_session(repo, st, session)?;
+    if crate::engine::no_approve_action(st) {
+        return Err(refused(
+            "confirmation-unavailable",
+            "This run's harness does not forward proof for a remote approval page.",
+            "Use the holder's native approval prompt when available; otherwise leave the decision pending.",
+        ));
+    }
+    Ok(())
+}
+
+/// Page approvals are chat approvals, not signed remote decisions. Read only the run's
+/// trusted base and refuse when the gate would require a remote signature.
+fn approval_policy(repo: &Repo, st: &RunState) -> Result<(), Refusal> {
+    if crate::engine::no_approve_action(st) {
+        return Err(refused(
+            "confirmation-unavailable",
+            "This run's harness does not forward proof for a remote approval page.",
+            "Use the holder's native approval prompt or the owner's remote-decision route.",
+        ));
+    }
+    let base = crate::signals::trusted_run_base(repo, st)?.ok_or_else(|| {
+        refused(
+            "approval-policy",
+            "Cannot read the run's trusted base, so the page cannot approve the plan.",
+            "Restore the run base and request approval again.",
+        )
+    })?;
+    let policy = adlc_gate::policy::BasePolicy::read(&repo.top, &base, None).map_err(|error| {
+        refused(
+            "approval-policy",
+            format!("Cannot read the run's trusted policy: {}", error.message),
+            error.next,
+        )
+    })?;
+    if policy
+        .human_gates
+        .is_some_and(|gates| gates.remote_approval_required || gates.owner_countersign_required)
+    {
+        return Err(refused(
+            "person-remote-required",
+            "The run base requires a signed remote approval, so this page cannot approve the plan.",
+            "Ask the owner to use the remote-decision approval page in their own clone or adlc-next approve --remote.",
+        ));
+    }
+    Ok(())
 }
 
 fn session_refusal() -> Refusal {
@@ -175,8 +255,51 @@ fn require_open(st: &RunState) -> Result<(), Refusal> {
     }
 }
 
+/// A listed owner wait, or one of the core's planning questions.
+fn known_question(repo: &Repo, st: &RunState, id: &str) -> Result<bool, Refusal> {
+    let digest_id = |prefix: &str| {
+        id.strip_prefix(prefix).is_some_and(|rest| {
+            rest.len() == 12 && rest.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+    };
+    if id.starts_with("approval-") || id.starts_with("change-") {
+        return Ok(digest_id("approval-") || digest_id("change-"));
+    }
+    if id == crate::named_issue::QUESTION
+        || id == crate::test_command::QUESTION
+        || id == crate::pull_request_step::DESCRIPTION_QUESTION
+        || crate::links::is_question(id)
+        || crate::links::is_mcp_question(id)
+        || crate::links::hosts::is_question(id)
+        || crate::run_models::is_question(id)
+    {
+        return Ok(true);
+    }
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let engine = crate::cli::engine_for(repo.top.clone())?;
+    engine.table.check_binding(&dir)?;
+    let steps = crate::signals::ids(&dir, &engine.table)?;
+    let at = crate::owner_waits::at(&steps, st.open).unwrap_or(crate::owner_waits::At {
+        open: steps.get(st.open).map(String::as_str),
+        reopened: false,
+    });
+    Ok(crate::owner_waits::pattern(id, &steps, at).is_some())
+}
+
+/// The selected recommendation, when this answer replaces it rather than an open question.
+fn selected_recommendation<'a>(
+    st: &'a RunState,
+    question: Option<&state::Question>,
+) -> Option<&'a state::Answer> {
+    let id = &question?.id;
+    st.answers
+        .iter()
+        .find(|answer| answer.question == *id && answer.by == state::AnswerBy::Recommended)
+}
+
 /// The question that the action names, checked against the open questions.
 fn target_question<'a>(
+    repo: &Repo,
     st: &'a RunState,
     action: Action,
     question: Option<&str>,
@@ -185,13 +308,67 @@ fn target_question<'a>(
         refused(
             "remote-question-unsupported",
             format!("Question `{id}` cannot be answered from another chat."),
-            "Answer it in the chat that holds the run. A remote answer covers open planner questions (D1, D2, …); a remote retry covers an open handover that offers retry.",
+            "List the run's open questions again. Use its offered answer or confirmation route for a recognized question.",
         )
     };
     match action {
         Action::Stop => Ok(None),
+        Action::Approve => {
+            let mut open = st
+                .questions
+                .iter()
+                .filter(|q| q.id.starts_with("approval-"));
+            let found = open.next().ok_or_else(|| {
+                refused(
+                    "no-open-approval",
+                    "There is no open plan approval.",
+                    "Continue the run until it asks for plan approval.",
+                )
+            })?;
+            if open.next().is_some() || question.is_some_and(|id| id != found.id) {
+                return Err(stale());
+            }
+            Ok(Some(found))
+        }
         Action::Answer => {
             let id = question.ok_or_else(|| bad("A remote answer needs params.question."))?;
+            // A recommended answer is no longer an open question, but remains changeable
+            // at the first approval and during its change round.
+            if st
+                .answers
+                .iter()
+                .any(|a| a.question == id && a.by == state::AnswerBy::Recommended)
+            {
+                if st.recommended_frozen {
+                    return Err(crate::recommended::final_refusal(id));
+                }
+                let dir = state::run_dir(&repo.common_dir, &st.run);
+                if state::step_id(&dir, st.open).as_deref() != Some("plan-approval")
+                    || (!st.questions.iter().any(|q| q.id.starts_with("approval-"))
+                        && st.recommended_changes.is_empty())
+                {
+                    return Err(refused(
+                        "unknown-question",
+                        format!("Question `{id}` is not open in run {}.", st.run),
+                        "List the runs again with `adlc-next runs` to see the open questions.",
+                    ));
+                }
+                let found = st.planning_questions.get(id).ok_or_else(|| {
+                    refused(
+                        "unknown-question",
+                        format!("Question `{id}` is not open in run {}.", st.run),
+                        "List the runs again with `adlc-next runs` to see the open questions.",
+                    )
+                })?;
+                if crate::agent_question::marked(st, found) {
+                    return Err(refused(
+                        "confirmation-required",
+                        format!("Question `{id}` needs its own confirmation page."),
+                        "Request confirm with kind agent-question for this question.",
+                    ));
+                }
+                return Ok(Some(found));
+            }
             let found = st.questions.iter().find(|q| q.id == id).ok_or_else(|| {
                 refused(
                     "unknown-question",
@@ -199,16 +376,28 @@ fn target_question<'a>(
                     "List the runs again with `adlc-next runs` to see the open questions.",
                 )
             })?;
-            // Plan approval, handovers, review decisions and other owner moments
-            // keep their own paths.
-            if !crate::answer_choice::is_planner_question(id)
-                || crate::agent_question::marked(st, found)
-                || st
-                    .answers
-                    .iter()
-                    .any(|answer| answer.question == id && answer.by != state::AnswerBy::Owner)
-            {
+            if !known_question(repo, st, id)? {
                 return Err(unsupported(id));
+            }
+            // Marked planner questions need their own page, which lets the owner
+            // choose or type an answer instead of confirming agent-provided text.
+            if crate::agent_question::marked(st, found) {
+                return Err(refused(
+                    "confirmation-required",
+                    format!("Question `{id}` needs its own confirmation page."),
+                    "Request confirm with kind agent-question for this question.",
+                ));
+            }
+            if st
+                .answers
+                .iter()
+                .any(|answer| answer.question == id && answer.by != state::AnswerBy::Owner)
+            {
+                return Err(refused(
+                    "confirmation-required",
+                    format!("Question `{id}` already has an answer that the owner did not give."),
+                    "Ask the owner to answer the question in the run's chat.",
+                ));
             }
             Ok(Some(found))
         }
@@ -221,15 +410,31 @@ fn target_question<'a>(
             };
             let offered: Vec<&state::Question> = st.questions.iter().filter(offers_retry).collect();
             match (question, offered.as_slice()) {
-                (Some(id), _) => offered
-                    .iter()
-                    .find(|q| q.id == id)
-                    .copied()
-                    .map(Some)
-                    .ok_or_else(|| unsupported(id)),
-                (None, [one]) => Ok(Some(one)),
+                (Some(id), _) => {
+                    if !known_question(repo, st, id)? {
+                        return Err(unsupported(id));
+                    }
+                    if !st.questions.iter().any(|q| q.id == id) {
+                        return Err(refused(
+                            "unknown-question",
+                            format!("Question `{id}` is not open in run {}.", st.run),
+                            "List the runs again with `adlc-next runs` to see the open questions.",
+                        ));
+                    }
+                    offered.iter().find(|q| q.id == id).copied().map(Some).ok_or_else(|| refused(
+                        "remote-action",
+                        format!("Question `{id}` does not offer retry."),
+                        "List the runs again with `adlc-next runs` and choose an offered action.",
+                    ))
+                }
+                (None, [one]) => {
+                    if !known_question(repo, st, &one.id)? {
+                        return Err(unsupported(&one.id));
+                    }
+                    Ok(Some(one))
+                }
                 (None, []) => Err(refused(
-                    "remote-question-unsupported",
+                    "remote-action",
                     "The run offers no retry.",
                     "List the runs again with `adlc-next runs` to see what the run waits for.",
                 )),
@@ -247,7 +452,9 @@ fn binding(
     st: &RunState,
     question: Option<&state::Question>,
     answer: Option<&str>,
+    reply: Option<&str>,
     worktree: Option<&Repo>,
+    approval: Option<&str>,
 ) -> String {
     let value = json!({
         "action": action.as_str(),
@@ -256,9 +463,44 @@ fn binding(
         "branch": st.branch,
         "question": question.map(|q| json!({"id":q.id,"text":q.text,"options":q.options})),
         "answer": answer,
+        "reply": reply,
         "worktree": worktree.map(|w| w.top.to_string_lossy().into_owned()),
+        "approval": approval,
     });
     adlc_evidence::sha256(&serde_json::to_vec(&value).expect("binding serializes"))
+}
+
+/// The exact plan and notices shown, tied to the covered digest and open question.
+fn approval_content(
+    repo: &Repo,
+    st: &RunState,
+    question: &state::Question,
+) -> Result<(String, String), Refusal> {
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    if state::step_id(&dir, st.open).as_deref() != Some("plan-approval") {
+        return Err(stale());
+    }
+    let covered = crate::planning::covered_plan(&repo.top, &st.run)?;
+    let digest = covered.hash();
+    if question.id != format!("approval-{}", &digest[7..19]) {
+        return Err(stale());
+    }
+    let text = crate::approve::covered_text(&covered) + &crate::approve::prompt_notices(repo, st)?;
+    Ok((text, digest))
+}
+
+fn approval_binding(content: &(String, String)) -> String {
+    adlc_evidence::sha256(&serde_json::to_vec(content).expect("approval serializes"))
+}
+
+/// Keep every plan and notice line in the page body, even when it looks like a
+/// confirmation reference or run field. The page renderer moves those to its footer.
+fn approval_shown(text: &str) -> String {
+    crate::approve::terminal_text(text)
+        .split('\n')
+        .map(|line| format!("| {line}"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 struct Parsed<'a> {
@@ -266,6 +508,7 @@ struct Parsed<'a> {
     action: Action,
     question: Option<&'a str>,
     answer: Option<&'a str>,
+    reply: Option<&'a str>,
 }
 
 fn parse(params: &Value) -> Result<Parsed<'_>, Refusal> {
@@ -287,15 +530,16 @@ fn parse(params: &Value) -> Result<Parsed<'_>, Refusal> {
         .ok_or_else(|| bad("A remote run action needs a valid run id in params.run."))?;
     let action = text("action")?
         .and_then(Action::parse)
-        .ok_or_else(|| bad("params.action must be stop, answer or retry."))?;
+        .ok_or_else(|| bad("params.action must be stop, answer, retry or approve."))?;
     let question = text("question")?;
     let answer = text("answer")?;
+    let reply = text("reply")?;
     match action {
-        Action::Stop if question.is_some() || answer.is_some() => {
+        Action::Stop if question.is_some() || answer.is_some() || reply.is_some() => {
             return Err(bad("A remote stop takes no question or answer."));
         }
-        Action::Retry if answer.is_some() => {
-            return Err(bad("A remote retry takes no answer."));
+        Action::Retry | Action::Approve if answer.is_some() || reply.is_some() => {
+            return Err(bad("A remote retry or approval takes no answer or reply."));
         }
         Action::Answer if answer.is_none() => {
             return Err(bad("A remote answer needs params.answer."));
@@ -305,11 +549,15 @@ fn parse(params: &Value) -> Result<Parsed<'_>, Refusal> {
     if answer.is_some_and(|answer| answer.chars().count() > ANSWER_LIMIT) {
         return Err(bad("params.answer is longer than 2000 characters."));
     }
+    if reply.is_some_and(|reply| reply.chars().count() > ANSWER_LIMIT) {
+        return Err(bad("params.reply is longer than 2000 characters."));
+    }
     Ok(Parsed {
         run,
         action,
         question,
         answer,
+        reply,
     })
 }
 
@@ -343,11 +591,59 @@ pub(crate) fn request(
         return Err(crate::approve::eval_refusal());
     }
     require_open(&st)?;
-    let question = target_question(&st, parsed.action, parsed.question)?;
+    if parsed.action == Action::Approve {
+        approval_session(repo, &st, session)?;
+    }
+    let question = target_question(repo, &st, parsed.action, parsed.question)?;
+    let selected = if parsed.action == Action::Answer {
+        selected_recommendation(&st, question)
+    } else {
+        None
+    };
+    if selected.is_some() {
+        recommendation_session(repo, &st, session)?;
+    }
     let answer = match (parsed.action, question) {
         (Action::Answer, Some(question)) => {
             let text = parsed.answer.expect("checked in parse");
-            Some(crate::engine::Engine::check_answer_options(question, text)?.text)
+            if let Some(step) = question.id.strip_prefix(crate::engine::HANDOVER_PREFIX)
+                && crate::second_opinion_step::review_like(step)
+                && adlc_review::step::OwnerDecision::parse(text).is_some()
+            {
+                return Err(refused(
+                    "person-answer-required",
+                    format!(
+                        "Only the owner can accept or restart {step} on its confirmation page."
+                    ),
+                    crate::second_opinion_step::owner_only_next(step),
+                ));
+            }
+            let chosen = crate::engine::Engine::check_answer_options(question, text)?.text;
+            if selected.is_some_and(|selected| selected.text == chosen) {
+                return Err(refused(
+                    "remote-action",
+                    "This option is already selected in the plan.",
+                    "Use the plan approval page to accept the selected answers, or choose another option.",
+                ));
+            }
+            crate::answer_choice::check_reply(question, &chosen, parsed.reply)?;
+            crate::advisory_step::check_answer(&question.id, &chosen, parsed.reply)?;
+            if question.id.starts_with("approval-") && !chosen.trim().eq_ignore_ascii_case("change")
+            {
+                return Err(refused(
+                    "person-approval-required",
+                    "A regular answer cannot approve a plan.",
+                    "Use remote-run action approve for a real approval click, or answer change to request changes.",
+                ));
+            }
+            if chosen.trim().eq_ignore_ascii_case("stop") && stop_ends_run(&question.id) {
+                return Err(refused(
+                    "remote-action",
+                    "Use the remote stop action to stop the run.",
+                    "Request kind remote-run with action stop so the core can restore any leftover mutant.",
+                ));
+            }
+            Some(chosen)
         }
         _ => None,
     };
@@ -365,6 +661,40 @@ pub(crate) fn request(
         // Refuse before the owner confirms when a mutant cannot be restored.
         crate::mutant_leftover::check_stop(repo, &st, &dir)?;
     }
+    let approval = if parsed.action == Action::Approve {
+        let target = target.as_ref().ok_or_else(stale)?;
+        let _lock = crate::approve::lock_for_approval(&dir)?;
+        let current = state::load(&repo.common_dir, parsed.run)?;
+        approval_session(repo, &current, session)?;
+        approval_policy(target, &current)?;
+        if state_digest(&current) != state_digest(&st)
+            || worktree(repo, &current)?.as_ref().map(|w| &w.top) != Some(&target.top)
+        {
+            return Err(stale());
+        }
+        let content = approval_content(target, &current, question.expect("approval question"))?;
+        crate::approve::preflight(target, &current)?;
+        let covered = crate::planning::covered_plan(&target.top, &current.run)?;
+        if crate::team_review::applies(target, &current, &covered)? {
+            let skip = current.team_review_skip.as_deref() == Some(covered.hash().as_str());
+            if let Some(review) =
+                crate::team_review::refresh(target, &current, &covered, skip, || {})?
+                && review.blocks_approval()
+            {
+                return Err(review.refusal());
+            }
+        }
+        Some(content)
+    } else {
+        None
+    };
+    let recommendation_plan = if selected.is_some() {
+        Some(
+            crate::planning::covered_plan(&target.as_ref().ok_or_else(stale)?.top, &st.run)?.hash(),
+        )
+    } else {
+        None
+    };
     let step = state::step_id(&dir, st.open).unwrap_or_else(|| "(unknown)".into());
     let waiting = serde_json::to_value(st.waiting_for).expect("serializable waitingFor");
     let folder = target.as_ref().map_or_else(
@@ -389,7 +719,7 @@ pub(crate) fn request(
         one_line(&st.session),
         one_line(reason),
     );
-    if let Some(question) = question {
+    if let Some(question) = question.filter(|_| parsed.action != Action::Approve) {
         detail.push_str(&format!(
             "Question {}: {}\nOptions: {}\n",
             question.id,
@@ -406,6 +736,15 @@ pub(crate) fn request(
             }
         ));
     }
+    if let Some(selected) = selected {
+        detail.push_str(&format!(
+            "Selected answer in the plan: {}\n",
+            one_line(&selected.text)
+        ));
+    }
+    if let Some(reply) = parsed.reply {
+        detail.push_str(&format!("Owner's reply: {}\n", one_line(reply)));
+    }
     let (yes, no, effect) = match parsed.action {
         Action::Stop => (
             "Yes, stop this run",
@@ -416,10 +755,24 @@ pub(crate) fn request(
             "Yes, send this answer",
             "Do not answer",
             format!(
-                "Answer: {}\nThe core records this answer as yours. The holder chat continues the run.",
-                one_line(answer.as_deref().unwrap_or_default())
+                "Answer: {}\n{}",
+                one_line(answer.as_deref().unwrap_or_default()),
+                if selected.is_some() {
+                    "The core records this answer as yours. The planner changes the plan. Nothing is signed."
+                } else {
+                    "The core records this answer as yours. The holder chat continues the run."
+                }
             ),
         ),
+        Action::Approve => {
+            let (text, digest) = approval.as_ref().expect("approval content");
+            let shown = approval_shown(text);
+            (
+                "Yes, approve this plan",
+                "Do not approve",
+                format!("Covered plan and notices:\nEach covered line starts with |.\n{shown}\nEnd of covered plan and notices.\nPlan digest: {digest}\nApproving signs this plan as the owner. The holder chat continues the run."),
+            )
+        }
         Action::Retry => (
             "Yes, retry this step",
             "Do not retry",
@@ -437,6 +790,9 @@ pub(crate) fn request(
     if let Some(answer) = &answer {
         canonical["answer"] = json!(answer);
     }
+    if let Some(reply) = parsed.reply {
+        canonical["reply"] = json!(reply);
+    }
     Ok(Prepared {
         detail,
         yes,
@@ -449,7 +805,13 @@ pub(crate) fn request(
             &st,
             question,
             answer.as_deref(),
+            parsed.reply,
             target.as_ref(),
+            approval
+                .as_ref()
+                .map(approval_binding)
+                .or(recommendation_plan)
+                .as_deref(),
         ),
     })
 }
@@ -476,10 +838,50 @@ fn recheck(
     }
     require_open(st)?;
     let parsed = parse(&pending["params"]).map_err(|_| stale())?;
-    let question = target_question(st, parsed.action, parsed.question).map_err(|_| stale())?;
-    if pending["snapshot"].as_str() != Some(state_digest(st).as_str())
-        || pending["binding"].as_str()
-            != Some(binding(parsed.action, st, question, parsed.answer, target).as_str())
+    if st.run != parsed.run
+        || pending["run"].as_str() != Some(parsed.run)
+        || pending["snapshot"].as_str() != Some(state_digest(st).as_str())
+    {
+        return Err(stale());
+    }
+    if parsed.action == Action::Approve {
+        approval_session(repo, st, answerer)?;
+        approval_policy(target.ok_or_else(stale)?, st)?;
+    }
+    let question =
+        target_question(repo, st, parsed.action, parsed.question).map_err(|_| stale())?;
+    let selected =
+        parsed.action == Action::Answer && selected_recommendation(st, question).is_some();
+    if selected {
+        recommendation_session(repo, st, answerer)?;
+    }
+    let approval = if parsed.action == Action::Approve {
+        Some(approval_binding(
+            &approval_content(target.ok_or_else(stale)?, st, question.ok_or_else(stale)?)
+                .map_err(|_| stale())?,
+        ))
+    } else if selected {
+        Some(
+            crate::planning::covered_plan(&target.ok_or_else(stale)?.top, &st.run)
+                .map_err(|_| stale())?
+                .hash(),
+        )
+    } else {
+        None
+    };
+    if pending["binding"].as_str()
+        != Some(
+            binding(
+                parsed.action,
+                st,
+                question,
+                parsed.answer,
+                parsed.reply,
+                target,
+                approval.as_deref(),
+            )
+            .as_str(),
+        )
     {
         return Err(stale());
     }
@@ -490,6 +892,81 @@ fn recheck(
         return Err(stale());
     }
     crate::confirm::check_generation(repo, pending)
+}
+
+/// Consent was consumed by `confirm` only after the owner's nonce-bound click.
+struct ApprovalConfirm<'a> {
+    repo: &'a Repo,
+    target: &'a Repo,
+    pending: &'a Value,
+    answerer: &'a str,
+}
+
+impl crate::approve::Confirm for ApprovalConfirm<'_> {
+    fn confirm(&mut self, text: &str, digest: &str) -> bool {
+        let Some(run) = self.pending["run"].as_str() else {
+            return false;
+        };
+        let Ok(st) = state::load(&self.repo.common_dir, run) else {
+            return false;
+        };
+        let Ok(Some(question)) = target_question(
+            self.repo,
+            &st,
+            Action::Approve,
+            self.pending["params"]["question"].as_str(),
+        ) else {
+            return false;
+        };
+        recheck(
+            self.repo,
+            self.pending,
+            self.answerer,
+            &st,
+            Some(self.target),
+        )
+        .is_ok()
+            && approval_content(self.target, &st, question)
+                .is_ok_and(|content| content.0 == text && content.1 == digest)
+    }
+
+    fn recheck(
+        &self,
+        st: &RunState,
+        covered: &adlc_ticket::approval::Covered,
+    ) -> Result<(), Refusal> {
+        recheck(
+            self.repo,
+            self.pending,
+            self.answerer,
+            st,
+            Some(self.target),
+        )?;
+        let question = target_question(
+            self.repo,
+            st,
+            Action::Approve,
+            self.pending["params"]["question"].as_str(),
+        )?
+        .ok_or_else(stale)?;
+        if approval_content(self.target, st, question)?.1 != covered.hash() {
+            return Err(stale());
+        }
+        Ok(())
+    }
+
+    fn before_sign(&self, st: &RunState, question: &str) -> Result<(), Refusal> {
+        if self.pending["params"]["question"].as_str() != Some(question) {
+            return Err(stale());
+        }
+        recheck(
+            self.repo,
+            self.pending,
+            self.answerer,
+            st,
+            Some(self.target),
+        )
+    }
 }
 
 /// Acts on a confirmed page, once. The confirmation record is already removed.
@@ -509,6 +986,9 @@ pub(crate) fn confirmed(repo: &Repo, pending: &Value, answerer: &str) -> Result<
         if let Some(question) = parsed.question {
             request["question"] = json!(question);
         }
+        if let Some(reply) = parsed.reply {
+            request["reply"] = json!(reply);
+        }
         request
     };
     let mut reply = match parsed.action {
@@ -524,6 +1004,49 @@ pub(crate) fn confirmed(repo: &Repo, pending: &Value, answerer: &str) -> Result<
                     check: &mut check,
                 },
             )?
+        }
+        Action::Approve => {
+            let target = target.as_ref().ok_or_else(stale)?;
+            // The click is already complete, so keep the run locked from the first
+            // recheck through signing. Otherwise approve_signed could take its retry
+            // publication path after another actor closed this question.
+            let lock = crate::approve::lock_for_approval(&dir)?;
+            let current = state::load(&repo.common_dir, parsed.run)?;
+            recheck(repo, pending, answerer, &current, Some(target))?;
+            let mut confirm = ApprovalConfirm {
+                repo,
+                target,
+                pending,
+                answerer,
+            };
+            let token = state::borrow_run_lock(&dir, &lock);
+            let signed = state::with_borrowed_run_lock(token, || {
+                crate::approve::approve_signed(
+                    target,
+                    parsed.run,
+                    crate::approve::Source::Chat,
+                    &mut confirm,
+                )
+            })?;
+            let saved = state::load(&repo.common_dir, parsed.run).map_err(|error| refused(
+                error.code,
+                format!("The approval is signed in commit {}, but the run state could not be read: {}", signed.commit, error.message),
+                "Do not approve again. Inspect the run state, then let the holder continue.",
+            ))?;
+            let mut summary = json!({
+                "ok": true, "run": parsed.run, "action": "approve", "question": parsed.question,
+                "answer": "approve", "commit": signed.commit, "status": saved.status,
+                "waitingFor": saved.waiting_for,
+                "openQuestions": saved.questions.iter().map(|q| q.id.clone()).collect::<Vec<_>>(),
+                "holder": {"session": saved.session, "scheduledWake": saved.turn_wakes.contains_key(&saved.session)}
+            });
+            if let Some(refusal) = signed.unpublished {
+                summary["publicationWarning"] = json!(format!(
+                    "The approval is signed, but publishing failed: {} {} Do not approve again; the holder must call done to publish it.",
+                    refusal.message, refusal.next
+                ));
+            }
+            summary
         }
         Action::Answer | Action::Retry => {
             let target = target.ok_or_else(stale)?;
@@ -557,15 +1080,21 @@ pub(crate) fn confirmed(repo: &Repo, pending: &Value, answerer: &str) -> Result<
             parsed.run
         ),
         _ if scheduled => format!(
-            "The owner's {} is recorded in run {}. A wake is scheduled for the holder chat {holder}; it may continue then. To continue now, send any message in that chat. Do not call next for this run here: it would move the run to this chat.",
+            "The owner's {} is recorded in run {}. A wake is scheduled for the holder chat {holder}; it may continue then. To continue now, send `continue` to that chat. Do not call next for this run here: it would move the run to this chat.",
             parsed.action.as_str(),
             parsed.run
         ),
         _ => format!(
-            "The owner's {} is recorded in run {}. The core cannot wake the holder chat {holder} from here. To continue, send any message in that chat. Do not call next for this run here: it would move the run to this chat.",
+            "The owner's {} is recorded in run {}. The core cannot wake the holder chat {holder} from here. To continue, send `continue` to that chat. Do not call next for this run here: it would move the run to this chat.",
             parsed.action.as_str(),
             parsed.run
         ),
     });
+    if let Some(warning) = reply["publicationWarning"].as_str() {
+        reply["text"] = json!(format!(
+            "{} {warning}",
+            reply["text"].as_str().unwrap_or_default()
+        ));
+    }
     Ok(reply)
 }
