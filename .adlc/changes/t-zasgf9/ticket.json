@@ -15,6 +15,34 @@
       "noChange": true,
       "question": "Which gaps does this run cover?",
       "specSection": null
+    },
+    {
+      "answer": "Enter installs everywhere",
+      "by": "owner",
+      "id": "D3",
+      "question": "The release question and the reinstall question of adlc-next update follow the branch question's yes-or-no rules today, with Enter as no. Should they change too?",
+      "specSection": "Done when"
+    },
+    {
+      "answer": "Any newer build",
+      "by": "owner",
+      "id": "D4",
+      "question": "How much older than its newer source must the core be before the run-start warning shows?",
+      "specSection": "Done when"
+    },
+    {
+      "answer": "Its own source",
+      "by": "owner",
+      "id": "D5",
+      "question": "What should the run-start check compare the core with?",
+      "specSection": "Done when"
+    },
+    {
+      "answer": "Always show build day",
+      "by": "owner",
+      "id": "D6",
+      "question": "How should the version line in the pull request and run report show an old core?",
+      "specSection": "Done when"
     }
   ],
   "id": "T-01MAC4KH5K7NRFE2FA8KZASGF9",

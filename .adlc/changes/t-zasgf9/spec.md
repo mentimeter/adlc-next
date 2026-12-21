@@ -6,15 +6,15 @@ An owner ran a full run on a three-day-old core. They believed they had updated,
 
 ## Done when
 
-1. At the branch install question of `adlc-next update`, Enter installs (D1). `n` or `no` cancels. End of input, or no terminal, installs nothing. The release and reinstall questions keep Enter as no (D3).
-2. At run start, the owner sees one warning when the core is more than one day older than its newer source (D4, D5). The warning names both dates and the update command. The run still starts. Without a network, or without a known core date, there is no warning.
+1. At the branch install question of `adlc-next update`, Enter installs (D1). Enter installs everywhere: the release and reinstall questions also install on Enter (D3). `n` or `no` cancels. End of input, or no terminal, installs nothing.
+2. At run start, the owner sees one warning when any newer build exists in the core's own source (D4, D5). A release core compares with the newest release. A branch core compares with main. The warning names both dates and the update command. The run still starts. Without a network, or without a known core date, there is no warning.
 3. The run record keeps the build time of each core that ran the run. (added by the planning agent)
-4. When the core was built on an earlier day than the run ended, the version line shows both days (D6). Otherwise the line does not change.
+4. The version line always shows the build day in place of the run day, when the build day is known (D6). Otherwise it shows the run day, as today.
 
 ## Behavior choices
 
 - A release core gets its date from its own release. A branch core gets its date from its build commit.
-- The run-start check asks GitHub at most once a day on each machine, with a short time limit. Eval runs skip it.
+- The run-start check asks GitHub at most once an hour on each machine, with a short time limit. Eval runs skip it.
 
 ## Out of scope
 
@@ -23,9 +23,9 @@ An owner ran a full run on a three-day-old core. They believed they had updated,
 
 ## Changed tests
 
-- `crates/adlc-core/src/update.rs`: the yes-or-no table gets a column for the default answer.
+- `crates/adlc-core/src/update.rs`: in the yes-or-no table, Enter now means yes; end of input stays no.
 - `crates/adlc-core/src/stale_core.rs`: a new table test `old_core_notice_names_dates_and_route` covers the run-start warning.
-- `crates/adlc-core/src/pull_request_step/version_line.rs`: new rows for an old build and for a build from the run's day.
+- `crates/adlc-core/src/pull_request_step/version_line.rs`: rows with a build time show the build day; rows without one keep the run day.
 - `conformance/vectors/run-state/run-stats.jsonl`: the vector that drops `commitTime` now keeps it.
 
 ---
@@ -35,7 +35,7 @@ An owner ran a full run on a three-day-old core. They believed they had updated,
 ### Links
 
 - [`crates/adlc-core/src/update.rs`](https://github.com/mentimeter/adlc-next/blob/ffc7fe2e9573bee556eb9baf107b8abb1e3f333e/crates/adlc-core/src/update.rs#L844-L885) (changes): `ask` treats Enter as no; `install_branch` asks `[y/N]`.
-- [`crates/adlc-core/src/update.rs`](https://github.com/mentimeter/adlc-next/blob/ffc7fe2e9573bee556eb9baf107b8abb1e3f333e/crates/adlc-core/src/update.rs#L270-L277) (stays): the release question; the reinstall question at lines 420–424 also stays.
+- [`crates/adlc-core/src/update.rs`](https://github.com/mentimeter/adlc-next/blob/ffc7fe2e9573bee556eb9baf107b8abb1e3f333e/crates/adlc-core/src/update.rs#L270-L277) (changes): the release question asks `[y/N]`; the reinstall question at lines 420–424 does too.
 - [`crates/adlc-core/src/stale_core.rs`](https://github.com/mentimeter/adlc-next/blob/ffc7fe2e9573bee556eb9baf107b8abb1e3f333e/crates/adlc-core/src/stale_core.rs#L282-L334) (changes): the start notices and the update route text.
 - [`crates/adlc-core/src/engine/start.rs`](https://github.com/mentimeter/adlc-next/blob/ffc7fe2e9573bee556eb9baf107b8abb1e3f333e/crates/adlc-core/src/engine/start.rs#L1540-L1556) (changes): where start joins its notices.
 - [`crates/adlc-core/src/pull_request_step/version_line.rs`](https://github.com/mentimeter/adlc-next/blob/ffc7fe2e9573bee556eb9baf107b8abb1e3f333e/crates/adlc-core/src/pull_request_step/version_line.rs#L10-L67) (changes): the line reads only the run's end day.
@@ -46,12 +46,12 @@ An owner ran a full run on a three-day-old core. They believed they had updated,
 
 ### Changes
 
-- `update.rs`: `ask` takes the answer for Enter. `install_branch` passes yes and shows `[Y/n]`; the release and reinstall questions pass no. End of input and a missing `/dev/tty` stay no. Check 1.
-- `stale_core.rs`: a pure function takes the core's date and source, the newest date of that source, and now, and returns the notice or nothing. A wrapper reads the dates through `gh` with a short time limit, caches the answer for a day in the user folder, and turns any failure into nothing. Check 2.
+- `update.rs`: `ask` treats Enter as yes. The branch, release and reinstall questions show `[Y/n]`. End of input and a missing `/dev/tty` stay no. Check 1.
+- `stale_core.rs`: a pure function takes the core's date and source, and the newest date of that source, and returns the notice or nothing. Any newer date gives the notice. A wrapper reads the dates through `gh` with a short time limit, caches the answer for an hour in the user folder, and turns any failure into nothing. Check 2.
 - `engine/start.rs`: adds the notice to the start reply, after the other core notices; skips it in eval runs. Check 2.
 - `run_stats/parts.rs`: each `cores` entry keeps `commitTime` when the writer has one. Check 3.
-- `version_line.rs`: reads the last core's `commitTime`; when its UTC day is before the run's end day, the line reads `ADLC <build> (built <day>; run <day>)`. Check 4.
-- `docs/contract.md`: the branch question shows `[Y/n]` and Enter means yes; the release and reinstall questions state their own rules; a new start notice section; `cores` keeps `commitTime`; the version line rule. No check: docs.
+- `version_line.rs`: reads the last core's `commitTime`; when it has one, the date in brackets is that UTC day in place of the run's end day. Check 4.
+- `docs/contract.md`: the branch, release and reinstall questions show `[Y/n]` and Enter means yes; a new start notice section; `cores` keeps `commitTime`; the version line rule. No check: docs.
 
 ### Implementation choices
 
@@ -60,7 +60,8 @@ An owner ran a full run on a three-day-old core. They believed they had updated,
 
 ### Test plan
 
-- The table in `stale_core.rs` has rows for a branch core and a release core over the margin, under the margin, an unknown core date, and no answer from GitHub.
+- Test: `crates/adlc-core/tests/it/pull_request_step.rs`: a record whose last core has `commitTime` gives a description whose version line shows the build day, not the run day.
+- The table in `stale_core.rs` has rows for a branch core and a release core behind their source, at their source's newest date, an unknown core date, and no answer from GitHub.
 - Unchanged: the other start notices keep their behavior.
   - `crates/adlc-core/tests/it/run_writer.rs`
 
