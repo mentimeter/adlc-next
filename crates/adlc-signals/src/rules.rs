@@ -1,6 +1,7 @@
 use crate::*;
 use adlc_paths::glob::matches;
 
+pub(crate) mod class_only;
 mod dependency;
 mod instructions;
 mod links;
@@ -880,7 +881,7 @@ fn without_string_lines(masked: &str) -> String {
         .filter(|line| {
             let line = line.trim();
             let line = line.strip_suffix(',').unwrap_or(line);
-            !["\"\"", "''", "``"].contains(&line)
+            !masked_string(line)
         })
         .collect()
 }
@@ -908,37 +909,60 @@ fn without_class_calls(masked: &str) -> String {
     out.push_str(rest);
     out
 }
-/// The length of `<joiner>(<strings>)}` at the start of `text`, or `None`. The arguments are
-/// at least one masked string, with commas and white space between them.
-fn class_call_len(text: &str) -> Option<usize> {
+/// Whether masked `text` is one masked string: `""`, `''` or ``` `` ```.
+fn masked_string(text: &str) -> bool {
+    ["\"\"", "''", "``"].contains(&text)
+}
+/// The white space between the parts of a class-joining call.
+const CALL_SPACE: [char; 4] = [' ', '\t', '\r', '\n'];
+/// The arguments of the class-joining call `<joiner>(<arguments>)` at the start of masked
+/// `text`, as byte ranges of `text`, and the length of the call. `None` when no joiner starts
+/// `text` or the call does not close.
+fn class_call_args(text: &str) -> Option<(Vec<std::ops::Range<usize>>, usize)> {
     let name = CLASS_JOINERS.iter().find(|name| {
         text.strip_prefix(**name)
             .is_some_and(|r| r.starts_with('('))
     })?;
-    let bytes = text.as_bytes();
-    let mut at = name.len() + 1;
+    let (args, close) = bracket_items(text, name.len())?;
+    Some((args, close + 1))
+}
+/// The items between the bracket at byte `open` of masked `text` and the bracket that closes
+/// it, split at the commas outside nested brackets, and the byte of the closing bracket.
+fn bracket_items(text: &str, open: usize) -> Option<(Vec<std::ops::Range<usize>>, usize)> {
+    let mut depth = 0usize;
+    let mut from = open + 1;
+    let mut items = Vec::new();
+    for (at, byte) in text.bytes().enumerate().skip(open + 1) {
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' if depth > 0 => depth -= 1,
+            b')' | b']' | b'}' => {
+                items.push(from..at);
+                return Some((items, at));
+            }
+            b',' if depth == 0 => {
+                items.push(from..at);
+                from = at + 1;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+/// The length of `<joiner>(<strings>)}` at the start of `text`, or `None`. The arguments are
+/// at least one masked string, with commas and white space between them.
+fn class_call_len(text: &str) -> Option<usize> {
+    let (args, len) = class_call_args(text)?;
     let mut strings = 0;
-    loop {
-        match *bytes.get(at)? {
-            b' ' | b'\t' | b'\r' | b'\n' | b',' => at += 1,
-            quote @ (b'"' | b'\'' | b'`') => {
-                if bytes.get(at + 1) != Some(&quote) {
-                    return None;
-                }
-                at += 2;
-                strings += 1;
-            }
-            b')' => {
-                at += 1;
-                break;
-            }
+    for arg in args {
+        match text[arg].trim_matches(CALL_SPACE) {
+            "" => {}
+            arg if masked_string(arg) => strings += 1,
             _ => return None,
         }
     }
-    while matches!(bytes.get(at), Some(b' ' | b'\t' | b'\r' | b'\n')) {
-        at += 1;
-    }
-    (strings > 0 && bytes.get(at) == Some(&b'}')).then_some(at + 1)
+    let rest = text[len..].trim_start_matches(CALL_SPACE);
+    (strings > 0 && rest.starts_with('}')).then_some(text.len() - rest.len() + 1)
 }
 /// File types where `'` opens a string. Elsewhere `'` is a digit separator, a
 /// lifetime, a prime or a quote with no closing mark, so it masks only a
