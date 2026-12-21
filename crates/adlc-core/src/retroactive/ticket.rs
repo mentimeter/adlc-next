@@ -109,11 +109,10 @@ pub(crate) fn reserved_question_ids(
     if !is_retroactive {
         return Ok(());
     }
-    let listed: Option<Value> = adlc_evidence::run_data::read_run_file(
-        &top.join(format!(".adlc/changes/{folder}")),
-        "questions.json",
-    )
-    .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    let listed: Option<Value> =
+        std::fs::read(top.join(format!(".adlc/changes/{folder}/questions.json")))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
     let ids: Vec<&str> = listed
         .as_ref()
         .and_then(Value::as_array)

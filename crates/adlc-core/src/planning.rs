@@ -976,8 +976,9 @@ fn check_with_ticket_write(
 fn owner_word_hint(top: &std::path::Path, folder: &str) -> Option<String> {
     let dir = top.join(".adlc").join("changes").join(folder);
     let spec = std::fs::read_to_string(dir.join("spec.md")).unwrap_or_default();
-    let questions = adlc_evidence::run_data::read_run_file(&dir, "questions.json")
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+    let questions = std::fs::read_to_string(dir.join("questions.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default();
     let questions = adlc_ticket::owner_words::question_texts(&questions);
     let hints = adlc_ticket::owner_words::hints(

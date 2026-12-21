@@ -1094,23 +1094,10 @@ fn a_fix_that_fails_its_checks_is_reverted() {
                 "src/a.rs",
             ],
         );
-        // The restore covers each path outside run data; the core folds the run files into the
-        // run record when a step accepts them (contract §7.2, "Folded run files").
         assert_eq!(
-            support::git(
-                &repo.top,
-                &[
-                    "diff",
-                    "--name-only",
-                    &reviewed,
-                    "HEAD",
-                    "--",
-                    ".",
-                    &format!(":(exclude).adlc/changes/{run_folder}"),
-                ],
-            ),
-            "",
-            "{name}: the restored tree is the reviewed tree outside run data"
+            support::git(&repo.top, &["rev-parse", "HEAD^{tree}"]),
+            reviewed,
+            "{name}: the restored tree is the reviewed tree"
         );
         let reply = ask(&engine, "done");
         assert_eq!(reply["ok"], true, "{name}: {reply}");
