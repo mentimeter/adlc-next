@@ -25,14 +25,13 @@ The builder reports one result for each check, with the tool or method that it u
 or "browser skill, settings page". The core records that report and trusts it; no adapter capability is needed. A
 reviewer reads the method to judge whether it proves the outcome.
 
-| Result | Meaning | Effect on the pull request |
+| Result | Meaning | What happens |
 |---|---|---|
-| `seen` | The builder saw the expected result. | None. |
-| `differs` | It saw something else. `done` refuses once so that the builder can fix the code. | When it stays, the run finishes all other work and opens the pull request as a draft that names the unmet check. |
-| `not-run` | It found no way to see the outcome, with the reason. | None. The pull request lists the steps for a person. |
+| `seen` | The builder saw the expected result. | Nothing more. |
+| `differs` | The check ran and showed a problem. | A finding: `done` refuses, and the builder fixes the code and verifies again in `P4 Build`, with the step's usual tries. If the tries run out, the existing rule for [findings the run does not fix](../contract.md#review-findings-the-run-does-not-fix) applies. |
+| `not-run` | No check ran, with the reason `no way found` or `failed to open`, such as a story or a browser that did not start. | The pull request stays ready. It says that the change needs a person to verify it visually, with the steps. `failed to open` adds that automated verification failed. |
 
-A `differs` that stays is an approved outcome that was not met. So it holds the pull request a draft, the same as an
-open design change ([Review: design changes](../contract.md#review-design-changes)). The run adds no owner wait.
+A manual check adds no new owner wait, and it never holds the pull request a draft.
 
 **Visual proof.** When the builder verified a check visually, it saves a before and an after screenshot. The run's
 evidence ref keeps them by digest, as it keeps the shots of `visual-check`. They go in the architecture tour artifact
@@ -44,8 +43,9 @@ evidence ref keeps them by digest, as it keeps the shots of `visual-check`. They
 The core inlines the images as `data:` URIs, as the visual diff does, and checks each digest. It accepts only the
 images that the build result names. The builder captures only the app under change, with test data.
 
-**What the run records.** The `build` statement holds each result, its method and its short text of what the
-builder saw. The pull request footer lists the manual checks. The gate shows a notice and never refuses for a result.
+**What the run records.** The `build` statement holds each result, its method, its reason and a short text of what
+the builder saw. The pull request footer lists the manual checks. The gate shows a notice and never refuses for a
+result.
 
 **The `tests` reviewer** flags a command check that passes when its outcome is false, and a manual check that a test
 could prove. A fix that turns a command check into a manual check changes the approved plan. So it goes to the pull
@@ -61,6 +61,6 @@ request for the owner, not to a wait in the run.
 
 1. The `manual:` form, its planning rules, the approval digest in the core and the gate, and the planner brief.
 2. The `tests` reviewer rules.
-3. `verify.tools`, the results and methods at `build`, the draft hold for `differs`, the footer list and the gate
-   notice.
+3. `verify.tools`, the results and methods at `build`, `differs` as a build finding, the `not-run` line in the
+   footer and the gate notice.
 4. The screenshots in the evidence ref and the tour, including a tour that holds only them.
