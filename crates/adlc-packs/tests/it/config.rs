@@ -846,7 +846,7 @@ fn core_derived_scopes_cover_pnpm_monorepo_vitest_jest_and_root_affected() {
             &'a [&'a str],
             &'a [&'a str],
         );
-        let rows: [Row; 4] = [
+        let rows: [Row; 5] = [
             (
                 "a document",
                 "guide.md",
@@ -856,11 +856,12 @@ fn core_derived_scopes_cover_pnpm_monorepo_vitest_jest_and_root_affected() {
             ),
             (
                 "an image",
-                ".omo/evidence/run/shot.png",
+                "assets/shot.png",
                 &["pnpm -r test"],
-                &[".omo/evidence/run/shot.png"],
+                &["assets/shot.png"],
                 &[web],
             ),
+            ("run data", ".omo/evidence/run/shot.png", &[web], &[], &[]),
             (
                 "a file of another package",
                 "apps/admin/src/form.ts",
