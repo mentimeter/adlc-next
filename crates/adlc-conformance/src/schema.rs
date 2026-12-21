@@ -5667,10 +5667,19 @@ fn check_measure_verdict_vector(v: &Value) -> Result<(), String> {
         &[
             req("outcome", Ty::OneOf(&["pass", "fail", "inconclusive"])),
             req("reasons", Ty::List),
+            // Groups with too few decided checks: reported, never a reason.
+            opt("reported", Ty::List),
             opt("trials", Ty::Count),
         ],
         "expect",
     )?;
+    for reported in expect["reported"].as_array().into_iter().flatten() {
+        check_fields(
+            reported,
+            &[req("subject", Ty::NonEmptyStr), opt("has", Ty::NonEmptyStr)],
+            "reported[]",
+        )?;
+    }
     for reason in expect["reasons"].as_array().unwrap() {
         check_fields(
             reason,

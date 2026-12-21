@@ -9764,16 +9764,16 @@ command and writes nothing.
   The core reads trials from 1 while their folder exists, up to `trials.first` plus `trials.onFail`. It does not read
   `base.json` when `base` is `none`.
 - `--set KEY=VALUE` changes one threshold for this call. The keys are `existing.maxDropPoints`,
-  `existing.maxNewFailed`, `added.minPassRate`, `added.minGainPoints`, `head.minPassRate`, `maxSkippedRate`,
-  `trials.first` and `trials.onFail`. The value is a whole number.
+  `existing.maxNewFailed`, `existing.minDecided`, `added.minPassRate`, `added.minGainPoints`, `head.minPassRate`,
+  `maxSkippedRate`, `trials.first` and `trials.onFail`. The value is a whole number.
 - `--target` names a target that the run needed. Without it, the targets of the run are the targets that the files
   name. `--added` names an added target.
 - It prints the outcome, then one line for each group, added target or check, with the base counts, the head counts and
-  the limit. A count reads `passed/decided`.
+  the limit. A count reads `passed/decided`. A group that `existing.minDecided` reports has the words "too small to
+  decide" in its line.
 - It exits 0 for `pass`, 1 for `fail` and 3 for `inconclusive`. A pack file, a rule or a `--set` that it cannot use
   exits 1 and says how to fix it. A usage error exits 2.
 
-#### Recurring findings: `adlc-next learn report`
 #### Measurement try: `adlc-next measure try`
 
 `adlc-next measure try --base REV [--practice ID] [--set KEY=VALUE]… [--added TARGET]…` runs the measurement of the
@@ -9788,6 +9788,7 @@ signs nothing, stores no evidence and changes no run.
 - It prints the verdict as `measure verdict` does. Its last line says that the run is not evidence.
 - The exit codes are those of `measure verdict`. Any other problem exits 1 and says how to fix it.
 
+#### Recurring findings: `adlc-next learn report`
 
 `adlc-next learn report [--days N] [--runs N]` counts recurring finding fingerprints (§9.2) in merged, certified runs.
 It prints one JSON object. It writes nothing, calls no model and opens no pull request.
@@ -27300,6 +27301,7 @@ The **rules** of a measurement come from the `measure` section of a practice. Th
 | `groupBy` | Up to 8 different label keys. With none, all observations form one group |
 | `thresholds.existing.maxDropPoints` | The most points (0 to 100) that the pass rate of a group may drop from base to head |
 | `thresholds.existing.maxNewFailed` | The most `failed` that a group may gain from base to head |
+| `thresholds.existing.minDecided` | The fewest decided checks (`passed` plus `failed`) that a group needs on each side to be decided. A smaller group is reported, not decided. It is no limit by itself |
 | `thresholds.added.minPassRate` | The least head pass rate of an added target, in percent |
 | `thresholds.added.minGainPoints` | The least gain of an added target, in points, from base to head |
 | `thresholds.head.minPassRate` | The least head pass rate of every group, in percent |
@@ -27308,7 +27310,8 @@ The **rules** of a measurement come from the `measure` section of a practice. Th
 | `trials.onFail` | The paired trials that a `fail` adds, from 0 to 10. The default is 0 |
 
 - Every threshold is a whole number. The core refuses a fraction.
-- The rules need at least one of the `existing`, `added` and `head` limits. Without one, no result could fail.
+- The rules need at least one of the `existing.maxDropPoints`, `existing.maxNewFailed`, `added` and `head` limits.
+  Without one, no result could fail. `existing.minDecided` alone is not a limit.
 - With `base` set to `none`, `existing` and `added.minGainPoints` are refused, because no base side exists.
 - Unknown keys under `thresholds` are refused.
 
@@ -27337,6 +27340,11 @@ compares a rate by cross multiplication of whole numbers. The steps run in this 
      `maxDropPoints`: a missing group counts as zero on that side.
    - With `maxDropPoints`: no decided check on a side gives `inconclusive`. A base rate minus a head rate above the
      limit gives `fail`.
+   - With `minDecided`: a group that has fewer decided checks than the minimum on either side, after the pool, is
+     reported, not decided. It never gives `fail` or `inconclusive`, also when a side decided no check. The line shows
+     both counts, the drop when both sides decided a check, and the minimum, and says that the group is too small to
+     decide. A group that one side lacks is not a small group: it stays `inconclusive`. The check comes before the
+     two limits below.
    - With `maxNewFailed`: `failed` of the head minus `failed` of the base above the limit gives `fail`. Problems that
      the base already had stay allowed.
 7. **Head floor.** With `head.minPassRate`, the core groups all head observations by the `groupBy` values. A group
@@ -27588,6 +27596,15 @@ For one practice the core does this:
    base side runs in the export folder, and the head side runs in the working tree, which is the command's current
    folder. A result file has at most 8 MiB. A larger file is not valid, and the verdict is `inconclusive`.
 
+5. Exit code `0` means that the measurement completed, also when observations failed. Any other exit, a timeout, a
+   missing or invalid result file, or a changed tracked file on either side gives `inconclusive`.
+6. It applies the verdict of "Measurement results and verdict", with the extra trials after a `fail`.
+7. It stores each result file and one record on the evidence ref, and signs one `measure` statement for the attempt.
+   The statement's evidence holds the record `measure/<pack id>/<practice id>` first, then `measure-result-<side>-<trial>`
+   for each result file. The record has the schema `adlc.measure/1`. It names the base and head commits, the tree, the
+   pack id, practice id and pack digest, the targets, the proof files that the base side got, the verdict and the lines
+   that gave it, with the base and head counts, and the digest of every result file. A line of a group that `existing.minDecided`
+   reported has `tooSmall` set to `true`.
    The statement's result is `pass` for `pass`, `fail` for `fail` and `not-run` with the reasons for `inconclusive`.
 
 On `pass` the step passes. On `fail` or `inconclusive` the core asks the owner `measure-<pack id>-<practice id>`, with

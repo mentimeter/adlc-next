@@ -273,6 +273,8 @@ pub enum BaseMode {
 pub struct ExistingLimits {
     pub max_drop_points: Option<u64>,
     pub max_new_failed: Option<u64>,
+    /// A group with fewer decided checks than this on either side is reported, not decided.
+    pub min_decided: Option<u64>,
 }
 
 /// The limits on added targets.
@@ -305,6 +307,7 @@ pub struct Rules {
 pub const SETTABLE: &[&str] = &[
     "existing.maxDropPoints",
     "existing.maxNewFailed",
+    "existing.minDecided",
     "added.minPassRate",
     "added.minGainPoints",
     "head.minPassRate",
@@ -411,7 +414,11 @@ impl Rules {
                 )));
             }
         }
-        let existing = section(thresholds, "existing", &["maxDropPoints", "maxNewFailed"])?;
+        let existing = section(
+            thresholds,
+            "existing",
+            &["maxDropPoints", "maxNewFailed", "minDecided"],
+        )?;
         let added = section(thresholds, "added", &["minPassRate", "minGainPoints"])?;
         let head = section(thresholds, "head", &["minPassRate"])?;
         let read = |object: Option<&Map<String, Value>>, key, max, what| {
@@ -426,6 +433,7 @@ impl Rules {
             existing: ExistingLimits {
                 max_drop_points: read(existing, "maxDropPoints", 100, "existing")?,
                 max_new_failed: read(existing, "maxNewFailed", u64::from(u32::MAX), "existing")?,
+                min_decided: read(existing, "minDecided", u64::from(u32::MAX), "existing")?,
             },
             added: AddedLimits {
                 min_pass_rate: read(added, "minPassRate", 100, "added")?,
@@ -455,7 +463,8 @@ impl Rules {
         if self.trials.first == 0 {
             return Err(rules_error("`trials.first` must be at least 1"));
         }
-        let limits = self.existing != ExistingLimits::default()
+        let limits = self.existing.max_drop_points.is_some()
+            || self.existing.max_new_failed.is_some()
             || self.added != AddedLimits::default()
             || self.head_min_pass_rate.is_some();
         if !limits {
@@ -492,6 +501,7 @@ impl Rules {
             "existing.maxNewFailed" => {
                 self.existing.max_new_failed = Some(range(u64::from(u32::MAX))?)
             }
+            "existing.minDecided" => self.existing.min_decided = Some(range(u64::from(u32::MAX))?),
             "added.minPassRate" => self.added.min_pass_rate = Some(range(100)?),
             "added.minGainPoints" => self.added.min_gain_points = Some(range(100)?),
             "head.minPassRate" => self.head_min_pass_rate = Some(range(100)?),

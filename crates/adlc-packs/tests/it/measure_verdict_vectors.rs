@@ -68,6 +68,21 @@ fn check(vector: &Value) -> Result<(), String> {
             return Err(format!("reason {}: {}", line.subject, line.detail));
         }
     }
+    let reported: Vec<_> = got.reported().collect();
+    let wanted = expect["reported"].as_array().map_or(&[][..], Vec::as_slice);
+    if reported.len() != wanted.len() {
+        return Err(format!(
+            "{} groups reported, {} expected",
+            reported.len(),
+            wanted.len()
+        ));
+    }
+    for (line, want) in reported.iter().zip(wanted) {
+        let has = want.get("has").and_then(Value::as_str).unwrap_or("");
+        if want["subject"] != line.subject.as_str() || !line.detail.contains(has) {
+            return Err(format!("reported {}: {}", line.subject, line.detail));
+        }
+    }
     if let Some(count) = expect.get("trials")
         && *count != got.trials
     {

@@ -40,6 +40,8 @@ pub struct Line {
     pub detail: String,
     /// `Pass` for a line that holds.
     pub outcome: Outcome,
+    /// A group with too few decided checks to decide. The line is a `Pass` that the report shows.
+    pub small: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +58,11 @@ impl Verdict {
         self.lines
             .iter()
             .filter(|line| line.outcome != Outcome::Pass)
+    }
+
+    /// The groups that were reported and not decided, because a side had too few decided checks.
+    pub fn reported(&self) -> impl Iterator<Item = &Line> {
+        self.lines.iter().filter(|line| line.small)
     }
 }
 
@@ -95,6 +102,7 @@ fn line(
         head,
         detail: detail.into(),
         outcome,
+        small: false,
     }
 }
 
@@ -481,6 +489,31 @@ fn evaluate(
                     continue;
                 }
             };
+            if let Some(min) = existing.min_decided
+                && (b.decided() < u128::from(min) || h.decided() < u128::from(min))
+            {
+                let drop = if b.decided() > 0 && h.decided() > 0 {
+                    let drop = (u128::from(b.passed) * h.decided()) as i128
+                        - (u128::from(h.passed) * b.decided()) as i128;
+                    format!(", drop {} points", points(drop, b.decided() * h.decided()))
+                } else {
+                    String::new()
+                };
+                let mut small = line(
+                    subject,
+                    Outcome::Pass,
+                    format!(
+                        "too small to decide: {} and {} decided checks, minimum {min}{drop}",
+                        b.decided(),
+                        h.decided()
+                    ),
+                    Some(b),
+                    Some(h),
+                );
+                small.small = true;
+                lines.push(small);
+                continue;
+            }
             let mut failed = false;
             let mut notes = Vec::new();
             if let Some(limit) = existing.max_drop_points {

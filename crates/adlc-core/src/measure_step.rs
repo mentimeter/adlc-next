@@ -492,13 +492,19 @@ fn sign(
                 verdict
                     .lines
                     .iter()
-                    .map(|line| json!({
-                        "subject": line.subject,
-                        "base": counts_json(&line.base),
-                        "head": counts_json(&line.head),
-                        "detail": line.detail,
-                        "outcome": line.outcome.as_str(),
-                    }))
+                    .map(|line| {
+                        let mut entry = json!({
+                            "subject": line.subject,
+                            "base": counts_json(&line.base),
+                            "head": counts_json(&line.head),
+                            "detail": line.detail,
+                            "outcome": line.outcome.as_str(),
+                        });
+                        if line.small {
+                            entry["tooSmall"] = json!(true);
+                        }
+                        entry
+                    })
                     .collect::<Vec<_>>()
             );
             record["results"] = json!(results);
@@ -581,6 +587,44 @@ mod tests {
     }
 
     #[test]
+    fn a_feedback_round_after_a_passed_measure_runs_it_again() {
+        let held = owned(&[
+            "plan",
+            "plan-approval",
+            "build",
+            "static-checks",
+            "review",
+            "measure",
+            "pull-request",
+        ]);
+        // A step that the schedule did not hold stays out of the round.
+        let without = owned(&[
+            "plan",
+            "plan-approval",
+            "build",
+            "static-checks",
+            "pull-request",
+        ]);
+        let rows: &[(&[String], &[&str])] = &[
+            (
+                &held,
+                &[
+                    "build",
+                    "static-checks",
+                    "review",
+                    "measure",
+                    "pull-request",
+                ],
+            ),
+            (&without, &["build", "static-checks", "pull-request"]),
+        ];
+        for (held, expect) in rows {
+            let got = crate::signals::round_steps(held, |_| true, |_| true);
+            assert_eq!(got, owned(expect), "{held:?}");
+        }
+    }
+
+    #[test]
     fn the_question_ids_of_two_practices_never_collide() {
         let measured = |pack: &str, practice: &str| super::Measured {
             signal: format!("repository/{pack}/{practice}"),
@@ -637,44 +681,6 @@ mod tests {
         ];
         for (held, expect) in rows {
             let got = crate::signals::round_steps(held, |_| true, crate::signals::resolution_keeps);
-            assert_eq!(got, owned(expect), "{held:?}");
-        }
-    }
-
-    #[test]
-    fn a_feedback_round_after_a_passed_measure_runs_it_again() {
-        let held = owned(&[
-            "plan",
-            "plan-approval",
-            "build",
-            "static-checks",
-            "review",
-            "measure",
-            "pull-request",
-        ]);
-        // A step that the schedule did not hold stays out of the round.
-        let without = owned(&[
-            "plan",
-            "plan-approval",
-            "build",
-            "static-checks",
-            "pull-request",
-        ]);
-        let rows: &[(&[String], &[&str])] = &[
-            (
-                &held,
-                &[
-                    "build",
-                    "static-checks",
-                    "review",
-                    "measure",
-                    "pull-request",
-                ],
-            ),
-            (&without, &["build", "static-checks", "pull-request"]),
-        ];
-        for (held, expect) in rows {
-            let got = crate::signals::round_steps(held, |_| true, |_| true);
             assert_eq!(got, owned(expect), "{held:?}");
         }
     }
