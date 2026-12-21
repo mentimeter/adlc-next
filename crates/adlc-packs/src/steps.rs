@@ -862,13 +862,20 @@ pub(crate) fn test_file_checks(
                     .flatten();
                 let command = scoped.as_deref().unwrap_or(resolved.command.as_ref());
                 if check.lint.is_none() || resolved.source != Source::Pack {
+                    // The pack's own command runs a tool that `setup.bins` finds under another
+                    // file name. The text of `command` stays as it is for reuse checks.
+                    let runs = if scoped.is_none() && resolved.source == Source::Pack {
+                        crate::setup::resolved(ctx.top, pack, command)
+                    } else {
+                        command.to_owned()
+                    };
                     let (ran, limit) = guard_test_file_check(ctx, frozen, format, || {
                         let mut limit = limits(ctx, "test-first", &id)?;
                         if !format {
                             limit.kind = Kind::Static;
                         }
                         let ran = crate::trace::without_causes(|| {
-                            command::run_args(ctx.top, command, files, &limit)
+                            command::run_args(ctx.top, &runs, files, &limit)
                         });
                         Ok((ran, limit))
                     })?;
@@ -6281,10 +6288,16 @@ pub fn dry_run_static_check(
         tail_bytes: command::LOG_BYTES,
         ..Limits::default()
     };
-    let ran = match if uses_files {
-        command::run_args(top, command, &files, &limits)
+    // The pack's own command runs a tool that `setup.bins` finds, as the checks run it.
+    let runs = if command == check.command {
+        crate::setup::resolved(top, pack, command)
     } else {
-        command::run(top, command, &limits)
+        command.to_owned()
+    };
+    let ran = match if uses_files {
+        command::run_args(top, &runs, &files, &limits)
+    } else {
+        command::run(top, &runs, &limits)
     } {
         Ok(ran) => ran,
         Err(error) => return DryRun::NotRun(error.message),
