@@ -4175,9 +4175,14 @@ pub const SPECS: &[Spec] = &[
                     req("size", Ty::OneOf(&["quick", "light", "full", "deep"])),
                     opt("reviewers", Ty::StrList),
                     opt("diffCounts", Ty::Obj),
+                    // The level with the repository floor that raised it, or null.
+                    opt("levelRule", Ty::NonEmptyStrOrNull),
                 ],
                 "expect",
             )?;
+            if v["expect"].get("levelRule").is_some() && v.get("diffFacts").is_none() {
+                return Err("expect.levelRule needs diffFacts".into());
+            }
             if let Some(counts) = v["expect"].get("diffCounts") {
                 if v.get("diffFacts").is_none() {
                     return Err("expect.diffCounts needs diffFacts".into());

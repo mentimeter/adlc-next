@@ -2141,6 +2141,10 @@ fn late_signal_report(
 
 const STANDARD: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"}}"#;
 const SENSITIVE: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"signals":{"sensitive-code":{"paths":["secure/**"]}}}"#;
+/// A base config whose floor gives `src.rs` at least `deep`.
+const FLOOR: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"signals":{"levels":{"floors":[{"paths":["src.rs"],"level":"deep"}]}}}"#;
+/// A base config whose floor gives `src.rs` at least `light`.
+const LIGHT_FLOOR: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"signals":{"levels":{"floors":[{"paths":["src.rs"],"level":"light"}]}}}"#;
 const WORKFLOW: &str = ".github/workflows/check.yml";
 /// The start of the finding that the gate no longer gives: an approval of the same plan
 /// covers each signal raised after it.
@@ -2298,7 +2302,7 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
 
     // Each row is a signed review record. The sealed ticket keeps its planning size;
     // the closing statement records the level reached after review.
-    for (name, ticket_size, tag, closing_size, approval, omit, invalid, finding) in [
+    for (name, ticket_size, tag, closing_size, approval, omit, invalid, finding, config) in [
         (
             "light with new approval",
             "light",
@@ -2308,6 +2312,7 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             "",
             "",
             None,
+            STANDARD,
         ),
         (
             "light with prior approval",
@@ -2318,6 +2323,7 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             "",
             "",
             None,
+            STANDARD,
         ),
         (
             "full with prior approval",
@@ -2328,6 +2334,7 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             "",
             "",
             None,
+            STANDARD,
         ),
         (
             "earlier review raises",
@@ -2338,6 +2345,7 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             "",
             "earlier",
             None,
+            STANDARD,
         ),
         (
             "contract tag",
@@ -2348,6 +2356,7 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             "",
             "",
             None,
+            STANDARD,
         ),
         (
             "hard to undo tag",
@@ -2358,6 +2367,7 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             "",
             "",
             None,
+            STANDARD,
         ),
         (
             "no tagged finding",
@@ -2368,6 +2378,7 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             "second-opinion",
             "",
             None,
+            STANDARD,
         ),
         (
             "untagged light remains light",
@@ -2378,6 +2389,7 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             "second-opinion",
             "",
             None,
+            STANDARD,
         ),
         (
             "legacy without tags",
@@ -2388,6 +2400,7 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             "second-opinion",
             "",
             None,
+            STANDARD,
         ),
         (
             "missing approval",
@@ -2398,6 +2411,7 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             "",
             "",
             Some("Missing passing `plan-approval`"),
+            STANDARD,
         ),
         (
             "missing second opinion",
@@ -2408,6 +2422,7 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             "second-opinion",
             "",
             Some("Missing passing `second-opinion`"),
+            STANDARD,
         ),
         (
             "missing test first",
@@ -2418,6 +2433,7 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             "test-first",
             "",
             Some("Missing passing `test-first`"),
+            STANDARD,
         ),
         (
             "understated level",
@@ -2428,6 +2444,7 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             "",
             "",
             Some("recorded run size is below the required deep size"),
+            STANDARD,
         ),
         (
             "malformed tags",
@@ -2438,6 +2455,7 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             "",
             "",
             Some("review-tags evidence is malformed or unreadable"),
+            STANDARD,
         ),
         (
             "missing evidence",
@@ -2448,6 +2466,7 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             "",
             "digest",
             Some("review-tags evidence is malformed or unreadable"),
+            STANDARD,
         ),
         (
             "evidence bytes do not match digest",
@@ -2458,6 +2477,7 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             "",
             "mismatch",
             Some("review-tags evidence is malformed or unreadable"),
+            STANDARD,
         ),
         (
             "duplicate evidence",
@@ -2468,6 +2488,7 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             "",
             "duplicate",
             Some("review-tags evidence is malformed or unreadable"),
+            STANDARD,
         ),
         (
             "wrong statement",
@@ -2478,9 +2499,44 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             "",
             "step",
             Some("review-tags evidence is malformed or unreadable"),
+            STANDARD,
+        ),
+        // A floor of the base config raises the level that the gate requires.
+        (
+            "floor raises the level",
+            "full",
+            None,
+            "full",
+            "before",
+            "second-opinion",
+            "",
+            Some("recorded run size is below the required deep (repo rule: `src.rs`) size"),
+            FLOOR,
+        ),
+        (
+            "floor level recorded",
+            "full",
+            None,
+            "deep",
+            "before",
+            "second-opinion",
+            "",
+            None,
+            FLOOR,
+        ),
+        (
+            "floor below the level",
+            "full",
+            None,
+            "full",
+            "before",
+            "second-opinion",
+            "",
+            None,
+            LIGHT_FLOOR,
         ),
     ] {
-        let mut f = Fixture::standard();
+        let mut f = Fixture::new(config);
         let path = format!(".adlc/changes/{ID}/ticket.json");
         let original = std::fs::read(f.repo.0.join(&path)).unwrap();
         let mut ticket: serde_json::Value = serde_json::from_slice(&original).unwrap();

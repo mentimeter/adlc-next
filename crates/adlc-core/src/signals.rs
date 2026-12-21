@@ -55,6 +55,9 @@ pub struct RunSignals {
     /// The tip is then the run base.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stack_base: Option<StackBase>,
+    /// The repository floor that raised the run's level, when it did (§5, "Level floors").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level_rule: Option<adlc_signals::LevelRule>,
 }
 
 /// The unmerged parent branch of a run and the tip that the run started from.
@@ -2263,6 +2266,7 @@ pub(crate) fn start(
         outside_facts,
         stack_parent,
         stack_base: stack,
+        level_rule: None,
     };
     crate::engine::check_start_git_deadline(adlc_evidence::git_deadline().is_some())?;
     save(&dir, &run, st)?;
@@ -3499,16 +3503,7 @@ fn scope_hits(
     base: Option<&str>,
     rules: &RepoRules,
 ) -> Result<Vec<(String, Signal)>, Refusal> {
-    let entries: Vec<String> = planned
-        .iter()
-        .map(|entry| {
-            if !entry.ends_with('/') && top.join(entry).is_dir() {
-                format!("{entry}/")
-            } else {
-                entry.clone()
-            }
-        })
-        .collect();
+    let entries = scope_entries(top, planned);
     // A plan of only existing files needs no listing. Any other entry may be a folder of the base.
     let expands = entries
         .iter()
@@ -3518,6 +3513,48 @@ fn scope_hits(
         _ => vec![],
     };
     Ok(adlc_signals::scope_path_signals(&entries, &tracked, rules))
+}
+
+/// The entries of the plan's `scope`, with a `/` after each entry that names a folder of the
+/// working tree.
+fn scope_entries(top: &Path, planned: &[String]) -> Vec<String> {
+    planned
+        .iter()
+        .map(|entry| {
+            if !entry.ends_with('/') && top.join(entry).is_dir() {
+                format!("{entry}/")
+            } else {
+                entry.clone()
+            }
+        })
+        .collect()
+}
+
+/// The highest repository floor that the run's paths get: the files of the plan's `scope` and
+/// the paths of the diff from the run base. Only the config of the run base counts, so a branch
+/// cannot change its own level (contract §5, "Level floors").
+fn level_floor(
+    repo: &Repo,
+    dir: &Path,
+    base: Option<&str>,
+    planned: &[String],
+) -> Result<Option<adlc_signals::LevelRule>, Refusal> {
+    let Some(base) = base else {
+        return Ok(None);
+    };
+    let rules = base_rules(&repo.top, Some(base))?;
+    if rules.floors.is_empty() {
+        return Ok(None);
+    }
+    let tracked = base_files(&repo.top, base)?;
+    let mut paths = adlc_signals::scope_files(&scope_entries(&repo.top, planned), &tracked, &rules);
+    let mut diff = adlc_signals::read_diff(&repo.top, Some(base)).map_err(diff_failure)?;
+    crate::ignore_baseline::drop_exempt(&repo.top, dir, &mut diff)?;
+    for file in &diff.files {
+        paths.push(file.path.clone());
+        paths.extend(file.status.renamed_from().map(str::to_owned));
+    }
+    Ok(rules.level_floor(paths.iter().map(String::as_str)))
 }
 
 /// The paths of the files in the tree of the commit `base`.
@@ -3837,8 +3874,13 @@ pub(crate) fn after_with_eval(
         .and_then(|text| RepoRules::from_config_json(text.as_deref()).ok())
         .map(|current| base_rules(&repo.top, base).map(|base| base.union(current)))
         .transpose()?;
-    let mut bounded =
-        candidate && plan_ungated && adlc_signals::steps::bounded_signals(&run.signals);
+    let floor = level_floor(repo, &dir, base, &planned)?;
+    let mut bounded = candidate
+        && plan_ungated
+        && adlc_signals::steps::bounded_signals(&run.signals)
+        && floor.as_ref().is_none_or(|floor| {
+            adlc_signals::steps::size_rank(&floor.level) <= adlc_signals::steps::size_rank("light")
+        });
     if bounded && step == "plan" && run.bounded_pending {
         bounded = rules
             .as_ref()
@@ -3868,6 +3910,13 @@ pub(crate) fn after_with_eval(
     if step == "plan" {
         run.bounded_pending = false;
     }
+    let signal_size = derived.size.clone();
+    let floor_raised = adlc_signals::steps::raise_to_floor(
+        &mut derived,
+        &run.signals,
+        &available(table, mode, &st.overrides)?,
+        floor.as_ref(),
+    );
     if adlc_signals::steps::size_rank(&derived.size)
         < adlc_signals::steps::size_rank(&run.derived.size)
     {
@@ -3975,6 +4024,14 @@ pub(crate) fn after_with_eval(
         >= adlc_signals::steps::size_rank(&run.derived.size)
     {
         run.derived.size = derived.size;
+    }
+    // The level line names the floor only while the floor, not the signals, sets the level.
+    if floor_raised.is_some() {
+        run.level_rule = floor_raised;
+    } else if adlc_signals::steps::size_rank(&signal_size)
+        >= adlc_signals::steps::size_rank(&run.derived.size)
+    {
+        run.level_rule = None;
     }
     // The gate recomputes signals and unions them with statement signals. Ticket
     // fields describe planning; live requirements stay in signals.json after it.
@@ -5869,6 +5926,79 @@ mod scope_hits_tests {
             let hits = scope_hits(&dir, &planned, *base, &rules).unwrap();
             let paths: Vec<&str> = hits.iter().map(|(path, _)| path.as_str()).collect();
             assert_eq!(&paths, expected, "{name}");
+        }
+    }
+}
+
+/// Contract §5, "Level floors": the core reads the floors only from the run base, and matches
+/// them against the plan's scope and the diff from the base.
+#[cfg(all(test, unix))]
+mod level_floor_tests {
+    use super::planted_fixture as fixture;
+    use super::*;
+
+    const FLOOR: &str =
+        r#"{"signals":{"levels":{"floors":[{"paths":["db/migrations/**"],"level":"deep"}]}}}"#;
+
+    #[test]
+    fn a_floor_of_the_run_base_matches_the_scope_and_the_diff() {
+        // Each row: the base config, a working config, the scope, a changed path and the rule.
+        for (name, base_config, working, scope, changed, expected) in [
+            (
+                "diff",
+                FLOOR,
+                None,
+                &[][..],
+                Some("db/migrations/002.sql"),
+                Some("deep (repo rule: `db/migrations/**`)"),
+            ),
+            (
+                "scope folder",
+                FLOOR,
+                None,
+                &["db/migrations/"][..],
+                None,
+                Some("deep (repo rule: `db/migrations/**`)"),
+            ),
+            (
+                "no match",
+                FLOOR,
+                None,
+                &["src/"][..],
+                Some("src/b.ts"),
+                None,
+            ),
+            (
+                "working config only",
+                "{}",
+                Some(FLOOR),
+                &["db/migrations/"][..],
+                Some("db/migrations/002.sql"),
+                None,
+            ),
+        ] {
+            let repo = fixture::Repo::new();
+            for folder in [".adlc", "db/migrations", "src"] {
+                std::fs::create_dir_all(repo.0.join(folder)).unwrap();
+            }
+            repo.commit("db/migrations/001.sql", "create table t (id int);\n");
+            repo.commit("src/a.ts", "export const a = 1;\n");
+            let base = repo.commit(".adlc/config.json", base_config);
+            if let Some(working) = working {
+                repo.commit(".adlc/config.json", working);
+            }
+            if let Some(path) = changed {
+                repo.commit(path, "changed\n");
+            }
+            let repo_view = Repo {
+                top: repo.0.clone(),
+                common_dir: repo.0.join(".git"),
+                branch: None,
+            };
+            let scope: Vec<String> = scope.iter().map(|entry| (*entry).to_owned()).collect();
+            let dir = repo.0.join(".git/adlc-next/runs/none");
+            let rule = level_floor(&repo_view, &dir, Some(&base), &scope).unwrap();
+            assert_eq!(rule.map(|rule| rule.label()).as_deref(), expected, "{name}");
         }
     }
 }

@@ -612,7 +612,7 @@ pub(crate) fn body_with_footer(
     }
     let mutation_off = crate::statements::mutation_off_line(top, dir, run);
     let heavy_load = crate::run_stats::heavy_load(dir);
-    let size = super::run_report::current_size(dir);
+    let size = super::run_report::current_level(dir);
     let with_footer = |compact: Option<(&str, &BTreeMap<String, footer_summary::Shortened>)>,
                        checks: &[crate::build_steps::HeldCheck]| {
         let sections = follow_ups::sections(top, &groups, checks, certified, compact, report);
@@ -624,7 +624,7 @@ pub(crate) fn body_with_footer(
             &incomplete,
             mutation_off.as_deref(),
             heavy_load,
-            size,
+            size.as_deref(),
         );
         follow_ups::apply(author, &join_footer(&sections, &block))
     };

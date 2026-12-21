@@ -1946,6 +1946,20 @@ const STATED_REVIEWERS: &[(&str, &[&str])] = &[
     ("steps.previous-small", &[]),
     ("steps.previous-bounded", &[]),
     ("steps.previous-standard", &[]),
+    ("steps.floor-raises-to-deep", &["correctness", "tests"]),
+    (
+        "steps.floor-from-working-config-ignored",
+        &["correctness", "tests"],
+    ),
+    ("steps.floor-no-match", &["correctness", "tests"]),
+    (
+        "steps.floor-never-lowers",
+        &["correctness", "security", "tests"],
+    ),
+    ("steps.floor-raises-quick-to-full", &[]),
+    ("steps.floor-highest-wins", &["correctness", "tests"]),
+    ("steps.floor-deleted-path", &["correctness", "tests"]),
+    ("steps.floor-run-folder-ignored", &[]),
 ];
 
 #[test]
