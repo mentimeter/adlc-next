@@ -170,6 +170,36 @@ fn parse_commands(value: &Value) -> Option<Vec<PlannedCommand>> {
         .collect()
 }
 
+/// The text of `path` in the change snapshot that the kept selection passed on, or `None` when
+/// the core cannot read it with certainty. A path that the snapshot leaves out was as the run
+/// base `base` holds it. For a path that it names, the text is the file in the kept tree, and
+/// its digest must match.
+fn text_at_selection(ctx: &Ctx, record: &Value, base: &str, path: &str) -> Option<String> {
+    let entry = record["snapshot"]["files"]
+        .as_array()?
+        .iter()
+        .find(|file| file["path"] == path);
+    let (object, digest) = match entry {
+        None => (base, None),
+        Some(file) => (
+            record["tree"]
+                .as_str()
+                .filter(|tree| adlc_evidence::object_id(tree))?,
+            Some(file["sha256"].as_str()?),
+        ),
+    };
+    let out =
+        crate::changes::git(ctx.top, &["cat-file", "blob", &format!("{object}:{path}")]).ok()?;
+    let digest_matches = digest.is_none_or(|digest| {
+        use sha2::Digest as _;
+        adlc_evidence::lower_hex(&sha2::Sha256::digest(&out.stdout)) == digest
+    });
+    if !out.status.success() || !digest_matches {
+        return None;
+    }
+    String::from_utf8(out.stdout).ok()
+}
+
 /// The selection that a step on the change snapshot `snapshot` runs, or why there is none.
 /// The kept selection applies when its schema and run base are this run's, and every path
 /// that changed since it is a test or test data file that still exists and that the pack can
@@ -231,7 +261,26 @@ pub fn reuse(ctx: &Ctx, snapshot: &Value, carry: bool) -> Result<Reuse, String> 
         });
     }
     if !extended.is_empty() {
-        let added = crate::steps::narrowed_test_commands(ctx, &extended).map_err(|_| {
+        // At a review rerun, a Cargo test harness that only gained plain `mod` lines since the
+        // kept selection runs only the added modules. Any other harness change runs its target.
+        let harnesses: Vec<(String, Vec<String>)> = if carry {
+            extended
+                .iter()
+                .filter(|path| {
+                    path.ends_with("main.rs")
+                        && crate::test_targets::cargo_target_of(path).is_some()
+                })
+                .filter_map(|path| {
+                    let before = text_at_selection(ctx, &record, &base, path)?;
+                    let modules =
+                        crate::test_targets::harness_added_modules(ctx.top, path, &before)?;
+                    Some((path.clone(), modules))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let added = crate::steps::narrowed_test_commands_with(ctx, &extended, &harnesses).map_err(|_| {
             "the pack cannot narrow a test command to the test files that changed after the selection"
                 .to_owned()
         })?;
@@ -281,6 +330,10 @@ mod tests {
     enum After {
         Nothing,
         AddTest,
+        /// The harness `tests/it/main.rs` gains a plain `mod b;` line and `b.rs`.
+        AddModule,
+        /// The harness gains `mod b;` and another line.
+        EditHarness,
         EditCode,
         EditOther,
         EditDoc,
@@ -334,6 +387,30 @@ mod tests {
                 After::AddTest,
                 a,
                 false,
+                Ok("extended"),
+            ),
+            (
+                "an added harness module at a review rerun",
+                Layout::Root,
+                After::AddModule,
+                a,
+                true,
+                Ok("extended"),
+            ),
+            (
+                "an added harness module at mutation",
+                Layout::Root,
+                After::AddModule,
+                a,
+                false,
+                Ok("extended"),
+            ),
+            (
+                "another harness change at a review rerun",
+                Layout::Root,
+                After::EditHarness,
+                a,
+                true,
                 Ok("extended"),
             ),
             (
@@ -590,6 +667,8 @@ mod tests {
             let test = format!("{dir}tests/a.rs");
             let code = format!("{dir}src/lib.rs");
             put(&top, &code, "pub fn one() -> u8 { 1 }\n");
+            put(&top, &format!("{dir}tests/it/main.rs"), "mod a;\n");
+            put(&top, &format!("{dir}tests/it/a.rs"), "#[test]\nfn a() {}\n");
             adlc_conformance::test_env::git_in(&top, &["add", "-A"]).unwrap();
             adlc_conformance::test_env::git_in(&top, &["commit", "--quiet", "-m", "base"]).unwrap();
             let base = adlc_conformance::test_env::git_in(&top, &["rev-parse", "HEAD"])
@@ -651,6 +730,15 @@ mod tests {
             }
             match after {
                 After::AddTest => put(&top, "tests/b.rs", "#[test] fn b() {}\n"),
+                After::AddModule | After::EditHarness => {
+                    put(&top, "tests/it/b.rs", "#[test]\nfn b() {}\n");
+                    let harness = if matches!(after, After::AddModule) {
+                        "mod a;\nmod b;\n"
+                    } else {
+                        "mod a;\nmod b;\nfn helper() {}\n"
+                    };
+                    put(&top, "tests/it/main.rs", harness);
+                }
                 After::EditCode => put(&top, &code, "pub fn one() -> u8 { 3 }\n"),
                 After::EditOther => put(
                     &top,
@@ -688,6 +776,24 @@ mod tests {
                         .any(|added| added.command.contains("--test b")
                             && added.tests.iter().any(|test| test.path == "tests/b.rs")),
                     "{reuse:?}"
+                );
+            }
+            // Only a review rerun narrows a harness that gained plain `mod` lines to the added
+            // modules. Any other harness change, and mutation, run the whole target.
+            if let (After::AddModule | After::EditHarness, Ok(reuse)) = (after, &got) {
+                let added = reuse.commands.last().unwrap();
+                let narrowed = if matches!(after, After::AddModule) && *carry {
+                    "cargo test -p example --test it -- b::"
+                } else {
+                    "cargo test -p example --test it"
+                };
+                assert_eq!(added.command, narrowed, "{name}");
+                assert!(
+                    added
+                        .tests
+                        .iter()
+                        .any(|test| test.path == "tests/it/main.rs"),
+                    "{name}: {added:?}"
                 );
             }
             // A core update keeps the selection and names the binary that kept it.

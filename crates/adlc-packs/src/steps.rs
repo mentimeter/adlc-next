@@ -2950,13 +2950,12 @@ pub fn build_full_selected(ctx: &Ctx, plan: &crate::related_plan::Plan) -> Verdi
 }
 
 pub fn review_tests(ctx: &Ctx, step: &str, commands: &[String]) -> Result<(), PackError> {
-    let checks = commands
-        .iter()
-        .enumerate()
-        .map(|(i, command)| CheckCommand {
+    let checks = failed_first(ctx.run_dir, step, commands)
+        .into_iter()
+        .map(|i| CheckCommand {
             id: format!("test-{}", i + 1),
             label: "Review test command".into(),
-            command: command.clone(),
+            command: commands[i].clone(),
             source: CheckSource::Test {
                 results: None,
                 ask: None,
@@ -2964,6 +2963,28 @@ pub fn review_tests(ctx: &Ctx, step: &str, commands: &[String]) -> Result<(), Pa
         })
         .collect();
     run_checks(ctx, step, checks)
+}
+
+/// The order in which a review rerun of `step` runs `commands`, as indices of `commands`
+/// (contract §11, "Quick test rerun after a fix"). When the last failed-test record is of
+/// `step`, each command that failed there runs first, then the other commands. Both groups
+/// keep the planned order. Every command runs: the record changes only the order.
+fn failed_first(run_dir: &Path, step: &str, commands: &[String]) -> Vec<usize> {
+    let failed: Vec<String> = crate::failed_tests::last(run_dir)
+        .filter(|record| record["step"] == step)
+        .and_then(|record| {
+            record["commands"].as_array().map(|commands| {
+                commands
+                    .iter()
+                    .filter_map(|command| command["command"].as_str().map(str::to_owned))
+                    .collect()
+            })
+        })
+        .unwrap_or_default();
+    let (mut first, rest): (Vec<usize>, Vec<usize>) =
+        (0..commands.len()).partition(|&i| failed.contains(&commands[i]));
+    first.extend(rest);
+    first
 }
 
 /// With `test.selection: "related"`, the selection that a review rerun runs: build's selection,
@@ -4718,6 +4739,17 @@ pub(crate) fn narrowed_test_commands(
     ctx: &Ctx,
     files: &[String],
 ) -> Result<Vec<crate::related_plan::PlannedCommand>, PackError> {
+    narrowed_test_commands_with(ctx, files, &[])
+}
+
+/// [`narrowed_test_commands`], with each Cargo test harness of `harnesses` narrowed as the
+/// test module files that it added (contract §11.1, "One selection per tree"). Each entry is
+/// the harness path and its added module files. The commands still list the files `files`.
+pub(crate) fn narrowed_test_commands_with(
+    ctx: &Ctx,
+    files: &[String],
+    harnesses: &[(String, Vec<String>)],
+) -> Result<Vec<crate::related_plan::PlannedCommand>, PackError> {
     let selected = selected_test(ctx.top, ctx.run_dir, files)?;
     let mut commands = Vec::new();
     for (base, scope) in selected.runs() {
@@ -4735,7 +4767,19 @@ pub(crate) fn narrowed_test_commands(
         if covered.is_empty() {
             return Err(related_tests_needed());
         }
-        let narrowed = narrowed_for(ctx.top, base, &covered).ok_or_else(related_tests_needed)?;
+        let mut narrowing: Vec<String> = Vec::new();
+        for path in &covered {
+            let modules = harnesses
+                .iter()
+                .find(|(harness, _)| harness == path)
+                .map_or_else(|| vec![path.clone()], |(_, modules)| modules.clone());
+            for file in modules {
+                if !narrowing.contains(&file) {
+                    narrowing.push(file);
+                }
+            }
+        }
+        let narrowed = narrowed_for(ctx.top, base, &narrowing).ok_or_else(related_tests_needed)?;
         commands.push(crate::related_plan::PlannedCommand {
             command: narrowed,
             reason: "changed tests only".into(),
@@ -6164,5 +6208,43 @@ mod unproven_tests {
             statement_unproven(run_dir, "build", &tree).unwrap(),
             Some(bytes)
         );
+    }
+}
+
+#[cfg(test)]
+mod failed_first_tests {
+    use super::*;
+
+    /// Each row: the step and the failed commands of the last failed-test record, or no
+    /// record, and the run order of the planned commands `a`, `b`, `c` and `d`.
+    #[test]
+    fn a_review_retry_runs_the_commands_that_failed_first_and_every_command() {
+        let planned: Vec<String> = ["a", "b", "c", "d"].map(String::from).to_vec();
+        type Record<'a> = Option<(&'a str, &'a [&'a str])>;
+        let rows: &[(Record, &[usize])] = &[
+            (None, &[0, 1, 2, 3]),
+            (Some(("review", &["c"])), &[2, 0, 1, 3]),
+            (Some(("review", &["d", "b"])), &[1, 3, 0, 2]),
+            (Some(("review", &["other"])), &[0, 1, 2, 3]),
+            (Some(("build", &["c"])), &[0, 1, 2, 3]),
+        ];
+        for (record, order) in rows {
+            let dir = adlc_conformance::fixture::Scratch::temp("failed-first");
+            if let Some((step, failed)) = record {
+                let failed: Vec<_> = failed
+                    .iter()
+                    .map(|command| {
+                        crate::failed_tests::Failed::of(
+                            command,
+                            "exit code 101",
+                            "test x ... FAILED\n",
+                        )
+                    })
+                    .collect();
+                crate::failed_tests::save(&dir, step, None, &failed);
+            }
+            let got = failed_first(&dir, "review", &planned);
+            assert_eq!(got, *order, "{record:?}");
+        }
     }
 }

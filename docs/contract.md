@@ -25456,6 +25456,17 @@ own rules.
 | Any other file, at mutation | No kept selection | — |
 
 - When the pack cannot narrow a command for a changed test file, there is no kept selection.
+- At a review rerun, a Cargo **test harness** `<crate>/tests/<name>/main.rs` that only gained plain `mod <module>;`
+  lines since the kept selection narrows as the modules that it added. The command then gets `-- <module>::` filters
+  in place of the whole target, and it still lists the harness. All of these must hold
+  ([`harness_added_modules`](../crates/adlc-packs/src/test_targets.rs)):
+  - The harness is the harness of the kept change snapshot with only added lines. Each added line is blank or
+    `mod <module>;` at the start of a line, outside any block, comment or literal, with no attribute on the line above.
+  - Each added module has the file `<crate>/tests/<name>/<module>.rs`, and that file is a test module of the target
+    ("Cargo test targets at `test-first`").
+  - The core reads the old harness from the run base when the kept snapshot leaves it out. Otherwise it reads it from
+    the kept tree, and its digest must match the kept snapshot.
+- Any other harness change, an old harness that the core cannot read, and mutation run the whole target.
 - Before a step runs a kept command, the core checks it again with the rules of a fresh reply: no shell characters, no
   refused program, no broad command and no edited package script ("Related test selection"). A command that fails
   these rules gives no kept selection. So the file authorizes no command that a reply could not.
@@ -25504,7 +25515,9 @@ tests, the mutation `baseline` (`build`, `ran` or `not run`) and `"broadTests": 
   left out.
 
 The pinning tests are `a_later_step_reuses_extends_or_refuses_the_kept_selection` in
-[`related_selection.rs`](../crates/adlc-packs/src/related_selection.rs), `a_chain_runs_its_commands_in_order_and_stops_at_the_first_failure`
+[`related_selection.rs`](../crates/adlc-packs/src/related_selection.rs),
+`a_harness_that_only_gains_plain_mod_lines_names_the_added_modules` in
+[`test_targets.rs`](../crates/adlc-packs/src/test_targets.rs), `a_chain_runs_its_commands_in_order_and_stops_at_the_first_failure`
 in [`command.rs`](../crates/adlc-packs/src/command.rs),
 `mutation_runs_the_kept_related_selection_and_never_a_broader_command` in
 [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs), and the
@@ -25706,6 +25719,16 @@ A fix that changes `.adlc/config.json` still refuses the check, because the revi
 the static checks and mutation then cover the fix.
 
 These quick checks are not statement evidence.
+
+**Order on a retry.** The core reads the failed-test record ("The failed tests of a step"). When the record is of the
+same step, each planned command that failed there runs first, in planned order. Then the other commands run, in
+planned order. The order holds for the commands of a kept selection ("One selection per tree") too.
+
+- Every planned command still runs, and each one keeps the log of its planned place, such as `test-2.log`. A failed
+  command does not stop the others.
+- The record is a run file, so it changes only the order. It makes no command pass and leaves no command out.
+- `a_review_retry_runs_the_commands_that_failed_first_and_every_command` in
+  [`steps.rs`](../crates/adlc-packs/src/steps.rs) pins the order.
 
 This rerun keeps its own rule. It does not use the selection of "Scoped test commands".
 
