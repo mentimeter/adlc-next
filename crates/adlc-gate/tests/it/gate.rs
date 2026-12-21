@@ -8117,8 +8117,9 @@ fn a_remote_approval_holds_only_with_statement_times_that_the_gate_can_place_con
     );
 }
 
-/// A full chain for a pull request that adds a REVIEW.md, a trust root: its plan
-/// approval records trust-root-change and it has a second opinion. `report` is the
+/// A full chain for a pull request that adds a REVIEW.md, an instruction document: its
+/// plan approval records instruction-change and trust-root-change, and it has a second
+/// opinion. `report` is the
 /// review eval report of the review and second-opinion statements, if any: a run
 /// records an eval at each of them (§11.2).
 fn team_rules_chain(report: Option<serde_json::Value>) -> Report {
@@ -8169,10 +8170,15 @@ fn team_rules_chain_with(
         if st.predicate.step == "plan-approval" {
             st.subject[0].digest = subject(&f.repo.0, &f.base, None).unwrap();
             st.predicate.time = AFTER_CHECKS.into();
-            st.predicate.signals = ["behavior-change", "trust-root-change", "unclear-request"]
-                .iter()
-                .map(|id| (*id).into())
-                .collect();
+            st.predicate.signals = [
+                "behavior-change",
+                "trust-root-change",
+                "instruction-change",
+                "unclear-request",
+            ]
+            .iter()
+            .map(|id| (*id).into())
+            .collect();
             st.predicate.evidence = plan_and_checks(plan.clone(), checks.clone());
         }
         let evidence = match st.predicate.step.as_str() {
