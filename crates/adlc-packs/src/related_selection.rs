@@ -78,6 +78,9 @@ pub struct Reuse {
     /// The other files that changed since build selected, which no command was selected for.
     /// Only a review rerun carries the selection over such files; the next build selects again.
     pub carried: Vec<String>,
+    /// True when the core selected the commands again for the change now, as `build` would,
+    /// in place of carrying a kept `deterministic` selection over other changed files.
+    pub selected_again: bool,
     /// The binary that kept the selection, when it is not the running core. The schema
     /// matched and each command passed the checks of a fresh reply again.
     pub binary_changed: Option<String>,
@@ -86,7 +89,9 @@ pub struct Reuse {
 impl Reuse {
     /// How the step came to its commands, for the run record.
     pub fn how(&self) -> &'static str {
-        if !self.carried.is_empty() {
+        if self.selected_again {
+            "selected again"
+        } else if !self.carried.is_empty() {
             "carried"
         } else if self.extended.is_empty() {
             "same tree"
@@ -168,8 +173,10 @@ fn parse_commands(value: &Value) -> Option<Vec<PlannedCommand>> {
 /// The selection that a step on the change snapshot `snapshot` runs, or why there is none.
 /// The kept selection applies when its schema and run base are this run's, and every path
 /// that changed since it is a test or test data file that still exists and that the pack can
-/// narrow a configured command to. With `carry`, another changed file does not stop the reuse:
-/// it is listed in `carried` (a review rerun after a fix).
+/// narrow a configured command to. With `carry`, another changed file does not stop the reuse
+/// (a review rerun after a fix). For a `deterministic` selection, the core then selects again
+/// as `build` would. When it cannot, or for an `agent` selection, the file is listed in
+/// `carried`.
 pub fn reuse(ctx: &Ctx, snapshot: &Value, carry: bool) -> Result<Reuse, String> {
     let record = read(ctx.run_dir).map_err(str::to_owned)?;
     let base = crate::changes::base(ctx.run_dir).map_err(|error| error.message)?;
@@ -202,6 +209,27 @@ pub fn reuse(ctx: &Ctx, snapshot: &Value, carry: bool) -> Result<Reuse, String> 
             "`{path}` changed after the selection, and it is no test file that still exists"
         ));
     }
+    let binary_changed = record["binaryVersion"]
+        .as_str()
+        .filter(|kept| *kept != crate::binary_version())
+        .map(str::to_owned);
+    // The core made the kept selection itself, so it can make the selection for the change
+    // now. The record only decides whether to try: the new commands come from the tree.
+    if !carried.is_empty()
+        && source == "deterministic"
+        && let Ok(plan) = crate::steps::select_related_again(ctx)
+        && crate::steps::recheck_saved_selection(ctx, &plan.tree, &plan.commands, true).is_ok()
+    {
+        return Ok(Reuse {
+            tree: plan.tree.to_ascii_lowercase(),
+            source,
+            commands: plan.commands,
+            extended: Vec::new(),
+            carried: Vec::new(),
+            selected_again: true,
+            binary_changed,
+        });
+    }
     if !extended.is_empty() {
         let added = crate::steps::narrowed_test_commands(ctx, &extended).map_err(|_| {
             "the pack cannot narrow a test command to the test files that changed after the selection"
@@ -225,16 +253,13 @@ pub fn reuse(ctx: &Ctx, snapshot: &Value, carry: bool) -> Result<Reuse, String> 
     }
     crate::steps::recheck_saved_selection(ctx, &tree, &commands, source == "deterministic")
         .map_err(|error: PackError| error.message)?;
-    let binary_changed = record["binaryVersion"]
-        .as_str()
-        .filter(|kept| *kept != crate::binary_version())
-        .map(str::to_owned);
     Ok(Reuse {
         tree,
         source,
         commands,
         extended,
         carried,
+        selected_again: false,
         binary_changed,
     })
 }
@@ -257,6 +282,8 @@ mod tests {
         Nothing,
         AddTest,
         EditCode,
+        EditOther,
+        EditDoc,
         RemoveTest,
         OtherBase,
         OtherBinary,
@@ -264,19 +291,38 @@ mod tests {
         NoRecord,
     }
 
-    /// Each row: what changes after build kept the selection, the saved command, `carry`,
-    /// and the expected `how` or a part of the reason that there is none. A row whose name
-    /// starts with `core:` saves the selection with the source `deterministic`.
+    /// The Cargo layout of the repository. `Root` is one root package, and its configured
+    /// commands are never run. The other layouts have the packages `example` and `other` in
+    /// `crates/`, the configured command `./cargo test`, and a stand-in `./cargo` that prints
+    /// the roots listing: both packages of a virtual workspace, or only `example` when it is
+    /// the one default member of the root package `app`.
+    enum Layout {
+        Root,
+        Virtual,
+        DefaultMembers,
+    }
+
+    /// Each row: the layout, what changes after build kept the selection, the saved command,
+    /// `carry`, and the expected `how` or a part of the reason that there is none. A row whose
+    /// name starts with `core:` saves the selection with the source `deterministic`.
     #[test]
     fn a_later_step_reuses_extends_or_refuses_the_kept_selection() {
         if adlc_conformance::test_env::in_git_isolated_child() {
             return;
         }
         let a = "cargo test -p example --test a";
-        type Row<'a> = (&'a str, After, &'a str, bool, Result<&'a str, &'a str>);
+        type Row<'a> = (
+            &'a str,
+            Layout,
+            After,
+            &'a str,
+            bool,
+            Result<&'a str, &'a str>,
+        );
         let rows: &[Row] = &[
             (
                 "the same snapshot",
+                Layout::Root,
                 After::Nothing,
                 a,
                 false,
@@ -284,6 +330,7 @@ mod tests {
             ),
             (
                 "an added test file",
+                Layout::Root,
                 After::AddTest,
                 a,
                 false,
@@ -291,6 +338,7 @@ mod tests {
             ),
             (
                 "a code change at mutation",
+                Layout::Root,
                 After::EditCode,
                 a,
                 false,
@@ -298,6 +346,7 @@ mod tests {
             ),
             (
                 "a code change at a review rerun",
+                Layout::Root,
                 After::EditCode,
                 a,
                 true,
@@ -305,6 +354,7 @@ mod tests {
             ),
             (
                 "a removed listed test",
+                Layout::Root,
                 After::RemoveTest,
                 a,
                 false,
@@ -312,6 +362,7 @@ mod tests {
             ),
             (
                 "a kept package command",
+                Layout::Root,
                 After::Nothing,
                 "cargo test -p example",
                 false,
@@ -319,6 +370,7 @@ mod tests {
             ),
             (
                 "core: a kept package command of a configured package",
+                Layout::Root,
                 After::Nothing,
                 "cargo test -p example",
                 false,
@@ -326,6 +378,7 @@ mod tests {
             ),
             (
                 "core: a kept command of two packages of the workspace command",
+                Layout::Root,
                 After::Nothing,
                 "cargo test -p example -p other",
                 false,
@@ -333,6 +386,7 @@ mod tests {
             ),
             (
                 "core: a kept command that names a package twice",
+                Layout::Root,
                 After::Nothing,
                 "cargo test -p example -p example",
                 false,
@@ -340,6 +394,7 @@ mod tests {
             ),
             (
                 "core: a kept package command with another word",
+                Layout::Root,
                 After::Nothing,
                 "cargo test -p example --release",
                 false,
@@ -347,6 +402,7 @@ mod tests {
             ),
             (
                 "a kept configured command",
+                Layout::Root,
                 After::Nothing,
                 "cargo test --workspace",
                 false,
@@ -354,6 +410,7 @@ mod tests {
             ),
             (
                 "a kept inline shell",
+                Layout::Root,
                 After::Nothing,
                 "sh -c true",
                 false,
@@ -361,6 +418,7 @@ mod tests {
             ),
             (
                 "a kept record of another base",
+                Layout::Root,
                 After::OtherBase,
                 a,
                 false,
@@ -368,6 +426,7 @@ mod tests {
             ),
             (
                 "a kept record of another binary",
+                Layout::Root,
                 After::OtherBinary,
                 a,
                 false,
@@ -375,6 +434,7 @@ mod tests {
             ),
             (
                 "a kept record of another schema",
+                Layout::Root,
                 After::OtherSchema,
                 a,
                 false,
@@ -382,14 +442,67 @@ mod tests {
             ),
             (
                 "no kept record",
+                Layout::Root,
                 After::NoRecord,
                 a,
                 false,
                 Err("no passing related build"),
             ),
+            (
+                "core: a kept package command of a virtual workspace",
+                Layout::Virtual,
+                After::Nothing,
+                "./cargo test -p example",
+                false,
+                Ok("same tree"),
+            ),
+            (
+                "core: a kept command of a default member",
+                Layout::DefaultMembers,
+                After::Nothing,
+                "./cargo test -p example",
+                false,
+                Ok("same tree"),
+            ),
+            (
+                "core: a kept command of the root package outside default-members",
+                Layout::DefaultMembers,
+                After::Nothing,
+                "./cargo test -p app",
+                false,
+                Err("broad test command"),
+            ),
+            (
+                "core: a code change in another package at a review rerun",
+                Layout::Virtual,
+                After::EditOther,
+                "./cargo test -p example",
+                true,
+                Ok("selected again"),
+            ),
+            (
+                "a code change in another package at a review rerun",
+                Layout::Virtual,
+                After::EditOther,
+                "./cargo test -p example --test a",
+                true,
+                Ok("carried"),
+            ),
+            (
+                "core: a changed document at a review rerun",
+                Layout::Virtual,
+                After::EditDoc,
+                "./cargo test -p example",
+                true,
+                Ok("carried"),
+            ),
         ];
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
-        for (index, (name, after, command, carry, expected)) in rows.iter().enumerate() {
+        for (index, (name, layout, after, command, carry, expected)) in rows.iter().enumerate() {
+            // The stand-in `./cargo` is a shell script.
+            if cfg!(windows) && !matches!(layout, Layout::Root) {
+                continue;
+            }
             let scratch = adlc_conformance::fixture::Scratch::new(
                 &root,
                 &format!("related-selection-{index}"),
@@ -400,17 +513,83 @@ mod tests {
             std::fs::create_dir_all(&top).unwrap();
             std::fs::create_dir_all(&run_dir).unwrap();
             adlc_conformance::test_env::init_repo(&top);
-            put(
-                &top,
-                ".adlc/config.json",
-                r#"{"test":{"command":"cargo test --workspace","selection":"related","scopes":[{"paths":["src/**","tests/**"],"command":"cargo test -p example"}]}}"#,
-            );
-            put(
-                &top,
-                "Cargo.toml",
-                "[package]\nname = \"example\"\nversion = \"0.1.0\"\n",
-            );
-            put(&top, "src/lib.rs", "pub fn one() -> u8 { 1 }\n");
+            let dir = match layout {
+                Layout::Root => {
+                    put(
+                        &top,
+                        ".adlc/config.json",
+                        r#"{"test":{"command":"cargo test --workspace","selection":"related","scopes":[{"paths":["src/**","tests/**"],"command":"cargo test -p example"}]}}"#,
+                    );
+                    put(
+                        &top,
+                        "Cargo.toml",
+                        "[package]\nname = \"example\"\nversion = \"0.1.0\"\n",
+                    );
+                    ""
+                }
+                Layout::Virtual | Layout::DefaultMembers => {
+                    put(
+                        &top,
+                        ".adlc/config.json",
+                        r#"{"test":{"command":"./cargo test","selection":"related","scopes":[{"paths":["crates/**"],"command":"./cargo test"}]}}"#,
+                    );
+                    let workspace =
+                        "[workspace]\nmembers = [\"crates/example\", \"crates/other\"]\n";
+                    let (manifest, roots) = if matches!(layout, Layout::Virtual) {
+                        (workspace.to_owned(), &["example", "other"][..])
+                    } else {
+                        (
+                            format!(
+                                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n{workspace}default-members = [\"crates/example\"]\n"
+                            ),
+                            &["example"][..],
+                        )
+                    };
+                    put(&top, "Cargo.toml", &manifest);
+                    for package in ["example", "other"] {
+                        put(
+                            &top,
+                            &format!("crates/{package}/Cargo.toml"),
+                            &format!("[package]\nname = \"{package}\"\nversion = \"0.1.0\"\n"),
+                        );
+                        put(
+                            &top,
+                            &format!("crates/{package}/src/lib.rs"),
+                            "pub fn one() -> u8 { 1 }\n",
+                        );
+                    }
+                    let folder = top.canonicalize().unwrap();
+                    let listing: String = roots
+                        .iter()
+                        .map(|package| {
+                            format!(
+                                "{package} v0.1.0 ({}) \n",
+                                folder.join("crates").join(package).display()
+                            )
+                        })
+                        .collect();
+                    put(&top, "roots-list", &listing);
+                    // Each package depends on itself only, and every tree prints the roots.
+                    put(
+                        &top,
+                        "cargo",
+                        "#!/bin/sh\ncase \"$*\" in\n  *' -i '*) echo \"$4 v0.1.0\";;\n  tree*) cat roots-list;;\n  *) exit 2;;\nesac\n",
+                    );
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        std::fs::set_permissions(
+                            top.join("cargo"),
+                            std::fs::Permissions::from_mode(0o755),
+                        )
+                        .unwrap();
+                    }
+                    "crates/example/"
+                }
+            };
+            let test = format!("{dir}tests/a.rs");
+            let code = format!("{dir}src/lib.rs");
+            put(&top, &code, "pub fn one() -> u8 { 1 }\n");
             adlc_conformance::test_env::git_in(&top, &["add", "-A"]).unwrap();
             adlc_conformance::test_env::git_in(&top, &["commit", "--quiet", "-m", "base"]).unwrap();
             let base = adlc_conformance::test_env::git_in(&top, &["rev-parse", "HEAD"])
@@ -418,8 +597,8 @@ mod tests {
                 .trim()
                 .to_owned();
             std::fs::write(run_dir.join("base"), &base).unwrap();
-            put(&top, "src/lib.rs", "pub fn one() -> u8 { 2 }\n");
-            put(&top, "tests/a.rs", "#[test] fn a() {}\n");
+            put(&top, &code, "pub fn one() -> u8 { 2 }\n");
+            put(&top, &test, "#[test] fn a() {}\n");
             let ctx = Ctx {
                 top: &top,
                 run: "example",
@@ -439,7 +618,7 @@ mod tests {
                     command: (*command).into(),
                     reason: "covers the changed rule".into(),
                     tests: vec![PlannedTest {
-                        path: "tests/a.rs".into(),
+                        path: test.clone(),
                         name: None,
                     }],
                 }],
@@ -472,8 +651,14 @@ mod tests {
             }
             match after {
                 After::AddTest => put(&top, "tests/b.rs", "#[test] fn b() {}\n"),
-                After::EditCode => put(&top, "src/lib.rs", "pub fn one() -> u8 { 3 }\n"),
-                After::RemoveTest => std::fs::remove_file(top.join("tests/a.rs")).unwrap(),
+                After::EditCode => put(&top, &code, "pub fn one() -> u8 { 3 }\n"),
+                After::EditOther => put(
+                    &top,
+                    "crates/other/src/lib.rs",
+                    "pub fn one() -> u8 { 3 }\n",
+                ),
+                After::EditDoc => put(&top, "README.md", "An example.\n"),
+                After::RemoveTest => std::fs::remove_file(top.join(&test)).unwrap(),
                 _ => {}
             }
             let now = crate::changes::snapshot(&top, &run_dir).unwrap();
@@ -481,7 +666,13 @@ mod tests {
             match (expected, &got) {
                 (Ok(how), Ok(reuse)) => {
                     assert_eq!(reuse.how(), *how, "{name}");
-                    assert_eq!(reuse.commands[0].command, *command, "{name}");
+                    // A selection made again runs the packages of the change now.
+                    let first = if reuse.selected_again {
+                        "./cargo test -p example -p other"
+                    } else {
+                        command
+                    };
+                    assert_eq!(reuse.commands[0].command, first, "{name}");
                     assert_eq!(reuse.source, source, "{name}");
                 }
                 (Err(part), Err(reason)) => {
@@ -513,14 +704,31 @@ mod tests {
                     "{name}"
                 );
             }
-            if let (After::EditCode, Ok(reuse)) = (after, &got) {
-                assert_eq!(reuse.carried, ["src/lib.rs"]);
-                assert_eq!(reuse.commands.len(), 1);
+            if let (After::EditCode | After::EditOther | After::EditDoc, Ok(reuse)) = (after, &got)
+            {
+                let changed = match after {
+                    After::EditCode => "src/lib.rs",
+                    After::EditOther => "crates/other/src/lib.rs",
+                    _ => "README.md",
+                };
+                let carried: &[&str] = if reuse.selected_again {
+                    &[]
+                } else {
+                    &[changed]
+                };
+                assert_eq!(reuse.carried, carried, "{name}");
+                assert_eq!(reuse.commands.len(), 1, "{name}");
             }
             // The record names the step's commands, their reasons and where broad tests run.
             if let Ok(reuse) = &got {
                 let record = reuse.record("mutation", &"c".repeat(40), Some("build"));
-                assert_eq!(record["commands"][0]["reason"], "covers the changed rule");
+                let reason = if reuse.selected_again {
+                    "changed Rust packages and the tested packages that depend on them"
+                } else {
+                    "covers the changed rule"
+                };
+                assert_eq!(record["commands"][0]["reason"], reason, "{name}");
+                assert_eq!(record["selection"], reuse.how(), "{name}");
                 assert_eq!(record["broadTests"], "ci");
                 assert_eq!(record["baseline"], "build");
             }

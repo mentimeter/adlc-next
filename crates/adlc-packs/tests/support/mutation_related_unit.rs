@@ -1591,7 +1591,8 @@ fn build_selects_the_packages_of_rust_changes_or_asks_an_agent() {
                     top,
                     manifest::builtin().unwrap(),
                     "./cargo test --workspace --offline",
-                    command
+                    command,
+                    Instant::now() + Duration::from_secs(15),
                 ),
                 "{name}"
             );
