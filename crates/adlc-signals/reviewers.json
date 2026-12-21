@@ -4,5 +4,5 @@
   { "id": "accessibility", "signals": [], "prompt": "accessibility.md", "rulePack": "accessibility", "when": { "paths": ["**/*.tsx", "**/*.jsx", "**/*.css", "**/*.scss", "**/*.less", "**/*.vue", "**/*.svelte", "**/*.html"], "repoPaths": true } },
   { "id": "correctness", "signals": ["behavior-change", "lint-ignore"], "prompt": "correctness.md" },
   { "id": "security", "signals": ["sensitive-code", "lint-ignore"], "prompt": "security.md" },
-  { "id": "tests", "signals": ["behavior-change", "existing-test-change", "outside-dependency", "test-setup-change"], "prompt": "tests.md" }
+  { "id": "tests", "signals": ["behavior-change", "existing-test-change", "outside-dependency", "test-setup-change", "test-lint-ignore"], "prompt": "tests.md" }
 ]

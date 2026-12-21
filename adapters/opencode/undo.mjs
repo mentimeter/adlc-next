@@ -697,7 +697,7 @@ function agentTool(ctx, { ask, checking, cancelled, look, calls, undo, titles, t
             + "Settings: pullRequest.hold (true, false); pullRequest.draft (true, false); pullRequest.issueComment (true, false); "
             + "pullRequest.description (ask, update, keep); pullRequest.artifacts (off, complex, most, every); "
             + "questions.level (default, close-calls, every-choice); planReview.diagram (off, complex, most, every); "
-            + "planReview.team (true); review.autofix (high, medium, low); notify.waiting (true, false). "
+            + "planReview.team (true); review.autofix (high, medium, low); mutation.mode (off, on); notify.waiting (true, false). "
             + "Value normal returns a setting to the value without the run's change. "
             + "On a finished run whose pull request is on hold, pullRequest.hold false with next releases the hold: the run reopens at the pull-request step only.",
         },

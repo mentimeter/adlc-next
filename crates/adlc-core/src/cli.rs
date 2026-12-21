@@ -1350,15 +1350,17 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             use crate::learn::ci::Signing;
             let init_usage = || {
                 usage(
-                    "Use adlc-next init, with --learn-ci [--unsigned] to add the learn job and --verify-ci to add the pull request verify job.",
+                    "Use adlc-next init, with --apply-proposals to apply setup proposals, --learn-ci [--unsigned] to add the learn job and --verify-ci to add the pull request verify job.",
                 )
             };
-            let (mut learn, mut unsigned, mut verify_ci) = (false, false, false);
+            let (mut learn, mut unsigned, mut verify_ci, mut apply_proposals) =
+                (false, false, false, false);
             for flag in &rest {
                 let seen = match flag.as_str() {
                     "--learn-ci" => &mut learn,
                     "--unsigned" => &mut unsigned,
                     "--verify-ci" => &mut verify_ci,
+                    "--apply-proposals" => &mut apply_proposals,
                     _ => return Err(init_usage()),
                 };
                 if std::mem::replace(seen, true) {
@@ -1375,6 +1377,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 &mut io::stdout().lock(),
                 learn_ci,
                 verify_ci,
+                apply_proposals,
             ));
         }
         other => return Err(usage(&format!("`{other}` is not a verb."))),

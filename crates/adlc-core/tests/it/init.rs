@@ -397,6 +397,8 @@ fn invalid_owned_sections_have_only_the_init_next_step() {
         r#"{"signing":false}"#,
         r#"{"models":false}"#,
         r#"{"models":{"strengths":{"mid":42}}}"#,
+        r#"{"signals":{"sensitive-code":{"paths":["../outside"]}}}"#,
+        r#"{"signals":{"behavior-change":{"judgePaths":false}}}"#,
     ] {
         let r = Repo::new();
         r.put(".adlc/config.json", original);
@@ -809,6 +811,320 @@ fn init_writes_the_recommended_rule_packs_once() {
     let text = r.success();
     assert!(text.contains("rule packs: kept"), "{text}");
     assert_eq!(r.config(), config);
+
+    // Proposals are read-only until the owner applies them. The union includes kept paths.
+    let original = "{\r\n\t\"models\": {},\r\n\t\"test\": {\"command\": \"custom test\"},\r\n\t\"signing\": {\"mode\": \"unsigned\"},\r\n\t\"packs\": {\"use\": [\"accessibility\", \"rust-lint\", \"typescript-lint\"]},\r\n\t\"signals\": {\"sensitive-code\": {\"paths\": [\"keep/**\"]}, \"behavior-change\": {\"judgePaths\": [\"keep/flags.ts\"]}},\r\n\t\"custom\": {\"preserve\": true}\r\n}\r\n";
+    let routes = r#"{"version":1,"critical":[{"id":"one","level":"always","globs":["keep/**","src/private/**","../bad","/bad","a//b"],"tokens":["word"],"why":"important"},{"id":"two","level":"content","globs":["src/conditional/**"],"tokens":["other"],"why":"conditional"}]}"#;
+    let markdown = format!("# Routes\n<!-- adlc-or-bypass:routes -->\n```json\n{routes}\n```\n");
+    let long_fence = format!("<!-- adlc-or-bypass:routes -->\n````json\n{routes}\n`````\n");
+    let multiple = format!("{markdown}```json\n{routes}\n```\n");
+    let malformed = "<!-- adlc-or-bypass:routes -->\n```json\n{\n```\n";
+    let unclosed = format!("<!-- adlc-or-bypass:routes -->\n```json\n{routes}\n");
+    let rows = [
+        (
+            vec![(".adlc/critical-routes.json", routes)],
+            "critical routes: .adlc/critical-routes.json; skipped 1 content routes, 2 tokens and 3 invalid globs",
+            true,
+        ),
+        (
+            vec![(".adlc/critical-routes.md", markdown.as_str())],
+            "critical routes: .adlc/critical-routes.md; skipped 1 content routes, 2 tokens and 3 invalid globs",
+            true,
+        ),
+        (
+            vec![(".adlc/critical-routes.md", long_fence.as_str())],
+            "critical routes: .adlc/critical-routes.md; skipped 1 content routes, 2 tokens and 3 invalid globs",
+            true,
+        ),
+        (
+            vec![
+                (".adlc/critical-routes.json", routes),
+                (".adlc/critical-routes.md", multiple.as_str()),
+            ],
+            "critical routes: .adlc/critical-routes.json;",
+            true,
+        ),
+        (
+            vec![
+                (".adlc/critical-routes.json", "{"),
+                (".adlc/critical-routes.md", markdown.as_str()),
+            ],
+            "critical routes: warning: .adlc/critical-routes.json: invalid routes JSON",
+            false,
+        ),
+        (
+            vec![(".adlc/critical-routes.md", multiple.as_str())],
+            "expected one closed json fence",
+            false,
+        ),
+        (
+            vec![(
+                ".adlc/critical-routes.md",
+                "<!-- adlc-or-bypass:routes -->\n<!-- adlc-or-bypass:routes -->\n```json\n{}\n```\n",
+            )],
+            "multiple routes markers",
+            false,
+        ),
+        (
+            vec![(".adlc/critical-routes.md", malformed)],
+            "invalid routes JSON",
+            false,
+        ),
+        (
+            vec![(".adlc/critical-routes.md", unclosed.as_str())],
+            "expected one closed json fence",
+            false,
+        ),
+        (
+            vec![(".adlc/critical-routes.md", "```json\n{}\n```\n")],
+            "missing routes marker",
+            false,
+        ),
+        (
+            vec![(
+                ".adlc/critical-routes.json",
+                r#"{"version":2,"critical":[]}"#,
+            )],
+            "expected version 1",
+            false,
+        ),
+    ];
+    for (files, expected, has_proposal) in rows {
+        let repo = Repo::new();
+        repo.put(".adlc/config.json", original);
+        for (name, content) in files {
+            repo.put(name, content);
+        }
+        let text = repo.success();
+        assert!(text.contains(expected), "{text}");
+        let proposal = "proposal: signals.sensitive-code.paths = [\"keep/**\",\"src/private/**\"]";
+        assert_eq!(text.contains(proposal), has_proposal, "{text}");
+        assert!(!text.contains("src/conditional/**"), "{text}");
+        assert_eq!(repo.config(), original);
+        assert_eq!(repo.success().contains(proposal), has_proposal);
+        assert_eq!(repo.config(), original);
+    }
+
+    for (script, expected) in [
+        (
+            None,
+            "set packs.storybook.build to your story build command",
+        ),
+        (
+            Some(r#"{"scripts":{"build-storybook":"storybook build"}}"#),
+            "set packs.storybook.build to \"npm run build-storybook\"",
+        ),
+    ] {
+        let repo = Repo::new();
+        repo.put(".adlc/config.json", original);
+        repo.put(".storybook/main.js", "");
+        repo.put("src/feature-flags.ts", "");
+        repo.put("src/analytics.ts", "");
+        repo.put("src/analytics-helper.ts", ""); // Untracked files are not candidates.
+        repo.git(&["add", "src/feature-flags.ts", "src/analytics.ts"]);
+        if let Some(package) = script {
+            repo.put("package.json", package);
+        }
+        let text = repo.success();
+        assert!(text.contains(expected), "{text}");
+        assert!(
+            text.contains("add storybook to packs.use without removing other packs"),
+            "{text}"
+        );
+        assert!(text.contains("proposal: signals.behavior-change.judgePaths = [\"keep/flags.ts\",\"src/analytics.ts\",\"src/feature-flags.ts\"]"), "{text}");
+        assert!(!text.contains("src/analytics-helper.ts"), "{text}");
+        assert_eq!(repo.config(), original);
+    }
+    let repo = Repo::new();
+    let enabled = r#"{"models":{},"test":{"command":"custom test"},"signing":{"mode":"unsigned"},"packs":{"use":["storybook"],"storybook":{"build":"npm run build-storybook"}}}"#;
+    repo.put(".adlc/config.json", enabled);
+    repo.put(".storybook/main.js", "");
+    let text = repo.success();
+    assert!(!text.contains("proposal: Storybook found"), "{text}");
+    assert_eq!(repo.config(), enabled);
+
+    for (apply, script, lock, manager) in [
+        (false, true, "", "npm"),
+        (true, false, "", "npm"),
+        (true, true, "", "npm"),
+        (true, true, "pnpm-lock.yaml", "pnpm"),
+        (true, true, "yarn.lock", "yarn"),
+        (true, true, "bun.lock", "bun"),
+    ] {
+        let repo = Repo::new();
+        repo.put(".adlc/config.json", original);
+        repo.put(".adlc/critical-routes.json", routes);
+        repo.put(".storybook/main.js", "");
+        if script {
+            repo.put(
+                "package.json",
+                r#"{"scripts":{"build-storybook":"storybook build"}}"#,
+            );
+        }
+        if !lock.is_empty() {
+            repo.put(lock, "");
+        }
+        let tracked = [
+            "src/product-flags.ts",
+            "config/flags.json",
+            "src/feature-flags/index.ts",
+            "src/analytics-helper.ts",
+            "src/feature-flags/api.ts",
+            "src/flags.test.ts",
+            "src/__tests__/flags.ts",
+            "src/fixture/flags.ts",
+            "src/fixtures/flags.ts",
+            "src/analytics-helper.md",
+            "src/unrelated.ts",
+        ];
+        for path in tracked {
+            repo.put(path, "");
+        }
+        repo.git(&["add", "src", "config"]);
+        repo.put("src/untracked-flags.ts", "");
+        let mut command = repo.command(BIN);
+        command.arg("init");
+        if apply {
+            command.arg("--apply-proposals");
+        }
+        let output = command.output().unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(output.status.success(), "{text}");
+        let after = repo.config();
+        if !apply {
+            assert_eq!(after, original);
+            assert!(text.contains("init --apply-proposals"), "{text}");
+            continue;
+        }
+        assert!(text.contains("proposals: applied"), "{text}");
+        assert!(
+            after.contains("\"custom\": {\"preserve\": true}\r\n"),
+            "{after}"
+        );
+        assert!(!after.replace("\r\n", "").contains('\n'), "{after}");
+        let config: Value = serde_json::from_str(&after).unwrap();
+        assert_eq!(
+            config["signals"]["sensitive-code"]["paths"],
+            serde_json::json!(["keep/**", "src/private/**"])
+        );
+        let judge = config["signals"]["behavior-change"]["judgePaths"]
+            .as_array()
+            .unwrap();
+        for path in [
+            "keep/flags.ts",
+            "src/product-flags.ts",
+            "config/flags.json",
+            "src/feature-flags/index.ts",
+            "src/analytics-helper.ts",
+        ] {
+            assert!(
+                judge.contains(&serde_json::json!(path)),
+                "{path}: {judge:?}"
+            );
+        }
+        for path in [
+            "src/flags.test.ts",
+            "src/__tests__/flags.ts",
+            "src/fixture/flags.ts",
+            "src/fixtures/flags.ts",
+            "src/analytics-helper.md",
+            "src/feature-flags/api.ts",
+            "src/unrelated.ts",
+            "src/untracked-flags.ts",
+        ] {
+            assert!(
+                !judge.contains(&serde_json::json!(path)),
+                "{path}: {judge:?}"
+            );
+        }
+        let choice = adlc_packs::rule_packs::choice(Some(&after)).unwrap();
+        assert!(choice.packs.iter().any(|pack| pack.id == "accessibility"));
+        assert_eq!(
+            choice.packs.iter().any(|pack| pack.id == "storybook"),
+            script
+        );
+        if script {
+            assert_eq!(
+                config["packs"]["storybook"]["build"],
+                format!("{manager} run build-storybook")
+            );
+            let rules = adlc_signals::RepoRules::from_config_json(Some(&after)).unwrap();
+            for (path, behavior) in [
+                ("src/Button.stories.tsx", false),
+                ("src/Button.tsx", true),
+                (".storybook/main.ts", true),
+            ] {
+                let diff = adlc_signals::Diff {
+                    files: vec![adlc_signals::FileChange {
+                        path: path.into(),
+                        status: adlc_signals::Status::Modified,
+                        old: Some("export const value = 1;\n".into()),
+                        new: Some("export const value = 2;\n".into()),
+                        binary: false,
+                        mode_changed: false,
+                        symlink_changed: false,
+                        old_link: false,
+                        new_link: false,
+                        generated: false,
+                    }],
+                    ..Default::default()
+                };
+                let outcome = adlc_signals::diff_rules(&diff, &rules.clone().union(rules.clone()));
+                assert_eq!(
+                    outcome
+                        .raised
+                        .iter()
+                        .any(|signal| signal.id == adlc_signals::SignalId::BehaviorChange),
+                    behavior,
+                    "{path}: {outcome:?}"
+                );
+            }
+        } else {
+            assert!(
+                text.contains("set packs.storybook.build to your story build command"),
+                "{text}"
+            );
+        }
+        let path = repo.0.join(".adlc/config.json");
+        let modified = fs::metadata(&path).unwrap().modified().unwrap();
+        let output = repo
+            .command(BIN)
+            .args(["init", "--apply-proposals"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(repo.config(), after);
+        assert_eq!(fs::metadata(path).unwrap().modified().unwrap(), modified);
+    }
+
+    // When neither section exists, the approved pack keeps the recommended set.
+    let repo = Repo::new();
+    repo.put(".adlc/critical-routes.json", routes);
+    repo.put(".storybook/main.js", "");
+    repo.put(
+        "package.json",
+        r#"{"scripts":{"build-storybook":"storybook build"}}"#,
+    );
+    let output = repo
+        .command(BIN)
+        .args(["init", "--apply-proposals"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let config = repo.config();
+    let value: Value = serde_json::from_str(&config).unwrap();
+    assert_eq!(
+        value["signals"]["sensitive-code"]["paths"],
+        serde_json::json!(["keep/**", "src/private/**"])
+    );
+    let choice = adlc_packs::rule_packs::choice(Some(&config)).unwrap();
+    for id in adlc_packs::rule_packs::recommended().unwrap() {
+        assert!(
+            choice.packs.iter().any(|pack| pack.id == id),
+            "missing {id}"
+        );
+    }
+    assert!(choice.packs.iter().any(|pack| pack.id == "storybook"));
 }
 
 #[test]
@@ -952,7 +1268,7 @@ fn doctor_names_missing_prerequisites_without_failing_and_ok_is_last() {
             .unwrap();
         assert!(output.status.success());
         let text = String::from_utf8(output.stdout).unwrap();
-        for name in ["git-signing", "gateway", "gh-auth"] {
+        for name in ["git-signing", "gh-auth"] {
             let line = text
                 .lines()
                 .find(|line| line.starts_with(&format!("{name}: missing:")))
@@ -1170,6 +1486,7 @@ fn init_verify_ci_writes_the_workflow_once_and_never_overwrites_it() {
     let r = Repo::new();
     for args in [
         &["init", "--verify-ci", "--verify-ci"][..],
+        &["init", "--apply-proposals", "--apply-proposals"],
         &["init", "--verify-ci", "--unsigned"],
         &["init", "--verify-ci", "extra"],
     ] {
@@ -1185,6 +1502,10 @@ fn init_verify_ci_writes_the_workflow_once_and_never_overwrites_it() {
         .unwrap();
     let flags = String::from_utf8_lossy(&o.stdout).into_owned();
     assert!(flags.lines().any(|line| line == "--verify-ci"), "{flags}");
+    assert!(
+        flags.lines().any(|line| line == "--apply-proposals"),
+        "{flags}"
+    );
     let o = r.command(BIN).arg("--help").output().unwrap();
     let help = String::from_utf8_lossy(&o.stdout).into_owned();
     assert!(

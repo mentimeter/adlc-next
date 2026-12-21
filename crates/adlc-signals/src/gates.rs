@@ -11,6 +11,8 @@ pub const KEY: &str = "humanGates";
 
 /// The gate that a change to the policy itself needs. It is always `person`.
 pub const POLICY_CHANGE: &str = "policyChange";
+/// Instruction document changes always need a person's plan approval.
+pub const INSTRUCTION_APPROVAL: &str = "planApproval.instruction-change";
 
 /// The gates that every level keeps at `person` unless the section names them.
 const ADJUSTABLE_FLOOR: &[&str] = &[TRUST_ROOT, "waiver", "reviewDecision"];
@@ -72,7 +74,7 @@ enum Kind {
 }
 
 fn kind(gate: &str) -> Kind {
-    if gate == POLICY_CHANGE {
+    if matches!(gate, POLICY_CHANGE | INSTRUCTION_APPROVAL) {
         Kind::Fixed
     } else if LOW_RISK.contains(&gate) {
         Kind::LowRisk
@@ -196,7 +198,7 @@ pub fn gate_names() -> Vec<String> {
         .chain(RISKY)
         .chain(&[TRUST_ROOT_APPROVAL, OWNERSHIP_CHANGE])
         .chain(ADJUSTABLE_FLOOR)
-        .chain(&[POLICY_CHANGE])
+        .chain(&[INSTRUCTION_APPROVAL, POLICY_CHANGE])
         .map(|name| name.to_string())
         .collect()
 }
@@ -279,7 +281,9 @@ impl HumanGates {
                         }
                         let key = format!("gates.{name}");
                         let value = gate_value(value, &key)?;
-                        if name == POLICY_CHANGE && value != GateValue::Person {
+                        if [POLICY_CHANGE, INSTRUCTION_APPROVAL].contains(&name.as_str())
+                            && value != GateValue::Person
+                        {
                             return Err(fix(&key, "person, the only value of this fixed gate,"));
                         }
                         gates.gates.push((name.clone(), value));
@@ -550,7 +554,9 @@ pub const WHY_PERSON_HEADING: &str = "Why a person decides";
 /// ownership-only: `ownership-change` without `trust-root-change`.
 pub fn why_person(signals: &[crate::SignalId]) -> Option<String> {
     use crate::SignalId;
-    if !signals.contains(&SignalId::OwnershipChange) || signals.contains(&SignalId::TrustRootChange)
+    if !signals.contains(&SignalId::OwnershipChange)
+        || signals.contains(&SignalId::TrustRootChange)
+        || signals.contains(&SignalId::InstructionChange)
     {
         return None;
     }
@@ -772,7 +778,8 @@ pub fn effective(repository: Option<&HumanGates>, organisation: Option<&HumanGat
     let gates = gate_names()
         .into_iter()
         .map(|gate| {
-            let (value, source) = if gate == POLICY_CHANGE {
+            let (value, source) = if [POLICY_CHANGE, INSTRUCTION_APPROVAL].contains(&gate.as_str())
+            {
                 (GateValue::Person, Origin::Fixed)
             } else if let Some(value) = repository.and_then(|g| g.gate(&gate)) {
                 (value, Origin::Repository)
@@ -895,7 +902,7 @@ impl Effective {
             .find(|row| row.gate == gate)
             .map_or(GateValue::Person, |row| row.value);
         if let Some(level) = level
-            && gate != POLICY_CHANGE
+            && ![POLICY_CHANGE, INSTRUCTION_APPROVAL].contains(&gate)
             && preset(level, gate) > value
         {
             value = value.max(GateValue::Grant.min(cap(self.max, gate)));
@@ -943,7 +950,8 @@ impl Effective {
 
     /// Whether the rules settle `gate` for a change to `changed`, without a grant.
     pub fn by_policy(&self, gate: &str, changed: &[String]) -> bool {
-        gate != POLICY_CHANGE && self.value(gate, changed) == GateValue::Policy
+        ![POLICY_CHANGE, INSTRUCTION_APPROVAL].contains(&gate)
+            && self.value(gate, changed) == GateValue::Policy
     }
 
     /// Who settles `gate` for a change to `changed` without a person. `grant` is the run's
@@ -954,7 +962,7 @@ impl Effective {
         changed: &[String],
         grant: Option<&crate::grants::Grant>,
     ) -> Option<Settles> {
-        if gate == POLICY_CHANGE {
+        if [POLICY_CHANGE, INSTRUCTION_APPROVAL].contains(&gate) {
             return None;
         }
         let level = grant.and_then(|grant| grant.personal_level);
@@ -1380,10 +1388,15 @@ mod tests {
         let all: Vec<&str> = names
             .iter()
             .map(String::as_str)
-            .filter(|g| *g != POLICY_CHANGE)
+            .filter(|g| ![POLICY_CHANGE, INSTRUCTION_APPROVAL].contains(g))
             .collect();
         let all = grant(&all, None);
         assert_eq!(table.settles(POLICY_CHANGE, &[], Some(&all)), None);
+        assert_eq!(table.settles(INSTRUCTION_APPROVAL, &[], Some(&all)), None);
+        assert_eq!(
+            table.value_under(INSTRUCTION_APPROVAL, &[], Some(Level::Autonomous)),
+            GateValue::Person
+        );
         assert_eq!(table.settles("trustRoot", &[], Some(&all)), None);
         assert_eq!(table.settles("questions", &[], None), Some(Settles::Rules));
     }

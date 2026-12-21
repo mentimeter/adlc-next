@@ -1276,6 +1276,8 @@ The starting list of signals:
 | `wide-change` | `premortem`, `review` with reviewer `spec-diff` |
 | `removal` | `plan`, `build` and `removal-check` |
 | `trust-root-change` | `second-opinion`, `plan-approval` |
+| `instruction-change` | `plan-approval`, without a second opinion. See "Instruction documents" below |
+| `team-rule-change` | `review`, to record a review eval for an additive `REVIEW.md` change |
 | `ownership-change` | `plan-approval`. A CODEOWNERS-only trust-root change: see "Ownership-only changes" below |
 | `unclear-request` | `questions`, `plan-approval` |
 | `dependency-change` | `advisory-check`. The run keeps the `minimal` path: no `plan`, `build` or `test-first` |
@@ -1284,6 +1286,7 @@ The starting list of signals:
 | `existing-test-change` | `review` with reviewer `tests`. The run keeps the `minimal` path: `review` runs after `static-checks` |
 | `outside-dependency` | Reviewer `tests` when review runs. No steps |
 | `lint-ignore` | `review` with reviewers `correctness` and `security` |
+| `test-lint-ignore` | `review` with reviewer `tests`. The run keeps the `minimal` path |
 | `gate-policy-change` | `plan-approval`. Only with a `humanGates` section (§12) |
 | `test-setup-change` | `review` with reviewer `tests` |
 
@@ -1321,6 +1324,8 @@ Rules for the request scan:
     blank line. When the line ends with `:`, a blank line before its list does not end the part;
   - in the other lines, each sentence that holds `out of scope`. A sentence ends at `.`, `!` or `?` before a space, or
     at the end of the line.
+- A CODEOWNERS mention alone raises no `ownership-change`. The request scan looks for a change word in the same
+  sentence. A configured trust-root path still raises its signal.
 - The judge still reads the whole request.
 - The diff check after the build still raises the signal when the build changes a path that the scan leaves out.
 
@@ -1368,7 +1373,7 @@ General rules:
 - An unreadable base or base config can refuse `base-config-unreadable` at `plan` and `questions`.
 - During a run, a signal can be added, never dropped. The one exception is a planner retraction (see "Retracting a
   judgment signal" below).
-- A plan approval covers `trust-root-change`, `ownership-change`, `sensitive-code` and `gate-policy-change` only when
+- A plan approval covers `trust-root-change`, `instruction-change`, `ownership-change`, `sensitive-code` and `gate-policy-change` only when
   its statement records them (§9.3).
 - When the run has such a signal that the latest passing plan approval does not record, the core reopens
   `plan-approval` as the next step. This happens, for example, when the build writes a trust-root path.
@@ -1666,7 +1671,7 @@ scope holds more than 2,000 files or 16 MiB. The vectors in
 `conformance/vectors/signals/rules.jsonl` with `scopeFiles` or `scopeUnreadable` pin these results.
 
 Diff rules check added lines for `fetch(`, `WebSocket`, `EventSource`, `localStorage`, `reqwest` and `redis`, at
-identifier boundaries. They do not check paths or removed lines.
+identifier boundaries. They skip pack test files and test support files. They do not check removed lines.
 
 #### `removal`
 
@@ -1700,7 +1705,8 @@ A definition is a line that starts with `fn`, `function`, `def`, `class`, `struc
 
 #### `lint-ignore`
 
-A diff raises `lint-ignore` when it adds a line that turns off a check. The reviewers then audit each added ignore.
+A diff raises `lint-ignore` when it adds a line that turns off a check. When the marker is in a pack test file, it
+raises `test-lint-ignore` instead. Both signals can appear in the same diff. The reviewers audit each added ignore.
 
 - A marker is an `adlc-lint-ignore` comment (§11.3) or a comment that turns off another tool's check.
 - [lint-ignore.json](../crates/adlc-signals/lint-ignore.json) lists the markers.
@@ -1753,8 +1759,9 @@ Other rules:
 - Any other edit, a rename, a binary file, or a mode or symlink change follows the normal rules.
 - Code in the same diff still raises `behavior-change`.
 - The request judgment asks whether the request changes behavior, or only docs, formatting, copy, styling, tests or
-  dependency versions. A request to bump, pin or override a dependency version is a dependency version change. The
-  other kinds are in "Paths that change no behavior" below.
+  dependency versions. A change to text that a model reads, such as prompts, system messages or tool descriptions,
+  changes behavior. A request to bump, pin or override a dependency version is a dependency version change. The other
+  kinds are in "Paths that change no behavior" below.
 
 #### `advisory-check`
 
@@ -1883,7 +1890,7 @@ Cargo settings:
 Test runner settings:
 
 - A test runner config file raises the signal on every change. Its name starts with `vitest.config.`,
-  `vitest.workspace.` or `jest.config.`.
+  `vitest.workspace.`, `jest.config.`, `playwright.config.` or `cypress.config.`.
 - A `package.json` raises the signal when the value of `scripts`, `jest` or `vitest` changes. The rule compares
   values, not text.
 
@@ -1991,7 +1998,9 @@ Stories:
 Test support files:
 
 - A **test support file** is code that only tests run, such as a mock. The `testSupport` globs of a built-in pack
-  match it. The TypeScript pack sets `**/__mocks__/**`, `**/__fixtures__/**` and `**/setupTests.*`.
+  match it. The TypeScript pack sets `**/__mocks__/**`, `**/__fixtures__/**`, `**/setupTests.*`, `**/e2e/**` and
+  `**/__snapshots__/**`. A test runner config under `e2e/` is not test support unless a more specific support glob
+  matches it.
 
 Listed paths:
 
@@ -2017,7 +2026,8 @@ Test files:
 Ignore lists:
 
 - An ignore list is a modified file that the `ignoreLists` globs of a built-in pack match (§11.1). The TypeScript pack
-  sets `.prettierignore`, `.eslintignore`, `.stylelintignore`, `.markdownlintignore` and `.oxlintignore`, in any folder.
+  sets `.prettierignore`, `.eslintignore`, `.stylelintignore`, `.markdownlintignore`, `.oxlintignore` and `.gitignore`,
+  in any folder.
 - A modified file that the `ignorePatternConfigs` globs match is an ignore list when both sides parse as JSON objects,
   and they are equal without their top-level `ignorePatterns` lists. The TypeScript pack sets `.oxfmtrc.json`,
   `.oxlintrc.json` and `.eslintrc.json`. Any other change raises the signal.
@@ -2047,7 +2057,8 @@ Translation files:
 
 The judge:
 
-- The diff judgment asks whether the changes alter behavior rather than only copy, formatting or styling.
+- The diff judgment asks whether the changes alter behavior rather than only copy, formatting or styling. A change to
+  text that a model reads, such as prompts, system messages or tool descriptions, changes behavior.
 - Styling is CSS classes or values, such as colors, sizes, spacing and layering. A class that hides, shows or disables
   an element alters behavior.
 - A new feature flag entry that no changed code reads, and an added or edited literal property value of an existing
@@ -2129,9 +2140,11 @@ The vectors in `conformance/vectors/signals/` are the exact rules for the four i
 
 The run-data exemption:
 
-- Rules ignore only `.adlc/changes/<one segment>/<file>`, where `<file>` ends in `.json` or `.md`, with no deeper
-  nesting.
-- Other files there follow the normal rules.
+- Rules ignore `.adlc/changes/<one segment>/<file>`, where `<file>` ends in `.json` or `.md`, with no deeper
+  nesting. Other files there follow the normal rules.
+- Rules also ignore `.adlc/tickets/**`, `.adlc/ticket-archive/**`, `.adlc/manifest.d/**`, `.adlc/manifest.jsonl`
+  and `.omo/evidence/**`. These paths must use exact spelling and contain no empty, `.` or `..` segments, or
+  backslashes. A path below those folders that matches another built-in trust root is not exempt.
 - Files whose names match `AGENTS.md`, `AGENT.md`, `CLAUDE.md` or `GEMINI.md` are agent instructions, not exempt run
   data. The match uses the case-insensitive matching below.
 - The exemption matches only the exact spelling `.adlc/changes/`. It does not fold case or Windows names. Other
@@ -2142,7 +2155,7 @@ Built-in trust roots are `.github/workflows/**`, `.github/actions/**`, `.gitlab-
 `.buildkite/**`, `azure-pipelines.yml`, `Jenkinsfile`, `.adlc/**`, `CODEOWNERS`, `.github/CODEOWNERS`,
 `docs/CODEOWNERS`, `.gitlab/CODEOWNERS`, `**/action.yml`, `**/action.yaml`, `**/Jenkinsfile`, `.gitlab/ci/**`,
 `**/install*.sh`, `**/install*.ps1`, `**/AGENTS.md`, `**/AGENT.md`, `**/CLAUDE.md`, `**/GEMINI.md`, `**/REVIEW.md`,
-`.claude/**`, `.cursor/**`, `.cursorrules`, `.windsurfrules`, `.windsurf/rules/**`, `.clinerules/**`, `.codex/**`,
+`**/SKILL.md`, `skills-lock.json`, `.agents/**`, `.claude/**`, `.cursor/**`, `.cursorrules`, `.windsurfrules`, `.windsurf/rules/**`, `.clinerules/**`, `.codex/**`,
 `.opencode/**`, `opencode.json`, `opencode.jsonc`, `.mcp.json`, `.gemini/**`, `.github/copilot-instructions.md`,
 `.github/instructions/**`, `.github/agents/**`, `.github/prompts/**`, `.husky/**`, `.githooks/**`,
 `.pre-commit-config.yaml`, `lefthook.yml`, `lefthook.yaml`, `.lefthook.yml`, `.lefthook.yaml`, `**/.gitattributes`,
@@ -2170,6 +2183,23 @@ Matching rules for trust roots:
 - Deleted and renamed-away roots still raise the signal.
 - Repository settings cannot remove a built-in root. The exemption for living specs below is built in the same way: no
   setting adds it, removes it or widens it.
+
+#### Instruction documents
+
+Instruction documents are `AGENTS.md`, `AGENT.md`, `CLAUDE.md`, `GEMINI.md`, `REVIEW.md` and `SKILL.md` in any
+folder, and Markdown files under `.agents/`. An added or edited instruction document raises `instruction-change` in
+place of `trust-root-change` only when it adds lines without changing or removing any existing line.
+
+- The added lines must pass the fixed deny rules in [`instructions.rs`](../crates/adlc-signals/src/rules/instructions.rs).
+  They reject attempts to skip checks or override instructions, pipes to a shell, and references to bypass flags,
+  `LEFTHOOK=0`, `adlc-bypass`, `ADLC_*`, `.adlc/` or `skills-lock`.
+- A mode change, rename, link, binary or unreadable file keeps `trust-root-change`. So does a path that another
+  built-in root or repository setting protects.
+- The request, spec and scope scans keep their path rules. They can raise `trust-root-change` before the diff exists.
+- `instruction-change` adds a person's `plan-approval`, not `second-opinion`. It is not deep by itself. A late signal
+  reopens approval when the last approval did not record it.
+- An additive `REVIEW.md` change also raises `team-rule-change`. That signal adds review to record the review eval that
+  team rule changes need (§11.2).
 
 #### Living specs
 
@@ -2212,6 +2242,10 @@ code. A change to them alone is an **ownership-only** change. It raises `ownersh
 - A person still approves the plan, through the human gate `ownershipChange` (§12). A team can loosen that gate.
 - `second-opinion` does not run for `ownership-change`.
 - The size is `deep`, as for `trust-root-change`. The express lane never approves it.
+
+An additive CODEOWNERS diff raises no `ownership-change` when each added pattern matches a file added by the same diff,
+and no file at the run base. The core checks the full base path list. It keeps `ownership-change` when that list is
+unavailable, a line is removed or changed, or the pattern or path cannot be checked safely.
 
 These rules fail closed. A CODEOWNERS path raises `trust-root-change`, not `ownership-change`, when any of these hold:
 
@@ -3401,6 +3435,10 @@ the change").
 - When the copied run did not pass, `start` adds a notice. It names the command, how long it took, the failed
   targets and at most ten failed tests, or that the run stopped at its time limit. It tells the agent to tell the
   owner before build work.
+- The notice also names the source and scope of the evidence:
+  - the source: `doctor --run-base-tests` on this machine, and the commit that the record ran on;
+  - the scope: a whole run of the test command, or a run of the test command for a change to the `paths` only. A
+    scoped notice says that the record does not show whether other tests fail on the base.
 - The `build` handover of "A test outside the change fails" reads the run folder's copy. Without one, it reads the
   shared record when that record ran on the run base's commit, such as one recorded after `start`. It says one of
   these:
@@ -4634,9 +4672,18 @@ the selected command:
 The first word of each line is a package name. The tested dependents are the names in both listings, other than the
 package itself. They follow the package in name order.
 
+A test of any tested package can also run a program that the same `cargo test` builds from the mutated code. So when
+the package or one of its tested dependents builds a program, the mutant runs the selected command, which runs every
+tested package. The signs of a program are the same as in "Rust changes" (§11.1, "Related test selection"), with one
+difference:
+
+- A package whose folder the tested packages listing does not show inside the repository counts as one without a
+  program. Then fewer tests run, which can only add survivors, never a false kill.
+
 The mutant runs the selected command in these cases:
 
 - The package and its tested dependents are all the tested packages. The related command would run the same tests.
+- The package or one of its tested dependents builds a program.
 - Either listing fails or reaches 8 MiB.
 - A line's first word is not a plain package name.
 - A listing does not name the package.
@@ -4705,7 +4752,7 @@ order:
 | ``the package manager has no `exec` form that runs in the script's folder`` | For example `yarn --cwd <dir> test` or `npm --prefix <dir> test`. |
 | ``the pack does not allow the `exec` form of the package manager`` | The `exec` words are not one of the pack's `mutation.relatedPrefixes`. |
 | `the one-off reply has no run base to check the package script` | The one-off mutation reply runs a script. |
-| `the package listings name no smaller set of tests than the selected command` | A Rust listing fails, or the related command would run every tested package. |
+| `the package listings name no smaller set of tests than the selected command` | A Rust listing fails, the related command would run every tested package, or a package of the related command builds a program. |
 | `the related command builds other features than the selected command` | A same-build check fails. |
 | `the related baseline did not pass or found no test` | The related baseline fails or finds no test. |
 | `no time was left for the related baseline` | The deadline came before the related baseline. |
@@ -8021,10 +8068,13 @@ The [reopen vectors](../conformance/vectors/feedback/reopen.jsonl) pin the item 
 
 #### Set up a repository: `adlc-next init`
 
-`adlc-next init [--learn-ci [--unsigned]] [--verify-ci]` adds the missing repository test, signing and model settings (§12). It
-reads them from the root manifests and the git identity.
+`adlc-next init [--learn-ci [--unsigned]] [--verify-ci] [--apply-proposals]` adds missing repository settings (§12).
+It reads the root manifests and git identity. It also proposes signal settings and the `storybook` pack.
 
-- It reports the packs it detects. No configuration key selects packs.
+- It reports the packs it detects.
+- Without `--apply-proposals`, it shows the proposals without applying them. After review, the owner can run
+  `init --apply-proposals` to apply the available proposals. Init detects them again on that run, so review any changes
+  to the source files and tracked paths before applying.
 - Outside a git working tree, it refuses `no-repo` and names the next action.
 - Any other argument is a usage error.
 - With `--learn-ci`, it also adds the learn job workflow. With `--unsigned` as well, the workflow has no signing job.
@@ -8100,6 +8150,14 @@ voids the approval. So `.adlc/changes/` must stay out of each formatter.
 [`formatter-ignore.jsonl`](../conformance/vectors/planning/formatter-ignore.jsonl) holds the cases.
 
 #### Check the setup: `adlc-next doctor`
+
+[`doctor`](../crates/adlc-core/src/doctor.rs) reads the working repository config for these optional notes. It skips a
+note when it cannot read the setting:
+
+- When `.adlc/critical-routes.json` or `.adlc/critical-routes.md` exists and `signals.sensitive-code.paths` is empty,
+  it names the files and asks the owner to review the routes.
+- When `.storybook/` exists and the `storybook` pack is off, it names the missing pack and its required build command.
+- These notes do not fail doctor.
 
 `adlc-next doctor` checks these prerequisites: the git signing configuration and GitHub
 access. It never shows a key, a token or the authentication output. Each prerequisite prints one of two lines:
@@ -10088,6 +10146,18 @@ For a merged branch, step 1 uses the commit from the merge check (§9.3, "A stal
 It does not fetch again or move the local ref. A hand-off from a linked worktree still uses the main checkout's folder
 name for step 3.
 
+**The configuration at the base.** A new worktree has the `.adlc/config.json` of its base commit, not the one in the
+session checkout. So, for new work, the core compares the two files after step 1:
+
+- The session checkout has no `.adlc/config.json`, or the core cannot read it: no notice.
+- The base has a file with the same JSON value: no notice. Spaces and key order do not count.
+- Otherwise, the hand-off text and the OpenChamber move text tell the agent to tell the owner that the file in the
+  session checkout differs from the one at origin's default branch. They name the fix: commit and push the file, or
+  merge it into origin's default branch first, then send the request again.
+
+The notice never stops the hand-off. `start_on_default_branch_hands_off_new_work_before_clean_check` in
+[`worktree.rs`](../crates/adlc-core/tests/it/worktree.rs) pins it.
+
 Worktree writes run the person's git, so the repository's own checkout hooks run. When a step fails, the request
 starts here and the text names the failure.
 
@@ -10133,6 +10203,7 @@ it, OpenChamber creates the worktree, and the core creates no managed worktree:
 
 - **New work.** The core takes the lock and fetches origin's default branch, as in step 1 of the hand-off of new work.
   The move starts from `origin/<default>`. No file is carried; uncommitted changes stay in the session checkout.
+  The move text has the configuration notice of "Hand-off of new work".
   For a merged branch, the move uses the checked commit when `origin/<default>` still points to an older commit.
   If a move fails and there is a request, the agent calls `start` here with the same request and
   `params.worktreeMoveFailed: true`. On origin's default branch in the main checkout, with `reuse` or `new`, a checkout
@@ -14177,9 +14248,9 @@ Who reads it:
 
 | Reader | What it gets |
 |---|---|
-| The start judge (§5) | The request, then the context under a line that marks it as the agent's text and as data, not instructions. Then the named issue's `issue.md` (§7.2, "Reading a named issue") under a line that marks it as issue text and as data, not instructions. |
+| The start judge (§5) | The request, then the context under a line that marks it as the agent's text and as data, not instructions. Then the named issue's `issue.md` (§7.2, "Reading a named issue") under a line that marks it as issue text and as data, not instructions. A retroactive start also adds the quoted branch context below. |
 | The rule without a judge (§5, "A Done-when list without a judge") | The same text. A Done-when list in the context settles `unclear-request` as clear. |
-| The planner, at `plan` and `questions` | A brief line that names `context.md` beside `request.txt`, as data, not instructions. |
+| The planner, at `plan` and `questions` | A brief line that names `context.md` beside `request.txt`, as data, not instructions. A retroactive brief also names `intent.txt` as quoted data. |
 | The intent question `D1`, on a retroactive start with no request | The first paragraph of the context, as the agent reports it (§7.2, "Intent question"). |
 
 The planner brief also says what to do with a decision that the context lists with the owner's answer:
@@ -14690,7 +14761,16 @@ Then the core applies the five-word rule:
 
 This is a text heuristic, not proof of intent. The owner still approves Intent.
 
-The run's `intent.txt` holds the capped pull request text and eligible messages.
+At `start`, the core also reads the first 50 commit messages in `B..H`, oldest first. Outside eval mode, it looks for
+one open pull request with the same origin repository and branch, even when the local head is not pushed. A failed host
+read or no single match leaves out the pull request text. The host read has a 30-second limit and a 1 MiB response limit.
+
+The core writes the pull request title and body, when found, and the commit messages to `intent.txt`. It includes
+merge, bot and fixup messages. The start judge reads the quoted file as data, not instructions, with the request. The
+planner brief names the file as quoted data, not instructions.
+
+The first `done` still reads the owner and intent. It appends the capped pull request text and eligible messages when
+they differ from the start read, up to the file's size limit. The planner can read the same start context as the judge.
 
 - The text is scrubbed, every line is quoted, and the file is at most 16 KiB.
 - It contains only data that the branch's authors wrote, never the owner's request.
@@ -25061,6 +25141,11 @@ A change that no test reaches in this way keeps the plan as it was. The added co
     test of the file that did not run or did not pass, the check refuses.
   - For a Cargo command that the pack built for one test file of test-first, and that only that command lists, the
     output must hold `test <name> ... ok` for each test of that file. Otherwise the check refuses.
+  - A package command of "Rust changes" that the core selected in this step proves a test file of test-first that only
+    that command lists. The file must be in a test target that Cargo finds by its name: the target file, or a module of
+    `tests/<target>/main.rs`. The output must hold one `Running <target file>` line, with the path from the package
+    folder, and `test <name> ... ok` for each test of the file before the next `Running` or `Doc-tests` line. Otherwise
+    the file stays unproven.
 - Each other test file of test-first that a command lists, and that no proof covers, is unproven ("Tests of
   test-first that the core did not prove"). The statement names it and the commands.
 - The `test-scope` evidence of the statement names each command with its listed paths (§9, "Test scope evidence").
@@ -26717,22 +26802,24 @@ warning (§7.1), not a refusal. Runs of the current repository still appear.
 
 #### `init`
 
-`init` owns only the top-level keys `test`, `signing`, `models` and `packs`.
+`init` fills missing `test`, `signing`, `models` and `packs` settings. It can also propose repository signal settings.
 
-- It keeps a present key and never changes it.
-- It never writes gate, policy, static checks, review or signals.
+- It keeps present test, signing and model settings. It keeps present pack and signal settings unless the owner applies
+  a proposal with `--apply-proposals`.
+- It never writes gate, policy, static checks or review settings.
 - It edits the root `.gitignore` only for the run-document lines of §7.1.
 - It edits `.prettierignore` only to add `.adlc/changes/` (§7.1, "Formatters and run documents").
 - With `--learn-ci`, it creates `.github/workflows/adlc-learn.yml` when the file is missing (§7.1). With `--unsigned`
   as well, the file has no signing job and holds the unsigned mark. It never changes a present file, and it refuses
   a `.github` or `workflows` folder that is a symlink.
 - With `--verify-ci`, it creates `.github/workflows/adlc-verify.yml` the same way (§7.1).
-- It appends missing sections as text. It preserves the bytes, order, indentation and line endings of existing
-  members.
+- It appends missing sections as text. It preserves the bytes, order, indentation and line endings of unrelated
+  members. An applied proposal changes only the members it names.
 - A second run with nothing to add performs no write.
 - It never stages or commits. The owner reviews and commits `.adlc/config.json` before a run.
 
-Before it writes, `init` validates the kept and merged owned settings. It refuses these without changing them:
+Before it writes, `init` validates the kept and merged settings that it owns, and the repository signal settings. It
+refuses these without changing them:
 
 - invalid JSON;
 - a non-object;
@@ -26758,6 +26845,22 @@ Before it writes, `init` validates the kept and merged owned settings. It refuse
 - `packs` gets `use` with the recommended set of rule packs (§11.2). `init` reports it as `rule packs`.
 - When `init` adds `test` and finds CI checks that run the tests on each pull request, `test` also gets
   `broadTests: "ci"` and `ciChecks` (§11.1, "Detect broad tests in CI").
+
+[`init`](../crates/adlc-core/src/init.rs) proposes settings from repository files. It applies them only with
+`--apply-proposals`:
+
+- It reads `.adlc/critical-routes.json`, or `.adlc/critical-routes.md` when the JSON file is absent. The Markdown file
+  needs the `<!-- adlc-or-bypass:routes -->` marker and one `json` fenced block after it. The object has `version: 1`
+  and a `critical` list of routes with `id`, `level`, `globs`, `tokens` and `why`.
+- It proposes valid path globs from routes whose `level` is `always` for `signals.sensitive-code.paths`. It keeps the
+  existing paths and removes duplicates. It reports the counts of skipped `content` routes, tokens and invalid globs.
+  An unreadable or invalid routes file produces a warning, not a proposal.
+- It proposes tracked flag registry and analytics helper files for `signals.behavior-change.judgePaths`. It excludes
+  test and fixture folders and adds at most 20 candidates per run. It keeps the existing paths.
+- A `.storybook/` folder proposes the `storybook` pack. When the root `package.json` has a `build-storybook` script,
+  applying the proposal adds the pack and the package manager's build command. Otherwise the owner must set the build
+  command and enable the pack manually.
+- Init does not propose `signals.behavior-change.nonProduction` paths.
 
 #### Repository `test` settings
 
@@ -26931,6 +27034,8 @@ branch after `done` (§9.1, "The run branch at done").
 - Patterns use the path globs.
 - Listed paths only add. Built-in trust roots cannot be removed.
 - The core uses both the config at the run's base and the config of the working tree.
+- `init` can propose sensitive paths from critical routes and judge paths from tracked files. The owner reviews and
+  applies these proposals as described in §12, [`init`](#init).
 
 `signals` may also hold `"wide-change": {"lines": 500, "files": 20, "modules": 3}`. Each value is optional. Each is
 an integer from 1 to 100000. The lowest of the base, working and built-in values applies.
@@ -27013,19 +27118,20 @@ The human gates, in the order of the table, with the value of each level preset:
 | `planApproval.existing-test-change` | None: `existing-test-change` asks for no plan approval. The key stays valid so older files parse | `person` | `person` | `grant` |
 | `waiverNotBuilt` | A waiver of a step that this version lacks | `person` | `person` | `grant` |
 | `planApproval.trust-root-change` | Plan approval for `trust-root-change` | `person` | `person` | `person` |
+| `planApproval.instruction-change` | Plan approval for `instruction-change` | `person` | `person` | `person` |
 | `ownershipChange` | Plan approval for `ownership-change`, a change to CODEOWNERS files only | `person` | `person` | `person` |
 | `trustRoot` | Decisions after the plan in a run that changes the trust root | `person` | `person` | `person` |
 | `waiver` | A waiver of a step that could run | `person` | `person` | `person` |
 | `reviewDecision` | Accepting or restarting a review. No policy decision uses it | `person` | `person` | `person` |
 | `policyChange` | A change to the policy itself (`gate-policy-change`) | `person` | `person` | `person` |
 
-The first three rows are the low-risk human gates. The next four are the risky ones. The last six are the floor.
+The first three rows are the low-risk human gates. The next four are the risky ones. The last seven are the floor.
 
 The gate name `refreeze` is obsolete. `gates.refreeze` and the grant scope `refreeze` still parse, and they change
 nothing. `doctor` names `gates.refreeze` as obsolete, as it does `promptRefreeze` (`OBSOLETE_GATES` in
 [`gates.rs`](../crates/adlc-signals/src/gates.rs)).
 
-- Every floor gate except `policyChange` is adjustable. `planApproval.trust-root-change` and `ownershipChange` are
+- Every floor gate except `policyChange` and `planApproval.instruction-change` is adjustable. `planApproval.trust-root-change` and `ownershipChange` are
   two of them. Each is `person` by default, and a team can name it in `gates`.
 - A named floor gate can reach `grant`, and only under `max` `autonomous`. It never reaches `policy`, with one
   exception: `ownershipChange`.
@@ -27035,14 +27141,14 @@ nothing. `doctor` names `gates.refreeze` as obsolete, as it does `promptRefreeze
 - A level is a preset. A team opts a human gate in by name in `gates`. That value replaces the preset.
 - `max` caps the value that each human gate can reach:
 
-  | `max` | Low-risk | Risky | Floor, except `policyChange` | `policyChange` |
+  | `max` | Low-risk | Risky | Adjustable floor | Fixed floor |
   |---|---|---|---|---|
   | `strict` | `person` | `person` | `person` | `person` |
   | `standard` | `policy` | `person` | `person` | `person` |
   | `autonomous` | `policy` | `grant` | `grant`; `policy` for `ownershipChange` | `person` |
 
 - A named value above the cap of the same section's `max` refuses. Without `max`, the cap is that of `autonomous`.
-- `policyChange` is fixed. It accepts only `person`.
+- `policyChange` and `planApproval.instruction-change` are fixed. They accept only `person`.
 - `level` above `max` in the same section refuses.
 - Unknown keys, unknown human gate names and invalid values refuse `config`. The refusal names the key and its fix.
 

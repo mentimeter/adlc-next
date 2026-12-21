@@ -1,4 +1,6 @@
-Find missing or ineffective tests of the changed behavior. Check the spec and base review rules. Cite the affected changed source path and new-side line.
+Find missing or ineffective tests of the changed behavior. Check the spec and base review rules. Cite the affected changed path and new-side line.
+
+Audit each entry in `lint.ignores` and report a reason that does not hold or a suppression that hides a real defect.
 
 - Flag a test that needs a tool CI does not install and does not skip when it is missing outside CI. Also flag a test that skips when a required tool is missing in CI, or a filter or matcher that accepts an edge value it should reject, such as a bare `--`, an empty string or a lone `-`.
 - Flag a new test that only checks the wording of docs or copy, such as a Markdown file. It repeats the text and proves no behavior.

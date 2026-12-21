@@ -81,6 +81,12 @@ pub fn rules_reply(v: &Value) -> Value {
             .flatten()
             .filter_map(|path| path.as_str().map(String::from))
             .collect(),
+        base_paths: v["basePaths"].as_array().and_then(|paths| {
+            paths
+                .iter()
+                .map(|path| path.as_str().map(String::from))
+                .collect()
+        }),
     };
     let request = v["request"].as_str().unwrap_or("");
     let mut outcome = match v["phase"].as_str() {
@@ -198,7 +204,20 @@ pub fn rules_reply(v: &Value) -> Value {
             v["harnessReply"].as_str(),
         ));
         signals.merge_chain(strings(&v["chainSignals"]));
-        return json!({"id":v["id"],"signals":signals,"judgeAsked":outcome.undecided.iter().map(|u|u.id.as_str()).collect::<Vec<_>>(),"judgeModel":null,"judgeCalls":0});
+        let (packet, _) = judge::packet(&outcome.undecided, request, &diff);
+        let data: Value = serde_json::from_str(packet.split_once('\n').unwrap().1).unwrap();
+        let questions: serde_json::Map<String, Value> = data["undecided"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| {
+                (
+                    item["signal"].as_str().unwrap().to_string(),
+                    item["question"].clone(),
+                )
+            })
+            .collect();
+        return json!({"id":v["id"],"signals":signals,"judgeAsked":outcome.undecided.iter().map(|u|u.id.as_str()).collect::<Vec<_>>(),"judgeQuestions":questions,"judgeModel":null,"judgeCalls":0});
     }
     let judged = judge::ask(
         &provider,

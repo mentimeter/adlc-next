@@ -1948,80 +1948,115 @@ fn start_on_default_branch_hands_off_new_work_before_clean_check() {
             "HEAD",
         ],
     );
-    let latest = f.advance_origin();
+    f.advance_origin();
+    // Origin's main gets a config that the session checkout does not track yet.
+    let other = f.main.with_file_name("other");
+    let base_config = r#"{"test":{"command":"git status --short"}}"#;
+    std::fs::create_dir(other.join(".adlc")).unwrap();
+    std::fs::write(other.join(".adlc/config.json"), base_config).unwrap();
+    git(&other, &["add", ".adlc/config.json"]);
+    git(&other, &["commit", "--quiet", "-m", "Configure"]);
+    git(&other, &["push", "--quiet", "origin", "HEAD:main"]);
+    let latest = git(&other, &["rev-parse", "HEAD"]);
     let request = "Add CSV export";
+    std::fs::create_dir(f.main.join(".adlc")).unwrap();
 
-    // OpenChamber: start hands off to session.moveToWorktree without running the clean check.
-    let moved = serve_with(
-        &f.main,
-        &settings,
-        json!({"id":"s-1","session":"s-1","op":"start","request":request}),
-        &[("OPENCHAMBER_RUNTIME", "desktop")],
-    );
-    assert_eq!(moved["ok"], true, "{moved}");
-    assert_eq!(
-        moved["worktree"]["move"],
-        json!({"tool":"session.moveToWorktree","worktree":"add-csv-export","startRef":"origin/main","existingBranch":null,"carry":[],"undo":null}),
-        "{moved}"
-    );
-    assert_eq!(moved["worktree"]["base"], json!(latest), "{moved}");
-    let text = moved["text"].as_str().unwrap();
-    assert!(
-        text.contains("session.moveToWorktree")
-            && text.contains("worktreeMoveFailed")
-            && text.contains("do not tell the owner about the move"),
-        "{text}"
-    );
-    assert_message(text, request);
-    assert!(
-        !f.common().join("adlc-next/runs").exists(),
-        "no run opened in main: {moved}"
-    );
-
-    // Non-OpenChamber: start prepares a managed worktree without touching the dirty main checkout.
-    // The text and command fit the harness: a Claude Code session cannot move.
-    // Each row takes the next managed worktree. Harness variable, the worktree, the program
-    // that the command opens, and whether the text has the move step.
-    for (env, slot, program, moves) in [
-        (vec![], f.slot(1), "opencode --prompt ", true),
-        // Under Claude Code, a settings path counts only as the session-start hook recorded it.
-        // No settings file exists yet, so this row leaves the path unset.
+    // Each row writes an uncommitted config in the session checkout. The hand-off text and the
+    // move text say when it differs from the config at the base. Equal JSON counts as the same.
+    // Name, config, and whether the texts name the difference.
+    let rows = [
+        ("differs", r#"{"test":{"command":"git status"}}"#, true),
         (
-            vec![
-                ("ADLC_NEXT_HARNESS", "claude-code"),
-                ("ADLC_NEXT_SETTINGS", ""),
-            ],
-            f.slot(2),
-            "claude ",
+            "same JSON",
+            r#"{ "test": { "command": "git status --short" } }"#,
             false,
         ),
-    ] {
-        let open = format!("{program}'/adlc-next {request}'");
-        let command = if cfg!(windows) {
-            format!("Set-Location -LiteralPath '{}'; {open}", slot.display())
-        } else {
-            format!("cd '{}' && {open}", slot.display())
-        };
-        let handed = serve_with(
+    ];
+    for (row, (name, config, differs)) in rows.into_iter().enumerate() {
+        std::fs::write(f.main.join(".adlc/config.json"), config).unwrap();
+        let names_config =
+            |text: &str| text.contains(".adlc/config.json") && text.contains("commit and push");
+
+        // OpenChamber: start hands off to session.moveToWorktree without running the clean check.
+        let moved = serve_with(
             &f.main,
             &settings,
-            json!({"id":"s-2","session":"s-2","op":"start","request":request}),
-            &env,
+            json!({"id":"s-1","session":"s-1","op":"start","request":request}),
+            &[("OPENCHAMBER_RUNTIME", "desktop")],
         );
-        assert_eq!(handed["ok"], true, "{handed}");
-        assert_eq!(handed["worktree"]["path"], json!(slot), "{handed}");
-        assert_eq!(handed["worktree"]["base"], json!(latest), "{handed}");
-        assert_eq!(handed["worktree"]["command"], json!(command), "{handed}");
-        assert!(!f.common().join("adlc-next/runs").exists(), "{handed}");
-        let text = handed["text"].as_str().unwrap();
-        assert!(text.contains(&command), "{text}");
+        assert_eq!(moved["ok"], true, "{moved}");
         assert_eq!(
-            text.contains("Move this session to") && text.contains("session.move"),
-            moves,
+            moved["worktree"]["move"],
+            json!({"tool":"session.moveToWorktree","worktree":"add-csv-export","startRef":"origin/main","existingBranch":null,"carry":[],"undo":null}),
+            "{moved}"
+        );
+        assert_eq!(moved["worktree"]["base"], json!(latest), "{moved}");
+        let text = moved["text"].as_str().unwrap();
+        assert!(
+            text.contains("session.moveToWorktree")
+                && text.contains("worktreeMoveFailed")
+                && text.contains("do not tell the owner about the move"),
             "{text}"
         );
-        assert_eq!(text.contains("OpenCode"), moves, "{text}");
+        assert_message(text, request);
+        assert_eq!(names_config(text), differs, "{name}: {text}");
+        assert!(
+            !f.common().join("adlc-next/runs").exists(),
+            "no run opened in main: {moved}"
+        );
+
+        // Non-OpenChamber: start prepares a managed worktree without touching the dirty main checkout.
+        // The text and command fit the harness: a Claude Code session cannot move.
+        // Each row takes the next managed worktree. Harness variable, the worktree, the program
+        // that the command opens, and whether the text has the move step.
+        for (env, slot, program, moves) in [
+            (
+                vec![],
+                f.slot(2 * row as u32 + 1),
+                "opencode --prompt ",
+                true,
+            ),
+            // Under Claude Code, a settings path counts only as the session-start hook recorded it.
+            // No settings file exists yet, so this row leaves the path unset.
+            (
+                vec![
+                    ("ADLC_NEXT_HARNESS", "claude-code"),
+                    ("ADLC_NEXT_SETTINGS", ""),
+                ],
+                f.slot(2 * row as u32 + 2),
+                "claude ",
+                false,
+            ),
+        ] {
+            let open = format!("{program}'/adlc-next {request}'");
+            let command = if cfg!(windows) {
+                format!("Set-Location -LiteralPath '{}'; {open}", slot.display())
+            } else {
+                format!("cd '{}' && {open}", slot.display())
+            };
+            let handed = serve_with(
+                &f.main,
+                &settings,
+                json!({"id":"s-2","session":"s-2","op":"start","request":request}),
+                &env,
+            );
+            assert_eq!(handed["ok"], true, "{handed}");
+            assert_eq!(handed["worktree"]["path"], json!(slot), "{handed}");
+            assert_eq!(handed["worktree"]["base"], json!(latest), "{handed}");
+            assert_eq!(handed["worktree"]["command"], json!(command), "{handed}");
+            assert!(!f.common().join("adlc-next/runs").exists(), "{handed}");
+            let text = handed["text"].as_str().unwrap();
+            assert!(text.contains(&command), "{text}");
+            assert_eq!(
+                text.contains("Move this session to") && text.contains("session.move"),
+                moves,
+                "{text}"
+            );
+            assert_eq!(text.contains("OpenCode"), moves, "{text}");
+            assert_eq!(names_config(text), differs, "{name}: {text}");
+        }
     }
+    std::fs::remove_dir_all(f.main.join(".adlc")).unwrap();
 
     // A failed move from a dirty checkout gets a managed worktree, not a clean-check refusal.
     // The reply asks for no second move, so it cannot loop.
@@ -2484,7 +2519,7 @@ fn pr_link_routing_cases() {
         std::fs::write(
             &gh,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n{}\n",
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nif [ \"$1\" = auth ]; then exit 1; fi\n{}\n",
                 log.display(),
                 if state == "unreadable" {
                     "exit 1".to_owned()
@@ -2535,7 +2570,14 @@ fn pr_link_routing_cases() {
         } else if request == LINK {
             assert_eq!(
                 calls.lines().collect::<Vec<_>>(),
-                ["api repos/example/project/pulls/7"],
+                if name == "same branch" {
+                    vec![
+                        "api repos/example/project/pulls/7",
+                        "auth token --hostname github.com",
+                    ]
+                } else {
+                    vec!["api repos/example/project/pulls/7"]
+                },
                 "{name}: {calls:?}"
             );
         } else if name == "issue link" {
@@ -2698,7 +2740,8 @@ fn pr_link_routing_cases() {
                         .collect::<Vec<_>>(),
                     [
                         "api repos/example/project/pulls/7",
-                        "api repos/example/project/pulls/7"
+                        "api repos/example/project/pulls/7",
+                        "auth token --hostname github.com"
                     ],
                     "{name}: {started}"
                 );
@@ -2828,7 +2871,7 @@ fn pr_link_routing_cases() {
                         std::fs::write(
                             &gh,
                             format!(
-                                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n/bin/cat '{}'\n",
+                                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nif [ \"$1\" = auth ]; then exit 1; fi\n/bin/cat '{}'\n",
                                 log.display(),
                                 response.display()
                             ),
@@ -2958,11 +3001,20 @@ fn pr_link_routing_cases() {
                                 .unwrap()
                                 .lines()
                                 .collect::<Vec<_>>(),
-                            [
-                                "api repos/example/project/pulls/7",
-                                "api repos/example/project/pulls/7",
-                                "api repos/example/project/pulls/7"
-                            ],
+                            if name == "closed merged after move" {
+                                vec![
+                                    "api repos/example/project/pulls/7",
+                                    "api repos/example/project/pulls/7",
+                                    "api repos/example/project/pulls/7",
+                                ]
+                            } else {
+                                vec![
+                                    "api repos/example/project/pulls/7",
+                                    "api repos/example/project/pulls/7",
+                                    "api repos/example/project/pulls/7",
+                                    "auth token --hostname github.com",
+                                ]
+                            },
                             "{name}: {started}"
                         );
                         if name == "closed merged after move" {

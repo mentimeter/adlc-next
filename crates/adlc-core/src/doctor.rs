@@ -438,6 +438,39 @@ pub fn external_pack_lines(top: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Notes about repository inputs that are not yet covered by the working config.
+fn setup_hint_lines(top: &Path) -> Vec<String> {
+    let config = match adlc_paths::config::read_regular_to_string(&top.join(".adlc/config.json")) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(_) => return Vec::new(),
+    };
+    let mut lines = Vec::new();
+    let routes: Vec<_> = [".adlc/critical-routes.json", ".adlc/critical-routes.md"]
+        .into_iter()
+        .filter(|path| top.join(path).is_file())
+        .collect();
+    if !routes.is_empty()
+        && adlc_paths::config::patterns_at(
+            config.as_deref(),
+            &["signals", "sensitive-code", "paths"],
+        )
+        .is_ok_and(|paths| paths.is_empty())
+    {
+        lines.push(format!(
+            "sensitive-code: note: doctor found {}, but signals.sensitive-code.paths is empty. Review the routes and add the sensitive path globs to .adlc/config.json.",
+            routes.join(", ")
+        ));
+    }
+    if top.join(".storybook").is_dir()
+        && adlc_packs::rule_packs::parse(config.as_deref())
+            .is_ok_and(|choice| choice.storybook.is_none())
+    {
+        lines.push("storybook: note: .storybook/ exists, but the storybook pack is off. To check stories, add storybook to packs.use and set packs.storybook.build in .adlc/config.json.".into());
+    }
+    lines
+}
+
 fn static_check_lines(top: &Path, dry_run: bool) -> Result<Vec<String>, adlc_packs::PackError> {
     use adlc_packs::static_commands::{Fallback, Resolver, Source};
     let detected = crate::init::detected_pack_ids(top, Path::is_file);
@@ -1862,6 +1895,9 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
             )?,
         }
         for line in crate::formatter_ignore::doctor_lines(&repo.top) {
+            writeln!(out, "{line}")?;
+        }
+        for line in setup_hint_lines(&repo.top) {
             writeln!(out, "{line}")?;
         }
         if let Some(probe) = &publication {

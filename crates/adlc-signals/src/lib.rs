@@ -43,6 +43,8 @@ pub enum SignalId {
     BehaviorChange,
     SensitiveCode,
     TrustRootChange,
+    InstructionChange,
+    TeamRuleChange,
     OwnershipChange,
     UnclearRequest,
     Retroactive,
@@ -51,15 +53,18 @@ pub enum SignalId {
     DependencyChange,
     WideChange,
     LintIgnore,
+    TestLintIgnore,
     GatePolicyChange,
     Removal,
     TestSetupChange,
 }
 impl SignalId {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 17] = [
         Self::BehaviorChange,
         Self::SensitiveCode,
         Self::TrustRootChange,
+        Self::InstructionChange,
+        Self::TeamRuleChange,
         Self::OwnershipChange,
         Self::UnclearRequest,
         Self::Retroactive,
@@ -68,6 +73,7 @@ impl SignalId {
         Self::DependencyChange,
         Self::WideChange,
         Self::LintIgnore,
+        Self::TestLintIgnore,
         Self::GatePolicyChange,
         Self::Removal,
         Self::TestSetupChange,
@@ -77,6 +83,8 @@ impl SignalId {
             Self::BehaviorChange => "behavior-change",
             Self::SensitiveCode => "sensitive-code",
             Self::TrustRootChange => "trust-root-change",
+            Self::InstructionChange => "instruction-change",
+            Self::TeamRuleChange => "team-rule-change",
             Self::OwnershipChange => "ownership-change",
             Self::UnclearRequest => "unclear-request",
             Self::Retroactive => "retroactive",
@@ -85,6 +93,7 @@ impl SignalId {
             Self::DependencyChange => "dependency-change",
             Self::WideChange => "wide-change",
             Self::LintIgnore => "lint-ignore",
+            Self::TestLintIgnore => "test-lint-ignore",
             Self::GatePolicyChange => "gate-policy-change",
             Self::Removal => "removal",
             Self::TestSetupChange => "test-setup-change",
@@ -466,6 +475,8 @@ pub struct Diff {
     pub base_links: Vec<(String, String)>,
     /// The paths that base `REVIEW.md` files import, directly or not.
     pub base_rule_imports: Vec<String>,
+    /// Every path tracked at the base, or `None` when the tree was not read in full.
+    pub base_paths: Option<Vec<String>>,
 }
 #[derive(Debug, Clone)]
 pub struct Undecided {

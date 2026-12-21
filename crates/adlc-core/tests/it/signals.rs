@@ -4026,7 +4026,9 @@ fn escalated_minimal_build_is_followed_by_static_checks_on_the_final_snapshot() 
             "staticChecks": {
                 "typescript/typecheck":"node static-check.cjs",
                 "typescript/security-lint":"git --version"
-            }
+            },
+            // This run checks the mutation step after static checks, so mutation is on.
+            "mutation": {"mode":"on"}
         })
         .to_string(),
     )

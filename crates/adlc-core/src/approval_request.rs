@@ -397,6 +397,7 @@ const LISTED_PLANNED: usize = 3;
 fn plain_kind(id: SignalId) -> (&'static str, &'static str) {
     match id {
         SignalId::TrustRootChange => ("a trust-root path", "trust-root paths"),
+        SignalId::InstructionChange => ("an instruction document", "instruction documents"),
         SignalId::OwnershipChange => ("a CODEOWNERS file", "CODEOWNERS files"),
         SignalId::SensitiveCode => ("a sensitive-code path", "sensitive-code paths"),
         SignalId::GatePolicyChange => (
@@ -453,6 +454,7 @@ fn plain_reason(id: SignalId) -> &'static str {
         SignalId::TrustRootChange => {
             "Files that steer agents and the gate, such as those under `.adlc/`, need a person again."
         }
+        SignalId::InstructionChange => "An instruction document needs a person again.",
         SignalId::SensitiveCode => "Code that guards access or secrets needs a person again.",
         SignalId::OwnershipChange => {
             "A CODEOWNERS file decides who must review changes, so it needs a person again."
