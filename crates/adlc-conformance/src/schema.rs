@@ -215,6 +215,8 @@ pub const SPECS: &[Spec] = &[
                     "questions-shown-again",
                     "eval-answered",
                     "planner-running",
+                    "planner-and-description",
+                    "planner-description-and-own-call",
                 ]),
             ),
             req("expect", Ty::Obj),
@@ -236,6 +238,9 @@ pub const SPECS: &[Spec] = &[
                     opt("silentWake", Ty::Bool),
                     // The ids that the packet says the owner already has. Absent means none.
                     opt("shown", Ty::StrList),
+                    // The scenarios that add core questions only: the question ids that one
+                    // answer call with `answers`, sent as the packet says, records.
+                    opt("records", Ty::StrList),
                 ],
                 "expect",
             )?;
@@ -251,6 +256,13 @@ pub const SPECS: &[Spec] = &[
             }
             if (v["scenario"] == "planner-running") != expect.get("silentWake").is_some() {
                 return Err("silentWake is for planner-running only".into());
+            }
+            let adds_core_questions = matches!(
+                v["scenario"].as_str(),
+                Some("planner-and-description" | "planner-description-and-own-call")
+            );
+            if adds_core_questions != expect.get("records").is_some() {
+                return Err("records is for the scenarios that add core questions only".into());
             }
             Ok(())
         },

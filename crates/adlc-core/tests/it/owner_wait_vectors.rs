@@ -1,7 +1,7 @@
 //! Runs `conformance/vectors/planning/owner-wait.jsonl`: a packet that waits
 //! for the owner has no planner dispatch and ends with the core's one-line next
 //! step, an eval answer names the policy, and a wake while the planner runs
-//! gets a quiet packet.
+//! gets a quiet packet. Following the packet's text records every answer of one reply.
 use crate::planning_hygiene_vectors;
 use crate::support;
 
@@ -16,8 +16,9 @@ fn ask(engine: &Engine, op: &str) -> Value {
 }
 
 /// Plans with one planner question and returns the reply to the second
-/// `done`, after the plan files are committed, and the reply to a `next` after it.
-fn plan_with_a_question(label: &str, eval: bool) -> (Value, Value) {
+/// `done`, after the plan files are committed, the reply to a `next` after it, and
+/// the engine and repository to go on with.
+fn plan_with_a_question(label: &str, eval: bool) -> (Value, Value, Engine, Scratch) {
     let repo = support::scratch_repo(label);
     let mut _folder: Option<Scratch> = None;
     // The owner answers planner questions before the plan approval.
@@ -73,7 +74,7 @@ fn plan_with_a_question(label: &str, eval: bool) -> (Value, Value) {
         1,
     );
     assert_eq!(reply["instruction"], again, "{next}");
-    (reply, next)
+    (reply, next, engine, repo)
 }
 
 fn check(case: &Case, reply: &Value) {
@@ -121,7 +122,7 @@ fn check(case: &Case, reply: &Value) {
 
 #[test]
 fn planner_questions_wait_for_the_owner_without_a_dispatch() {
-    let (reply, next) = plan_with_a_question("owner-wait-questions", false);
+    let (reply, next, ..) = plan_with_a_question("owner-wait-questions", false);
     assert_eq!(reply["questions"][0]["id"], "D1", "{reply}");
     check(
         &planning_hygiene_vectors::case(FILE, "planner-questions"),
@@ -132,12 +133,85 @@ fn planner_questions_wait_for_the_owner_without_a_dispatch() {
         &planning_hygiene_vectors::case(FILE, "questions-shown-again"),
         &next,
     );
+    // The core asks its own questions with the planner questions.
+    for scenario in [
+        "planner-and-description",
+        "planner-description-and-own-call",
+    ] {
+        follow_the_packet(scenario);
+    }
+}
+
+/// The core's questions that the vector scenario adds to the planner's `D1`. `pr-description`
+/// shows when the branch had a pull request before the run.
+fn core_questions(scenario: &str) -> Value {
+    let description = json!({
+        "id":"pr-description","text":"Pull request 7 had a description before this run. Keep it as written, or let the run update it?",
+        "options":["update","keep"],"recommended":"update","reason":"The run writes a description that matches the change."
+    });
+    let mcp = json!({
+        "id":"mcp-0123abcd-012345","text":"The planner cannot read https://example.test/issue/1: this session has no MCP server for its host.",
+        "options":["retry","stop"]
+    });
+    match scenario {
+        "planner-and-description" => json!([description]),
+        "planner-description-and-own-call" => json!([description, mcp]),
+        other => panic!("no core questions for {other}"),
+    }
+}
+
+/// The owner answers every question of the packet in one reply. The agent follows the
+/// packet's text: one answer call with `answers`, without each question that the packet
+/// sends to its own call.
+fn follow_the_packet(scenario: &str) {
+    let case = planning_hygiene_vectors::case(FILE, scenario);
+    let (reply, _, engine, repo) = plan_with_a_question(&format!("owner-wait-{scenario}"), false);
+    let run = reply["run"].as_str().unwrap();
+    let path = repo.join(format!(".git/adlc-next/runs/{run}/state.json"));
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let questions = state["questions"].as_array_mut().unwrap();
+    questions.extend(core_questions(scenario).as_array().unwrap().iter().cloned());
+    std::fs::write(&path, state.to_string()).unwrap();
+    let packet = ask(&engine, "next");
+    check(&case, &packet);
+    let instruction = packet["instruction"].as_str().unwrap();
+    let own_call = instruction
+        .split(". ")
+        .find(|sentence| sentence.contains("in its own answer call"))
+        .unwrap_or("");
+    let answers: Vec<Value> = packet["questions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|q| !own_call.contains(&format!("`{}`", q["id"].as_str().unwrap())))
+        .map(
+            |q| json!({"question":q["id"],"text":q["recommended"],"reply":"yes, as you recommend"}),
+        )
+        .collect();
+    let answered = support::handle(
+        &engine,
+        &json!({"op":"answer","session":"owner-wait","answers":answers}),
+    );
+    assert_eq!(answered["ok"], true, "{}: {answered}", case.at());
+    let state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let recorded: Vec<&Value> = state["answers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| &a["question"])
+        .collect();
+    let expected: Vec<&Value> = case.get("expect")["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .collect();
+    assert_eq!(recorded, expected, "{}: {state}", case.at());
 }
 
 #[test]
 fn eval_answers_name_the_policy_and_dispatch_the_planner() {
     let case = planning_hygiene_vectors::case(FILE, "eval-answered");
-    let (reply, _) = plan_with_a_question("owner-wait-eval", true);
+    let (reply, ..) = plan_with_a_question("owner-wait-eval", true);
     assert!(reply["questions"].is_null(), "{reply}");
     check(&case, &reply);
 }

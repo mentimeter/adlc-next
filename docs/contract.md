@@ -13843,9 +13843,13 @@ Before the owner approves the plan, a late `answer <id> <text>` replaces an away
 
 #### Several answers in one call
 
-The owner can answer several planner questions in one form or one chat reply. The agent sends all of them in one
-`answer` call, with `answers`: a list of `{question, text, reply}` entries.
+The owner can answer several questions in one form or one chat reply. The agent sends all of them in one `answer`
+call, with `answers`: a list of `{question, text, reply}` entries.
 
+- `answers` takes a planner question (`D<n>`) and the core's `pr-description`. Their answers change only the run state,
+  which a refused call puts back.
+- Every other core question, such as `test-command`, goes in its own `answer` call. Its answer can change files or
+  settings that the core cannot put back.
 - Each entry follows the rules of a single `answer` (see "Reading an answer"). `text` and `reply` are strings, and at
   least one of them is present.
 - The core records all the answers, or none. The reply is the packet after the last answer.
@@ -13853,15 +13857,18 @@ The owner can answer several planner questions in one form or one chat reply. Th
 - The core refuses the whole call and records nothing when:
   - `answers` is not a non-empty list of such entries (`bad-request`);
   - an entry names a question twice (`bad-request`);
-  - an entry names a question that is not a planner question (`bad-request`);
+  - an entry names a question that `answers` does not take (`bad-request`). The refusal names that question and asks
+    for its own `answer` call;
   - an entry names a question that has an away answer or a recommended answer (`bad-request`). The agent sends that
     answer in its own `answer` call, because a replaced answer changes the sealed ticket files;
   - an entry names a question that is not open (`unknown-question`);
   - an entry names a question asked by the agent (`bad-request`);
   - one answer is refused by its own rules. The refusal keeps its code and names the question. The run record keeps
     the refused reply, as for a single `answer`;
-  - an answer other than the last ends the run (`bad-request`). This is a guard only: no planner answer ends a run.
-- The `questions` instruction asks the agent to send all answers from one form or reply in one call.
+  - an answer other than the last ends the run (`bad-request`). This is a guard only: no answer that `answers` takes
+    ends a run.
+- The `questions` instruction asks the agent to send all answers from one form or reply in one call. When an open
+  question goes in its own call, the instruction names its id and says so.
 
 #### Reading an answer
 
