@@ -21,7 +21,7 @@ fn doctor_static_checks_explain_script_override_and_default_without_running() {
     git(&["init", "-q"]);
     write(
         "package.json",
-        r#"{"scripts":{"typecheck:affected":"node does-not-exist.mjs"}}"#,
+        r#"{"scripts":{"typecheck:affected":"node does-not-exist.mjs","typecheck":"node plain.mjs"}}"#,
     );
     write("pnpm-lock.yaml", "");
     assert!(lines()[0].ends_with("(pack default)"));
@@ -53,7 +53,15 @@ fn doctor_static_checks_explain_script_override_and_default_without_running() {
     std::fs::remove_file(top.join(".npmrc")).unwrap();
     write(
         "package.json",
-        r#"{"scripts":{"typecheck:affected":"node other.mjs"}}"#,
+        r#"{"scripts":{"typecheck:affected":"node other.mjs","typecheck":"node plain.mjs"}}"#,
+    );
+    assert_eq!(
+        lines()[0],
+        "static-check typescript/typecheck: pnpm run typecheck (package.json script typecheck)"
+    );
+    write(
+        "package.json",
+        r#"{"scripts":{"typecheck:affected":"node other.mjs","typecheck":"node other.mjs"}}"#,
     );
     assert!(lines()[0].ends_with("(pack default)"));
     std::fs::create_dir(top.join(".adlc")).unwrap();

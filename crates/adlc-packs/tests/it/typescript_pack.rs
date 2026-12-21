@@ -494,6 +494,87 @@ fn scoped_script_pins_manager_fields_and_root_files() {
 }
 
 #[test]
+fn type_check_scripts_are_picked_in_preference_order() {
+    use adlc_packs::static_commands::{Resolver, Source};
+    let check = manifest::builtin()
+        .unwrap()
+        .iter()
+        .find(|p| p.id == "typescript")
+        .unwrap()
+        .static_checks
+        .iter()
+        .find(|check| check.id == "typecheck")
+        .unwrap()
+        .clone();
+    let shipped = check.command.as_str();
+    let both = json!({"typecheck:affected":"node scoped.mjs","typecheck":"node plain.mjs"});
+    // (case, scripts at the run base, scripts in the working tree, command, selected script)
+    let cases = [
+        (
+            "only typecheck",
+            json!({"typecheck":"node plain.mjs"}),
+            json!({"typecheck":"node plain.mjs"}),
+            "pnpm run typecheck",
+            Some("typecheck"),
+        ),
+        (
+            "both scripts",
+            both.clone(),
+            both.clone(),
+            "pnpm run typecheck:affected",
+            Some("typecheck:affected"),
+        ),
+        ("neither script", json!({}), json!({}), shipped, None),
+        (
+            "changed typecheck",
+            json!({"typecheck":"node plain.mjs"}),
+            json!({"typecheck":"node changed.mjs"}),
+            shipped,
+            None,
+        ),
+        (
+            "changed typecheck:affected",
+            both.clone(),
+            json!({"typecheck:affected":"node changed.mjs","typecheck":"node plain.mjs"}),
+            "pnpm run typecheck",
+            Some("typecheck"),
+        ),
+        (
+            "added typecheck",
+            json!({}),
+            json!({"typecheck":"node plain.mjs"}),
+            shipped,
+            None,
+        ),
+    ];
+    for (case, base, working, command, script) in cases {
+        let s = Scenario::new("script-order", false, "node --version", json!({}));
+        std::fs::write(s.top.join("pnpm-lock.yaml"), "# Base lock\n").unwrap();
+        let set_scripts = |scripts: &serde_json::Value| {
+            let file = s.top.join("package.json");
+            let mut package: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            package["scripts"] = scripts.clone();
+            std::fs::write(file, package.to_string()).unwrap();
+        };
+        set_scripts(&base);
+        record_script_base(&s);
+        set_scripts(&working);
+        let base = adlc_packs::changes::base(&s.state).unwrap();
+        let overrides = Default::default();
+        let resolver = Resolver::new(&s.top, &base, &overrides);
+        let resolved = resolver.resolve("typescript/typecheck", &check);
+        assert_eq!(resolved.command, command, "{case}");
+        let source = match resolved.source {
+            Source::Script(name) => Some(name),
+            Source::Pack => None,
+            Source::Config => panic!("{case}: no override is set"),
+        };
+        assert_eq!(source, script, "{case}");
+    }
+}
+
+#[test]
 fn scoped_script_loses_to_config_override() {
     if !support::needs_node("scoped_script_loses_to_config_override", false) {
         return;

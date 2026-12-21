@@ -70,7 +70,8 @@ fn at_test_first_with_models(
         }
         if scoped && file == "package.json" {
             let mut package: Value = serde_json::from_str(&contents).unwrap();
-            package["scripts"] = json!({"typecheck:affected":"node scoped.mjs"});
+            package["scripts"] =
+                json!({"typecheck:affected":"node scoped.mjs","typecheck":"node plain.mjs"});
             contents = package.to_string();
         }
         calls.push(Call::write(file, contents));
@@ -165,6 +166,8 @@ fn at_test_first_with_models(
 const RED_TEST: &str = "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { shippingFee } from '../src/shipping.ts';\ntest('freight at 30', () => assert.equal(shippingFee(30, false), 9900));\n";
 const TYPE_ERROR: &str = "\nconst bad: number = 'x';\n";
 const SCOPED_CHECK: &str = "Static checks: typescript/typecheck runs `npm run typecheck:affected` (package.json script typecheck:affected).";
+const PLAIN_CHECK: &str =
+    "Static checks: typescript/typecheck runs `npm run typecheck` (package.json script typecheck).";
 const DISPATCH_DESCRIPTION: &str = " Pass dispatch.title as the subagent tool's description.";
 const PACK_FALLBACK: &str = "Static checks: typescript/typecheck falls back to `node node_modules/typescript/bin/tsc --noEmit`";
 
@@ -225,9 +228,16 @@ fn scoped_script_is_in_three_step_packets() {
         "{first}"
     );
     let package = std::fs::read_to_string(model.repo.join("package.json")).unwrap();
+    let changed = package.replace("node scoped.mjs", "node changed.mjs");
+    model.replay(vec![Call::write("package.json", changed.clone())]);
+    let plain = model.one(Call::send("next"));
+    assert!(
+        packet_instruction(&plain).ends_with(&format!("{PLAIN_CHECK}{DISPATCH_DESCRIPTION}")),
+        "{plain}"
+    );
     model.replay(vec![Call::write(
         "package.json",
-        package.replace("node scoped.mjs", "node changed.mjs"),
+        changed.replace("node plain.mjs", "node changed.mjs"),
     )]);
     let fallback = model.one(Call::send("next"));
     let instruction = packet_instruction(&fallback);

@@ -24517,7 +24517,7 @@ The manifest:
   "testFocusSkipMarkers": [".only", ".skip", ".fixme", ".skipIf", ".runIf", "xit", "fit", "xtest", "xdescribe", "fdescribe"],
   "test": { "command": null, "results": null, "runners": { "prefixes": […], "forms": […] } },
   "staticChecks": [
-    { "id": "typecheck", "command": "node node_modules/typescript/bin/tsc --noEmit", "scripts": ["typecheck:affected"], "besideTests": true, "coversSyntaxCheck": true },
+    { "id": "typecheck", "command": "node node_modules/typescript/bin/tsc --noEmit", "scripts": ["typecheck:affected", "typecheck"], "besideTests": true, "coversSyntaxCheck": true },
     { "id": "security-lint", "lint": "lint.json", "testFirst": {} }
   ],
   "syntaxCheck": "…",
@@ -26348,8 +26348,8 @@ sentence names each selected script, config override or script fallback, with it
 - The sentence covers only checks from built-in packs that own a changed file that still exists.
 - When every such check uses its default without a script fallback, the core leaves the instruction unchanged.
 
-Only the `typecheck` check of the TypeScript pack has a script preference. The `security-lint` check stays in the
-core unless a repository overrides it explicitly.
+Only the `typecheck` check of the TypeScript pack has a script preference: `typecheck:affected`, then `typecheck`.
+The `security-lint` check stays in the core unless a repository overrides it explicitly.
 
 A script is only as safe as the files it reads. These include nested package scripts, other tool configs and
 lifecycle hooks. Reviewers can inspect tracked changes to those files in the diff.

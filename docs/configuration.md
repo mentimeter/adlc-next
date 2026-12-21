@@ -115,8 +115,8 @@ Each language pack has default type-check and lint commands. You can replace one
 { "staticChecks": { "typescript/typecheck": "pnpm run typecheck:affected" } }
 ```
 
-In a TypeScript monorepo, a root `package.json` script named `typecheck:affected` is used automatically,
-when its text matches the run's base commit. An explicit `staticChecks` entry wins.
+In a TypeScript repository, a root `package.json` script named `typecheck:affected` or `typecheck` is used
+automatically, in that order, when its text matches the run's base commit. An explicit `staticChecks` entry wins.
 
 ### Repository checks
 
