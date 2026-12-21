@@ -151,6 +151,15 @@ pub fn decide(title: &str, body: &str, commits: &[Commit]) -> Intent {
 }
 
 pub fn file(title: &str, body: &str, commits: &[Commit]) -> String {
+    quoted_file(title, body, commits, false)
+}
+
+/// The judge sees all messages, including merge, bot and fixup commits.
+pub(crate) fn start_file(title: &str, body: &str, commits: &[Commit]) -> String {
+    quoted_file(title, body, commits, true)
+}
+
+fn quoted_file(title: &str, body: &str, commits: &[Commit], all: bool) -> String {
     let known = adlc_evidence::known_from_env();
     let known: Vec<&str> = known.iter().map(String::as_str).collect();
     let mut result = String::new();
@@ -160,7 +169,7 @@ pub fn file(title: &str, body: &str, commits: &[Commit]) -> String {
             commits
                 .iter()
                 .take(50)
-                .filter(|c| eligible(c))
+                .filter(|c| all || eligible(c))
                 .map(|c| cap(&c.message, 600)),
         )
     {

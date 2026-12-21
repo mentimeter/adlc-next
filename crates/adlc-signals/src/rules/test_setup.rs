@@ -6,7 +6,13 @@ use serde_json::Value;
 /// A Cargo config file is one of these names inside a `.cargo` folder, at any level.
 const CARGO_CONFIGS: &[&str] = &["config.toml", "config"];
 /// A test runner config file has a name that starts with one of these.
-const RUNNER_CONFIGS: &[&str] = &["vitest.config.", "vitest.workspace.", "jest.config."];
+const RUNNER_CONFIGS: &[&str] = &[
+    "vitest.config.",
+    "vitest.workspace.",
+    "jest.config.",
+    "playwright.config.",
+    "cypress.config.",
+];
 /// The `package.json` keys that hold the test runner's settings and the scripts.
 const PACKAGE_KEYS: &[&str] = &["scripts", "jest", "vitest"];
 /// Cargo target tables whose `test` and `harness` keys decide whether the target's tests run.
@@ -28,10 +34,7 @@ pub(super) fn reason(diff: &Diff, file: &FileChange) -> Option<String> {
         if in_cargo_folder && CARGO_CONFIGS.contains(&name.as_str()) {
             return Some(format!("{path} is a Cargo config file."));
         }
-        if RUNNER_CONFIGS
-            .iter()
-            .any(|prefix| name.len() > prefix.len() && name.starts_with(prefix))
-        {
+        if runner_config(path) {
             return Some(format!("{path} is a test runner config file."));
         }
         if name == "cargo.toml" && manifest_changed(file, cargo_view) {
@@ -55,6 +58,26 @@ pub(super) fn reason(diff: &Diff, file: &FileChange) -> Option<String> {
 /// The folder and the file name of a path. A root file has the folder `""`.
 fn split(path: &str) -> (&str, &str) {
     path.rsplit_once('/').unwrap_or(("", path))
+}
+
+/// Whether the name is a test runner config, at any level.
+pub(super) fn runner_config(path: &str) -> bool {
+    let name = split(path).1.to_ascii_lowercase();
+    RUNNER_CONFIGS
+        .iter()
+        .any(|prefix| name.len() > prefix.len() && name.starts_with(prefix))
+}
+
+/// Whether the path can hold settings that decide which tests run.
+pub(super) fn config_path(path: &str) -> bool {
+    let (folder, name) = split(path);
+    runner_config(path)
+        || name.eq_ignore_ascii_case("package.json")
+        || name.eq_ignore_ascii_case("cargo.toml")
+        || (split(folder).1.eq_ignore_ascii_case(".cargo")
+            && CARGO_CONFIGS
+                .iter()
+                .any(|config| name.eq_ignore_ascii_case(config)))
 }
 
 /// The part of a manifest that the rule compares. `None` when the text cannot be read.
@@ -533,6 +556,7 @@ mod tests {
             files,
             base_links: vec![],
             base_rule_imports: vec![],
+            base_paths: None,
         };
         diff.files.iter().any(|file| reason(&diff, file).is_some())
     }

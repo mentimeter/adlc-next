@@ -1577,6 +1577,7 @@ pub(crate) fn approve_eval(
 const EXPRESS_BLOCKERS: &[&str] = &[
     "sensitive-code",
     "trust-root-change",
+    "instruction-change",
     "ownership-change",
     "unclear-request",
     "retroactive",

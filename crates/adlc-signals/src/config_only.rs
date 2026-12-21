@@ -215,6 +215,7 @@ mod tests {
         let diff = Diff {
             base_links: vec![],
             base_rule_imports: vec![],
+            base_paths: None,
             files: vec![
                 file("biome.json", Status::Modified),
                 file(".adlc/changes/RUN-123/spec.md", Status::Added),

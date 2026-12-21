@@ -1144,6 +1144,54 @@ fn complete_chain_passes() {
     assert_eq!(template::digest(&template), before);
 }
 
+/// A build of a test binary that makes a template removes the templates of its older builds
+/// that no process uses. Its own processes share one template.
+#[test]
+fn template_removes_unused_builds() {
+    let scratch = Repo::empty();
+    let tmp = scratch.0.join("tmp");
+    let names = || {
+        let mut names = std::fs::read_dir(&tmp)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| cfg!(unix) || entry.file_type().unwrap().is_dir())
+            .map(|entry| entry.file_name().into_string().unwrap())
+            .collect::<Vec<_>>();
+        names.sort();
+        names
+    };
+    // A root of a helper that took no use lock, and a template of another test binary.
+    std::fs::create_dir_all(tmp.join("templates-it-0/fixture/tree")).unwrap();
+    std::fs::create_dir_all(tmp.join("templates-it-other-1/fixture")).unwrap();
+    // A build whose processes ended, and a build that a process still uses.
+    drop((
+        template::in_use(&tmp, "it", 1),
+        template::prepared_in(&tmp, "it", 1, "fixture", |_| "one".into()),
+    ));
+    let running = template::in_use(&tmp, "it", 2);
+    template::prepared_in(&tmp, "it", 2, "fixture", |_| "two".into());
+
+    let _use = template::in_use(&tmp, "it", 3);
+    let first = template::prepared_in(&tmp, "it", 3, "fixture", |tree| {
+        std::fs::write(tree.join("file"), "three").unwrap();
+        "three".into()
+    });
+    let mut kept = vec!["templates-it-2", "templates-it-3", "templates-it-other-1"];
+    if cfg!(unix) {
+        kept.extend(["templates-it-2.lock", "templates-it-3.lock"]);
+        kept.sort();
+    }
+    assert_eq!(names(), kept);
+    // A second process of the same build reads the same template.
+    let second = template::prepared_in(&tmp, "it", 3, "fixture", |_| panic!("built twice"));
+    assert_eq!((second.path, second.note), (first.path, "three".to_owned()));
+
+    drop(running);
+    template::prepared_in(&tmp, "it", 3, "other", |_| String::new());
+    kept.retain(|name| !name.starts_with("templates-it-2"));
+    assert_eq!(names(), kept);
+}
+
 /// The gate does not read the endpoint evidence of review and second-opinion. A chain from
 /// before the harness-only review route names a gateway host there, and still passes.
 #[test]

@@ -526,6 +526,9 @@ pub(crate) fn check(
     if express_signed && signals.contains(SignalId::GatePolicyChange) {
         findings.push("The express lane approved a plan that changes adlc-next configuration or policy (gate-policy-change); a person must approve the plan in a new run.".into());
     }
+    if express_signed && signals.contains(SignalId::InstructionChange) {
+        findings.push("The express lane approved a plan that changes an instruction document (instruction-change); a person must approve the plan in a new run.".into());
+    }
     let policy_approved = statements
         .iter()
         .zip(&entries)
@@ -3217,6 +3220,15 @@ mod tests {
             }]);
             set
         };
+        let test_lint = {
+            let mut set = SignalSet::default();
+            set.merge([Signal {
+                id: SignalId::TestLintIgnore,
+                from: Source::Diff,
+                reason: "A pack test adds a lint ignore.".into(),
+            }]);
+            set
+        };
         let planned =
             serde_json::json!({"steps": ["plan", "plan-approval", "build", "static-checks"]});
         for (name, signals, ticket, needs, never) in [
@@ -3244,6 +3256,13 @@ mod tests {
             (
                 "a test fix stays on the minimal path and closes with review and a certificate",
                 test_fix,
+                Value::Null,
+                &["static-checks", "review", "certificate"][..],
+                &["minimal", "plan", "build", "test-first", "mutation"][..],
+            ),
+            (
+                "a test lint ignore requires review and a certificate on the minimal path",
+                test_lint,
                 Value::Null,
                 &["static-checks", "review", "certificate"][..],
                 &["minimal", "plan", "build", "test-first", "mutation"][..],
@@ -3338,7 +3357,7 @@ mod tests {
     #[test]
     fn test_setup_change_comes_from_the_commits_alone() {
         let repo = repo::Repo::new();
-        for folder in ["src", "docs", ".cargo"] {
+        for folder in ["src", "docs", ".cargo", "tests"] {
             std::fs::create_dir_all(repo.0.join(folder)).unwrap();
         }
         repo.commit("src/lib.rs", "mod parse;\n");
@@ -3370,6 +3389,15 @@ mod tests {
             assert!(derived.steps.iter().any(|step| step == "review"), "{path}");
             assert!(derived.reviewers.iter().any(|id| id == "tests"), "{path}");
         }
+        let lint = signals_after("tests/fee.rs", "// eslint-disable-next-line no-console\n");
+        assert!(lint.contains(SignalId::TestLintIgnore), "{:?}", lint.ids());
+        assert!(!lint.contains(SignalId::LintIgnore), "{:?}", lint.ids());
+        let derived = adlc_signals::steps::derive(&lint, adlc_signals::steps::ORDER);
+        assert_eq!(derived.reviewers, ["tests"]);
+        let required = required_steps(&lint, &Value::Null, false).unwrap();
+        assert!(required.iter().any(|step| step == "review"));
+        assert!(required.iter().any(|step| step == "certificate"));
+        assert!(!required.iter().any(|step| step == "build"));
         // The module line of a file that the same change writes.
         repo::git(&repo.0, &["checkout", "--quiet", "--detach", &base]);
         repo.commit(

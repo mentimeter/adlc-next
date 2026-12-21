@@ -74,6 +74,13 @@
       }
     ]
   },
+  "repositoryChecks": [
+    {
+      "name": "verb-table",
+      "command": "cargo test --offline -p adlc-core --lib every_parser_flag_is_in_the_table_and_back",
+      "paths": ["crates/adlc-gate/src/cli.rs", "crates/adlc-models/src/call.rs"]
+    }
+  ],
   "gate": {
     "mode": "warn"
   },

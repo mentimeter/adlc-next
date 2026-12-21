@@ -1,7 +1,7 @@
 //! Run grants (contract §12, "Run grants"). A person signs a grant file with a grant key.
 //! In a run that holds a valid grant, a human gate whose value is `grant` and that the
 //! grant's scope names is settled without a person. Runs and the gate share these checks.
-use crate::gates::{Effective, POLICY_CHANGE, gate_names};
+use crate::gates::{Effective, INSTRUCTION_APPROVAL, POLICY_CHANGE, gate_names};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
@@ -141,18 +141,18 @@ impl Grant {
                 .filter(|gate| {
                     (names.iter().any(|name| name == gate)
                         || crate::gates::OBSOLETE_GATES.contains(gate))
-                        && *gate != POLICY_CHANGE
+                        && ![POLICY_CHANGE, INSTRUCTION_APPROVAL].contains(gate)
                 })
                 .ok_or_else(|| {
                     fix(
                         "scope",
-                        "a list of distinct human gate names other than policyChange",
+                        "a list of distinct human gate names other than policyChange and planApproval.instruction-change",
                     )
                 })?;
             if scope.iter().any(|known| known == gate) {
                 return Err(fix(
                     "scope",
-                    "a list of distinct human gate names other than policyChange",
+                    "a list of distinct human gate names other than policyChange and planApproval.instruction-change",
                 ));
             }
             scope.push(gate.into());

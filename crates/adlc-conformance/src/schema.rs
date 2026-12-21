@@ -3372,6 +3372,7 @@ pub const SPECS: &[Spec] = &[
             opt("files", Ty::List),
             opt("baseLinks", Ty::List),
             opt("baseRuleImports", Ty::StrList),
+            opt("basePaths", Ty::StrList),
             opt("judge", Ty::Obj),
             opt("jevListed", Ty::Bool),
             opt("judgeRoute", Ty::OneOf(&["harness", "none"])),
@@ -4219,6 +4220,7 @@ fn check_signal_rules(v: &Value) -> Result<(), String> {
         &[
             req("signals", Ty::List),
             req("judgeAsked", Ty::StrList),
+            opt("judgeQuestions", Ty::Obj),
             opt("reasonHas", Ty::Obj),
             // The whole reason of the first signal with each id.
             opt("reasonIs", Ty::Obj),
@@ -4234,6 +4236,13 @@ fn check_signal_rules(v: &Value) -> Result<(), String> {
         "expect",
     )?;
     check_signal_ids(&v["expect"]["judgeAsked"])?;
+    if let Some(questions) = v["expect"]["judgeQuestions"].as_object() {
+        for (id, question) in questions {
+            if !SIGNAL_IDS.contains(&id.as_str()) || !question.is_string() {
+                return Err("judgeQuestions needs signal ids and strings".into());
+            }
+        }
+    }
     for signal in v["expect"]["signals"].as_array().unwrap() {
         check_fields(
             signal,
@@ -4420,6 +4429,8 @@ const SIGNAL_IDS: &[&str] = &[
     "behavior-change",
     "sensitive-code",
     "trust-root-change",
+    "instruction-change",
+    "team-rule-change",
     "ownership-change",
     "unclear-request",
     "retroactive",
@@ -4428,6 +4439,7 @@ const SIGNAL_IDS: &[&str] = &[
     "dependency-change",
     "wide-change",
     "lint-ignore",
+    "test-lint-ignore",
     "gate-policy-change",
     "removal",
     "test-setup-change",

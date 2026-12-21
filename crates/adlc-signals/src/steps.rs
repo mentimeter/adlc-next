@@ -43,6 +43,7 @@ pub const BUILT: &[&str] = &[
 pub const APPROVAL_RECORDED: &[SignalId] = &[
     SignalId::SensitiveCode,
     SignalId::TrustRootChange,
+    SignalId::InstructionChange,
     SignalId::OwnershipChange,
     SignalId::GatePolicyChange,
 ];
@@ -184,6 +185,9 @@ pub fn added_by(id: SignalId) -> &'static [&'static str] {
         SignalId::BehaviorChange => &["premortem", "test-first", "mutation", "review"],
         SignalId::SensitiveCode => &["premortem", "plan-approval", "review", "second-opinion"],
         SignalId::TrustRootChange => &["plan-approval", "second-opinion"],
+        SignalId::InstructionChange => &["plan-approval"],
+        // An additive REVIEW.md change still needs the review eval of its team rules.
+        SignalId::TeamRuleChange => &["review"],
         // A CODEOWNERS-only change: a person still approves, without a second opinion (contract §5).
         SignalId::OwnershipChange => &["plan-approval"],
         SignalId::UnclearRequest => &["questions", "plan-approval"],
@@ -200,6 +204,8 @@ pub fn added_by(id: SignalId) -> &'static [&'static str] {
         SignalId::WideChange => &["premortem", "review"],
         // Adds the `correctness` and `security` reviewers, who audit each added ignore.
         SignalId::LintIgnore => &["review"],
+        // Adds the `tests` reviewer for an ignore in a pack test file.
+        SignalId::TestLintIgnore => &["review"],
         // A change to adlc-next's own configuration or policy always needs a person (contract §12).
         SignalId::GatePolicyChange => &["plan-approval"],
         // A new test must not keep removed behavior alive.
@@ -264,11 +270,13 @@ pub fn explain(
 /// these, it keeps the `minimal` path and runs them after `static-checks`, in [`ORDER`] (contract §6).
 pub const AFTER_MINIMAL: &[&str] = &["advisory-check", "review"];
 
-/// Whether signal `id` leaves the run on the `minimal` path. `review` stays after `minimal` only for
-/// `existing-test-change`: a test fix gets the `tests` reviewer without a plan (contract §5).
+/// Whether signal `id` leaves the run on the `minimal` path. Test-only signals can add a
+/// `tests` review without a plan.
 pub fn keeps_minimal(id: SignalId) -> bool {
     added_by(id).iter().all(|step| {
-        AFTER_MINIMAL.contains(step) && (*step != "review" || id == SignalId::ExistingTestChange)
+        AFTER_MINIMAL.contains(step)
+            && (*step != "review"
+                || matches!(id, SignalId::ExistingTestChange | SignalId::TestLintIgnore))
     })
 }
 

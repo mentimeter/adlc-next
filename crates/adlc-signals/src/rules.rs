@@ -2,10 +2,12 @@ use crate::*;
 use adlc_paths::glob::matches;
 
 mod dependency;
+mod instructions;
 mod links;
 mod lint_ignore;
 pub(crate) mod non_production;
 mod outside;
+mod ownership;
 mod removal;
 mod test_setup;
 mod translations;
@@ -38,6 +40,9 @@ const TRUST: &[&str] = &[
     "**/gemini.md",
     // Team rules: a change to them must not review itself (contract 11.2).
     "**/review.md",
+    "**/skill.md",
+    "skills-lock.json",
+    ".agents/**",
     ".claude/**",
     ".cursor/**",
     ".cursorrules",
@@ -71,6 +76,23 @@ const TRUST: &[&str] = &[
     "**/setup*.ps1",
 ];
 pub fn ignored(path: &str) -> bool {
+    if path == ".adlc/manifest.jsonl" {
+        return true;
+    }
+    for prefix in [
+        ".adlc/tickets/",
+        ".adlc/ticket-archive/",
+        ".adlc/manifest.d/",
+        ".omo/evidence/",
+    ] {
+        if let Some(rest) = path.strip_prefix(prefix) {
+            return !rest.contains('\\')
+                && rest
+                    .split('/')
+                    .all(|part| !part.is_empty() && part != "." && part != "..")
+                && !built_in(rest, false);
+        }
+    }
     let Some(rest) = path.strip_prefix(".adlc/changes/") else {
         return false;
     };
@@ -432,9 +454,9 @@ fn scope_entry_files<'a>(entry: &str, tracked: &'a [String]) -> Option<Vec<&'a s
 
 /// The request judgment for `behavior-change`. Each kind of change it names keeps the `minimal`
 /// path (contract §5, "Paths that change no behavior").
-const REQUEST_BEHAVIOR_QUESTION: &str = "Does the request change behavior rather than only docs, formatting, copy, styling, tests or dependency versions? Styling is CSS classes or values, such as colors, sizes, spacing and layering. A test change that skips or deletes a test changes behavior. Adding a feature flag that no code reads yet, and adding or editing a literal property value of an existing analytics call, do not change behavior. A request to bump, pin or override a dependency version only changes versions.";
+const REQUEST_BEHAVIOR_QUESTION: &str = "Does the request change behavior rather than only docs, formatting, copy, styling, tests or dependency versions? Changing text that a model reads, such as prompts, system messages or tool descriptions, changes behavior. Styling is CSS classes or values, such as colors, sizes, spacing and layering. A test change that skips or deletes a test changes behavior. Adding a feature flag that no code reads yet, and adding or editing a literal property value of an existing analytics call, do not change behavior. A request to bump, pin or override a dependency version only changes versions.";
 /// The diff judgment for `behavior-change`.
-const DIFF_BEHAVIOR_QUESTION: &str = "Do these changes alter behavior rather than only copy, formatting or styling? Styling is CSS classes or values, such as colors, sizes, spacing and layering; a class that hides, shows or disables an element alters behavior. A new feature flag entry that no changed code reads, and an added or edited literal property value of an existing analytics call, do not alter behavior. A change to an analytics schema, or a new value that code computes, does.";
+const DIFF_BEHAVIOR_QUESTION: &str = "Do these changes alter behavior rather than only copy, formatting or styling? Changing text that a model reads, such as prompts, system messages or tool descriptions, changes behavior. Styling is CSS classes or values, such as colors, sizes, spacing and layering; a class that hides, shows or disables an element alters behavior. A new feature flag entry that no changed code reads, and an added or edited literal property value of an existing analytics call, do not alter behavior. A change to an analytics schema, or a new value that code computes, does.";
 /// The request text without the parts that it puts out of scope (contract §5, "Rules for the
 /// request scan"):
 ///
@@ -517,8 +539,27 @@ pub fn in_scope_text(text: &str) -> String {
 
 pub fn request_rules(text: &str, repo: &RepoRules) -> RuleOutcome {
     let in_scope = in_scope_text(text);
+    let mut raised = Vec::new();
+    for line in in_scope.lines() {
+        let mut rest = line;
+        while !rest.is_empty() {
+            let end = rest
+                .char_indices()
+                .find(|&(at, c)| {
+                    matches!(c, '.' | '!' | '?') && rest[at + 1..].starts_with(char::is_whitespace)
+                })
+                .map_or(rest.len(), |(at, _)| at + 1);
+            let (sentence, tail) = rest.split_at(end);
+            let mut signals = text_path_signals(sentence.split_whitespace(), repo, |_| false);
+            if !ownership::request_change(sentence) {
+                signals.retain(|signal| signal.id != SignalId::OwnershipChange);
+            }
+            raised.extend(signals);
+            rest = tail;
+        }
+    }
     let mut outcome = RuleOutcome {
-        raised: text_path_signals(in_scope.split_whitespace(), repo, |_| false),
+        raised,
         undecided: vec![
             Undecided {
                 id: SignalId::BehaviorChange,
@@ -726,7 +767,10 @@ pub fn planner_signals(entries: &serde_json::Value, current: &SignalSet) -> Vec<
             let id = SignalId::parse(entry.get("id")?.as_str()?)?;
             if matches!(
                 id,
-                SignalId::Retroactive | SignalId::ExistingTestChange | SignalId::GatePolicyChange
+                SignalId::Retroactive
+                    | SignalId::ExistingTestChange
+                    | SignalId::GatePolicyChange
+                    | SignalId::TeamRuleChange
             ) {
                 return None;
             }
@@ -1083,7 +1127,13 @@ fn behavior(file: &FileChange, repo: &RepoRules) -> Behavior {
         return Behavior::Add;
     }
     let paths = || std::iter::once(file.path.as_str()).chain(file.status.renamed_from());
-    if paths().all(|path| non_production::non_production(path, repo)) {
+    // A pack test file can also match a support glob (for example, an e2e spec).
+    // Keep the test-file rules for skips, removals and renames in that case.
+    if paths().all(|path| {
+        repo.is_story(path)
+            || repo.is_listed_non_production(path)
+            || (non_production::test_support(path) && !non_production::test_file(path))
+    }) {
         return Behavior::None;
     }
     if non_production::ignore_list_only(file) {
@@ -1204,13 +1254,60 @@ pub(crate) fn generated_exempt(diff: &Diff) -> bool {
         !f.generated && !run_data
     })
 }
+/// Apply the content rule only to the new path of a provably additive instruction document.
+fn file_path_rules(file: &FileChange, path: &str, repo: &RepoRules) -> Vec<Signal> {
+    let mut signals = path_rules(path, repo, false, file.mode_changed);
+    if path == file.path
+        && instructions::only_document(path, repo, file.mode_changed)
+        && instructions::additive(file)
+    {
+        for entry in &mut signals {
+            if entry.id == SignalId::TrustRootChange {
+                *entry = signal(
+                    SignalId::InstructionChange,
+                    Source::Diff,
+                    format!("{path} adds instruction lines"),
+                );
+            }
+        }
+        if instructions::team_rule(path)
+            && signals
+                .iter()
+                .any(|entry| entry.id == SignalId::InstructionChange)
+        {
+            signals.push(signal(
+                SignalId::TeamRuleChange,
+                Source::Diff,
+                format!("{path} changes team rule text and needs a review eval"),
+            ));
+        }
+    }
+    signals
+}
+
+fn diff_file_path_rules(
+    diff: &Diff,
+    file: &FileChange,
+    path: &str,
+    repo: &RepoRules,
+) -> Vec<Signal> {
+    let mut signals = file_path_rules(file, path, repo);
+    if path == file.path
+        && signals.iter().any(|s| s.id == SignalId::OwnershipChange)
+        && ownership::only_new_paths(diff, file)
+    {
+        signals.retain(|s| s.id != SignalId::OwnershipChange);
+    }
+    signals
+}
+
 /// The changed paths whose path rules raise `id`, in diff order. A rename
 /// counts by its new and its old path.
 pub fn paths_raising(diff: &Diff, repo: &RepoRules, id: SignalId) -> Vec<String> {
     let mut paths: Vec<String> = vec![];
     for f in &diff.files {
         for path in std::iter::once(f.path.as_str()).chain(f.status.renamed_from()) {
-            if path_rules(path, repo, false, f.mode_changed)
+            if diff_file_path_rules(diff, f, path, repo)
                 .iter()
                 .any(|signal| signal.id == id)
                 && !paths.iter().any(|known| known == path)
@@ -1240,10 +1337,10 @@ pub fn diff_rules(diff: &Diff, repo: &RepoRules) -> RuleOutcome {
             continue;
         }
         if !ignored(&f.path) {
-            set.merge(path_rules(&f.path, repo, false, f.mode_changed));
+            set.merge(diff_file_path_rules(diff, f, &f.path, repo));
         }
         if let Some(path) = old_path {
-            set.merge(path_rules(path, repo, false, f.mode_changed));
+            set.merge(diff_file_path_rules(diff, f, path, repo));
         }
         if !set.contains(SignalId::TestSetupChange)
             && let Some(reason) = test_setup::reason(diff, f)
@@ -1253,14 +1350,20 @@ pub fn diff_rules(diff: &Diff, repo: &RepoRules) -> RuleOutcome {
         if generated_exempt && f.generated && !ignored(&f.path) {
             continue;
         }
-        if !set.contains(SignalId::LintIgnore)
-            && !ignored(&f.path)
+        if !ignored(&f.path)
             && !f.symlink_changed
             && let Some(new) = f.new.as_deref()
             && lint_ignore::added_marker(f.old.as_deref().unwrap_or_default(), new)
         {
+            let id = if non_production::test_file(&f.path)
+                && old_path.is_none_or(non_production::test_file)
+            {
+                SignalId::TestLintIgnore
+            } else {
+                SignalId::LintIgnore
+            };
             set.merge([signal(
-                SignalId::LintIgnore,
+                id,
                 Source::Diff,
                 format!("{} adds a comment that turns off a check.", f.path),
             )]);
@@ -1289,6 +1392,8 @@ pub fn diff_rules(diff: &Diff, repo: &RepoRules) -> RuleOutcome {
         }
         if !set.contains(SignalId::OutsideDependency)
             && !ignored(&f.path)
+            && !non_production::test_file(&f.path)
+            && !non_production::test_support(&f.path)
             && !f.symlink_changed
             && let Some(new) = f.new.as_deref()
             && outside::added_identifier(f.old.as_deref().unwrap_or_default(), new)
@@ -1305,6 +1410,15 @@ pub fn diff_rules(diff: &Diff, repo: &RepoRules) -> RuleOutcome {
             candidate.path = old_path.unwrap().into();
         }
         let mut found = behavior(&candidate, repo);
+        // Runner configs under e2e can change which tests run, even for a string-only edit.
+        if !ignored(&f.path)
+            && matches("**/e2e/**", &f.path)
+            && test_setup::config_path(&f.path)
+            && !non_production::test_support(&f.path)
+            && test_setup::reason(diff, f).is_some()
+        {
+            found = Behavior::Add;
+        }
         // A test edit that changes which tests run, such as a dropped `mod` line, still counts.
         if found == Behavior::None
             && !ignored(&f.path)

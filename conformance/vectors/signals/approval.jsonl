@@ -7,3 +7,5 @@
 {"id":"approval.late-gate-policy-change","section":"12","note":"An approval that recorded no gate-policy-change does not cover one raised later.","signals":["gate-policy-change","trust-root-change"],"approved":["trust-root-change"],"expect":{"notApproved":["gate-policy-change"]}}
 {"id":"approval.late-ownership","section":"10","issue":1046,"note":"An approval that recorded no ownership change does not cover one raised later.","signals":["behavior-change","ownership-change"],"approved":["behavior-change"],"expect":{"notApproved":["ownership-change"]}}
 {"id":"approval.ownership-then-trust-root","section":"10","issue":1046,"note":"An approval of an ownership-only plan does not cover a trust-root change raised later.","signals":["ownership-change","trust-root-change"],"approved":["ownership-change"],"expect":{"notApproved":["trust-root-change"]}}
+{"id":"approval.late-instruction","section":"10","issue":2341,"signals":["instruction-change"],"approved":[],"expect":{"notApproved":["instruction-change"]}}
+{"id":"approval.recorded-instruction","section":"10","issue":2341,"signals":["instruction-change"],"approved":["instruction-change"],"expect":{"notApproved":[]}}

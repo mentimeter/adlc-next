@@ -28,6 +28,7 @@ fn diff(files: Vec<FileChange>) -> Diff {
         files,
         base_links: vec![],
         base_rule_imports: vec![],
+        base_paths: None,
     }
 }
 

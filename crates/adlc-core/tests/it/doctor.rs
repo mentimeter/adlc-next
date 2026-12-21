@@ -1858,6 +1858,112 @@ fn doctor_shows_the_human_gate_table_only_with_a_section() {
         text.contains("human-gates: missing: ") && text.contains("unknown key humanGates.levels"),
         "{text}"
     );
+
+    // The working config and repository files determine the optional setup notes.
+    type SetupCase<'a> = (&'a [&'a str], bool, Option<&'a str>, Option<&'a str>, bool);
+    let cases: &[SetupCase<'_>] = &[
+        (&[], false, None, None, false),
+        (
+            &["json"],
+            false,
+            None,
+            Some(".adlc/critical-routes.json"),
+            false,
+        ),
+        (
+            &["md"],
+            false,
+            Some("{}"),
+            Some(".adlc/critical-routes.md"),
+            false,
+        ),
+        (
+            &["json", "md"],
+            true,
+            Some(r#"{"signals":{"sensitive-code":{"paths":[]}}}"#),
+            Some(".adlc/critical-routes.json, .adlc/critical-routes.md"),
+            true,
+        ),
+        (
+            &["json"],
+            false,
+            Some(r#"{"signals":{"sensitive-code":{"paths":["src/auth/**"]}}}"#),
+            None,
+            false,
+        ),
+        (&[], true, None, None, true),
+        (&[], true, Some(r#"{"packs":{"use":[]}}"#), None, true),
+        (
+            &[],
+            true,
+            Some(
+                r#"{"packs":{"use":["storybook"],"storybook":{"build":"npm run build-storybook"}}}"#,
+            ),
+            None,
+            false,
+        ),
+        (&["json"], true, Some("not json"), None, false),
+        (
+            &["md"],
+            false,
+            Some(r#"{"signals":{"sensitive-code":{"paths":"invalid"}}}"#),
+            None,
+            false,
+        ),
+    ];
+    for (routes, storybook, config, expected_routes, expected_storybook) in cases {
+        for ext in ["json", "md"] {
+            let path = root.join(format!(".adlc/critical-routes.{ext}"));
+            if path.exists() {
+                std::fs::remove_file(path).unwrap();
+            }
+        }
+        let storybook_dir = root.join(".storybook");
+        if storybook_dir.exists() {
+            std::fs::remove_dir_all(&storybook_dir).unwrap();
+        }
+        for ext in *routes {
+            std::fs::write(root.join(format!(".adlc/critical-routes.{ext}")), "fixture").unwrap();
+        }
+        if *storybook {
+            std::fs::create_dir(&storybook_dir).unwrap();
+        }
+        let config_file = root.join(".adlc/config.json");
+        if let Some(config) = config {
+            std::fs::write(&config_file, config).unwrap();
+        } else if config_file.exists() {
+            std::fs::remove_file(&config_file).unwrap();
+        }
+        let output = model_doctor(&root, &stub, false);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let text = String::from_utf8_lossy(&output.stdout);
+        let route_lines: Vec<_> = text
+            .lines()
+            .filter(|line| line.starts_with("sensitive-code: note:"))
+            .collect();
+        match expected_routes {
+            Some(paths) => assert_eq!(
+                route_lines,
+                [format!(
+                    "sensitive-code: note: doctor found {paths}, but signals.sensitive-code.paths is empty. Review the routes and add the sensitive path globs to .adlc/config.json."
+                )]
+            ),
+            None => assert!(route_lines.is_empty(), "{text}"),
+        }
+        assert_eq!(
+            text.lines()
+                .filter(|line| line.starts_with(
+                    "storybook: note: .storybook/ exists, but the storybook pack is off."
+                ))
+                .count(),
+            usize::from(*expected_storybook),
+            "{text}"
+        );
+    }
 }
 
 #[test]

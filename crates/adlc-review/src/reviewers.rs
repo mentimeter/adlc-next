@@ -196,6 +196,9 @@ mod tests {
         for spec in all() {
             let with = instructions_for(spec, TestsData::ALL, true);
             let without = instructions_for(spec, TestsData::ALL, false);
+            if spec.id == "tests" {
+                assert!(with.contains(LINT_IGNORES_RULE));
+            }
             assert!(!without.contains("lint.ignores"), "{}", spec.id);
             assert!(!without.contains("\n\n\n"), "{}", spec.id);
             if with.contains(LINT_IGNORES_RULE) {
