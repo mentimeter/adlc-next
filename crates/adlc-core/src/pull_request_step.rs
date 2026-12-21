@@ -1897,7 +1897,7 @@ mod tests {
         );
         assert_eq!(
             instruction(&dir, "Open it.".into(), false, &[], &[]),
-            "Open it. The core adds the review findings that the run did not fix (R2, R1) to the description, in the sections \"ADLC: not fixed\", \"ADLC: disputed\" and \"ADLC\". Do not write those sections or list the findings yourself. The length rules skip them."
+            "Open it. The core adds the review findings that the run did not fix (R2, R1) to the description, in the section \"ADLC\". The run report lists the disputed findings. When the core cannot publish the report, it adds them in the section \"ADLC: disputed\". Do not write those sections or list the findings yourself. The length rules skip them."
         );
         // A design change for the owner keeps the pull request a draft, whatever the setting.
         crate::review_findings::tests::write_state(
@@ -1913,7 +1913,7 @@ mod tests {
         );
         assert_eq!(
             instruction(&dir, "Run `gh pr create --head x`.".into(), false, &[], &[]),
-            "Run `gh pr create --draft --head x`. The core adds the review findings that the run did not fix (R1) to the description, in the sections \"ADLC: needs your decision\", \"ADLC: not fixed\", \"ADLC: disputed\" and \"ADLC\". Do not write those sections or list the findings yourself. The length rules skip them. Keep the pull request a draft, whatever the owner's pullRequest.draft setting: the run leaves design changes (R1) for the owner to decide. Never run `gh pr ready`; the owner marks it ready."
+            "Run `gh pr create --draft --head x`. The core adds the review findings that the run did not fix (R1) to the description, in the sections \"ADLC: needs your decision\" and \"ADLC\". Do not write those sections or list the findings yourself. The length rules skip them. Keep the pull request a draft, whatever the owner's pullRequest.draft setting: the run leaves design changes (R1) for the owner to decide. Never run `gh pr ready`; the owner marks it ready."
         );
         // The owner kept the design change as built: the pull request was ready at the last
         // feedback round, which knew R1. The instruction leaves the draft state alone, also for
@@ -2160,7 +2160,7 @@ mod tests {
                 assert!(saved.len() <= guide::MAX_DESCRIPTION_BYTES, "{name}");
                 assert_eq!(follow_ups::strip(&saved).trim_end(), author, "{name}");
                 assert!(
-                    saved.contains("| **R1** | 🟡 low | ") && !saved.contains("Finding detail"),
+                    saved.contains("- **R1** (🟡 low): ") && !saved.contains("Finding detail"),
                     "{name}"
                 );
                 assert!(

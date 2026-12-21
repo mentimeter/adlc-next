@@ -1,8 +1,8 @@
 //! The `adlc-run-report` pull request artifact (contract §6, "`pull-request`: artifacts").
 //!
 //! The core renders one self-contained HTML page from run data only: the ticket at a commit,
-//! the diff from the run base, the run's signals, its certificate chain and its review and
-//! mutation records. It links the spec and copies none of it. No model writes any of it.
+//! the diff from the run base, its certificate chain and its review and mutation records. It
+//! links the spec and copies none of it. No model writes any of it.
 //! Every value is scrubbed and escaped, and the page loads nothing from outside.
 use serde_json::Value;
 use std::fmt::Write as _;
@@ -47,19 +47,20 @@ pub(crate) struct Report {
     pub visual: Option<adlc_evidence::visual::VisualEvidence>,
     /// Added registry package versions from supported changed lockfiles, when readable.
     pub added_packages: Option<Vec<crate::advisories::lockfiles::Package>>,
-    /// `(id, from, reason)`.
-    pub signals: Vec<(String, String, String)>,
     /// The questions that the run asked and their answers, in the order of the answers.
     pub questions: Vec<QuestionRow>,
-    /// The review findings that the run keeps as follow-ups.
+    /// The follow-ups list: the follow-ups and the not-fixed findings that are not design
+    /// changes, highest severity first (see [`super::follow_ups::follow_up_entries`]).
     pub follow_ups: Vec<FollowUpRow>,
+    /// The disputed findings, highest severity first, each with the verifier's reason.
+    pub disputed: Vec<FollowUpRow>,
     /// The "Run time" and "Review" sections from the run record's stats (see
     /// [`crate::run_stats::block`]), or empty without stats.
     pub stats: String,
     /// The line that ends the page, from the run record's stats.
     pub version: Option<super::version_line::VersionLine>,
     /// Whether the page holds the detail sections after the summary: the change statistics,
-    /// what is unusual, the evidence, the files, the signals and the other records. The
+    /// what is unusual, the evidence, the files and the other records. The
     /// artifacts level decides (see [`super::artifacts::wants_run_report`]).
     pub detail: bool,
     /// The run's own values of settings and models, from run state (contract §7.2, "Models for
@@ -67,7 +68,8 @@ pub(crate) struct Report {
     pub overrides: Vec<crate::state::RunOverride>,
     /// `(step, result)`, in chain order.
     pub steps: Vec<(String, String)>,
-    pub caveats: Vec<String>,
+    /// The notice that mutation testing had nothing to test, from the run's caveats.
+    pub mutation_notice: Option<String>,
     /// The review findings that the run did not fix, by group.
     pub findings: Option<Value>,
     pub mutants: Vec<Value>,
@@ -103,18 +105,22 @@ pub(crate) struct QuestionRow {
     pub kind: AnswerKind,
 }
 
-/// One follow-up: a review finding that the run keeps for later.
+/// One entry of a findings list: a review finding that the run did not fix.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FollowUpRow {
     pub id: String,
     /// The severity with its emoji, such as `🟡 low`.
     pub severity: String,
-    /// `path:line`, and the link to it at the commit when the host has one.
+    /// `path:line`, shown when the host has no link.
     pub at: String,
+    /// The file name and line, such as `a.rs:3`: the label of the link.
+    pub name: String,
     pub url: Option<String>,
     /// Text after the place, such as ` (not in the certified commit)`.
     pub note: String,
     pub text: String,
+    /// The reason that the run did not fix it, or the verifier's reason for a disputed one.
+    pub reason: Option<String>,
 }
 
 /// The phase label of `step`, such as `P1 Plan`.
@@ -349,29 +355,6 @@ impl Report {
                 .filter_map(Value::as_str)
                 .map(str::to_owned)
                 .collect();
-            report.signals = ticket["signals"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|s| {
-                    let text = |key: &str| s[key].as_str().unwrap_or_default().to_owned();
-                    (text("id"), text("from"), text("reason"))
-                })
-                .collect();
-        }
-        // Signals that the run found after the plan, such as from the diff.
-        if let Ok(Some(run_signals)) = crate::signals::load(dir)
-            && let Ok(Value::Array(found)) = serde_json::to_value(&run_signals.signals)
-        {
-            for signal in found {
-                let id = signal["id"].as_str().unwrap_or_default();
-                if !id.is_empty() && !report.signals.iter().any(|(known, _, _)| known == id) {
-                    let text = |key: &str| signal[key].as_str().unwrap_or_default().to_owned();
-                    report
-                        .signals
-                        .push((id.into(), text("from"), text("reason")));
-                }
-            }
         }
         if let Ok(base) = adlc_packs::changes::base(dir) {
             report.large_files = adlc_review::large_files::advisory(top, &base, &base, commit);
@@ -453,58 +436,32 @@ impl Report {
             };
             report.steps.push((statement.predicate.step, result.into()));
         }
-        report.caveats = super::guide::check_caveats(top, dir, run);
-        if let Ok(state) = crate::state::load_from_dir(dir, run) {
-            let commands = state
-                .related_tests
-                .values()
-                .flat_map(|check| check["commands"].as_array().into_iter().flatten());
-            let (unverified, zero) =
-                commands.fold((0usize, 0usize), |(unverified, zero), command| {
-                    (
-                        unverified + usize::from(command["verified"] == false),
-                        zero + usize::from(command["count"] == "zero"),
-                    )
-                });
-            if unverified > 0 || zero > 0 {
-                report.caveats.push(format!(
-                    "Related tests: {unverified} commands unverified, {zero} ran zero tests."
-                ));
-            }
-            // The check that missed the most tests speaks for the run: each check selects
-            // for its own tree, so the counts of two checks do not add up.
-            let gaps = state
-                .related_tests
-                .values()
-                .filter_map(adlc_packs::related_reach::Gaps::of)
-                .reduce(|most, gaps| adlc_packs::related_reach::Gaps {
-                    count: most.count.max(gaps.count),
-                    incomplete: most.incomplete || gaps.incomplete,
-                });
-            if let Some(gaps) = gaps {
-                report.caveats.push(format!(
-                    "Related tests: selection may miss {}.",
-                    gaps.describe()
-                ));
-            }
-        }
+        report.mutation_notice = super::guide::check_caveats(top, dir, run)
+            .into_iter()
+            .find(|line| line.starts_with(NOTHING_TO_TEST));
         report.findings = crate::review_findings::groups(dir);
         let certified = super::valid_commit(commit).then_some(commit);
-        report.follow_ups = crate::review_findings::grouped(dir)
+        let groups = crate::review_findings::grouped(dir);
+        let row = |entry: adlc_review::state::Unfixed| {
+            let at = super::follow_ups::located(top, certified, &entry);
+            FollowUpRow {
+                severity: crate::review_findings::severity_label(entry.finding.severity),
+                at: at.label,
+                name: at.name,
+                url: at.url,
+                note: at.note,
+                text: entry.finding.text.clone(),
+                reason: entry.reason,
+                id: entry.id,
+            }
+        };
+        report.follow_ups = super::follow_ups::follow_up_entries(&groups)
             .into_iter()
-            .filter(|(group, _)| *group == adlc_review::state::Group::FollowUp)
-            .flat_map(|(_, entries)| entries)
-            .map(|(_, entry)| {
-                let at = super::follow_ups::located(top, certified, &entry);
-                FollowUpRow {
-                    severity: crate::review_findings::severity_label(entry.finding.severity),
-                    at: at.label,
-                    url: at.url,
-                    note: at.note,
-                    text: entry.finding.text.clone(),
-                    id: entry.id,
-                }
-            })
+            .map(|(_, entry)| row(entry))
+            .collect();
+        report.disputed = super::follow_ups::disputed_entries(&groups)
+            .into_iter()
+            .map(|(_, entry)| row(entry))
             .collect();
         if let Some(mut stats) = crate::run_record::committed_stats(top, &folder) {
             report.version = super::version_line::VersionLine::read(&stats);
@@ -518,7 +475,7 @@ impl Report {
     }
 
     /// What is unusual in the run, one line each: an unplanned file, a step that did not pass,
-    /// a caveat, a review finding that the run did not fix or that is disputed, and a mutant
+    /// a review finding that the run did not fix or that is disputed, and a mutant
     /// that survived. Below `every`, the core publishes the report only when this is not empty.
     pub(crate) fn exceptions(&self) -> Vec<String> {
         let mut out = Vec::new();
@@ -533,9 +490,6 @@ impl Report {
             if !result.starts_with("pass") {
                 out.push(format!("Step `{step}`: {result}."));
             }
-        }
-        if !self.caveats.is_empty() {
-            out.push(format!("{} caveats.", number(self.caveats.len() as u64)));
         }
         for (key, what) in [("notFixed", "not fixed"), ("disputed", "disputed")] {
             let count = self
@@ -617,14 +571,11 @@ impl Report {
             let _ = write!(out, "<p class=\"note\">{}</p>", e(HEAVY_LOAD));
         }
         self.render_summary(&mut out, &e);
+        if let Some(notice) = &self.mutation_notice {
+            let _ = write!(out, "<p>{}</p>", e(notice));
+        }
         if self.detail {
             self.render_detail(&mut out, &e);
-        } else if let Some(notice) = self
-            .caveats
-            .iter()
-            .find(|line| line.starts_with("Mutation testing had nothing to test in "))
-        {
-            let _ = write!(out, "<p>{}</p>", e(notice));
         }
         if let Some(version) = &self.version {
             out.push_str(&version.html());
@@ -633,31 +584,27 @@ impl Report {
         out
     }
 
-    /// The sections that every page holds: the follow-ups, the questions and the stats.
+    /// The sections that every page holds: the follow-ups, the disputed findings, the questions
+    /// and the stats.
     fn render_summary(&self, out: &mut String, e: &dyn Fn(&str) -> String) {
-        if !self.follow_ups.is_empty() {
-            let first = &self.follow_ups[0].id;
+        if let Some(first) = self.follow_ups.first() {
             let _ = write!(
                 out,
-                "<section><h2>Follow-ups ({})</h2><p class=\"muted\">To act on a follow-up, ask your agent to \"fix {}\".</p><div class=\"table\"><table><thead><tr><th>ID</th><th>Severity</th><th>Where</th><th>Follow-up</th></tr></thead><tbody>",
+                "<section><h2>Follow-ups ({})</h2><p class=\"muted\">To act on a follow-up, ask your agent to \"fix {}\".</p>",
                 number(self.follow_ups.len() as u64),
-                e(first)
+                e(&first.id)
             );
-            for row in &self.follow_ups {
-                let at = match row.url.as_deref().filter(|url| web_url(url)) {
-                    Some(url) => format!("<a href=\"{}\">{}</a>", e(url), e(&row.at)),
-                    None => format!("<code>{}</code>", e(&row.at)),
-                };
-                let _ = write!(
-                    out,
-                    "<tr><td><strong>{}</strong></td><td>{}</td><td>{at}{}</td><td>{}</td></tr>",
-                    e(&row.id),
-                    e(&row.severity),
-                    e(&row.note),
-                    e(&row.text)
-                );
-            }
-            out.push_str("</tbody></table></div></section>");
+            findings_list(out, e, &self.follow_ups, "Reason");
+            out.push_str("</section>");
+        }
+        if !self.disputed.is_empty() {
+            let _ = write!(
+                out,
+                "<section><h2>Disputed ({})</h2>",
+                number(self.disputed.len() as u64)
+            );
+            findings_list(out, e, &self.disputed, "Verifier reason");
+            out.push_str("</section>");
         }
         if !self.questions.is_empty() {
             let _ = write!(
@@ -885,18 +832,13 @@ impl Report {
         }
         out.push_str("</div></details></section>");
 
-        out.push_str("<section><h2>Files changed</h2>");
+        let _ = write!(
+            out,
+            "<section><details><summary>Files changed ({})</summary><div class=\"details-body\">",
+            stat(number(self.files.len() as u64))
+        );
         if self.scope_missing {
             out.push_str("<p class=\"muted\">Planned scope unavailable.</p>");
-        } else if !self.scope.is_empty() {
-            out.push_str("<p class=\"muted\">Planned scope: ");
-            let scope: Vec<String> = self
-                .scope
-                .iter()
-                .map(|s| format!("<code>{}</code>", e(s)))
-                .collect();
-            out.push_str(&scope.join(", "));
-            out.push_str("</p>");
         }
         if !diff_available {
             out.push_str(
@@ -939,25 +881,7 @@ impl Report {
                 );
             }
         }
-        out.push_str("</section>");
-
-        out.push_str("<section><h2>Signals</h2>");
-        if self.signals.is_empty() {
-            out.push_str("<p class=\"muted\">No signals recorded in the available data.</p>");
-        } else {
-            out.push_str("<ul>");
-            for (id, from, reason) in &self.signals {
-                let _ = write!(
-                    out,
-                    "<li><code>{}</code> <span class=\"muted\">from {}</span> — {}</li>",
-                    e(id),
-                    e(from),
-                    e(reason)
-                );
-            }
-            out.push_str("</ul>");
-        }
-        out.push_str("</section>");
+        out.push_str("</div></details></section>");
 
         if !self.overrides.is_empty() {
             out.push_str("<section><h2>Settings for this run</h2><div class=\"table\"><table><thead><tr><th>Setting</th><th>Value</th><th>Asked as</th><th>Step</th></tr></thead><tbody>");
@@ -977,54 +901,6 @@ impl Report {
                 );
             }
             out.push_str("</tbody></table></div></section>");
-        }
-
-        if !self.caveats.is_empty() {
-            out.push_str("<section><h2>Caveats</h2><ul>");
-            for caveat in &self.caveats {
-                let _ = write!(out, "<li>{}</li>", e(caveat));
-            }
-            out.push_str("</ul></section>");
-        }
-
-        if let Some(groups) = self.findings.as_ref().and_then(Value::as_object) {
-            out.push_str("<section><h2>Review findings the run did not fix</h2>");
-            for (key, heading) in [
-                ("notFixed", "Not fixed"),
-                ("disputed", "Disputed"),
-                ("followUps", "Follow-ups"),
-            ] {
-                let Some(entries) = groups.get(key).and_then(Value::as_array) else {
-                    continue;
-                };
-                let _ = write!(out, "<h3>{heading}</h3><ul>");
-                for entry in entries {
-                    let text = |k: &str| entry[k].as_str().unwrap_or_default();
-                    let line = entry["line"]
-                        .as_u64()
-                        .map(|n| format!(":{n}"))
-                        .unwrap_or_default();
-                    let _ = write!(
-                        out,
-                        "<li><strong>{}</strong> <span class=\"badge\">{}</span> <code>{}{}</code> — {}",
-                        e(text("id")),
-                        e(text("severity")),
-                        e(text("path")),
-                        e(&line),
-                        e(text("text"))
-                    );
-                    if !text("reason").is_empty() {
-                        let _ = write!(
-                            out,
-                            " <span class=\"muted\">Reason: {}</span>",
-                            e(text("reason"))
-                        );
-                    }
-                    out.push_str("</li>");
-                }
-                out.push_str("</ul>");
-            }
-            out.push_str("</section>");
         }
 
         if let Some(large) = &self.large_files {
@@ -1063,6 +939,39 @@ impl Report {
             out.push_str("</ul></section>");
         }
     }
+}
+
+/// The start of the caveat that says that mutation testing had nothing to test. The page keeps
+/// it at every level.
+const NOTHING_TO_TEST: &str = "Mutation testing had nothing to test in ";
+
+/// `rows` as a list: one item for each finding, with its id, severity and place, and a nested
+/// item with its text and its reason under the name `reason_name`.
+fn findings_list(
+    out: &mut String,
+    e: &dyn Fn(&str) -> String,
+    rows: &[FollowUpRow],
+    reason_name: &str,
+) {
+    out.push_str("<ul class=\"findings\">");
+    for row in rows {
+        let at = match row.url.as_deref().filter(|url| web_url(url)) {
+            Some(url) => format!("<a href=\"{}\">{}</a>", e(url), e(&row.name)),
+            None => format!("<code>{}</code>", e(&row.at)),
+        };
+        let reason = row.reason.as_deref().map_or_else(String::new, |reason| {
+            format!(" <span class=\"muted\">{reason_name}: {}</span>", e(reason))
+        });
+        let _ = write!(
+            out,
+            "<li><strong>{}</strong> ({}): {at}{}<ul><li>{}{reason}</li></ul></li>",
+            e(&row.id),
+            e(&row.severity),
+            e(&row.note),
+            e(&row.text)
+        );
+    }
+    out.push_str("</ul>");
 }
 
 fn commit_url(top: &Path, commit: &str) -> Option<String> {
@@ -1278,7 +1187,6 @@ mod tests {
                     planned: false,
                 },
             ],
-            signals: vec![("behavior-change".into(), "request".into(), hostile.into())],
             detail: true,
             questions: vec![
                 QuestionRow {
@@ -1298,15 +1206,41 @@ mod tests {
                     kind: AnswerKind::Recommended,
                 },
             ],
-            follow_ups: vec![FollowUpRow {
-                id: "R2".into(),
-                severity: "🟡 low".into(),
-                at: format!("{hostile}:3"),
-                url: Some(format!(
-                    "https://github.com/example/project/blob/c/{hostile}"
-                )),
-                note: String::new(),
-                text: format!("{hostile} [spec](docs/spec.md) ![logo] [1]: x"),
+            follow_ups: vec![
+                FollowUpRow {
+                    id: "R1".into(),
+                    severity: "🔴 high".into(),
+                    at: "src/deep/Chart.tsx:102".into(),
+                    name: "Chart.tsx:102".into(),
+                    url: Some(
+                        "https://github.com/example/project/blob/c/src/deep/Chart.tsx#L102".into(),
+                    ),
+                    note: String::new(),
+                    text: "Retry the call.".into(),
+                    reason: Some("needs-owner: The plan has no retry setting.".into()),
+                },
+                FollowUpRow {
+                    id: "R2".into(),
+                    severity: "🟡 low".into(),
+                    at: format!("{hostile}:3"),
+                    name: format!("{hostile}:3"),
+                    url: Some(format!(
+                        "https://github.com/example/project/blob/c/{hostile}"
+                    )),
+                    note: String::new(),
+                    text: format!("{hostile} [spec](docs/spec.md) ![logo] [1]: x"),
+                    reason: None,
+                },
+            ],
+            disputed: vec![FollowUpRow {
+                id: "R3".into(),
+                severity: "🟠 medium".into(),
+                at: "src/gone.rs:4".into(),
+                name: "gone.rs:4".into(),
+                url: None,
+                note: " (not in the certified commit)".into(),
+                text: "A race.".into(),
+                reason: Some("The lock covers it.".into()),
             }],
             overrides: vec![
                 crate::state::RunOverride {
@@ -1328,7 +1262,6 @@ mod tests {
                 ("build".into(), "pass".into()),
                 ("test-first".into(), "pass, no failing test needed".into()),
             ],
-            caveats: vec![hostile.into()],
             findings: Some(
                 serde_json::json!({"notFixed":[{"id":"R1","severity":"high","path":hostile,"line":3,"text":hostile}]}),
             ),
@@ -1364,7 +1297,34 @@ mod tests {
             "{html}"
         );
         assert!(!html.contains("<h3>P1 Plan</h3>"), "{html}");
-        assert!(html.contains("ask your agent to \"fix R2\"."), "{html}");
+        // One follow-ups list, highest severity first, with the hint for its first id. Each
+        // entry nests its text and reason, and its link shows the file name.
+        assert!(html.contains("<h2>Follow-ups (2)</h2>"), "{html}");
+        assert!(html.contains("ask your agent to \"fix R1\"."), "{html}");
+        assert!(
+            html.contains("<li><strong>R1</strong> (🔴 high): <a href=\"https://github.com/example/project/blob/c/src/deep/Chart.tsx#L102\">Chart.tsx:102</a><ul><li>Retry the call. <span class=\"muted\">Reason: needs-owner: The plan has no retry setting.</span></li></ul></li>"),
+            "{html}"
+        );
+        // The disputed findings follow, with the verifier's reason.
+        assert!(
+            html.contains("<section><h2>Disputed (1)</h2><ul class=\"findings\"><li><strong>R3</strong> (🟠 medium): <code>src/gone.rs:4</code> (not in the certified commit)<ul><li>A race. <span class=\"muted\">Verifier reason: The lock covers it.</span></li></ul></li></ul></section>"),
+            "{html}"
+        );
+        assert!(html.find("<h2>Follow-ups").unwrap() < html.find("<h2>Disputed").unwrap());
+        // The files are folded, and no section repeats the findings or lists signals or
+        // caveats.
+        assert!(
+            html.contains("<details><summary>Files changed (3)</summary>"),
+            "{html}"
+        );
+        for gone in [
+            "Planned scope:",
+            "<h2>Signals",
+            "<h2>Caveats",
+            "Review findings the run did not fix",
+        ] {
+            assert!(!html.contains(gone), "{gone}: {html}");
+        }
         assert!(html.contains("<h1>ABC-12 · "), "missing handle in heading");
         assert!(!html.contains("<script"), "raw markup leaked");
         assert!(!html.contains(&secret), "a credential-shaped value leaked");
@@ -1544,81 +1504,6 @@ mod tests {
         command(&["commit", "-m", "bad lockfile"]);
         let broken = command(&["rev-parse", "HEAD"]).trim().to_owned();
         assert!(added_packages(&repo, &base, &broken, &files).is_none());
-
-        // The report reads related checks from run state, not from the page's caller.
-        let repo = crate::testutil::temp_repo("related-tests-report");
-        let run = "T-0000000000000000000000000A";
-        let dir = repo.join(".git/adlc-next/runs").join(run);
-        std::fs::create_dir_all(&dir).unwrap();
-        // Each row: the commands and the run-time path gaps of one check, and the caveat
-        // lines that the page shows, or none.
-        let gap = |count: u64, cap: bool| {
-            serde_json::json!({"count":count,
-                "missed":[{"test":"tests/data.rs","changed":"fixtures/a.csv"}],
-                "capReached":cap,"scanError":false})
-        };
-        let rows: [(serde_json::Value, serde_json::Value, &[&str]); 7] = [
-            (
-                serde_json::json!([
-                    {"verified":false,"count":"unknown"},
-                    {"verified":true,"count":"zero"}
-                ]),
-                serde_json::Value::Null,
-                &["Related tests: 1 commands unverified, 1 ran zero tests."],
-            ),
-            (
-                serde_json::json!([{"verified":false,"count":2}]),
-                serde_json::Value::Null,
-                &["Related tests: 1 commands unverified, 0 ran zero tests."],
-            ),
-            (
-                serde_json::json!([{"verified":true,"count":3}]),
-                serde_json::Value::Null,
-                &[],
-            ),
-            (serde_json::json!([]), serde_json::Value::Null, &[]),
-            (
-                serde_json::json!([{"verified":true,"count":3}]),
-                gap(1, false),
-                &[
-                    "Related tests: selection may miss 1 test file that reaches a changed file through a run-time path.",
-                ],
-            ),
-            (
-                serde_json::json!([{"verified":false,"count":3}]),
-                gap(2, true),
-                &[
-                    "Related tests: 1 commands unverified, 0 ran zero tests.",
-                    "Related tests: selection may miss 2 test files that reach a changed file through a run-time path (scan incomplete).",
-                ],
-            ),
-            (
-                serde_json::json!([{"verified":true,"count":3}]),
-                serde_json::json!({"count":0,"missed":[],"capReached":false,"scanError":false}),
-                &[],
-            ),
-        ];
-        for (commands, gaps, expected) in rows {
-            let state = serde_json::json!({
-                "run":run, "request":"Synthetic request", "session":"s-1", "open":0,
-                "status":"open", "flail":{}, "waiting_for":"agent", "questions":[], "answers":[],
-                "relatedTests":{"2":{"commands":commands,"runTimePathGaps":gaps}}
-            });
-            std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
-            let page = Report {
-                detail: true,
-                ..Report::read(&repo, &dir, run, "HEAD")
-            }
-            .render();
-            for line in expected {
-                assert!(page.contains(line), "{page}");
-            }
-            assert_eq!(
-                page.matches("Related tests:").count(),
-                expected.len(),
-                "{page}"
-            );
-        }
     }
 
     #[test]

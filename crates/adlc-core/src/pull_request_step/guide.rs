@@ -94,8 +94,9 @@ impl Facts {
         facts.mutation_other_not_run = facts.mutation_error_superseded
             && crate::statements::current_mutation_not_run(top, run);
         facts.mutation_off = crate::statements::current_mutation_off(top, run).is_some();
-        // The published run report holds the follow-ups, so the description only links them
-        // (contract §6, "`pull-request`: the ADLC block").
+        // The published run report holds the follow-ups and the disputed findings, so the
+        // description only links them. The design changes stay for the owner (contract §6,
+        // "`pull-request`: the ADLC block").
         let linked = facts
             .certified
             .as_deref()
@@ -105,8 +106,9 @@ impl Facts {
             .is_some();
         facts.finding_ids = crate::review_findings::grouped(dir)
             .into_iter()
-            .filter(|(group, _)| !linked || *group != adlc_review::state::Group::FollowUp)
-            .flat_map(|(_, entries)| entries.into_iter().map(|(_, entry)| entry.id))
+            .flat_map(|(_, entries)| entries)
+            .filter(|(_, entry)| !linked || entry.decision.is_some())
+            .map(|(_, entry)| entry.id)
             .collect();
         if let Some(certified) = &facts.certified {
             let spec = spec_path(&crate::state::folder_in_dir(dir, run));
@@ -601,7 +603,7 @@ pub(crate) fn body_with_footer(
     let size = super::run_report::current_size(dir);
     let with_footer = |compact: Option<(&str, &BTreeMap<String, footer_summary::Shortened>)>,
                        checks: &[crate::build_steps::HeldCheck]| {
-        let sections = follow_ups::sections(top, &groups, checks, certified, compact);
+        let sections = follow_ups::sections(top, &groups, checks, certified, compact, report);
         let part = follow_ups::follow_ups_part(top, &groups, certified, compact, report);
         let block = adlc_block(
             stats.as_ref(),
@@ -640,8 +642,10 @@ pub(crate) fn body_with_footer(
     let checks_too_long =
         !checks.is_empty() && compact_with(&[], &BTreeMap::new()).len() <= MAX_DESCRIPTION_BYTES;
 
+    // A published run report lists the disputed findings, so the footer holds none.
     let entries: Vec<_> = groups
         .iter()
+        .filter(|(group, _)| report.is_none() || *group != adlc_review::state::Group::Disputed)
         .flat_map(|(_, entries)| entries)
         .filter(|(_, entry)| entry.finding.severity != Severity::Low)
         .map(|(_, entry)| entry.clone())
