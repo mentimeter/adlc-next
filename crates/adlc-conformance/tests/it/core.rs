@@ -86,7 +86,7 @@ fn mutation_rebuild_contract(
     restore: bool,
     not_run_second_opinion: bool,
 ) {
-    use adlc_models::stub::Stub;
+    use adlc_conformance::model_stub::Stub;
     let Some(bin) = core::bin_or_skip("mutation_rebuild_contract") else {
         return;
     };
@@ -146,7 +146,7 @@ fn mutation_rebuild_contract(
             ("ADLC_NEXT_STEP_TABLE", "builtin"),
             (gateway[0].0, &gateway[0].1),
             (gateway[1].0, &gateway[1].1),
-            (adlc_models::ApiKey::ENV, &key),
+            ("AI_GATEWAY_API_KEY", &key),
         ],
     )
     .unwrap();

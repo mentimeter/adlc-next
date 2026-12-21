@@ -13,7 +13,6 @@ use crate::steps::{CheckCtx, Outcome};
 use crate::timing;
 use serde_json::{Map, Value, json};
 use std::path::Path;
-use std::time::Duration;
 
 fn closes_before_tail(steps: &[String], open: usize) -> bool {
     let left = steps.get(open + 1..).unwrap_or_default();
@@ -906,21 +905,9 @@ impl Engine {
         }
         // The limit is announced before the clean-tree and test checks, so the adapter knows at once
         // that this done may run long (contract §7, "Reply limits").
-        // The diff judgment goes only through the harness, when the adapter can run it.
-        let judge: Option<crate::signals::Judge> = None;
-        let review_available = crate::second_opinion_step::review_like(open.id)
-            && adlc_models::GatewayProvider::from_env().is_ok();
         // The run's step budget comes from the config at the run base.
         let commands = adlc_packs::steps::step_budget(&repo.top, &dir);
-        let limit = done_reply_budget(
-            open.id,
-            commands,
-            judge
-                .as_ref()
-                .map_or(Duration::ZERO, crate::signals::Judge::budget),
-            review_available,
-            closing && self.table.signal_driven(),
-        );
+        let limit = done_reply_budget(open.id, commands, closing && self.table.signal_driven());
         // A fix can run commands and then start another reviewer round on this done.
         let limit = if crate::second_opinion_step::review_like(open.id)
             && crate::second_opinion_step::load(&dir, open.id).is_ok_and(|state| {
@@ -1236,7 +1223,7 @@ impl Engine {
                 Outcome::Pass | Outcome::MutationPassed { .. } | Outcome::MutationToolError(_)
             ) {
             timing::phase("judge", || {
-                crate::signals::after_judgment(repo, st, &self.table, judge, harness_judge.as_ref())
+                crate::signals::after_judgment(repo, st, &self.table, harness_judge.as_ref())
             })?
         } else {
             vec![]

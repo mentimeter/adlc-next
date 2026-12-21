@@ -31,12 +31,6 @@ pub struct ModelReply {
     pub id: Option<String>,
 }
 
-impl ModelReply {
-    pub(crate) fn to_json(&self) -> Value {
-        serde_json::json!({"answer":self.answer,"usage":{"tokens_in":self.usage.tokens_in,"tokens_out":self.usage.tokens_out,"cost_usd":self.usage.cost_usd},"model":self.model,"id":self.id})
-    }
-}
-
 #[derive(Debug, Clone)]
 pub enum ProviderError {
     NoKey,
@@ -79,12 +73,10 @@ impl fmt::Display for ProviderError {
                 }
                 f.write_str("Make the run folder writable and recover the saved result. Do not retry the call; it was already paid.")
             }
-            Self::NoKey => f.write_str(
-                "Set AI_GATEWAY_API_KEY to call the AI Gateway, or use the harness route.",
-            ),
+            Self::NoKey => f.write_str("No model provider is set. Use the harness route."),
             Self::Http { status, body } => write!(
                 f,
-                "AI Gateway returned HTTP {status}: {body}. Check AI_GATEWAY_API_KEY and the model id, then retry."
+                "The model provider returned HTTP {status}: {body}. Check the model id, then retry."
             ),
             Self::Transport { message, next } | Self::Timeout { message, next, .. } => {
                 write!(f, "{message} {next}")
@@ -102,8 +94,8 @@ impl ProviderError {
             Self::Spend { .. } => {
                 "Make the run folder writable and save the paid reply. Do not repeat the provider call."
             }
-            Self::NoKey => "Set AI_GATEWAY_API_KEY or use the harness route.",
-            Self::Http { .. } => "Check AI_GATEWAY_API_KEY and the model id, then retry.",
+            Self::NoKey => "Use the harness route.",
+            Self::Http { .. } => "Check the model id, then retry.",
             Self::Transport { next, .. } | Self::Timeout { next, .. } => next,
             Self::BadReply { next, .. } => next,
         }
@@ -111,48 +103,12 @@ impl ProviderError {
 }
 
 pub trait Provider: Send + Sync {
-    fn deadline(&self) -> Option<std::time::Instant> {
-        None
-    }
-    fn send_with_deadline(
-        &self,
-        request: &ModelRequest,
-        _deadline: std::time::Instant,
-    ) -> Result<ModelReply, ProviderError> {
-        self.send(request)
-    }
-    fn preferred_judge(&self) -> Option<(ModelId, String)> {
-        None
-    }
-    fn send_system_one(
-        &self,
-        _request: &ModelRequest,
-        _ask: &crate::SystemOneAsk,
-        _deadline: Option<std::time::Instant>,
-    ) -> Result<ModelReply, ProviderError> {
-        Err(ProviderError::NoKey)
-    }
+    /// Whether a spend line names the model of the reply instead of the requested model.
     fn spend_uses_reply_model(&self) -> bool {
         false
     }
     fn scrub_value(&self, value: &Value) -> Value {
         value.clone()
-    }
-    fn lists(&self, _model: &ModelId) -> Option<bool> {
-        None
-    }
-    fn lists_with_deadline(&self, model: &ModelId, _deadline: std::time::Instant) -> Option<bool> {
-        self.lists(model)
-    }
-    fn lists_as_non_language(&self, _model: &ModelId) -> bool {
-        false
-    }
-    fn lists_as_non_language_with_deadline(
-        &self,
-        model: &ModelId,
-        _deadline: std::time::Instant,
-    ) -> bool {
-        self.lists_as_non_language(model)
     }
     fn send(&self, request: &ModelRequest) -> Result<ModelReply, ProviderError>;
 }
@@ -160,7 +116,6 @@ pub trait Provider: Send + Sync {
 pub struct ScriptedProvider {
     replies: Mutex<VecDeque<Result<ModelReply, ProviderError>>>,
     requests: Mutex<Vec<ModelRequest>>,
-    catalogue: Option<Vec<ModelId>>,
 }
 
 impl ScriptedProvider {
@@ -168,13 +123,7 @@ impl ScriptedProvider {
         Self {
             replies: Mutex::new(replies.into()),
             requests: Mutex::new(Vec::new()),
-            catalogue: None,
         }
-    }
-
-    pub fn with_catalogue(mut self, models: Vec<ModelId>) -> Self {
-        self.catalogue = Some(models);
-        self
     }
 
     pub fn requests(&self) -> Vec<ModelRequest> {
@@ -186,10 +135,6 @@ impl ScriptedProvider {
 }
 
 impl Provider for ScriptedProvider {
-    fn lists(&self, model: &ModelId) -> Option<bool> {
-        self.catalogue.as_ref().map(|ids| ids.contains(model))
-    }
-
     fn send(&self, request: &ModelRequest) -> Result<ModelReply, ProviderError> {
         self.requests
             .lock()

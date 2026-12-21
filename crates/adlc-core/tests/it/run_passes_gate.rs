@@ -7,8 +7,8 @@ mod gate_server;
 use crate::support;
 
 use adlc_conformance::core::{HarnessJudge, Serve};
+use adlc_conformance::model_stub::{Response, Stub};
 use adlc_evidence::{Statement, StepResult};
-use adlc_models::stub::{Response, Stub};
 use fixture::{Repo, git};
 use serde_json::{Value, json};
 use std::process::Output;
@@ -582,8 +582,8 @@ impl Run {
             .env_remove("CARGO_TARGET_DIR")
             .env("ADLC_NEXT_SESSION", "statement-test")
             .env("ADLC_NEXT_STEP_TABLE", "builtin")
-            .env(adlc_models::GatewayProvider::BASE_ENV, self.models.url())
-            .env(adlc_models::ApiKey::ENV, ["synthetic", "key"].join("-"));
+            .env("ADLC_AI_GATEWAY_URL", self.models.url())
+            .env("AI_GATEWAY_API_KEY", ["synthetic", "key"].join("-"));
         for (key, value) in extra {
             command.env(key, value);
         }
@@ -631,8 +631,8 @@ impl Run {
         let mut env = vec![
             ("ADLC_NEXT_SETTINGS", settings),
             ("ADLC_NEXT_STEP_TABLE", "builtin"),
-            (adlc_models::GatewayProvider::BASE_ENV, url.as_str()),
-            (adlc_models::ApiKey::ENV, key.as_str()),
+            ("ADLC_AI_GATEWAY_URL", url.as_str()),
+            ("AI_GATEWAY_API_KEY", key.as_str()),
         ];
         env.extend(extra.iter().map(|(name, value)| (*name, value.as_str())));
         let mut reply = {
@@ -772,8 +772,8 @@ impl Run {
             .env_remove("CARGO_TARGET_DIR")
             .env("ADLC_NEXT_SESSION", "statement-test")
             .env("ADLC_NEXT_STEP_TABLE", "builtin")
-            .env(adlc_models::GatewayProvider::BASE_ENV, self.models.url())
-            .env(adlc_models::ApiKey::ENV, ["synthetic", "key"].join("-"));
+            .env("ADLC_AI_GATEWAY_URL", self.models.url())
+            .env("AI_GATEWAY_API_KEY", ["synthetic", "key"].join("-"));
         command
     }
     fn commit_all(&self) {

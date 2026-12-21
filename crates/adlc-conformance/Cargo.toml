@@ -27,7 +27,7 @@ serde_json = "1"
 [dev-dependencies]
 # Digests are written as lowercase hex with the shared evidence helper.
 adlc-evidence = { path = "../adlc-evidence" }
-adlc-models = { path = "../adlc-models", features = ["stub"] }
+adlc-models = { path = "../adlc-models" }
 # Hash fixture config without relying on platform checksum tools.
 sha2 = "0.11"
 

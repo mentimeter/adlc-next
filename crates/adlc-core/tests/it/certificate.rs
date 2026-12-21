@@ -33,9 +33,7 @@ fn unsigned(repo: &std::path::Path) {
     std::fs::write(exclude, contents).unwrap();
 }
 fn ask(engine: &Engine, op: &str) -> Value {
-    adlc_models::stub::without_provider_env(|| {
-        engine.handle(&json!({"session": "test", "op": op, "request": "Check the change"}))
-    })
+    engine.handle(&json!({"session": "test", "op": op, "request": "Check the change"}))
 }
 fn finish(repo: &Repo) -> (Engine, String) {
     let engine = engine(repo);
@@ -187,9 +185,7 @@ fn deleted_run_branch_leaves_no_usage_ref() {
     let run = ask(&engine, "start")["run"].as_str().unwrap().to_owned();
     git(&repo.0, &["checkout", "-q", "-b", "other"]);
     git(&repo.0, &["branch", "-D", "main"]);
-    adlc_models::stub::without_provider_env(|| {
-        engine.handle(&json!({"session":"test","op":"done","run":run}))
-    });
+    engine.handle(&json!({"session":"test","op":"done","run":run}));
     assert!(git(&repo.0, &["for-each-ref", "refs/adlc/"]).is_empty());
     assert_eq!(
         events(&repo, &run).last().unwrap()["event"],
@@ -251,9 +247,7 @@ fn unborn_checkout_with_existing_run_branch_has_usage_if_closed() {
     let engine = engine(&repo);
     let run = ask(&engine, "start")["run"].as_str().unwrap().to_owned();
     git(&repo.0, &["checkout", "--orphan", "unborn"]);
-    adlc_models::stub::without_provider_env(|| {
-        engine.handle(&json!({"session":"test","op":"done","run":run}))
-    });
+    engine.handle(&json!({"session":"test","op":"done","run":run}));
     let reference = format!("refs/adlc/cert/{run}");
     if git(&repo.0, &["for-each-ref", &reference]).is_empty() {
         assert!(git(&repo.0, &["for-each-ref", "refs/adlc/"]).is_empty());
@@ -359,9 +353,7 @@ fn certificate_uses_run_branch_after_checkout() {
     git(&repo.0, &["checkout", "-q", "-b", "other"]);
     let other = repo.commit("other.txt", "another branch\n");
     assert_ne!(main, other);
-    let reply = adlc_models::stub::without_provider_env(|| {
-        engine.handle(&json!({"session": "test", "op": "done", "run": run}))
-    });
+    let reply = { engine.handle(&json!({"session": "test", "op": "done", "run": run})) };
     assert_eq!(reply["ok"], true, "{reply}");
     let st: Value = serde_json::from_str(&git(
         &repo.0,

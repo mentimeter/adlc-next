@@ -124,9 +124,7 @@ fn run_from(
     (repo, engine, run, folder)
 }
 fn done(engine: &Engine) -> Value {
-    adlc_models::stub::without_provider_env(|| {
-        engine.handle(&json!({"session":"second-fixture","op":"done"}))
-    })
+    engine.handle(&json!({"session":"second-fixture","op":"done"}))
 }
 fn statement(repo: &Repo, run: &str) -> adlc_evidence::Statement {
     let chain = adlc_evidence::read_chain(&repo.top, run).unwrap();
@@ -179,14 +177,12 @@ fn verdict(repo: &Repo, run: &str, outcome: &str) {
     commit(repo);
 }
 fn answer(engine: &Engine, text: &str) -> Value {
-    adlc_models::stub::without_provider_env(|| {
+    {
         engine.handle(&json!({"session":"second-fixture","op":"answer","question":"handover-second-opinion","text":text}))
-    })
+    }
 }
 fn next(engine: &Engine) -> Value {
-    adlc_models::stub::without_provider_env(|| {
-        engine.handle(&json!({"session":"second-fixture","op":"next"}))
-    })
+    engine.handle(&json!({"session":"second-fixture","op":"next"}))
 }
 fn handover_question(reply: &Value) -> &Value {
     assert_eq!(reply["waitingFor"], "owner", "{reply}");

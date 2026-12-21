@@ -6,7 +6,6 @@ use crate::{
     state::{self, Question, RunState, SignalBase, WaitingFor},
     steps::{CheckCtx, Outcome, Step, StepTable},
 };
-use adlc_models::{JudgeProvider, ModelsConfig, Provider};
 use adlc_signals::{
     Diff, RepoRules, RuleOutcome, Signal, SignalId, SignalSet, Source, steps::RunSteps,
 };
@@ -1679,80 +1678,10 @@ pub(crate) fn commit_config(
     };
     read(&["cat-file", "blob", oid]).map(Some)
 }
-pub(crate) struct Judge {
-    config: ModelsConfig,
-    provider: JudgeProvider,
-    window: Option<JudgeWindow>,
-}
-
 pub(crate) const START_JUDGE_LIMIT: std::time::Duration = std::time::Duration::from_secs(180);
-
-struct JudgeWindow {
-    budget: std::time::Duration,
-    deadline: std::time::Instant,
-    shared_start: bool,
-}
-
-impl Judge {
-    pub(crate) fn budget(&self) -> std::time::Duration {
-        adlc_models::call::judge_wall_limit(&self.config)
-    }
-
-    fn with_budget(mut self, budget: std::time::Duration, shared_start: bool) -> Self {
-        let deadline = std::time::Instant::now() + budget;
-        self.provider = self.provider.with_deadline(deadline);
-        self.window = Some(JudgeWindow {
-            budget,
-            deadline,
-            shared_start,
-        });
-        self
-    }
-
-    fn timeout(&self, call_limit: std::time::Duration) -> Refusal {
-        let (message, limit) = if let Some(window) = &self.window
-            && std::time::Instant::now() >= window.deadline
-        {
-            let kind = if window.shared_start {
-                "shared start budget"
-            } else {
-                "judge budget"
-            };
-            let seconds = window.budget.as_secs_f64();
-            (
-                format!("The {kind} of {seconds} s ran out."),
-                format!("{seconds} s {kind}"),
-            )
-        } else {
-            let limit = format!("{} s judge call limit", call_limit.as_secs_f64());
-            (format!("The signal judge timed out ({limit})."), limit)
-        };
-        Refusal::new(
-            "judge-timeout",
-            message,
-            format!(
-                "Check the gateway connection before you retry. If the {limit} keeps expiring, choose a faster judge with `models.roles.judge` in `.adlc/config.json`."
-            ),
-        )
-    }
-}
-
-#[cfg(test)]
-#[cfg_attr(not(unix), allow(dead_code))]
-fn judge(
-    dir: &Path,
-    judge: Option<&Judge>,
-    request: &str,
-    diff: &Diff,
-    outcome: RuleOutcome,
-    from: Source,
-) -> Result<Vec<Signal>, Refusal> {
-    judge_with(dir, judge, None, request, diff, outcome, from)
-}
 
 fn judge_with(
     dir: &Path,
-    judge: Option<&Judge>,
     harness: Option<&harness_judge::HarnessJudge>,
     request: &str,
     diff: &Diff,
@@ -1760,58 +1689,20 @@ fn judge_with(
     from: Source,
 ) -> Result<Vec<Signal>, Refusal> {
     let mut signals = outcome.raised;
-    let judged = match judge {
-        Some(route) => {
-            let Judge {
-                config, provider, ..
-            } = route;
-            let judged = adlc_signals::judge::ask(
-                provider,
-                config,
-                Some(&dir.join("spend.jsonl")),
-                &outcome.undecided,
-                from,
-                request,
-                diff,
-            );
-            if let Some(call_limit) = judged.timeout_call_limit {
-                return Err(route.timeout(call_limit));
+    let judged = match harness {
+        Some(harness) => {
+            let judged = harness.judge(&outcome.undecided, from, request, diff)?;
+            if !outcome.undecided.is_empty() {
+                let event = json!({"event":"judge","model":null,"source":"harness","note":format!("The {} judgment went to a harness subagent.", if from == Source::Request { "request" } else { "diff" })});
+                state::append_log(dir, &event).map_err(failure)?;
             }
-            if let (Some(model), Some(source)) = (&judged.model, judged.source) {
-                let event = provider.scrub_value(&json!({"event":"judge","model":judged.response_model.as_deref().unwrap_or(model.as_str()),"source":source.as_str(),"note":judged.note}));
-                if state::append_log(dir, &event).is_err() {
-                    // Never repeat a paid call when its evidence cannot be saved.
-                    return Ok(signals
-                        .into_iter()
-                        .chain(adlc_signals::judge::decide(
-                            &outcome.undecided,
-                            from,
-                            Err(adlc_models::ProviderError::Transport {
-                                message: "Cannot append the judge log; add signals conservatively."
-                                    .into(),
-                                next: "Make the run folder writable before another paid call.",
-                            }),
-                        ))
-                        .collect());
-                }
-            }
-            judged.signals
+            judged
         }
-        None => match harness {
-            Some(harness) => {
-                let judged = harness.judge(&outcome.undecided, from, request, diff)?;
-                if !outcome.undecided.is_empty() {
-                    let event = json!({"event":"judge","model":null,"source":"harness","note":format!("The {} judgment went to a harness subagent.", if from == Source::Request { "request" } else { "diff" })});
-                    state::append_log(dir, &event).map_err(failure)?;
-                }
-                judged
-            }
-            None => adlc_signals::judge::decide(
-                &outcome.undecided,
-                from,
-                Err(adlc_models::ProviderError::NoKey),
-            ),
-        },
+        None => adlc_signals::judge::decide(
+            &outcome.undecided,
+            from,
+            Err(adlc_models::ProviderError::NoKey),
+        ),
     };
     signals.extend(judged);
     Ok(signals)
@@ -2121,7 +2012,7 @@ pub(crate) fn start(
     )?
     .union(repository_rules(text.as_deref(), st.eval)?);
     // A bad `models` section still refuses, as it does for the other roles.
-    ModelsConfig::from_config_json(text.as_deref()).map_err(config_error)?;
+    adlc_models::ModelsConfig::from_config_json(text.as_deref()).map_err(config_error)?;
     let mut signals = SignalSet::default();
     let branch = if let Some(work) = &st.retroactive {
         signals.merge([Signal {
@@ -2189,11 +2080,9 @@ pub(crate) fn start(
     let judge_diff = branch
         .as_ref()
         .is_some_and(|(_, outcome)| !outcome.undecided.is_empty());
-    // The signal judge goes only through the harness, also when a gateway key or a judge URL
-    // is set. The core makes no model call for it.
-    let route: Option<Judge> = None;
+    // The signal judge goes only through the harness. The core makes no model call for it.
     let mut outside_facts = None;
-    if route.is_none() && harness.is_none() {
+    if harness.is_none() {
         let scope = if request
             .undecided
             .iter()
@@ -2210,16 +2099,11 @@ pub(crate) fn start(
         outside_facts = adlc_signals::without_judge(&judged, &mut request, &scope);
     }
     let start_judge = (judge_request || judge_diff)
-        .then(|| match (&route, harness) {
-            (Some(_), _) => Some("model".to_string()),
-            (None, Some(_)) => Some("harness".to_string()),
-            (None, None) => None,
-        })
+        .then(|| harness.map(|_| "harness".to_string()))
         .flatten();
     if let Some((diff, outcome)) = branch {
         signals.merge(judge_with(
             &dir,
-            route.as_ref(),
             harness,
             &st.request,
             &diff,
@@ -2229,7 +2113,6 @@ pub(crate) fn start(
     }
     signals.merge(judge_with(
         &dir,
-        route.as_ref(),
         harness,
         &judged,
         &Diff::default(),
@@ -2258,7 +2141,7 @@ pub(crate) fn start(
         start_head,
         signals,
         derived,
-        judge: ((judge_request || judge_diff) && route.is_none() && harness.is_none())
+        judge: ((judge_request || judge_diff) && harness.is_none())
             .then(|| UNAVAILABLE_JUDGE.to_string()),
         start_judge,
         retracted: vec![],
@@ -2663,7 +2546,7 @@ pub fn after(
     last: bool,
 ) -> Result<(), Refusal> {
     let added = if judges_after(step, last) {
-        after_judgment(repo, st, table, None, None)?
+        after_judgment(repo, st, table, None)?
     } else {
         vec![]
     };
@@ -2679,7 +2562,6 @@ pub(crate) fn after_judgment(
     repo: &Repo,
     st: &RunState,
     table: &StepTable,
-    route: Option<Judge>,
     harness: Option<&harness_judge::HarnessJudge>,
 ) -> Result<Vec<Signal>, Refusal> {
     let dir = state::run_dir(&repo.common_dir, &st.run);
@@ -2712,14 +2594,9 @@ pub(crate) fn after_judgment(
             .iter()
             .any(|s| s.id == u.id && s.from != Source::Chain)
     });
-    let route = route.map(|judge| {
-        let budget = judge.budget();
-        judge.with_budget(budget, false)
-    });
     added.extend(judge_with(
         &dir,
-        route.as_ref(),
-        harness.filter(|_| route.is_none()),
+        harness,
         &st.request,
         &diff,
         outcome,
@@ -4131,63 +4008,6 @@ mod planted_tests {
         let diff = committed_test_diff(&repo.0, &st, &head, &TestFiles::packs_only()).unwrap();
         assert_eq!(existing_test_changes(&diff).unwrap(), ["before.test.js"]);
         assert_eq!(diff.files.len(), 1, "{diff:?}");
-    }
-
-    #[test]
-    fn two_judgments_report_that_the_shared_start_budget_ran_out() {
-        use adlc_models::{
-            ApiKey,
-            stub::{Response, Stub},
-        };
-        use std::time::Duration;
-
-        let repo = fixture::Repo::new();
-        let stub = Stub::start(vec![
-            Response::json(
-                200,
-                json!({
-                    "model":"example/judge", "usage":{"prompt_tokens":1,"completion_tokens":1},
-                    "choices":[{"message":{"content":"{\"verdicts\":[]}"}}]
-                }),
-            ),
-            Response::stall(Duration::from_secs(2)),
-        ]);
-        let route = Judge {
-            config: ModelsConfig::from_config_json(Some(
-                r#"{"models":{"roles":{"judge":"example/judge"}}}"#,
-            ))
-            .unwrap(),
-            provider: JudgeProvider::from_gateway(
-                adlc_models::GatewayProvider::new(
-                    ApiKey::new(["synthetic", "key"].join("-")).unwrap(),
-                    &stub.url(),
-                )
-                .unwrap(),
-            ),
-            window: None,
-        }
-        .with_budget(Duration::from_secs(1), true);
-        let call = |source| {
-            judge(
-                &repo.0.join(".git"),
-                Some(&route),
-                "Edit README.md",
-                &Diff::default(),
-                adlc_signals::request_rules("Edit README.md", &RepoRules::default()),
-                source,
-            )
-        };
-        call(Source::Diff).unwrap();
-        let refusal = call(Source::Request).unwrap_err();
-        assert_eq!(stub.requests().len(), 2);
-        assert_eq!(refusal.code, "judge-timeout");
-        assert!(
-            refusal
-                .message
-                .contains("shared start budget of 1 s ran out"),
-            "{}",
-            refusal.message
-        );
     }
 
     #[test]

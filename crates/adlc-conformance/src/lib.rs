@@ -11,6 +11,7 @@ pub mod claude_code;
 pub mod core;
 pub mod fixture;
 pub mod glob;
+pub mod model_stub;
 pub mod mutator;
 pub mod path_fixture;
 pub mod schema;

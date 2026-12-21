@@ -1825,10 +1825,6 @@ fn record_inner(
     // A review-like statement names the endpoint that judged it: every review role runs
     // through the harness (contract §9.2, "Review endpoint evidence").
     if crate::second_opinion_step::review_like(step) {
-        let route = crate::routes::ReviewRoute {
-            provider: None,
-            host: None,
-        };
         let record = serde_json::json!({
             "schema": crate::routes::ENDPOINT_SCHEMA,
             "route": "harness",
@@ -1837,7 +1833,7 @@ fn record_inner(
         evidence.push(structured_evidence(
             &repo.top,
             &st.run,
-            &route.evidence_name(),
+            crate::routes::ENDPOINT_EVIDENCE,
             record.to_string().as_bytes(),
         )?);
     }

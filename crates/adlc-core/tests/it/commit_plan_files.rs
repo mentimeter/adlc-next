@@ -1,6 +1,6 @@
 use crate::support;
 use adlc_conformance::core::{HarnessJudge, Serve};
-use adlc_models::stub::Stub;
+use adlc_conformance::model_stub::Stub;
 use serde_json::{Value, json};
 use std::{path::Path, process::Command, time::Duration};
 
@@ -28,8 +28,8 @@ fn start_shape_plan(
         &repo,
         &[
             ("ADLC_NEXT_STEP_TABLE", "builtin"),
-            (adlc_models::GatewayProvider::BASE_ENV, &stub.url()),
-            (adlc_models::ApiKey::ENV, &key),
+            ("ADLC_AI_GATEWAY_URL", &stub.url()),
+            ("AI_GATEWAY_API_KEY", &key),
         ],
     )
     .unwrap();
@@ -659,8 +659,8 @@ fn first_plan_done(name: &str, commit: bool) -> Value {
         &repo,
         &[
             ("ADLC_NEXT_STEP_TABLE", "builtin"),
-            (adlc_models::GatewayProvider::BASE_ENV, &stub.url()),
-            (adlc_models::ApiKey::ENV, &key),
+            ("ADLC_AI_GATEWAY_URL", &stub.url()),
+            ("AI_GATEWAY_API_KEY", &key),
         ],
     )
     .unwrap();
@@ -853,8 +853,8 @@ fn agent_commits_planning_files_before_test_first() {
         &repo,
         &[
             ("ADLC_NEXT_STEP_TABLE", "builtin"),
-            (adlc_models::GatewayProvider::BASE_ENV, &stub.url()),
-            (adlc_models::ApiKey::ENV, &key),
+            ("ADLC_AI_GATEWAY_URL", &stub.url()),
+            ("AI_GATEWAY_API_KEY", &key),
         ],
     )
     .unwrap();

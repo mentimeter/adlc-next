@@ -1393,7 +1393,7 @@ General rules:
 - A signal engine works rules first: paths, file types, the diff. Then one typed judgment decides what rules cannot.
   A harness judge makes it (see "The judge through the harness" below).
 - A judgment only decides the signals that rules left undecided. It never removes a signal that a rule added.
-- The core makes no model call for a signal judgment, also when a gateway key or a judge URL is set.
+- The core makes no model call for a signal judgment.
 
 #### The judge through the harness
 
@@ -2377,8 +2377,7 @@ The outcome:
   signals, as JSON data. The response schema allows at most 3 items.
 - **Items.** Each item has only `kind` (`ambiguity` or `failure-cause`) and `text` (1 to 500 characters). The role
   orders them by how likely each is to change the spec or need an owner question. An empty list is a valid answer.
-- **Route.** The check always goes through the harness. The core makes no model call for it, also when a gateway
-  key or gateway privacy (§7.4) is set.
+- **Route.** The check always goes through the harness. The core makes no model call for it.
 - **Subagent.** When the harness reported `subagents` (§8), the core writes the packet and names a fresh-context
   harness subagent. The subagent reads only the packet and writes `.adlc/changes/<run>/premortem.json`. The agent
   commits that file in a scoped commit form (§8) and calls `done`. An invalid file refuses and names the new dispatch.
@@ -6760,7 +6759,6 @@ that the review finished:
 - `complete` with another type than a boolean is an invalid answer.
 - The refusal spends a try. After the last try, the run hands over with `handover-review` (§7.2, "Rules for `done`:
   tries and handover"). No result and no statement records that reviewer as passed.
-- The provider route has no `complete`. Its answer is the reply of one call, not a file that a subagent leaves.
 
 **Dismissal check.** After the verifier, a round with a dismissed finding goes to a dismissal phase. The step packet dispatches one `reviewer.dismissal` subagent. `models.roles` can set that role.
 
@@ -8161,7 +8159,7 @@ note when it cannot read the setting:
 - When `.storybook/` exists and the `storybook` pack is off, it names the missing pack and its required build command.
 - These notes do not fail doctor.
 
-`adlc-next doctor` checks these prerequisites: the git signing configuration, `AI_GATEWAY_API_KEY` and GitHub
+`adlc-next doctor` checks these prerequisites: the git signing configuration and GitHub
 access. It never shows a key, a token or the authentication output. Each prerequisite prints one of two lines:
 
 - `<name>: ok`
@@ -8414,18 +8412,7 @@ pin, the effort, and any family advice.
 - For each listed prefix that no configured model uses, doctor prints a `models: note:` line before the role
   lines.
 
-- For a packet-only role, discovery can say that the first strength model is not listed. When another candidate is
-  available, the role line names that fallback.
-- Harness role lines do not show this fallback. Dispatch can still fall back (§7.4).
-- The judge line names its selection and the reason.
-
-**Judge endpoint.** For an unpinned judge with `ADLC_JUDGE_URL` and `ADLC_JUDGE_API_KEY`, doctor shows the endpoint
-host, the selected model and the gateway fallback.
-
-- A URL without a key prints a missing line that names `ADLC_JUDGE_API_KEY`.
-- A key without a URL prints a missing line that names `ADLC_JUDGE_URL`.
-- Doctor never prints either key.
-- Discovery failures never fail doctor.
+- Doctor reads only the configuration. It makes no network call for the role lines.
 - Outside a repository, doctor uses the built-in models.
 
 **Pack tools.** In a repository, doctor detects packs with the same root markers as `init`. For each detected pack:
@@ -11512,7 +11499,7 @@ cannot compute the SHA-256 of the agent's build.
    the owner reads the refusal first. It cannot accept an offer that changes `NO_PROXY` or `no_proxy`.
 2. It shows the run, the repository, the re-pin question id, the new proxy addresses and the digest. It says that
    the old address is held only as a digest and cannot be shown, that the core offers a re-pin only for a new proxy
-   scheme, host or port, and that the CA variables, the curl program and the gateway variables stay pinned.
+   scheme, host or port, and that the CA variables and the curl program stay pinned.
 3. It asks the owner to type `repin`. The decision signs the addresses in `addresses`.
 
 After the owner types the word, the command:
@@ -12107,14 +12094,6 @@ Other rules for the Git deadline:
   them, so the adapter may report a late start.
 - Cleanup or other unbounded work may also exceed the adapter's window.
 - None of this changes the step's check budget.
-
-#### Judge model choice
-
-The catalogue can list the preferred judge as a decision model or another non-language model. The core then skips it
-on the chat route. The fallback answers directly, with no failed call and no failure note.
-
-- If the catalogue omits the type, the normal fallback behavior applies.
-- Explicit pins are not affected.
 
 #### Failed `start`
 
@@ -16820,8 +16799,8 @@ The main agent never writes code. It holds no workflow knowledge, so it does not
 | `tour` | A fresh-context subagent beside the reviewers; at `pull-request`, the main agent writes it | mid | The harness (it reads the repo) | The architecture tour of a pull request, when artifacts are on (§6, "`pull-request`: architecture tour"). The role keeps its model settings |
 | `approver` | Subagent, fresh context, after `done` | mid, from a model family other than the planner's | The harness, through the judge handoff (§5) | Approving or escalating a human gate decision that a person's grant opens (§7.2, "The model approver") |
 | `judge` | Subagent, fresh context | cheap | The harness, through the judge handoff (§5) | Typed judgments for signals, retroactive relation, and chat approval |
-| `eval-owner` | Subagent, fresh context, after `done`, eval only | Model pinned in the startup eval config, no model fallback, no effort override | The harness, through the judge handoff (§5) | Answering planner questions from a packet; never configurable through repository roles or `debug provider` |
-| `advisor` | Not built yet. Direct call | frontier | A provider, or the harness | Advice to the main agent; see below |
+| `eval-owner` | Subagent, fresh context, after `done`, eval only | Model pinned in the startup eval config, no model fallback, no effort override | The harness, through the judge handoff (§5) | Answering planner questions from a packet; never configurable through repository roles |
+| `advisor` | Not built yet. Subagent | frontier | The harness | Advice to the main agent; see below |
 
 Not built yet: the advisor. **The advisor** is the one role that advises the main agent. It gets a short packet, returns advice only, and has no
 tools. The core calls it, not the main agent, at these points:
@@ -16843,8 +16822,7 @@ The advisor call for an away owner uses the same `owner.away` setting and may an
 - `test-first` proves the tests before `build`. The gate names each test that changed after `test-first`. Mutation and
   the `tests` reviewer check that the tests do not just follow the code.
 - The receiver returns a short result, not a transcript. The core checks the result itself before the run moves on.
-- A role that only reads a packet may run through a provider or through the harness. A role that reads or changes
-  the repository runs through the harness.
+- Every role runs through the harness. The core makes no direct model call.
 - The approver never shares the planner's family. An unpinned approver moves to the next model of its strength from
   another family. A pinned approver in the planner's family, or no such model, means a person decides.
 - An unpinned reviewer moves to another configured model family when it shares the builder's family. A pinned reviewer
@@ -16855,77 +16833,14 @@ The advisor call for an away owner uses the same `owner.away` setting and may an
   harness reports.
 - The policy maps each role to a strength or a model. It may change any row of the table above.
 
-#### AI Gateway privacy
-
-Set `ADLC_AI_GATEWAY_PRIVACY=1` before starting the harness to request both `zeroDataRetention` and `disallowPromptTraining` on direct AI Gateway chat calls. The setting is off when unset or empty. Any other value refuses the direct gateway route. The setting requires the official Vercel AI Gateway base, not a custom compatible endpoint.
-
-The setting does not configure harness model calls, the main agent, the System One endpoint, or provider-run tools. It is not a harness privacy gate. Review roles take only the harness route, so the setting does not change review. A failed direct premortem does not fall back to the harness (§6). If a run already has a queued premortem harness handoff, stop it and start a new run; retrying or re-pinning does not clear that handoff.
-
-OpenCode can add [provider request body fields](https://opencode.ai/docs/providers/#requests). Claude Code can merge [`CLAUDE_CODE_EXTRA_BODY`](https://code.claude.com/docs/en/env-vars) into model requests. Neither route is enforced or verified by the core. OpenCode model or variant settings and later plugins can change requests; Claude Code excludes some non-conversation requests, and older versions may not pass the variable to background sessions. The core can dispatch a fallback model or leave the model to the session (§8).
-
-Before using a model that requires these restrictions, verify every harness route, including the main session, subagents, auxiliary calls and fallbacks. An existing campaign-isolated AI Gateway team with both team-wide restrictions and a non-exempt key can enforce the gateway filters for requests routed through it. Verify its BYOK agreements and other data paths separately. If that boundary is not available, do not use that model for sensitive work until a fail-closed harness integration is tested.
-
-Vercel's [ZDR](https://vercel.com/docs/ai-gateway/security-and-compliance/zdr) and [prompt training](https://vercel.com/docs/ai-gateway/security-and-compliance/disallow-prompt-training) controls have separate limits. ZDR requires an eligible account. Vercel permits short-lived provider caches and excludes some provider-run tools. Prompt-training filtering does not apply to BYOK keys; the owner's provider agreement governs those keys. These request options are not proof of a provider's data handling.
-
-#### Model fallback for packet-only roles
-
-For packet-only roles resolved from a strength, the core walks the remaining models of that strength in order.
-
-- It skips a model that the catalogue reports missing or non-language, when another candidate is listed. Otherwise
-  it calls the resolved model.
-- Reviewers prefer a family other than the builder's. `second-opinion` keeps its existing family rule.
-- A fallback never moves to another strength.
-- A pinned resolution falls back only when it has an explicit model fallback.
-- The judge keeps its preferred-attempt rule (see "The judge" below). Its fallback source makes at most one fallback
-  call, and never after a timeout.
-
-| Failure | Result |
-|---|---|
-| HTTP 400, 404, 408, 429 or 5xx, a transport failure, a bad reply | A fallback call, when the step budget holds one |
-| A non-judge timeout | A fallback call, when the step budget holds one |
-| HTTP 401 or 403, no key, a spend failure, a harness role, a timeout of the judge's fallback source | Handover, with no other call |
-
-**The step budget** of a `review` or `second-opinion` step is one frontier call wall limit: the 600-second frontier
-call limit plus 5 seconds. Each reviewer and the `second-opinion` call share this budget with all of their fallback
-calls. The `done` reply limit for these steps uses the same budget.
-
-- Before each fallback call, the core compares the time left in the step budget with the next model's call limit.
-- A timeout falls back only when the time left in the step budget holds a full call of the next model.
-- Another failure falls back under the same check. The core makes no fallback call when the check fails.
-- After a failed fallback call, the core walks on to the next candidate under the same check.
-- A call without a step budget makes at most one fallback call, and none after a timeout.
-- A fallback-source judge applies the same check within its judge wall limit.
-
-For example, a `mid` reviewer has a 180-second call limit and a 185-second wall limit:
-
-- After one timeout, 420 seconds are left, so a second call fits.
-- After a third timeout, 50 seconds are left, so the core hands over.
-- A frontier `second-opinion` call that times out leaves no time for another call.
-
-A role setting can change the candidates with `fallback` (§12):
-
-| `fallback` | Candidates |
-|---|---|
-| Absent or `true` | The remaining models of the role's strength, as above |
-| `false` | None. The core calls only the resolved model, also when the catalogue does not list it |
-| A model id | Only that model, at the role's limits and effort. `second-opinion` skips the builder's family. A pinned reviewer outside the builder's family skips a fallback in that family |
-
-The core records each switch in `log.jsonl` as a scrubbed `model-fallback` event. The event has `ts`, `role`, `from`,
-`to` and a reason of at most 500 bytes. Spend records name each called model.
-
 #### The judge
 
 The judge for signals at `start` and `done`, for the retroactive relation, and for chat approval runs only as a
 harness subagent (§5, "The judge through the harness", and §7.1, "Other typed answers go to the judge"). It reads only
 its packet and returns its typed answer, which the core checks. It uses no provider route or System One endpoint.
 
-Records and limits:
-
-- The run log and spend records name the model that answered. A note from the preferred endpoint names its host.
-- A billed but unusable reply keeps its own spend entry.
-- If the core cannot save spend, it stops without another paid call.
-- Gateway model discovery has a ten-second limit. The core caches its result, including a failure, per process and
-  gateway base URL.
+The core does not see the model, tokens or cost of a harness judge. "Spend lines" below gives the line that a
+judgment check writes.
 
 #### Spend lines
 
@@ -17160,24 +17075,6 @@ The owner-model circuit carries across `done` calls:
   `otherwise` with the same cause. The core writes no other packet.
 - The core finds that answer in the run log, so the circuit also holds after a restart.
 - Invalid answer shapes, answers outside the options and `packet-too-large` use `otherwise`, but do not open it.
-
-Every eval run pins the gateway privacy setting in `eval.json`, including when it is unset. `next`, `done` and `answer` refuse a changed or missing privacy pin before dispatch or model work. Status and stop stay open. An older eval run without the pin must be stopped and started again.
-
-For owner-model runs, `eval.json` also pins `gateway_digest`. It is the SHA-256 of the run id, the eval config digest
-and these startup inputs:
-
-- the gateway URL, including the default;
-- the credential environment value;
-- the curl selection;
-- `ADLC_JUDGE_URL` and `ADLC_JUDGE_MODEL`.
-
-The run id is a per-run salt, so the same credential gives a different pin in each run. The judge key is not included.
-The core never records raw credentials.
-
-- Only `done` checks the pin, because only `done` can send. A process with different inputs refuses
-  `eval-config-changed` before it sends anything.
-- Other operations and `verify --chain` do not need the credential.
-- Owner-model records without this pin, or with a pin from before the salt, must be restarted before `done`.
 
 #### Provenance of simulated answers
 
@@ -17431,34 +17328,24 @@ The base URL has these rules:
 - The adapter strips credentials, query and fragment from `modelBaseURL` before it reports it.
 - The core drops a base that carries credentials, a query or a fragment. It also drops a base that exceeds 2048
   bytes, or is malformed or unsafe. It then treats the base as unknown. This is not a refusal.
-- The core does not store the base. It records only one fact: whether a `provider-prefix` base matches the gateway
-  with a key available under the gateway settings when the report arrives.
+- The core does not store the base and does not use it.
 - The core omits `modelBaseURL` from new logged requests. It does not rewrite older log lines.
-- The core treats an older stored report with a base as unmatched until a new report arrives. It removes the base
-  when it next saves the state.
+- The core removes the base of an older stored report when it next saves the state.
 
 A report can be absent:
 
 - An absent report stays compatible with older adapters and run state. But dispatch then reports explicit
   `unmapped` actions that ask to update the adapter.
-- A new report on `next` replaces the stored report and the gateway decision. So an updated adapter can repair an
-  open run.
-- An omitted report on `next` keeps both.
+- A new report on `next` replaces the stored report. So an updated adapter can repair an open run.
+- An omitted report on `next` keeps the stored report.
 
 The adapter owns these naming facts. The core applies the mapping in one place:
 
 - The core holds no provider name. It never puts a gateway id in `model` as a fallback.
 - With `provider-prefix` and no provider, the core leaves `model` null. Its next action asks for adapter
   configuration or a session model with a provider.
-- The core does not check a dispatch model against the gateway catalogue. A dispatch keeps the resolved model.
+- The core does not check a dispatch model against a model catalogue. A dispatch keeps the resolved model.
 - This mapping does not check the harness's available-model list.
-
-The core compares a base with the gateway base by these rules:
-
-- The base must use HTTPS. Only a test build also accepts loopback HTTP. It must have no credentials, query or fragment.
-- Scheme and host are compared without case.
-- Default ports are dropped. Trailing slashes are trimmed.
-- Paths must match exactly.
 
 The OpenCode shim reports these facts:
 
@@ -18966,8 +18853,8 @@ does not fail doctor.
 | `harness: opencode (OPENCODE is set)` | Otherwise, `OPENCODE` is set. |
 | `harness: none detected (…)` | None of these is set. |
 
-When the harness is Claude Code, the `gateway` fix and the `gh-auth` fix name "the shell or app that starts Claude
-Code". Otherwise they name OpenCode.
+When the harness is Claude Code, the `gh-auth` fix names "the shell or app that starts Claude Code". Otherwise it
+names OpenCode.
 
 When the harness is Claude Code, doctor then prints one `claude-code-session:` line. It checks the session-start
 record of the current session. The line does not fail doctor, and doctor never writes a record.
@@ -19580,21 +19467,16 @@ rules.
 
 #### Route variables
 
-The **route variables** choose where the core sends model packets, keys and GitHub calls, and which programs send
-them. A process with other values could send every packet and the real key to its own program, or answer every
-model call itself. So the core pins them.
+The **route variables** choose where the core sends GitHub calls and advisory queries, and which programs send them.
+A process with other values could send every call and the real token to its own program, or answer every call
+itself. So the core pins them.
 
 | Variable | What it selects | Held as |
 |---|---|---|
-| `ADLC_CURL` | The curl program for the gateway, the judge endpoint and the advisory database. | SHA-256 |
+| `ADLC_CURL` | The curl program for the advisory database. | SHA-256 |
 | `curl-program` | Not a variable: the curl program that the core runs. See the list below the table. | SHA-256 of the path and the file |
-| `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, each also in lower case | The proxy that curl sends packets and keys through. | SHA-256; for `HTTPS_PROXY` and `ALL_PROXY`, of the scheme, host and port only. See the list below the table. |
+| `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, each also in lower case | The proxy that curl sends calls and tokens through. | SHA-256; for `HTTPS_PROXY` and `ALL_PROXY`, of the scheme, host and port only. See the list below the table. |
 | `CURL_CA_BUNDLE`, `SSL_CERT_FILE`, `SSL_CERT_DIR` | The certificates that curl trusts. | SHA-256 |
-| `ADLC_AI_GATEWAY_URL` | The gateway base URL. | SHA-256 |
-| `ADLC_AI_GATEWAY_PRIVACY` | The direct AI Gateway privacy restrictions (§7.4). | SHA-256 |
-| `AI_GATEWAY_API_KEY` | The gateway key. | Presence |
-| `ADLC_JUDGE_URL`, `ADLC_JUDGE_MODEL` | The judge endpoint and its model. | SHA-256 |
-| `ADLC_JUDGE_API_KEY` | The judge endpoint key. | Presence |
 | `ADLC_NEXT_GH`, `GH_HOST`, `GH_CONFIG_DIR`, `GITHUB_API_URL` | The `gh` program, its host and login, and the GitHub API. | SHA-256 |
 | `XDG_CONFIG_HOME` | The `gh` login when `GH_CONFIG_DIR` is unset: `gh` reads `$XDG_CONFIG_HOME/gh`. | SHA-256 |
 | `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN` | GitHub tokens. | Presence |
@@ -19604,14 +19486,14 @@ model call itself. So the core pins them.
 | `ADLC_NEXT_NOTIFIER` | The program that shows owner notifications. | SHA-256 |
 
 The core holds a set variable as the SHA-256 of its value, or as `true` for a secret. It never holds a key or a token.
-An unset or empty variable is left out, so a variable that was unset at start must stay unset.
+An unset or empty variable is left out, so a variable that was unset at start must stay unset. The core ignores a
+name outside this table in a run pin from an older core.
 
 A **secret** is a variable held as presence: a key or a token. A secret is a credential. It proves who calls, and the
 other route variables choose where the call goes. So a run does not pin secrets:
 
 - `start` leaves them out of the run's pin. The core ignores them in a run pin from an older core.
-- The owner can add, remove or replace a key or a token during a run. Review and `second-opinion` take the harness
-  route, so a gateway key does not move them.
+- The owner can add, remove or replace a token during a run.
 - The session-start record under Claude Code still holds their presence ("The launch environment under Claude Code"). The home folder is
 pinned but is not a launch variable: the startup-file guard of "The launch environment under Claude Code" does not
 read it, because shell files name it for many reasons.
@@ -19634,9 +19516,9 @@ for `HTTPS_PROXY`, `https_proxy`, `ALL_PROXY` and `all_proxy`, and not the whole
 - A pin from an older core holds the whole value. It differs from a proxy address, so such a run refuses when a proxy
   is set.
 
-This is enough, because the scheme, host and port choose where curl sends packets and keys. The credentials only
+This is enough, because the scheme, host and port choose where curl sends calls and tokens. The credentials only
 prove the client to that same proxy, and the CA variables and `curl-program` stay pinned. So new credentials cannot
-send packets elsewhere or read them. A new scheme, host or port refuses, also a new loopback port: another process can
+send calls elsewhere or read them. A new scheme, host or port refuses, also a new loopback port: another process can
 listen on it.
 
 The pin has a limit. Some proxies choose a route, an exit or a policy from the user name or the token. With such a
@@ -19666,14 +19548,11 @@ The core never starts curl by a bare name, because the agent's shell can change 
   `HTTPS_PROXY (port)`. A variable that is set on one side only is named with `(added)` or `(removed)`. The refusal
   holds no value. `status`, `stop` and the `chat-stop` action stay open. When the core offers a re-pin, the next
   action names the available owner-only route, as described in "Re-pinning a run's routes" below.
-- A run state without `routes` is not checked. An older core and an eval run write none. An eval run pins its
-  gateway inputs in `eval.json` (§7.4). A test build writes `routes` only when `ADLC_TEST_PIN_ROUTES` is `1`.
+- A run state without `routes` is not checked. An older core and an eval run write none. A test build writes
+  `routes` only when `ADLC_TEST_PIN_ROUTES` is `1`.
 
-The gateway base and the judge endpoint must use HTTPS. Only a test build accepts plain HTTP on loopback, for its
-fixtures.
-
-Review and `second-opinion` always take the harness route (§6, "Review: routes for reviewers"). A pinned gateway key
-does not move them to a provider. The review statement names the route ("Review endpoint evidence" in §9.2).
+Review and `second-opinion` always take the harness route (§6, "Review: routes for reviewers"). The review statement
+names the route ("Review endpoint evidence" in §9.2).
 
 #### Re-pinning a run's routes
 
@@ -19690,7 +19569,7 @@ these hold:
 - the pin holds `curl-program`, so it comes from this core;
 - the run is open and real, not eval.
 
-Any other change refuses as before, with no offer. The CA variables, `curl-program`, the gateway base and privacy variables
+Any other change refuses as before, with no offer. The CA variables, `curl-program`
 and all other route variables except secrets stay pinned for the whole run. A re-pin cannot add a proxy, drop one, or change what is not an address.
 
 - The **re-pin digest** is the SHA-256 of `["adlc.route-repin/1", <pin>, <new values>]` as compact JSON, written as
@@ -26493,8 +26372,8 @@ Examples are folders under `.adlc/review-evals/<id>/` with two files. The core r
   runs `--trials` trials of each example.
 - A cache in `<git dir>/adlc-next/review-eval/` keeps each trial's findings, keyed by the rules, the example, the
   models config and the trial. A cached trial makes no model call.
-- The cost cap stops the eval before a model call once the spend reaches it. In a run, trials go through the harness
-  instead, with no cap (see "Review eval in a run" below).
+- Uncached trials run only in a run, through the harness (see "Review eval in a run" below). Outside a run, the
+  command reads only the cache.
 
 Team lint rules (§11.3, "Team lint rules") need no model. An `adlc-lint-examples` block holds
 `{"<rule id>": {"path": …, "match": […], "noMatch": […]}}`, with ids without the `team-` prefix. The head rules must
@@ -26504,7 +26383,7 @@ pass the examples of the base and of the head.
 |---|---|
 | `skip` | No team rule text differs between base and head. No model call runs. |
 | `needs-owner` | The change edits `.adlc/review-evals/` together with team rules. It never passes alone. |
-| `partial` | The cost cap, a missing provider key or a failed reviewer stopped the eval. |
+| `partial` | An uncached trial outside a run, the cost cap or a failed reviewer stopped the eval. |
 | `block` | Security catches drop, a new rule id has no probe that review catches, or a lint example fails. |
 | `warn` | Planted bug catches or a rule's probe catches drop, or false flags rise, by more than `--trials`. |
 | `pass` | None of the above. |
@@ -26983,7 +26862,8 @@ refuses these without changing them:
   existing paths and removes duplicates. It reports the counts of skipped `content` routes, tokens and invalid globs.
   An unreadable or invalid routes file produces a warning, not a proposal.
 - It proposes tracked flag registry and analytics helper files for `signals.behavior-change.judgePaths`. It excludes
-  test and fixture folders and adds at most 20 candidates per run. It keeps the existing paths.
+  test and fixture folders. It also excludes the test files, the `testSupport` files and the `setup.dependencies`
+  folders that a built-in pack names. It adds at most 20 candidates per run. It keeps the existing paths.
 - A `.storybook/` folder proposes the `storybook` pack. When the root `package.json` has a `build-storybook` script,
   applying the proposal adds the pack and the package manager's build command. Otherwise the owner must set the build
   command and enable the pack manually.
@@ -28070,27 +27950,26 @@ The core names roles: `planner`, `builder`, `reviewer.<id>`, `verifier`, `fixer`
 - A role points to a strength (`cheap`, `mid`, `frontier`) or to a model.
 - A role object has `strength` or `model`, an optional `effort` and an optional `fallback`.
 - `fallback` is `false`, `true` or a model id. Only `reviewer`, `reviewer.<id>` and `second-opinion` take it. A pinned
-  role takes only a model id as its explicit fallback. §7.4 gives its effect.
+  role takes only a model id as its explicit fallback.
+- A model id is the only value that has an effect. A pinned reviewer in the builder's family uses it when it is from
+  another family. A pinned `second-opinion` adds it as the next candidate (§7.4, "Rules for every handoff").
 - The policy maps each strength to a model per provider. It may set an effort level.
 - `models.virtualFamilies` lists model id prefixes for gateway aliases. Each entry is a nonempty string without `/`,
   white space or control characters. A model under a listed prefix is its own family, named by its full id (§7.4). So
   two aliases are two families, and one alias is one family. A prefix that no model uses is allowed.
 - `init` writes `"virtualFamilies": []`. The built-in setting is an empty list.
-- Each step that only reads a packet can run through a provider or through the harness. A provider runs it in
-  parallel and the core counts its cost. The harness lets plan credits be used.
+- Every step runs through the harness. The core makes no direct model call.
 - `review` and `second-opinion` read the `models` settings from `.adlc/config.json` at the run base, not from the
   working tree. So a change cannot pick its own reviewer models or families.
 
-The built-in model settings equal the settings that `init` writes. Both use one shared default list. Its strength models
-are checked offline against the saved gateway catalogue. An existing `models` section keeps its own roles and strengths;
-new built-in role pins do not override it. The `judge` keeps its preferred endpoint and gateway discovery rules.
+The built-in model settings equal the settings that `init` writes. Both use one shared default list. An existing
+`models` section keeps its own roles and strengths; new built-in role pins do not override it.
 
 The built-in settings and new configurations use `deepseek/deepseek-v4.1-flash-1214` for the `correctness` and `contract`
 reviewers and the `verifier`. Each reviewer has `openai/gpt-6.2-sol` as its named fallback. The family and fallback
 rules still apply (§7.4).
 
-Using the same model for a reviewer and the finding checker weakens their independence. The direct-call privacy setting
-does not protect harness calls or establish the provider's data handling (§7.4).
+Using the same model for a reviewer and the finding checker weakens their independence.
 
 The eval-only `eval-owner` is not a configurable role. Its model and brief come only from the process-start eval
 config (§7.5). No repository strength or effort override applies to it.

@@ -5,20 +5,12 @@
 #[path = "../support/mod.rs"]
 mod support;
 
-mod approval_route;
 mod config;
-mod curl_check;
 mod dispatch;
 mod family;
-mod gateway;
-mod judge;
-mod key;
 mod model_base_parse;
-mod model_base_serves;
 mod parallel;
 mod role;
-mod route;
 mod second_opinion;
 mod spend;
-mod timeout;
 mod usage;

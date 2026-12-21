@@ -1,5 +1,4 @@
 //! Add-only signals from requests, plans and repository changes.
-pub mod approval;
 mod config_only;
 #[cfg(test)]
 mod config_only_git_tests;

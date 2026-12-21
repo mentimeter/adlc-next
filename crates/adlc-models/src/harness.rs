@@ -151,9 +151,57 @@ impl Harness {
     }
 }
 
+/// Whether `base` is an HTTPS URL without credentials, query, fragment or ambiguous authority
+/// syntax.
+fn valid_base(base: &str) -> bool {
+    if base
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '\\' | '"' | '?' | '#'))
+    {
+        return false;
+    }
+    let Some(("https", rest)) = base.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or_default();
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let port = if let Some(ipv6) = authority.strip_prefix('[') {
+        let Some((host, suffix)) = ipv6.split_once(']') else {
+            return false;
+        };
+        if host.parse::<std::net::Ipv6Addr>().is_err() {
+            return false;
+        }
+        if suffix.is_empty() {
+            None
+        } else {
+            match suffix.strip_prefix(':') {
+                Some(port) => Some(port),
+                None => return false,
+            }
+        }
+    } else {
+        let (host, port) = match authority.split_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        };
+        if host.is_empty()
+            || !host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))
+        {
+            return false;
+        }
+        port
+    };
+    port.is_none_or(|port| port.parse::<u16>().is_ok())
+}
+
 // Keep the reported path while normalizing the origin for comparison.
 fn normalize_base(base: &str) -> Option<String> {
-    if base.len() > 2048 || crate::curl::validate_base(base).is_err() {
+    if base.len() > 2048 || !valid_base(base) {
         return None;
     }
     let (scheme, rest) = base.split_once("://")?;

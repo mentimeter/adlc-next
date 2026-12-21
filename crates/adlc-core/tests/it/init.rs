@@ -972,6 +972,8 @@ fn init_writes_the_recommended_rule_packs_once() {
             "src/feature-flags/api.ts",
             "src/flags.test.ts",
             "src/__tests__/flags.ts",
+            "src/__mocks__/flags.ts",
+            "src/node_modules/flags.ts",
             "src/fixture/flags.ts",
             "src/fixtures/flags.ts",
             "src/analytics-helper.md",
@@ -1025,6 +1027,8 @@ fn init_writes_the_recommended_rule_packs_once() {
         for path in [
             "src/flags.test.ts",
             "src/__tests__/flags.ts",
+            "src/__mocks__/flags.ts",
+            "src/node_modules/flags.ts",
             "src/fixture/flags.ts",
             "src/fixtures/flags.ts",
             "src/analytics-helper.md",
@@ -1268,7 +1272,7 @@ fn doctor_names_missing_prerequisites_without_failing_and_ok_is_last() {
             .unwrap();
         assert!(output.status.success());
         let text = String::from_utf8(output.stdout).unwrap();
-        for name in ["git-signing", "gateway", "gh-auth"] {
+        for name in ["git-signing", "gh-auth"] {
             let line = text
                 .lines()
                 .find(|line| line.starts_with(&format!("{name}: missing:")))

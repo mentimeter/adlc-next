@@ -275,34 +275,3 @@ fn judge_calls_keep_thread_safe_providers_and_resolved_strength_timeouts() {
         assert_eq!(requests[0].model, resolution.model);
     }
 }
-
-#[test]
-fn unusable_jev_answer_falls_back_using_the_signal_answer_type() {
-    let provider = ScriptedProvider::new(vec![
-        answer(json!({"verdicts":[],"extra":true})),
-        answer(json!({"verdicts":[
-            {"signal":"behavior-change","verdict":"none","reason":"docs"},
-            {"signal":"unclear-request","verdict":"none","reason":"clear"}
-        ]})),
-    ])
-    .with_catalogue(vec![adlc_models::ModelId::parse(adlc_models::JEV).unwrap()]);
-    let outcome = request_rules("Edit README.md", &RepoRules::default());
-    let config = adlc_models::ModelsConfig::builtin();
-    let result = judge::ask(
-        &provider,
-        &config,
-        None,
-        &outcome.undecided,
-        Source::Request,
-        "Edit README.md",
-        &Diff::default(),
-    );
-    assert!(result.is_empty());
-    assert_eq!(result.source, Some(adlc_models::JudgeSource::Fallback));
-    assert_eq!(
-        result.model.unwrap(),
-        adlc_models::resolve(&config, &adlc_models::Role::Judge).model
-    );
-    assert!(result.note.unwrap().contains("unusable"));
-    assert_eq!(provider.requests().len(), 2);
-}

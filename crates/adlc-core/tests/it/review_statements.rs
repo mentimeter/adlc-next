@@ -168,10 +168,10 @@ impl Run {
         );
     }
     fn call(&self, op: &str) -> Value {
-        adlc_models::stub::without_provider_env(|| {
+        {
             self.engine
                 .handle(&json!({"session":"review-statement", "op":op}))
-        })
+        }
     }
     fn dir(&self) -> std::path::PathBuf {
         self.repo
@@ -462,10 +462,10 @@ fn builder_hand_back_does_not_record_a_reviewer_dispatch() {
     let run = Run::new(unavailable, false);
     let repo = adlc_core::git::discover(&run.repo.top).unwrap();
     adlc_core::state::record_parent(&repo.common_dir, "review-child", "review-statement").unwrap();
-    let child = adlc_models::stub::without_provider_env(|| {
+    let child = {
         run.engine
             .handle(&json!({"session":"review-child", "op":"done"}))
-    });
+    };
     assert_eq!(child["ok"], true, "{child}");
     assert!(child["dispatch"].is_null(), "{child}");
     assert!(child["dispatches"].is_null(), "{child}");
@@ -683,7 +683,7 @@ fn a_review_statement_names_its_endpoint_and_autofix_level() {
             .predicate
             .evidence
             .iter()
-            .filter(|entry| entry.name.starts_with(adlc_core::routes::ENDPOINT_EVIDENCE))
+            .filter(|entry| entry.name.starts_with("review-endpoint:"))
             .collect();
         assert_eq!(
             endpoints.len(),
