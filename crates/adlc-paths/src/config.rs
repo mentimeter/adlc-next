@@ -63,6 +63,18 @@ pub fn pull_request_feedback_rounds(config: &Value) -> Result<u8, ConfigError> {
     }
 }
 
+/// `pullRequest.earlyDraft`: whether the core opens a draft pull request before review. The
+/// default is `true`.
+pub fn pull_request_early_draft(config: &Value) -> Result<bool, ConfigError> {
+    // The section's other keys and its shape are checked with the skip tokens.
+    pull_request_skip_tokens(config)?;
+    Ok(config
+        .get("pullRequest")
+        .and_then(|section| section.get("earlyDraft"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true))
+}
+
 /// The most characters of `pullRequest.titlePattern`.
 pub const TITLE_PATTERN_MAX: usize = 200;
 
@@ -310,6 +322,14 @@ pub fn pull_request_skip_tokens(config: &Value) -> Result<Vec<String>, ConfigErr
         if key == "feedbackRounds" || key == "titlePattern" || key == "titleRule" {
             continue;
         }
+        if key == "earlyDraft" {
+            if !value.is_boolean() {
+                return Err(error(format!(
+                    "{FILE}: set pullRequest.earlyDraft to true or false, or remove it."
+                )));
+            }
+            continue;
+        }
         if key == "artifacts" {
             if value.as_str().and_then(ArtifactsLevel::parse).is_none() {
                 return Err(error(format!("{FILE}: {ARTIFACTS_FIX}")));
@@ -318,7 +338,7 @@ pub fn pull_request_skip_tokens(config: &Value) -> Result<Vec<String>, ConfigErr
         }
         if key != "skipTokens" {
             return Err(error(format!(
-                "{FILE}: unknown key pullRequest.{key}. Remove it; use only skipTokens, feedbackRounds, titlePattern, titleRule and artifacts."
+                "{FILE}: unknown key pullRequest.{key}. Remove it; use only skipTokens, feedbackRounds, titlePattern, titleRule, artifacts and earlyDraft."
             )));
         }
         let invalid = || {

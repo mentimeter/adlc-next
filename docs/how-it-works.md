@@ -172,7 +172,8 @@ up. The [contract](contract.md#wide-change) gives the full counting rules.
 Before the first review step, the core pushes the branch and opens the pull request as a draft, so CI and reviewers
 see the change while review runs. A failure there never stops the run. Before `pull-request`, the core closes the run
 itself: it signs the final record and pushes the branch. Then `pull-request` writes the description on that draft and
-marks it ready, unless the owner's `pullRequest.draft` keeps it a draft. See
+marks it ready, unless the owner's `pullRequest.draft` keeps it a draft. A repository can turn the early draft off
+with `pullRequest.earlyDraft`. Then `pull-request` opens the pull request ready. See
 [the early draft](contract.md#pull-request-the-early-draft).
 
 The pull request also stays a draft while the run leaves a decision for the owner: a design change, or an Appendix

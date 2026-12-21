@@ -7463,6 +7463,7 @@ either one. The core builds the description this way ([`early_draft.rs`](../crat
 The core tries once per run, and never when any of these hold:
 
 - personal `pullRequest.hold` is true, or the personal settings cannot be read;
+- the repository turned it off with `pullRequest.earlyDraft` (§12), or its config cannot be read;
 - the run is an eval run, or has no origin or no branch;
 - team review, or the owner read of a retroactive run, already found a pull request;
 - the plan title holds a CI-skip marker, or does not match the repository's `pullRequest.titlePattern` (§12).
@@ -7470,6 +7471,9 @@ The core tries once per run, and never when any of these hold:
 The run folder keeps the result as `early-draft.json`, and the log adds an `early-draft` event. The reply of that
 `done` holds `earlyDraft`: `ok`, and the number and URL, or the reason. A failed push or host call never changes the
 step's result. The `pull-request` step then opens the pull request with `gh pr create`, and the guide adds a caveat.
+A repository that turned the early draft off leaves no `early-draft.json` and no caveat: the `pull-request` step opens
+the pull request ready, with `gh pr create --draft` only when personal `pullRequest.draft` is true or a rule that keeps
+a draft applies (see below).
 
 At `pull-request`, the instruction names the draft. The agent writes the title and the description by the guide, and
 runs `gh pr edit <number> --body-file <body file>`. Then personal `pullRequest.draft` decides: `false` names
@@ -28026,8 +28030,18 @@ refuse with `.adlc/config.json`, the key and the action to fix it.
 - each token on one line, without control characters.
 
 Tokens only add to the built-in markers (§6). The core uses both the config of the run base and the config of the
-working tree. Keys under `pullRequest` other than `skipTokens`, `feedbackRounds`, `titlePattern`, `titleRule` and
-`artifacts` refuse `config` with the key and its fix.
+working tree. Keys under `pullRequest` other than `skipTokens`, `feedbackRounds`, `titlePattern`, `titleRule`,
+`artifacts` and `earlyDraft` refuse `config` with the key and its fix.
+
+#### Repository `pullRequest.earlyDraft`
+
+`.adlc/config.json` may hold `{"pullRequest":{"earlyDraft":false}}`. It turns off the draft pull request that the core
+opens before review (§6, "`pull-request`: the early draft").
+
+- The value is `true` or `false`. Absent means `true`. Any other value refuses `config` with its fix.
+- The core reads it from the config of the run base only. A config that it cannot read turns the early draft off.
+- With `false`, no pull request exists before the `pull-request` step. A pull request that team review or the owner
+  read found is still used.
 
 #### Repository `pullRequest.artifacts`
 
