@@ -2156,7 +2156,7 @@ impl Engine {
         self.packet(st, repo)?;
         // The ticket names who answered. The core's later sync writes `owner` only where
         // no decision exists yet.
-        if (by == AnswerBy::Proxy
+        if (matches!(by, AnswerBy::Proxy | AnswerBy::Agent)
             || matches!(
                 by,
                 AnswerBy::Away | AnswerBy::Eval | AnswerBy::Policy | AnswerBy::Recommended

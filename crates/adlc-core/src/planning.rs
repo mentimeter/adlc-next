@@ -169,7 +169,7 @@ fn states_scope_limit(lower: &str) -> bool {
 
 /// Whether a lowercase, trimmed line is a label or heading named `decisions` or `agreed
 /// decisions`, with an optional colon.
-fn decisions_label(lower: &str) -> bool {
+pub(crate) fn decisions_label(lower: &str) -> bool {
     let name = heading_text(lower).unwrap_or(lower);
     let name = name.strip_suffix(':').unwrap_or(name).trim();
     matches!(name, "decisions" | "agreed decisions")
@@ -325,7 +325,7 @@ pub(crate) fn issue_brief(
         run,
         folder,
         request,
-        state_dir,
+        (state_dir, &[]),
         ticket_shape,
         text,
     )
@@ -341,7 +341,7 @@ pub(crate) fn issue_brief_with_links(
     run: &str,
     folder: &str,
     request: &str,
-    state_dir: &std::path::Path,
+    (state_dir, answers): (&std::path::Path, &[crate::state::Answer]),
     ticket_shape: &str,
     text: crate::steps::BriefText,
 ) -> String {
@@ -359,7 +359,7 @@ pub(crate) fn issue_brief_with_links(
         crate::links::issue_brief_text(state_dir)
     };
     context.push_str(ISSUE_DONE_WHEN);
-    context.push_str(crate::start_context::brief_context(state_dir));
+    context.push_str(crate::start_context::brief_context(state_dir, answers));
     brief_with_issue_context(
         dispatch,
         run,
@@ -672,8 +672,17 @@ fn check(ctx: &CheckCtx, stage: Stage) -> Outcome {
             next: error.next,
         };
     }
+    if let Err(error) = crate::start_context::check_question_ids(ctx.top, ctx.folder, ctx.answers) {
+        return Outcome::NotReady {
+            message: error.message,
+            next: error.next,
+        };
+    }
     let editable = ticket_is_editable(ctx, step);
-    if editable && let Err(error) = crate::retroactive::ticket::prepare(ctx) {
+    if editable
+        && let Err(error) = crate::retroactive::ticket::prepare(ctx)
+            .and_then(|()| crate::start_context::link_in_ticket(ctx))
+    {
         return Outcome::NotReady {
             message: error.message,
             next: error.next,
@@ -1986,11 +1995,19 @@ pub(crate) mod tests {
             .join("repo one two three/.git/adlc-next/runs/T-00000000000000000000000000");
         std::fs::create_dir_all(state_dir).unwrap();
         let mut failures = Vec::new();
-        for with_context in [false, true] {
+        let agreed = crate::state::Answer {
+            question: "D1".into(),
+            text: "CSV".into(),
+            reply: None,
+            by: crate::state::AnswerBy::Context,
+            at: 1,
+        };
+        for (with_context, answers) in [(false, &[][..]), (true, &[][..]), (true, &[agreed][..])] {
             if with_context {
-                crate::start_context::save(state_dir, "D1 Owner: CSV.").unwrap();
+                crate::start_context::save(state_dir, "Decisions:\n- D1 Format? Owner: CSV.")
+                    .unwrap();
             }
-            let start_context = crate::start_context::brief_context(state_dir);
+            let start_context = crate::start_context::brief_context(state_dir, answers);
             let links = &format!("{}{start_context}", crate::links::BRIEF);
             let shape = r#"{"schema":"adlc.ticket/1","id":"<run>"}"#;
             let input = |label, text: &str, file: &str| {
@@ -2046,7 +2063,7 @@ pub(crate) mod tests {
                             RUN,
                             RUN,
                             "",
-                            state_dir,
+                            (state_dir, answers),
                             shape,
                             crate::steps::BriefText {
                                 context: crate::links::BRIEF,
@@ -2064,7 +2081,8 @@ pub(crate) mod tests {
                         );
                         for (issue, rendered) in [(true, with_issue), (false, alone)] {
                             let case = format!(
-                                "{name}, {level:?}, outside {outside}, issue {issue}, context {with_context}"
+                                "{name}, {level:?}, outside {outside}, issue {issue}, context {with_context}, recorded {}",
+                                answers.len()
                             );
                             if with_context && !rendered.contains("context.md beside") {
                                 failures.push(format!("{case}: does not name the context file"));

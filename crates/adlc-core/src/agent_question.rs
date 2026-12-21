@@ -69,25 +69,45 @@ impl crate::engine::Engine {
     }
 }
 
-/// The answers that the run's agent reported, as the plan approval and the packet list them.
-/// Empty when the agent answered nothing.
+/// The answers that the run's agent reported, as the plan approval and the packet list them:
+/// first the earlier answers to questions that it asked, then the decisions of the start
+/// context. Empty when the agent reported nothing.
 pub(crate) fn notice(st: &RunState) -> String {
-    let lines: Vec<String> = st
-        .answers
-        .iter()
-        .filter(|a| a.by == state::AnswerBy::Agent)
-        .map(|a| {
-            format!(
-                "- {}: {} (reported by the agent, not confirmed by the owner)",
-                a.question,
-                crate::remote_run::one_line(&a.text)
-            )
-        })
-        .collect();
-    if lines.is_empty() {
-        return String::new();
+    let list = |by: state::AnswerBy, note: &str| -> Vec<String> {
+        st.answers
+            .iter()
+            .filter(|a| a.by == by)
+            .map(|a| {
+                format!(
+                    "- {}: {} ({note})",
+                    a.question,
+                    crate::remote_run::one_line(&a.text)
+                )
+            })
+            .collect()
+    };
+    let mut text = String::new();
+    for (heading, lines) in [
+        (
+            "Answered by the agent",
+            list(
+                state::AnswerBy::Agent,
+                "reported by the agent, not confirmed by the owner",
+            ),
+        ),
+        (
+            "Agreed before the run",
+            list(
+                state::AnswerBy::Context,
+                "from the start context, as the agent wrote it",
+            ),
+        ),
+    ] {
+        if !lines.is_empty() {
+            text.push_str(&format!("\n\n#### {heading}\n{}", lines.join("\n")));
+        }
     }
-    format!("\n\n#### Answered by the agent\n{}", lines.join("\n"))
+    text
 }
 
 fn stale() -> Refusal {

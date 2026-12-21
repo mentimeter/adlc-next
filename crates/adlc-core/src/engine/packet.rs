@@ -785,7 +785,7 @@ impl Engine {
             // context").
             let start_context =
                 if matches!(step.as_str(), Some("plan" | "questions")) && d.role == "planner" {
-                    crate::start_context::brief_context(&state_dir)
+                    crate::start_context::brief_context(&state_dir, &st.answers)
                 } else {
                     ""
                 };
@@ -798,7 +798,7 @@ impl Engine {
                     &st.run,
                     st.folder(),
                     &st.request,
-                    &state_dir,
+                    (&state_dir, &st.answers),
                     &shape,
                     crate::steps::BriefText {
                         template: &template,

@@ -1310,6 +1310,8 @@ pub const SPECS: &[Spec] = &[
             // The issue `example/widgets#17` that a stand-in gh returns: the author's
             // `association`, and a `body`, or `bodyBytes` bytes and then a last line.
             opt("namedIssue", Ty::Obj),
+            // The owner's personal settings file.
+            opt("settings", Ty::Obj),
             req("expect", Ty::Obj),
         ],
         check: |v| {
@@ -1326,6 +1328,11 @@ pub const SPECS: &[Spec] = &[
                 opt("signalsExclude", Ty::StrList),
                 opt("judgeIncludes", Ty::StrList),
                 opt("judgeExcludes", Ty::StrList),
+                // The ids that run state records as answers with `by: context`.
+                opt("contextAnswers", Ty::StrList),
+                // With valid plan files, `done` reaches plan approval without a refusal, and
+                // the ticket keeps each `contextAnswers` id with `by: context`.
+                opt("reachesApproval", Ty::Bool),
             ]);
             check_fields(&v["expect"], &fields, "expect")?;
             if v["context"].is_string() && v["contextBytes"].is_u64() {

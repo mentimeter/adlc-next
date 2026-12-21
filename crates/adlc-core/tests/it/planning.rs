@@ -3124,6 +3124,10 @@ fn the_plan_approval_carries_the_recommended_answers_and_the_owner_wakes_at_most
                     .iter()
                     .find(|a| a["question"] == decision["id"])
                 {
+                    // The core writes an agent answer with its own source.
+                    if answer["by"] == "agent" {
+                        assert_eq!(decision["by"], "agent", "{label}: {decision}");
+                    }
                     decision["by"] = answer["by"].clone();
                 }
             }

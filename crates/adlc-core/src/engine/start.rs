@@ -527,6 +527,10 @@ impl Engine {
         // The agent's summary of the chat, kept apart from the owner's words (contract §7.2,
         // "The start context").
         let context = crate::start_context::parse(obj.get(crate::start_context::FIELD))?;
+        let agreed = match &context {
+            Some(context) => crate::start_context::agreed(context)?,
+            None => Vec::new(),
+        };
         let Some(branch) = &repo.branch else {
             return Err(Refusal::new(
                 "detached-head",
@@ -1306,6 +1310,12 @@ impl Engine {
             if let Some(context) = &context {
                 crate::start_context::save(&dir, context)
                     .map_err(|e| state_io(&dir.join(crate::start_context::FILE), &e))?;
+            }
+            // The decisions that the chat agreed before the run are answers from the start
+            // context, with that source. Eval runs and retroactive runs take none, and neither
+            // does an owner who turned agent answers off (contract §7.2, "Agreed decisions").
+            if !st.eval && st.retroactive.is_none() && settings.agent_answers {
+                crate::start_context::record(&mut st, &agreed, crate::engine::now_millis());
             }
             check_start_git_deadline(phased)?;
             let mut issue_budget = false;
