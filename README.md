@@ -154,7 +154,8 @@ The other signals stay. [The contract](docs/contract.md) holds the exact rule.
 
 ## Contributing
 
-Issues are open to everyone. Read [CONTRIBUTING.md](CONTRIBUTING.md) before you open a pull request.
+Issues are open to everyone. Only collaborators can open pull requests. Read [CONTRIBUTING.md](CONTRIBUTING.md) to
+report a bug or propose an idea.
 
 ## Credits and licence
 
