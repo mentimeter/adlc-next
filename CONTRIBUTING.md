@@ -1,6 +1,14 @@
 # Contributing
 
-This project is maintainer-led. Issues are open to everyone.
+This project is maintainer-led. Issues are open to everyone. Only collaborators can open pull requests.
+
+A collaborator is a person with the write, maintain or admin role in this repository. If you are not a collaborator,
+contribute through an issue:
+
+- Report a bug. See [report a bug](#report-a-bug).
+- Propose an idea. See [propose a feature](#propose-a-feature).
+
+A maintainer reads each issue and decides on the next step.
 
 ## Report a bug
 
@@ -15,18 +23,19 @@ Do not open a public issue. Follow [SECURITY.md](SECURITY.md) to report it priva
 ## Propose a feature
 
 Use the [feature request form](.github/ISSUE_TEMPLATE/feature_request.yml). Describe the problem and the outcome you
-want. Wait for a maintainer to mark the issue `accepted` before you open a pull request.
+want. A maintainer marks the issue `accepted` when the project takes on the work.
 
 ## Open a pull request
 
-Every pull request needs a linked issue:
+This section is for collaborators. Every pull request needs a linked issue:
 
 - A bug fix links a bug report with the `bug` label. Write `Fixes #N` in the description, where `N` is the issue
   number.
 - Anything else links an issue that a maintainer marked `accepted`.
 
-Other pull requests are closed automatically. They reopen on their own once they link a bug report or an accepted
-issue. Comment `/recheck-intake` on a pull request to check it again.
+The [intake workflow](.github/workflows/pr-intake.yml) closes other pull requests automatically. They reopen on their
+own once they link a bug report or an accepted issue. Comment `/recheck-intake` on a pull request to check it
+again.
 
 ## Rules for every pull request
 
