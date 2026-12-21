@@ -72,7 +72,17 @@ fn lint_core_vectors_pass() {
                 (path, text(id, &file["text"]).into_bytes(), None)
             })
             .collect();
-        let actual = findings(&lint::for_choice(&files, &choice).unwrap());
+        let report = lint::for_choice(&files, &choice).unwrap();
+        let refusal = lint::failure(&report).unwrap_or_default();
+        for (field, wanted) in [("refusalIncludes", true), ("refusalExcludes", false)] {
+            for part in case.value[field].as_array().into_iter().flatten() {
+                let part = part.as_str().unwrap();
+                if refusal.contains(part) != wanted {
+                    failures.push(format!("{}: {field} `{part}`: got {refusal:?}", case.at()));
+                }
+            }
+        }
+        let actual = findings(&report);
         let expected: Vec<_> = case.value["expect"]
             .as_array()
             .unwrap()
