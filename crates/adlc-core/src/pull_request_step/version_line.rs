@@ -121,7 +121,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn the_line_names_the_last_build_and_the_day_of_the_last_step() {
+    fn the_line_names_the_last_build_and_its_day_or_the_day_of_the_last_step() {
         let sha = "03ca49e0cd6d312facc0f5382b0fcebc6bea6445";
         let url = format!("https://github.com/mentimeter/adlc-next/commit/{sha}");
         // (stats, markdown or None)
@@ -144,6 +144,35 @@ mod tests {
             ),
             (json!({"cores": [{"build": "bad version"}]}), None),
             (json!({"steps": []}), None),
+            // The build's own day stands in for the day of the run, in UTC.
+            (
+                json!({"cores": [{"build": format!("0.1.0-alpha.6+commit.{sha}"), "commitTime": 1_797_551_999_u64}],
+                    "steps": [{"rounds": [{"startedAt": 1_797_800_000_000_u64, "wallMs": 5}]}]}),
+                Some(format!("<sub>ADLC [03ca49e]({url}) (Dec 17, 2026)</sub>")),
+            ),
+            (
+                json!({"cores": [{"build": format!("0.1.0-alpha.6+commit.{sha}"), "commitTime": 1_797_552_000_u64}],
+                    "steps": [{"rounds": [{"startedAt": 1_797_800_000_000_u64, "wallMs": 5}]}]}),
+                Some(format!("<sub>ADLC [03ca49e]({url}) (Dec 18, 2026)</sub>")),
+            ),
+            // The last core's time counts, and the build day shows without any step.
+            (
+                json!({"cores": [{"build": "0.1.0+commit.f9c03a9", "commitTime": 1_797_000_000_u64}, {"build": "0.1.0-alpha.6+binary.3f2a", "commitTime": 1_797_540_000_u64}],
+                    "steps": []}),
+                Some("<sub>ADLC 0.1.0-alpha.6 (Dec 17, 2026)</sub>".to_owned()),
+            ),
+            // A last core without a time keeps the day of the run.
+            (
+                json!({"cores": [{"build": "0.1.0+commit.f9c03a9", "commitTime": 1_797_000_000_u64}, {"build": "0.1.0-alpha.6+binary.3f2a"}],
+                    "steps": [{"rounds": [{"startedAt": 1_797_800_000_000_u64, "wallMs": 5}]}]}),
+                Some("<sub>ADLC 0.1.0-alpha.6 (Dec 20, 2026)</sub>".to_owned()),
+            ),
+            // A time that is not a count of seconds is not a build day.
+            (
+                json!({"cores": [{"build": "0.1.0-alpha.6+binary.3f2a", "commitTime": "soon"}],
+                    "steps": [{"rounds": [{"startedAt": 1_797_800_000_000_u64, "wallMs": 5}]}]}),
+                Some("<sub>ADLC 0.1.0-alpha.6 (Dec 20, 2026)</sub>".to_owned()),
+            ),
         ];
         for (stats, want) in cases {
             let got = VersionLine::read(&stats).map(|line| line.markdown());

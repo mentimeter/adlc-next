@@ -1943,7 +1943,7 @@ mod tests {
     }
 
     #[test]
-    fn yes_and_no_count_in_any_case_and_enter_means_no() {
+    fn yes_and_no_count_in_any_case_and_enter_means_yes() {
         for (input, expected) in [
             ("y\n", true),
             ("Y\n", true),
@@ -1951,13 +1951,13 @@ mod tests {
             ("YeS\n", true),
             ("n\n", false),
             ("NO\n", false),
-            ("\n", false),
+            ("\n", true),
             ("", false),
             ("maybe\nyes\n", true),
             ("ok\nsure\nN\n", false),
         ] {
             let mut output = Vec::new();
-            let answer = ask(&mut input.as_bytes(), &mut output, "Go? [y/N] ").unwrap();
+            let answer = ask(&mut input.as_bytes(), &mut output, "Go? [Y/n] ").unwrap();
             assert_eq!(answer, expected, "{input:?}");
             let shown = String::from_utf8(output).unwrap();
             let retries = input.lines().count().saturating_sub(1);

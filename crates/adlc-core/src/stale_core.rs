@@ -501,4 +501,74 @@ mod tests {
             Order::NotOlder
         );
     }
+
+    // `old_core_notice(core_time, newest)`: the core's build time, and the update target of its
+    // own source with that target's time, both in Unix seconds. The target is `main` for a
+    // branch core and the newest release's tag for a release core. Dates show in UTC.
+    const DEC_18: i64 = 1_797_595_200;
+    const DEC_21: i64 = 1_797_854_400;
+
+    #[test]
+    fn old_core_notice_names_dates_and_route() {
+        // (core time, newest target and time, words of the notice or no notice)
+        let cases: [(i64, (&str, i64), Option<&[&str]>); 6] = [
+            (
+                DEC_18,
+                ("main", DEC_21),
+                Some(&[
+                    "This core is from Dec 18",
+                    "main is from Dec 21",
+                    "adlc-next update main --yes",
+                ]),
+            ),
+            (
+                DEC_18,
+                ("v0.2.0", DEC_21),
+                Some(&[
+                    "This core is from Dec 18",
+                    "v0.2.0 is from Dec 21",
+                    "adlc-next update v0.2.0 --yes",
+                ]),
+            ),
+            // Any newer build counts, however small the margin.
+            (
+                DEC_21,
+                ("main", DEC_21 + 1),
+                Some(&["This core is from Dec 21", "main is from Dec 21"]),
+            ),
+            (DEC_21, ("main", DEC_21), None),
+            (DEC_21, ("v0.2.0", DEC_21), None),
+            // A core from after the newest build of its source is not old.
+            (DEC_21, ("main", DEC_18), None),
+        ];
+        for (core, (target, newest), words) in cases {
+            let got = old_core_notice(Some(core), Some((target, newest)));
+            match words {
+                Some(words) => {
+                    let notice = got.unwrap_or_else(|| panic!("{core} {target} {newest}"));
+                    for word in words {
+                        assert!(notice.contains(word), "{word}: {notice}");
+                    }
+                    assert!(!notice.contains('\n'), "{notice}");
+                }
+                None => assert_eq!(got, None, "{core} {target} {newest}"),
+            }
+        }
+    }
+
+    #[test]
+    fn old_core_notice_is_silent_without_dates() {
+        // (core time, newest target and time)
+        let cases: [(Option<i64>, Option<(&str, i64)>); 4] = [
+            // A core without a known date, such as a local build.
+            (None, Some(("main", DEC_21))),
+            (None, Some(("v0.2.0", DEC_21))),
+            // No answer from GitHub: no network, no `gh`, or a slow reply.
+            (Some(DEC_18), None),
+            (None, None),
+        ];
+        for (core, newest) in cases {
+            assert_eq!(old_core_notice(core, newest), None, "{core:?} {newest:?}");
+        }
+    }
 }
