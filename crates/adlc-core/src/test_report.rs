@@ -1,20 +1,347 @@
 //! The builder's report on `done` at `build` that a test outside the change fails (contract
-//! §6, "A test outside the change fails").
+//! §6, "A test outside the change fails") and the unified `handover-build` choices for
+//! remaining build failures (contract §6, "Build failure: fix or continue").
 use crate::{
+    base_tests::{BaseDiagnosisKind, BaseEvidence},
+    engine::now_millis,
     git::Repo,
     refusal::Refusal,
-    state::{self, RunState},
+    state::{self, BuildFixScope, RefusalFacts, RunState},
 };
 use std::path::Path;
 
 /// The longest report that `done build` takes.
 pub(crate) const REPORT_LIMIT: usize = 2000;
 
-/// The `build` handover question for the builder's report: its text and, when the core
-/// recommends an answer, that answer and why.
+/// The `handover-build` question: its text, accepted option words, and optional recommendation.
 pub(crate) struct ReportQuestion {
     pub(crate) text: String,
+    pub(crate) options: Vec<String>,
     pub(crate) recommended: Option<(String, String)>,
+}
+
+/// The step ids remaining in the run after `st.open`.
+pub(crate) fn later_steps(repo: &Repo, st: &RunState) -> Vec<String> {
+    state::step_ids(&state::run_dir(&repo.common_dir, &st.run))
+        .map(|ids| ids.into_iter().skip(st.open + 1).collect())
+        .unwrap_or_default()
+}
+
+/// Whether `handover-build` can offer `continue` to carry the failure through remaining safe
+/// phases: a signal-driven run with at least one step after `build`.
+pub(crate) fn can_continue_build(repo: &Repo, st: &RunState, signal_driven: bool) -> bool {
+    signal_driven && !later_steps(repo, st).is_empty()
+}
+
+/// Builds the explicit fix scope for a build failure from the saved refusal facts, failed-test
+/// record, and local git file search.
+pub(crate) fn fix_scope_for_build(
+    repo: &Repo,
+    st: &RunState,
+    facts: Option<&RefusalFacts>,
+) -> BuildFixScope {
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let mut tests: Vec<String> = Vec::new();
+    if let Some(facts) = facts {
+        for name in &facts.tests {
+            if !tests.contains(name) {
+                tests.push(name.clone());
+            }
+        }
+    }
+    if let Some(failure) = failure_at_head(repo, &dir) {
+        for name in failure
+            .tests
+            .untouched
+            .iter()
+            .chain(&failure.tests.changed)
+            .chain(&failure.tests.frozen)
+            .chain(&failure.untouched)
+            .chain(&failure.changed)
+            .chain(&failure.frozen)
+        {
+            if !tests.contains(name) {
+                tests.push(name.clone());
+            }
+        }
+    }
+    tests.sort();
+    tests.dedup();
+    tests.truncate(adlc_evidence::CONTINUED_FAILURE_TESTS_LIMIT);
+    let files = crate::repeat_failure::failed_test_files(&repo.top, &dir, "build");
+    let command = facts.and_then(|f| f.command.clone()).or_else(|| {
+        adlc_packs::failed_tests::last(&dir).and_then(|record| {
+            record["commands"]
+                .as_array()?
+                .first()?
+                .get("command")?
+                .as_str()
+                .map(str::to_owned)
+        })
+    });
+    BuildFixScope {
+        tests,
+        files,
+        command,
+        approved_at: now_millis(),
+    }
+}
+
+/// Human-readable description of an explicit `fix` scope.
+pub(crate) fn scope_phrase(scope: &BuildFixScope) -> String {
+    let shown_tests: Vec<String> = scope
+        .tests
+        .iter()
+        .take(5)
+        .map(|name| format!("`{name}`"))
+        .collect();
+    let more_tests = match scope.tests.len().saturating_sub(5) {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    let shown_files: Vec<String> = scope
+        .files
+        .iter()
+        .take(5)
+        .map(|file| format!("`{file}`"))
+        .collect();
+    let more_files = match scope.files.len().saturating_sub(5) {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    match (!shown_tests.is_empty(), !shown_files.is_empty()) {
+        (true, true) => format!(
+            "the failing tests ({}{more_tests}) in {}{more_files}",
+            shown_tests.join(", "),
+            shown_files.join(", ")
+        ),
+        (true, false) => format!("the failing tests ({}{more_tests})", shown_tests.join(", ")),
+        (false, true) => format!(
+            "the failing test files ({}{more_files})",
+            shown_files.join(", ")
+        ),
+        (false, false) => match scope.command.as_deref() {
+            Some(command) if !command.contains('`') && command.len() <= 200 => {
+                format!("the failing build command (`{command}`)")
+            }
+            _ => "the failing build check".to_string(),
+        },
+    }
+}
+
+/// Guidance appended to the `build` packet after the owner explicitly approves `fix`.
+pub(crate) fn fix_scope_notice(scope: &BuildFixScope) -> String {
+    format!(
+        "The owner approved `fix` at step `build` with explicit scope: investigate and fix {}. Commit the fix and call done; every build and merge check still runs.",
+        scope_phrase(scope)
+    )
+}
+
+/// Recommends an action that fits the combined base evidence. A known base failure never gets
+/// a blind `retry` recommendation; unknown, target-only, stale, or passed-base evidence never
+/// gets a made-up cause or blind recommendation.
+fn recommendation_for(
+    base: &BaseEvidence,
+    can_continue: bool,
+    move_possible: bool,
+) -> Option<(String, String)> {
+    if base.kind != BaseDiagnosisKind::SameNamedTests {
+        return None;
+    }
+    let move_hint = if move_possible {
+        " A move onto a newer base is possible now with `adlc-next move`."
+    } else {
+        ""
+    };
+    if can_continue {
+        Some((
+            "continue".to_string(),
+            format!(
+                "The same tests failed in the base evidence for this run's exact base (persistent base failure). Continuing keeps build recorded as failed and runs the remaining safe phases; a retry runs them again on the same base until a fix reaches this run.{move_hint}"
+            ),
+        ))
+    } else {
+        Some((
+            "stop".to_string(),
+            format!(
+                "The same tests failed in the base evidence for this run's exact base (persistent base failure), and this run cannot fix them. A retry runs them again on that base, so they fail the same way until a fix reaches this run.{move_hint}"
+            ),
+        ))
+    }
+}
+
+/// Combined local + CI base evidence for a `build` handover.
+pub(crate) fn build_base_evidence(
+    repo: &Repo,
+    st: &RunState,
+    facts: Option<&RefusalFacts>,
+) -> BaseEvidence {
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let (targets, mut tests) = failure_at_head(repo, &dir)
+        .map(|failure| {
+            let mut tests = failure.tests.untouched;
+            if tests.is_empty() {
+                tests.extend(failure.tests.changed);
+                tests.extend(failure.tests.frozen);
+            }
+            let mut targets = failure.untouched;
+            if targets.is_empty() {
+                targets.extend(failure.changed);
+                targets.extend(failure.frozen);
+            }
+            (targets, tests)
+        })
+        .unwrap_or_default();
+    if tests.is_empty()
+        && let Some(facts) = facts
+    {
+        tests = facts.tests.clone();
+    }
+    crate::base_tests::handover_evidence(&dir, &targets, &tests)
+}
+
+/// Rewrites a standard `handover-build` question to include combined base evidence (when
+/// `include_base_evidence` is true), explicit-scope `fix` (when `offer_fix` is true), and
+/// `continue` through remaining safe phases (when `can_continue` is true), plus an
+/// evidence-fitted recommendation.
+pub(crate) fn decorate_build_handover(
+    repo: &Repo,
+    st: &RunState,
+    text: String,
+    facts: &RefusalFacts,
+    can_continue: bool,
+    offer_fix: bool,
+    include_base_evidence: bool,
+) -> ReportQuestion {
+    const CHOICES_HEADER: &str = "\nReply with one choice:\n\n";
+    let (body, retry_line) = match text.split_once(CHOICES_HEADER) {
+        Some((body, tail)) => {
+            let retry = tail
+                .lines()
+                .find_map(|line| line.strip_prefix("- `retry`: "))
+                .unwrap_or("run the build checks again.");
+            (body.trim_end().to_string(), retry.to_string())
+        }
+        None => (
+            text.trim_end().to_string(),
+            "run the build checks again.".to_string(),
+        ),
+    };
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let base = build_base_evidence(repo, st, Some(facts));
+    let move_possible = crate::base_move::prepare(repo, &dir, st, false).is_ok();
+    let scope = fix_scope_for_build(repo, st, Some(facts));
+    let later = later_steps(repo, st);
+    let later_names = later
+        .iter()
+        .map(|id| format!("`{id}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    let mut out = body;
+    if include_base_evidence && !out.contains(&base.text) {
+        out.push_str("\n\n");
+        out.push_str(&base.text);
+    }
+    let mut options = Vec::new();
+    let mut bullets = Vec::new();
+    if offer_fix {
+        options.push("fix".to_string());
+        bullets.push(format!(
+            "- `fix`: let the agent investigate and fix {} inside this run. Replying `fix` approves that explicit scope; every build and merge check still runs, and editing an existing test outside the plan still needs approval.",
+            scope_phrase(&scope)
+        ));
+    }
+    if can_continue {
+        options.push("continue".to_string());
+        bullets.push(format!(
+            "- `continue`: record `build` as failed (never passed) and carry the failure through the remaining safe phases ({later_names}). Any phase that cannot run on the failed tree is reported as incomplete, the pull request stays a draft, and the gate stays red."
+        ));
+    }
+    options.push("retry".to_string());
+    bullets.push(format!("- `retry`: {retry_line}"));
+    options.push("stop".to_string());
+    bullets.push(format!(
+        "- `stop`: end the run. Commits stay on the branch, and `adlc-next resume --run {}` can resume later.",
+        st.run
+    ));
+    out.push_str(CHOICES_HEADER);
+    out.push_str(&bullets.join("\n"));
+
+    let recommended = recommendation_for(&base, can_continue, move_possible);
+    ReportQuestion {
+        text: out,
+        options,
+        recommended,
+    }
+}
+
+/// Builds a [`adlc_evidence::ContinuedFailure`] record for `build` when the owner chooses
+/// `continue` on `handover-build`.
+pub(crate) fn build_continued_failure_record(
+    repo: &Repo,
+    st: &RunState,
+    owner_reply: Option<&str>,
+) -> Result<adlc_evidence::ContinuedFailure, Refusal> {
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let subject = adlc_evidence::subject(&repo.top, "HEAD", None)
+        .map_err(|error| Refusal::new("evidence", error.message, error.next))?;
+    let base = adlc_packs::changes::base(&dir)
+        .map_err(|error| Refusal::new("evidence", error.message, error.next))?;
+    let saved = st
+        .counted_refusal
+        .as_ref()
+        .filter(|saved| saved.step == "build");
+    let facts = saved.and_then(|s| s.facts.as_ref());
+    let scope = fix_scope_for_build(repo, st, facts);
+    let cause = facts
+        .and_then(|f| f.cause.clone())
+        .or_else(|| Some("test-failed".into()));
+    let raw_summary = saved
+        .map(|s| s.message.as_str())
+        .filter(|msg| !msg.trim().is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            adlc_packs::failed_tests::last(&dir).and_then(|record| {
+                let first = record["commands"].as_array()?.first()?;
+                let cmd = first["command"].as_str()?;
+                let exit = first["exit"].as_str().unwrap_or("failure");
+                Some(format!("Build check `{cmd}` failed with {exit}."))
+            })
+        })
+        .unwrap_or_else(|| {
+            if scope.tests.is_empty() {
+                "Step `build` failed and the owner chose `continue`.".into()
+            } else {
+                format!(
+                    "Step `build` failed in {} and the owner chose `continue`.",
+                    backticked(&scope.tests[..scope.tests.len().min(10)])
+                )
+            }
+        });
+    let summary = adlc_evidence::continued_failure_text(
+        &adlc_evidence::scrub(&raw_summary, &[]),
+        adlc_evidence::CONTINUED_FAILURE_SUMMARY_BYTES,
+    );
+    let owner_reply = owner_reply
+        .map(str::trim)
+        .filter(|reply| !reply.is_empty())
+        .map(|reply| {
+            adlc_evidence::continued_failure_text(
+                &adlc_evidence::scrub(reply, &[]),
+                adlc_evidence::CONTINUED_FAILURE_REPLY_BYTES,
+            )
+        });
+    Ok(adlc_evidence::ContinuedFailure {
+        schema: adlc_evidence::CONTINUED_FAILURE_SCHEMA.into(),
+        step: "build".into(),
+        tree: subject.git_tree,
+        base,
+        cause,
+        tests: scope.tests,
+        summary,
+        owner_reply,
+    })
 }
 
 /// The owner's question for the builder's report that a test outside the change fails. The
@@ -24,6 +351,7 @@ pub(crate) fn report_text(
     repo: &Repo,
     st: &RunState,
     report: &str,
+    signal_driven: bool,
 ) -> Result<ReportQuestion, Refusal> {
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let Some(failure) = failure_at_head(repo, &dir) else {
@@ -66,26 +394,53 @@ pub(crate) fn report_text(
     let block = crate::engine::handover::text_block(report);
     let base =
         crate::base_tests::handover_evidence(&dir, &failure.untouched, &failure.tests.untouched);
-    // Only the same tests failing on the exact base is evidence that a retry fails the same
-    // way. Without it, the core does not guess a cause and recommends nothing.
-    let recommended = base.same_tests.then(|| {
-        (
-            "stop".to_string(),
-            "The same tests failed in the base test run of this run's base, and this run cannot fix them. A retry runs them again on that base, so they fail the same way until a fix reaches this run.".to_string(),
-        )
-    });
-    let base = base.text;
+    let git_context = crate::repeat_failure::context(repo, &dir, st, "build");
+    let move_possible = crate::base_move::prepare(repo, &dir, st, false).is_ok();
+    let can_continue = can_continue_build(repo, st, signal_driven);
+    let scope = fix_scope_for_build(repo, st, None);
+    let later_names = later_steps(repo, st)
+        .iter()
+        .map(|id| format!("`{id}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let recommended = recommendation_for(&base, can_continue, move_possible);
+    let base_text = base.text;
+
+    let mut options = vec!["fix".to_string()];
+    let mut choices = vec![format!(
+        "- `fix`: let the agent investigate and fix {} inside this run. Replying `fix` approves that explicit scope; every build and merge check still runs, and editing an existing test outside the plan still needs approval.",
+        scope_phrase(&scope)
+    )];
+    if can_continue {
+        options.push("continue".to_string());
+        choices.push(format!(
+            "- `continue`: record `build` as failed (never passed) and carry the failure through the remaining safe phases ({later_names}). Any phase that cannot run on the failed tree is reported as incomplete, the pull request stays a draft, and the gate stays red."
+        ));
+    }
+    options.push("retry".to_string());
+    choices.push(
+        "- `retry`: the builder goes on at build. Choose it only when the fix reaches this run, such as a fixed machine."
+            .to_string(),
+    );
+    options.push("stop".to_string());
+    choices.push(format!(
+        "- `stop`: end the run. Start a new run once the fix is on the base branch, or run `adlc-next resume --run {}` to resume later.",
+        st.run
+    ));
+
     Ok(ReportQuestion {
         text: format!(
-            "The test command at build failed in tests that this run did not write or change: {tests}. They are outside the change. When the core can name such tests, it runs them once more, alone, before it asks; a test that passes then does not reach you. The builder reports that its change does not cause this failure. It did not change those tests. It needs your decision before build can go on.\n\n{base}\n\nReport:\n\n{block}\n\nNo answer skips a check: build passes only when its test command and every done-when check pass. To fix the test, fix it on the base branch in a separate pull request. If the cause is this machine or its setup, fix that instead. In your reply, you can say in your own words why the test fails, for example that it fails on the base branch too; the run record keeps your words.\n\nReply with one choice:\n\n- `retry`: the builder goes on at build. Choose it only when the fix reaches this run, such as a fixed machine.\n- `stop`: end the run. Start a new run once the fix is on the base branch."
+            "The test command at build failed in tests that this run did not write or change: {tests}. They are outside the change. When the core can name such tests, it runs them once more, alone, before it asks; a test that passes then does not reach you. An untouched test can still fail because of the change. The builder reports a hypothesis that its change does not cause this failure; treat that report as unverified, not a proven cause. It did not change those tests. It needs your decision before build can go on.\n\n{base_text}\n\n{git_context}\n\nReport (unverified hypothesis):\n\n{block}\n\nNo answer skips a check: build passes only when its test command and every done-when check pass. To fix the test outside this run, fix it on the base branch in a separate pull request. If the cause is this machine or its setup, fix that instead. In your reply, you can say in your own words why the test fails, for example that it fails on the base branch too; the run record keeps your words.\n\nReply with one choice:\n\n{}",
+            choices.join("\n")
         ),
+        options,
         recommended,
     })
 }
 
 /// The sentence for the `build` handover of tests that failed before the change: whether
-/// the base test run of the run base failed in the same tests (contract §6, "Tests that
-/// failed before the change").
+/// the base test run and required CI of the run base failed in the same tests (contract §6,
+/// "Tests that failed before the change").
 pub(crate) fn before_change_base_text(repo: &Repo, st: &RunState) -> String {
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let (targets, tests) = failure_at_head(repo, &dir)

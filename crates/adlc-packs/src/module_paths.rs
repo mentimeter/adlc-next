@@ -60,6 +60,37 @@ pub(crate) fn manifest_includes(manifest: &Path, text: &str, own: &Path) -> bool
         .any(|value| normalize(&folder.join(value)) == own)
 }
 
+/// Whether the Rust source `text` of `file` has a `path = "…"` attribute or `include!` that
+/// resolves to `dir` or a path inside `dir`, or an unknown `path` / `include!` value.
+pub(crate) fn rust_reaches_dir(file: &Path, text: &str, dir: &Path) -> bool {
+    let Some(folder) = file.parent() else {
+        return true;
+    };
+    let code = crate::test_imports::code_only(text);
+    path_values(&code, text, true)
+        .iter()
+        .any(|value| match value {
+            Some(value) => normalize(&folder.join(value)).starts_with(dir),
+            None => true,
+        })
+        || includes(&code, text).iter().any(|include| match include {
+            Include::Literal(value) => normalize(&folder.join(value)).starts_with(dir),
+            Include::BuildOutput => false,
+            Include::Unknown => true,
+        })
+}
+
+/// Whether a `Cargo.toml` at `manifest` names a `path = "…"` entry inside `dir`.
+pub(crate) fn manifest_reaches_dir(manifest: &Path, text: &str, dir: &Path) -> bool {
+    let Some(folder) = manifest.parent() else {
+        return true;
+    };
+    path_values(text, text, false)
+        .iter()
+        .flatten()
+        .any(|value| normalize(&folder.join(value)).starts_with(dir))
+}
+
 /// Whether the Rust source `text` of `file` can compile or read a file outside `folder`,
 /// the folder of its package (contract §11.1, "Rust changes"). It can when a `path = "…"`
 /// attribute, an `include!`, an `include_str!` or an `include_bytes!` names a path that,

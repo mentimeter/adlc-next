@@ -202,6 +202,14 @@ impl Engine {
         if finished && let Some(listeners) = crate::listeners::sentence(&repo.top) {
             instruction.push_str(&listeners);
         }
+        // Surface owner-approved explicit fix scope when build is open after `fix`.
+        if step == "build"
+            && st.questions.is_empty()
+            && let Some(scope) = &st.build_fix_scope
+        {
+            instruction.push(' ');
+            instruction.push_str(&crate::test_report::fix_scope_notice(scope));
+        }
         if step == "pull-request" && !st.eval {
             instruction = crate::pull_request_step::instruction(
                 &state_dir,
@@ -209,7 +217,7 @@ impl Engine {
                 settings.pull_request_draft,
                 &crate::pull_request_step::evidence_records(&repo.top, st.folder()),
                 &crate::build_steps::held_checks_in(&repo.top, &state_dir, &st.run),
-                !crate::statements::current_base_failures(&repo.top, &st.run).is_empty(),
+                crate::statements::has_continued_failed_step(&repo.top, &st.run),
             );
             if crate::reopen::round_tail(&state_dir, st.open) {
                 instruction = format!("{} {instruction}", crate::reopen::PULL_REQUEST_NOTE);

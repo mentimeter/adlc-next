@@ -1585,6 +1585,77 @@ fn unowned_test_file(path: &str) -> bool {
         && crate::test_targets::cargo_target_of(path).is_none()
 }
 
+/// The dependency folder names declared by built-in packs (`setup.dependencies` and
+/// `mutation.parallel.shared.dir`), such as installed package dependencies.
+fn dependency_dir_names() -> Vec<String> {
+    let Ok(packs) = manifest::builtin() else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    for pack in packs {
+        if let Some(dir) = pack
+            .setup
+            .as_ref()
+            .and_then(|setup| setup.dependencies.as_deref())
+            && !names.iter().any(|seen| seen == dir)
+        {
+            names.push(dir.to_owned());
+        }
+        if let Some(dir) = pack
+            .mutation
+            .parallel
+            .as_ref()
+            .and_then(|parallel| parallel.shared.as_ref())
+            .map(|shared| shared.dir.as_str())
+            && !names.iter().any(|seen| seen == dir)
+        {
+            names.push(dir.to_owned());
+        }
+    }
+    names
+}
+
+/// Whether `entry_path` (with file name `name`) is a git-ignored, untracked dependency
+/// directory (or symlink to one) declared by a built-in pack. Such a directory holds
+/// third-party installed dependencies and may contain symlinks without making a standalone
+/// Rust test module ambiguous, provided no tracked file lives under it and no scanned Rust
+/// file or Cargo manifest reaches into it.
+fn ignored_dependency_entry(
+    top: &Path,
+    entry_path: &Path,
+    name: &str,
+    own: &Path,
+    dep_dirs: &[String],
+) -> bool {
+    if !dep_dirs.iter().any(|dir| dir == name) || own.starts_with(entry_path) {
+        return false;
+    }
+    let normalized_top = crate::module_paths::normalize(top);
+    let Ok(rel) = entry_path.strip_prefix(&normalized_top) else {
+        return false;
+    };
+    let rel = rel.to_string_lossy().replace('\\', "/");
+    if rel.is_empty() {
+        return false;
+    }
+    let Ok(tracked) = changes::git(top, &["ls-files", "--", &rel]) else {
+        return false;
+    };
+    if !tracked.status.success() || !tracked.stdout.is_empty() {
+        return false;
+    }
+    let Ok(reader) = adlc_evidence::GitReader::open(top) else {
+        return false;
+    };
+    let dir_rel = format!("{rel}/");
+    let ignored = |candidate: &str| {
+        let mut cmd = reader.check_ignore_command();
+        cmd.args(["check-ignore", "-q", "--no-index", "--", candidate]);
+        adlc_evidence::git_output(&mut cmd, &[]).is_ok_and(|out| out.status.success())
+    };
+    ignored(&rel) || ignored(&dir_rel)
+}
+
 /// Reuse the Cargo module selection rules, and refuse references that can share the module.
 /// A missing file, custom target layout or an unreadable tree is ambiguous.
 fn standalone_test_module(top: &Path, path: &str) -> Option<StandaloneTestModule> {
@@ -1638,6 +1709,10 @@ fn standalone_test_module(top: &Path, path: &str) -> Option<StandaloneTestModule
     // does not (`module_paths`).
     let own = crate::module_paths::normalize(&own);
     let main = crate::module_paths::normalize(&main);
+    let dep_dirs = dependency_dir_names();
+    let mut skipped_dirs: Vec<PathBuf> = Vec::new();
+    let mut scanned_rust: Vec<PathBuf> = Vec::new();
+    let mut scanned_manifests: Vec<PathBuf> = Vec::new();
     let mut pending = vec![top.to_path_buf()];
     let mut count = 0;
     while let Some(folder) = pending.pop() {
@@ -1648,14 +1723,20 @@ fn standalone_test_module(top: &Path, path: &str) -> Option<StandaloneTestModule
             let entry = entry.ok()?;
             let kind = entry.file_type().ok()?;
             let file = crate::module_paths::normalize(&entry.path());
+            let entry_name = entry.file_name();
+            if (kind.is_dir() || kind.is_symlink())
+                && entry_name
+                    .to_str()
+                    .is_some_and(|name| ignored_dependency_entry(top, &file, name, &own, &dep_dirs))
+            {
+                skipped_dirs.push(file);
+                continue;
+            }
             if kind.is_symlink() {
                 return None;
             }
             if kind.is_dir() {
-                if !matches!(
-                    entry.file_name().to_str(),
-                    Some(".git" | ".adlc" | "target")
-                ) {
+                if !matches!(entry_name.to_str(), Some(".git" | ".adlc" | "target")) {
                     pending.push(file);
                 }
             } else if file.extension().is_some_and(|ext| ext == "rs") && file != own {
@@ -1675,12 +1756,33 @@ fn standalone_test_module(top: &Path, path: &str) -> Option<StandaloneTestModule
                 if crate::module_paths::rust_includes(&file, &text, &own, &module) {
                     return None;
                 }
-            } else if file.file_name().is_some_and(|name| name == "Cargo.toml")
-                && crate::module_paths::manifest_includes(
-                    &file,
-                    &std::fs::read_to_string(&file).ok()?,
-                    &own,
-                )
+                scanned_rust.push(file);
+            } else if file.file_name().is_some_and(|name| name == "Cargo.toml") {
+                let text = std::fs::read_to_string(&file).ok()?;
+                if crate::module_paths::manifest_includes(&file, &text, &own) {
+                    return None;
+                }
+                scanned_manifests.push(file);
+            }
+        }
+    }
+    // If any ignored dependency folder was skipped, verify that no scanned Rust file or
+    // Cargo manifest reaches into it (preventing indirect includes through skipped files).
+    if !skipped_dirs.is_empty() {
+        for file in &scanned_rust {
+            let text = std::fs::read_to_string(file).ok()?;
+            if skipped_dirs
+                .iter()
+                .any(|dir| crate::module_paths::rust_reaches_dir(file, &text, dir))
+            {
+                return None;
+            }
+        }
+        for file in &scanned_manifests {
+            let text = std::fs::read_to_string(file).ok()?;
+            if skipped_dirs
+                .iter()
+                .any(|dir| crate::module_paths::manifest_reaches_dir(file, &text, dir))
             {
                 return None;
             }
@@ -1783,8 +1885,6 @@ struct Reruns {
     /// Standalone modules can be classified only from complete named failures.
     frozen_modules: Vec<StandaloneTestModule>,
     changed_modules: Vec<StandaloneTestModule>,
-    /// Selected failures are never converted to flaky passes.
-    allow_rerun: bool,
     flaky: Vec<adlc_evidence::FlakyRerun>,
     /// The test commands that passed at their first try, which mutation may use as its
     /// classic baseline on the same tree.
@@ -1802,7 +1902,10 @@ struct Reruns {
 enum Rerun {
     /// The pack cannot select the failed test files, or one of them is protected.
     None,
-    Passed(adlc_evidence::FlakyRerun),
+    /// Passed on rerun. When a fail-fast command ran the whole command once more and passed,
+    /// the second element holds `(whole_command_id, whole_ran)` so related-test counts update
+    /// from the complete passing run.
+    Passed(Box<(adlc_evidence::FlakyRerun, Option<(String, command::Ran)>)>),
     Failed(String),
 }
 
@@ -1845,7 +1948,6 @@ impl Reruns {
             changed_files,
             frozen_modules,
             changed_modules,
-            allow_rerun: true,
             flaky: Vec::new(),
             baselines: Vec::new(),
             unsure,
@@ -1939,11 +2041,7 @@ impl Reruns {
         );
         let found =
             crate::test_targets::cargo_failed_tests(&check.command, &output).or_else(|| {
-                if modules.is_empty() && self.allow_rerun {
-                    None
-                } else {
-                    crate::test_targets::cargo_identified_failed_tests(&check.command, &output)
-                }
+                crate::test_targets::cargo_identified_failed_tests(&check.command, &output)
             });
         if !self.unsure.is_empty() || !modules.is_empty() {
             let complete = found.as_ref().filter(|found| {
@@ -2002,14 +2100,7 @@ impl Reruns {
             &ran.tail,
         )
         .or_else(|| {
-            (!self.allow_rerun)
-                .then(|| {
-                    crate::test_targets::cargo_identified_failed_test_targets(
-                        &check.command,
-                        &output,
-                    )
-                })
-                .flatten()
+            crate::test_targets::cargo_identified_failed_test_targets(&check.command, &output)
         }) {
             for target in failed {
                 let frozen = self.frozen.contains(&target);
@@ -2069,7 +2160,7 @@ impl Reruns {
         let Exit::Code(exit) = ran.exit else {
             return Rerun::None;
         };
-        if !matches!(check.source, CheckSource::Test { .. }) || !self.allow_rerun {
+        if !matches!(check.source, CheckSource::Test { .. }) {
             return Rerun::None;
         }
         if !self.unsure.is_empty() {
@@ -2111,14 +2202,17 @@ impl Reruns {
         let log = |id: &str| flaky_log(ctx, step, id, ran);
         let first_log = log(&check.id);
         match rerun.run(ctx, step) {
-            Ok(second) if second.passed() => Rerun::Passed(adlc_evidence::FlakyRerun {
-                command: check.command.clone(),
-                exit,
-                failed,
-                rerun: command,
-                first_log,
-                rerun_log: log(&rerun.id),
-            }),
+            Ok(second) if second.passed() => Rerun::Passed(Box::new((
+                adlc_evidence::FlakyRerun {
+                    command: check.command.clone(),
+                    exit,
+                    failed,
+                    rerun: command,
+                    first_log,
+                    rerun_log: flaky_log(ctx, step, &rerun.id, &second),
+                },
+                None,
+            ))),
             Ok(second) => Rerun::Failed(format!(
                 "The rerun of only the failed test files (`{command}`) failed too, so this is a real failure.\n{}",
                 shown_output(ctx, step, &rerun, &second)
@@ -2180,11 +2274,20 @@ impl Reruns {
             return Rerun::None;
         }
         let output = full_output(ctx, step, check, ran);
-        let Some(found) = crate::test_targets::cargo_failed_tests(&check.command, &output) else {
-            return Rerun::None;
-        };
-        // A test of a standalone test module that the list leaves out could be the run's.
-        if self.has_modules() && !self.complete(ctx, step, check, ran, &found) {
+        let (found, identified) =
+            match crate::test_targets::cargo_failed_tests(&check.command, &output) {
+                Some(found) => (found, false),
+                None => match crate::test_targets::cargo_identified_failed_tests(
+                    &check.command,
+                    &output,
+                ) {
+                    Some(found) => (found, true),
+                    None => return Rerun::None,
+                },
+            };
+        // A test of a standalone test module or a filtered command needs a complete report so
+        // no omitted failure can be masked.
+        if (self.has_modules() || identified) && !self.complete(ctx, step, check, ran, &found) {
             return Rerun::None;
         }
         if found.tests.iter().any(|test| {
@@ -2215,8 +2318,8 @@ impl Reruns {
             },
         };
         let first_log = flaky_log(ctx, step, &check.id, ran);
-        match rerun.run(ctx, step) {
-            Ok(second) if second.passed() => {}
+        let second = match rerun.run(ctx, step) {
+            Ok(second) if second.passed() => second,
             Ok(second) => {
                 return Rerun::Failed(format!(
                     "The rerun of only the failed tests, alone (`{alone}`), failed too, so this is a real failure.\n{}",
@@ -2228,8 +2331,8 @@ impl Reruns {
                     "The rerun of only the failed tests, alone (`{alone}`), did not run, so this counts as a real failure: {error}"
                 ));
             }
-        }
-        let (command, rerun_log) = if found.fail_fast {
+        };
+        let (command, rerun_log, whole_ran) = if found.fail_fast {
             let (results, ask) = match &check.source {
                 CheckSource::Test { results, ask } => (results.clone(), ask.clone()),
                 _ => (None, None),
@@ -2253,10 +2356,14 @@ impl Reruns {
                 source: CheckSource::Test { results, ask },
             };
             match whole.run(ctx, step) {
-                Ok(third) if third.passed() => (
-                    format!("{alone} && {}", check.command),
-                    flaky_log(ctx, step, &whole.id, &third),
-                ),
+                Ok(third) if third.passed() => {
+                    let log = flaky_log(ctx, step, &whole.id, &third);
+                    (
+                        format!("{alone} && {}", check.command),
+                        log,
+                        Some((whole.id, third)),
+                    )
+                }
                 Ok(third) => {
                     return Rerun::Failed(format!(
                         "The failed tests passed alone (`{alone}`), but the whole test command failed when it ran once more, so this is a real failure.\n{}",
@@ -2270,19 +2377,22 @@ impl Reruns {
                 }
             }
         } else {
-            (alone, flaky_log(ctx, step, &rerun.id, ran))
+            (alone, flaky_log(ctx, step, &rerun.id, &second), None)
         };
         let mut failed: Vec<String> = found.tests.into_iter().map(|test| test.name).collect();
         failed.sort();
         failed.dedup();
-        Rerun::Passed(adlc_evidence::FlakyRerun {
-            command: check.command.clone(),
-            exit,
-            failed,
-            rerun: command,
-            first_log,
-            rerun_log,
-        })
+        Rerun::Passed(Box::new((
+            adlc_evidence::FlakyRerun {
+                command: check.command.clone(),
+                exit,
+                failed,
+                rerun: command,
+                first_log,
+                rerun_log,
+            },
+            whole_ran,
+        )))
     }
 }
 
@@ -2482,7 +2592,28 @@ fn run_checks_with(
                     reruns.attempt(ctx, step, &check, &ran)
                 });
                 let rerun = match rerun {
-                    Rerun::Passed(flaky) => {
+                    Rerun::Passed(passed) => {
+                        let (flaky, whole_ran) = *passed;
+                        if let (Some(counts), Some(index), Some((whole_id, third))) =
+                            (selected_counts.as_deref_mut(), index, whole_ran)
+                            && let Some(count) = counts.get_mut(index)
+                        {
+                            let log = std::fs::read(log_path(ctx, step, &whole_id))
+                                .ok()
+                                .filter(|bytes| bytes.len() < command::LOG_BYTES);
+                            let complete = matches!(third.exit, Exit::Code(_))
+                                && !third.late_output
+                                && third.stderr.is_some()
+                                && log.is_some();
+                            let output = log
+                                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                                .unwrap_or_default();
+                            *count = crate::related_results::classify(
+                                selected_runner(&check.command),
+                                &output,
+                                complete,
+                            );
+                        }
                         if let Some(reruns) = reruns.as_deref_mut() {
                             reruns.flaky.push(flaky);
                         }
@@ -4359,6 +4490,23 @@ fn package_output_lists(lines: &[String], header: &str, names: &[String]) -> boo
     names.iter().all(|name| section.contains(&name.as_str()))
 }
 
+/// The passing log of selected build command `index`: the `-full` log when a flaky rerun ran
+/// the whole command once more after the first run, else the first run's log.
+fn selected_build_log(ctx: &Ctx, index: usize) -> Option<Vec<u8>> {
+    let id = command_id("test", index);
+    let first = log_path(ctx, "build", &id);
+    let whole = log_path(ctx, "build", &format!("{id}-full"));
+    let written = |path: &Path| path.metadata().and_then(|meta| meta.modified()).ok();
+    let path = if written(&whole).is_some_and(|w| Some(w) >= written(&first)) {
+        whole
+    } else {
+        first
+    };
+    std::fs::read(path)
+        .ok()
+        .filter(|bytes| bytes.len() < command::LOG_BYTES)
+}
+
 fn prove_selected_cargo(
     ctx: &Ctx,
     plan: &crate::related_plan::Plan,
@@ -4398,10 +4546,7 @@ fn prove_selected_cargo(
             let Some((header, names)) = package_cargo_names(ctx.top, &file.path) else {
                 continue;
             };
-            let Some(log) = std::fs::read(log_path(ctx, "build", &command_id("test", *index)))
-                .ok()
-                .filter(|bytes| bytes.len() < command::LOG_BYTES)
-            else {
+            let Some(log) = selected_build_log(ctx, *index) else {
                 continue;
             };
             let lines: Vec<String> = String::from_utf8_lossy(&log)
@@ -4416,10 +4561,7 @@ fn prove_selected_cargo(
         let Some(names) = selected_cargo_names(ctx, command, &file.path, &configured) else {
             continue;
         };
-        let Some(log) = std::fs::read(log_path(ctx, "build", &command_id("test", *index)))
-            .ok()
-            .filter(|bytes| bytes.len() < command::LOG_BYTES)
-        else {
+        let Some(log) = selected_build_log(ctx, *index) else {
             continue;
         };
         let log = String::from_utf8_lossy(&log);
@@ -5156,7 +5298,6 @@ fn build_checked<'a>(
     let before = changed.snapshot()?;
     let mut reruns = Reruns::new(ctx, &changed.paths)?;
     if plan.is_some() {
-        reruns.allow_rerun = false;
         reruns.before = None;
     }
     // Only build overlaps. A static-checks rerun of build runs its own checks next.

@@ -867,13 +867,22 @@ fn any_doubt_of_the_model_approver_leaves_the_plan_to_a_person() {
         else {
             return;
         };
-        ask(&mut model, &run, &["sensitive-code"]);
+        let asked = ask(&mut model, &run, &["sensitive-code"]);
+        assert_eq!(
+            asked["step"], "questions",
+            "{label}: unexpected reply from ask: {asked}"
+        );
         let first = link(&mut model, &run);
+        let first_reply = first.clone();
         let (reply, packets) = approver(&mut model, first, answer);
+        let expected_packets =
+            usize::from(!matches!(cause, "planner-family" | "no-judge-dispatch"));
         assert_eq!(
             packets.len(),
-            usize::from(!matches!(cause, "planner-family" | "no-judge-dispatch")),
-            "{label}"
+            expected_packets,
+            "{label}: expected {expected_packets} approver packet(s), got {}; first={first_reply}, reply={reply}, log={:?}",
+            packets.len(),
+            model.log(&run)
         );
         assert_eq!(reply["step"], "plan-approval", "{label}: {reply}");
         assert_eq!(reply["waitingFor"], "owner", "{label}: {reply}");

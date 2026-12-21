@@ -1259,7 +1259,9 @@ impl Engine {
         if let Some(immediate) = Self::immediate_handover(step) {
             // The owner decides at once, and the refusal adds no try.
             st.nudges.remove(step);
-            let message = if adlc_packs::trace::noted(adlc_packs::steps::BEFORE_CHANGE_CAUSE) {
+            let before_change = adlc_packs::trace::noted(adlc_packs::steps::BEFORE_CHANGE_CAUSE);
+            let timed_out = adlc_packs::trace::noted(adlc_packs::steps::TIMED_OUT_CAUSE);
+            let message = if before_change {
                 format!(
                     "{message}\n{}",
                     crate::test_report::before_change_base_text(repo, st)
@@ -1276,7 +1278,36 @@ impl Engine {
                 now_millis(),
             );
             let (text, options) = immediate.text(&message, &facts);
-            let (id, text) = Self::open_handover_with(st, step, text, options);
+            let (id, text) = if step == "build" && (before_change || timed_out) {
+                let can_continue =
+                    crate::test_report::can_continue_build(repo, st, self.table.signal_driven());
+                // Save the refusal so `continue` or `fix` carries its exact failure facts.
+                st.counted_refusal = Some(state::CountedRefusal {
+                    step: step.into(),
+                    message: message.clone(),
+                    next: next.clone(),
+                    fingerprint: facts.tree.clone(),
+                    facts: Some(facts.clone()),
+                });
+                let decorated = crate::test_report::decorate_build_handover(
+                    repo,
+                    st,
+                    text,
+                    &facts,
+                    can_continue,
+                    before_change,
+                    !before_change,
+                );
+                Self::open_handover_recommended(
+                    st,
+                    step,
+                    decorated.text,
+                    decorated.options,
+                    decorated.recommended,
+                )
+            } else {
+                Self::open_handover_with(st, step, text, options)
+            };
             return Refusal::new(code, message, Self::handover_next(st, &id, &text));
         }
         let plan_step = matches!(step, "plan" | "questions" | "plan-approval");
@@ -1326,8 +1357,13 @@ impl Engine {
         // After the automatic retry, the next try handover ends the run instead of asking the
         // owner. A policy that retries handovers still gets its retry first. An eval run keeps
         // its handover policy (contract §7.2, "Rules for `done`: an unresolved end").
+        // At `build` with remaining safe phases, offer explicit-scope `fix` or `continue`
+        // instead of ending without a choice (contract §6, "Build failure: fix or continue").
+        let can_continue_build = step == "build"
+            && crate::test_report::can_continue_build(repo, st, self.table.signal_driven());
         let ends = auto
             && !free
+            && !can_continue_build
             && st.auto_retried.contains(step)
             && !st.eval
             && !crate::human_gates::retries_handover(repo, st, &format!("{HANDOVER_PREFIX}{step}"));
@@ -1353,7 +1389,44 @@ impl Engine {
                 }
                 format!("{next} {}", Self::auto_retry_note(step))
             }
-            Counted::Handover(id, text) => Self::handover_next(st, &id, &text),
+            Counted::Handover(id, text) => {
+                if step == "build" && !next.ends_with(crate::statements::OUT_OF_SCOPE_NEXT) {
+                    st.counted_refusal = Some(state::CountedRefusal {
+                        step: step.into(),
+                        message: message.clone(),
+                        next: next.clone(),
+                        fingerprint: facts.tree.clone(),
+                        facts: Some(facts.clone()),
+                    });
+                    let git_ctx = crate::repeat_failure::context(repo, &run_dir, st, step);
+                    let with_ctx = if git_ctx.is_empty() {
+                        text
+                    } else if let Some((head, tail)) = text.split_once("\nReply with one choice:") {
+                        format!("{head}\n\n{git_ctx}\n\nReply with one choice:{tail}")
+                    } else {
+                        format!("{text}\n\n{git_ctx}")
+                    };
+                    let decorated = crate::test_report::decorate_build_handover(
+                        repo,
+                        st,
+                        with_ctx,
+                        &facts,
+                        can_continue_build,
+                        true,
+                        true,
+                    );
+                    let (id, text) = Self::open_handover_recommended(
+                        st,
+                        step,
+                        decorated.text,
+                        decorated.options,
+                        decorated.recommended,
+                    );
+                    Self::handover_next(st, &id, &text)
+                } else {
+                    Self::handover_next(st, &id, &text)
+                }
+            }
             Counted::Unresolved => {
                 match crate::unresolved::end(repo, st, step, code, &message, &facts) {
                     Ok(report) => Self::unresolved_next(st, &report),
@@ -1559,7 +1632,28 @@ impl Engine {
         st.nudges.remove(step);
         // The handover quotes the saved refusal, so it stays current until the owner answers.
         st.counted_refusal = Some(saved);
-        let (id, text) = Self::open_handover(st, step, text);
+        let (id, text) = if step == "build" {
+            let can_continue =
+                crate::test_report::can_continue_build(repo, st, self.table.signal_driven());
+            let decorated = crate::test_report::decorate_build_handover(
+                repo,
+                st,
+                text,
+                &facts,
+                can_continue,
+                true,
+                true,
+            );
+            Self::open_handover_recommended(
+                st,
+                step,
+                decorated.text,
+                decorated.options,
+                decorated.recommended,
+            )
+        } else {
+            Self::open_handover(st, step, text)
+        };
         Some(Refusal::new(
             "not-ready",
             message,
@@ -1605,7 +1699,28 @@ impl Engine {
         st.nudges.remove(step);
         // The handover quotes this refusal. An agent repeat on the same checkout still hands over.
         st.counted_refusal = Some(failure.clone());
-        let (id, text) = Self::open_handover(st, step, text);
+        let (id, text) = if step == "build" {
+            let can_continue =
+                crate::test_report::can_continue_build(repo, st, self.table.signal_driven());
+            let decorated = crate::test_report::decorate_build_handover(
+                repo,
+                st,
+                text,
+                facts,
+                can_continue,
+                true,
+                true,
+            );
+            Self::open_handover_recommended(
+                st,
+                step,
+                decorated.text,
+                decorated.options,
+                decorated.recommended,
+            )
+        } else {
+            Self::open_handover(st, step, text)
+        };
         Some(Refusal::new(
             code,
             failure.message.clone(),
@@ -1735,14 +1850,15 @@ impl Engine {
     /// runs no check and spends no try: it asks the owner at once (contract §6, "A test outside
     /// the change fails"). The question only asks.
     fn test_report(&self, st: &mut RunState, repo: &Repo, report: &str) -> Result<Value, Refusal> {
-        let question = crate::test_report::report_text(repo, st, report)?;
-        let (id, _) = Self::open_handover(st, "build", question.text);
-        if let Some((answer, reason)) = question.recommended
-            && let Some(open) = st.questions.iter_mut().find(|q| q.id == id)
-        {
-            open.recommended = Some(answer);
-            open.reason = Some(reason);
-        }
+        let question =
+            crate::test_report::report_text(repo, st, report, self.table.signal_driven())?;
+        Self::open_handover_recommended(
+            st,
+            "build",
+            question.text,
+            question.options,
+            question.recommended,
+        );
         self.packet(st, repo)
     }
 
@@ -1872,6 +1988,24 @@ impl Engine {
                 st.waiting_for = WaitingFor::Owner;
             }
         }
+    }
+
+    /// [`Self::open_handover_with`] with an optional recommendation and reason.
+    fn open_handover_recommended(
+        st: &mut RunState,
+        step: &str,
+        text: String,
+        options: Vec<String>,
+        recommended: Option<(String, String)>,
+    ) -> (String, String) {
+        let (id, text) = Self::open_handover_with(st, step, text, options);
+        if let Some((answer, reason)) = recommended
+            && let Some(open) = st.questions.iter_mut().find(|q| q.id == id)
+        {
+            open.recommended = Some(answer);
+            open.reason = Some(reason);
+        }
+        (id, text)
     }
 
     fn open_handover(st: &mut RunState, step: &str, text: String) -> (String, String) {
@@ -2294,6 +2428,72 @@ impl Engine {
             }
             crate::tool_ignore::accept(repo, &st.run, step)?;
         }
+        // Owner-chosen `fix` (explicit scope) or `continue` (carry build failure forward) on
+        // `handover-build` (contract §6, "Build failure: fix or continue").
+        let mut build_answer_notice: Option<String> = None;
+        let mut build_continued = false;
+        if id == "handover-build" && matches!(choice.as_str(), "fix" | "continue") {
+            if !matches!(by, AnswerBy::Owner | AnswerBy::Eval) {
+                return Err(Refusal::new(
+                    "person-answer-required",
+                    format!("Only the owner can choose `{choice}` at build."),
+                    "Relay the open question to the owner and send their own answer.",
+                ));
+            }
+            let dir = state::run_dir(&repo.common_dir, &st.run);
+            if choice == "fix" {
+                let scope = crate::test_report::fix_scope_for_build(
+                    repo,
+                    st,
+                    st.counted_refusal.as_ref().and_then(|s| s.facts.as_ref()),
+                );
+                state::append_log(
+                    &dir,
+                    &json!({"ts":now_millis(),"event":"build-fix-approved","by":"owner","tests":scope.tests,"files":scope.files,"command":scope.command}),
+                )
+                .map_err(|e| state_io(&dir, &e))?;
+                build_answer_notice = Some(crate::test_report::fix_scope_notice(&scope));
+                st.build_fix_scope = Some(scope);
+                st.retried = None;
+            } else if self.table.signal_driven() {
+                if !crate::test_report::can_continue_build(repo, st, self.table.signal_driven()) {
+                    return Err(Refusal::new(
+                        "not-ready",
+                        "Cannot continue past `build`: no remaining phases exist in this run.",
+                        "Reply `fix`, `retry` or `stop` instead.",
+                    ));
+                }
+                crate::statements::require_clean(
+                    repo,
+                    "build",
+                    crate::statements::DONE_CLEAN_NEXT,
+                )?;
+                let clean = crate::statements::clean_head(repo, "build")?;
+                adlc_packs::changes::record_built(&repo.top, &dir)
+                    .map_err(|e| Refusal::new("state-io", e.message, e.next))?;
+                let record =
+                    crate::test_report::build_continued_failure_record(repo, st, reply.as_deref())?;
+                let recorded = crate::statements::record_continued_failure(
+                    repo,
+                    st,
+                    "build",
+                    &self.table,
+                    Some(&clean),
+                    self.eval.as_ref(),
+                    &record,
+                )?;
+                crate::publication::publish(repo, st)?;
+                state::append_log(
+                    &dir,
+                    &json!({"ts":now_millis(),"event":"build-continued","by":"owner","step":"build","cause":record.cause,"tests":record.tests}),
+                )
+                .map_err(|e| state_io(&dir, &e))?;
+                build_answer_notice = recorded.notice;
+                build_continued = true;
+                st.build_fix_scope = None;
+                st.retried = None;
+            }
+        }
         if id == crate::test_command::QUESTION {
             crate::test_command::answer(repo, st, text)?;
         }
@@ -2343,7 +2543,7 @@ impl Engine {
                 .map_err(|e| Refusal::new("state-io", e.message, e.next))?;
             }
             match choice.as_str() {
-                "retry" | "continue" | crate::tool_ignore::ACCEPT => {
+                "retry" | "continue" | "fix" | crate::tool_ignore::ACCEPT => {
                     st.flail.remove(step);
                     st.nudges.remove(step);
                     if st
@@ -2359,6 +2559,9 @@ impl Engine {
                 }
                 "stop" => st.status = RunStatus::Stopped,
                 _ => {}
+            }
+            if build_continued {
+                st.open += 1;
             }
         }
         let issue_retry = if id == crate::named_issue::QUESTION && choice != "stop" {
@@ -2436,7 +2639,14 @@ impl Engine {
             crate::away::write_answer(repo, st, &question, text, by, false)?;
         }
         self.probe(st, repo);
-        self.packet(st, repo)
+        let mut packet = self.packet(st, repo)?;
+        if let Some(notice) = build_answer_notice {
+            let combined = packet["notice"]
+                .as_str()
+                .map_or_else(|| notice.clone(), |existing| format!("{existing} {notice}"));
+            packet["notice"] = json!(combined);
+        }
+        Ok(packet)
     }
 
     /// Retry the issue read, or add the owner's description to the request.
@@ -4500,7 +4710,12 @@ mod tests {
                 .iter()
                 .find(|q| q.id == format!("{HANDOVER_PREFIX}{step}"))
                 .expect("the handover is open");
-            assert_eq!(question.options, ["retry", "stop"], "{name}");
+            let expected_options: &[&str] = if name == "build-failed-before-change" {
+                &["fix", "retry", "stop"]
+            } else {
+                &["retry", "stop"]
+            };
+            assert_eq!(question.options, expected_options, "{name}");
             assert!(question.text.contains(named), "{name}: {}", question.text);
             let again = ask(&engine, "done", json!({}));
             assert_eq!(

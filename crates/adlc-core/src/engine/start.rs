@@ -1227,8 +1227,11 @@ impl Engine {
             if let Some(baseline) = &ignore_baseline {
                 crate::ignore_baseline::save(&dir, baseline)?;
             }
-            // A base test run of this base's tree, from doctor: it only informs (§6).
+            // A base test run of this base's tree, from doctor, and matching required CI for
+            // the exact run base commit: both only inform (§6).
             let base_tests_notice = crate::base_tests::adopt(repo, &dir);
+            let base_ci_notice =
+                crate::base_ci::adopt(repo, &dir, self.eval.is_some(), retroactive.is_some());
             self.table.bind(&dir).map_err(|e| state_io(&dir, &e))?;
             let mut st = RunState {
                 eval: self.eval.is_some(),
@@ -1268,6 +1271,7 @@ impl Engine {
                 waits: BTreeMap::new(),
                 counted_refusal: None,
                 retried: None,
+                build_fix_scope: None,
                 planning_dirty: None,
                 plan_problems: BTreeMap::new(),
                 test_command_commit: None,
@@ -1564,6 +1568,7 @@ impl Engine {
             for notice in [
                 base_notice,
                 base_tests_notice,
+                base_ci_notice,
                 issue_notice,
                 grant_notice,
                 delegate_notice,
