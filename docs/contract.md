@@ -14237,9 +14237,9 @@ Who reads it:
 
 | Reader | What it gets |
 |---|---|
-| The start judge (§5) | The request, then the context under a line that marks it as the agent's text and as data, not instructions. Then the named issue's `issue.md` (§7.2, "Reading a named issue") under a line that marks it as issue text and as data, not instructions. A retroactive start also adds the quoted branch context below. |
+| The start judge (§5) | The request, then the context under a line that marks it as the agent's text and as data, not instructions. Then the named issue's `issue.md` (§7.2, "Reading a named issue") under a line that marks it as issue text and as data, not instructions. A retroactive start also adds the quoted commit messages below. |
 | The rule without a judge (§5, "A Done-when list without a judge") | The same text. A Done-when list in the context settles `unclear-request` as clear. |
-| The planner, at `plan` and `questions` | A brief line that names `context.md` beside `request.txt`, as data, not instructions. A retroactive brief also names `intent.txt` as quoted data. |
+| The planner, at `plan` and `questions` | A brief line that names `context.md` beside `request.txt`, as data, not instructions. |
 | The intent question `D1`, on a retroactive start with no request | The first paragraph of the context, as the agent reports it (§7.2, "Intent question"). |
 
 The planner brief also says what to do with a decision that the context lists with the owner's answer:
@@ -14750,16 +14750,14 @@ Then the core applies the five-word rule:
 
 This is a text heuristic, not proof of intent. The owner still approves Intent.
 
-At `start`, the core also reads the first 50 commit messages in `B..H`, oldest first. Outside eval mode, it looks for
-one open pull request with the same origin repository and branch, even when the local head is not pushed. A failed host
-read or no single match leaves out the pull request text. The host read has a 30-second limit and a 1 MiB response limit.
+At `start`, the core also reads the first 50 commit messages in `B..H`, oldest first. This read is local: `start`
+makes no host request, and the pull request text waits for the first `done`.
 
-The core writes the pull request title and body, when found, and the commit messages to `intent.txt`. It includes
-merge, bot and fixup messages. The start judge reads the quoted file as data, not instructions, with the request. The
-planner brief names the file as quoted data, not instructions.
+- The core writes the messages to `retroactive-context.txt`, with merge, bot and fixup messages.
+- It uses the same cuts, scrub and quotation rules as `intent.txt` below.
+- The start judge reads the quoted file with the request, as data, not instructions.
 
-The first `done` still reads the owner and intent. It appends the capped pull request text and eligible messages when
-they differ from the start read, up to the file's size limit. The planner can read the same start context as the judge.
+The run's `intent.txt` holds the capped pull request text and eligible messages.
 
 - The text is scrubbed, every line is quoted, and the file is at most 16 KiB.
 - It contains only data that the branch's authors wrote, never the owner's request.

@@ -2519,7 +2519,7 @@ fn pr_link_routing_cases() {
         std::fs::write(
             &gh,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nif [ \"$1\" = auth ]; then exit 1; fi\n{}\n",
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n{}\n",
                 log.display(),
                 if state == "unreadable" {
                     "exit 1".to_owned()
@@ -2570,14 +2570,7 @@ fn pr_link_routing_cases() {
         } else if request == LINK {
             assert_eq!(
                 calls.lines().collect::<Vec<_>>(),
-                if name == "same branch" {
-                    vec![
-                        "api repos/example/project/pulls/7",
-                        "auth token --hostname github.com",
-                    ]
-                } else {
-                    vec!["api repos/example/project/pulls/7"]
-                },
+                ["api repos/example/project/pulls/7"],
                 "{name}: {calls:?}"
             );
         } else if name == "issue link" {
@@ -2740,8 +2733,7 @@ fn pr_link_routing_cases() {
                         .collect::<Vec<_>>(),
                     [
                         "api repos/example/project/pulls/7",
-                        "api repos/example/project/pulls/7",
-                        "auth token --hostname github.com"
+                        "api repos/example/project/pulls/7"
                     ],
                     "{name}: {started}"
                 );
@@ -2871,7 +2863,7 @@ fn pr_link_routing_cases() {
                         std::fs::write(
                             &gh,
                             format!(
-                                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nif [ \"$1\" = auth ]; then exit 1; fi\n/bin/cat '{}'\n",
+                                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n/bin/cat '{}'\n",
                                 log.display(),
                                 response.display()
                             ),
@@ -3001,20 +2993,11 @@ fn pr_link_routing_cases() {
                                 .unwrap()
                                 .lines()
                                 .collect::<Vec<_>>(),
-                            if name == "closed merged after move" {
-                                vec![
-                                    "api repos/example/project/pulls/7",
-                                    "api repos/example/project/pulls/7",
-                                    "api repos/example/project/pulls/7",
-                                ]
-                            } else {
-                                vec![
-                                    "api repos/example/project/pulls/7",
-                                    "api repos/example/project/pulls/7",
-                                    "api repos/example/project/pulls/7",
-                                    "auth token --hostname github.com",
-                                ]
-                            },
+                            [
+                                "api repos/example/project/pulls/7",
+                                "api repos/example/project/pulls/7",
+                                "api repos/example/project/pulls/7"
+                            ],
                             "{name}: {started}"
                         );
                         if name == "closed merged after move" {

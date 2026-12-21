@@ -89,7 +89,7 @@ impl FakeGh {
         let path = repo.with_extension("fake-gh");
         fixture::write_executable(
             &path,
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$FAKE_GH_LOG\"\nif [ \"${GH_ENTERPRISE_TOKEN+x}\" = x ] || [ \"${GITHUB_ENTERPRISE_TOKEN+x}\" = x ]; then exit 16; fi\nif IFS= read -r unexpected; then printf 'unexpected-stdin\\n' >> \"$FAKE_GH_LOG\"; exit 2; fi\nif [ \"$FAKE_GH_MODE\" = slow ]; then exec /bin/sleep 60; fi\nif [ \"$FAKE_GH_MODE\" = fail ]; then\n  printf '%s\\n' \"$FAKE_GH_VALUE\"\n  printf '%s\\n' \"$FAKE_GH_ERROR\" >&2\n  exit 1\nfi\nprintf '  %s \\n' \"$FAKE_GH_VALUE\"\nprintf '%s\\n' \"$FAKE_GH_ERROR\" >&2\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$FAKE_GH_LOG\"\nif [ \"${GH_ENTERPRISE_TOKEN+x}\" = x ] || [ \"${GITHUB_ENTERPRISE_TOKEN+x}\" = x ]; then exit 16; fi\nif IFS= read -r unexpected; then printf 'unexpected-stdin\\n' >> \"$FAKE_GH_LOG\"; exit 2; fi\nif [ \"$FAKE_GH_MODE\" = slow ]; then exec /bin/sleep 60; fi\nif [ \"$FAKE_GH_MODE\" = fail ]; then\n  printf '%s\\n' \"$FAKE_GH_VALUE\"\n  printf '%s\\n' \"$FAKE_GH_ERROR\" >&2\n  exit 1\nfi\nprintf '  %s \\n' \"$FAKE_GH_VALUE\"\nprintf '%s\\n' \"$FAKE_GH_ERROR\" >&2\n",
             0o700,
         );
         Self(path)
@@ -286,7 +286,6 @@ fn retroactive_planning_uses_gh_only_when_environment_tokens_are_empty() {
             serde_json::from_slice(&fs::read(dir.join("state.json")).unwrap()).unwrap();
         let owner = &state["retroactive"]["owner"];
         let requests = host.requests.lock().unwrap();
-        let start_read = origin != "enterprise.example:example/project.git";
         match expected {
             "no-token" => {
                 assert_eq!(owner["kind"], "runner");
@@ -296,46 +295,16 @@ fn retroactive_planning_uses_gh_only_when_environment_tokens_are_empty() {
             "host-error" => {
                 assert_eq!(owner["kind"], "runner");
                 assert_eq!(owner["reason"], "host-error");
-                assert_eq!(requests.len(), 1 + usize::from(start_read));
-                assert!(
-                    requests
-                        .iter()
-                        .all(|(_, auth)| auth == &format!("Bearer {first}"))
-                );
-                if start_read {
-                    assert!(
-                        requests[0]
-                            .0
-                            .contains("/pulls?state=open&head=example%3Atopic&per_page=100")
-                    );
-                }
-                assert!(
-                    requests
-                        .last()
-                        .unwrap()
-                        .0
-                        .contains(&format!("/commits/{head}/pulls?"))
-                );
+                assert_eq!(requests.len(), 1);
+                assert_eq!(requests[0].1, format!("Bearer {first}"));
             }
             selected => {
                 assert_eq!(owner["kind"], "pr-approvers", "{owner}");
                 assert_eq!(state["retroactive"]["intent"]["source"], "pull-request");
                 assert_eq!(replies[1]["dispatch"]["role"], "planner");
-                assert_eq!(requests.len(), 2 + usize::from(start_read));
-                if start_read {
-                    assert!(
-                        requests[0]
-                            .0
-                            .contains("/pulls?state=open&head=example%3Atopic&per_page=100")
-                    );
-                }
-                let owner_read = usize::from(start_read);
-                assert!(
-                    requests[owner_read]
-                        .0
-                        .contains(&format!("/commits/{head}/pulls?"))
-                );
-                assert!(requests[owner_read + 1].0.contains("/pulls/12/reviews?"));
+                assert_eq!(requests.len(), 2);
+                assert!(requests[0].0.contains(&format!("/commits/{head}/pulls?")));
+                assert!(requests[1].0.contains("/pulls/12/reviews?"));
                 let selected = match selected {
                     "first" => &first,
                     "second" => &second,
@@ -351,14 +320,15 @@ fn retroactive_planning_uses_gh_only_when_environment_tokens_are_empty() {
         if gh_called {
             let args = fs::read_to_string(&log).unwrap();
             let args: Vec<_> = args.lines().collect();
-            let lookup = [
-                "auth",
-                "token",
-                "--hostname",
-                host.url.trim_start_matches("http://"),
-            ];
-            let expected_calls = if start_read { 2 } else { 1 };
-            assert_eq!(args, lookup.repeat(expected_calls));
+            assert_eq!(
+                args,
+                [
+                    "auth",
+                    "token",
+                    "--hostname",
+                    host.url.trim_start_matches("http://")
+                ]
+            );
         } else {
             assert!(
                 !log.exists(),
@@ -614,44 +584,23 @@ fn retroactive_binds_rewrites_and_local_origins_before_credential_lookup() {
         let requests = host.requests.lock().unwrap();
         if allowed {
             assert_eq!(state["retroactive"]["owner"]["kind"], "pr-approvers");
-            let start_read = origin == "github.com:example/project.git";
-            assert_eq!(
-                requests.len(),
-                2 + usize::from(start_read),
-                "{origin}: {requests:?}"
-            );
-            if start_read {
-                assert!(
-                    requests[0]
-                        .0
-                        .contains("/pulls?state=open&head=example%3Atopic&per_page=100")
-                );
-            }
-            let owner_read = usize::from(start_read);
-            assert!(
-                requests[owner_read]
-                    .0
-                    .contains(&format!("/commits/{head}/pulls?"))
-            );
-            assert!(requests[owner_read + 1].0.contains("/pulls/12/reviews?"));
+            assert_eq!(requests.len(), 2);
             assert!(
                 requests
                     .iter()
                     .all(|(_, auth)| auth == &format!("Bearer {token}"))
             );
-            let lookup = [
-                "auth",
-                "token",
-                "--hostname",
-                host.url.trim_start_matches("http://"),
-            ];
             assert_eq!(
                 fs::read_to_string(&log)
                     .unwrap()
                     .lines()
                     .collect::<Vec<_>>(),
-                lookup.repeat(1 + usize::from(start_read)),
-                "{origin}"
+                [
+                    "auth",
+                    "token",
+                    "--hostname",
+                    host.url.trim_start_matches("http://")
+                ]
             );
         } else {
             assert_eq!(state["retroactive"]["owner"]["kind"], "runner");

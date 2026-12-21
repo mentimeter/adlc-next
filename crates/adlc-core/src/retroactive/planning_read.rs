@@ -293,45 +293,12 @@ fn read_commits(
     Ok(commits)
 }
 
-/// Start context is best effort for the host. The owner and intent read still happens at done.
-pub(crate) fn start_context(
-    repo: &Repo,
-    work: &Value,
-    branch: &str,
-    eval: bool,
-) -> Result<String, Refusal> {
+/// The start context holds only local commit messages. The host read waits for the first `done`.
+pub(crate) fn start_context(repo: &Repo, work: &Value) -> Result<String, Refusal> {
     let base = work["base"].as_str().unwrap_or_default();
     let head = work["head"].as_str().unwrap_or_default();
     let commits = read_commits(repo, base, head, true)?;
-    let pull = (!eval)
-        .then(|| {
-            let origin = crate::named_issue::origin(&repo.top)?;
-            let host = GitHubPullRequests::for_retroactive(&repo.top).ok()?;
-            if !origin.eq_ignore_ascii_case(host.repository()) {
-                return None;
-            }
-            let pulls = host.planning_branch(branch).ok()?;
-            let matching: Vec<_> = pulls
-                .iter()
-                .filter(|pr| {
-                    pr["state"] == "open"
-                        && pr["head"]["ref"] == branch
-                        && pr["head"]["repo"]["full_name"]
-                            .as_str()
-                            .is_some_and(|name| name.eq_ignore_ascii_case(&origin))
-                })
-                .collect();
-            let [pr] = matching.as_slice() else {
-                return None;
-            };
-            Some((
-                pr["title"].as_str().unwrap_or_default().to_owned(),
-                pr["body"].as_str().unwrap_or_default().to_owned(),
-            ))
-        })
-        .flatten();
-    let (title, body) = pull.unwrap_or_default();
-    Ok(intent::start_file(&title, &body, &commits))
+    Ok(intent::start_file(&commits))
 }
 
 /// Reads the owner of `head` from the host: the record, the pull request title and its body.
@@ -427,18 +394,11 @@ pub(crate) fn first_done(
     } else {
         intent::decide(&title, &body, &commits).source
     };
-    let path = dir.join("intent.txt");
-    let mut text = std::fs::read_to_string(&path).unwrap_or_default();
-    let latest = intent::file(&title, &body, &commits);
-    if text != latest {
-        for line in latest.split_inclusive('\n') {
-            if text.len() + line.len() > 16 * 1024 {
-                break;
-            }
-            text.push_str(line);
-        }
-    }
-    std::fs::write(path, text).map_err(io_error)?;
+    std::fs::write(
+        dir.join("intent.txt"),
+        intent::file(&title, &body, &commits),
+    )
+    .map_err(io_error)?;
     let text = if source == "none" {
         let subjects = local::read(
             &repo.top,

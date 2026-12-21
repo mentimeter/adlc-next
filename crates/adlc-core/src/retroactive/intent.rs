@@ -154,9 +154,9 @@ pub fn file(title: &str, body: &str, commits: &[Commit]) -> String {
     quoted_file(title, body, commits, false)
 }
 
-/// The judge sees all messages, including merge, bot and fixup commits.
-pub(crate) fn start_file(title: &str, body: &str, commits: &[Commit]) -> String {
-    quoted_file(title, body, commits, true)
+/// The start judge sees all messages, including merge, bot and fixup commits.
+pub(crate) fn start_file(commits: &[Commit]) -> String {
+    quoted_file("", "", commits, true)
 }
 
 fn quoted_file(title: &str, body: &str, commits: &[Commit], all: bool) -> String {

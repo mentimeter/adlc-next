@@ -18,9 +18,6 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// Credential lookup and one bounded pull-request API read at a retroactive start.
-pub(super) const RETRO_CONTEXT_HOST_LIMIT: Duration = Duration::from_secs(35);
-
 /// The held start lock. Dropping it removes the lock file while the lock is
 /// still held, then releases the lock. A start that waited on the old file sees
 /// that it is gone and opens a new one, so exclusion holds.
@@ -97,7 +94,6 @@ fn lock_start_once(
             let limit = (HOST_REPLY_LIMIT
                 + crate::signals::START_JUDGE_LIMIT
                 + crate::named_issue::TIMEOUT
-                + RETRO_CONTEXT_HOST_LIMIT
                 + Duration::from_secs(20))
                 * 2;
             announce(if phased {
@@ -336,26 +332,7 @@ impl Engine {
             None
         };
         let obj = handoff.as_ref().map_or(obj, |loaded| &loaded.obj);
-        let host_possible =
-            !phased && self.eval.is_none() && crate::named_issue::origin(&repo.top).is_some();
-        let mut work_sent = false;
-        let mut combined = |budget| match budget {
-            ReplyBudget::Work(limit) if !phased => {
-                if !work_sent {
-                    work_sent = true;
-                    announce(ReplyBudget::Work(
-                        limit
-                            + if host_possible {
-                                RETRO_CONTEXT_HOST_LIMIT
-                            } else {
-                                Duration::ZERO
-                            },
-                    ));
-                }
-            }
-            other => announce(other),
-        };
-        self.start_checked(repo, obj, session, &mut combined, phased, approved_work)
+        self.start_checked(repo, obj, session, announce, phased, approved_work)
             .inspect(|_| {
                 if let Some(loaded) = &handoff {
                     crate::handoff::mark_used(repo, &loaded.id);
@@ -1409,26 +1386,9 @@ impl Engine {
                 st.named_issue = Some(issue);
             }
             if let Some(work) = &st.retroactive {
-                // Only a GitHub origin can need the optional host read.
-                let host_possible = !st.eval && crate::named_issue::origin(&repo.top).is_some();
-                if host_possible {
-                    if phased {
-                        announce(ReplyBudget::Staged(Duration::from_secs(40), "issue"));
-                    } else {
-                        announce(ReplyBudget::Work(
-                            Duration::from_secs(35)
-                                + crate::signals::START_JUDGE_LIMIT
-                                + Duration::from_secs(10),
-                        ));
-                        issue_budget = true;
-                    }
-                }
-                let text =
-                    crate::retroactive::planning_read::start_context(repo, work, branch, st.eval)?;
-                if phased && host_possible {
-                    announce(ReplyBudget::Staged(Duration::from_secs(20), "git"));
-                }
-                let path = dir.join("intent.txt");
+                // Local reads only: the host read waits for the first `done` (§7.2).
+                let text = crate::retroactive::planning_read::start_context(repo, work)?;
+                let path = dir.join("retroactive-context.txt");
                 std::fs::write(&path, text).map_err(|e| state_io(&path, &e))?;
             }
             // Eval runs stay hermetic: they list no links, so no link rule applies.

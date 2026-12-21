@@ -409,7 +409,7 @@ fn slug_is_whole(text: &str) -> bool {
     slug(text).is_some_and(|(_, tail)| tail.is_empty())
 }
 
-pub(crate) fn origin(top: &std::path::Path) -> Option<String> {
+fn origin(top: &std::path::Path) -> Option<String> {
     let output = adlc_evidence::git_output(
         adlc_evidence::git_read_command(top)
             .ok()?

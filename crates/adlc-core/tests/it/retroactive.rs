@@ -703,16 +703,15 @@ fn forged_state_without_retroactive_is_refused() {
 
 #[test]
 fn first_done_reads_owner_and_intent_once() {
-    for (message, older_pull_head) in [
-        ("wip", false),
-        ("Add CSV export for invoices", true),
-        ("fixup! Add invoice export totals", false),
+    for message in [
+        "wip",
+        "Add CSV export for invoices",
+        "fixup! Add invoice export totals",
     ] {
         let mut f = Fixture::new("existing-read-once", message);
         let server = pull_server::Server::new();
         f.host(&server);
-        let pull_head = if older_pull_head { &f.base } else { &f.head };
-        server.respond(json!([{"number":12,"html_url":"https://github.com/example/project/pull/12","head":{"ref":"topic","sha":pull_head,"repo":{"full_name":"example/project"}},"state":"open","merged_at":null,"body":"Include totals in the exported rows","title":"Export invoices","draft":true,"user":{"login":"writer"}}]));
+        server.respond(json!([{"number":12,"html_url":"https://github.com/example/project/pull/12","head":{"ref":"topic","sha":f.head,"repo":{"full_name":"example/project"}},"state":"open","merged_at":null,"body":"Include totals in the exported rows","title":"Export invoices","draft":true,"user":{"login":"writer"}}]));
         server.respond_path("/repos/example/project/pulls/12/reviews?per_page=100&page=1", 200,
         json!([{"id":101,"user":{"login":"reader","type":"User"},"state":"APPROVED","commit_id":f.head,"submitted_at":"2026-01-01T10:00:00Z"}]));
         let mut judge = adlc_conformance::core::HarnessJudge::answering([
@@ -731,27 +730,15 @@ fn first_done_reads_owner_and_intent_once() {
             .iter()
             .find(|p| p.contains("unclear-request"))
             .unwrap();
-        for text in [
-            message,
-            "Export invoices",
-            "Include totals in the exported rows",
-        ] {
-            assert!(packet.contains(text), "{text}: {packet}");
-        }
-        let context = std::fs::read_to_string(f.dir(&run).join("intent.txt")).unwrap();
+        // The start judge gets the commit message; the pull request text waits for done.
+        assert!(packet.contains(message), "{packet}");
+        assert!(!packet.contains("Include totals"), "{packet}");
+        let context = std::fs::read_to_string(f.dir(&run).join("retroactive-context.txt")).unwrap();
         assert!(
             context.lines().all(|line| line.starts_with("> ")),
             "{context}"
         );
-        let requests = server.requests.lock().unwrap().clone();
-        let at_start = requests.len();
-        assert!(
-            requests
-                .iter()
-                .any(|request| request
-                    .contains("/pulls?state=open&head=example%3Atopic&per_page=100")),
-            "{requests:?}"
-        );
+        assert!(server.requests.lock().unwrap().is_empty());
         let reply = f.ask("done", json!({}));
         assert_eq!(reply["ok"], true, "{reply}");
         assert_eq!(reply["dispatch"]["role"], "planner", "{reply}");
@@ -767,12 +754,12 @@ fn first_done_reads_owner_and_intent_once() {
         assert_eq!(work["owner"]["kind"], "pr-approvers");
         assert_eq!(work["owner"]["pullRequest"]["draft"], true);
         assert_eq!(work["intent"]["source"], "pull-request");
-        assert_eq!(server.requests.lock().unwrap().len(), at_start + 2);
+        assert_eq!(server.requests.lock().unwrap().len(), 2);
         // The first plan refusal has only new problems, so it adds no try.
         f.ask("done", json!({}));
         assert_eq!(f.ask("status", json!({}))["flail"]["count"], 0);
         f.ask("done", json!({}));
-        assert_eq!(server.requests.lock().unwrap().len(), at_start + 2);
+        assert_eq!(server.requests.lock().unwrap().len(), 2);
         assert_eq!(f.ask("status", json!({}))["flail"]["count"], 1);
     }
 }
@@ -1347,26 +1334,21 @@ fn raw_intent_text_is_not_recorded() {
         json!([]),
     );
     let run = f.start();
-    let later = "Include invoice totals for each month";
-    server.respond(json!([{"number":12,"html_url":"https://github.com/example/project/pull/12","head":{"ref":"topic","sha":f.head,"repo":{"full_name":"example/project"}},"state":"open","merged_at":null,"body":later,"title":"","draft":false,"user":{"login":"writer"}}]));
     f.ask("done", json!({}));
-    let intent = std::fs::read_to_string(f.dir(&run).join("intent.txt")).unwrap();
-    assert!(intent.contains(raw), "{intent}");
-    assert!(intent.contains(later), "{intent}");
-    assert!(intent.lines().all(|line| line.starts_with("> ")));
-    assert!(intent.len() <= 16 * 1024);
+    assert!(
+        std::fs::read_to_string(f.dir(&run).join("intent.txt"))
+            .unwrap()
+            .contains(raw)
+    );
     for entry in std::fs::read_dir(f.dir(&run)).unwrap().flatten() {
         if entry.file_name() == "intent.txt" || !entry.path().is_file() {
             continue;
         }
-        let contents = std::fs::read(entry.path()).unwrap();
-        for text in [raw, later] {
-            assert!(
-                !String::from_utf8_lossy(&contents).contains(text),
-                "{}",
-                entry.path().display()
-            );
-        }
+        assert!(
+            !String::from_utf8_lossy(&std::fs::read(entry.path()).unwrap()).contains(raw),
+            "{}",
+            entry.path().display()
+        );
     }
     let reply = f.ask(
         "tool-before",
