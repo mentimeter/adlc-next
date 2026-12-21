@@ -25304,6 +25304,7 @@ own rules.
 |---|---|---|
 | None | The kept commands | `same tree` |
 | Only test files and test data files that still exist | The kept commands, then the pack's narrowed command for those files ("Supported narrowing") | `extended` |
+| Any other file, at a review rerun, with the source `deterministic` | The commands that `build` selects itself for the change now ("Changes to tests only", "Rust changes", "Paths built at run time"). The step checks them as below. No file is extended or carried, and the selected tree is the tree now. When the core cannot select them, as the next row | `selected again` |
 | Any other file, at a review rerun | The kept commands and the narrowed commands. The other files are listed in `carried`, and the next `build` selects again | `carried` |
 | Any other file, at mutation | No kept selection | — |
 
@@ -25313,8 +25314,13 @@ own rules.
   these rules gives no kept selection. So the file authorizes no command that a reply could not.
 - The one exception is a package command of "Rust changes" in a record with the source `deterministic`. It passes when
   it runs only packages that a configured command tests, as for the plan of `build`. So the file authorizes no test
-  that the configured commands do not run. The core does not select the command again: the record is a run file, so
-  `source` is trusted no further than this check.
+  that the configured commands do not run. To check a kept command, the core does not make it again: the record is a
+  run file, so `source` is trusted no further than this check.
+- A configured `cargo test` command tests the packages that it names with `-p` or `--package`, or every package with
+  `--workspace`. With neither, it tests the packages that its tested packages listing prints ("Mutation: related
+  tests"). That listing honours a virtual workspace and `default-members` as `cargo test` does
+  ([`package_subset`](../crates/adlc-packs/src/mutation/related.rs)). A failed or unclear listing allows no package.
+- A selection made again comes from the tree, not from the record. So `source` only decides whether the core tries.
 
 **Mutation.** With a kept selection, the selection is the selected test command of mutation:
 
