@@ -14444,6 +14444,9 @@ When the core writes the decision, it takes the answer's baseline from the spec 
 `---` line reflects the answer (§3), the decision links that section with `confirms: true`. Otherwise `specSection` is
 null, and the planner links the answer as for any decision.
 
+When the planner already wrote the decision in `ticket.json`, the core keeps the planner's link. The answer's baseline
+is the spec at the first `done` that finds the decision. A later `done` does not replace it.
+
 - The core cannot verify the chat or the ticket. The source `context` says that the agent wrote the answer, never that
   the owner gave it to the core. A ticket decision with another `by` is refused (§3).
 - A `questions.json` entry with the id of an agreed decision refuses `not-ready` at `done`. The next action names the

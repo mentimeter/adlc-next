@@ -221,7 +221,7 @@ fn start_context_vectors() {
             "{at}: {state}"
         );
         if expect.get("reachesApproval") == Some(&json!(true)) {
-            reach_approval(&mut serve, &repo, run, &dir, &recorded, &at);
+            reach_approval(&mut serve, &repo, (run, &dir), &state, expect, &at);
         }
         for part in expect["judgeExcludes"].as_array().into_iter().flatten() {
             let part = part.as_str().unwrap();
@@ -236,14 +236,15 @@ fn start_context_vectors() {
 }
 
 /// Writes valid plan files, with a `### Links` line for each listed source, and calls `done`
-/// until plan approval. No step may refuse, and the ticket keeps each id of `agreed` with
-/// `by: context`.
+/// until plan approval. The ticket holds the `plannerLinks` decisions of `expect`, with the
+/// answers of run `state`. No step may refuse, and the ticket keeps each `contextAnswers` id with
+/// `by: context` and each planner link.
 fn reach_approval(
     serve: &mut Serve,
     repo: &Path,
-    run: &str,
-    dir: &Path,
-    agreed: &[&str],
+    (run, dir): (&str, &Path),
+    state: &Value,
+    expect: &Value,
     at: &str,
 ) {
     support::planning::write_plan(repo, run);
@@ -256,6 +257,35 @@ fn reach_approval(
     let change = repo
         .join(".adlc/changes")
         .join(support::planning::folder(repo, run));
+    let planner_links = expect["plannerLinks"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    if !planner_links.is_empty() {
+        let path = change.join("ticket.json");
+        let mut ticket: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        for (id, link) in &planner_links {
+            let answer = state["answers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|a| a["question"] == *id && a["by"] == "context")
+                .unwrap_or_else(|| panic!("{at}: no context answer {id}"));
+            let mut decision = json!({
+                "id": id,
+                "question": state["planning_questions"][id]["text"],
+                "answer": answer["text"],
+                "by": "context",
+            });
+            decision
+                .as_object_mut()
+                .unwrap()
+                .extend(link.as_object().unwrap().clone());
+            ticket["decisions"].as_array_mut().unwrap().push(decision);
+        }
+        std::fs::write(&path, ticket.to_string()).unwrap();
+    }
     if !links.is_empty() {
         let spec = support::planning::SPEC.replacen(
             "## Appendix\n",
@@ -287,7 +317,7 @@ fn reach_approval(
     let ticket: Value =
         serde_json::from_str(&std::fs::read_to_string(change.join("ticket.json")).unwrap())
             .unwrap();
-    for id in agreed {
+    for id in expect["contextAnswers"].as_array().into_iter().flatten() {
         let decision = ticket["decisions"]
             .as_array()
             .unwrap()
@@ -295,6 +325,15 @@ fn reach_approval(
             .find(|d| d["id"] == *id)
             .unwrap_or_else(|| panic!("{at}: {id} in {ticket}"));
         assert_eq!(decision["by"], "context", "{at}: {decision}");
+        let id = id.as_str().unwrap();
+        for (key, value) in planner_links
+            .get(id)
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+        {
+            assert_eq!(decision[key], *value, "{at}: {decision}");
+        }
     }
 }
 

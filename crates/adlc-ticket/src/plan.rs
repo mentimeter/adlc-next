@@ -339,6 +339,45 @@ pub fn reset_answer_baseline(
         .map_err(|e| io_problem("decisions.json", e))
 }
 
+/// The baseline of an early answer: the hash of each spec section as it stands now. Known gaps
+/// is left out when the spec has no such section.
+fn answer_baseline(spec: &Spec) -> Value {
+    Value::Object(
+        Section::ALL
+            .into_iter()
+            .filter(|s| *s != Section::KnownGaps || spec.section(*s).is_some())
+            .map(|s| (s.name().to_string(), json!(section_hash(spec, s))))
+            .collect(),
+    )
+}
+
+/// Saves the baseline of each early answer in `ids` that `decisions.json` lacks, such as an
+/// agreed decision of the start context that the planner wrote into `ticket.json` itself. The
+/// baseline is the spec as it stands now. Keeps a saved baseline, so a later `done` never
+/// replaces it.
+pub fn record_missing_baselines(
+    top: &Path,
+    (run, folder): (&str, &str),
+    state_dir: &Path,
+    ids: &[&str],
+) -> Result<(), Vec<Problem>> {
+    let mut saved = baselines(state_dir)?;
+    let missing: Vec<&str> = ids
+        .iter()
+        .copied()
+        .filter(|id| saved.get(*id).is_none())
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let plan = check_plan(top, run, folder, &program::Lookup::from_env(top))?;
+    for id in missing {
+        saved[id] = answer_baseline(&plan.spec);
+    }
+    ticket::write_json(&state_dir.join("decisions.json"), &saved)
+        .map_err(|e| io_problem("decisions.json", e))
+}
+
 /// Records an answer that the core took before the planner wrote the plan, such as an agreed
 /// decision of the start context, with its source `by`. The answer's baseline is the spec as it
 /// stands now. When a section above the `---` line already reflects the answer, the decision
@@ -353,13 +392,7 @@ pub fn record_early_answer(
 ) -> Result<Option<ticket::Write>, CheckError> {
     let plan = check_plan(top, run, folder, &program::Lookup::from_env(top))?;
     let mut saved = baselines(state_dir)?;
-    saved[id] = Value::Object(
-        Section::ALL
-            .into_iter()
-            .filter(|s| *s != Section::KnownGaps || plan.spec.section(*s).is_some())
-            .map(|s| (s.name().to_string(), json!(section_hash(&plan.spec, s))))
-            .collect(),
-    );
+    saved[id] = answer_baseline(&plan.spec);
     ticket::write_json(&state_dir.join("decisions.json"), &saved)
         .map_err(|e| io_problem("decisions.json", e))?;
     let stated = Section::ALL.into_iter().find(|section| {
