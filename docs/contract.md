@@ -25199,6 +25199,11 @@ A change that no test reaches in this way keeps the plan as it was. The added co
     test of the file that did not run or did not pass, the check refuses.
   - For a Cargo command that the pack built for one test file of test-first, and that only that command lists, the
     output must hold `test <name> ... ok` for each test of that file. Otherwise the check refuses.
+  - A package command of "Rust changes" that the core selected in this step proves a test file of test-first that only
+    that command lists. The file must be in a test target that Cargo finds by its name: the target file, or a module of
+    `tests/<target>/main.rs`. The output must hold one `Running <target file>` line, with the path from the package
+    folder, and `test <name> ... ok` for each test of the file before the next `Running` or `Doc-tests` line. Otherwise
+    the file stays unproven.
 - Each other test file of test-first that a command lists, and that no proof covers, is unproven ("Tests of
   test-first that the core did not prove"). The statement names it and the commands.
 - The `test-scope` evidence of the statement names each command with its listed paths (§9, "Test scope evidence").
