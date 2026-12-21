@@ -1931,6 +1931,12 @@ fn run_fields(run: &RunSignals, st: &RunState, baseline: Option<&Value>) -> Valu
             "skipReason": if tests { Value::Null } else if run.derived.size == "light" { json!("light change") } else { json!("No behavior-change signal") }
         }
     });
+    // The ticket schema has no `measure` flag. The core reads it from the pack at the run base.
+    for signal in fields["signals"].as_array_mut().into_iter().flatten() {
+        if let Some(signal) = signal.as_object_mut() {
+            signal.remove("measure");
+        }
+    }
     if run.judge.as_deref() == Some(UNAVAILABLE_JUDGE) {
         fields["judge"] = json!(UNAVAILABLE_JUDGE);
     }
@@ -2954,6 +2960,29 @@ pub(crate) fn resolution_keeps(id: &str) -> bool {
         || adlc_signals::steps::TAIL.contains(&id)
 }
 
+/// The steps of a round after `held`: `build`, then each later check that `held` has and that
+/// runs again after a build, in the fixed order, then the tail steps that `held` has. `table_has`
+/// and `keep` filter the steps.
+pub(crate) fn round_steps(
+    held: &[String],
+    table_has: impl Fn(&str) -> bool,
+    keep: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    adlc_signals::steps::ORDER
+        .iter()
+        .chain(adlc_signals::steps::TAIL)
+        .filter(|id| {
+            keep(id)
+                && table_has(id)
+                && (**id == "build"
+                    || (held.iter().any(|step| step == *id)
+                        && (adlc_signals::steps::repeatable(id)
+                            || adlc_signals::steps::TAIL.contains(id))))
+        })
+        .map(|id| (*id).to_owned())
+        .collect()
+}
+
 fn schedule_round(
     repo: &Repo,
     st: &mut RunState,
@@ -2967,20 +2996,7 @@ fn schedule_round(
             "the finished run's open step is not past its schedule",
         ));
     }
-    let held = |id: &str| run.derived.steps.iter().any(|step| step == id);
-    let round: Vec<String> = adlc_signals::steps::ORDER
-        .iter()
-        .chain(adlc_signals::steps::TAIL)
-        .filter(|id| {
-            keep(id)
-                && table.index_of(id).is_some()
-                && (**id == "build"
-                    || (held(id)
-                        && (adlc_signals::steps::repeatable(id)
-                            || adlc_signals::steps::TAIL.contains(id))))
-        })
-        .map(|id| (*id).to_owned())
-        .collect();
+    let round = round_steps(&run.derived.steps, |id| table.index_of(id).is_some(), keep);
     if round.first().map(String::as_str) != Some("build") {
         return Err(failure("the step table has no build step"));
     }

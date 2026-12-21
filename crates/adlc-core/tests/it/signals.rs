@@ -1271,11 +1271,11 @@ fn commit_measure_pack(r: &Run, script: &str, base_product: &str) {
     let pack = r.repo.join("tools/sample-pack");
     std::fs::create_dir_all(&pack).unwrap();
     std::fs::create_dir_all(r.repo.join(".adlc")).unwrap();
-    std::fs::create_dir_all(r.repo.join("src")).unwrap();
+    std::fs::create_dir_all(r.repo.join("docs")).unwrap();
     std::fs::create_dir_all(r.repo.join("evals")).unwrap();
     std::fs::write(
         r.repo.join(".adlc/config.json"),
-        r#"{"packs": {"use": ["accessibility"], "external": [{"id": "sample", "path": "tools/sample-pack"}]}}"#,
+        r#"{"packs": {"use": ["accessibility"], "external": [{"id": "sample", "path": "tools/sample-pack"}]}, "test": {"command": "git --version"}}"#,
     )
     .unwrap();
     std::fs::write(
@@ -1284,11 +1284,11 @@ fn commit_measure_pack(r: &Run, script: &str, base_product: &str) {
             "prose": {"planner": "planner.md"},
             "practices": [{
               "id": "proof",
-              "when": {"paths": ["src/product.txt"]},
+              "when": {"paths": ["docs/product.txt"]},
               "files": {"paths": ["evals/**"]},
               "measure": {
                 "command": ["sh", "tools/measure.sh"],
-                "targets": [{"paths": ["src/**"], "run": ["area:a"]}],
+                "targets": [{"paths": ["docs/**"], "run": ["area:a"]}],
                 "groupBy": ["k"],
                 "thresholds": {"existing": {"maxDropPoints": 5}},
                 "timeoutSeconds": 60
@@ -1302,39 +1302,80 @@ fn commit_measure_pack(r: &Run, script: &str, base_product: &str) {
     )
     .unwrap();
     std::fs::write(r.repo.join("tools/measure.sh"), script).unwrap();
-    std::fs::write(r.repo.join("src/product.txt"), base_product).unwrap();
+    std::fs::write(r.repo.join("docs/product.txt"), base_product).unwrap();
     std::fs::write(r.repo.join("evals/old.txt"), "old proof\n").unwrap();
     r.commit_all();
 }
 
-/// Writes one observation: one pass when `src/product.txt` says `good`, one failure when not.
+/// Writes one observation: one pass when `docs/product.txt` says `good`, one failure when not.
 /// It needs the head's proof file and no deleted one, on either side.
 const MEASURE_SCRIPT: &str = r#"test -f evals/proof.txt || { echo "no proof file" >&2; exit 3; }
 test ! -e evals/old.txt || { echo "old proof file still there" >&2; exit 4; }
-if grep -q good src/product.txt; then p=1; f=0; else p=0; f=1; fi
+if grep -q good docs/product.txt; then p=1; f=0; else p=0; f=1; fi
 printf '{"schema":"adlc.measurement/1","observations":[{"target":"area:a","labels":{"k":"v"},"passed":%s,"failed":%s,"skipped":0,"errored":0}]}' "$p" "$f" > "$ADLC_MEASURE_OUT"
 "#;
 
-/// Start a run on the measure pack, change the product and the proof files and call `done`
-/// until the run reaches the `measure` step. Returns the run id.
+/// Start a run on the measure pack, plan and approve it, change the product and the proof
+/// files at `build`, and call `done` until the run reaches the `measure` step. Returns the run
+/// id.
 fn run_to_measure(r: &Run, head_product: &str) -> String {
-    let p = r.call(&["start", "Edit README.md"]);
-    assert_eq!(p["step"], "minimal", "{p}");
+    let p = r.call(&["start", "Edit docs/product.txt"]);
+    assert_eq!(p["step"], "plan", "{p}");
     let id = p["run"].as_str().unwrap().to_owned();
-    std::fs::write(r.repo.join("src/product.txt"), head_product).unwrap();
-    std::fs::write(r.repo.join("evals/proof.txt"), "new proof\n").unwrap();
-    std::fs::remove_file(r.repo.join("evals/old.txt")).unwrap();
+    support::planning::write_plan(&r.repo, &id);
+    let folder = support::planning::folder(&r.repo, &id);
+    let ticket_path = r.repo.join(format!(".adlc/changes/{folder}/ticket.json"));
+    let mut ticket: Value = serde_json::from_slice(&std::fs::read(&ticket_path).unwrap()).unwrap();
+    ticket["signals"] = json!([]);
+    std::fs::write(&ticket_path, ticket.to_string()).unwrap();
+    let spec = support::planning::SPEC
+        .replace(
+            "Add a text writer.",
+            "Change `docs/product.txt`. No check: proof file.",
+        )
+        .replace("Check 1: `cargo test`", "Check 1: `git rev-parse HEAD`")
+        .replace(
+            "Check 2: `EMPTY_INPUT=1 cargo test`",
+            "Check 2: `git log -1`",
+        );
+    std::fs::write(r.repo.join(format!(".adlc/changes/{folder}/spec.md")), spec).unwrap();
     r.commit_all();
-    let mut done = r.call(&["done"]);
-    for _ in 0..4 {
-        if done["step"] == "measure" {
-            break;
+    let done = r.call(&["done"]);
+    let at_build = || {
+        std::fs::write(r.repo.join("docs/product.txt"), head_product).unwrap();
+        std::fs::write(r.repo.join("evals/proof.txt"), "new proof\n").unwrap();
+        std::fs::remove_file(r.repo.join("evals/old.txt")).unwrap();
+        r.commit_all();
+    };
+    let done = advance_to_measure(r, &id, done, &at_build);
+    assert_eq!(done["step"], "measure", "{done}");
+    id
+}
+
+/// Call `done` from the packet `done` until the run is at `measure`: approve the plan, run
+/// `at_build` at each `build`, and let each reviewer answer with no finding. Returns the packet.
+fn advance_to_measure(r: &Run, id: &str, mut done: Value, at_build: &dyn Fn()) -> Value {
+    for _ in 0..16 {
+        match done["step"].as_str() {
+            Some("measure") => return done,
+            Some("plan-approval") => support::signing::approve_signal_plan(&r.repo, id),
+            Some("build") => at_build(),
+            Some("review") => {
+                for path in done["mayWrite"].as_array().into_iter().flatten() {
+                    let path = path.as_str().unwrap();
+                    if path.contains("review-r") {
+                        std::fs::write(r.repo.join(path), r#"{"findings":[],"complete":true}"#)
+                            .unwrap();
+                    }
+                }
+                r.commit_all();
+            }
+            _ => {}
         }
         assert_eq!(done["ok"], true, "{done}");
         done = r.call(&["done"]);
     }
-    assert_eq!(done["step"], "measure", "{done}; {}", r.saved(&id));
-    id
+    panic!("the run did not reach measure: {done}; {}", r.saved(id));
 }
 
 fn measure_statements(r: &Run, id: &str) -> Vec<Value> {
@@ -1354,7 +1395,6 @@ fn a_measure_step_proves_a_practice_and_asks_the_owner_when_it_does_not_pass() {
     // (name, base product, head product, script, expected verdict, the owner's answer)
     let rows: &[(&str, &str, &str, &str, &str, &str)] = &[
         ("pass", "bad\n", "good\n", MEASURE_SCRIPT, "pass", ""),
-        ("fail", "good\n", "bad\n", MEASURE_SCRIPT, "fail", "retry"),
         (
             "fail-stop",
             "good\n",
@@ -1381,7 +1421,7 @@ fn a_measure_step_proves_a_practice_and_asks_the_owner_when_it_does_not_pass() {
         ),
     ];
     let editing = format!(
-        "{MEASURE_SCRIPT}if [ \"$ADLC_MEASURE_SIDE\" = base ]; then echo more >> src/product.txt; fi\n"
+        "{MEASURE_SCRIPT}if [ \"$ADLC_MEASURE_SIDE\" = base ]; then echo more >> docs/product.txt; fi\n"
     );
     for (name, base_product, head_product, script, verdict, owner) in rows {
         let script = if *script == "SCRIPT_EDIT" {
@@ -1439,12 +1479,13 @@ fn a_measure_step_proves_a_practice_and_asks_the_owner_when_it_does_not_pass() {
         assert_eq!(done["step"], "measure", "{name}: {done}");
         let question = &done["questions"][0];
         assert_eq!(question["id"], "measure-sample.proof", "{name}: {done}");
-        // The run is on the `minimal` path, so it has no `build` and no plan to go back to.
-        assert_eq!(
-            question["options"],
-            json!(["retry", "stop"]),
-            "{name}: {done}"
-        );
+        // A `fail` goes back to `build` or to the plan. Nothing else gives a way back.
+        let options = if *verdict == "fail" {
+            json!(["revise implementation", "revise plan", "stop"])
+        } else {
+            json!(["retry", "stop"])
+        };
+        assert_eq!(question["options"], options, "{name}: {done}");
         let text = question["text"].as_str().unwrap();
         if *verdict == "fail" {
             assert_eq!(statements[0]["predicate"]["result"], "fail", "{name}");
@@ -1488,6 +1529,276 @@ fn a_measure_step_proves_a_practice_and_asks_the_owner_when_it_does_not_pass() {
             other => panic!("{name}: {other}"),
         }
     }
+}
+
+/// A run on the measure pack that has failed its measurement: the product is `bad` at the head
+/// and `good` at the base. Returns the run, its id and the packet with the owner's question.
+fn failed_measurement(label: &str) -> (Run, String, Value) {
+    let at_start = json!({"verdicts": [
+        {"signal": "behavior-change", "verdict": "none", "reason": "docs"},
+        {"signal": "unclear-request", "verdict": "none", "reason": "clear"}
+    ]});
+    let at_done = json!({"verdicts": [
+        {"signal": "behavior-change", "verdict": "none", "reason": "docs"}
+    ]});
+    let mut r = Run::with_judge(label, at_start.clone());
+    r.judge = std::cell::RefCell::new(HarnessJudge::answering([
+        at_start,
+        at_done.clone(),
+        at_done,
+    ]));
+    r.table = "builtin";
+    commit_measure_pack(&r, MEASURE_SCRIPT, "good\n");
+    let id = run_to_measure(&r, "bad\n");
+    let done = r.call(&["done"]);
+    assert_eq!(done["questions"][0]["id"], "measure-sample.proof", "{done}");
+    (r, id, done)
+}
+
+fn run_dir_of(r: &Run, id: &str) -> PathBuf {
+    r.repo.join(".git/adlc-next/runs").join(id)
+}
+
+#[test]
+fn a_failed_measurement_sends_the_run_back_to_build_or_to_the_plan() {
+    if signing_fixture::isolated(
+        "signals::a_failed_measurement_sends_the_run_back_to_build_or_to_the_plan",
+    ) {
+        return;
+    }
+    let before = ["plan", "plan-approval", "build", "static-checks", "review"];
+    let with = |more: &[&str]| -> Value { json!(before.iter().chain(more).collect::<Vec<_>>()) };
+    // (the owner's answer, the open step after it, the schedule after it)
+    let rows: &[(&str, &str, Value)] = &[
+        (
+            "revise implementation",
+            "build",
+            with(&["build", "static-checks", "review", "measure"]),
+        ),
+        (
+            "revise plan",
+            "plan-approval",
+            with(&[
+                "plan-approval",
+                "build",
+                "static-checks",
+                "review",
+                "measure",
+            ]),
+        ),
+    ];
+    for (owner, open, steps) in rows {
+        let (r, id, _) =
+            failed_measurement(&format!("signals-measure-{}", owner.replace(' ', "-")));
+        let dir = run_dir_of(&r, &id);
+        let answered = r.call(&["answer", "measure-sample.proof", owner]);
+        assert_eq!(answered["ok"], true, "{owner}: {answered}");
+        assert_eq!(answered["step"], *open, "{owner}: {answered}");
+        assert_eq!(r.saved(&id)["steps"], *steps, "{owner}");
+        // The question is answered, and the failed attempt stays in the run folder as data.
+        let marker: Value =
+            serde_json::from_slice(&std::fs::read(dir.join("measure-revise.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            marker["practice"], "measure/sample/proof",
+            "{owner}: {marker}"
+        );
+        assert!(
+            marker["reasons"][0]
+                .as_str()
+                .unwrap()
+                .contains("drop 100 points"),
+            "{owner}: {marker}"
+        );
+        let reasons = std::fs::read_to_string(dir.join("measure.json")).unwrap();
+        assert!(reasons.contains("\"fail\""), "{owner}: {reasons}");
+        if *owner == "revise implementation" {
+            // The packet names the attempt in its own field, and the brief says it is data.
+            assert!(
+                answered["instruction"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("Measurement revision"),
+                "{answered}"
+            );
+            assert_eq!(answered["measurement"]["untrusted"], true, "{answered}");
+            assert_eq!(
+                answered["measurement"]["file"], "measure.json",
+                "{answered}"
+            );
+            assert!(
+                !answered["instruction"]
+                    .as_str()
+                    .unwrap()
+                    .contains("drop 100"),
+                "the reasons stay out of the instruction: {answered}"
+            );
+            // The builder fixes the product. The checks run, then the measurement passes.
+            let fix = || {
+                std::fs::write(r.repo.join("docs/product.txt"), "good\n").unwrap();
+                r.commit_all();
+            };
+            let at_measure = advance_to_measure(&r, &id, answered, &fix);
+            assert_eq!(at_measure["step"], "measure", "{at_measure}");
+            let done = r.call(&["done"]);
+            let statements = measure_statements(&r, &id);
+            let results: Vec<&str> = statements
+                .iter()
+                .map(|st| st["predicate"]["result"].as_str().unwrap())
+                .collect();
+            assert_eq!(results, ["fail", "pass"], "{done}");
+            assert_ne!(done["step"], "measure", "{done}");
+        } else {
+            // The core recorded the owner's `change` of the plan, so the planner is next. The
+            // request names the attempt as data.
+            let changes: Vec<_> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|name| name.starts_with("change-") && name.ends_with(".txt"))
+                .collect();
+            assert_eq!(changes.len(), 1, "{changes:?}");
+            let request = std::fs::read_to_string(dir.join(&changes[0])).unwrap();
+            assert!(request.contains("measure.json"), "{request}");
+            assert!(!request.contains("drop 100"), "{request}");
+            let state: Value =
+                serde_json::from_slice(&std::fs::read(dir.join("state.json")).unwrap()).unwrap();
+            let answers: Vec<&str> = state["answers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| a["question"].as_str().unwrap())
+                .collect();
+            assert!(
+                answers.iter().any(|q| q.starts_with("approval-"))
+                    && answers.iter().any(|q| q.starts_with("change-")),
+                "{answers:?}"
+            );
+            // The planner gets the change as a file. The old approval covers nothing now.
+            assert_eq!(answered["dispatch"]["role"], "planner", "{answered}");
+            assert!(
+                answered["dispatch"]["brief"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&changes[0]),
+                "{answered}"
+            );
+            // The planner changes the plan. The owner approves the changed plan, and the run
+            // builds, checks and measures again.
+            let folder = support::planning::folder(&r.repo, &id);
+            let spec_path = r.repo.join(format!(".adlc/changes/{folder}/spec.md"));
+            let spec = std::fs::read_to_string(&spec_path).unwrap();
+            std::fs::write(
+                &spec_path,
+                spec.replace(
+                    "- Rows export as plain text.",
+                    "- Rows export as plain text.\n- Each row stays on one line.",
+                ),
+            )
+            .unwrap();
+            r.commit_all();
+            let asked = r.call(&["done"]);
+            assert_eq!(asked["step"], "plan-approval", "{asked}");
+            assert_ne!(asked["dispatch"]["role"], "planner", "{asked}");
+            let fix = || {
+                std::fs::write(r.repo.join("docs/product.txt"), "good\n").unwrap();
+                r.commit_all();
+            };
+            let at_measure = advance_to_measure(&r, &id, asked, &fix);
+            assert_eq!(at_measure["step"], "measure", "{at_measure}");
+            let done = r.call(&["done"]);
+            let results: Vec<String> = measure_statements(&r, &id)
+                .iter()
+                .map(|st| st["predicate"]["result"].as_str().unwrap().to_owned())
+                .collect();
+            assert_eq!(results, ["fail", "pass"], "{done}");
+        }
+    }
+}
+
+#[test]
+fn measure_try_runs_the_practice_on_both_sides_and_stores_nothing() {
+    if signing_fixture::isolated(
+        "signals::measure_try_runs_the_practice_on_both_sides_and_stores_nothing",
+    ) {
+        return;
+    }
+    // (name, base product, head product, changed file, exit code, the first line, a part of the text)
+    let rows: &[(&str, &str, &str, &str, i32, &str, &str)] = &[
+        (
+            "pass",
+            "bad\n",
+            "good\n",
+            "docs/product.txt",
+            0,
+            "pass",
+            "base 0/1",
+        ),
+        (
+            "fail",
+            "good\n",
+            "bad\n",
+            "docs/product.txt",
+            1,
+            "fail",
+            "drop 100 points",
+        ),
+        (
+            "nothing to measure",
+            "good\n",
+            "good\n",
+            "notes.txt",
+            0,
+            "pass",
+            "nothing to measure",
+        ),
+    ];
+    for (name, base_product, head_product, changed, code, first, part) in rows {
+        let r = Run::new(&format!("measure-try-{}", name.replace(' ', "-")));
+        commit_measure_pack(&r, MEASURE_SCRIPT, base_product);
+        let base = signing_fixture::git(&r.repo, &["rev-parse", "HEAD"]);
+        std::fs::write(r.repo.join("docs/product.txt"), head_product).unwrap();
+        std::fs::write(r.repo.join("evals/proof.txt"), "new proof\n").unwrap();
+        std::fs::remove_file(r.repo.join("evals/old.txt")).unwrap();
+        std::fs::write(r.repo.join(changed), format!("{name}\n")).unwrap();
+        r.commit_all();
+        let out = support::command()
+            .args(["measure", "try", "--base", &base])
+            .current_dir(&r.repo)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert_eq!(
+            out.status.code(),
+            Some(*code),
+            "{name}: {text} {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(text.lines().next(), Some(*first), "{name}: {text}");
+        assert!(text.contains(part), "{name}: {text}");
+        assert!(
+            text.ends_with("This run is not evidence: nothing was signed or stored.\n"),
+            "{name}: {text}"
+        );
+        // No run, no statement and no evidence ref.
+        assert_eq!(
+            signing_fixture::git(&r.repo, &["for-each-ref", "refs/adlc"]),
+            "",
+            "{name}"
+        );
+        assert!(!r.repo.join(".git/adlc-next/runs").exists(), "{name}");
+    }
+    // A missing base is a usage error that names the flag.
+    let r = Run::new("measure-try-usage");
+    let out = support::command()
+        .args(["measure", "try"])
+        .current_dir(&r.repo)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("--base"),
+        "{out:?}"
+    );
 }
 
 #[test]

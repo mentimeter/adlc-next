@@ -752,7 +752,16 @@ fn check_with_ticket_write(
     let is_questions = matches!(stage, Stage::Questions);
     let covered = covered_plan(ctx.top, ctx.run).and_then(|covered| {
         let digest = covered.hash();
-        has_approval_for_digest(ctx.top, ctx.run, ctx.eval, &digest).map(|valid| (digest, valid))
+        has_approval_for_digest(ctx.top, ctx.run, ctx.eval, &digest).map(|valid| {
+            // An approval of this very text stands, and the owner has since asked to change
+            // it (contract §11.2, "The `measure` step"). Until the plan text changes, the
+            // approval covers nothing, so the planner gets the change.
+            let reopened = valid
+                && is_approval
+                && adlc_ticket::approval::planner_change(ctx.state_dir, &covered, &answers)
+                    .is_some();
+            (digest, valid && !reopened)
+        })
     });
     let approved_digest = match covered {
         Ok((digest, valid)) => {

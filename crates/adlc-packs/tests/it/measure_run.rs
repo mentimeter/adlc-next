@@ -51,6 +51,15 @@ fn a_measurement_runs_each_side_per_trial_and_names_what_it_could_not_do() {
             "",
         ),
         (
+            // The command gets the core's whole environment, and no git repository variable.
+            "the command inherits the environment",
+            "[ -n \"$CARGO_MANIFEST_DIR\" ] && [ -z \"$GIT_DIR\" ] || exit 4\n$PASSING",
+            measure(existing.clone(), 60, &["src/**"]),
+            Outcome::Pass,
+            2,
+            "",
+        ),
+        (
             "timeout",
             "sleep 5\n",
             measure(existing.clone(), 1, &["src/**"]),
@@ -86,7 +95,8 @@ fn a_measurement_runs_each_side_per_trial_and_names_what_it_could_not_do() {
     ];
     for (name, script, measure, expect, files, part) in rows {
         let top = support::scratch("measure-run");
-        write(&top, "tools/measure.sh", script);
+        let script = script.replace("$PASSING", PASSING);
+        write(&top, "tools/measure.sh", &script);
         write(&top, "src/a.txt", "one\n");
         support::commit(&top);
         let base = support::git(&top, &["rev-parse", "HEAD"]);
@@ -122,7 +132,7 @@ fn a_measurement_runs_each_side_per_trial_and_names_what_it_could_not_do() {
 }
 
 #[test]
-fn a_change_that_matches_no_target_is_inconclusive_before_any_command_runs() {
+fn a_change_that_matches_no_target_passes_before_any_command_runs() {
     let top = support::scratch("measure-run-none");
     write(&top, "tools/measure.sh", "exit 9\n");
     write(&top, "docs/a.txt", "one\n");
@@ -139,8 +149,9 @@ fn a_change_that_matches_no_target_is_inconclusive_before_any_command_runs() {
         &BTreeSet::new(),
     )
     .unwrap();
-    let Ran::Inconclusive(reason) = ran else {
-        panic!("a change with no target must not run a command");
-    };
-    assert!(reason.contains("nothing to measure"), "{reason}");
+    assert!(
+        matches!(ran, Ran::NothingToMeasure),
+        "a change with no target must not run a command: {ran:?}"
+    );
+    assert_eq!(measure_run::NOTHING_TO_MEASURE, "nothing to measure");
 }

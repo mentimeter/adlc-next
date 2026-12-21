@@ -1,6 +1,6 @@
-//! `adlc-next measure`: apply the thresholds of a practice to result files on disk
-//! (contract §7.1, "Measurement verdict: `adlc-next measure verdict`"). The rules are in
-//! [`adlc_packs::measure_verdict`].
+//! `adlc-next measure`: apply the thresholds of a practice to result files on disk, or run its
+//! measurement for the current change (contract §7.1, "Measurement verdict: `adlc-next measure
+//! verdict`" and "`adlc-next measure try`"). The rules are in [`adlc_packs::measure_verdict`].
 
 use adlc_evidence::measure::{self, Measurement, Rules};
 use adlc_packs::measure_verdict::{self, Line, Outcome, Trial, Verdict};
@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// The usage line of the verb.
-pub const USAGE: &str = "Use measure verdict --pack FILE [--practice ID] --results DIR [--set KEY=VALUE]… [--target TARGET]… [--added TARGET]….";
+pub const USAGE: &str = "Use measure verdict --pack FILE [--practice ID] --results DIR [--set KEY=VALUE]… [--target TARGET]… [--added TARGET]…, or measure try --base REV [--practice ID] [--set KEY=VALUE]… [--added TARGET]….";
 
 /// Exit code of an inconclusive verdict. Exit code 2 stays a usage error.
 const INCONCLUSIVE_EXIT: i32 = 3;
@@ -19,6 +19,7 @@ struct Args {
     pack: Option<PathBuf>,
     practice: Option<String>,
     results: Option<PathBuf>,
+    base: Option<String>,
     set: Vec<(String, String)>,
     targets: Vec<String>,
     added: Vec<String>,
@@ -38,6 +39,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--pack" if parsed.pack.is_none() => parsed.pack = Some(value()?.into()),
             "--practice" if parsed.practice.is_none() => parsed.practice = Some(value()?),
             "--results" if parsed.results.is_none() => parsed.results = Some(value()?.into()),
+            "--base" if parsed.base.is_none() => parsed.base = Some(value()?),
             "--set" => {
                 let text = value()?;
                 let (key, value) = text
@@ -202,16 +204,80 @@ fn execute(args: &Args) -> Result<Verdict, String> {
     Ok(measure_verdict::verdict(&rules, &targets, &added, &trials))
 }
 
+/// Run the measurement of the current change, both sides, and render what it gave. Nothing is
+/// signed or stored.
+fn try_measure(args: &Args) -> Result<(String, i32), String> {
+    use adlc_packs::measure_run::{self, Ran};
+    let (Some(base), None, None) = (&args.base, &args.pack, &args.results) else {
+        return Err(format!(
+            "measure try needs --base, and takes no --pack and no --results. {USAGE}"
+        ));
+    };
+    let cwd = std::env::current_dir()
+        .map_err(|error| format!("Cannot read the current folder: {error}."))?;
+    let repo = crate::git::discover(&cwd).map_err(|r| format!("{} {}", r.message, r.next))?;
+    crate::statements::require_clean(&repo, "measure", crate::statements::DONE_CLEAN_NEXT)
+        .map_err(|r| format!("{} {}", r.message, r.next))?;
+    let chosen: Vec<_> = crate::signals::practices::measured(&repo.top, Some("HEAD"))
+        .map_err(|r| format!("{} {}", r.message, r.next))?
+        .into_iter()
+        .filter(|item| {
+            args.practice.as_ref().is_none_or(|id| {
+                *id == item.practice || *id == format!("{}/{}", item.pack, item.practice)
+            })
+        })
+        .collect();
+    let [practice] = chosen.as_slice() else {
+        return Err(match chosen.len() {
+            0 => "No practice with a `measure` section matches. The working tree's config must use a pack that has one. Check the id with --practice.".into(),
+            _ => "More than one practice has a `measure` section. Name one with --practice ID or --practice PACK/ID.".into(),
+        });
+    };
+    let mut measure = practice.measure.clone();
+    for (key, value) in &args.set {
+        measure.rules.set(key, value)?;
+    }
+    let added: BTreeSet<String> = args.added.iter().cloned().collect();
+    let ran = measure_run::measure(&repo.top, base, &measure, practice.files.as_ref(), &added)
+        .map_err(|e| format!("{} {}", e.message, e.next))?;
+    let (mut text, code) = match ran {
+        Ran::NothingToMeasure => (format!("pass\n  {}\n", measure_run::NOTHING_TO_MEASURE), 0),
+        Ran::Inconclusive(reason) => (format!("inconclusive\n  {reason}\n"), INCONCLUSIVE_EXIT),
+        Ran::Measured(measured) => {
+            let code = match measured.verdict.outcome {
+                Outcome::Pass => 0,
+                Outcome::Fail => 1,
+                Outcome::Inconclusive => INCONCLUSIVE_EXIT,
+            };
+            (render(&measured.verdict), code)
+        }
+    };
+    text.push_str("This run is not evidence: nothing was signed or stored.\n");
+    Ok((text, code))
+}
+
 /// Usage errors return `Err`; a verdict prints and returns its exit code: 0 for `pass`, 1 for
 /// `fail` and 3 for `inconclusive`. A file or rule problem exits 1.
 pub fn run(args: &[String]) -> Result<i32, String> {
     let [sub, rest @ ..] = args else {
         return Err(format!("measure needs a subcommand. {USAGE}"));
     };
-    if sub != "verdict" {
+    if !matches!(sub.as_str(), "verdict" | "try") {
         return Err(format!("Unknown measure subcommand `{sub}`. {USAGE}"));
     }
     let args = parse(rest)?;
+    if sub == "try" {
+        return match try_measure(&args) {
+            Ok((text, code)) => {
+                print!("{text}");
+                Ok(code)
+            }
+            Err(message) => {
+                eprintln!("adlc-next: measure try stopped: {message}");
+                Ok(1)
+            }
+        };
+    }
     match execute(&args) {
         Ok(verdict) => {
             print!("{}", render(&verdict));

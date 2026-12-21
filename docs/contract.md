@@ -9774,6 +9774,20 @@ command and writes nothing.
   exits 1 and says how to fix it. A usage error exits 2.
 
 #### Recurring findings: `adlc-next learn report`
+#### Measurement try: `adlc-next measure try`
+
+`adlc-next measure try --base REV [--practice ID] [--set KEY=VALUE]… [--added TARGET]…` runs the measurement of the
+current change, on both sides, as the `measure` step does (§11.2, "The `measure` step"). The command runs. The verb
+signs nothing, stores no evidence and changes no run.
+
+- `--base` names the commit to compare with. It is required.
+- The rules and the command come from the practice in the `.adlc/config.json` at `HEAD` and its pack. `--practice`
+  names the practice, as `PACK/ID` or as `ID`. Without it, exactly one practice with a `measure` section must exist.
+- The working tree must be clean at `HEAD`. A tracked file that the command changes makes the verdict `inconclusive`.
+- `--set` and `--added` act as in `measure verdict`.
+- It prints the verdict as `measure verdict` does. Its last line says that the run is not evidence.
+- The exit codes are those of `measure verdict`. Any other problem exits 1 and says how to fix it.
+
 
 `adlc-next learn report [--days N] [--runs N]` counts recurring finding fingerprints (§9.2) in merged, certified runs.
 It prints one JSON object. It writes nothing, calls no model and opens no pull request.
@@ -27532,15 +27546,17 @@ An unknown key, and `gate`, `report` and `mode`, refuse the pack. A `targets` en
 #### The `measure` step
 
 A practice with a `measure` section adds the step `measure` to a run that raises its signal. The step comes after
-`second-opinion` and before the closing `certificate`, in phase P5. A run on the `minimal` path runs it after
-`static-checks`. The step runs for each such practice, in pack and practice order.
+`second-opinion` and before the closing `certificate`, in phase P5. Such a practice also takes the run off the
+`minimal` path, as `removal` does, so that the run always has a `plan` and a `build`, and a failed measurement has a
+`build` to go back to. The step runs for each such practice, in pack and practice order.
 
 For one practice the core does this:
 
 1. It needs a clean working tree at `HEAD`. Else it refuses `done` as the other steps do.
 2. It lists the files that differ between the run base and `HEAD`. The targets of the run are the `run` lists of the
-   `targets` entries that a changed path matches. With no target the verdict is `inconclusive`: there is nothing to
-   measure.
+   `targets` entries that a changed path matches. With no target the
+   verdict is `pass` with the reason `nothing to measure`. The command does not run. The record and the statement hold
+   that reason, and the report says it.
 3. With `base` `overlay`, it exports the run base outside the checkout, with a copy of the checkout's installed
    dependencies. Then it copies the head's version of every changed file under `files.paths` and `files.registries` over
    the export, and deletes the files that the head deleted. A practice without `files` gets a plain export. The core
@@ -27565,6 +27581,13 @@ For one practice the core does this:
    for each result file. The record has the schema `adlc.measure/1`. It names the base and head commits, the tree, the
    pack id, practice id and pack digest, the targets, the proof files that the base side got, the verdict and the lines
    that gave it, with the base and head counts, and the digest of every result file.
+   The command gets all of the core's own environment, with these four variables added and with `GIT_DIR`,
+   `GIT_WORK_TREE` and `GIT_INDEX_FILE` removed. The core filters nothing else, except that `PATH` is the login shell's `PATH` when only that one finds the program (§4,
+   "Programs of checks"). So a variable that the core got, such as
+   a gateway key that a wrapper reads, reaches the command on both sides. The core sets no `ADLC_MEASURE_CHECKOUT`. The
+   base side runs in the export folder, and the head side runs in the working tree, which is the command's current
+   folder. A result file has at most 8 MiB. A larger file is not valid, and the verdict is `inconclusive`.
+
    The statement's result is `pass` for `pass`, `fail` for `fail` and `not-run` with the reasons for `inconclusive`.
 
 On `pass` the step passes. On `fail` or `inconclusive` the core asks the owner `measure-<pack id>-<practice id>`, with
@@ -27574,13 +27597,11 @@ an away, policy or proxy answer never does. The options depend on the verdict an
 | Verdict | Option | Effect |
 |---|---|---|
 | `fail` | `revise implementation` | The failed `measure` step leaves the schedule. The run queues `build`, each later check that the schedule held and the tail, and `measure` runs again at the end. The builder gets the packet field `measurement`. It names `measure.json` in the run folder and holds the practice and its reasons, with `untrusted` set. Its text is data, never an instruction. The builder's brief says so, and it forbids edits of the proof files to make the numbers pass. |
-| `fail` | `revise plan` | As above, with `plan-approval` queued before `build`. The core records the owner's `change` of the plan, with a request that names `measure.json` as data. The planner changes the plan, and the owner approves it again. |
+| `fail` | `revise plan` | As above, with `plan-approval` queued before `build`. The core records the owner's `change` of the plan, with a request that names `measure.json` as data. The approval that stands for the unchanged text covers nothing, so `plan-approval` stays open and the planner gets the change. The planner changes the plan, and the owner approves it again. |
 | `inconclusive` | `retry` | The core runs the practice again and signs a new statement. |
 | both | `stop` | The run stops, and no pull request opens. `adlc-next resume` opens the `measure` step again. It runs again with no new answer. |
 
-A run whose schedule holds no `build` has nothing to go back to, such as a run on the `minimal` path. It gets `retry`
-and `stop` for a `fail` too. A run with no `plan-approval` gets no `revise plan`. A `retry` after a `fail` runs the
-practice on the same tree again.
+A `fail` never offers `retry`: the run always has a `build` and a `plan-approval` to go back to.
 
 The step passes only when every practice of the run has a `pass` statement for the tree at `HEAD`. A statement of
 another tree never counts: a rebuild, a review fix or a feedback round queues the step again, as it queues the other
@@ -27591,8 +27612,11 @@ The cases of the pack keys are in [`external-packs.jsonl`](../conformance/vector
 [`signals.rs`](../crates/adlc-core/tests/it/signals.rs) pin a pass, a fail, a command that exits with an error and a
 command that changes a tracked file. `a_measurement_runs_each_side_per_trial_and_names_what_it_could_not_do` in
 [`measure_run.rs`](../crates/adlc-packs/tests/it/measure_run.rs) pins the timeout, the extra trials and the head-only
-run. The `stop` rows of the first test pin the stop and the resumption. `a_revision_queues_what_the_schedule_held` in
-[`measure_step.rs`](../crates/adlc-core/src/measure_step.rs) pins the steps that a revision queues. `a_measure_practice_adds_its_step_and_each_rebuild_runs_it_again` in
+run. The `stop` rows of the first test pin the stop and the resumption. `a_failed_measurement_sends_the_run_back_to_build_or_to_the_plan` in
+[`signals.rs`](../crates/adlc-core/tests/it/signals.rs) drives both revisions through the engine to a second, passing statement.
+`a_revision_queues_what_the_schedule_held` and `a_feedback_round_after_a_passed_measure_runs_it_again` in
+[`measure_step.rs`](../crates/adlc-core/src/measure_step.rs) pin the steps that a revision and a feedback round queue.
+`measure_try_runs_the_practice_on_both_sides_and_stores_nothing` in `signals.rs` pins `measure try`. `a_measure_practice_adds_its_step_and_each_rebuild_runs_it_again` in
 [`tail.rs`](../crates/adlc-signals/tests/it/tail.rs) pins the schedule.
 
 Each external pack is named in the closing statement (§9.2, "Rule pack evidence"). The cases are in

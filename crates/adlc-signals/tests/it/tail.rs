@@ -140,10 +140,12 @@ fn a_measure_practice_adds_its_step_and_each_rebuild_runs_it_again() {
         derived.iter().rev().take(2).collect::<Vec<_>>(),
         ["pull-request", "measure"]
     );
+    // A measuring run is never on the `minimal` path: a failed measurement needs a `build`.
+    assert!(derived.contains(&"build".into()) && !derived.contains(&"minimal".into()));
     // The signals fixture table has no `measure`: the step is a `not-run` entry, never a hole.
-    let lacking = steps::derive(&practice(true), &["minimal", "pull-request"]);
-    assert_eq!(lacking.not_run.len(), 1);
-    assert_eq!(lacking.not_run[0].step, "measure");
+    let lacking = steps::derive(&practice(true), &["plan", "build", "pull-request"]);
+    assert!(lacking.not_run.iter().any(|n| n.step == "measure"));
+    assert!(!lacking.steps.contains(&"measure".into()));
     // (recorded, open step, derived, force build, expected schedule)
     let derived = owned(&[
         "plan",

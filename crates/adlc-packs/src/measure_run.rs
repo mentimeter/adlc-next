@@ -27,6 +27,9 @@ pub const ENV_TRIAL: &str = "ADLC_MEASURE_TRIAL";
 pub const ENV_TARGETS: &str = "ADLC_MEASURE_TARGETS";
 pub const ENV_OUT: &str = "ADLC_MEASURE_OUT";
 
+/// The reason that a practice passes when the change gives it no target.
+pub const NOTHING_TO_MEASURE: &str = "nothing to measure";
+
 /// The file name of a result inside `ADLC_MEASURE_OUT`'s folder.
 const RESULT_NAME: &str = "result.json";
 
@@ -54,6 +57,9 @@ pub struct Measured {
 #[derive(Debug)]
 pub enum Ran {
     Measured(Box<Measured>),
+    /// No target matches the change and the plan adds none. The command did not run, and the
+    /// practice passes with the reason [`NOTHING_TO_MEASURE`].
+    NothingToMeasure,
     /// The measurement could not start. The text names the cause and the next action.
     Inconclusive(String),
 }
@@ -187,9 +193,7 @@ pub fn measure(
     let changed = changed_between(top, &base, &head)?;
     let targets = targets_of(measure, &changed, added);
     if targets.is_empty() {
-        return Ok(Ran::Inconclusive(
-            "The change matches no `measure.targets` entry and the plan adds no target, so there is nothing to measure. Change the pack's targets, then start a new run.".into(),
-        ));
+        return Ok(Ran::NothingToMeasure);
     }
     let overlay = overlay_paths(files, &changed);
     let both = measure.rules.base == BaseMode::Overlay;

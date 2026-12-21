@@ -164,19 +164,7 @@ pub(crate) fn queue_after_measure(
     if plan {
         queued.push("plan-approval".into());
     }
-    queued.extend(
-        adlc_signals::steps::ORDER
-            .iter()
-            .chain(adlc_signals::steps::TAIL)
-            .filter(|id| {
-                table_has(id)
-                    && (**id == "build"
-                        || (held.iter().any(|step| step == *id)
-                            && (adlc_signals::steps::repeatable(id)
-                                || adlc_signals::steps::TAIL.contains(id))))
-            })
-            .map(|id| (*id).to_owned()),
-    );
+    queued.extend(crate::signals::round_steps(held, table_has, |_| true));
     let build = open + queued.iter().position(|id| id == "build")?;
     Some((queued, build))
 }
@@ -476,6 +464,12 @@ fn sign(
                 }),
             )
         }
+        Ran::NothingToMeasure => {
+            record["verdict"] = json!("pass");
+            record["reason"] = json!(measure_run::NOTHING_TO_MEASURE);
+            record["targets"] = json!([]);
+            (StepResult::Pass, None)
+        }
         Ran::Measured(measured) => {
             let mut results = Vec::new();
             for file in &measured.files {
@@ -584,6 +578,105 @@ mod tests {
 
     fn owned(ids: &[&str]) -> Vec<String> {
         ids.iter().map(|id| (*id).to_owned()).collect()
+    }
+
+    #[test]
+    fn the_question_ids_of_two_practices_never_collide() {
+        let measured = |pack: &str, practice: &str| super::Measured {
+            signal: format!("repository/{pack}/{practice}"),
+            pack: pack.into(),
+            practice: practice.into(),
+            pack_digest: String::new(),
+            files: None,
+            measure: adlc_packs::external::Measure {
+                command: "true".into(),
+                rules: adlc_evidence::measure::Rules::parse(&serde_json::json!({
+                    "thresholds": {"head": {"minPassRate": 100}}, "base": "none"
+                }))
+                .unwrap(),
+                targets: vec![],
+                timeout_seconds: 60,
+            },
+        };
+        let one = super::question_id(&measured("a-b", "c"));
+        let two = super::question_id(&measured("a", "b-c"));
+        assert_ne!(one, two);
+        assert_eq!(one, "measure-a-b.c");
+    }
+
+    #[test]
+    fn a_resolution_round_runs_the_measurement_again_when_the_schedule_held_it() {
+        let held = owned(&[
+            "plan",
+            "plan-approval",
+            "build",
+            "static-checks",
+            "review",
+            "measure",
+            "pull-request",
+        ]);
+        let without = owned(&[
+            "plan",
+            "plan-approval",
+            "build",
+            "static-checks",
+            "pull-request",
+        ]);
+        let rows: &[(&[String], &[&str])] = &[
+            (
+                &held,
+                &[
+                    "build",
+                    "static-checks",
+                    "review",
+                    "measure",
+                    "pull-request",
+                ],
+            ),
+            (&without, &["build", "static-checks", "pull-request"]),
+        ];
+        for (held, expect) in rows {
+            let got = crate::signals::round_steps(held, |_| true, crate::signals::resolution_keeps);
+            assert_eq!(got, owned(expect), "{held:?}");
+        }
+    }
+
+    #[test]
+    fn a_feedback_round_after_a_passed_measure_runs_it_again() {
+        let held = owned(&[
+            "plan",
+            "plan-approval",
+            "build",
+            "static-checks",
+            "review",
+            "measure",
+            "pull-request",
+        ]);
+        // A step that the schedule did not hold stays out of the round.
+        let without = owned(&[
+            "plan",
+            "plan-approval",
+            "build",
+            "static-checks",
+            "pull-request",
+        ]);
+        let rows: &[(&[String], &[&str])] = &[
+            (
+                &held,
+                &[
+                    "build",
+                    "static-checks",
+                    "review",
+                    "measure",
+                    "pull-request",
+                ],
+            ),
+            (&without, &["build", "static-checks", "pull-request"]),
+        ];
+        for (held, expect) in rows {
+            let got = crate::signals::round_steps(held, |_| true, |_| true);
+            assert_eq!(got, owned(expect), "{held:?}");
+        }
     }
 
     #[test]
