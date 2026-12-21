@@ -1016,7 +1016,8 @@ fn a_test_runner_config_change_gets_the_tests_reviewer() {
     assert!(reason.contains("vitest.config.md"), "{saved}");
     let steps = saved["steps"].as_array().unwrap();
     assert!(steps.contains(&json!("review")), "{saved}");
-    for step in ["test-first", "mutation", "plan-approval"] {
+    assert!(steps.contains(&json!("plan-approval")), "{saved}");
+    for step in ["test-first", "mutation"] {
         assert!(!steps.contains(&json!(step)), "{saved}");
     }
     let why = r.call(&["why", "test-setup-change"]);
@@ -2594,11 +2595,12 @@ fn approval_revision_keeps_new_planner_signals_and_questions() {
     r.call(&["answer", &open(&request, "approval-")[0], "approve"]);
     let passed = r.call(&["done"]);
     assert_eq!(passed["ok"], true, "{passed}");
-    // The revision's signal adds review. The approval of the same plan carries over, so no
-    // new request opens (contract §5, "Signals after approval"). The review question, for a
-    // step this run cannot do, comes in the same turn.
+    // The approval of the same plan carries over, so no new request opens (contract §5,
+    // "Signals after approval"). The full run held review from the start, so its not-run
+    // question came with the approval request, and nothing more is asked now.
     assert_eq!(passed["step"], "questions", "{passed}");
-    assert_eq!(open(&passed, "not-run-"), ["not-run-review"], "{passed}");
+    assert!(open(&passed, "not-run-").is_empty(), "{passed}");
+    assert!(open(&passed, "approval-").is_empty(), "{passed}");
     let saved = r.saved(id);
     let ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     for value in [&saved, &ticket] {
@@ -3515,13 +3517,31 @@ fn builtin_trust_run_builds_without_requiring_a_test_first_step() {
             "plan-approval",
             "build",
             "static-checks",
+            "review",
             "second-opinion"
         ])
     );
     r.commit_all();
     let checked = r.call(&["done"]);
     assert_eq!(checked["step"], "static-checks", "{checked}");
-    assert_eq!(r.call(&["done"])["step"], "second-opinion");
+    // A deep run is reviewed before its second opinion (contract §6).
+    assert_eq!(r.call(&["done"])["step"], "review");
+    // The security reviewer answers with no finding.
+    let dispatched = r.call(&["done"]);
+    assert_eq!(
+        dispatched["dispatch"]["role"], "reviewer.security",
+        "{dispatched}"
+    );
+    for path in dispatched["mayWrite"].as_array().unwrap() {
+        std::fs::write(
+            r.repo.join(path.as_str().unwrap()),
+            json!({"findings": [], "complete": true}).to_string(),
+        )
+        .unwrap();
+    }
+    r.commit_all();
+    let reviewed = r.call(&["done"]);
+    assert_eq!(reviewed["step"], "second-opinion", "{reviewed}");
     r.key.clear(); // Exercise the owner acknowledgement when no provider key is available.
     let waiting = r.call(&["done"]);
     assert_eq!(waiting["waitingFor"], "owner", "{waiting}");
@@ -4348,6 +4368,9 @@ fn late_sensitive_build_fixture() -> (Run, String) {
         support::planning::SPEC.replace("cargo test", "git --version"),
     )
     .unwrap();
+    let approval = r.call(&["done"]);
+    assert_eq!(approval["step"], "plan-approval", "{approval}");
+    support::signing::approve_signal_plan(&r.repo, id);
     let opened = r.done_past_premortem();
     assert_eq!(opened["step"], "test-first", "{opened}");
     assert_eq!(opened["questions"], Value::Null, "{opened}");
@@ -4361,40 +4384,25 @@ fn late_sensitive_build_fixture() -> (Run, String) {
     )
     .unwrap();
     r.commit_all();
+    // The approval of the same plan carries over: the late signal adds its steps and asks
+    // no new approval (contract §5, "Signals after approval").
     let late = r.call(&["done"]);
-    assert_eq!(late["step"], "plan-approval", "{late}");
+    assert_eq!(late["step"], "static-checks", "{late}");
     let saved = r.saved(id);
     assert_eq!(
         saved["steps"],
         json!([
             "plan",
+            "plan-approval",
             "premortem",
             "test-first",
-            "build",
-            "plan-approval",
             "build",
             "static-checks",
             "mutation",
             "review",
             "second-opinion"
-        ])
-    );
-    assert_eq!(
-        saved["steps"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|step| **step == "test-first")
-            .count(),
-        1
-    );
-    // The built premortem joins the steps that sensitive code adds.
-    assert!(
-        saved["steps"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|step| *step == "premortem")
+        ]),
+        "{saved}"
     );
     assert!(
         saved["signals"]
@@ -4403,27 +4411,12 @@ fn late_sensitive_build_fixture() -> (Run, String) {
             .iter()
             .any(|signal| signal["id"] == "sensitive-code")
     );
-    // The built premortem asks nothing; only an approval or a not-run question can wait.
-    for question in late["questions"].as_array().unwrap() {
+    // Only a not-run question can wait: no approval opens.
+    for question in late["questions"].as_array().into_iter().flatten() {
         let id = question["id"].as_str().unwrap();
-        assert!(
-            id.starts_with("not-run-") || id.starts_with("approval-"),
-            "{late}"
-        );
-        if id.starts_with("not-run-") {
-            r.call(&["answer", id, "continue"]);
-        }
+        assert!(id.starts_with("not-run-"), "{late}");
+        r.call(&["answer", id, "continue"]);
     }
-    let approval = r.call(&["next"]);
-    r.call(&[
-        "answer",
-        approval["questions"][0]["id"].as_str().unwrap(),
-        "approve",
-    ]);
-    let built = r.call(&["done"]);
-    assert_eq!(built["step"], "build", "{built}");
-    // The not-run questions came with the reopened request, so nothing waits after approval.
-    assert_eq!(built["questions"], Value::Null, "{built}");
     (r, id.to_owned())
 }
 
@@ -4464,7 +4457,8 @@ fn assert_ticket_edit_refused(r: &Run, id: &str) {
         before,
         "refusal cannot revise scheduled signals or steps"
     );
-    assert_eq!(r.call(&["next"])["step"], "build");
+    // The refusal keeps the step that was open: static-checks after the late signal.
+    assert_eq!(r.call(&["next"])["step"], "static-checks");
 }
 
 #[test]
