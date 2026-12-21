@@ -216,18 +216,18 @@ pub fn handle(
     engine: &adlc_core::engine::Engine,
     request: &serde_json::Value,
 ) -> serde_json::Value {
-    adlc_models::stub::without_provider_env(|| engine.handle(request))
+    engine.handle(request)
 }
 
 pub fn serve(engine: &adlc_core::engine::Engine, request: &serde_json::Value) -> serde_json::Value {
     let mut output = Vec::new();
-    adlc_models::stub::without_provider_env(|| {
+    {
         adlc_core::serve::serve(
             engine,
             std::io::Cursor::new(format!("{request}\n")),
             &mut output,
         )
-    })
+    }
     .unwrap();
     serde_json::from_slice(&output).unwrap()
 }

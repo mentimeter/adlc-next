@@ -1,4 +1,5 @@
-//! Loopback HTTP/1.1 fixture, available only with the `stub` feature.
+//! A loopback HTTP/1.1 model endpoint for tests. It records each request, so a test can
+//! prove that a run sends no request to a model endpoint.
 
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
@@ -10,52 +11,6 @@ use std::sync::{
 };
 use std::thread::JoinHandle;
 use std::time::Duration;
-
-thread_local! {
-    static PROVIDER_ENV_DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-pub(crate) fn provider_env_disabled() -> bool {
-    PROVIDER_ENV_DISABLED.get()
-}
-
-/// Runs an in-process fixture without reading the developer's provider environment.
-/// The override is thread-local, nestable, and restored even when the fixture panics.
-pub fn without_provider_env<T>(test: impl FnOnce() -> T) -> T {
-    struct Restore(bool);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            PROVIDER_ENV_DISABLED.set(self.0);
-        }
-    }
-    let _restore = Restore(PROVIDER_ENV_DISABLED.replace(true));
-    test()
-}
-
-#[cfg(test)]
-mod isolation_tests {
-    use super::*;
-
-    #[test]
-    fn provider_override_is_nested_thread_local_and_unwind_safe() {
-        assert!(!provider_env_disabled());
-        without_provider_env(|| {
-            assert!(crate::ApiKey::from_env().is_none());
-            assert!(matches!(
-                crate::GatewayProvider::from_env(),
-                Err(crate::ProviderError::NoKey)
-            ));
-            without_provider_env(|| assert!(provider_env_disabled()));
-            assert!(provider_env_disabled());
-            assert!(!std::thread::spawn(provider_env_disabled).join().unwrap());
-        });
-        assert!(!provider_env_disabled());
-        let result =
-            std::panic::catch_unwind(|| without_provider_env(|| panic!("fixture failure")));
-        assert!(result.is_err());
-        assert!(!provider_env_disabled());
-    }
-}
 
 #[derive(Clone)]
 pub struct Response {
@@ -270,4 +225,36 @@ fn read_request(stream: &mut TcpStream) -> io::Result<Request> {
         headers,
         body: String::from_utf8_lossy(&body).into_owned(),
     })
+}
+
+/// Takes the next scripted reply of the stub at `url`, as a model call would, and returns the
+/// JSON answer in its message content. The stub records the request, with `packet` as its
+/// body. A test uses it to answer a harness dispatch with the stub's scripted replies.
+pub fn next_answer(url: &str, packet: &str) -> Result<Value, String> {
+    let addr = url
+        .strip_prefix("http://")
+        .and_then(|rest| rest.split('/').next())
+        .ok_or_else(|| format!("{url} is not the URL of a stub"))?;
+    let mut stream = TcpStream::connect(addr).map_err(|error| error.to_string())?;
+    write!(
+        stream,
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: {addr}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{packet}",
+        packet.len()
+    )
+    .map_err(|error| error.to_string())?;
+    let mut reply = String::new();
+    stream
+        .read_to_string(&mut reply)
+        .map_err(|error| error.to_string())?;
+    let (head, body) = reply
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| format!("the stub reply has no body: {reply}"))?;
+    if !head.starts_with("HTTP/1.1 200 ") {
+        return Err(format!("the stub replied {head}: {body}"));
+    }
+    let completion: Value = serde_json::from_str(body).map_err(|error| error.to_string())?;
+    let content = completion["choices"][0]["message"]["content"]
+        .as_str()
+        .ok_or_else(|| format!("the stub reply has no message content: {body}"))?;
+    serde_json::from_str(content).map_err(|error| error.to_string())
 }

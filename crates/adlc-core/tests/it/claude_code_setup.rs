@@ -271,7 +271,7 @@ fn doctor_names_the_harness_in_use() {
     }
     let claude = doctor(&bed, &[("CLAUDECODE", "1")]);
     assert!(
-        claude.contains("gateway: missing: AI_GATEWAY_API_KEY is not set. Fix: set AI_GATEWAY_API_KEY in the shell or app that starts Claude Code"),
+        claude.contains("in the shell or app that starts Claude Code"),
         "{claude}"
     );
     let plain = doctor(&bed, &[]);

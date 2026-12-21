@@ -38,8 +38,6 @@ maintainers use them to talk about a run. They are **spec**, **plan approval**, 
 | **Run grant** | A person's signed permission for runs to settle the human gates that it names without them. A grant key outside the repository signs it. See [the contract](contract.md#run-grants). |
 | **Harness** | The agent app that runs AI sessions, for example OpenCode. |
 | **Judge** | An AI role that decides signals that rules cannot decide. |
-| **Default judge model** | The built-in model that an unpinned judge uses when the gateway lists it. Its id is `typesafe-ai/jev`. See [the contract](contract.md#the-judge). |
-| **Judge endpoint** | The System One endpoint at `ADLC_JUDGE_URL`. An unpinned judge uses it first for chat approval when that URL and `ADLC_JUDGE_API_KEY` are set. See [the contract](contract.md#the-judge). |
 | **Known host** | A link host whose pages the planner reads without an owner question, also when the link is in outside text: a host on the core's list, or one in `links.allowedHosts`. See [the contract](contract.md#links-in-outside-text). |
 | **Language pack** | Data that teaches the core one language: grammars, test and lint commands, mutation rules. |
 | **Learn job** | A weekly CI workflow in the repository, outside any run. It runs `adlc-next learn report`, `learn propose --open-pr` and `learn propose --retire --open-pr`, and keeps a learn statement of what each proposal read. A second job signs each statement with a GitHub artifact attestation. `adlc-next init --learn-ci` writes it. See [the contract](contract.md#the-learn-job-in-ci). |

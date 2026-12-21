@@ -23,11 +23,11 @@ fn engine(repo: &Repo) -> Engine {
 }
 
 fn call(engine: &Engine, op: &str) -> Value {
-    adlc_models::stub::without_provider_env(|| {
+    {
         engine.handle(&json!({
             "session": "publication-test", "op": op, "request": "Clarify documentation"
         }))
-    })
+    }
 }
 
 fn setup() -> (Repo, Engine, String) {
@@ -232,10 +232,7 @@ fn serve_before_slow_push(engine: &Engine, marker: std::path::PathBuf, op: &str)
         ..Wire::default()
     };
     let request = json!({"id":1,"session":"publication-test","op":op,"request":"Clarify documentation","replyBudget":true});
-    adlc_models::stub::without_provider_env(|| {
-        adlc_core::serve::serve(engine, format!("{request}\n").as_bytes(), &mut wire)
-    })
-    .unwrap();
+    { adlc_core::serve::serve(engine, format!("{request}\n").as_bytes(), &mut wire) }.unwrap();
     let replies: Vec<Value> = String::from_utf8(wire.bytes)
         .unwrap()
         .lines()
@@ -263,10 +260,7 @@ fn start_wire_with_origin(phased: bool) -> Vec<Value> {
         request["replyPhases"] = json!(true);
     }
     let mut out = Vec::new();
-    adlc_models::stub::without_provider_env(|| {
-        adlc_core::serve::serve(&engine, format!("{request}\n").as_bytes(), &mut out)
-    })
-    .unwrap();
+    { adlc_core::serve::serve(&engine, format!("{request}\n").as_bytes(), &mut out) }.unwrap();
     String::from_utf8(out)
         .unwrap()
         .lines()
@@ -295,10 +289,7 @@ fn phased_start_requires_reply_budget_opt_in() {
     let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
     let request = json!({"id":1,"session":"publication-test","op":"start","request":"Clarify documentation","replyPhases":true});
     let mut out = Vec::new();
-    adlc_models::stub::without_provider_env(|| {
-        adlc_core::serve::serve(&engine, format!("{request}\n").as_bytes(), &mut out)
-    })
-    .unwrap();
+    { adlc_core::serve::serve(&engine, format!("{request}\n").as_bytes(), &mut out) }.unwrap();
     let lines: Vec<Value> = String::from_utf8(out)
         .unwrap()
         .lines()
@@ -347,10 +338,7 @@ fn phased_named_issue_sends_issue_and_following_git_frames() {
     let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
     let request = json!({"id":1,"session":"publication-test","op":"start","request":"Fix example/project#123","replyBudget":true,"replyPhases":true});
     let mut out = Vec::new();
-    adlc_models::stub::without_provider_env(|| {
-        adlc_core::serve::serve(&engine, format!("{request}\n").as_bytes(), &mut out)
-    })
-    .unwrap();
+    { adlc_core::serve::serve(&engine, format!("{request}\n").as_bytes(), &mut out) }.unwrap();
     let lines: Vec<Value> = String::from_utf8(out)
         .unwrap()
         .lines()
@@ -841,9 +829,9 @@ fn start_names_a_kept_probe_branch_in_one_short_line_and_adds_no_second_one() {
     // A second run on the same origin reuses the kept branch.
     git(&repo.0, &["switch", "--quiet", "-c", "second"]);
     let second = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
-    let again = adlc_models::stub::without_provider_env(|| {
+    let again = {
         second.handle(&json!({"session": "second-run", "op": "start", "request": "Clarify more"}))
-    });
+    };
     assert_eq!(again["ok"], true, "{again}");
     assert_eq!(
         git(

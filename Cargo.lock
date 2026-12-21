@@ -91,7 +91,6 @@ version = "0.1.0-alpha.6"
 dependencies = [
  "adlc-conformance",
  "adlc-evidence",
- "adlc-models",
  "serde_json",
 ]
 

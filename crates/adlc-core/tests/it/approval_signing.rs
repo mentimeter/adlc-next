@@ -1,15 +1,12 @@
 use crate::fixture as signing_fixture;
 use crate::support;
+use adlc_conformance::model_stub::{Response, Stub};
 use adlc_core::{
     approve::{self, Confirm, approve},
     engine::Engine,
     git, planning, state, steps,
 };
 use adlc_evidence::*;
-use adlc_models::{
-    ApiKey, GatewayProvider,
-    stub::{Response, Stub},
-};
 use serde_json::{Value, json};
 use std::{
     path::Path,
@@ -66,13 +63,13 @@ fn ask(engine: &Engine, op: &str, extra: Value) -> Value {
         req[key] = value.clone();
     }
     let mut output = Vec::new();
-    adlc_models::stub::without_provider_env(|| {
+    {
         adlc_core::serve::serve(
             engine,
             std::io::Cursor::new(format!("{req}\n")),
             &mut output,
         )
-    })
+    }
     .unwrap();
     let mut reply: Value = serde_json::from_slice(&output).unwrap();
     reply.as_object_mut().unwrap().remove("id");
@@ -2151,8 +2148,8 @@ fn typed_chat_calls_no_configured_judge_endpoint_or_gateway() {
         [
             ("ADLC_JUDGE_URL", url.as_str()),
             ("ADLC_JUDGE_API_KEY", key.as_str()),
-            (ApiKey::ENV, key.as_str()),
-            (GatewayProvider::BASE_ENV, gateway_url.as_str()),
+            ("AI_GATEWAY_API_KEY", key.as_str()),
+            ("ADLC_AI_GATEWAY_URL", gateway_url.as_str()),
         ],
     );
     assert!(reply["dispatch"].is_object(), "{reply}");

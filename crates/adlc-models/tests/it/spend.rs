@@ -2,60 +2,44 @@ use crate::support;
 use adlc_models::*;
 use serde_json::json;
 
-#[test]
-fn an_unusable_success_counts_one_call_with_unknown_cost() {
-    for (name, response) in [
-        (
-            "truncated",
-            stub::Response::raw(
-                "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\nConnection: close\r\n\r\nabc".into(),
-            ),
-        ),
-        (
-            "oversized",
-            stub::Response::text(200, "x".repeat(2 * 1024 * 1024 + 1)),
-        ),
-        ("not JSON", stub::Response::text(200, "not JSON".into())),
-    ] {
-        let stub = stub::Stub::start(vec![response]);
-        let provider =
-            GatewayProvider::new(ApiKey::new(support::secret()).unwrap(), &stub.url()).unwrap();
-        let (_dir, path) = support::spend_path();
-        let judge = resolve(&support::config(), &Role::Judge);
-        let error = call_role(
-            &provider,
-            &judge,
-            "review",
-            "packet",
-            json!({}),
-            Some(&path),
-        )
-        .unwrap_err();
-        assert!(
-            matches!(error, ProviderError::BadReply { usage: None, .. }),
-            "{name}: {error}"
-        );
-        let totals = summary(&path).unwrap();
-        assert_eq!(totals.run.calls, 1, "{name}");
-        assert_eq!(
-            (totals.run.tokens_in, totals.run.tokens_out),
-            (0, 0),
-            "{name}"
-        );
-        assert!(!totals.run.cost_complete, "{name}");
-        assert!(!totals.by_step["review"].cost_complete, "{name}");
-        assert_eq!(stub.requests().len(), 1, "{name}");
+/// A reply that the provider billed but that holds no usable answer.
+fn unusable(usage: Option<Usage>) -> ProviderError {
+    ProviderError::BadReply {
+        message: "The reply has no JSON message content.".into(),
+        usage,
+        next: "Retry with a model that returns JSON.",
     }
 }
 
 #[test]
+fn an_unusable_success_counts_one_call_with_unknown_cost() {
+    let provider = ScriptedProvider::new(vec![Err(unusable(None))]);
+    let (_dir, path) = support::spend_path();
+    let judge = resolve(&support::config(), &Role::Judge);
+    let error = call_role(
+        &provider,
+        &judge,
+        "review",
+        "packet",
+        json!({}),
+        Some(&path),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(error, ProviderError::BadReply { usage: None, .. }),
+        "{error}"
+    );
+    let totals = summary(&path).unwrap();
+    assert_eq!(totals.run.calls, 1);
+    assert_eq!((totals.run.tokens_in, totals.run.tokens_out), (0, 0));
+    assert!(!totals.run.cost_complete);
+    assert!(!totals.by_step["review"].cost_complete);
+    assert_eq!(provider.requests().len(), 1);
+}
+
+#[test]
 fn spend_error_keeps_io_and_unusable_reply_causes() {
-    let raw = support::secret();
-    let mut completion = support::completion();
-    completion["choices"][0]["message"]["content"] = serde_json::Value::Null;
-    completion["id"] = json!(raw);
-    let stub = stub::Stub::start(vec![stub::Response::json(200, completion)]);
-    let provider = GatewayProvider::new(ApiKey::new(raw.clone()).unwrap(), &stub.url()).unwrap();
+    let provider = ScriptedProvider::new(vec![Err(unusable(Some(support::reply(None).usage)))]);
     let (_dir, path) = support::spend_path();
     std::fs::create_dir(&path).unwrap();
     let cause = std::fs::OpenOptions::new()
@@ -77,8 +61,7 @@ fn spend_error_keeps_io_and_unusable_reply_causes() {
     assert!(message.contains(&cause), "{message}");
     assert!(message.contains("no JSON message content"), "{message}");
     assert!(!message.contains("Retry with a model"), "{message}");
-    assert!(!format!("{error:?} {error}").contains(&raw));
-    assert_eq!(stub.requests().len(), 1);
+    assert_eq!(provider.requests().len(), 1);
 }
 
 #[test]
@@ -142,11 +125,12 @@ fn error_next_actions() {
 
 #[test]
 fn billed_reply_with_unusable_content_still_counts() {
-    let mut completion = support::completion();
-    completion["choices"][0]["message"]["content"] = serde_json::Value::Null;
-    let stub = stub::Stub::start(vec![stub::Response::json(200, completion)]);
-    let provider =
-        GatewayProvider::new(ApiKey::new(support::secret()).unwrap(), &stub.url()).unwrap();
+    let usage = Usage {
+        tokens_in: 10,
+        tokens_out: 4,
+        cost_usd: Some(0.02),
+    };
+    let provider = ScriptedProvider::new(vec![Err(unusable(Some(usage)))]);
     let (_dir, path) = support::spend_path();
     assert!(
         call_role(

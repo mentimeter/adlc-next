@@ -319,7 +319,7 @@ impl Server {
         if limit.is_zero() {
             return None;
         }
-        let mut child = Command::new(adlc_models::curl_program())
+        let mut child = Command::new(crate::curl::curl_program())
             .args(["--disable", "--silent", "--globoff", "--noproxy", "*"])
             .args([
                 "--proto",

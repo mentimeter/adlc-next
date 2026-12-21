@@ -33,20 +33,11 @@ fn family_is_text_before_first_slash() {
 
 #[test]
 fn eval_owner_is_not_a_configurable_role() {
-    use adlc_models::{ModelsConfig, Resolution, call::DebugCall};
+    use adlc_models::{ModelsConfig, Resolution};
     assert!(Role::parse("eval-owner").is_err());
     assert!(
         ModelsConfig::from_config_json(Some(r#"{"models":{"roles":{"eval-owner":"acme/other"}}}"#))
             .is_err()
-    );
-    assert!(
-        DebugCall::parse(&[
-            "provider".into(),
-            "--role".into(),
-            "eval-owner".into(),
-            "{}".into()
-        ])
-        .is_err()
     );
     let resolved = Resolution::eval_owner(ModelId::parse("acme/medium").unwrap());
     assert_eq!(resolved.role.as_str(), "eval-owner");

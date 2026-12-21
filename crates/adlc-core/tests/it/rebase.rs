@@ -14,11 +14,11 @@ use std::path::{Path, PathBuf};
 const SESSION: &str = "rebase-test";
 
 fn call(engine: &Engine, op: &str) -> Value {
-    adlc_models::stub::without_provider_env(|| {
+    {
         engine.handle(&json!({
             "session": SESSION, "op": op, "request": "Fix the export bug so that rows keep their order"
         }))
-    })
+    }
 }
 
 struct Run {
@@ -539,10 +539,10 @@ fn a_run_without_origin_refuses() {
 fn another_session_cannot_move_the_run() {
     let r = planning_run();
     advance_origin(&r.remote, &[("merged.md", "Merged\n")]);
-    let reply = adlc_models::stub::without_provider_env(|| {
+    let reply = {
         r.engine
             .handle(&json!({"session": "someone-else", "op": "rebase", "run": r.run}))
-    });
+    };
     assert_eq!(refusal(&reply), "rebase-not-holder", "{reply}");
     assert_eq!(r.head(), r.base);
 }
@@ -640,9 +640,7 @@ fn retroactive_run() -> Run {
     git(&repo.0, &["switch", "--quiet", "-c", "work"]);
     repo.commit("work.md", "Synthetic finished work\n");
     let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
-    let started = adlc_models::stub::without_provider_env(|| {
-        engine.handle(&json!({"session": SESSION, "op": "start"}))
-    });
+    let started = { engine.handle(&json!({"session": SESSION, "op": "start"})) };
     assert_eq!(started["ok"], true, "{started}");
     assert_eq!(started["step"], "plan", "{started}");
     let run = started["run"].as_str().unwrap().to_owned();

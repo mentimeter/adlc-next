@@ -55,7 +55,6 @@ every line. In a terminal, doctor groups the lines under headings and marks each
 | `git-signing: warning:` | `git config user.email` is not in `signing.emailDomain`, so the gate refuses your owner approvals. | Run the `git config user.email` command that the line prints. See [signing](#signing-problems). |
 | `git-signing: note:` | `commit.gpgsign` is set. `adlc-next` asks for signatures itself. | Nothing. |
 | `git-signing: missing:` | Git cannot sign: the key file does not exist, or the clone's own git config sets a signing program that the signer refuses. | Follow the printed fix. See [signing](#signing-problems). |
-| `gateway:` | `AI_GATEWAY_API_KEY` is set in this shell. | See [the AI key](#the-ai-key-is-missing). |
 | `gh-auth:` | A GitHub token can read the current repository. The line names the cause when it cannot. | Follow the printed fix. |
 | `gh-auth: warning:` | The token can read the repository, but GitHub says it cannot push. A run cannot push its branch or open its pull request. | Use a token with write access. See [GitHub access fails](#github-access-fails). |
 | `completion:` | Tab completion for the shell that `SHELL` names. `installed` means doctor wrote or updated it. | On `missing`, follow the printed fix. Open a new shell after `installed`. |
@@ -80,7 +79,6 @@ every line. In a terminal, doctor groups the lines under headings and marks each
 | `chat-approval: cannot read <ref>, so it counts as off` | Doctor found the default branch ref, but cannot read it. It treats chat approval as off. | Run `git fetch origin`. If the ref still cannot be read, repair the ref or repository. Run doctor again. |
 | `model …` | The model for each role. | Check the model if it is not what you expect. |
 | `models:` | The `models` repository setting cannot be read, or a note on it. A note names a virtual family prefix that no role uses. | Follow the printed fix. See [model families](configuration.md#model-families). |
-| `judge-endpoint:` | The judge URL or key is missing. | Set both `ADLC_JUDGE_URL` and `ADLC_JUDGE_API_KEY`, or neither. |
 | `eval:` | The eval config, its key and `ssh-keygen` are usable. Doctor prints it only when `ADLC_NEXT_EVAL` is set. | On `missing`, follow the printed fix. |
 | `signing: note:` | Another program could approve with your key without asking you. The line names the key that git signs with. | Optional: use a key that needs a touch. See [signing keys](signing-keys.md). |
 | `OK` | The last line. The plugin and the skills are current, and `PATH` finds this binary. | Nothing. Read the other lines too. |
@@ -128,17 +126,6 @@ An unattended run reaches an owner gate in one of these ways:
 
 A person must also be able to sign. Run `adlc-next doctor` in the same environment. A `git-signing: warning:` line
 means `user.email` is not in `signing.emailDomain`, so the gate refuses the approval.
-
-## The AI key is missing
-
-The key is optional. Set `AI_GATEWAY_API_KEY` in the environment of the process that starts OpenCode, and of its
-child processes. Without it:
-
-- Reviewers run as OpenCode subagents instead of direct model calls.
-- `second-opinion` does not run. A run that needs it asks you to continue without it.
-- Without a judge endpoint too, the judge runs as a subagent in OpenCode and through the Claude Code `adlc_next`
-  tool. Where no subagent can run it, the core adds unclear signals, so the run asks more questions and needs plan
-  approval.
 
 ## GitHub access fails
 

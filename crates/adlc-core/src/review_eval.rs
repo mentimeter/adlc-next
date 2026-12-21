@@ -78,13 +78,14 @@ pub fn run(args: &[String]) -> Result<i32, String> {
         if !args.max_cost_given {
             options.max_cost_usd = eval::max_cost(&[base_config.as_deref()]);
         }
-        let provider = adlc_models::GatewayProvider::from_env().ok();
         let work = repo.common_dir.join("adlc-next/review-eval");
         eval::run(&Eval {
             top: &repo.top,
             base: &base,
             head: &head,
-            provider: provider.as_ref().map(|p| p as &dyn adlc_models::Provider),
+            // Uncached trials run only in a run, through the harness. Outside a run the eval
+            // reads the cache that runs fill.
+            provider: None,
             config: &config,
             work_dir: &work,
             options,

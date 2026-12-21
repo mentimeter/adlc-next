@@ -2,7 +2,7 @@
 //! refuses a test plan that puts a new test where test-first may not write.
 use crate::fixture;
 use adlc_conformance::core::{self, Serve};
-use adlc_models::stub::Stub;
+use adlc_conformance::model_stub::Stub;
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -68,7 +68,7 @@ fn test_plan_paths_contract() {
             ("ADLC_NEXT_STEP_TABLE", "builtin"),
             (gateway[0].0, &gateway[0].1),
             (gateway[1].0, &gateway[1].1),
-            (adlc_models::ApiKey::ENV, &key),
+            ("AI_GATEWAY_API_KEY", &key),
         ],
     )
     .unwrap();

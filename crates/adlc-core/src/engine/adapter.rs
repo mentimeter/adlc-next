@@ -215,13 +215,6 @@ pub fn parse_harness(value: Option<&Value>) -> Result<Option<adlc_models::Harnes
     })
 }
 
-pub(super) fn harness_base_gateway(harness: &adlc_models::Harness) -> bool {
-    harness.model_naming == adlc_models::harness::ModelNaming::ProviderPrefix
-        && harness.model_base_url.as_deref().is_some_and(|url| {
-            adlc_models::GatewayProvider::from_env().is_ok_and(|provider| provider.serves(url))
-        })
-}
-
 /// The whole spent-nudges question when the holder's own record for the step
 /// has expired (#569). Every line is short. `retry` and `stop` mean what they
 /// mean in the usual text. The core never stops a child.
@@ -2280,7 +2273,7 @@ mod done_running_tests {
     use crate::testutil::temp_repo;
 
     fn ask(engine: &Engine, request: Value) -> Value {
-        adlc_models::stub::without_provider_env(|| engine.handle(&request))
+        engine.handle(&request)
     }
 
     fn claude_stop(active: bool) -> Value {
@@ -4117,7 +4110,7 @@ mod done_running_tests {
         for name in ["route-changed", "route-restored"] {
             let (_top, engine, dir, run) = started(name);
             let mut st = state::load_from_dir(&dir, &run).unwrap();
-            let mut routes = adlc_models::stub::without_provider_env(crate::routes::for_run);
+            let mut routes = crate::routes::for_run();
             if name == "route-changed" {
                 routes.insert(
                     crate::routes::CURL_PROGRAM.into(),

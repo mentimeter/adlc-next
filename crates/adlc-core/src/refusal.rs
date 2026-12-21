@@ -54,13 +54,6 @@ impl Refusal {
         self
     }
 
-    /// Add the default audience to a refusal returned by another crate.
-    pub(crate) fn mark_agent(reply: &mut Value) {
-        if let Some(refusal) = reply.get_mut("refusal").and_then(Value::as_object_mut) {
-            refusal.entry("audience").or_insert(json!("agent"));
-        }
-    }
-
     /// The reply body: `{ ok: false, refusal: { code, message, next, audience } }`.
     pub fn to_json(&self) -> Value {
         let audience = match self.audience {

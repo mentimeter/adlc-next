@@ -229,9 +229,6 @@ impl Engine {
         let st = state::load_snapshot(&repo.common_dir, &st.run)?;
         let dir = state::run_dir(&repo.common_dir, &st.run);
         crate::eval::check_run(self.eval.as_ref(), repo, &st)?;
-        if let Some(mode) = &self.eval {
-            mode.check_privacy(repo, &st)?;
-        }
         check_adoption(&dir, repo, &st, session)?;
         // Opening read-only does not create the lock file. Keep the shared lock until after
         // reading the marker, so an interrupted marker cannot be confused with a live one.
@@ -302,9 +299,6 @@ impl Engine {
         }
         let st = state::load_snapshot(&repo.common_dir, &st.run)?;
         crate::eval::check_run(self.eval.as_ref(), repo, &st)?;
-        if let Some(mode) = &self.eval {
-            mode.check_privacy(repo, &st)?;
-        }
         check_adoption(&dir, repo, &st, session)?;
         let mut reply = self.status_snapshot(&st, repo, true);
         if let Some(leftover) = crate::mutant_leftover::status(repo, &st, &dir) {
@@ -345,9 +339,6 @@ impl Engine {
         let st = state::load_snapshot(&repo.common_dir, &st.run)?;
         let dir = state::run_dir(&repo.common_dir, &st.run);
         crate::eval::check_run(self.eval.as_ref(), repo, &st)?;
-        if let Some(mode) = &self.eval {
-            mode.check_privacy(repo, &st)?;
-        }
         check_adoption(&dir, repo, &st, session)?;
         let mutant = crate::done_running::applied_mutant(&dir);
         // Probe after the state and policy reads, not before them: an earlier live check may
@@ -1033,17 +1024,6 @@ impl Engine {
             .map_err(|error| logged(state_io(&dir, &error)))?;
         let mut done_running = None;
         crate::eval::check_run(self.eval.as_ref(), &repo, &st).map_err(logged)?;
-        if matches!(op, "next" | "done" | "answer")
-            && let Some(mode) = &self.eval
-        {
-            mode.check_privacy(&repo, &st).map_err(logged)?;
-        }
-        if op == "done"
-            && let Some(mode) = &self.eval
-        {
-            // Only done may call the eval owner's model.
-            mode.check_gateway(&repo, &st).map_err(logged)?;
-        }
         if matches!(op, "next" | "done" | "answer") {
             check_adoption(&dir, &repo, &st, &session).map_err(logged)?;
         }
@@ -1159,7 +1139,6 @@ impl Engine {
         let answers_before = original.answers.clone();
         let was_open = original.status == RunStatus::Open;
         if let Some(harness) = harness {
-            st.harness_base_gateway = adapter::harness_base_gateway(&harness);
             st.harness = Some(harness.to_value());
         }
         // Check before including the new holder and its ancestors in the run.
