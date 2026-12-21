@@ -66,6 +66,10 @@ fn test_first_out_of_scope_refusal_contract() {
     assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
     fixture::git(&repo.0, &["add", "--", &folder]);
     fixture::git(&repo.0, &["commit", "-qm", "Synthetic plan", "--", &folder]);
+    let approval = ask(&mut serve, "done", json!({}));
+    // A full run waits for a person's plan approval (contract §6).
+    assert_eq!(approval["step"], "plan-approval", "{approval}");
+    core::approve_in_terminal(&bin, &repo.0, run);
     let planned = ask(&mut serve, "done", json!({}));
     // Without subagents the premortem records "not run" and passes in the same done.
     assert_eq!(planned["step"], "test-first", "{planned}");

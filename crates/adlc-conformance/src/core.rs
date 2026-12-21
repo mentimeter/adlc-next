@@ -250,6 +250,41 @@ fn isolated_defaults(command: &mut Command) {
 /// test's name. The line goes straight to the process's standard error, not
 /// through `eprintln!`, so the test harness does not capture it and it shows
 /// in a plain `cargo test`.
+/// Approves the plan of `run` in `repo` as the owner does in a terminal: `adlc-next approve
+/// --run <run>` under a pseudo-terminal, with the builtin step table, answering `approve`. A
+/// `full` or `deep` run waits for this approval before `test-first` (contract §6). Panics when
+/// the command fails.
+pub fn approve_in_terminal(bin: &Path, repo: &Path, run: &str) {
+    let mut command = isolated_command("script");
+    command
+        .current_dir(repo)
+        .env("ADLC_NEXT_STEP_TABLE", "builtin");
+    if cfg!(target_os = "macos") {
+        command
+            .arg("-q")
+            .arg("/dev/null")
+            .arg(bin)
+            .args(["approve", "--run", run]);
+    } else {
+        command
+            .args([
+                "-q",
+                "-e",
+                "-c",
+                "\"$ADLC_TEST_BIN\" approve --run \"$ADLC_TEST_RUN\"",
+                "/dev/null",
+            ])
+            .env("ADLC_TEST_BIN", bin)
+            .env("ADLC_TEST_RUN", run);
+    }
+    let output = crate::terminal::output_with_open_stdin(
+        &mut command,
+        b"approve\n",
+        crate::terminal::TERMINAL_DEADLINE,
+    );
+    assert!(output.status.success(), "{output:?}");
+}
+
 pub fn bin_or_skip(test: &str) -> Option<PathBuf> {
     match std::env::var_os(BIN_ENV) {
         Some(value) if !value.is_empty() => Some(PathBuf::from(value)),
