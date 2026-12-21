@@ -47,12 +47,14 @@ The security lint needs no Node and no lint tool. It runs inside the core.
 
 ### A package script for the type check
 
-In a monorepo, define a root `package.json` script named `typecheck:affected` that checks the affected packages.
+Define a root `package.json` script for the type check. In a monorepo, `typecheck:affected` can check the affected
+packages.
 
-- The pack prefers it at `test-first` and `static-checks`.
-- It uses the script only when the script's text and the package manager settings match the run's base commit.
-  Otherwise it uses the default type check.
-- A `pnpm-lock.yaml` at the run's base selects `pnpm run typecheck:affected`.
+- At `test-first`, `build` and `static-checks`, an explicit override takes precedence over scripts.
+- Otherwise, the pack chooses the first eligible script: `typecheck:affected`, then `typecheck`.
+- Each script is eligible only when its text and the package manager settings match the run's base commit. If neither
+  script is eligible, the pack uses the shipped type-check command.
+- A `pnpm-lock.yaml` at the run's base selects `pnpm run <name>` for the chosen script.
 - Step instructions name the script, override or fallback when one applies.
 - `adlc-next doctor` lists every check and compares against `HEAD`.
 

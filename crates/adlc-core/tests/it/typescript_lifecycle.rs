@@ -4,21 +4,21 @@ use std::path::Path;
 use support::model::{Call, Model, assert_refusal};
 
 fn at_test_first(source_error: bool, pretty: bool) -> Option<(Model, String)> {
-    at_test_first_with_script(source_error, pretty, false)
+    at_test_first_with_script(source_error, pretty, None)
 }
 
 fn at_test_first_with_script(
     source_error: bool,
     pretty: bool,
-    scoped: bool,
+    script: Option<&str>,
 ) -> Option<(Model, String)> {
-    at_test_first_with_models(source_error, pretty, scoped, None)
+    at_test_first_with_models(source_error, pretty, script, None)
 }
 
 fn at_test_first_with_models(
     source_error: bool,
     pretty: bool,
-    scoped: bool,
+    script: Option<&str>,
     models: Option<&adlc_conformance::model_stub::Stub>,
 ) -> Option<(Model, String)> {
     if !adlc_conformance::mutator::needs_node("typescript lifecycle") {
@@ -68,14 +68,15 @@ fn at_test_first_with_models(
         if source_error && file == "src/shipping.ts" {
             contents.push_str("\nconst bad: number = 'x';\n");
         }
-        if scoped && file == "package.json" {
+        if let (Some(script), "package.json") = (script, file) {
             let mut package: Value = serde_json::from_str(&contents).unwrap();
-            package["scripts"] = json!({"typecheck:affected":"node scoped.mjs"});
+            package["scripts"] = json!({});
+            package["scripts"][script] = json!("node scoped.mjs");
             contents = package.to_string();
         }
         calls.push(Call::write(file, contents));
     }
-    if scoped {
+    if script.is_some() {
         calls.push(Call::write(
             "scoped.mjs",
             "console.log('synthetic scoped check ran');\n",
@@ -189,7 +190,8 @@ fn scoped_script_absence_leaves_the_instruction_unchanged() {
 
 #[test]
 fn scoped_script_keeps_the_base_manager_and_packet_explains_settings_drift() {
-    let Some((mut model, _)) = at_test_first_with_script(false, false, true) else {
+    let Some((mut model, _)) = at_test_first_with_script(false, false, Some("typecheck:affected"))
+    else {
         return;
     };
     model.replay(vec![
@@ -209,63 +211,70 @@ fn scoped_script_keeps_the_base_manager_and_packet_explains_settings_drift() {
 
 #[test]
 fn scoped_script_is_in_three_step_packets() {
-    let Some((mut model, run)) = at_test_first_with_script(false, false, true) else {
-        return;
-    };
-    let empty = model.one(Call::send("next"));
-    assert!(
-        !packet_instruction(&empty).contains("Static checks:"),
-        "{empty}"
-    );
-    model.replay(vec![Call::write("test/new.test.ts", RED_TEST)]);
-    let first = model.one(Call::send("next"));
-    assert_eq!(first["step"], "test-first");
-    assert!(
-        packet_instruction(&first).ends_with(&format!("{SCOPED_CHECK}{DISPATCH_DESCRIPTION}")),
-        "{first}"
-    );
-    let package = std::fs::read_to_string(model.repo.join("package.json")).unwrap();
-    model.replay(vec![Call::write(
-        "package.json",
-        package.replace("node scoped.mjs", "node changed.mjs"),
-    )]);
-    let fallback = model.one(Call::send("next"));
-    let instruction = packet_instruction(&fallback);
-    assert!(instruction.contains(PACK_FALLBACK), "{fallback}");
-    model.replay(vec![Call::write("package.json", package)]);
-    let build = model.one(Call::send("done"));
-    assert_eq!(build["step"], "build", "{build}");
-    assert!(
-        packet_instruction(&build).ends_with(&format!("{SCOPED_CHECK}{DISPATCH_DESCRIPTION}")),
-        "{build}"
-    );
-    let source = std::fs::read_to_string(model.repo.join("src/shipping.ts")).unwrap();
-    model.replay(vec![Call::write(
-        "src/shipping.ts",
-        source.replace("weightKg > 30", "weightKg >= 30"),
-    )]);
-    let checks = model.one(Call::send("done"));
-    assert_eq!(checks["step"], "static-checks", "{checks}");
-    assert!(
-        packet_instruction(&checks).ends_with(SCOPED_CHECK),
-        "{checks}"
-    );
-    let done = model.one(Call::send("done"));
-    assert_eq!(done["step"], "mutation", "{done}");
-    assert!(
-        !packet_instruction(&done).contains("Static checks:"),
-        "{done}"
-    );
-    let state = model.repo.join(format!(".git/adlc-next/runs/{run}"));
-    assert_eq!(
-        adlc_packs::steps::replaced_checks(&state).unwrap(),
-        [json!({"check":"typescript/typecheck","command":"npm run typecheck:affected"})]
-    );
+    for script in ["typecheck:affected", "typecheck"] {
+        let Some((mut model, run)) = at_test_first_with_script(false, false, Some(script)) else {
+            return;
+        };
+        let selected = format!(
+            "Static checks: typescript/typecheck runs `npm run {script}` (package.json script {script})."
+        );
+        let empty = model.one(Call::send("next"));
+        assert!(
+            !packet_instruction(&empty).contains("Static checks:"),
+            "{script}: {empty}"
+        );
+        model.replay(vec![Call::write("test/new.test.ts", RED_TEST)]);
+        let first = model.one(Call::send("next"));
+        assert_eq!(first["step"], "test-first");
+        assert!(
+            packet_instruction(&first).ends_with(&format!("{selected}{DISPATCH_DESCRIPTION}")),
+            "{script}: {first}"
+        );
+        let package = std::fs::read_to_string(model.repo.join("package.json")).unwrap();
+        model.replay(vec![Call::write(
+            "package.json",
+            package.replace("node scoped.mjs", "node changed.mjs"),
+        )]);
+        let fallback = model.one(Call::send("next"));
+        let instruction = packet_instruction(&fallback);
+        assert!(instruction.contains(PACK_FALLBACK), "{script}: {fallback}");
+        model.replay(vec![Call::write("package.json", package)]);
+        let build = model.one(Call::send("done"));
+        assert_eq!(build["step"], "build", "{script}: {build}");
+        assert!(
+            packet_instruction(&build).ends_with(&format!("{selected}{DISPATCH_DESCRIPTION}")),
+            "{script}: {build}"
+        );
+        let source = std::fs::read_to_string(model.repo.join("src/shipping.ts")).unwrap();
+        model.replay(vec![Call::write(
+            "src/shipping.ts",
+            source.replace("weightKg > 30", "weightKg >= 30"),
+        )]);
+        let checks = model.one(Call::send("done"));
+        assert_eq!(checks["step"], "static-checks", "{script}: {checks}");
+        assert!(
+            packet_instruction(&checks).ends_with(&selected),
+            "{script}: {checks}"
+        );
+        let done = model.one(Call::send("done"));
+        assert_eq!(done["step"], "mutation", "{script}: {done}");
+        assert!(
+            !packet_instruction(&done).contains("Static checks:"),
+            "{script}: {done}"
+        );
+        let state = model.repo.join(format!(".git/adlc-next/runs/{run}"));
+        assert_eq!(
+            adlc_packs::steps::replaced_checks(&state).unwrap(),
+            [json!({"check":"typescript/typecheck","command":format!("npm run {script}")})],
+            "{script}"
+        );
+    }
 }
 
 #[test]
 fn static_check_config_override_is_named_in_the_instruction() {
-    let Some((mut model, _)) = at_test_first_with_script(false, true, true) else {
+    let Some((mut model, _)) = at_test_first_with_script(false, true, Some("typecheck:affected"))
+    else {
         return;
     };
     model.replay(vec![Call::write("test/new.test.ts", RED_TEST)]);
@@ -390,7 +399,7 @@ fn test_first_refuses_a_lint_error_in_a_new_test() {
 fn mutation_added_type_error_is_refused_by_final_static_checks() {
     // The replayed model reports no judge capability, so the core adds both signals.
     let models = adlc_conformance::model_stub::Stub::start(vec![]);
-    let Some((mut model, run)) = at_test_first_with_models(false, false, false, Some(&models))
+    let Some((mut model, run)) = at_test_first_with_models(false, false, None, Some(&models))
     else {
         return;
     };

@@ -380,38 +380,41 @@ fn scoped_script_runs_at_test_first_and_static_checks_and_is_rebuilt_as_evidence
     if !support::needs_node("scoped_script_runs_at_test_first_and_static_checks", false) {
         return;
     }
-    let s = Scenario::new(
-        "scoped",
-        true,
-        "node --test test/failing.test.ts",
-        json!({}),
-    );
-    write_scoped_script(&s, "node scoped.mjs");
-    record_script_base(&s);
-    let test = s.top.join("test/failing.test.ts");
-    let text = std::fs::read_to_string(&test).unwrap();
-    std::fs::write(&test, text.replace("shippingFee(1,", "shippingFee(29,")).unwrap();
-    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
-    assert_scoped_marker(&s, "test-first");
-    let source = std::fs::read_to_string(s.top.join("src/shipping.ts")).unwrap();
-    std::fs::write(
-        s.top.join("src/shipping.ts"),
-        source.replace(
-            "  const base",
-            "  if (weightKg === 29) return 7;\n  const base",
-        ),
-    )
-    .unwrap();
-    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
-    assert_eq!(steps::static_checks(&s.ctx()), Verdict::Pass);
-    assert_scoped_marker(&s, "static-checks");
-    let expected = [json!({"check":"typescript/typecheck","command":"npm run typecheck:affected"})];
-    assert_eq!(steps::replaced_checks(&s.state).unwrap(), expected);
-    std::fs::write(s.state.join("static-checks.json"), "[]").unwrap();
-    assert_eq!(
-        steps::statement_replaced_checks(&s.top, &s.state).unwrap(),
-        expected
-    );
+    for script in ["typecheck:affected", "typecheck"] {
+        let s = Scenario::new(
+            "scoped",
+            true,
+            "node --test test/failing.test.ts",
+            json!({}),
+        );
+        write_script(&s, script, "node scoped.mjs");
+        record_script_base(&s);
+        let test = s.top.join("test/failing.test.ts");
+        let text = std::fs::read_to_string(&test).unwrap();
+        std::fs::write(&test, text.replace("shippingFee(1,", "shippingFee(29,")).unwrap();
+        assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass, "{script}");
+        assert_scoped_marker(&s, "test-first");
+        let source = std::fs::read_to_string(s.top.join("src/shipping.ts")).unwrap();
+        std::fs::write(
+            s.top.join("src/shipping.ts"),
+            source.replace(
+                "  const base",
+                "  if (weightKg === 29) return 7;\n  const base",
+            ),
+        )
+        .unwrap();
+        assert_eq!(steps::build(&s.ctx()), Verdict::Pass, "{script}");
+        assert_eq!(steps::static_checks(&s.ctx()), Verdict::Pass, "{script}");
+        assert_scoped_marker(&s, "static-checks");
+        let expected =
+            [json!({"check":"typescript/typecheck","command":format!("npm run {script}")})];
+        assert_eq!(steps::replaced_checks(&s.state).unwrap(), expected);
+        std::fs::write(s.state.join("static-checks.json"), "[]").unwrap();
+        assert_eq!(
+            steps::statement_replaced_checks(&s.top, &s.state).unwrap(),
+            expected
+        );
+    }
 }
 
 #[test]
@@ -491,6 +494,84 @@ fn scoped_script_pins_manager_fields_and_root_files() {
     value["packageManager"] = json!("pnpm@10.0.0");
     std::fs::write(package, value.to_string()).unwrap();
     assert_eq!(selected(), check.command);
+
+    for (label, before, after, lockfile, expected) in [
+        (
+            "only typecheck",
+            json!({"typecheck":"node check.mjs"}),
+            json!({"typecheck":"node check.mjs"}),
+            None,
+            "npm run typecheck",
+        ),
+        (
+            "pnpm typecheck",
+            json!({"typecheck":"node check.mjs"}),
+            json!({"typecheck":"node check.mjs"}),
+            Some("pnpm-lock.yaml"),
+            "pnpm run typecheck",
+        ),
+        (
+            "yarn typecheck",
+            json!({"typecheck":"node check.mjs"}),
+            json!({"typecheck":"node check.mjs"}),
+            Some("yarn.lock"),
+            "yarn run typecheck",
+        ),
+        (
+            "bun typecheck",
+            json!({"typecheck":"node check.mjs"}),
+            json!({"typecheck":"node check.mjs"}),
+            Some("bun.lock"),
+            "bun run typecheck",
+        ),
+        (
+            "both",
+            json!({"typecheck:affected":"node affected.mjs","typecheck":"node check.mjs"}),
+            json!({"typecheck:affected":"node affected.mjs","typecheck":"node check.mjs"}),
+            None,
+            "npm run typecheck:affected",
+        ),
+        (
+            "neither",
+            json!({}),
+            json!({}),
+            None,
+            check.command.as_str(),
+        ),
+        (
+            "edited typecheck",
+            json!({"typecheck":"node check.mjs"}),
+            json!({"typecheck":"node changed.mjs"}),
+            None,
+            check.command.as_str(),
+        ),
+        (
+            "edited preferred",
+            json!({"typecheck:affected":"node affected.mjs","typecheck":"node check.mjs"}),
+            json!({"typecheck:affected":"node changed.mjs","typecheck":"node check.mjs"}),
+            None,
+            "npm run typecheck",
+        ),
+    ] {
+        let scenario = Scenario::new(label, false, "node --version", json!({}));
+        let package = scenario.top.join("package.json");
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&package).unwrap()).unwrap();
+        value["scripts"] = before;
+        std::fs::write(&package, value.to_string()).unwrap();
+        if let Some(lockfile) = lockfile {
+            std::fs::write(scenario.top.join(lockfile), "").unwrap();
+        }
+        record_script_base(&scenario);
+        value["scripts"] = after;
+        std::fs::write(&package, value.to_string()).unwrap();
+        let base = adlc_packs::changes::base(&scenario.state).unwrap();
+        let resolved = Resolver::new(&scenario.top, &base, &Default::default())
+            .resolve("typescript/typecheck", check)
+            .command
+            .into_owned();
+        assert_eq!(resolved, expected, "{label}");
+    }
 }
 
 #[test]
@@ -544,10 +625,14 @@ fn static_typecheck_log(s: &Scenario) -> String {
 }
 
 fn write_scoped_script(s: &Scenario, command: &str) {
+    write_script(s, "typecheck:affected", command);
+}
+
+fn write_script(s: &Scenario, name: &str, command: &str) {
     let file = s.top.join("package.json");
     let mut package: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-    package["scripts"] = json!({"typecheck:affected":command});
+    package["scripts"] = json!({(name): command});
     std::fs::write(file, package.to_string()).unwrap();
     std::fs::write(
         s.top.join("scoped.mjs"),
