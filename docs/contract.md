@@ -248,6 +248,8 @@ Rules for these fields:
 - The core scrubs each commit subject, strips control characters and cuts the subject at 120 characters.
 - Owner kind `pr-approvers` has `pullRequest` (`number`, `url`, `headSha`, `draft`), `approvers`, `staleApprovers`
   and `changesRequested`.
+- `pullRequest.author` is the login of the person who opened the pull request. A bot author or a login without
+  GitHub's login shape is left out.
 - Each review entry is `{login, reviewId, commit}`.
 - Each review list holds at most 20 entries and has a full count: `approverCount`, `staleApproverCount` or
   `changesRequestedCount`.
@@ -743,7 +745,9 @@ For a retroactive run, the approval also covers:
 Only a present `retroactive` adds this part to the digest. Normal approval digests stay unchanged. Review ids,
 timestamps, review counts and subjects are not in this added part.
 
-The approval prompt for a retroactive run also shows the base, head, commit count, owner and intent source.
+The approval prompt for a retroactive run also shows the base, head, commit count, owner and intent source. A
+retroactive run shows it only when the pull request author cannot settle the approval (§6, "`plan-approval`: GitHub
+approval of a retroactive run").
 
 #### Tests in the approval
 
@@ -1935,8 +1939,10 @@ Signals can add more requirements.
 | `full` | Person `plan-approval`; `review` with `security` |
 | `deep` | Person `plan-approval`; `review` with `security` |
 
-When a run grows to `full` or `deep`, the gate requires a person's approval. If a person already approved the same
-plan, that approval carries over. Otherwise the run asks for one approval (§5, "Signals after approval").
+When a run grows to `full` or `deep`, the gate requires a person's approval. In a retroactive run, the confirmed
+approval of the pull request author stands for it (§6, "`plan-approval`: GitHub approval of a retroactive run"). If a
+person already approved the same plan, that approval carries over. Otherwise the run asks for one approval (§5,
+"Signals after approval").
 
 - At planning, a light change omits `premortem` and `test-first`. Other signals can still add their own steps.
 - The ticket records `tests.required: false` and `tests.skipReason: "light change"`. The core derives these fields;
@@ -2630,8 +2636,9 @@ On a retroactive run, a commit may touch the config before approval only when bo
 Three settings change who settles `plan-approval`: team review, the express lane and the human gate policy. All are
 off by default. Eval runs ignore all three (§7.5).
 
-For a retroactive run, the reviewers' approval of the head on GitHub can also settle `plan-approval`. This is on by
-default. See "`plan-approval`: GitHub approval of a retroactive run" below.
+A retroactive run does not ask a person to approve its plan. The GitHub author of its pull request settles
+`plan-approval` automatically. This is on by default. See "`plan-approval`: GitHub approval of a retroactive run"
+below.
 
 With both off, the approval request, the packet, the chat prompt, the statement and the gate are the same as without
 these settings. `off_keeps_the_approval_packet` in [`plan_review.rs`](../crates/adlc-core/tests/it/plan_review.rs) pins
@@ -2733,30 +2740,40 @@ reads it as a person's approval. When the grant opened a gate, the event also ha
 
 #### `plan-approval`: GitHub approval of a retroactive run
 
-The owner read of a retroactive run (§10, "Retroactive mode at the gate") can find people who approved the head on
-GitHub. Their approval then settles `plan-approval`, and no person approves the plan in the run. The core settles it
-after the request that opens the approval. The reply then says that GitHub reviewers approved the head, and the agent
-calls `done`.
+The work of a retroactive run is already on its branch, and the author of its pull request wrote it. So the run does
+not ask a person to approve the plan. The author of the pull request on GitHub settles `plan-approval`
+automatically, in the request that would open the approval. The reply then says that the author approved the plan
+automatically, and the agent calls `done`.
+
+The **author** comes from the owner read (§7.2):
+
+- The run has an open pull request: the author is its `pullRequest.author`.
+- GitHub has no open pull request for the branch (`no-open-pull-request` or `head-not-pushed`): the run opens the pull
+  request later, so its author is the person who ran the run. The gate reads the author from the host.
 
 The core settles the approval this way only when all of these hold:
 
-- The owner record has the kind `pr-approvers`, at least one approver and no `changesRequested` entry.
+- The owner read names an author as above. A bot author, several matching pull requests or a host that the core could
+  not read leave the approval with a person.
 - `planApproval.retroactive` is the only plan-approval gate of the run's signals. Any other signal that adds
   `plan-approval`, such as `sensitive-code` or `unclear-request`, keeps a person's approval.
 - The base policy allows it for the paths that the run changes (§12, "GitHub approval of a retroactive run").
 - Team review is off and not open, and the run is not an eval run.
 - The plan and decision checks that a person's approval runs all pass.
 
-Otherwise the request opens for a person as usual.
+Otherwise the request opens for a person as usual. A run that is not retroactive always keeps its normal approval.
 
-The reviewers approved the code, not the spec. No person approved the spec. The reply and the "Decided without you"
-notice say so.
+The author's approval also stands for the person's approval that the `full` level needs (§5, "Run levels").
 
 The statement is the statement of a person's approval. The run's signer signs it with `Adlc-Actor: policy` and
-`Adlc-Approver: github` (§9.3). The answer records `by: policy`. The run log has `policy-decision` with
-`approver: "github"`, then `plan-approved` with `source: "github"`, `approver`, `gates`, `pullRequest` and
-`approvers`. The closing statement's `gate-record` lists the decision with the approver `github`. The gate checks the
-approvers on the host again (§10, "GitHub approval of a retroactive run").
+`Adlc-Approver: github` (§9.3), never `person`. The answer records `by: policy`. The run log has `policy-decision` with
+`approver: "github"` and a `reason` that names the author and says that the approval was automatic. Then it has
+`plan-approved` with `source: "github"`, `approver`, `gates`, `pullRequest` and `author`. Without a pull request,
+`pullRequest` and `author` are `null`. The closing statement's `gate-record` lists the decision with the approver
+`github`. The gate checks the author on the host again (§10, "GitHub approval of a retroactive run").
+
+[`retroactive.rs`](../crates/adlc-core/tests/it/retroactive.rs) pins these cases in
+`the_pull_request_author_settles_the_plan_approval_only_where_the_base_allows_it`.
 
 #### Changes to existing tests
 
@@ -2794,9 +2811,9 @@ split signal. The builder still hands back before review.
 #### Retroactive mode
 
 In a retroactive run, the first `done` of `plan` reads owner and intent once (§7.2). It does this before it
-dispatches the planner. The planner may change only this run's plan files. Plan approval is always required. A
-person approves the plan, or the reviewers' approval of the head on GitHub settles it (§6, "`plan-approval`: GitHub
-approval of a retroactive run").
+dispatches the planner. The planner may change only this run's plan files. Plan approval is always required. The
+author of the pull request on GitHub settles it automatically, without a question. When the author cannot settle it, a
+person approves the plan (§6, "`plan-approval`: GitHub approval of a retroactive run").
 
 When the request asks for extra work, the agent adds and commits its tests during `base-proof`, after approval. These
 tests join the changed tests that the core proves against the base. `build` then makes them pass. The agent also adds
@@ -10945,7 +10962,7 @@ log's `plan-approved` event uses the same name.
 | `express` | Express approval, which the owner's settings turn on |
 | `policy` | The rules of the human gate policy (§12) |
 | `grant` | The model approver, for a gate that the owner's grant opens (§12) |
-| `github` | The reviewers' approval of the head of a retroactive run on GitHub (§6) |
+| `github` | The automatic approval of a retroactive run by the author of its pull request on GitHub (§6) |
 | `eval` | The simulated owner of an eval run (§7.5) |
 
 The agent may not see the reply of the approval. For example, a page tool call can come back `aborted` after the
@@ -15352,10 +15369,14 @@ At least one approver gives owner kind `pr-approvers`. Otherwise the kind is `ru
 
 A host failure never blocks the run or creates an approver.
 
-The owner record claims only what this machine read at `readAt`: those logins had approving reviews of `H`, or of a
-commit with the same patch id.
+With one matching pull request, the record keeps its author's login in `pullRequest.author`, whatever the kind. A
+bot author is left out. The author settles the run's plan approval (§6, "`plan-approval`: GitHub approval of a
+retroactive run").
 
-- It does not claim authorship.
+The owner record claims only what this machine read at `readAt`: those logins had approving reviews of `H`, or of a
+commit with the same patch id, and that login opened the pull request.
+
+- It does not claim who wrote the commits.
 - It does not claim that anyone read the code.
 - It does not claim that the approvals still stand.
 - It is "recorded by the run, not checked" (§9.3).
@@ -23248,14 +23269,14 @@ A policy approval (§6) carries `Adlc-Actor: policy`, then `Adlc-Approver: rules
 `Adlc-Signer`. It has no approval source. The run's signer signs it.
 
 - `rules`: the rules settled every gate. `model`: the model approver approved after the rules, because the run's
-  grant opened a gate (§7.2, "The model approver"). `github`: the reviewers' approval of the head of a retroactive run on
-  GitHub settled `planApproval.retroactive` (§6, "`plan-approval`: GitHub approval of a retroactive run").
+  grant opened a gate (§7.2, "The model approver"). `github`: the author of a retroactive run's pull request on GitHub
+  settled `planApproval.retroactive` automatically (§6, "`plan-approval`: GitHub approval of a retroactive run").
 - A missing, unknown or repeated `Adlc-Approver` names no approver.
 - The core writes `policy` only for a decision of the human gate policy. It never writes `person` for one.
 - A policy approval is evidence only (`approval-by-policy`), unless the verifier allows it. The gate allows it only
   when the base policy lets the rules settle every plan-approval gate of the change, or the run's valid grant opens
-  it (§10, "Human gate decisions"). The gate allows a `github` approval only when the host confirms it (§10, "GitHub
-  approval of a retroactive run").
+  it (§10, "Human gate decisions"). The gate allows a `github` approval only when the host confirms the author (§10,
+  "GitHub approval of a retroactive run").
   `verify --chain` and the core's own summary apply the same rule to the run's base config and its policy file.
 
 An express approval (§6) carries `Adlc-Actor: express` and no approval source. The run's signer signs it.
@@ -24087,14 +24108,14 @@ The gate checks each decision of the human gate policy (§12) against the effect
   gate's signals has the value `policy`, or the value `grant` and the run's valid grant names it ("Run grants at
   the gate" below). `gate-policy-change` maps to `policyChange`, which is always `person`.
 - The approval must name the approver `rules`, `model` or `github` (`Adlc-Approver`). A `model` approval also needs
-  a plan-approval gate that the run's valid grant opens. A `github` approval follows "GitHub approval of existing
-  work" below instead of the table rules.
+  a plan-approval gate that the run's valid grant opens. A `github` approval follows "GitHub approval of a
+  retroactive run" below instead of the table rules.
 - The closing statement must carry a `gate-record` when the policy approved the plan, or when a ticket decision is
   `by: policy`. The record must list the approval and each such decision.
 - Each decision in the record must have the approver `rules`, `model` or `github`. A `rules` decision needs a gate
   whose value is `policy`. A decision of a `grant` gate must name the run's valid grant, and the grant must name the
   gate. A `github` decision must be `approve` on `planApproval.retroactive` for an `approval-` question, and the
-  host must confirm the GitHub approval.
+  host must confirm the author.
 - The approver `model` counts only for a `grant` gate that the run's valid grant opens. It never counts for a gate
   that the rules settle alone.
 - A decision on `waiver`, `waiverNotBuilt` or `reviewDecision` needs the approver `model`, the run's valid
@@ -24129,8 +24150,8 @@ end with `, <n> under grant <id>` before that, and the decision's line names its
 the grant: ``Decided by the human gate policy (`model`, grant `<id>`): …``. A decision with a `reason` adds
 ``. Reason: `<reason>` `` to its line. When the policy decided after the plan in a change with
 `trust-root-change`, the comment adds: "This change touches a trust root. The base's `trustRoot` human gate and the
-run's grant let the policy decide after the plan." With a `github` decision, the comment adds: "GitHub reviewers
-approved the code of this retroactive run. No person approved the spec."
+run's grant let the policy decide after the plan." With a `github` decision, the comment adds: "The pull request
+author `<login>` approved the plan of this retroactive run automatically. No person approved the plan in the run."
 
 #### GitHub approval of a retroactive run
 
@@ -24141,24 +24162,23 @@ when all of these hold:
 - `planApproval.retroactive` is the only plan-approval gate of the gate's signals.
 - The effective table of the trusted base allows the GitHub approval for the changed paths (§12, "GitHub approval of
   a retroactive run").
-- The ticket's `retroactive.owner` has the kind `pr-approvers`, and its `pullRequest.number` is the pull request
-  that the gate checks.
-- The host reports the pull request's reviews. The gate reads each person's latest `APPROVED`,
-  `CHANGES_REQUESTED` or `DISMISSED` review. It skips bots and the pull request's author.
-- No such latest review is `CHANGES_REQUESTED`.
-- Each approver that the owner record names has a latest review `APPROVED`. That review is on the recorded head, or
-  on a commit whose own patch from its merge-base with the trusted base has the run's patch id.
+- The ticket has a `retroactive` object. When its `owner.pullRequest.number` is set, it is the pull request that the
+  gate checks.
+- The host reports the author of the pull request, and the author is not a bot.
+- When the ticket's `owner.pullRequest.author` is set, it is the same login as the host's author. The comparison
+  ignores ASCII case.
 
-Any doubt fails closed. The finding names the reason and ends with "a person must approve the plan in a new run":
+A confirmed approval also stands for the person's approval that the `full` and `deep` levels need. Any doubt fails
+closed. The finding names the reason and ends with "a person must approve the plan in a new run":
 
 ```text
-GitHub reviewers approved the plan of a retroactive run, but the host did not report the reviews (<message>); a person must approve the plan in a new run.
+The pull request author approved the plan of a retroactive run automatically, but the host did not report the pull request author (<message>); a person must approve the plan in a new run.
 ```
 
 The check is in [`github_approval.rs`](../crates/adlc-gate/src/github_approval.rs). The
-[retroactive gate tests](../crates/adlc-gate/tests/it/retroactive.rs) cover a confirmed approval, a host without
-reviews, a later request for changes, a dismissed approval, an approval of another patch and a base that keeps the
-gate with a person.
+[retroactive gate tests](../crates/adlc-gate/tests/it/retroactive.rs) cover a confirmed author, a run without a
+recorded pull request, a host without the author, another author, a bot author and a base that keeps the gate with a
+person.
 
 #### Statement times
 
@@ -24675,7 +24695,7 @@ plan, owner approval, base proof and the normal checks its signals require. It d
 from an earlier process.
 
 The gate re-derives the merge-base, diff, signals and patch id from its trusted view. Either of these requires
-`base-proof`, a plan approval by the owner or by GitHub reviewers (§6), and `review` with `spec-diff`:
+`base-proof`, a plan approval by the owner or by the pull request author (§6), and `review` with `spec-diff`:
 
 - a ticket `retroactive` object.
 - `retroactive` in the ticket or in any statement.
@@ -28154,7 +28174,7 @@ yet: they do not raise `gate-policy-change`. `doctor` and `settings` show the ta
 
 #### GitHub approval of a retroactive run
 
-The reviewers' approval of the head of a retroactive run on GitHub can settle `planApproval.retroactive` (§6,
+The author of a retroactive run's pull request on GitHub settles `planApproval.retroactive` automatically (§6,
 "`plan-approval`: GitHub approval of a retroactive run"). This needs no `humanGates` section, and no value of the gate
 opens it. It is on unless one of these holds in the effective table of the run's base:
 

@@ -336,9 +336,19 @@ fn verify_scoped(
             .iter()
             .any(|decision| decision.approver == adlc_evidence::Approver::Github.as_str())
         {
-            text.push_str(
-                "GitHub reviewers approved the code of this retroactive run. No person approved the spec.\n",
+            // The host names the author; the check above confirmed the run's record of it.
+            let author = comments.pull_request(input.pr).map_or_else(
+                |_| "The pull request author".to_string(),
+                |pull| {
+                    format!(
+                        "The pull request author {}",
+                        report::name(&input.secret.scrub(&pull.author.login))
+                    )
+                },
             );
+            text.push_str(&format!(
+                "{author} approved the plan of this retroactive run automatically. No person approved the plan in the run.\n",
+            ));
         }
     }
     if trust_root_opened {

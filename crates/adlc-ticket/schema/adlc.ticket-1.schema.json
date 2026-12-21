@@ -50,9 +50,10 @@
   },
   "$defs": {
     "sha": {"type":"string","oneOf":[{"pattern":"^[0-9a-f]{40}$"},{"pattern":"^[0-9a-f]{64}$"}]},
+    "login": {"type":"string","minLength":1,"maxLength":39,"pattern":"^[a-zA-Z0-9][-a-zA-Z0-9]*$","oneOf":[{"maxLength":1},{"minLength":2,"pattern":"[a-zA-Z0-9]$"}],"not":{"pattern":"--"}},
     "review": {
       "type":"object","additionalProperties":false,"required":["login","reviewId","commit"],
-      "properties":{"login":{"type":"string","minLength":1,"maxLength":39,"pattern":"^[a-zA-Z0-9][-a-zA-Z0-9]*$","oneOf":[{"maxLength":1},{"minLength":2,"pattern":"[a-zA-Z0-9]$"}],"not":{"pattern":"--"}},"reviewId":{"type":"integer","minimum":1},"commit":{"$ref":"#/$defs/sha"}}
+      "properties":{"login":{"$ref":"#/$defs/login"},"reviewId":{"type":"integer","minimum":1},"commit":{"$ref":"#/$defs/sha"}}
     },
     "reviews": {"type":"array","maxItems":20,"items":{"$ref":"#/$defs/review"}},
     "retroactive": {
@@ -65,7 +66,7 @@
           "type":"object","additionalProperties":false,"required":["kind","head","readAt"],
           "properties":{
             "kind":{"enum":["pr-approvers","runner"]},"head":{"$ref":"#/$defs/sha"},"readAt":{"type":"string","minLength":1,"maxLength":40},
-            "pullRequest":{"type":"object","additionalProperties":false,"required":["number","url","headSha","draft"],"properties":{"number":{"type":"integer","minimum":1},"url":{"type":"string","minLength":1,"maxLength":2048},"headSha":{"$ref":"#/$defs/sha"},"draft":{"type":"boolean"}}},
+            "pullRequest":{"type":"object","additionalProperties":false,"required":["number","url","headSha","draft"],"properties":{"number":{"type":"integer","minimum":1},"url":{"type":"string","minLength":1,"maxLength":2048},"headSha":{"$ref":"#/$defs/sha"},"draft":{"type":"boolean"},"author":{"$ref":"#/$defs/login"}}},
             "approvers":{"$ref":"#/$defs/reviews"},"approverCount":{"type":"integer","minimum":0},
             "staleApprovers":{"$ref":"#/$defs/reviews"},"staleApproverCount":{"type":"integer","minimum":0},
             "changesRequested":{"$ref":"#/$defs/reviews"},"changesRequestedCount":{"type":"integer","minimum":0},

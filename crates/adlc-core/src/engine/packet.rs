@@ -476,7 +476,7 @@ impl Engine {
                 .iter()
                 .any(|a| a.by == AnswerBy::Policy && a.question.starts_with("approval-"));
         if policy_approved {
-            // The policy never approves the plan of a retroactive run: only a GitHub approval does.
+            // The policy never approves the plan of a retroactive run: only its GitHub author does.
             instruction = if st.retroactive.is_some() {
                 GITHUB_APPROVED
             } else {

@@ -644,9 +644,20 @@ fn base_has_section(repo: &Repo, st: &RunState) -> bool {
         .is_some_and(|policy| policy.human_gates.is_some())
 }
 
-/// How a reply names a plan approval that reviewers gave on GitHub. No person approved
-/// the spec.
-const GITHUB_WORDS: &str = "GitHub reviewers approved the code; no person approved the spec";
+/// How a reply names the plan approval of a retroactive run that the GitHub author of its
+/// pull request settled automatically. No person approved the plan in the run.
+fn github_words(st: &RunState) -> String {
+    let author = st
+        .retroactive
+        .as_ref()
+        .and_then(|work| work["owner"]["pullRequest"]["author"].as_str());
+    match author {
+        Some(login) => format!(
+            "approved automatically as the pull request author {login}; no person approved the plan in the run"
+        ),
+        None => "approved automatically as the author of the run's pull request; no person approved the plan in the run".to_string(),
+    }
+}
 
 fn by_github(decision: &Value) -> bool {
     decision["approver"] == crate::retroactive::github_approval::APPROVER
@@ -663,7 +674,7 @@ pub(crate) fn summary(repo: &Repo, st: &RunState) -> Option<String> {
                 decision["gate"].as_str().unwrap_or("unknown gate"),
                 match decision["grant"].as_str() {
                     Some(grant) => format!(", grant {grant}"),
-                    None if by_github(decision) => format!(", {GITHUB_WORDS}"),
+                    None if by_github(decision) => format!(", {}", github_words(st)),
                     None => String::new(),
                 },
                 decision["answer"].as_str().unwrap_or_default()
@@ -695,7 +706,7 @@ pub(crate) fn without_you(repo: &Repo, st: &RunState) -> Option<String> {
                         decision["gate"].as_str().unwrap_or("unknown gate"),
                         match decision["grant"].as_str() {
                             Some(grant) => format!("grant {grant}"),
-                            None if by_github(decision) => GITHUB_WORDS.to_string(),
+                            None if by_github(decision) => github_words(st),
                             None => "policy".to_string(),
                         },
                         answer.text
@@ -1185,7 +1196,7 @@ impl Engine {
         if st.questions.is_empty() {
             return Ok(agent);
         }
-        // The reviewers' approval of a retroactive run on GitHub settles its plan approval,
+        // The GitHub author of a retroactive run's pull request settles its plan approval,
         // with or without a `humanGates` section (contract §6).
         if crate::retroactive::github_approval::settle(self, repo, st)? {
             return Ok(true);
