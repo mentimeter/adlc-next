@@ -1676,7 +1676,11 @@ impl Engine {
             crate::next_step::prune_shown(&mut st, &answered);
             crate::next_step::mark_shown(&mut st, &session, &mut reply);
         }
-        if matches!(op, "next" | "done" | "answer" | "status") {
+        // A `signals-state` refusal means signals.json does not match its digest, so the
+        // size notice must not read it: the refusal keeps run state as it was.
+        if matches!(op, "next" | "done" | "answer" | "status")
+            && reply["refusal"]["code"] != "signals-state"
+        {
             let relay_size = op != "status" && !subagent_caller && !continuing_work_subagent;
             super::size_notice::update(&repo.top, &dir, &mut st, &mut reply, relay_size)?;
         }

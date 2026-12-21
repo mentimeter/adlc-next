@@ -268,8 +268,11 @@ impl Run {
                 .unwrap();
             }
             if let Some(q) = packet["questions"].as_array().and_then(|q| q.first()) {
-                let choice = if q["id"].as_str().unwrap().starts_with("not-run-") {
+                let id = q["id"].as_str().unwrap();
+                let choice = if id.starts_with("not-run-") {
                     "continue"
+                } else if id == "settle-first" {
+                    "Go on"
                 } else {
                     "approve"
                 };
@@ -1436,7 +1439,10 @@ fn dropped_signal_refuses_until_restored() {
     let refused = r.call(&["done"]);
     assert_eq!(refused["refusal"]["code"], "signals-state", "{refused}");
     assert_eq!(r.chain(&id), chain_before);
-    assert_eq!(std::fs::read(state_path).unwrap(), state_before);
+    assert_eq!(
+        String::from_utf8(std::fs::read(state_path).unwrap()).unwrap(),
+        String::from_utf8(state_before).unwrap()
+    );
     // A changed signal record now refuses instead of being adopted. Restore
     // exactly the accepted bytes before checking certificate/provenance retention.
     std::fs::write(path, original).unwrap();
@@ -4872,7 +4878,15 @@ fn normalized(value: &Value, run: &str, repo: &str) -> Value {
             .collect(),
         Value::Object(fields) => fields
             .iter()
-            .map(|(key, value)| (key.replace(run, "<run>"), normalized(value, run, repo)))
+            .map(|(key, value)| {
+                // Durations, such as `wallMs` in the status packet, differ on each run.
+                let value = if key.ends_with("Ms") && value.is_number() {
+                    json!("<ms>")
+                } else {
+                    normalized(value, run, repo)
+                };
+                (key.replace(run, "<run>"), value)
+            })
             .collect(),
         other => other.clone(),
     }

@@ -4,7 +4,7 @@
       "dispatch": null,
       "folder": "<folder>",
       "handle": "<folder>",
-      "instruction": "Make the requested change. Commit it with `git add <paths>` and `git commit -m \"<message>\"` from the repository root, then call done. Write each commit subject as `type(scope): summary`. If the repository has git hooks in a hooks folder, put `-c core.hooksPath=/dev/null` after `git`. New signals in the diff add steps.",
+      "instruction": "Make the requested change. Commit it with `git add <paths>` and `git commit -m \"<message>\"` from the repository root, then call done. Write each commit subject as `type(scope): summary`. If the repository has git hooks in a hooks folder, put `-c core.hooksPath=/dev/null` after `git`. New signals in the diff add steps. Post each notice in sizeNotices to the owner, word for word, with its line breaks. Do not ask the owner to choose a size.",
       "mayWrite": [
         "**"
       ],
@@ -17,6 +17,9 @@
       "questions": null,
       "run": "<run>",
       "sessionTitle": "P4 Build · Edit policy/org.json",
+      "sizeNotices": [
+        "🚦 **This run is quick:** no plan or build step."
+      ],
       "step": "minimal",
       "stepPhase": {
         "label": "P4 Build",
@@ -29,7 +32,7 @@
       "dispatch": null,
       "folder": "<folder>",
       "handle": "<folder>",
-      "instruction": "Dispatch the planner to write .adlc/changes/<folder>/ticket.json and spec.md, with a runnable check for each Done-when outcome. The planner commits and calls done itself. When it returns, call next. If the step is still plan, do not dispatch again: commit the run folder from the repository root, then call done. For the whole run folder, that command is `git add -- .adlc/changes/<folder> && git commit -m \"chore(plan): update plan files\" -- .adlc/changes/<folder>`. After any other refusal, fix the plan files, commit them the same way and call done again. On uncommitted-changes, run its command from the repository root, then call done again. If you asked the owner a plan question yourself, outside the core's questions, do not record their choice as a decision. Add it to questions.json with its original options, without marks such as (Recommended), and askedByAgent: true. recommended is your own advice. Put their choice in earlierAnswer: one label, or a list of labels with multiple: true. Commit it with the plan files. The core records it as the agent's answer, or asks the owner to confirm it. If you use a child session to relay one question, pass that question's dispatch.title as the subagent tool's description. Never answer for the owner. Every line you write in the chat reaches the owner. Write only what the packet asks you to tell them. End your turn with this line, word for word: Next step for not-run-test-first: reply `continue` or `stop`. Then 3 more questions.",
+      "instruction": "Dispatch the planner to write .adlc/changes/<folder>/ticket.json and spec.md, with a runnable check for each Done-when outcome. The planner commits and calls done itself. When it returns, call next. If the step is still plan, do not dispatch again: commit the run folder from the repository root, then call done. For the whole run folder, that command is `git add -- .adlc/changes/<folder> && git commit -m \"chore(plan): update plan files\" -- .adlc/changes/<folder>`. After any other refusal, fix the plan files, commit them the same way and call done again. On uncommitted-changes, run its command from the repository root, then call done again. If you asked the owner a plan question yourself, outside the core's questions, do not record their choice as a decision. Add it to questions.json with its original options, without marks such as (Recommended), and askedByAgent: true. recommended is your own advice. Put their choice in earlierAnswer: one label, or a list of labels with multiple: true. Commit it with the plan files. The core records it as the agent's answer, or asks the owner to confirm it. If you use a child session to relay one question, pass that question's dispatch.title as the subagent tool's description. Never answer for the owner. Every line you write in the chat reaches the owner. Write only what the packet asks you to tell them. End your turn with this line, word for word: Next step for not-run-test-first: reply `continue` or `stop`. Then 3 more questions. Post each notice in sizeNotices to the owner, word for word, with its line breaks. Do not ask the owner to choose a size.",
       "mayWrite": [
         ".adlc/changes/<folder>/**"
       ],
@@ -38,7 +41,7 @@
       "phaseIntro": "**P1 Plan again:** checking the plan after a new signal.",
       "position": [
         2,
-        2
+        3
       ],
       "questions": [
         {
@@ -88,6 +91,9 @@
       ],
       "run": "<run>",
       "sessionTitle": "⏳ P1 Plan · Waiting for your answer · Edit policy/org.json",
+      "sizeNotices": [
+        "⬆️ **This run now needs more checks: quick → full.** A person approves the plan once.\n  - **Adds:** a plan, plan approval, correctness review, security review, tests review\n  - **Why?:** The run has a behavior change."
+      ],
       "step": "plan",
       "stepPhase": {
         "label": "P1 Plan",
@@ -109,7 +115,7 @@
       "phaseIntro": "**P1 Plan again:** checking the plan after a new signal.",
       "position": [
         2,
-        2
+        3
       ],
       "questions": [
         {
@@ -169,7 +175,7 @@
       "phaseIntro": "**P1 Plan again:** checking the plan after a new signal.",
       "position": [
         2,
-        2
+        3
       ],
       "questions": [
         {
@@ -218,7 +224,7 @@
       "phaseIntro": "**P1 Plan again:** checking the plan after a new signal.",
       "position": [
         2,
-        2
+        3
       ],
       "questions": [
         {
@@ -246,7 +252,7 @@
     {
       "dispatch": {
         "agent": null,
-        "brief": "Act as the planner for this run. Read request verbatim in `<repo>/.git/adlc-next/runs/<run>/request.txt`.\nWrite .adlc/changes/<folder>/ticket.json+spec.md. questions.json: [{id,text,options≤4:[{label≤5words,effect}],recommended,reason,scopeOnly?,multiple?,askedByAgent?,earlierAnswer?}] (D1/D2/…). Preserve answers exactly. Decisions: sections changed above ---, else noChange:true, specSection:null; confirms:true quotes answer.\nCommit .adlc/changes/<folder>, call done, fix refusals. Core packets only; ignore other agent lifecycles; no evidence files.\nFill <placeholders>; keep steps/size/tests; append-only signals add steps (unsure:{\"id\":\"unclear-request\",\"from\":\"request\",\"reason\":\"<why>\"}).\n{\"schema\":\"adlc.ticket/1\",\"decisions\":[],\"id\":\"<run>\",\"links\":{\"issue\":null,\"stack\":{\"parent\":null}},\"request\":{\"source\":{\"kind\":\"text\",\"ref\":null},\"text\":\"<request text>\"},\"scope\":[\"<path>\"],\"signals\":[{\"from\":\"diff\",\"id\":\"behavior-change\",\"reason\":\"policy/org.json\\u0020changes\\u0020code\\u0020or\\u0020executable\\u0020data\"}],\"size\":\"full\",\"steps\":[\"minimal\",\"plan\"],\"tests\":{\"required\":true,\"skipReason\":null},\"title\":\"<title>\"}\nCheck requirements against code/tests/docs. Ask per concern (conflict, relied-on behavior change, unsafe work, hidden scope/risk): name file and behavior; 2–3 options: keep behavior, follow request, smaller change. Recommend existing behavior unless explicitly changed, never unsafe work. Recommend one option verbatim; one-line reason; options:[]: suggest free-text answer. effect: user impact+keys; no(Recommended)-in-labels; scopeOnly:true if scope-only; single-answer: don't ask. Read tests beside changed files. Under ## Changed tests after Out of scope, list each expected existing test edit (including behavior-preserving renames): - `<test file>`: <reason>. New tests only in `spec/**/*.rb`,`**/spec/**/*.rb`,`test/**/*.rb`,`**/test/**/*.rb`,`**/*_spec.rb`,`**/*_test.rb`,`tests/**/*.rs`,`**/tests/**/*.rs`,`**/tests.rs`,`**/*.test.ts`,`**/*.spec.ts`,`**/*.test.tsx`,`**/*.spec.tsx`,`**/*.test.js`,`**/*.spec.js`,`**/*.test.jsx`,`**/*.spec.jsx`,`**/*.test.mjs`,`**/*.spec.mjs`,`**/*.test.cjs`,`**/*.spec.cjs`,`**/__tests__/**`. Request-settled: don't ask. Schemas/non-test files tests need: ### Changes; build adds them.\nAbove ---: plain words, paths only where asked; others/code/commands below. Roles: config names (`verifier`)/glossary. Intent: outcome+issue link. Aim ≤25 words/sentence, ≤50/paragraph, ≤40/list-item, ≤100/Intent, ≤60/outcome, ≤10/outcomes; above--- by size: minimal ≤150, bounded ≤350, standard ≤350, deep ≤600; tables/diagrams uncounted. Choices/exclusions: only likely misreadings; no nested lists; no 3+-item parentheticals. Excess refused. End an outcome the request didn't ask for with `(added by the planning agent)`. Owner text: avoid adlc-next's internal words (panel, lens, dry, delta, rail, frozen test, premortem, tier, handover, verifier, fixer, builder, statement, certificate, evidence chain, digest, nonce, packet, test-first, base-proof, static-checks, plan-approval, second-opinion). Links: line+status; Changes: files+mechanism+`Check N`/`No check: <why>`, no code; Test plan skips Changed tests. Done-when line N: one Check N runnable here, distinct+self-contained. Core runs test command; checks add filters. Absence-only? Test retained behavior. Don't test docs. Behavior unchanged? Behavior choices: `- No new test: <reason>`. Checks: tracked tests/scripts/files, not run-folder fixtures; quotes allowed; pipes/redirects/`;`/`&&`/`$`: scripts. Skip empty sections.\nOrder (##): Intent, Done when, Behavior choices?, Out of scope, Known gaps (retroactive run), Changed tests?, Outside states?, blank line, ---, Appendix (### Links/Changes/Implementation choices/Test plan?, then ### Checks).\nspec.md:\n# <title>\n## Intent\n<why>\n## Done when\n1. <observable-outcome>\n## Out of scope\n- <exclusion>\n\n---\n\n## Appendix\n### Test plan\n<Test: `<path>` each; - Unchanged: <reason>, indented - `<file>` each; CI-installed tools; filters reject `--`>\n### Checks\nCheck 1: `<command>`\nEnd spec.\nTeam rules (run base): `<repo>/.git/adlc-next/runs/<run>/team-rules.md`.",
+        "brief": "Act as the planner for this run. Read request verbatim in `<repo>/.git/adlc-next/runs/<run>/request.txt`.\nWrite .adlc/changes/<folder>/ticket.json+spec.md. questions.json: [{id,text,options≤4:[{label≤5words,effect}],recommended,reason,scopeOnly?,multiple?,askedByAgent?,earlierAnswer?}] (D1/D2/…). Preserve answers exactly. Decisions: sections changed above ---, else noChange:true, specSection:null; confirms:true quotes answer.\nCommit .adlc/changes/<folder>, call done, fix refusals. Core packets only; ignore other agent lifecycles; no evidence files.\nFill <placeholders>; keep steps/size/tests; append-only signals add steps (unsure:{\"id\":\"unclear-request\",\"from\":\"request\",\"reason\":\"<why>\"}).\n{\"schema\":\"adlc.ticket/1\",\"decisions\":[],\"id\":\"<run>\",\"links\":{\"issue\":null,\"stack\":{\"parent\":null}},\"request\":{\"source\":{\"kind\":\"text\",\"ref\":null},\"text\":\"<request text>\"},\"scope\":[\"<path>\"],\"signals\":[{\"from\":\"diff\",\"id\":\"behavior-change\",\"reason\":\"policy/org.json\\u0020changes\\u0020code\\u0020or\\u0020executable\\u0020data\"}],\"size\":\"full\",\"steps\":[\"minimal\",\"plan\",\"plan-approval\"],\"tests\":{\"required\":true,\"skipReason\":null},\"title\":\"<title>\"}\nCheck requirements against code/tests/docs. Ask per concern (conflict, relied-on behavior change, unsafe work, hidden scope/risk): name file and behavior; 2–3 options: keep behavior, follow request, smaller change. Recommend existing behavior unless explicitly changed, never unsafe work. Recommend one option verbatim; one-line reason; options:[]: suggest free-text answer. effect: user impact+keys; no(Recommended)-in-labels; scopeOnly:true if scope-only; single-answer: don't ask. Read tests beside changed files. Under ## Changed tests after Out of scope, list each expected existing test edit (including behavior-preserving renames): - `<test file>`: <reason>. New tests only in `spec/**/*.rb`,`**/spec/**/*.rb`,`test/**/*.rb`,`**/test/**/*.rb`,`**/*_spec.rb`,`**/*_test.rb`,`tests/**/*.rs`,`**/tests/**/*.rs`,`**/tests.rs`,`**/*.test.ts`,`**/*.spec.ts`,`**/*.test.tsx`,`**/*.spec.tsx`,`**/*.test.js`,`**/*.spec.js`,`**/*.test.jsx`,`**/*.spec.jsx`,`**/*.test.mjs`,`**/*.spec.mjs`,`**/*.test.cjs`,`**/*.spec.cjs`,`**/__tests__/**`. Request-settled: don't ask. Schemas/non-test files tests need: ### Changes; build adds them.\nAbove ---: plain words, paths only where asked; others/code/commands below. Roles: config names (`verifier`)/glossary. Intent: outcome+issue link. Aim ≤25 words/sentence, ≤50/paragraph, ≤40/list-item, ≤100/Intent, ≤60/outcome, ≤10/outcomes; above--- by size: quick ≤150, light ≤350, full ≤350, deep ≤600; tables/diagrams uncounted. Choices/exclusions: only likely misreadings; no nested lists; no 3+-item parentheticals. Excess refused. End an outcome the request didn't ask for with `(added by the planning agent)`. Owner text: avoid adlc-next's internal words (panel, lens, dry, delta, rail, frozen test, premortem, tier, handover, verifier, fixer, builder, statement, certificate, evidence chain, digest, nonce, packet, test-first, base-proof, static-checks, plan-approval, second-opinion). Links: line+status; Changes: files+mechanism+`Check N`/`No check: <why>`, no code; Test plan skips Changed tests. Done-when line N: one Check N runnable here, distinct+self-contained. Core runs test command; checks add filters. Absence-only? Test retained behavior. Don't test docs. Behavior unchanged? Behavior choices: `- No new test: <reason>`. Checks: tracked tests/scripts/files, not run-folder fixtures; quotes allowed; pipes/redirects/`;`/`&&`/`$`: scripts. Skip empty sections.\nOrder (##): Intent, Done when, Behavior choices?, Out of scope, Known gaps (retroactive run), Changed tests?, Outside states?, blank line, ---, Appendix (### Links/Changes/Implementation choices/Test plan?, then ### Checks).\nspec.md:\n# <title>\n## Intent\n<why>\n## Done when\n1. <observable-outcome>\n## Out of scope\n- <exclusion>\n\n---\n\n## Appendix\n### Test plan\n<Test: `<path>` each; - Unchanged: <reason>, indented - `<file>` each; CI-installed tools; filters reject `--`>\n### Checks\nCheck 1: `<command>`\nEnd spec.\nTeam rules (run base): `<repo>/.git/adlc-next/runs/<run>/team-rules.md`.",
         "effort": null,
         "gatewayModel": null,
         "model": null,
@@ -276,7 +282,7 @@
       "phaseIntro": "**P1 Plan again:** checking the plan after a new signal.",
       "position": [
         2,
-        2
+        3
       ],
       "questions": null,
       "run": "<run>",
@@ -293,12 +299,124 @@
       "dispatch": null,
       "folder": "<folder>",
       "handle": "<folder>",
+      "instruction": "Show the core's approval request once: post the approval question's text from questions as your reply, as written, and add nothing. If the packet asks a planner question or the settle question instead, relay it and submit the owner's answer with answer, as at the questions step. If the packet has openSpec and an openchamber tool exists, call it with action file.open and openSpec.path as parameters.path; otherwise the plugin opens the spec. Then, if the packet has approvalPrompt, call its tool with its args unchanged. Never reword the question, never draw a page for it and never answer it yourself. This overrides any harness advice to draw a page. An approval that the owner typed before this request was shown, such as an early \"Approve\", approves no plan: show the request and ask again. If the owner approves in chat in any words, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If that id is stale, you cannot identify the plan they approved, or its notices changed, show the current request and ask for approval again. Never show approval ids, digests or nonces to the owner. If the owner stops a prompt, tell them nothing was signed and show the current request again. Never submit approve with answer. If the owner asks for changes, submit change with answer, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet. Commit only the changed ticket.json, spec.md or questions.json paths with `git add -- <paths>` then `git commit -m \"chore(plan): update plan files\" -- <paths>`, and call done for a new approval request. After the owner approves, call done. On uncommitted-changes, follow its commit instructions, then call done again. If you asked the owner a plan question yourself, outside the core's questions, do not record their choice as a decision. Add it to questions.json with its original options, without marks such as (Recommended), and askedByAgent: true. recommended is your own advice. Put their choice in earlierAnswer: one label, or a list of labels with multiple: true. Commit it with the plan files. The core records it as the agent's answer, or asks the owner to confirm it. Every line you write in the chat reaches the owner. Write only what the packet asks you to tell them. End your turn with this line, word for word: Next step: reply `approve` or `change`.",
+      "mayWrite": [
+        ".adlc/changes/<folder>/**"
+      ],
+      "nextStep": "Next step: reply `approve` or `change`.",
+      "ok": true,
+      "position": [
+        3,
+        3
+      ],
+      "questions": [
+        {
+          "id": "approval-c349c7af728e",
+          "options": [
+            "approve",
+            "change"
+          ],
+          "text": "# Export rows\n\n## Intent\nKeep exported rows readable.\n\n## Done when\nRows are exported.\nEmpty input works.\n\n## Behavior choices\n- Rows export as plain text.\n\n## Out of scope\n- Remote storage.\n\nNot shown here: whether the change needs a failing test first, and the Appendix of the full spec, which says how the change is built. This approval does not cover the Appendix.\n\nIf no buttons show, reply `approve` here or say what to change.\n\n[See full spec](<repo>/.adlc/changes/<folder>/spec.md)"
+        }
+      ],
+      "run": "<run>",
+      "sessionTitle": "⏳ P1 Plan · Waiting for your approval · Export rows",
+      "step": "plan-approval",
+      "stepPhase": {
+        "label": "P1 Plan",
+        "name": "Plan",
+        "number": 1
+      },
+      "waitingFor": "owner"
+    },
+    {
+      "awayAnswers": [],
+      "finished": false,
+      "flail": {
+        "count": 0,
+        "limit": 3
+      },
+      "folder": "<folder>",
+      "handle": "<folder>",
+      "handover": null,
+      "notice": "The plan was approved by the owner via adlc-next approve in the terminal (approval-c349c7af728e). Do not ask the owner to approve it again, even when a page or prompt tool call ended without a result.",
+      "ok": true,
+      "position": [
+        3,
+        3
+      ],
+      "run": "<run>",
+      "session": "cli",
+      "sessionTitle": "P1 Plan · Export rows",
+      "startCoreMs": "<ms>",
+      "status": "open",
+      "step": "plan-approval",
+      "stepPhase": {
+        "label": "P1 Plan",
+        "name": "Plan",
+        "number": 1
+      },
+      "timing": {
+        "minimal": {
+          "causes": {},
+          "commands": {},
+          "coreMs": "<ms>",
+          "done": 1,
+          "machineWaitMs": "<ms>",
+          "refused": 0,
+          "wallMs": "<ms>"
+        },
+        "plan": {
+          "causes": {},
+          "commands": {},
+          "coreMs": "<ms>",
+          "done": 1,
+          "machineWaitMs": "<ms>",
+          "refused": 0,
+          "wallMs": "<ms>"
+        },
+        "plan-approval": {
+          "causes": {},
+          "commands": {},
+          "coreMs": "<ms>",
+          "done": 0,
+          "machineWaitMs": "<ms>",
+          "refused": 0,
+          "wallMs": "<ms>"
+        }
+      },
+      "usage": {
+        "core": {
+          "byStep": {},
+          "run": {
+            "calls": 0,
+            "complete": true,
+            "costUsd": 0.0,
+            "tokens_in": 0,
+            "tokens_out": 0
+          }
+        },
+        "costText": "$0.00+",
+        "costUsd": {
+          "complete": false,
+          "value": 0.0
+        },
+        "harness": {
+          "status": "not-recorded"
+        }
+      },
+      "waitingFor": "agent"
+    },
+    {
+      "dispatch": null,
+      "folder": "<folder>",
+      "handle": "<folder>",
       "instruction": "Tell the owner the run is finished.",
       "mayWrite": [],
       "ok": true,
       "position": [
-        2,
-        2
+        3,
+        3
       ],
       "questions": null,
       "run": "<run>",
@@ -335,6 +453,7 @@
     ],
     "reviewers": [
       "correctness",
+      "security",
       "tests"
     ],
     "signals": [
@@ -349,7 +468,8 @@
     "startJudge": "harness",
     "steps": [
       "minimal",
-      "plan"
+      "plan",
+      "plan-approval"
     ]
   },
   "statements": [
@@ -445,6 +565,40 @@
     },
     {
       "evidence": [
+        {
+          "digest": "<hex>",
+          "name": "approved-plan"
+        },
+        {
+          "digest": "<hex>",
+          "name": "approved-checks"
+        },
+        {
+          "digest": "adlc.approval/3",
+          "name": "approval-schema"
+        }
+      ],
+      "missingCapabilities": [],
+      "previous": "<hex>",
+      "result": "pass",
+      "reviewers": [],
+      "signals": [
+        "behavior-change"
+      ],
+      "step": "plan-approval",
+      "ticket": "<run>",
+      "time": "<time>",
+      "tool": {
+        "policy": null,
+        "version": "0.1.0-alpha.6"
+      }
+    },
+    {
+      "evidence": [
+        {
+          "digest": "<hex>",
+          "name": "run-size"
+        },
         {
           "digest": "<hex>",
           "name": "pack:accessibility"
