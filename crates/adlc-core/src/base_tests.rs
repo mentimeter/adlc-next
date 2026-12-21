@@ -667,11 +667,25 @@ pub(crate) fn adopt(repo: &Repo, run_dir: &Path) -> Option<String> {
     start_notice(&run)
 }
 
+/// The start notice for a base test run of the run base's tree that did not pass. It names
+/// the source of the evidence (doctor on this machine, and the commit it ran on) and its
+/// scope (the whole test command, or only the command for a change to the `--scope` paths).
 fn start_notice(run: &BaseRun) -> Option<String> {
     let intro = format!(
-        "A base test run on this machine (`adlc-next doctor {FLAG}`, {}) ran `{}` on this run's base",
+        "A base test run on this machine (`adlc-next doctor {FLAG}` on {}, {}) ran `{}` on the tree of this run's base",
+        run.short_commit(),
         took(run.seconds),
         run.command
+    );
+    // A run of one scope says nothing about the tests outside it.
+    let scope = run.paths.as_ref().map_or_else(
+        || " It ran the whole test command, as build runs it when no scope applies.".to_string(),
+        |paths| {
+            format!(
+                " It ran only the test command for a change to {}, so it does not show whether other tests fail on this base.",
+                backticked(paths)
+            )
+        },
     );
     let what = match (run.outcome, run.named_failures()) {
         (Outcome::Passed, _) => return None,
@@ -698,7 +712,7 @@ fn start_notice(run: &BaseRun) -> Option<String> {
         )
     });
     Some(format!(
-        "{intro}, {what}.{cause} Tell the owner now, before build work: build passes only when the whole test command passes, and this run cannot fix tests outside its change. Fixing them on the base branch first, or fixing this machine, saves the run."
+        "{intro}, {what}.{scope}{cause} Tell the owner now, before build work: build passes only when the whole test command passes, and this run cannot fix tests outside its change. Fixing them on the base branch first, or fixing this machine, saves the run."
     ))
 }
 
@@ -1325,7 +1339,10 @@ mod tests {
         assert_eq!(run.failed, Some(vec!["report".to_string()]));
         assert_eq!(run.tests, Some(vec!["outside::fails".to_string()]));
         let head = adlc_evidence::subject(&repo.top, "HEAD", None).unwrap();
-        assert_eq!((run.commit, run.tree), (head.git_commit, head.git_tree));
+        assert_eq!(
+            (run.commit, run.tree),
+            (head.git_commit.clone(), head.git_tree.clone())
+        );
 
         // A second run names how long the last one took, before it starts.
         let again = doctor_lines(&repo, Duration::from_secs(60));
@@ -1342,6 +1359,14 @@ mod tests {
             notice.contains("test targets `report` already failed, in tests `outside::fails`"),
             "{notice}"
         );
+        // The notice names its source, the commit it ran on, and that it was a whole run.
+        let short = &head.git_commit[..12];
+        assert!(
+            notice.contains(&format!("(`adlc-next doctor {FLAG}` on {short}, ")),
+            "{notice}"
+        );
+        assert!(notice.contains("It ran the whole test command"), "{notice}");
+        assert!(!notice.contains("It ran only"), "{notice}");
         assert_eq!(
             for_run(&run_dir).unwrap().failed,
             Some(vec!["report".into()])
@@ -1572,6 +1597,22 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(repo.top.join("runs.txt")).unwrap(),
             "test -p a --no-fail-fast\n"
+        );
+        // A run from this base hears that the evidence covers only that scope.
+        let run_dir = crate::testutil::temp_dir("base-tests-scoped-fail-run");
+        adlc_packs::changes::record_base(&repo.top, &run_dir).unwrap();
+        let notice = adopt(&repo, &run_dir).unwrap();
+        assert!(
+            notice.contains("test targets `-p a --test report` already failed"),
+            "{notice}"
+        );
+        assert!(
+            notice.contains("It ran only the test command for a change to `crates/a/x.rs`, `crates/b/y.rs`, so it does not show whether other tests fail on this base."),
+            "{notice}"
+        );
+        assert!(
+            !notice.contains("It ran the whole test command"),
+            "{notice}"
         );
         let lines = doctor_scope_lines(&repo, &["a`b"], Duration::from_secs(60));
         assert!(
