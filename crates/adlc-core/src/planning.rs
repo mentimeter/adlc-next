@@ -836,6 +836,12 @@ fn check_with_ticket_write(
     // A config that cannot be read is refused where the test command runs; this rule only skips it.
     let mut extra_problems = repeated_test_checks(ctx.top, ctx.folder).unwrap_or_default();
     extra_problems.extend(unknown_measure_practices(ctx));
+    extra_problems.extend(crate::practice_records::problems(
+        ctx.top,
+        ctx.folder,
+        ctx.state_dir,
+        crate::practice_records::Need::Whole,
+    ));
     if approved_digest.is_none() {
         extra_problems.extend(crate::issue_done_when::check_plan(
             ctx.top,
@@ -1061,7 +1067,9 @@ fn refusal_text(problems: &[adlc_ticket::Problem]) -> (String, String) {
 }
 
 /// A `Check N: measure: <pack>/<practice>` line must name a practice of an active external pack
-/// of the run base (contract §4, "Measurement checks").
+/// of the run base, with a `measure` section, whose signal this run has (contract §4,
+/// "Measurement checks"). A practice with a `plan` section also needs a record for the outcome,
+/// which the practice records check.
 fn unknown_measure_practices(ctx: &CheckCtx) -> Vec<adlc_ticket::Problem> {
     let Some(spec) = std::fs::read_to_string(
         ctx.top
@@ -1077,30 +1085,76 @@ fn unknown_measure_practices(ctx: &CheckCtx) -> Vec<adlc_ticket::Problem> {
     }
     let base = crate::signals::recorded_run_base(ctx.top, ctx.state_dir, None).unwrap_or(None);
     let declared = crate::signals::practices::declared(ctx.top, base.as_deref());
-    measures
-        .into_iter()
-        .filter(|check| !declared.contains(&check.target()))
-        .map(|check| {
+    let measured =
+        crate::signals::practices::measured(ctx.top, base.as_deref()).unwrap_or_default();
+    // A table without a `signals` step records no signals, so nothing says which practice the
+    // run raises.
+    let raised: Option<Vec<String>> =
+        crate::signals::load(ctx.state_dir)
+            .ok()
+            .flatten()
+            .map(|run| {
+                run.signals
+                    .practices()
+                    .map(|signal| signal.id.clone())
+                    .collect()
+            });
+    let mut problems = Vec::new();
+    for check in measures {
+        let name = check.target();
+        let problem = |message: String, next: String| adlc_ticket::Problem {
+            file: "spec.md",
+            line: Some(check.line),
+            message,
+            next,
+        };
+        let other = format!(
+            "Name a practice of an active pack in Check {0}: measure: <pack>/<practice>, or give outcome {0} a command check, then call done.",
+            check.number
+        );
+        if !declared.contains(&name) {
             let known = if declared.is_empty() {
                 "The run base's packs declare no practice.".to_owned()
             } else {
                 format!("The run base's packs declare: {}.", declared.join(", "))
             };
-            adlc_ticket::Problem {
-                file: "spec.md",
-                line: Some(check.line),
-                message: format!(
-                    "Check {} names the practice `{}`, which no active external pack of the run base declares. {known}",
-                    check.number,
-                    check.target()
-                ),
-                next: format!(
-                    "Name a practice of an active pack in Check {0}: measure: <pack>/<practice>, or give outcome {0} a command check, then call done.",
+            problems.push(problem(
+                format!(
+                    "Check {} names the practice `{name}`, which no active external pack of the run base declares. {known}",
                     check.number
                 ),
+                other,
+            ));
+        } else if let Some(practice) = measured
+            .iter()
+            .find(|m| m.pack == check.pack && m.practice == check.practice)
+        {
+            if raised
+                .as_ref()
+                .is_some_and(|raised| !raised.contains(&practice.signal))
+            {
+                problems.push(problem(
+                    format!(
+                        "Check {} names the practice `{name}`, whose signal `{}` this run does not have, so the run never measures it.",
+                        check.number, practice.signal
+                    ),
+                    format!(
+                        "Name a practice that the run raises in Check {0}: measure: <pack>/<practice>, change the plan so that the practice applies, or give outcome {0} a command check, then call done.",
+                        check.number
+                    ),
+                ));
             }
-        })
-        .collect()
+        } else {
+            problems.push(problem(
+                format!(
+                    "Check {} names the practice `{name}`, which has no `measure` section, so nothing measures it.",
+                    check.number
+                ),
+                other,
+            ));
+        }
+    }
+    problems
 }
 
 fn repeated_test_checks(
@@ -1317,6 +1371,18 @@ pub(crate) fn checked_plan(
 ) -> Result<plan::Plan, crate::refusal::Refusal> {
     let folder = crate::state::folder_at(top, run);
     let plan = plan::check_plan(top, run, &folder, &Lookup::from_env(top)).map_err(problems)?;
+    if let Ok(repo) = crate::git::discover(top) {
+        let state_dir = crate::state::run_dir(&repo.common_dir, run);
+        let found = crate::practice_records::problems(
+            top,
+            &folder,
+            &state_dir,
+            crate::practice_records::Need::WhatExists,
+        );
+        if !found.is_empty() {
+            return Err(problems(found));
+        }
+    }
     let has_outside = plan
         .spec
         .section(adlc_ticket::spec::Section::OutsideStates)

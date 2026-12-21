@@ -78,6 +78,7 @@ fn rules_of(packs: &[adlc_packs::external::External]) -> Vec<practice::Rule> {
                 changed_lines: item.when.changed_lines.clone(),
                 signals: item.when.signals.clone(),
                 measure: item.measure.is_some(),
+                plan: item.plan.is_some(),
                 criterion: item
                     .when
                     .judge_text

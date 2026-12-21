@@ -1426,7 +1426,7 @@ pub(crate) fn run_rule_packs(
 }
 
 /// The rule packs of the config at `base`. The working tree never changes them.
-fn rule_packs_at(
+pub(crate) fn rule_packs_at(
     top: &Path,
     base: Option<&str>,
 ) -> Result<adlc_packs::rule_packs::Choice, Refusal> {
@@ -1931,10 +1931,12 @@ fn run_fields(run: &RunSignals, st: &RunState, baseline: Option<&Value>) -> Valu
             "skipReason": if tests { Value::Null } else if run.derived.size == "light" { json!("light change") } else { json!("No behavior-change signal") }
         }
     });
-    // The ticket schema has no `measure` flag. The core reads it from the pack at the run base.
+    // The ticket schema has no `measure` or `plan` flag. The core reads them from the pack at the
+    // run base.
     for signal in fields["signals"].as_array_mut().into_iter().flatten() {
         if let Some(signal) = signal.as_object_mut() {
             signal.remove("measure");
+            signal.remove("plan");
         }
     }
     if run.judge.as_deref() == Some(UNAVAILABLE_JUDGE) {
@@ -2748,7 +2750,7 @@ pub fn after(
     } else {
         Added::default()
     };
-    after_with_eval(repo, st, table, step, last, added, None)
+    after_with_eval(repo, st, table, step, last, added, None).map(|_| ())
 }
 
 pub(crate) fn judges_after(step: &str, last: bool) -> bool {
@@ -2968,19 +2970,7 @@ pub(crate) fn round_steps(
     table_has: impl Fn(&str) -> bool,
     keep: impl Fn(&str) -> bool,
 ) -> Vec<String> {
-    adlc_signals::steps::ORDER
-        .iter()
-        .chain(adlc_signals::steps::TAIL)
-        .filter(|id| {
-            keep(id)
-                && table_has(id)
-                && (**id == "build"
-                    || (held.iter().any(|step| step == *id)
-                        && (adlc_signals::steps::repeatable(id)
-                            || adlc_signals::steps::TAIL.contains(id))))
-        })
-        .map(|id| (*id).to_owned())
-        .collect()
+    adlc_signals::steps::round(held, table_has, keep)
 }
 
 fn schedule_round(
@@ -3852,14 +3842,14 @@ pub(crate) fn after_with_eval(
     last: bool,
     added: Added,
     mode: Option<&crate::eval::EvalMode>,
-) -> Result<(), Refusal> {
+) -> Result<Option<String>, Refusal> {
     let Added {
         signals: mut added,
         practices: mut practice_added,
     } = added;
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let Some(mut run) = load_for_table(&dir, table)? else {
-        return Ok(());
+        return Ok(None);
     };
     if table.signal_driven() {
         run = verified(&repo.top, &dir, st, &table.ids())?;
@@ -4196,6 +4186,11 @@ pub(crate) fn after_with_eval(
             .steps
             .insert(st.open + 1, "plan-approval".into());
     }
+    let amendment = if matches!(step, "plan" | "questions" | "plan-approval") {
+        None
+    } else {
+        late_practice_amendment(repo, st, table, &mut run, &earlier_practices)?
+    };
     run.derived.not_run = derived.not_run;
     run.derived.reviewers = derived.reviewers;
     if adlc_signals::steps::size_rank(&derived.size)
@@ -4411,13 +4406,95 @@ pub(crate) fn after_with_eval(
         st.minimal_head_advanced = true;
     }
     save(&dir, &run, st)?;
+    if amendment.is_some() {
+        crate::dispatch_state::clear_at_open(&dir, st.open + 1).map_err(failure)?;
+        st.questions.clear();
+        st.waiting_for = state::WaitingFor::Agent;
+    }
     let planning = ["plan", "questions"].contains(&step)
         && run
             .derived
             .steps
             .get(st.open + 1)
             .is_some_and(|next| ["questions", "plan-approval"].contains(&next.as_str()));
-    missing(repo, st, &run, planning, mode)
+    missing(repo, st, &run, planning, mode)?;
+    Ok(amendment)
+}
+
+/// A practice with a `plan` section whose signal arrives after a passing plan approval, and
+/// whose section the approved spec lacks, reopens planning (contract §5, "A late practice").
+/// The schedule after the open step becomes `plan-approval`, then `build` and each later check
+/// that the run held, then the tail. Returns the change request for the planner. A retroactive
+/// run never reopens planning: its plan already sees the whole diff.
+fn late_practice_amendment(
+    repo: &Repo,
+    st: &RunState,
+    table: &StepTable,
+    run: &mut RunSignals,
+    earlier: &[String],
+) -> Result<Option<String>, Refusal> {
+    if st.retroactive.is_some()
+        || table.index_of("plan-approval").is_none()
+        || !run
+            .derived
+            .steps
+            .iter()
+            .take(st.open + 1)
+            .any(|id| id == "plan-approval")
+    {
+        return Ok(None);
+    }
+    let Some(approval) = latest_approval(repo, st)? else {
+        return Ok(None);
+    };
+    let late: Vec<&adlc_signals::PracticeSignal> = run
+        .signals
+        .practices()
+        .filter(|signal| {
+            signal.plan
+                && !earlier.contains(&signal.id)
+                && !approval.predicate.signals.contains(&signal.id)
+        })
+        .collect();
+    if late.is_empty() {
+        return Ok(None);
+    }
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let base = recorded_run_base(&repo.top, &dir, st.signal_base.as_ref())?;
+    let covered = crate::planning::covered_plan(&repo.top, &st.run)?;
+    let mut lines = Vec::new();
+    for planned in crate::practice_records::planned(&repo.top, base.as_deref())? {
+        let Some(signal) = late.iter().find(|signal| signal.id == planned.signal) else {
+            continue;
+        };
+        if covered
+            .practices
+            .iter()
+            .any(|(heading, _)| heading.eq_ignore_ascii_case(&planned.plan.heading))
+        {
+            continue;
+        }
+        lines.push(format!(
+            "- `{}`: section `## {}`, actions {}. Raised by: {}",
+            planned.id,
+            planned.plan.heading,
+            planned.plan.actions.join(", "),
+            signal.reason.trim()
+        ));
+    }
+    if lines.is_empty() {
+        return Ok(None);
+    }
+    let Some(steps) = adlc_signals::steps::after_late_practice(&run.derived.steps, st.open, |id| {
+        table.index_of(id).is_some()
+    }) else {
+        return Ok(None);
+    };
+    run.derived.steps = steps;
+    Ok(Some(format!(
+        "The build raised the signal of a practice with a plan section, and the approved plan has no section for it. Add its section to spec.md and its entry to practices.json, as the practice brief says. Change nothing else that the owner approved.\n{}",
+        lines.join("\n")
+    )))
 }
 
 /// Lock a bounded ticket only after planning files are clean and planning can advance.

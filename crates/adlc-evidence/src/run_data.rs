@@ -50,6 +50,7 @@ pub fn listed(file: &str) -> bool {
     const NAMES: &[&str] = &[
         "ticket.json",
         "spec.md",
+        "practices.json",
         "questions.json",
         RUN_RECORD,
         "mutation.json",
@@ -99,7 +100,7 @@ pub fn listed(file: &str) -> bool {
 
 /// The run files that stay on the branch after a finish. The finish folds every other listed
 /// file into the run record and deletes it (contract §7.2, "Folded run files").
-pub const KEPT: &[&str] = &["ticket.json", "spec.md", RUN_RECORD];
+pub const KEPT: &[&str] = &["ticket.json", "spec.md", "practices.json", RUN_RECORD];
 
 /// The key of the run record that holds the folded run files, by file name.
 pub const FOLDED_KEY: &str = "runFiles";
@@ -430,6 +431,7 @@ mod tests {
         for name in [
             "ticket.json",
             "spec.md",
+            "practices.json",
             "questions.json",
             "run-record.json",
             "mutation.json",

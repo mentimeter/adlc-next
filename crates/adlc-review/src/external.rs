@@ -160,19 +160,50 @@ pub fn read_folder(
 /// Read and check each unread external pack from `base`. A pack that fails a check is
 /// refused as a whole, with the reason.
 pub fn load(top: &Path, base: &str, packs: &mut [External]) -> Result<()> {
-    for pack in packs.iter_mut() {
-        if pack.state != Loaded::Unread {
+    for index in 0..packs.len() {
+        if packs[index].state != Loaded::Unread {
             continue;
         }
-        pack.state = match read_folder(top, base, &pack.config.path)? {
+        let state = match read_folder(top, base, &packs[index].config.path)? {
             Err(reason) => Loaded::Refused(reason),
-            Ok(files) => match external::validate(&pack.config, &files) {
-                Ok(read) => Loaded::Active(read),
+            Ok(files) => match external::validate(&packs[index].config, &files) {
+                Ok(read) => match heading_clash(&packs[..index], &read) {
+                    Some(reason) => Loaded::Refused(reason),
+                    None => Loaded::Active(read),
+                },
                 Err(reason) => Loaded::Refused(reason),
             },
         };
+        packs[index].state = state;
     }
     Ok(())
+}
+
+/// The reason to refuse `pack` when a practice of it has the `plan.heading` of a practice of an
+/// earlier active pack (contract §11.2, "The `plan` section"). Headings compare with ASCII
+/// letters folded to lower case.
+fn heading_clash(earlier: &[External], pack: &external::ExternalPack) -> Option<String> {
+    for practice in &pack.practices {
+        let Some(plan) = &practice.plan else { continue };
+        for other in earlier {
+            let Loaded::Active(first) = &other.state else {
+                continue;
+            };
+            for item in &first.practices {
+                if item
+                    .plan
+                    .as_ref()
+                    .is_some_and(|p| p.heading.eq_ignore_ascii_case(&plan.heading))
+                {
+                    return Some(format!(
+                        "Practice `{}` has the plan heading `{}`, which practice `{}/{}` already uses. Choose another heading.",
+                        practice.id, plan.heading, first.id, item.id
+                    ));
+                }
+            }
+        }
+    }
+    None
 }
 
 /// The external packs of the config at `base`, read and checked from `base`. They include

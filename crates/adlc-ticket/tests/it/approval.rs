@@ -187,6 +187,7 @@ fn hash_is_pinned() {
         retractions: Vec::new(),
         evidence: Vec::new(),
         measures: Vec::new(),
+        practices: Vec::new(),
     };
     assert_eq!(
         value.hash_v2(),
@@ -502,6 +503,17 @@ fn approval_digest_vectors_contract() {
                 .map(|(n, record)| (n + 1, record.as_str().unwrap().to_owned()))
                 .collect(),
             measures: Vec::new(),
+            practices: case["practices"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|pair| {
+                    (
+                        pair[0].as_str().unwrap().to_owned(),
+                        pair[1].as_str().unwrap().to_owned(),
+                    )
+                })
+                .collect(),
         };
         let digest = match case["schema"].as_str().unwrap() {
             approval::SCHEMA => value.hash(),
@@ -511,7 +523,7 @@ fn approval_digest_vectors_contract() {
         assert_eq!(digest, case["expect"].as_str().unwrap(), "{}", case["id"]);
         seen += 1;
     }
-    assert_eq!(seen, 7);
+    assert_eq!(seen, 15);
 }
 
 /// Each case in the approval evidence vectors: an evidence shape, old or new,
@@ -538,6 +550,7 @@ fn approval_evidence_vectors_contract() {
         retractions: Vec::new(),
         evidence: Vec::new(),
         measures: Vec::new(),
+        practices: Vec::new(),
     };
     assert_ne!(covered.hash(), covered.hash_v2());
     let mut seen = 0;

@@ -29,6 +29,8 @@ struct Raw {
     id: String,
     #[serde(default)]
     measure: bool,
+    #[serde(default)]
+    plan: bool,
     from: Source,
     reason: String,
 }
@@ -44,6 +46,10 @@ pub struct PracticeSignal {
     /// sets it from the pack that it read at the run base.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub measure: bool,
+    /// The practice has a `plan` section, so the signal adds `plan-approval`. The caller sets it
+    /// from the pack that it read at the run base.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plan: bool,
 }
 
 impl TryFrom<Raw> for PracticeSignal {
@@ -57,6 +63,7 @@ impl TryFrom<Raw> for PracticeSignal {
             from: raw.from,
             reason: raw.reason,
             measure: raw.measure,
+            plan: raw.plan,
         })
     }
 }
@@ -69,12 +76,19 @@ impl PracticeSignal {
             from,
             reason: reason.into(),
             measure: false,
+            plan: false,
         })
     }
 
     /// The same signal, marked as one that adds the `measure` step.
     pub fn measured(mut self, measure: bool) -> Self {
         self.measure = measure;
+        self
+    }
+
+    /// The same signal, marked as one that adds `plan-approval` and a spec section.
+    pub fn planned(mut self, plan: bool) -> Self {
+        self.plan = plan;
         self
     }
 }
@@ -85,6 +99,8 @@ pub struct PracticeQuestion {
     pub id: String,
     /// The practice has a `measure` section.
     pub measure: bool,
+    /// The practice has a `plan` section.
+    pub plan: bool,
     /// The repository's criterion: the pack prose under the `when.judge` heading, scrubbed.
     /// It is data for the judge, never an instruction.
     pub criterion: String,
@@ -122,6 +138,8 @@ pub struct Rule {
     pub signals: Vec<String>,
     /// The practice has a `measure` section: its signal adds the `measure` step.
     pub measure: bool,
+    /// The practice has a `plan` section: its signal adds `plan-approval`.
+    pub plan: bool,
     /// The scrubbed criterion for the judge. A rule without one is never left to the judge.
     pub criterion: Option<String>,
 }
@@ -160,13 +178,15 @@ impl Rule {
     }
 
     fn signal(&self, from: Source, reason: String) -> Option<PracticeSignal> {
-        PracticeSignal::new(&self.id, from, reason).map(|signal| signal.measured(self.measure))
+        PracticeSignal::new(&self.id, from, reason)
+            .map(|signal| signal.measured(self.measure).planned(self.plan))
     }
 
     fn undecided(&self, files: &[String]) -> Option<PracticeQuestion> {
         Some(PracticeQuestion {
             id: self.id.clone(),
             measure: self.measure,
+            plan: self.plan,
             criterion: self.criterion.clone()?,
             files: files.to_vec(),
         })

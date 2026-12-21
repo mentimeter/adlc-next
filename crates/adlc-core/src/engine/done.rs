@@ -1756,7 +1756,7 @@ impl Engine {
                     crate::statements::require_clean_under_with(repo, open.id, prefix, commit_next)
                         .is_ok()
                 });
-                timing::phase("signals", || {
+                let late_practice = timing::phase("signals", || {
                     crate::signals::after_with_eval(
                         repo,
                         st,
@@ -1989,6 +1989,15 @@ impl Engine {
                     )?;
                 }
                 st.open += 1;
+                if let Some(request) = late_practice {
+                    // The plan approval is open again. The planner gets the late practice as the
+                    // owner's change request, as after `revise plan` (contract §5, "A late
+                    // practice").
+                    self.packet(st, repo)?;
+                    let covered = crate::planning::covered_plan(&repo.top, &st.run)?;
+                    crate::away::record_plan_change(&dir, &covered, st, request)
+                        .map_err(|e| state_io(&dir, &e))?;
+                }
                 if open.id == "mutation" {
                     st.pending_mutation_skip = None;
                 }

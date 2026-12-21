@@ -302,7 +302,7 @@ A spec is Markdown prose with no ids in it. A `---` line splits it into two part
 
 - **Above the line:** what the change does, for anyone who uses it. A product manager or a designer reads this part,
   approves it and trusts the rest. It uses plain words. It has no paths, code or commands. The exceptions are test
-  paths in `Changed tests` and `Outside states`.
+  paths in `Changed tests` and `Outside states`, and the targets and paths in the table of a practice section.
 - **Below the line:** the Appendix, for engineers. It says how the change is built and how it is checked.
 
 | Heading | Content | Covered by the approval |
@@ -315,6 +315,7 @@ A spec is Markdown prose with no ids in it. A `---` line splits it into two part
 | `## Known gaps` | Required only for a retroactive run. What the intent asks for, the commits lack, and nobody builds in this run. `None.` is valid | **Yes** |
 | `## Changed tests` | Optional. One ``- `<test file>`: <why it changes>`` line per changed or removed existing test file, with optional indented list items | **Yes** |
 | `## Outside states` | Optional. One line per state of an outside dependency that the changed code can reach | **Yes** |
+| `## <heading>` | Optional. One section for each practice of an external pack that has a `plan` section and whose signal the run has. It holds the practice's records as one table (see [Practice sections](#practice-sections)). The heading comes from the pack | **Yes** |
 | `---` | A line with only `---`, with a blank line above it | — |
 | `## Appendix` | The parts below, in this order | No |
 | `### Links` | Optional. One line per listed link, with its status (see Linked material in §7.2) | No |
@@ -502,6 +503,8 @@ The core refuses a check that has:
 - Only blank lines may sit between the `---` line and `## Appendix`.
 - The core reads `Check N:` lines only under `### Checks`. See [Check lines](#check-lines).
 - A heading or a `---` line inside a code fence is prose.
+- A `##` heading after the built-in sections and before the `---` line starts a practice section. The parser reads it
+  as one, whatever its name. The core then checks the name (see [Practice sections](#practice-sections)).
 - The core refuses any other shape. The refusal names the fix.
 - The core also refuses the older shape, with `## Behavior` and no `---` line.
 
@@ -586,6 +589,9 @@ scenarios that a model answers. No command of the spec proves it.
   has two checks, and is refused.
 - `plan`, `questions` and `plan-approval` refuse a measurement check whose pack is not an active external pack of the
   run base, or whose practice that pack does not declare. The refusal lists the practices that the base declares.
+  The same steps refuse a check whose practice has no `measure` section, and a check whose practice signal the run does
+  not have, because the run would never measure it. When the practice has a `plan` section, outcome N needs a record
+  in `practices.json` that names it (§11.2, "The `plan` section").
 - A measurement check counts as a check that runs, for the `behavior-change` rule of evidence checks: a spec whose
   checks are all measurement checks is not refused for that rule.
 - No step of the spec runs a measurement check. `build` and the related preflight read only the command checks.
@@ -734,10 +740,13 @@ An approval covers:
 - each evidence check of the Appendix, with its outcome number and its record (see
   [Evidence checks](#evidence-checks));
 - each measurement check of the Appendix, with its outcome number and its `<pack>/<practice>` (see
-  [Measurement checks](#measurement-checks)).
+  [Measurement checks](#measurement-checks));
+- each practice section, with its heading and its text (see [Practice sections](#practice-sections)).
 
-Only a non-empty `retractions` list adds its part to the digest, and so does only a spec with measurement checks. Other
-approval digests stay unchanged. A change to a
+Only a non-empty `retractions` list adds its part to the digest, and so does only a spec with measurement checks, and
+only a spec with practice sections. The part of the practice sections holds the number of sections, then each section's
+heading and canonical text, in the order of the spec. Other approval digests stay unchanged. The digest schema stays
+`adlc.approval/3`. A change to a
 retraction after approval voids the approval.
 
 Only a spec with evidence checks adds their part to the digest. The approval request lists them under
@@ -997,6 +1006,139 @@ both line forms below and the allowed `Test:` paths. This includes briefs for qu
 - Omit the section when the changed code reaches no outside dependency, even if the signal was raised.
 - At `plan`, each `Test:` path must match a language pack's `testFiles` or `test.dataFiles` globs and use `/` separators.
 - A present section requires plan approval. A spec without it keeps its approval digest.
+
+#### Practice sections
+
+A practice of an external pack can have a `plan` section (§11.2, "The `plan` section"). A run that has the practice's
+signal then needs a plan approval, one section of the spec for the practice, and one list of **records** that the
+planner writes. A record is one planned item of the practice: it creates, reuses, updates or deletes one target. A
+**target** is a name that the repository's measurement command understands. The core treats it as an opaque string.
+
+**The records file.** The planner writes `.adlc/changes/<folder>/practices.json` next to `spec.md`:
+
+```json
+{ "schema": "adlc.practices/1",
+  "practices": [{
+    "id": "agent-quality/behaviour",
+    "records": [
+      { "id": "E1", "outcome": 2, "action": "create", "target": "scenario:missing-presentation",
+        "path": "evals/agent/scenarios/core/chat/missing-presentation.ts",
+        "expect": "Says that the presentation cannot be found. Invents no content." },
+      { "id": "E2", "outcome": 1, "action": "reuse", "target": "batch:core" }
+    ] }] }
+```
+
+- The file has the keys `schema` and `practices`, and no other. Each entry of `practices` has `id` and `records`, and no
+  other key. `id` is `<pack id>/<practice id>`.
+- The file names each practice once. A practice that the file names must have a `plan` section in the packs of the run
+  base, and the run must have its signal. Else the core refuses the file.
+- A run whose signals include no practice that has a `plan` section has no `practices.json`. The core refuses one.
+- The file is a plan file, like `spec.md`. The patch id does not include it (§9.2), and it stays on the branch after
+  the finish (§7.2, "Folded run files"). So `practices.json` is in `listed` and in `KEPT` in
+  [`run_data.rs`](../crates/adlc-evidence/src/run_data.rs). Only the planner writes it.
+- JSON that repeats a key in one object is refused.
+
+A record has these fields:
+
+| Field | Rule |
+|---|---|
+| `id` | Required. 1 to 16 characters of `A-Z`, `a-z`, `0-9` and `-`. Unique in the practice. |
+| `outcome` | Required. A JSON integer from 1 up to the number of outcomes of `## Done when`. The core writes it in decimal. |
+| `action` | Required. One of the practice's `plan.actions`. |
+| `target` | Required. 1 to 128 characters, with no space, no control character, no backtick and no `|`. Unique in the practice. |
+| `path` | Required for `create`, `update` and `delete` when the practice has `files`. It is a path from the repository root, 1 to 200 characters with `/` separators, no `..` part, and the character rules of `target`. It matches a glob of `files.paths`. It is not allowed for another action, or when the practice has no `files`. |
+| `expect` | Required for `create` and `update`. Allowed for an action that is not `reuse` or `delete`. |
+| `reason` | Required for each action in `plan.reasonFor`. Allowed for any action. |
+
+- `expect` and `reason` are 1 to 300 characters on one line. They have no control character, no space at either end
+  and, in `expect`, no `Reason:`. The planner brief asks for one or two sentences that a reader who is not an expert
+  can follow. The core cannot check that.
+- A practice has 1 to 64 records. The words of all `expect` and `reason` texts of a practice are at most 1500. An
+  unknown field refuses the file.
+
+**The section.** The heading of the practice section is `## <plan.heading>`. The section sits after the built-in
+sections, before the `---` line. Several practice sections follow the order of the practices in the packs of the run
+base: the config that holds the pack, root config first and nested configs by path, then the order of the
+`packs.external` entries, then the order of the practices in the pack file.
+
+The section is the rendering of the records, and nothing else: one table, with no text before or after it.
+
+| Id | Outcome | Action | Target | File | Expectation or reason |
+|---|---|---|---|---|---|
+| E1 | 2 | create | `scenario:missing-presentation` | `evals/agent/scenarios/core/chat/missing-presentation.ts` | Says that the presentation cannot be found. Invents no content. |
+| E2 | 1 | reuse | `batch:core` | | |
+
+- The `File` column is there when the practice has `files`, and only then.
+- The core writes one row for each record, in the order of the file. A cell holds the field as written. `Target` and
+  `File` are in backticks. An empty field gives an empty cell.
+- The last cell is `expect`; then, when the record has a `reason`, `Reason: ` and the reason. Between the two parts is
+  one space, and with no `expect` the cell starts with `Reason: `. So no two records give the same cell.
+- Only the last cell is a text cell. The core writes `\\` for each backslash and `\|` for each `|` in it.
+- A line ends with `\n`. The core compares the section with the rendering after the canonical clean-up that the
+  approval uses (the same as for the other sections).
+- The rendering shows every field of every record. So the covered text of the section is the records.
+
+The table holds targets and paths, which the part above the line does not hold in prose. That is the exception for
+practice sections, next to `Changed tests` and `Outside states`. The readability and length rules skip tables, so they
+do not count it. The cap of 1500 words on the `expect` and `reason` texts of a practice replaces them for the table.
+The core still refuses hidden characters in it (§4, "Hidden characters above the line").
+
+**What the core refuses.** At `plan`, `questions` and `plan-approval`, the core refuses the step when:
+
+- the run has the signal of a practice that has `plan`, and the file has no entry for the practice;
+- a field breaks a rule of the table above, or the file is not valid JSON of this shape. The refusal names the
+  practice, the record and the field;
+- the spec has no section with the practice's heading, or has a section whose heading no active practice declares, or
+  has two sections with one heading. The refusal for an unknown heading lists the headings that the run expects. A
+  step that reads the spec later refuses a section that no active practice declares too, so such a spec is not a
+  covered plan. A gate that does not know practice sections refuses such a spec as a spec of an unknown shape;
+- a section is not exactly the rendering of its records. The refusal shows the expected text;
+- an outcome has the check `measure: <pack>/<practice>` and no record of that practice names that outcome. A practice
+  that has no `plan` section has no records, so this rule does not apply to it.
+
+**At the moment of use.** The covered text is the section, not the file. So every step that reads the records renders
+them again and compares the rendering with the section of the spec at that moment. A step that reads the approved plan
+refuses a records file that does not parse, an entry that no longer renders to its section and a section that no active
+practice declares. The `measure` step makes the whole check before it takes its targets from the records. The next
+action says to restore the file, or to ask the planner for a plan change. Changing a record needs a change of the
+section, so a record change after approval asks the owner again.
+
+The only check that a step after `plan-approval` skips is the one for a practice entry or a section that the plan lacks.
+A practice whose signal arrives after the approval lacks both until the owner approves the amendment (§5, "A late
+practice"). The gate re-renders `practices.json` at the certified commit, and refuses when the rendering differs from
+the practice sections of `spec.md` at that commit.
+
+**What the approval shows and covers.** The approval request shows each practice section as it is, with the other covered
+sections. Its notices show a `Raised by` block: for each practice section, the reason of the practice's signal, which
+names the changed or planned path, or the changed line, that raised it. The block is not covered. The approval covers
+each section (see "What the approval covers").
+
+**The planner brief.** The brief of a run that has the signal names a file in the run's state folder,
+`practices-brief.md`. The core writes it. It gives the practice's heading, its actions and `reasonFor`, the rules of the
+records, and the rendering above. The planner prose of the pack reaches the planner in the team rules file, as for any
+pack. The brief line is part of every planner brief of the run: the plan, the questions and the plan revisions.
+
+**The targets of a run.** The measurement of a practice that has `plan` runs the targets that its `measure.targets`
+entries give, and the targets of its records whose action is `create`, `reuse` or `update`. A record cannot remove a
+target that a path gave. A `delete` record and a record with another action add no target. The targets of `create`
+records are the **added targets** of the verdict (§11.2, "Measurement results and verdict"). The targets of the other
+records are not.
+
+The `measure` step stores the canonical text of the records that it used, as evidence named
+`practice-records/<pack id>/<practice id>`. That text is the rendering of the practice's records after the clean-up
+above. The statement of the step holds its SHA-256 digest, and the record of the attempt repeats the digest as
+`recordsDigest`.
+
+**A late practice.** A practice whose diff raises its signal after the plan approval has a rule of its own (§5,
+"A late practice").
+
+**Retroactive and eval runs.** A retroactive run needs records like any planned run. Its plan already sees the whole
+diff, so it never reopens planning for a late practice. An eval run follows the same rules as any run.
+
+The cases are in [`practices.jsonl`](../conformance/vectors/planning/practices.jsonl) (the records, the rendering and
+each refusal), in [`approval-digest.jsonl`](../conformance/vectors/signing/approval-digest.jsonl) (the digest of a spec
+with practice sections, and the digests that stay unchanged) and in
+[`approval.jsonl`](../conformance/vectors/signals/approval.jsonl) (the schedule after a late practice).
 
 #### New test files
 
@@ -1444,7 +1586,8 @@ A person approves the plan of a run once. The approval carries over until the pl
 signal that the run raises after a passing `plan-approval` statement, from the diff, from review, from a trust root or
 from anything else.
 
-- A late signal never reopens `plan-approval`. It still adds its steps and reviewers, such as `second-opinion`,
+- A late signal never reopens `plan-approval`, with one exception: a late practice signal whose practice has a `plan`
+  section (see "A late practice"). It still adds its steps and reviewers, such as `second-opinion`,
   `premortem` and the `security` reviewer, and raises the run's level (§6).
 - Only a plan change asks the person again: the planner changes a covered part of the approved spec or ticket (§4,
   "What the approval covers"). The approval digest then differs, so the old approval no longer covers the plan.
@@ -1465,6 +1608,42 @@ record and the schedule after a late signal. The checks are `approval_vectors_pa
 [`vectors.rs`](../crates/adlc-signals/tests/it/vectors.rs) and
 `a_late_signal_keeps_the_plan_approval_and_run_passes_verify` in
 [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
+
+**A late practice.** The diff can raise the signal of a practice that has a `plan` section (§11.2, "The `plan`
+section") after `plan-approval` has passed. The core judges the diff after `build`, at `minimal` and at the last step,
+so a build, a fixer's change and a feedback round can raise it. The records belong in the approved plan. When the
+approved spec has no section for the practice (§4, "Practice sections"), the signal reopens the plan approval:
+
+- The core logs the signal as a late signal, as above.
+- At the same `done`, the core records a plan change for the planner, as `revise plan` does after a failed measurement
+  (§11.2, "The `measure` step"). The change names each such practice, its heading and its actions, and the reason of
+  its signal. The planner brief names the file that tells the planner how to write the records. The planner adds the
+  sections and the entries of `practices.json`. Two practices that one `done` raises get one plan change.
+- The schedule keeps the steps up to the open step. After them it holds `plan-approval`, then `build` and each later
+  step that the run held and that runs again after a build, then the tail. The run is no longer on the `minimal` path.
+  `premortem` and `test-first` do not run again.
+- The statements that passed before the amendment stay in the chain. `build` and every later step run again on the
+  amended plan, so their new statements replace them for the gate. When the amendment changes only run data, `build`
+  runs again on the same commit and its checks still run.
+- A late signal at the last step, after `measure`, follows the same rule. The run goes back to the plan approval, and
+  `measure` runs again after the new `build`.
+- The owner approves the amended plan. The request shows what changed. No step after `plan-approval` runs before that
+  approval.
+- An amendment with one `reuse` record is valid. The approval still asks.
+- The owner can refuse the amendment with `revise plan` or `stop`. The planner cannot retract a practice signal
+  (§5, "Practice signals"), so a plan that the owner accepts needs the records.
+- A late signal of a practice that has no `plan` section reopens nothing.
+- A run on the `minimal` path has no passing `plan-approval`. A practice signal with a `plan` section that the diff
+  raises after `minimal` follows the rule for a signal that adds `plan-approval` to a run that has none: the run goes
+  back to `plan`, and the owner approves once (§6, "`test-first` after `minimal`").
+- A retroactive run never reopens planning for a late practice: it needs records from its first plan, and its plan
+  already sees the whole diff. An eval run follows the same rules as any other run.
+
+The schedule vectors are the `latePractices` lines of
+[`approval.jsonl`](../conformance/vectors/signals/approval.jsonl). The engine tests are
+`a_practice_that_the_build_raises_reopens_the_plan_approval_for_its_records` and
+`a_practice_with_a_plan_section_that_a_minimal_run_raises_late_takes_the_run_to_plan` in
+[`signals.rs`](../crates/adlc-core/tests/it/signals.rs).
 
 #### Practice signals
 
@@ -1494,12 +1673,14 @@ the pack from the run base only:
   left out. The core records the left-out practice and its reason as `harness judge: none: <reason>` in
   `practiceJudgments`, and `why` shows it.
 - A practice that the diff judgment raises after `build` is a late signal (§5, "Signals after approval"). The core
-  logs it as one. It never reopens `plan-approval`.
+  logs it as one. It reopens `plan-approval` only when the practice has a `plan` section and the approved spec has no
+  section for it (§5, "A late practice").
 - A practice signal only adds. The planner cannot retract it (§5, "Retracting a judgment signal"). The gate and the
   certificate accept its id.
-- A practice signal adds the `measure` step when its practice has a `measure` section (§11.2, "The `measure` step").
-  It adds no other step. It is in `signals.json`, in the ticket's signals and in the statements, and
-  `why repository/<pack id>/<practice id>` shows its source and reason. `signals.json` marks a signal that adds the
+- A practice signal adds the `measure` step when its practice has a `measure` section (§11.2, "The `measure` step"). It
+  adds `plan` and `plan-approval` when its practice has a `plan` section (§11.2, "The `plan` section"), and a required
+  section of the spec (§4, "Practice sections"). It adds no other step. It is in `signals.json`, in the ticket's signals
+  and in the statements, and `why repository/<pack id>/<practice id>` shows its source and reason. `signals.json` marks a signal that adds the
   step with `"measure": true`. The gate does not see the mark: it derives no `measure` step and never requires one.
 - An id of this shape that the run base's packs do not declare stays in the run as a recorded id. It switches on
   nothing.
@@ -27516,7 +27697,8 @@ valid in schema 2. A schema 1 pack that holds `practices` is refused.
 | `practices` | Optional in schema 2. A list of 1 to 16 practices. A schema 2 pack needs `rules` or `practices`. |
 | `practices[].id` | Required. 1 to 32 characters of `a-z`, `0-9` and `-`, starting with a letter. It appears once in the pack. |
 | `practices[].when` | Required. An object with at least one of `paths`, `changedLines`, `signals` and `judge`. |
-| `practices[].files` | Optional. Where the proof files live. Only with `measure`. |
+| `practices[].files` | Optional. Where the proof files live. Only with `measure` or `plan`. |
+| `practices[].plan` | Optional. The plan records of the practice. See "The `plan` section". |
 | `practices[].measure` | Optional. The measurement that proves the practice. See "The `measure` section". |
 
 The keys of `when` are:
@@ -27530,7 +27712,7 @@ The keys of `when` are:
 | `judge` | `<role>#<heading>`: a heading of the pack prose of that role. The text under it is the repository's criterion for the judge. It is at most 2048 bytes and not empty. |
 
 - A list in `when` holds 1 to 32 entries. An unknown key refuses the pack.
-- A practice that holds a key that a later version of the schema reads (`plan` or `review`) is refused, and the
+- A practice that holds a key that a later version of the schema reads (`review`) is refused, and the
   reason says that this version cannot read it. The core does not ignore such a key. The same holds for a later key
   inside `files` or `measure`.
 - The pack applies only to changed paths that match its config entry's `paths`. So a pack of a nested config sees
@@ -27544,8 +27726,23 @@ The keys of `when` are:
 | `paths` | Globs of the files that hold the proof. |
 | `registries` | Globs of the files that wire proof files together. |
 
-`files` needs `paths` or `registries`, and a `measure` section. The base side of a measurement gets the head's version
+`files` needs `paths` or `registries`, and a `measure` or a `plan` section. The base side of a measurement gets the head's version
 of every changed file that matches `paths` or `registries`. `files.inventory` is a later key.
+
+**The `plan` section.** It names the section of the spec that holds the practice's records (§4, "Practice sections").
+
+| Key | Content |
+|---|---|
+| `heading` | Required. The `##` heading of the section. 1 to 80 characters on one line, with no control character. It does not start with `#`, has no space at either end, and has no hidden character (§4, "Hidden characters above the line"). It is not the name of a section of a spec (§4, with `Behavior` of the older shape) and does not start with `ADLC`. No other practice of the packs of the run base has the same heading. The core compares headings with ASCII letters folded to lower case. |
+| `actions` | Required. 1 to 8 different action names, each 1 to 24 characters of `a-z`, `0-9` and `-`, starting with a letter. `create`, `reuse`, `update` and `delete` have a meaning for files and for the verdict. Any other name is a decision label: the owner approves it and the reviewers read it, and the core gives it no other meaning. |
+| `reasonFor` | Optional. A list of names from `actions`. A record with one of these actions needs a `reason`. The default is `["delete"]` when `actions` holds `delete`, else none. |
+
+- An unknown key refuses the pack. A heading that another practice already uses refuses the pack of the later
+  practice, and the reason names the first practice.
+- A run that has the signal of a practice with `plan` needs a plan approval. Such a practice takes the run off the
+  `minimal` path, as `measure` does.
+- The records of a practice, their rules and their rendering are in §4, "Practice sections".
+- With `measure.targets` the run also has the targets of its records (§4, "Practice sections", "The targets of a run").
 
 **The `measure` section.** It holds the command and the rules of a measurement (§11.2, "Measurement results and
 verdict").

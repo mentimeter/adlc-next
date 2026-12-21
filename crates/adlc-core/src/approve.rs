@@ -223,6 +223,9 @@ pub fn prompt_body(covered: &Covered) -> String {
         };
         blocks.push(format!("#### {name}\n{body}"));
     }
+    for (heading, body) in &covered.practices {
+        blocks.push(format!("#### {heading}\n{body}"));
+    }
     if !covered.decisions.is_empty() {
         blocks.push(format!(
             "#### Decisions\n{}",
@@ -857,6 +860,7 @@ pub(crate) fn prompt_notices(repo: &Repo, st: &state::RunState) -> Result<String
             + &crate::proxy_answer::notice(st)
             + &crate::agent_question::notice(st)
             + &crate::recommended::notice(st)
+            + &crate::practice_records::raised_by_notice(repo, st)
             + &crate::signals::late_signal_notice(repo, st)?
             + &crate::human_gates::lapsed_notice(repo, st)
             + &crate::signals::why_person_notice(repo, st)?,

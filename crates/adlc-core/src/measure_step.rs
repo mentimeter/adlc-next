@@ -290,6 +290,15 @@ fn run(ctx: &CheckCtx) -> Result<Outcome, Refusal> {
     }
     let repo = crate::git::discover(ctx.top)?;
     crate::statements::require_clean(&repo, STEP, crate::statements::DONE_CLEAN_NEXT)?;
+    // The records render again here, at the moment the targets are taken from them.
+    let records = crate::practice_records::read(
+        ctx.top,
+        ctx.folder,
+        ctx.state_dir,
+        base.as_deref(),
+        crate::practice_records::Need::Whole,
+    )
+    .map_err(crate::planning::problems)?;
     let tree = adlc_evidence::subject(&repo.top, "HEAD", None)
         .map_err(evidence)?
         .git_tree;
@@ -325,15 +334,33 @@ fn run(ctx: &CheckCtx) -> Result<Outcome, Refusal> {
             Some(base) => base.to_owned(),
             None => adlc_packs::changes::empty_tree(ctx.top).map_err(refusal)?,
         };
-        let ran = measure_run::measure(
+        let practice_id = format!("{}/{}", practice.pack, practice.practice);
+        let mine = records
+            .iter()
+            .find(|checked| checked.practice.id == practice_id);
+        let (added, extra) = mine.map_or_else(Default::default, |checked| {
+            crate::practice_records::targets(&checked.records)
+        });
+        let used = mine.map(|checked| {
+            crate::practice_records::canonical_text(&checked.practice, &checked.records)
+        });
+        let ran = measure_run::measure_with(
             ctx.top,
             &base_commit,
             &practice.measure,
             practice.files.as_ref(),
-            &BTreeSet::new(),
+            &added,
+            &extra,
         )
         .map_err(refusal)?;
-        if let Some(latest) = sign(ctx, &st, &repo, practice, &base_commit, ran)? {
+        if let Some(latest) = sign(
+            ctx,
+            &st,
+            &repo,
+            (practice, used.as_deref()),
+            &base_commit,
+            ran,
+        )? {
             asks.push(question(practice, &id, &latest, ways));
         }
     }
@@ -441,7 +468,7 @@ fn sign(
     ctx: &CheckCtx,
     st: &crate::state::RunState,
     repo: &crate::git::Repo,
-    practice: &Measured,
+    (practice, used): (&Measured, Option<&str>),
     base: &str,
     ran: Ran,
 ) -> Result<Option<Latest>, Refusal> {
@@ -461,6 +488,16 @@ fn sign(
         "packDigest": practice.pack_digest,
     });
     let mut files = Vec::new();
+    if let Some(text) = used {
+        let entry = crate::statements::structured_evidence(
+            &repo.top,
+            ctx.run,
+            &format!("practice-records/{}/{}", practice.pack, practice.practice),
+            text.as_bytes(),
+        )?;
+        record["recordsDigest"] = json!(entry.digest);
+        files.push(entry);
+    }
     let (result, latest) = match &ran {
         Ran::Inconclusive(reason) => {
             record["verdict"] = json!("inconclusive");

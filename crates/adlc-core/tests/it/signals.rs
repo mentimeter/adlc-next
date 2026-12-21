@@ -1264,6 +1264,53 @@ fn a_practice_is_raised_by_the_diff_and_by_a_signal_that_the_run_gets_later() {
     assert!(found[1].2.contains("lint-ignore"), "{saved}");
 }
 
+#[test]
+fn a_practice_with_a_plan_section_that_a_minimal_run_raises_late_takes_the_run_to_plan() {
+    if signing_fixture::isolated(
+        "signals::a_practice_with_a_plan_section_that_a_minimal_run_raises_late_takes_the_run_to_plan",
+    ) {
+        return;
+    }
+    let at_start = json!({"verdicts": [
+        {"signal": "behavior-change", "verdict": "none", "reason": "docs"},
+        {"signal": "unclear-request", "verdict": "none", "reason": "clear"},
+        {"signal": "repository/sample/judged", "verdict": "none", "reason": "docs"}
+    ]});
+    let at_done = json!({"verdicts": [
+        {"signal": "behavior-change", "verdict": "none", "reason": "docs"},
+        {"signal": "repository/sample/judged", "verdict": "none", "reason": "docs"}
+    ]});
+    let mut r = Run::with_judge("signals-practice-minimal-late", at_start.clone());
+    r.judge = std::cell::RefCell::new(HarnessJudge::answering([at_start, at_done]));
+    r.table = "builtin";
+    commit_practice_pack(&r);
+    let pack = r.repo.join("tools/sample-pack/pack.json");
+    let text = std::fs::read_to_string(&pack).unwrap().replace(
+        r#"{"id": "judged","#,
+        r#"{"id": "late", "when": {"paths": ["README.md"]},
+               "plan": {"heading": "Late evidence", "actions": ["reuse"]}},
+              {"id": "judged","#,
+    );
+    std::fs::write(&pack, text).unwrap();
+    r.commit_all();
+    let p = r.call(&["start", "Edit CHANGELOG.md"]);
+    assert_eq!(p["step"], "minimal", "{p}");
+    let id = p["run"].as_str().unwrap();
+    std::fs::write(
+        r.repo.join("README.md"),
+        "<!-- adlc-lint-ignore-file run-data-reference -- This guide names the run folder on purpose -->\nNew docs\n",
+    )
+    .unwrap();
+    r.commit_all();
+    let done = r.call(&["done"]);
+    assert_eq!(done["ok"], true, "{done}");
+    let saved = r.saved(id);
+    let steps = saved["steps"].as_array().unwrap();
+    assert!(steps.contains(&json!("plan")), "{saved}");
+    assert!(steps.contains(&json!("plan-approval")), "{saved}");
+    assert_eq!(done["step"], "plan", "{done}");
+}
+
 /// A repository whose pack has a practice with a `measure` section. The command is a script
 /// that reads one product file and one proof file, so a test can tell what each side held.
 /// `script` is the body of the script; the pack and the base files are committed.
@@ -1529,6 +1576,404 @@ fn a_measure_step_proves_a_practice_and_asks_the_owner_when_it_does_not_pass() {
             other => panic!("{name}: {other}"),
         }
     }
+}
+
+/// The measure pack with a `plan` section on its practice. The script needs the targets that the
+/// records give, and it writes one observation for each target of the run, on both sides.
+const PLAN_SCRIPT: &str = r#"test -f evals/proof.txt || { echo "no proof file" >&2; exit 3; }
+grep -qx 'scenario:new' "$ADLC_MEASURE_TARGETS" || { echo "no created target" >&2; exit 4; }
+grep -qx 'batch:core' "$ADLC_MEASURE_TARGETS" || { echo "no reused target" >&2; exit 5; }
+! grep -qx 'scenario:gone' "$ADLC_MEASURE_TARGETS" || { echo "a deleted target" >&2; exit 6; }
+out='{"schema":"adlc.measurement/1","observations":['
+sep=''
+while read -r t; do
+  out="$out$sep{\"target\":\"$t\",\"labels\":{\"k\":\"v\"},\"passed\":1,\"failed\":0,\"skipped\":0,\"errored\":0}"
+  sep=,
+done < "$ADLC_MEASURE_TARGETS"
+printf '%s]}' "$out" > "$ADLC_MEASURE_OUT"
+"#;
+
+fn commit_plan_pack(r: &Run) {
+    commit_measure_pack(r, PLAN_SCRIPT, "bad\n");
+    let pack = r.repo.join("tools/sample-pack/pack.json");
+    let text = std::fs::read_to_string(&pack).unwrap().replace(
+        r#""files": {"paths": ["evals/**"]},"#,
+        r#""files": {"paths": ["evals/**"]},
+              "plan": {"heading": "Evidence", "actions": ["create", "reuse", "update", "delete"]},"#,
+    );
+    std::fs::write(&pack, text).unwrap();
+    r.commit_all();
+}
+
+const EVIDENCE_SECTION: &str = "## Evidence
+| Id | Outcome | Action | Target | File | Expectation or reason |
+|---|---|---|---|---|---|
+| E1 | 1 | create | `scenario:new` | `evals/proof.txt` | Rows export. |
+| E2 | 2 | reuse | `batch:core` | | |
+";
+
+fn evidence_records() -> String {
+    json!({"schema": "adlc.practices/1", "practices": [{"id": "sample/proof", "records": [
+        {"id": "E1", "outcome": 1, "action": "create", "target": "scenario:new",
+         "path": "evals/proof.txt", "expect": "Rows export."},
+        {"id": "E2", "outcome": 2, "action": "reuse", "target": "batch:core"}
+    ]}]})
+    .to_string()
+}
+
+/// Write the plan of a run on the plan pack: `section` goes after `## Out of scope`, and
+/// `records` is the content of `practices.json`, when given.
+fn write_plan_with(r: &Run, id: &str, section: Option<&str>, records: Option<&str>) {
+    write_plan_with_check(r, id, section, records, "`git rev-parse HEAD`");
+}
+
+/// [`write_plan_with`] with `check` as the body of Check 1.
+fn write_plan_with_check(
+    r: &Run,
+    id: &str,
+    section: Option<&str>,
+    records: Option<&str>,
+    check: &str,
+) {
+    support::planning::write_plan(&r.repo, id);
+    let folder = support::planning::folder(&r.repo, id);
+    let dir = r.repo.join(format!(".adlc/changes/{folder}"));
+    let mut ticket: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("ticket.json")).unwrap()).unwrap();
+    ticket["signals"] = json!([]);
+    std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
+    let mut spec = support::planning::SPEC
+        .replace(
+            "Add a text writer.",
+            "Change `docs/product.txt`. No check: proof file.",
+        )
+        .replace("Check 1: `cargo test`", &format!("Check 1: {check}"))
+        .replace(
+            "Check 2: `EMPTY_INPUT=1 cargo test`",
+            "Check 2: `git log -1`",
+        );
+    if let Some(section) = section {
+        spec = spec.replace(
+            "- Remote storage.\n\n---",
+            &format!("- Remote storage.\n\n{section}\n---"),
+        );
+    }
+    std::fs::write(dir.join("spec.md"), spec).unwrap();
+    match records {
+        Some(text) => std::fs::write(dir.join("practices.json"), text).unwrap(),
+        None => {
+            let _ = std::fs::remove_file(dir.join("practices.json"));
+        }
+    }
+    r.commit_all();
+}
+
+fn plan_run(label: &str) -> Run {
+    let at_start = json!({"verdicts": [
+        {"signal": "behavior-change", "verdict": "none", "reason": "docs"},
+        {"signal": "unclear-request", "verdict": "none", "reason": "clear"}
+    ]});
+    let at_done = json!({"verdicts": [
+        {"signal": "behavior-change", "verdict": "none", "reason": "docs"}
+    ]});
+    let mut r = Run::with_judge(label, at_start.clone());
+    r.judge = std::cell::RefCell::new(HarnessJudge::answering([
+        at_start,
+        at_done.clone(),
+        at_done,
+    ]));
+    r.table = "builtin";
+    commit_plan_pack(&r);
+    r
+}
+
+fn text_of(packet: &Value) -> String {
+    packet.to_string()
+}
+
+#[test]
+fn a_practice_with_a_plan_section_needs_records_and_the_records_reach_the_measurement() {
+    if signing_fixture::isolated(
+        "signals::a_practice_with_a_plan_section_needs_records_and_the_records_reach_the_measurement",
+    ) {
+        return;
+    }
+    // (name, the section, the records, a part of the refusal)
+    let tampered = EVIDENCE_SECTION.replace("Rows export.", "Rows export!");
+    let wrong_heading = EVIDENCE_SECTION.replace("## Evidence", "## Surprise");
+    let hidden_char = evidence_records().replace("Rows export.", "Rows\u{200b}export.");
+    let rows: [(&str, Option<&str>, Option<String>, &str); 6] = [
+        ("no records", None, None, "has no practices.json"),
+        (
+            "no section",
+            None,
+            Some(evidence_records()),
+            "Missing the section `## Evidence`",
+        ),
+        (
+            "a section that differs by one character",
+            Some(&tampered),
+            Some(evidence_records()),
+            "is not the rendering of the records",
+        ),
+        (
+            "a section that no practice declares",
+            Some(&wrong_heading),
+            Some(evidence_records()),
+            "is not the section of any active practice",
+        ),
+        (
+            "a hidden character",
+            Some(EVIDENCE_SECTION),
+            Some(hidden_char),
+            "field `expect`",
+        ),
+        (
+            "a record outside the files",
+            Some(EVIDENCE_SECTION),
+            Some(evidence_records().replace("evals/proof.txt", "src/proof.txt")),
+            "field `path`",
+        ),
+    ];
+    // A step gives up after three refusals, so each row has a run of its own.
+    for (index, (name, section, records, part)) in rows.into_iter().enumerate() {
+        let r = plan_run(&format!("signals-plan-records-{index}"));
+        let p = r.call(&["start", "Edit docs/product.txt"]);
+        assert_eq!(p["step"], "plan", "{name}: {p}");
+        let id = p["run"].as_str().unwrap().to_owned();
+        write_plan_with(&r, &id, section, records.as_deref());
+        let done = r.call(&["done"]);
+        assert_eq!(done["ok"], false, "{name}: {done}");
+        assert!(text_of(&done).contains(part), "{name}: {done}");
+    }
+    let r = plan_run("signals-plan-records");
+    let p = r.call(&["start", "Edit docs/product.txt"]);
+    assert_eq!(p["step"], "plan", "{p}");
+    let id = p["run"].as_str().unwrap().to_owned();
+    let saved = r.saved(&id);
+    assert!(
+        saved["steps"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("plan-approval")),
+        "{saved}"
+    );
+    write_plan_with(&r, &id, Some(EVIDENCE_SECTION), Some(&evidence_records()));
+    let done = r.call(&["done"]);
+    assert_eq!(done["step"], "plan-approval", "{done}");
+    // The request shows the section, and the notices show what raised the practice.
+    let request = text_of(&done);
+    assert!(request.contains("`scenario:new`"), "{done}");
+    assert!(request.contains("Raised by"), "{done}");
+    let at_build = || {
+        std::fs::write(r.repo.join("docs/product.txt"), "good\n").unwrap();
+        std::fs::write(r.repo.join("evals/proof.txt"), "new proof\n").unwrap();
+        std::fs::remove_file(r.repo.join("evals/old.txt")).unwrap();
+        r.commit_all();
+    };
+    let done = advance_to_measure(&r, &id, done, &at_build);
+    assert_eq!(done["step"], "measure", "{done}");
+    let done = r.call(&["done"]);
+    assert_eq!(done["ok"], true, "{done}");
+    let statements = measure_statements(&r, &id);
+    assert_eq!(statements.len(), 1, "{done}");
+    assert_eq!(statements[0]["predicate"]["result"], "pass", "{done}");
+    let records = statements[0]["predicate"]["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == "practice-records/sample/proof")
+        .expect("the statement holds the records that the step used");
+    // The digest is the SHA-256 of the section's table, as the core canonicalises it.
+    let table = EVIDENCE_SECTION.split_once('\n').unwrap().1.trim_end();
+    let digest = sha2::Sha256::digest(table.as_bytes());
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(records["digest"], format!("sha256:{hex}"), "{records}");
+}
+
+#[test]
+fn a_measure_check_names_a_practice_that_the_run_raises_and_measures() {
+    if signing_fixture::isolated(
+        "signals::a_measure_check_names_a_practice_that_the_run_raises_and_measures",
+    ) {
+        return;
+    }
+    // (name, the body of Check 1, a part of the refusal or none when the plan goes on)
+    let rows = [
+        (
+            "a practice that the run raises",
+            "measure: sample/proof",
+            None,
+        ),
+        (
+            "a practice that the run does not raise",
+            "measure: sample/idle",
+            Some("whose signal `repository/sample/idle` this run does not have"),
+        ),
+        (
+            "a practice with no measure section",
+            "measure: sample/bare",
+            Some("which has no `measure` section"),
+        ),
+    ];
+    for (index, (name, check, part)) in rows.into_iter().enumerate() {
+        let r = plan_run(&format!("signals-measure-check-{index}"));
+        let pack = r.repo.join("tools/sample-pack/pack.json");
+        let mut value: Value = serde_json::from_slice(&std::fs::read(&pack).unwrap()).unwrap();
+        let mut idle = value["practices"][0].clone();
+        idle["id"] = json!("idle");
+        idle["when"] = json!({"paths": ["nothing/**"]});
+        idle.as_object_mut().unwrap().remove("plan");
+        idle.as_object_mut().unwrap().remove("files");
+        let bare = json!({"id": "bare", "when": {"paths": ["docs/**"]}});
+        value["practices"]
+            .as_array_mut()
+            .unwrap()
+            .extend([idle, bare]);
+        std::fs::write(&pack, value.to_string()).unwrap();
+        r.commit_all();
+        let p = r.call(&["start", "Edit docs/product.txt"]);
+        assert_eq!(p["step"], "plan", "{name}: {p}");
+        let id = p["run"].as_str().unwrap().to_owned();
+        write_plan_with_check(
+            &r,
+            &id,
+            Some(EVIDENCE_SECTION),
+            Some(&evidence_records()),
+            check,
+        );
+        let done = r.call(&["done"]);
+        match part {
+            Some(part) => {
+                assert_eq!(done["ok"], false, "{name}: {done}");
+                assert!(text_of(&done).contains(part), "{name}: {done}");
+            }
+            None => assert_eq!(done["step"], "plan-approval", "{name}: {done}"),
+        }
+    }
+}
+
+const LATE_SECTION: &str = "## Late evidence
+| Id | Outcome | Action | Target | Expectation or reason |
+|---|---|---|---|---|
+| L1 | 1 | reuse | `batch:late` | |
+";
+
+fn late_records() -> String {
+    json!({"schema": "adlc.practices/1", "practices": [{"id": "sample/late", "records": [
+        {"id": "L1", "outcome": 1, "action": "reuse", "target": "batch:late"}
+    ]}]})
+    .to_string()
+}
+
+#[test]
+fn a_practice_that_the_build_raises_reopens_the_plan_approval_for_its_records() {
+    if signing_fixture::isolated(
+        "signals::a_practice_that_the_build_raises_reopens_the_plan_approval_for_its_records",
+    ) {
+        return;
+    }
+    let at_start = json!({"verdicts": [
+        {"signal": "behavior-change", "verdict": "none", "reason": "docs"},
+        {"signal": "unclear-request", "verdict": "none", "reason": "clear"}
+    ]});
+    let at_done = json!({"verdicts": [
+        {"signal": "behavior-change", "verdict": "none", "reason": "docs"}
+    ]});
+    let mut r = Run::with_judge("signals-late-practice", at_start.clone());
+    r.judge = std::cell::RefCell::new(HarnessJudge::answering([
+        at_start,
+        at_done.clone(),
+        at_done.clone(),
+        at_done,
+    ]));
+    r.table = "builtin";
+    commit_measure_pack(&r, MEASURE_SCRIPT, "bad\n");
+    let pack = r.repo.join("tools/sample-pack/pack.json");
+    let text = std::fs::read_to_string(&pack).unwrap().replace(
+        r#""practices": [{"#,
+        r#""practices": [{"id": "late", "when": {"paths": ["docs/late.txt"]},
+              "plan": {"heading": "Late evidence", "actions": ["reuse", "create"]}}, {"#,
+    );
+    std::fs::write(&pack, text).unwrap();
+    r.commit_all();
+    let id = run_to_measure_until_build(&r);
+    let at_build = || {
+        std::fs::write(r.repo.join("docs/product.txt"), "good\n").unwrap();
+        std::fs::write(r.repo.join("docs/late.txt"), "late\n").unwrap();
+        std::fs::write(r.repo.join("evals/proof.txt"), "new proof\n").unwrap();
+        std::fs::remove_file(r.repo.join("evals/old.txt")).unwrap();
+        r.commit_all();
+    };
+    at_build();
+    let done = r.call(&["done"]);
+    assert_eq!(done["ok"], true, "{done}");
+    // The build raised a practice with a plan section, and the approved plan has no section
+    // for it: the plan approval opens again, and the schedule keeps what the run still owed.
+    assert_eq!(done["step"], "plan-approval", "{done}");
+    let before = ["plan", "plan-approval", "build"];
+    let steps = r.saved(&id)["steps"].clone();
+    let expected: Vec<&str> = before
+        .iter()
+        .copied()
+        .chain([
+            "plan-approval",
+            "build",
+            "static-checks",
+            "review",
+            "measure",
+        ])
+        .collect();
+    assert_eq!(steps, json!(expected), "{done}");
+    let brief = done["dispatch"]["brief"].as_str().unwrap_or_default();
+    assert!(brief.contains("practices-brief.md"), "{done}");
+    // The planner adds the section and the entry. The owner approves, and the build runs again
+    // with no new commit.
+    let folder = support::planning::folder(&r.repo, &id);
+    let dir = r.repo.join(format!(".adlc/changes/{folder}"));
+    let spec = std::fs::read_to_string(dir.join("spec.md")).unwrap();
+    std::fs::write(
+        dir.join("spec.md"),
+        spec.replace(
+            "- Remote storage.\n\n---",
+            &format!("- Remote storage.\n\n{LATE_SECTION}\n---"),
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.join("practices.json"), late_records()).unwrap();
+    r.commit_all();
+    let done = r.call(&["done"]);
+    assert_eq!(done["step"], "plan-approval", "{done}");
+    let at_none = || {};
+    let done = advance_to_measure(&r, &id, done, &at_none);
+    assert_eq!(done["step"], "measure", "{done}");
+    let done = r.call(&["done"]);
+    assert_eq!(done["ok"], true, "{done}");
+    assert_eq!(
+        measure_statements(&r, &id)[0]["predicate"]["result"],
+        "pass",
+        "{done}"
+    );
+}
+
+/// Start a run on the measure pack, write a plan with no practice section, and call `done`
+/// until the run is at `build`. Returns the run id.
+fn run_to_measure_until_build(r: &Run) -> String {
+    let p = r.call(&["start", "Edit docs/product.txt"]);
+    assert_eq!(p["step"], "plan", "{p}");
+    let id = p["run"].as_str().unwrap().to_owned();
+    write_plan_with(r, &id, None, None);
+    let mut done = r.call(&["done"]);
+    for _ in 0..4 {
+        if done["step"] == "build" {
+            return id;
+        }
+        if done["step"] == "plan-approval" {
+            support::signing::approve_signal_plan(&r.repo, &id);
+        }
+        done = r.call(&["done"]);
+    }
+    panic!("the run did not reach build: {done}");
 }
 
 /// A run on the measure pack that has failed its measurement: the product is `bad` at the head

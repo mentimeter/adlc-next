@@ -83,6 +83,7 @@ mod plan_hygiene;
 #[cfg(test)]
 mod plan_hygiene_tests;
 pub mod planning;
+mod practice_records;
 pub mod premortem_step;
 mod prompt_approval;
 pub mod proxy_answer;

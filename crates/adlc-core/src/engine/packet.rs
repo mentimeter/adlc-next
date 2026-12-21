@@ -637,16 +637,20 @@ impl Engine {
                 let issue = std::fs::read_to_string(state_dir.join("issue.md")).unwrap_or_default();
                 let issue_body = crate::named_issue::body(&issue);
                 let context = crate::start_context::read(&state_dir).unwrap_or_default();
-                if step == "plan"
+                let rules = if step == "plan"
                     && crate::planning::needs_scope_boundary(
                         &st.request,
                         &context,
                         issue_body.as_deref(),
-                    )
-                {
+                    ) {
                     format!("{line}\n{}", crate::planning::SCOPE_BOUNDARY_RULE)
                 } else {
                     line
+                };
+                // The records that a practice of the repository asks for.
+                match crate::practice_records::brief_line(&repo.top, &state_dir) {
+                    Some(practices) => format!("{rules}\n{practices}"),
+                    None => rules,
                 }
             }
             Some("builder") => format!(

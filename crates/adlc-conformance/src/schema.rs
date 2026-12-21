@@ -445,6 +445,42 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "planning/practices.jsonl",
+        id_prefix: "practices.",
+        fields: &[
+            // The `files` and `plan` keys of the practice, as the pack writes them.
+            req("practice", Ty::Obj),
+            // The number of outcomes under `## Done when`.
+            req("outcomes", Ty::Count),
+            // The records file as an object, or its raw text when the case needs bytes that
+            // JSON values cannot hold, such as a repeated key.
+            opt("records", Ty::Obj),
+            opt("text", Ty::Str),
+            // The text of the practice's section in the spec, when the case compares it.
+            opt("specSection", Ty::Str),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    // One text for each problem, in order. Each is part of the problem's message.
+                    opt("problems", Ty::StrList),
+                    // The rendering of the records.
+                    opt("section", Ty::Str),
+                ],
+                "expect",
+            )?;
+            if v.get("records").is_some() == v.get("text").is_some() {
+                return Err("give records or text, not both and not neither".into());
+            }
+            if v["expect"].get("problems").is_some() == v["expect"].get("section").is_some() {
+                return Err("expect problems or section, not both and not neither".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "planning/decision-links.jsonl",
         id_prefix: "decision-links.",
         fields: &[
@@ -3340,9 +3376,21 @@ pub const SPECS: &[Spec] = &[
             opt("tests", Ty::Obj),
             // What the description records for each evidence check, for outcomes 1, 2 and on.
             opt("evidence", Ty::StrList),
+            // The practice sections of the spec, as `[heading, text]` pairs in the order of the
+            // spec (contract §4, "Practice sections").
+            opt("practices", Ty::List),
             req("expect", Ty::NonEmptyStr),
         ],
         check: |v| {
+            if v["practices"].as_array().is_some_and(|list| {
+                list.iter().any(|pair| {
+                    !pair
+                        .as_array()
+                        .is_some_and(|pair| pair.len() == 2 && pair.iter().all(Value::is_string))
+                })
+            }) {
+                return Err("practices holds [heading, text] pairs of strings".into());
+            }
             let tests = &v["tests"];
             if !tests.is_null()
                 && (!tests["required"].is_boolean()
@@ -4138,11 +4186,18 @@ pub const SPECS: &[Spec] = &[
             opt("schedule", Ty::StrList),
             opt("open", Ty::Count),
             opt("available", Ty::StrList),
+            // The number of practices with a `plan` section whose signal arrives with these
+            // signals, after a passing approval (contract §5, "A late practice"). One or more
+            // amend the schedule once.
+            opt("latePractices", Ty::Count),
             req("expect", Ty::Obj),
         ],
         check: |v| {
             check_signal_ids(&v["signals"])?;
             check_signal_ids(&v["approved"])?;
+            if v.get("latePractices").is_some() && v.get("schedule").is_none() {
+                return Err("latePractices comes with a schedule".into());
+            }
             let scheduled = ["schedule", "open", "available"].map(|key| v.get(key).is_some());
             if scheduled.iter().any(|&set| set) != scheduled.iter().all(|&set| set) {
                 return Err("schedule, open and available come together".into());

@@ -111,6 +111,46 @@ pub fn phase_label(step: &str) -> Option<String> {
     Some(format!("P{number} {}", phase_name(number)?))
 }
 
+/// The steps of a round after `held`: `build`, then each later check that `held` has and that
+/// runs again after a build, in the fixed order, then the tail steps that `held` has. `table_has`
+/// and `keep` filter the steps.
+pub fn round(
+    held: &[String],
+    table_has: impl Fn(&str) -> bool,
+    keep: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    ORDER
+        .iter()
+        .chain(TAIL)
+        .filter(|id| {
+            keep(id)
+                && table_has(id)
+                && (**id == "build"
+                    || (held.iter().any(|step| step == *id)
+                        && (repeatable(id) || TAIL.contains(id))))
+        })
+        .map(|id| (*id).to_owned())
+        .collect()
+}
+
+/// The schedule after a practice with a `plan` section raises its signal when the run has passed
+/// `plan-approval` (contract §5, "A late practice"): the steps up to `open` stay, then
+/// `plan-approval` again, then the round of `build`. `None` when `held` has no `plan-approval` at
+/// or before `open`, or the table has none: the rule for a run with no passing approval applies.
+pub fn after_late_practice(
+    held: &[String],
+    open: usize,
+    table_has: impl Fn(&str) -> bool,
+) -> Option<Vec<String>> {
+    if !table_has("plan-approval") || !held.iter().take(open + 1).any(|id| id == "plan-approval") {
+        return None;
+    }
+    let mut steps: Vec<String> = held.iter().take(open + 1).cloned().collect();
+    steps.push("plan-approval".into());
+    steps.extend(round(held, &table_has, |_| true));
+    Some(steps)
+}
+
 /// Only build and checks of the final code may occur more than once.
 pub fn repeatable(step: &str) -> bool {
     step == "build" || post_build(step)
@@ -459,7 +499,13 @@ fn derive_inner(
     if measured {
         wanted.push("measure");
     }
-    let minimal = !measured && signals.iter().all(|s| keeps_minimal(s.id));
+    // A practice with a `plan` section needs a plan and its approval, so it leaves the `minimal`
+    // path too (contract §11.2, "The `plan` section").
+    let planned = signals.practices().any(|practice| practice.plan);
+    if planned {
+        wanted.push("plan-approval");
+    }
+    let minimal = !measured && !planned && signals.iter().all(|s| keeps_minimal(s.id));
     if signals.contains(SignalId::Retroactive) {
         wanted.retain(|step| *step != "test-first");
     }

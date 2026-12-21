@@ -109,10 +109,25 @@ pub struct ExternalPack {
 pub struct Practice {
     pub id: String,
     pub when: When,
-    /// Where the proof files live. Only a practice with `measure` may have it.
+    /// Where the proof files live. Only a practice with `measure` or `plan` may have it.
     pub files: Option<Files>,
     pub measure: Option<Measure>,
+    /// The plan records of the practice (contract §11.2, "The `plan` section").
+    pub plan: Option<Plan>,
 }
+
+/// The `plan` section of a practice: the heading of its spec section and the actions of its records.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plan {
+    pub heading: String,
+    /// 1 to 8 action names. `create`, `reuse`, `update` and `delete` have a meaning for files.
+    pub actions: Vec<String>,
+    /// The actions whose records need a `reason`.
+    pub reason_for: Vec<String>,
+}
+
+/// The action names that mean something for files and for the verdict.
+pub const FILE_ACTIONS: [&str; 4] = ["create", "reuse", "update", "delete"];
 
 /// The proof files of a practice (contract §11.2, "Practices", `files`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -503,7 +518,7 @@ fn version_valid(version: &str) -> bool {
 }
 
 /// The keys of a practice that a later version of the pack schema reads.
-const LATER_PRACTICE_KEYS: [&str; 2] = ["plan", "review"];
+const LATER_PRACTICE_KEYS: [&str; 1] = ["review"];
 
 fn later(id: &str, key: &str) -> String {
     format!(
@@ -677,6 +692,96 @@ fn parse_measure(id: &str, value: &Value) -> Result<Measure, String> {
     })
 }
 
+/// The names of the spec's own sections, in any letter case, that a practice heading cannot take.
+fn builtin_heading(heading: &str) -> bool {
+    adlc_ticket::spec::Section::ALL
+        .iter()
+        .any(|section| section.name().eq_ignore_ascii_case(heading))
+        || heading.eq_ignore_ascii_case("Behavior")
+}
+
+fn action_valid(name: &str) -> bool {
+    let mut chars = name.chars();
+    (1..=24).contains(&name.len())
+        && chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+fn parse_plan(id: &str, value: &Value) -> Result<Plan, String> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| format!("Practice `{id}` plan must be an object."))?;
+    only_keys(
+        object,
+        &["heading", "actions", "reasonFor"],
+        &format!("practices[{id}].plan."),
+    )?;
+    let heading = object
+        .get("heading")
+        .and_then(Value::as_str)
+        .filter(|text| {
+            (1..=80).contains(&text.chars().count())
+                && text.trim() == *text
+                && !text.starts_with('#')
+                && !text
+                    .chars()
+                    .any(|c| adlc_ticket::spec::hidden_character(c) || c == '\n' || c == '\t')
+                && !text.to_ascii_lowercase().starts_with("adlc")
+                && !builtin_heading(text)
+        })
+        .ok_or_else(|| {
+            format!(
+                "Practice `{id}` plan.heading must be 1 to 80 characters on one line, with no space at either end and no hidden character. It must not start with `#` or `ADLC`, and it must not be the name of a section of a spec."
+            )
+        })?;
+    let names = |key: &str, max: usize| -> Result<Option<Vec<String>>, String> {
+        let Some(value) = object.get(key) else {
+            return Ok(None);
+        };
+        let list = value
+            .as_array()
+            .filter(|list| list.len() <= max)
+            .ok_or_else(|| {
+                format!("Practice `{id}` plan.{key} must be a list of at most {max} action names.")
+            })?;
+        let mut out: Vec<String> = Vec::new();
+        for item in list {
+            let name = item.as_str().filter(|name| action_valid(name)).ok_or_else(|| {
+                format!(
+                    "Practice `{id}` plan.{key} holds an action name that is not 1 to 24 characters of a-z, 0-9 and -, starting with a letter."
+                )
+            })?;
+            if out.iter().any(|done| done == name) {
+                return Err(format!(
+                    "Practice `{id}` plan.{key} names `{name}` more than once."
+                ));
+            }
+            out.push(name.to_owned());
+        }
+        Ok(Some(out))
+    };
+    let actions = names("actions", 8)?
+        .filter(|list| !list.is_empty())
+        .ok_or_else(|| format!("Practice `{id}` plan.actions must list 1 to 8 action names."))?;
+    let reason_for = match names("reasonFor", 8)? {
+        Some(list) => {
+            if let Some(name) = list.iter().find(|name| !actions.contains(name)) {
+                return Err(format!(
+                    "Practice `{id}` plan.reasonFor names `{name}`, which is not in plan.actions."
+                ));
+            }
+            list
+        }
+        None if actions.iter().any(|name| name == "delete") => vec!["delete".to_owned()],
+        None => Vec::new(),
+    };
+    Ok(Plan {
+        heading: heading.to_owned(),
+        actions,
+        reason_for,
+    })
+}
+
 fn parse_report(id: &str, value: &Value) -> Result<Report, String> {
     let object = value
         .as_object()
@@ -786,7 +891,7 @@ fn parse_practices(
         }
         only_keys(
             fields,
-            &["id", "when", "files", "measure"],
+            &["id", "when", "files", "measure", "plan"],
             &format!("practices[{id}]."),
         )?;
         let files = fields
@@ -797,9 +902,13 @@ fn parse_practices(
             .get("measure")
             .map(|value| parse_measure(id, value))
             .transpose()?;
-        if files.is_some() && measure.is_none() {
+        let plan = fields
+            .get("plan")
+            .map(|value| parse_plan(id, value))
+            .transpose()?;
+        if files.is_some() && measure.is_none() && plan.is_none() {
             return Err(format!(
-                "Practice `{id}` has `files` and no `measure`. Add measure, or remove files."
+                "Practice `{id}` has `files` and neither `measure` nor `plan`. Add one of them, or remove files."
             ));
         }
         let when = fields
@@ -910,7 +1019,22 @@ fn parse_practices(
             },
             files,
             measure,
+            plan,
         });
+    }
+    for (at, practice) in practices.iter().enumerate() {
+        let Some(plan) = &practice.plan else { continue };
+        if let Some(first) = practices[..at].iter().find(|other| {
+            other
+                .plan
+                .as_ref()
+                .is_some_and(|p| p.heading.eq_ignore_ascii_case(&plan.heading))
+        }) {
+            return Err(format!(
+                "Practice `{}` has the plan heading `{}`, which practice `{}` already uses. Choose another heading.",
+                practice.id, plan.heading, first.id
+            ));
+        }
     }
     practices.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(practices)

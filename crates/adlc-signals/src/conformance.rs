@@ -271,12 +271,20 @@ pub fn approval_reply(v: &Value) -> Value {
         let refs: Vec<_> = available.iter().map(String::as_str).collect();
         let derived = steps::derive(&set, &refs);
         let open = usize::try_from(v["open"].as_u64().unwrap_or(0)).unwrap_or(usize::MAX);
-        reply["steps"] = json!(steps::reschedule_with_build(
-            &strings(&v["schedule"]),
+        let held = strings(&v["schedule"]);
+        // A late practice with a `plan` section replaces the rescheduling by the signals
+        // (contract §5, "A late practice").
+        let amended = (v["latePractices"].as_u64().unwrap_or(0) > 0)
+            .then(|| {
+                steps::after_late_practice(&held, open, |id| available.iter().any(|a| a == id))
+            })
+            .flatten();
+        reply["steps"] = json!(amended.unwrap_or_else(|| steps::reschedule_with_build(
+            &held,
             open,
             &derived.steps,
             false,
-        ));
+        )));
     }
     reply
 }
@@ -625,6 +633,7 @@ fn practice_rules(v: &Value) -> Vec<practice::Rule> {
             changed_lines: strings(&rule["changedLines"]),
             signals: strings(&rule["signals"]),
             measure: rule["measure"].as_bool().unwrap_or(false),
+            plan: rule["plan"].as_bool().unwrap_or(false),
             criterion: rule["criterion"].as_str().map(String::from),
         })
         .collect()

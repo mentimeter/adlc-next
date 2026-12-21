@@ -62,7 +62,7 @@ const PARTS: [&str; 5] = [
 ];
 const CHANGES: usize = 1;
 const CHECKS: usize = 4;
-const ORDER: &str = "Use Intent, Done when, optional Behavior choices, Out of scope, Known gaps for a retroactive run, optional Changed tests, optional Outside states, a --- line, then Appendix, in that order.";
+const ORDER: &str = "Use Intent, Done when, optional Behavior choices, Out of scope, Known gaps for a retroactive run, optional Changed tests, optional Outside states, optional practice sections of the packs, a --- line, then Appendix, in that order.";
 
 #[derive(Debug)]
 pub struct DoneLine {
@@ -202,8 +202,20 @@ impl NearMissKind {
     }
 }
 
+/// A `##` section after the built-in sections and before the `---` line: the records of a
+/// practice of an external pack (contract §4, "Practice sections"). The parser reads it by its
+/// position. The core checks its name against the packs of the run base.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PracticeSection {
+    pub heading: String,
+    /// The 1-based line of the heading.
+    pub line: usize,
+    pub body: String,
+}
+
 #[derive(Debug)]
 pub struct Spec {
+    practices: Vec<PracticeSection>,
     sections: BTreeMap<Section, String>,
     starts: BTreeMap<Section, usize>,
     divider: Option<usize>,
@@ -305,6 +317,7 @@ pub fn parse(text: &str) -> Result<Spec, Vec<Problem>> {
 pub(crate) fn parse_partial(text: &str) -> (Spec, Vec<Problem>) {
     let normalized = text.replace("\r\n", "\n");
     let mut spec = Spec {
+        practices: Vec::new(),
         sections: BTreeMap::new(),
         starts: BTreeMap::new(),
         divider: None,
@@ -321,6 +334,7 @@ pub(crate) fn parse_partial(text: &str) -> (Spec, Vec<Problem>) {
     let mut between = false;
     let mut blank_before = true;
     let mut part: Option<usize> = None;
+    let mut in_practice = false;
     for (i, raw) in normalized.lines().enumerate() {
         let line = raw.trim_end();
         let blank = line.trim().is_empty();
@@ -349,6 +363,29 @@ pub(crate) fn parse_partial(text: &str) -> (Spec, Vec<Problem>) {
             }
             if let Some(name) = line.strip_prefix("## ") {
                 between = false;
+                if in_practice && Section::named(name).is_some_and(Section::is_human) {
+                    // A built-in section after a practice section: the practice section is
+                    // out of place.
+                    for misplaced in spec.practices.drain(..) {
+                        errors.push(heading_problem(misplaced.line, &misplaced.heading, false));
+                    }
+                    in_practice = false;
+                }
+                if title
+                    && spec.divider.is_none()
+                    && current.is_some()
+                    && !name.trim().is_empty()
+                    && name != "Behavior"
+                    && Section::named(name).is_none()
+                {
+                    in_practice = true;
+                    spec.practices.push(PracticeSection {
+                        heading: name.to_owned(),
+                        line: i + 1,
+                        body: String::new(),
+                    });
+                    continue;
+                }
                 match Section::named(name) {
                     Some(section)
                         if title
@@ -380,6 +417,7 @@ pub(crate) fn parse_partial(text: &str) -> (Spec, Vec<Problem>) {
                     errors.push(problem(Some(i + 1), "The --- line has text right above it, so Markdown shows that text as a heading.".into(), "Put a blank line above the --- line.".into()));
                 }
                 spec.divider = Some(i);
+                in_practice = false;
                 between = true;
                 continue;
             }
@@ -412,6 +450,11 @@ pub(crate) fn parse_partial(text: &str) -> (Spec, Vec<Problem>) {
             }
         }
         if between {
+            continue;
+        }
+        if in_practice && let Some(last) = spec.practices.last_mut() {
+            last.body.push_str(raw);
+            last.body.push('\n');
             continue;
         }
         if let Some(section) = current {
@@ -696,9 +739,68 @@ pub fn items(text: &str) -> Vec<(usize, String)> {
     items
 }
 
+/// The practice section problems of a spec that does not parse as a whole, so that a heading
+/// that no practice declares is named together with the other problems of the spec and not one
+/// round later (contract §4, "Practice sections"). The sections are read as far as the parser
+/// gets.
+pub fn practice_section_problems(text: &str, declared: &[String]) -> Vec<Problem> {
+    parse_partial(text).0.check_practice_sections(declared)
+}
+
 impl Spec {
+    /// Refuses each practice section whose heading is not in `declared` (contract §4, "Practice
+    /// sections"). `declared` holds the headings of the active practices of the run, and the
+    /// comparison folds ASCII letters to lower case. A repeated heading is refused too.
+    pub fn check_practice_sections(&self, declared: &[String]) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        let mut seen: Vec<&str> = Vec::new();
+        for section in &self.practices {
+            let known = declared
+                .iter()
+                .any(|heading| heading.eq_ignore_ascii_case(&section.heading));
+            let repeated = seen
+                .iter()
+                .any(|heading| heading.eq_ignore_ascii_case(&section.heading));
+            seen.push(&section.heading);
+            if repeated {
+                problems.push(problem(
+                    Some(section.line),
+                    format!("Heading `## {}` appears twice.", section.heading),
+                    "Keep one section for each practice.".into(),
+                ));
+            } else if !known {
+                let expected = if declared.is_empty() {
+                    "This run has no practice with a plan section.".to_owned()
+                } else {
+                    format!(
+                        "This run expects: {}.",
+                        declared
+                            .iter()
+                            .map(|heading| format!("`## {heading}`"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                };
+                problems.push(problem(
+                    Some(section.line),
+                    format!(
+                        "Heading `## {}` is not the section of any active practice, and it is not a section of a spec. {expected}",
+                        section.heading
+                    ),
+                    ORDER.into(),
+                ));
+            }
+        }
+        problems
+    }
+
     pub fn section(&self, s: Section) -> Option<&str> {
         self.sections.get(&s).map(String::as_str)
+    }
+
+    /// The practice sections, in the order of the spec.
+    pub fn practice_sections(&self) -> &[PracticeSection] {
+        &self.practices
     }
 
     /// Returns the single top-level no-new-test reason in Behavior choices, if unambiguous.

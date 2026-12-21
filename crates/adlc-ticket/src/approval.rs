@@ -38,6 +38,9 @@ pub struct Covered {
     /// The spec's measurement checks, as (outcome number, `<pack>/<practice>`). Only a non-empty
     /// list enters the digest, so other approval digests stay unchanged.
     pub measures: Vec<(usize, String)>,
+    /// The spec's practice sections, as (heading, text), in the order of the spec. Only a
+    /// non-empty list enters the digest, so other approval digests stay unchanged.
+    pub practices: Vec<(String, String)>,
 }
 
 /// The ticket's `tests.required` and `tests.skipReason`, as the owner approves them.
@@ -547,7 +550,7 @@ pub fn changed_checks(approved: &Spec, current: &Spec) -> Vec<crate::Problem> {
         .collect()
 }
 
-pub(crate) fn canonical(text: &str) -> String {
+pub fn canonical(text: &str) -> String {
     let text = text.replace("\r\n", "\n");
     let lines: Vec<_> = text.lines().map(str::trim_end).collect();
     let start = lines
@@ -585,6 +588,11 @@ pub fn covered(spec: &Spec, decisions: &[Decision]) -> Covered {
         retractions: Vec::new(),
         evidence: evidence_of(spec),
         measures: measures_of(spec),
+        practices: spec
+            .practice_sections()
+            .iter()
+            .map(|section| (section.heading.clone(), canonical(&section.body)))
+            .collect(),
     }
     .normalized()
 }
@@ -667,6 +675,11 @@ impl Covered {
                 measures.sort();
                 measures
             },
+            practices: self
+                .practices
+                .iter()
+                .map(|(heading, body)| (heading.clone(), canonical(body)))
+                .collect(),
         }
     }
     /// The evidence checks as the owner reads them, one per line.
@@ -779,6 +792,9 @@ impl Covered {
                 ));
             }
         }
+        for (heading, body) in &now.practices {
+            text.push_str(&format!("## {heading}\n{body}\n\n"));
+        }
         for (id, answer) in &now.decisions {
             text.push_str(&format!(
                 "Decision {id}
@@ -833,6 +849,9 @@ impl Covered {
                 }
                 None => blocks.push(format!("## {name}\n{}", body.trim())),
             }
+        }
+        for (heading, body) in &now.practices {
+            blocks.push(format!("## {heading}\n{body}"));
         }
         if !now.decisions.is_empty() {
             blocks.push(format!("## Decisions\n{}", now.decision_lines().join("\n")));
@@ -952,6 +971,15 @@ impl Covered {
                 field(target);
             }
         }
+        // Only a spec with practice sections adds this part (contract §4, "Practice sections").
+        if schema != SCHEMA_V2 && !normalized.practices.is_empty() {
+            field("practices");
+            field(&normalized.practices.len().to_string());
+            for (heading, body) in &normalized.practices {
+                field(heading);
+                field(body);
+            }
+        }
         format!("sha256:{}", adlc_evidence::lower_hex(&hash.finalize()))
     }
     fn json(&self) -> Value {
@@ -979,6 +1007,9 @@ impl Covered {
         }
         if !self.measures.is_empty() {
             value["measures"] = json!(self.measures);
+        }
+        if !self.practices.is_empty() {
+            value["practices"] = json!(self.practices);
         }
         if !self.questions.is_empty() {
             value["questions"] = json!(self.questions);
@@ -1100,6 +1131,24 @@ impl Covered {
                                 .as_u64()
                                 .and_then(|n| usize::try_from(n).ok())
                                 .ok_or_else(invalid)?,
+                            pair[1].as_str().ok_or_else(invalid)?.into(),
+                        ))
+                    })
+                    .collect::<io::Result<_>>()?,
+            },
+            practices: match value.get("practices") {
+                None => Vec::new(),
+                Some(list) => list
+                    .as_array()
+                    .ok_or_else(invalid)?
+                    .iter()
+                    .map(|entry| {
+                        let pair = entry
+                            .as_array()
+                            .filter(|p| p.len() == 2)
+                            .ok_or_else(invalid)?;
+                        Ok((
+                            pair[0].as_str().ok_or_else(invalid)?.into(),
                             pair[1].as_str().ok_or_else(invalid)?.into(),
                         ))
                     })
