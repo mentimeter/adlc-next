@@ -512,6 +512,62 @@ pub(crate) fn module_of<'a>(top: &Path, file: &'a str) -> Option<(&'a str, Strin
     Some((dir, target.to_string(), module.to_string()))
 }
 
+/// The test module files that a Cargo test harness `<crate>/tests/<name>/main.rs` added since
+/// it held `before`, or `None` (contract §11.1, "One selection per tree").
+///
+/// Every condition must hold, so that the filters of the added modules select every test that
+/// the change of the harness can change:
+/// - the file now is `before` with only added lines, and each added line is blank or a plain
+///   `mod <module>;` at the start of a line, outside any block, comment or literal, with no
+///   attribute on the line above;
+/// - each added module has the file `<crate>/tests/<name>/<module>.rs`, and that file is a test
+///   module of the target (see [`module_of`]);
+/// - at least one line was added.
+pub(crate) fn harness_added_modules(top: &Path, file: &str, before: &str) -> Option<Vec<String>> {
+    let folder = file.strip_suffix("main.rs")?;
+    if !folder.ends_with('/') || target_of(file).is_none() {
+        return None;
+    }
+    let now = std::fs::read_to_string(top.join(file)).ok()?;
+    let code = crate::test_imports::code_only(&now);
+    let before: Vec<&str> = before.lines().collect();
+    let mut kept = 0;
+    let mut depth = 0i64;
+    let mut above = "";
+    let mut added: Vec<String> = Vec::new();
+    for (line, code) in now.lines().zip(code.lines()) {
+        if before.get(kept) == Some(&line) {
+            kept += 1;
+        } else if line.trim().is_empty() {
+            // A blank line changes no code.
+        } else {
+            let module = line.strip_prefix("mod ")?.strip_suffix(';')?;
+            if code != line || depth != 0 || above.contains("#[") {
+                return None;
+            }
+            let module_file = format!("{folder}{module}.rs");
+            if !top.join(&module_file).is_file()
+                || module_of(top, &module_file)?.2 != module
+                || added.contains(&module_file)
+            {
+                return None;
+            }
+            added.push(module_file);
+        }
+        for b in code.bytes() {
+            match b {
+                b'{' | b'(' | b'[' => depth += 1,
+                b'}' | b')' | b']' => depth -= 1,
+                _ => {}
+            }
+        }
+        if !code.trim().is_empty() {
+            above = code;
+        }
+    }
+    (kept == before.len() && !added.is_empty()).then_some(added)
+}
+
 /// Whether `line` names `module` as a local path: `<module>::` at the start of a path, or
 /// `crate::<module>`, `super::<module>` or `self::<module>`.
 ///
@@ -1664,6 +1720,91 @@ mod tests {
                 "{files:?}"
             );
         }
+    }
+
+    /// Each row: the harness before, the harness now, the text of `a.rs`, whether `b.rs`
+    /// exists, and the added module files, or none when the whole target must run.
+    #[test]
+    fn a_harness_that_only_gains_plain_mod_lines_names_the_added_modules() {
+        let a = "#[test]\nfn a() {}\n";
+        let shared = "use crate::b::helper;\n";
+        let b = "crates/core/tests/it/b.rs";
+        let c = "crates/core/tests/it/c.rs";
+        type Row<'a> = (&'a str, &'a str, &'a str, bool, Option<&'a [&'a str]>);
+        let rows: &[Row] = &[
+            ("mod a;\n", "mod a;\nmod b;\n", a, true, Some(&[b])),
+            ("mod a;\n", "mod b;\nmod a;\n", a, true, Some(&[b])),
+            (
+                "mod a;\n",
+                "mod a;\nmod b;\n\nmod c;\n",
+                a,
+                true,
+                Some(&[b, c]),
+            ),
+            (
+                "//! It.\nmod a;\n",
+                "//! It.\nmod a;\nmod b;",
+                a,
+                true,
+                Some(&[b]),
+            ),
+            // Any other change, or no added line.
+            ("mod a;\n", "mod a;\n", a, true, None),
+            ("mod a;\n", "mod a;\nmod b;\nfn f() {}\n", a, true, None),
+            ("mod a;\nfn f() {}\n", "mod a;\nmod b;\n", a, true, None),
+            (
+                "mod a;\nfn f() {}\n",
+                "mod a;\nmod b;\nfn f() { }\n",
+                a,
+                true,
+                None,
+            ),
+            ("mod a;\n", "mod a;\n#[cfg(unix)]\nmod b;\n", a, true, None),
+            (
+                "#[cfg(unix)]\nmod a;\n",
+                "#[cfg(unix)]\nmod b;\nmod a;\n",
+                a,
+                true,
+                None,
+            ),
+            ("mod a;\n", "mod a;\n    mod b;\n", a, true, None),
+            ("mod a;\n", "mod a;\npub mod b;\n", a, true, None),
+            ("mod a;\n", "mod a;\nmod b; \n", a, true, None),
+            ("mod x {\n}\n", "mod x {\nmod b;\n}\n", a, true, None),
+            ("/*\n*/\n", "/*\nmod b;\n*/\n", a, true, None),
+            // A module without its own file, or one that another file names.
+            ("mod a;\n", "mod a;\nmod b;\n", a, false, None),
+            ("mod a;\n", "mod a;\nmod b;\n", shared, true, None),
+            ("mod a;\n", "mod a;\nmod b;\nmod b;\n", a, true, None),
+        ];
+        for (index, (before, now, a_text, b_file, expected)) in rows.iter().enumerate() {
+            let top = adlc_conformance::fixture::Scratch::temp(&format!("harness-{index}"));
+            let folder = top.join("crates/core/tests/it");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("main.rs"), now).unwrap();
+            std::fs::write(folder.join("a.rs"), a_text).unwrap();
+            std::fs::write(folder.join("c.rs"), "#[test]\nfn c() {}\n").unwrap();
+            if *b_file {
+                std::fs::write(
+                    folder.join("b.rs"),
+                    "pub fn helper() {}\n#[test]\nfn b() {}\n",
+                )
+                .unwrap();
+            } else {
+                std::fs::create_dir_all(folder.join("b")).unwrap();
+                std::fs::write(folder.join("b/mod.rs"), "#[test]\nfn b() {}\n").unwrap();
+            }
+            let got = harness_added_modules(&top, "crates/core/tests/it/main.rs", before);
+            let expected: Option<Vec<String>> =
+                expected.map(|files| files.iter().map(|file| (*file).to_owned()).collect());
+            assert_eq!(got, expected, "{before:?} -> {now:?}");
+        }
+        // Only a harness file has added modules.
+        let top = workspace();
+        assert_eq!(
+            harness_added_modules(&top, "crates/core/tests/it/foo.rs", ""),
+            None
+        );
     }
 
     #[test]
