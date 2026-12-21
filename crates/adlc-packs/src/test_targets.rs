@@ -1115,7 +1115,7 @@ fn filter_name(name: &str) -> bool {
 }
 
 /// Check all lists, summaries and named targets, not only the end of the output.
-fn identified_output_agrees(output: &str, found: &FailedTests) -> bool {
+pub(crate) fn identified_output_agrees(output: &str, found: &FailedTests) -> bool {
     let named = cargo_named_failures(output);
     if named.lists != usize::from(!found.fail_fast) {
         return false;

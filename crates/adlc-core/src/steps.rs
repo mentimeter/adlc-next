@@ -150,6 +150,13 @@ pub enum Outcome {
     },
     /// Mutation did not complete because a confirmed ADLC tool error stopped it.
     MutationToolError(adlc_evidence::MutationToolError),
+    /// `build` failed, or mutation's baseline failed, only in tests that fail the same way on
+    /// the run base. The core records a `fail` statement and the run goes on (contract §6,
+    /// "Tests that fail the same way on the run base").
+    FailedOnBase {
+        message: String,
+        next: String,
+    },
     Continue,
     /// A dispatched role has not written its output yet. Adds no try.
     Waiting {

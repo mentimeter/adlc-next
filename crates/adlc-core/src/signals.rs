@@ -610,14 +610,18 @@ fn chain_checks(top: &Path, run: &str) -> Result<ChainChecks, Refusal> {
     for (_, bytes) in entries {
         let statement: adlc_evidence::Statement =
             serde_json::from_slice(&bytes).map_err(failure)?;
+        // A mutation that failed only in tests that fail the same way on the run base ran and
+        // recorded its result (contract §6, "Tests that fail the same way on the run base").
+        let failed_on_base = adlc_evidence::failed_on_base(&statement);
         let predicate = statement.predicate;
         checks.tests_required |= predicate.step == "test-first";
         checks.test_first_recorded |= predicate.step == "test-first";
         // Unavailable checks have explicit not-run evidence and an owner decision.
-        let recorded = matches!(
-            predicate.result,
-            adlc_evidence::StepResult::Pass | adlc_evidence::StepResult::NotRun { .. }
-        );
+        let recorded = failed_on_base
+            || matches!(
+                predicate.result,
+                adlc_evidence::StepResult::Pass | adlc_evidence::StepResult::NotRun { .. }
+            );
         checks.mutation_recorded |= predicate.step == "mutation" && recorded;
         checks.review_recorded |= predicate.step == "review" && recorded;
     }
@@ -3319,7 +3323,11 @@ fn checked_tree(
     {
         let statement: adlc_evidence::Statement =
             serde_json::from_slice(&bytes).map_err(failure)?;
-        if statement.predicate.result != adlc_evidence::StepResult::Pass {
+        // A build that failed only in tests that fail the same way on the run base checked
+        // its tree too (contract §6, "Tests that fail the same way on the run base").
+        if statement.predicate.result != adlc_evidence::StepResult::Pass
+            && !adlc_evidence::built_with_base_failures(&statement)
+        {
             continue;
         }
         let step = statement.predicate.step.as_str();
@@ -4064,7 +4072,8 @@ pub(crate) fn after_with_eval(
             Outcome::Ask { .. }
             | Outcome::Continue
             | Outcome::PullRequestHeld
-            | Outcome::MutationToolError(_) => {
+            | Outcome::MutationToolError(_)
+            | Outcome::FailedOnBase { .. } => {
                 return Err(Refusal::new(
                     "not-ready",
                     "The build preparation needs a decision.",

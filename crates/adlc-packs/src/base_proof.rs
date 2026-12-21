@@ -328,20 +328,19 @@ fn run_in_tree(
     last.ok_or_else(|| error("No test command was selected."))
 }
 
-fn run_one_in_tree(
-    ctx: &Ctx,
-    step: &str,
+/// Run a test command in the base export, with its own Cargo build folder and with Git cut
+/// off from the checkout's config and object stores, as base-proof runs it. The second value
+/// is the first line of the standard error.
+pub(crate) fn run_in_export(
     tree: &tree::Tree,
-    base_id: &str,
-    id: &str,
     command: &str,
-) -> Result<(RunResult, Option<String>), PackError> {
-    let limits = steps::limits(ctx, step, id)?;
+    limits: &command::Limits,
+) -> Result<(command::Ran, Option<String>), PackError> {
     let target = tree.cargo_target()?;
-    let (ran, first_stderr_line) = command::run_test_with_env(
+    command::run_test_with_env(
         &tree.path(),
         command,
-        &limits,
+        limits,
         &[
             ("CARGO_TARGET_DIR", target.as_os_str()),
             ("GIT_CONFIG_NOSYSTEM", std::ffi::OsStr::new("1")),
@@ -367,7 +366,19 @@ fn run_one_in_tree(
             "GIT_CEILING_DIRECTORIES",
             "GIT_GRAFT_FILE",
         ],
-    )?;
+    )
+}
+
+fn run_one_in_tree(
+    ctx: &Ctx,
+    step: &str,
+    tree: &tree::Tree,
+    base_id: &str,
+    id: &str,
+    command: &str,
+) -> Result<(RunResult, Option<String>), PackError> {
+    let limits = steps::limits(ctx, step, id)?;
+    let (ran, first_stderr_line) = run_in_export(tree, command, &limits)?;
     crate::setup::fixture_not_run(
         &ran,
         &limits,

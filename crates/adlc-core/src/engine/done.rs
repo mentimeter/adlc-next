@@ -1224,7 +1224,10 @@ impl Engine {
         let added = if judge_diff
             && matches!(
                 outcome,
-                Outcome::Pass | Outcome::MutationPassed { .. } | Outcome::MutationToolError(_)
+                Outcome::Pass
+                    | Outcome::MutationPassed { .. }
+                    | Outcome::MutationToolError(_)
+                    | Outcome::FailedOnBase { .. }
             ) {
             timing::phase("judge", || {
                 crate::signals::after_judgment(repo, st, &self.table, harness_judge.as_ref())
@@ -1279,6 +1282,14 @@ impl Engine {
                     }
                     None => Outcome::MutationPassed { totals },
                 }
+            }
+            other => other,
+        };
+        // Only a run that records statements can record the failure and go on. Any other
+        // run keeps the usual failure path.
+        let outcome = match outcome {
+            Outcome::FailedOnBase { message, next } if !self.table.signal_driven() => {
+                Outcome::NotReady { message, next }
             }
             other => other,
         };
@@ -1445,7 +1456,8 @@ impl Engine {
             pass @ (Outcome::Pass
             | Outcome::PullRequestHeld
             | Outcome::MutationPassed { .. }
-            | Outcome::MutationToolError(_)) => {
+            | Outcome::MutationToolError(_)
+            | Outcome::FailedOnBase { .. }) => {
                 let mutation = match &pass {
                     Outcome::MutationPassed { totals } => Some(totals),
                     _ => None,
@@ -1454,6 +1466,10 @@ impl Engine {
                     Outcome::MutationToolError(error) => Some(error),
                     _ => None,
                 };
+                // The check failed only in tests that fail the same way on the run base. The
+                // statement records `fail`, and the run goes on (contract §6, "Tests that fail
+                // the same way on the run base").
+                let failed_on_base = matches!(pass, Outcome::FailedOnBase { .. });
                 st.setup_refusals.remove(open.id);
                 st.plan_problems.remove(open.id);
                 st.waits.remove(open.id);
@@ -1508,7 +1524,16 @@ impl Engine {
                     // A planner retraction must land before the statement records the signals.
                     crate::signals::retract_before_record(repo, st, &self.table, open.id)?;
                     let recorded = timing::phase("statement", || {
-                        if let Some(error) = tool_error {
+                        if failed_on_base {
+                            crate::statements::record_failed_on_base(
+                                repo,
+                                st,
+                                open.id,
+                                &self.table,
+                                clean.as_ref(),
+                                self.eval.as_ref(),
+                            )
+                        } else if let Some(error) = tool_error {
                             crate::statements::record_mutation_tool_error(
                                 repo,
                                 st,

@@ -5268,6 +5268,104 @@ fn review_without_a_fix_reruns_only_the_checks_it_needs() {
     }
 }
 
+/// A test that fails the same way on the run base, before the change: build records a failing
+/// statement and the run goes on, also after a review fix. The gate stays red.
+#[cfg(unix)]
+#[test]
+fn a_test_that_fails_the_same_way_on_the_base_records_a_failing_build_and_the_run_goes_on() {
+    if fixture::isolated(
+        "run_passes_gate::a_test_that_fails_the_same_way_on_the_base_records_a_failing_build_and_the_run_goes_on",
+    ) {
+        return;
+    }
+    let mut run = Run::open_with(
+        true,
+        json!({"command":"cargo test --offline --no-fail-fast"}),
+        Run::default_static_checks(),
+        |repo| {
+            repo.commit(
+                "tests/red_base.rs",
+                "#[test]\nfn red_on_base() {\n    panic!(\"synthetic failure on the base\");\n}\n",
+            );
+        },
+    );
+    run.repo.commit(
+        "tests/expected.rs",
+        "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n",
+    );
+    assert_eq!(run.call(&["done"])["step"], "build");
+    run.repo
+        .commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
+    // The build fails only in `red_on_base`, which fails the same way on the run base.
+    let latest_build = |run: &Run| {
+        run.chain()
+            .into_iter()
+            .rfind(|(_, statement)| statement.predicate.step == "build")
+            .unwrap()
+            .1
+    };
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "static-checks", "{packet}");
+    let notice = packet["notice"].as_str().unwrap_or_default();
+    assert!(
+        notice.contains("only in tests that fail the same way on the run base"),
+        "{packet}"
+    );
+    assert!(notice.contains("`red_on_base`"), "{packet}");
+    let build = latest_build(&run);
+    assert_eq!(build.predicate.result, StepResult::Fail);
+    assert!(adlc_evidence::built_with_base_failures(&build));
+    assert_eq!(
+        run.call(&["status"])["flail"]["count"],
+        0,
+        "no try is spent"
+    );
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "mutation", "{packet}");
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "review", "{packet}");
+    // Mutation ran its baseline, which fails in the same test, so it is incomplete: a failing
+    // statement with the same evidence, never a pass.
+    let mutation = run
+        .chain()
+        .into_iter()
+        .rfind(|(_, statement)| statement.predicate.step == "mutation")
+        .unwrap()
+        .1;
+    assert_eq!(mutation.predicate.result, StepResult::Fail);
+    assert!(adlc_evidence::failed_on_base(&mutation));
+    // A review fix: its quick rerun fails only in the same test, so the fix stays and build
+    // reopens. Build fails the same way again and the run goes on.
+    let first_build = build;
+    fix_review(&mut run);
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "static-checks", "{packet}");
+    let build = latest_build(&run);
+    assert_ne!(
+        build.subject[0].digest.git_commit, first_build.subject[0].digest.git_commit,
+        "build after the fix records the fixed head"
+    );
+    assert_eq!(build.predicate.result, StepResult::Fail);
+    assert!(adlc_evidence::built_with_base_failures(&build));
+    // The gate never reads a failing build as a pass.
+    let mut packet = Value::Null;
+    for _ in 0..6 {
+        packet = run.call(&["done"]);
+        if packet["step"].is_null() {
+            break;
+        }
+    }
+    // The run finishes: this harness holds the pull request, so the run ends at the certificate.
+    assert!(packet["step"].is_null(), "{packet}");
+    assert_eq!(packet["ok"], true, "{packet}");
+    let output = run.verify();
+    assert!(
+        !output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
 fn review_finding() -> Response {
     review_reply(json!([{
         "severity":"medium","path":"src/lib.rs","line":1,

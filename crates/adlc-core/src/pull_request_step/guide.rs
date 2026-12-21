@@ -497,7 +497,8 @@ pub(crate) fn write(
 pub(crate) const HEAVY_LOAD_LINE: &str = "⚠️ Your machine was under heavy load during this run.";
 
 /// The ADLC block, the last part of the footer (contract §6, "`pull-request`: the ADLC
-/// block"): its heading, then the follow-ups part, the duration line, the heavy load note, the
+/// block"): its heading, then the `incomplete` lines of checks that did not pass, the
+/// follow-ups part, the duration line, the heavy load note, the
 /// signals added after approval and the version line, each when it has one. The note comes
 /// only with the duration line. Empty when it has none. `first` marks the first section of the
 /// footer, whose heading starts with the compass.
@@ -505,33 +506,30 @@ fn adlc_block(
     stats: Option<&serde_json::Value>,
     follow_ups: &str,
     first: bool,
-    mutation_incomplete: bool,
+    incomplete: &[String],
     mutation_off: Option<&str>,
     heavy_load: bool,
     size: Option<&str>,
 ) -> String {
     let duration = stats.and_then(crate::run_stats::duration_line);
     let heavy_load = duration.is_some() && heavy_load;
-    let lines: Vec<String> = [
-        mutation_incomplete.then(|| {
-            format!(
-                "⚠️ Mutation did not complete: {}",
-                adlc_evidence::MUTATION_TOOL_ERROR_REASON
-            )
-        }),
-        mutation_off.map(|line| format!("🧬 {line}")),
-        Some(follow_ups.to_owned()).filter(|part| !part.is_empty()),
-        size.map(|size| format!("Run: {size}")),
-        duration,
-        heavy_load.then(|| HEAVY_LOAD_LINE.to_owned()),
-        stats.and_then(added_after_approval),
-        stats
-            .and_then(super::version_line::VersionLine::read)
-            .map(|line| line.markdown()),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
+    let lines: Vec<String> = incomplete
+        .iter()
+        .cloned()
+        .map(Some)
+        .chain([
+            mutation_off.map(|line| format!("🧬 {line}")),
+            Some(follow_ups.to_owned()).filter(|part| !part.is_empty()),
+            size.map(|size| format!("Run: {size}")),
+            duration,
+            heavy_load.then(|| HEAVY_LOAD_LINE.to_owned()),
+            stats.and_then(added_after_approval),
+            stats
+                .and_then(super::version_line::VersionLine::read)
+                .map(|line| line.markdown()),
+        ])
+        .flatten()
+        .collect();
     if lines.is_empty() {
         return String::new();
     }
@@ -597,7 +595,16 @@ pub(crate) fn body_with_footer(
 
     let groups = crate::review_findings::grouped(dir);
     let stats = crate::run_record::committed_stats(top, &crate::state::folder_in_dir(dir, run));
-    let mutation_incomplete = crate::statements::current_mutation_tool_error(top, run).is_some();
+    // A step that failed only in tests that fail the same way on the run base, and a mutation
+    // that did not complete (contract §6, "Tests that fail the same way on the run base", and
+    // "Mutation: confirmed tool errors"). The lines stay when the footer compacts.
+    let mut incomplete = crate::statements::base_failure_lines(top, run);
+    if crate::statements::current_mutation_tool_error(top, run).is_some() {
+        incomplete.push(format!(
+            "⚠️ Mutation did not complete: {}",
+            adlc_evidence::MUTATION_TOOL_ERROR_REASON
+        ));
+    }
     let mutation_off = crate::statements::mutation_off_line(top, dir, run);
     let heavy_load = crate::run_stats::heavy_load(dir);
     let size = super::run_report::current_size(dir);
@@ -609,7 +616,7 @@ pub(crate) fn body_with_footer(
             stats.as_ref(),
             &part,
             sections.is_empty(),
-            mutation_incomplete,
+            &incomplete,
             mutation_off.as_deref(),
             heavy_load,
             size,
@@ -846,7 +853,7 @@ mod tests {
             ),
             ("a busy machine and no stats", None, true, String::new()),
         ] {
-            let block = adlc_block(stats, "", true, false, None, heavy, None);
+            let block = adlc_block(stats, "", true, &[], None, heavy, None);
             let body = block.split_once("\n\n").map_or("", |(_, rest)| rest);
             assert_eq!(body, expected, "{name}");
         }
@@ -857,7 +864,7 @@ mod tests {
             (Some("deep"), Some("Run: deep")),
             (None, None),
         ] {
-            let block = adlc_block(None, "", true, false, None, false, size);
+            let block = adlc_block(None, "", true, &[], None, false, size);
             assert_eq!(
                 block.lines().find(|line| line.starts_with("Run:")),
                 expected
