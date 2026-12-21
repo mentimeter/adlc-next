@@ -1583,6 +1583,9 @@ pub(crate) fn relay(
             "Pass kind: stop, setting, archive, skip-team-review or resume-run.",
         )
     })?;
+    if kind == crate::stopped_run_page::KIND {
+        return Err(stopped_run_relay(repo, obj));
+    }
     if !matches!(kind, "stop" | "archive" | "skip-team-review") {
         return Err(refused(
             "confirmation-kind",
@@ -1620,6 +1623,29 @@ pub(crate) fn relay(
             words: &words,
             serve,
         },
+    )
+}
+
+/// The refusal of relayed words for `remove-stopped-run`. A session that relays words may show
+/// no page, so the refusal names both routes of the stop notice, with the folder of the run in
+/// `params.run` when the core can read it.
+fn stopped_run_relay(repo: &Repo, obj: &serde_json::Map<String, Value>) -> Refusal {
+    let params = obj.get("params").unwrap_or(&Value::Null);
+    let routes = checked_run_id(obj, params)
+        .ok()
+        .flatten()
+        .and_then(|run| {
+            let st = state::load(&repo.common_dir, run).ok()?;
+            Some(crate::restart::removal_routes(
+                run,
+                &format!(".adlc/changes/{}", st.folder()),
+            ))
+        })
+        .unwrap_or_else(|| crate::restart::removal_routes("<run>", ".adlc/changes/<run folder>"));
+    refused(
+        "confirmation-kind",
+        "A stopped-run removal does not accept relayed words.",
+        format!("Ask the owner to remove the folder. {routes}"),
     )
 }
 

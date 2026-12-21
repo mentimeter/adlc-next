@@ -340,6 +340,9 @@ fn stop_locked(
     st.questions.clear();
     let notice = crate::restart::stop_notice(repo, run);
     let mut reply = json!({"ok":true,"run":st.run,"status":"stopped","step":step,"sessions":sessions,"notice":notice});
+    if let Some(kept) = crate::restart::kept_findings(repo, run) {
+        reply["keptFindings"] = kept;
+    }
     if let Some(file) = restored {
         reply["restoredMutant"] = json!(file);
     }

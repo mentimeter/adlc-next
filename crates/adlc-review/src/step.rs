@@ -1552,6 +1552,11 @@ fn read_answer(ctx: &StepContext, round: u8, packet: &Packet, id: &str) -> Resul
         .map_err(|_| cannot_read())?;
     check_answer(&path, packet, id, &bytes)
 }
+/// The findings of the answer of reviewer `id` to `packet`, after every check of
+/// [`check_answer`].
+pub(crate) fn answer_findings(packet: &Packet, id: &str, bytes: &[u8]) -> Result<Vec<Finding>> {
+    check_answer(&format!("the answer of reviewer.{id}"), packet, id, bytes)
+}
 /// The findings of a reviewer answer, after every check that `done` makes on it. `path` names
 /// the answer file in each refusal.
 fn check_answer(path: &str, packet: &Packet, id: &str, bytes: &[u8]) -> Result<Vec<Finding>> {

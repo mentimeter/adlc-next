@@ -1261,6 +1261,13 @@ pub(crate) fn after_stop(repo: &crate::git::Repo, st: &mut RunState) {
         return;
     }
     let dir = crate::state::run_dir(&repo.common_dir, &st.run);
+    // The findings that reviewers returned before the stop join the record as not fixed.
+    if let Err(error) = adlc_review::stopped::keep(&repo.top, &dir, &st.run, st.folder()) {
+        let _ = crate::state::append_log(
+            &dir,
+            &json!({"ts": crate::engine::now_millis(), "event": "stopped-findings", "outcome": "failed", "reason": error}),
+        );
+    }
     let mut event =
         json!({"ts": crate::engine::now_millis(), "event": "run-record", "moment": "stop"});
     if !folder_on_branch(&repo.top, st) {

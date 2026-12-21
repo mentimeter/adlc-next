@@ -19,6 +19,7 @@ pub mod scrub;
 pub mod snapshot;
 pub mod state;
 pub mod step;
+pub mod stopped;
 pub mod verify;
 
 pub type Result<T> = std::result::Result<T, String>;

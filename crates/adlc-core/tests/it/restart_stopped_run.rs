@@ -32,14 +32,17 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with_config(
+            r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
+        )
+    }
+
+    /// A fixture whose base commit holds `config` as `.adlc/config.json`.
+    fn with_config(config: &str) -> Self {
         let scratch = support::scratch_repo("restart");
         let path = scratch.path.clone();
         fs::create_dir(path.join(".adlc")).unwrap();
-        fs::write(
-            path.join(".adlc/config.json"),
-            r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
-        )
-        .unwrap();
+        fs::write(path.join(".adlc/config.json"), config).unwrap();
         fs::write(path.join("note.txt"), "Base\n").unwrap();
         git(&path, &["add", "."]);
         git(&path, &["commit", "-m", "Base"]);
@@ -291,10 +294,28 @@ fn refuses_mixed_restart_then_checks_from_the_merge_base_after_removal() {
     assert_eq!(fs::read_to_string(dir.join("base")).unwrap().trim(), f.base);
 }
 
+/// Each row stops a run whose branch holds its folder, then starts again. The notice reads the
+/// gate mode of the run base, and the notice and both refusals name the same removal routes.
 #[test]
-fn stop_and_restart_explain_when_the_chain_has_no_closing_statement() {
-    for closing in [None, Some("certificate"), Some("minimal")] {
-        let mut f = Fixture::new();
+fn stop_and_restart_explain_the_folder_the_gate_mode_and_kept_findings() {
+    for (name, closing, mode, pre_review) in [
+        (
+            "enforce, no closing statement, a pre-review finding",
+            None,
+            "enforce",
+            true,
+        ),
+        ("warn, a certificate", Some("certificate"), "warn", false),
+        (
+            "off, a minimal closing statement",
+            Some("minimal"),
+            "off",
+            false,
+        ),
+    ] {
+        let mut f = Fixture::with_config(&format!(
+            r#"{{"signing":{{"mode":"unsigned"}},"test":{{"command":"git status --short"}},"gate":{{"mode":"{mode}"}}}}"#
+        ));
         let run = f.start_open();
         let folder = f.plan(&run);
         f.change("Branch work\n");
@@ -347,31 +368,122 @@ fn stop_and_restart_explain_when_the_chain_has_no_closing_statement() {
             .position(|step| step == "build")
             .unwrap();
         state::save_atomic(&dir, &st).unwrap();
+        if pre_review {
+            // A pre-review reviewer answered with one finding, and the run stops before review.
+            let drop = dir.join("drop");
+            fs::create_dir_all(dir.join("pre-review")).unwrap();
+            fs::create_dir_all(&drop).unwrap();
+            fs::write(
+                dir.join("pre-review/meta.json"),
+                json!({"schema":"adlc.pre-review/1","base":f.base,
+                    "tree":git(&f.path, &["rev-parse", "HEAD"]),"nonTestDiffHash":"synthetic",
+                    "reviewers":["correctness"],"manifest":{},"drop":drop,"adopted":false})
+                .to_string(),
+            )
+            .unwrap();
+            fs::write(
+                drop.join("correctness.json"),
+                json!({"findings":[{"severity":"medium","path":"note.txt","line":1,
+                    "text":"The note loses the base text.","risk":null}],"complete":true})
+                .to_string(),
+            )
+            .unwrap();
+        }
         let reply = f.stop(&run);
-        assert_eq!(reply["step"], "build", "{reply}");
+        assert_eq!(reply["step"], "build", "{name}: {reply}");
         let notice = reply["notice"]
             .as_str()
             .expect("stop reply must include a notice");
-        assert!(notice.contains(&format!("`{folder}/`")), "{notice}");
+        assert!(notice.contains(&format!("`{folder}/`")), "{name}: {notice}");
         assert!(notice.contains("It removes nothing and certifies nothing."));
-        // The branch holds the folder, so the notice names the page that removes it.
+        let gate = if mode == "enforce" {
+            "is in enforce mode, so its pull request check fails while this folder is in the branch"
+                .to_owned()
+        } else {
+            format!(
+                "is in {mode} mode, so its pull request check reports this folder and does not fail"
+            )
+        };
+        assert!(notice.contains(&gate), "{name}: {notice}");
+        // The notice names both removal routes, and the refusals name the same ones.
+        let routes = &notice[notice
+            .find("In a session that can show the core's page")
+            .expect("the notice names the page route")..];
+        let routes = &routes[..routes.find("-- ").unwrap()];
         assert!(
-            notice.contains(&format!(
+            routes.contains(&format!(
                 "confirm with kind remove-stopped-run, params.run `{run}`"
             )),
-            "{notice}"
+            "{name}: {notice}"
         );
+        assert!(
+            notice.contains(&format!(
+                "`git rm -r -- {folder}`, then `git commit -m \"chore: remove stopped run {run}\" -- {folder}`"
+            )),
+            "{name}: {notice}"
+        );
+        assert!(!notice.contains("by hand"), "{name}: {notice}");
         let sentence = format!(
             "Run {run} stopped before certification. A pull request check that needs a run's certificate stays failing until a run on this branch is certified."
         );
-        assert_eq!(notice.contains(&sentence), closing.is_none(), "{notice}");
+        assert_eq!(
+            notice.contains(&sentence),
+            closing.is_none(),
+            "{name}: {notice}"
+        );
+        // A pre-review finding stays in the run record as not fixed, and the reply counts it.
+        if pre_review {
+            let record: Value = serde_json::from_str(&git(
+                &f.path,
+                &["show", &format!("HEAD:{folder}/run-record.json")],
+            ))
+            .unwrap();
+            assert_eq!(reply["keptFindings"]["count"], 1, "{name}: {reply}");
+            assert_eq!(
+                reply["keptFindings"]["record"],
+                format!("{folder}/run-record.json"),
+                "{name}: {reply}"
+            );
+            let kept = &record["followUps"][0];
+            assert_eq!(
+                (
+                    kept["id"].as_str(),
+                    kept["group"].as_str(),
+                    kept["path"].as_str()
+                ),
+                (Some("R1"), Some("notFixed"), Some("note.txt")),
+                "{name}: {record}"
+            );
+        } else {
+            assert!(reply.get("keptFindings").is_none(), "{name}: {reply}");
+        }
+        // A session that relays words cannot use the page. Its refusal names the same routes.
+        let relay = f.ask(
+            json!({"op":"confirm","session":"holder","kind":"remove-stopped-run",
+            "params":{"run":run},"reply":"yes, remove it"}),
+        );
+        assert_eq!(
+            relay["refusal"]["code"], "confirmation-kind",
+            "{name}: {relay}"
+        );
+        let next = relay["refusal"]["next"].as_str().unwrap();
+        assert!(next.contains(routes), "{name}: {next}");
+        assert!(
+            next.contains(&format!("git rm -r -- {folder}")),
+            "{name}: {next}"
+        );
         let reply = f.start(None);
         assert_eq!(
             reply["refusal"]["code"], "retroactive-stopped-run",
-            "{reply}"
+            "{name}: {reply}"
         );
         let next = reply["refusal"]["next"].as_str().unwrap();
-        assert_eq!(next.contains(&sentence), closing.is_none(), "{next}");
+        assert!(next.contains(routes), "{name}: {next}");
+        assert_eq!(
+            next.contains(&sentence),
+            closing.is_none(),
+            "{name}: {next}"
+        );
         assert!(f.path.join(folder).join("ticket.json").is_file());
     }
 }
