@@ -15501,13 +15501,14 @@ Its shape is `{"tool": "question", "id": "<prompt id>", "args": {"questions": [{
   text. It has blank lines between its parts, and its bullets start with `- `, so it reads well as plain text and as
   Markdown. The `question` tool accepts a multi-line text with no length limit.
 - The first approval's question has these parts, in order:
-  1. `Approve this plan?` and the ticket title.
-  2. The whole `Intent` of the spec.
-  3. `Done when:` and every check, one bullet each. The question never cuts a part and never leaves a check out,
+  1. `## <ticket title>`. Without a title, the question starts with part 2.
+  2. The whole `Intent` of the spec, with no heading.
+  3. `### Done when` and every check, one bullet each. The question never cuts a part and never leaves a check out,
      because the owner signs this plan.
-  4. `Added by the planning agent, not in your request:` and each outcome that ends with `(added by the planning agent)` (§4,
+  4. `### Added by the planning agent, not in your request` and each outcome that ends with `(added by the planning agent)` (§4,
      "Outcomes the planner adds"), without the mark. Only when the plan has one. These outcomes are not in part 3.
-  5. One scope line for the ticket's `scope`. Only when the scope has an entry. The line has a fixed shape, so its
+  5. `### Scope`, only when part 6 or part 7 shows. Parts 6 and 7 follow it.
+  6. One scope line for the ticket's `scope`. Only when the scope has an entry. The line has a fixed shape, so its
      length does not grow with the scope, and it has no links.
      - Each entry gets the first non-critical kind that it matches, in this order: test (the packs' test files or
        paths with common test names), story (`.stories.` or `.story.` in the name, or a `stories` folder), snapshot
@@ -15528,14 +15529,15 @@ Its shape is `{"tool": "question", "id": "<prompt id>", "args": {"questions": [{
      - A glob of a non-critical kind reads `its <kinds>` when its folder is the one folder of the main glob. One other
        folder reads ``any <kind> under `<folder>` ``. Two or more other folders read `any <kind> under <n> folders`.
      - The entry `.` gives `Can change any file in the repository.` and nothing else.
-  6. One line for the signals that the plan's `scope` raised (§5, "When signals are computed"), only when the approval
+  7. One line for the signals that the plan's `scope` raised (§5, "When signals are computed"), only when the approval
      records one. It names the planned files and says what each is, such as
      ``This plan edits `AGENTS.md`, a trust-root path. Approving covers that.`` It lists at most three files for a
      signal, then counts the rest.
-  7. `[See full spec](<path>)`. The path is the absolute path of the run's `spec.md`.
-- The question of a repeat approval has a plain paragraph, bullets and links. It starts with
-  `Approve again?`, then `The plan did not change.` when the covered digest equals the digest of the latest passing
-  plan approval, or `The plan changed since the last approval.`, then one sentence that says why it reopened, such as
+  8. `[See full spec](<path>)`. The path is the absolute path of the run's `spec.md`.
+- The question of a repeat approval has a heading, a plain paragraph, bullets and links. It starts with
+  `## Why the approval reopened`. The paragraph starts with `The plan did not change.` when the covered digest equals
+  the digest of the latest passing plan approval, or `The plan changed since the last approval.`, then one sentence
+  that says why it reopened, such as
   `A policy decision no longer holds, so the last approval does not count.` A late signal alone never reopens it (§5,
   "Signals after approval"). The bullets are, in order:
   - each changed path that raised a signal, with `+N −M` and `in commit` and the short commit that changed it last, or

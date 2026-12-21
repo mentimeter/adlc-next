@@ -98,15 +98,8 @@ fn write_if_changed(path: &Path, text: &str) -> Result<(), Refusal> {
 /// owner decides from the prompt alone. The core writes it, so it does not depend on the
 /// agent to post the reply text above the prompt.
 fn first_question(repo: &Repo, st: &state::RunState, covered: &Covered, spec: &Path) -> String {
-    let title = crate::planning::plan_title(&repo.top, &st.run)
-        .map(|title| title.trim().to_string())
-        .filter(|title| !title.is_empty())
-        .map_or_else(
-            || "Approve this plan?".to_string(),
-            |title| format!("Approve this plan? {title}"),
-        );
-    let mut parts = vec![title];
-    parts.extend(plan_summary(&covered.intent, &covered.done_when));
+    let title = crate::planning::plan_title(&repo.top, &st.run);
+    let mut parts = plan_summary(title.as_deref(), &covered.intent, &covered.done_when);
     let is_test = crate::signals::test_path_matcher().ok();
     let kind_of = |entry: &str| {
         if is_test.as_ref().is_some_and(|is_test| is_test(entry)) {
@@ -115,22 +108,29 @@ fn first_question(repo: &Repo, st: &state::RunState, covered: &Covered, spec: &P
             support_file(entry)
         }
     };
-    let listed = scope_line(&crate::human_gates::planned_paths(repo, st), kind_of);
-    if let Some(line) = listed {
-        parts.push(line);
-    }
-    if let Some(line) = planned_signals_line(&crate::signals::planned_approval_signals(repo, st)) {
-        parts.push(line);
+    let scope: Vec<String> = [
+        scope_line(&crate::human_gates::planned_paths(repo, st), kind_of),
+        planned_signals_line(&crate::signals::planned_approval_signals(repo, st)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if !scope.is_empty() {
+        parts.push(format!("### Scope\n{}", scope.join("\n\n")));
     }
     parts.push(approve::link("See full spec", spec));
     parts.join("\n\n")
 }
 
-/// The whole intent and every done-when check. The owner signs this plan, so the prompt
-/// never cuts the text and never leaves a check out. The outcomes that the planner added
-/// beyond the request come in their own list, so the owner sees what they did not ask for.
-fn plan_summary(intent: &str, done_when: &str) -> Vec<String> {
+/// The title as a heading, the whole intent and every done-when check. The owner signs this
+/// plan, so the prompt never cuts the text and never leaves a check out. The outcomes that the
+/// planner added beyond the request come in their own list, so the owner sees what they did
+/// not ask for.
+fn plan_summary(title: Option<&str>, intent: &str, done_when: &str) -> Vec<String> {
     let mut parts = Vec::new();
+    if let Some(title) = title.map(str::trim).filter(|title| !title.is_empty()) {
+        parts.push(format!("## {title}"));
+    }
     let intent = intent.trim();
     if !intent.is_empty() {
         parts.push(intent.to_string());
@@ -142,8 +142,8 @@ fn plan_summary(intent: &str, done_when: &str) -> Vec<String> {
             .collect();
         (asked, Vec::new())
     });
-    let added_heading = format!("{}:", adlc_ticket::approval::ADDED_BY_PLANNER);
-    for (heading, items) in [("Done when:", asked), (added_heading.as_str(), added)] {
+    let added_heading = format!("### {}", adlc_ticket::approval::ADDED_BY_PLANNER);
+    for (heading, items) in [("### Done when", asked), (added_heading.as_str(), added)] {
         if !items.is_empty() {
             let lines: Vec<_> = items.iter().map(|text| format!("- {text}")).collect();
             parts.push(format!("{heading}\n{}", lines.join("\n")));
@@ -605,7 +605,7 @@ impl Reopen {
         }
     }
 
-    /// The question without its links: a plain paragraph and bullets.
+    /// The question without its links: a heading, a plain paragraph and bullets.
     fn question(&self) -> String {
         let mut bullets = Vec::new();
         let edits: Vec<&Edit> = self.causes.iter().flat_map(|cause| &cause.edits).collect();
@@ -628,7 +628,7 @@ impl Reopen {
         }
         bullets.push(format!("- {}", self.approving()));
         format!(
-            "Approve again? {} {}\n\n{}",
+            "## Why the approval reopened\n\n{} {}\n\n{}",
             self.plan_sentence(),
             self.why(),
             bullets.join("\n")
@@ -856,51 +856,116 @@ mod tests {
         let long = long.trim();
         let checks: String = (1..=6).map(|n| format!("Check {n} {long}\n")).collect();
         let cases = [
-            ("", "", vec![]),
+            (None, "", "", vec![]),
             (
+                Some(" Export rows "),
+                "Keep rows readable.",
+                "Rows are exported.",
+                vec![
+                    "## Export rows".to_string(),
+                    "Keep rows readable.".to_string(),
+                    "### Done when\n- Rows are exported.".to_string(),
+                ],
+            ),
+            (
+                Some(" "),
+                "Keep rows readable.",
+                "Rows are exported.",
+                vec![
+                    "Keep rows readable.".to_string(),
+                    "### Done when\n- Rows are exported.".to_string(),
+                ],
+            ),
+            (
+                None,
                 "Keep rows readable.",
                 "Rows are exported.\nEmpty input works.",
                 vec![
                     "Keep rows readable.".to_string(),
-                    "Done when:\n- Rows are exported.\n- Empty input works.".to_string(),
+                    "### Done when\n- Rows are exported.\n- Empty input works.".to_string(),
                 ],
             ),
             (
+                None,
                 &format!("First {long}\n\nSecond paragraph."),
                 &checks,
                 vec![
                     format!("First {long}\n\nSecond paragraph."),
-                    std::iter::once("Done when:".to_string())
+                    std::iter::once("### Done when".to_string())
                         .chain((1..=6).map(|n| format!("- Check {n} {long}")))
                         .collect::<Vec<_>>()
                         .join("\n"),
                 ],
             ),
             (
+                None,
                 "Keep rows readable.",
                 "Rows are exported.\nOld files still open (added by the planning agent)\n  on every platform.",
                 vec![
                     "Keep rows readable.".to_string(),
-                    "Done when:\n- Rows are exported.".to_string(),
-                    "Added by the planning agent, not in your request:\n- Old files still open on every platform.".to_string(),
+                    "### Done when\n- Rows are exported.".to_string(),
+                    "### Added by the planning agent, not in your request\n- Old files still open on every platform.".to_string(),
                 ],
             ),
             (
+                None,
                 "",
                 "(added by the planning agent) Rows are sorted.",
-                vec!["Added by the planning agent, not in your request:\n- Rows are sorted.".to_string()],
+                vec!["### Added by the planning agent, not in your request\n- Rows are sorted.".to_string()],
             ),
             (
+                None,
                 "",
                 "1. Rows are exported.\n2. Rows are sorted. (added by the planning agent)",
                 vec![
-                    "Done when:\n- Rows are exported.".to_string(),
-                    "Added by the planning agent, not in your request:\n- Rows are sorted.".to_string(),
+                    "### Done when\n- Rows are exported.".to_string(),
+                    "### Added by the planning agent, not in your request\n- Rows are sorted.".to_string(),
                 ],
             ),
         ];
-        for (intent, done_when, expected) in cases {
-            assert_eq!(plan_summary(intent, done_when), expected, "{intent:?}");
+        for (title, intent, done_when, expected) in cases {
+            assert_eq!(
+                plan_summary(title, intent, done_when),
+                expected,
+                "{title:?} {intent:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_repeat_approval_starts_with_why_it_reopened() {
+        let edit = || Edit {
+            path: "AGENTS.md".to_string(),
+            counts: "+1 −0".to_string(),
+            commit: Some("abc1234".to_string()),
+            patch: String::new(),
+        };
+        let cases = [
+            (
+                true,
+                vec![edit()],
+                "## Why the approval reopened\n\nThe plan did not change. The build edited a file that the last approval did not cover.\n\n- `AGENTS.md` +1 −0 in commit `abc1234`",
+            ),
+            (
+                false,
+                vec![],
+                "## Why the approval reopened\n\nThe plan changed since the last approval. The run needs a new approval.\n\n- `trust-root-change`",
+            ),
+        ];
+        for (same_plan, edits, start) in cases {
+            let reopen = Reopen {
+                same_plan,
+                plan_diff: None,
+                causes: vec![Cause {
+                    id: SignalId::TrustRootChange,
+                    reason: "AGENTS.md".to_string(),
+                    edits,
+                }],
+                lapsed: None,
+            };
+            let question = reopen.question();
+            assert!(question.starts_with(start), "{question}");
+            assert!(!question.contains("Approve again?"), "{question}");
         }
     }
 

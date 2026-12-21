@@ -1402,8 +1402,9 @@ fn packet_carries_the_approval_prompt_only_with_the_capability() {
         .join(format!(".adlc/changes/{run_folder}/spec.md"));
     let text = question["question"].as_str().unwrap();
     // The first approval's question holds the plan summary, so it needs no reply text.
-    assert!(text.starts_with("Approve this plan?"), "{text}");
-    assert!(text.contains("Done when:\n- "), "{text}");
+    assert!(text.starts_with("## "), "{text}");
+    assert!(!text.contains("Approve this plan?"), "{text}");
+    assert!(text.contains("### Done when\n- "), "{text}");
     assert!(
         text.ends_with(&approve::link("See full spec", &spec)),
         "{text}"

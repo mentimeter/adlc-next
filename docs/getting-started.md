@@ -324,10 +324,10 @@ While the run works:
 Some changes need your approval, for example sensitive code, changes to CI or agent instructions, and unclear
 requests.
 For these, the agent shows the plan once in the chat. Under OpenCode, the full `spec.md` also opens in your editor,
-and a prompt asks `Approve this plan?` with a short summary of the plan. When the plan lists a file that needs
+and a prompt shows the plan's title and a short summary of the plan. When the plan lists a file that needs
 approval, such as `AGENTS.md`, the prompt says so, and your approval covers the edit. When the build raises a signal
-that your first approval did not cover, the prompt asks `Approve again?`, says why, and links a file that shows the
-change.
+that your first approval did not cover, the prompt asks again, says why the approval reopened, and links a file that
+shows the change.
 Under Claude Code, reply in the chat in your own words, and the agent relays them, unless the base closes chat
 approval.
 
