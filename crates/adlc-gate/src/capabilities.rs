@@ -62,7 +62,57 @@ pub(crate) fn check(
     } else {
         lines.extend(no_mutants(reader, top, run, statements, secret));
     }
+    lines.extend(
+        ["build", "mutation"]
+            .into_iter()
+            .filter_map(|step| on_base(reader, top, run, statements, step)),
+    );
     lines
+}
+
+/// The line of a latest `build` or `mutation` statement that failed only in tests that fail
+/// the same way on the run base (contract §10, "Tests that fail on the run base"): the step,
+/// how many tests and the run base commit. The statement still fails the gate.
+fn on_base(
+    reader: &dyn git::GitRead,
+    top: &Path,
+    run: &str,
+    statements: &[Statement],
+    step: &str,
+) -> Option<String> {
+    let statement = statements
+        .iter()
+        .rfind(|statement| statement.predicate.step == step)?;
+    if !adlc_evidence::failed_on_base(statement) {
+        return None;
+    }
+    let bytes = checks::evidence_blob(
+        reader,
+        top,
+        run,
+        statement,
+        adlc_evidence::BASE_FAILURES_EVIDENCE,
+    )?;
+    let record: adlc_evidence::BaseFailures = serde_json::from_slice(&bytes).ok()?;
+    if !record.matches_statement(statement) {
+        return None;
+    }
+    let mut tests: Vec<(&str, &str)> = record
+        .commands
+        .iter()
+        .flat_map(|command| command.tests.iter())
+        .map(|test| (test.target.as_str(), test.name.as_str()))
+        .collect();
+    tests.sort_unstable();
+    tests.dedup();
+    let count = tests.len();
+    let base = record.base.get(..7).unwrap_or(&record.base);
+    Some(format!(
+        "Step `{step}` failed in {count} {} that {} the same way on the run base `{base}`. The core reran the same command there; the `{}` evidence lists each test.",
+        if count == 1 { "test" } else { "tests" },
+        if count == 1 { "fails" } else { "fail" },
+        adlc_evidence::BASE_FAILURES_EVIDENCE,
+    ))
 }
 
 /// One line for a review statement: its step and each reviewer with its model and counts.

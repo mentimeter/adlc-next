@@ -4899,6 +4899,7 @@ fn not_run_step_without_a_waiver_fails_enforce_and_warns() {
         ("later not-run", Verdict::Fail),
         ("later pass", Verdict::Pass),
         ("other failure", Verdict::Fail),
+        ("base failures", Verdict::Fail),
         ("off: personal", Verdict::Pass),
         ("off: repository", Verdict::Pass),
         ("off: actor: person", Verdict::Fail),
@@ -4957,6 +4958,14 @@ fn not_run_step_without_a_waiver_fails_enforce_and_warns() {
         }
         let report = f.report(Mode::Enforce);
         assert_eq!(report.verdict, expected, "{case}: {}", report.text);
+        assert_eq!(
+            report.text.contains(
+                "Step `mutation` failed in 1 test that fails the same way on the run base `ccccccc`."
+            ),
+            case == "base failures",
+            "{case}: {}",
+            report.text
+        );
         assert_eq!(
             report
                 .text
@@ -5037,6 +5046,28 @@ fn mutation_off(f: &Fixture, st: &mut Statement, case: &str) {
 }
 
 fn mutation_tool_error(f: &Fixture, st: &mut Statement, case: &str) {
+    // A mutation whose baseline failed only in tests that fail the same way on the run base
+    // fails, with its evidence. The gate stays red and its comment names the failure.
+    if case == "base failures" {
+        st.predicate.result = StepResult::Fail;
+        let record = json!({
+            "schema":"adlc.base-test-failures/1", "step":"mutation",
+            "tree":st.subject[0].digest.git_tree, "base":"c".repeat(40), "baseTree":"d".repeat(40),
+            "commands":[{"command":"cargo test --offline -p shop --test it","exit":101,"baseExit":101,
+                "tests":[{"target":"-p shop --test it","name":"pipe::case","lines":["Broken pipe"]}],
+                "log":"log","baseLog":"base log"}]
+        });
+        let mut evidence = put_evidence(
+            &f.repo.0,
+            ID,
+            EvidenceKind::TestOutput,
+            record.to_string().as_bytes(),
+        )
+        .unwrap();
+        evidence.name = "base-test-failures".into();
+        st.predicate.evidence.push(evidence);
+        return;
+    }
     let reason = "ADLC could not initialize its built-in mutation engine.";
     st.predicate.result = StepResult::NotRun {
         reason: reason.into(),
