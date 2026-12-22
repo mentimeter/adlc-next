@@ -1757,6 +1757,9 @@ impl Engine {
         let since_nudge = spaced_wakes
             .then(|| handover::since_last_nudge(&log, session, now))
             .flatten();
+        // A refusal that blocked the agent, or a core call that missed its reply limit, spends
+        // no reminder.
+        let blocked = handover::blocked_since_last_nudge(&log, session);
         // A wake that the core set for the end of the spacing or of a decision hold is the turn
         // end that it held back. Other wakes keep their own rules.
         let wake_turn_end =
@@ -2117,7 +2120,7 @@ impl Engine {
                 finish_turn_reply(dir, st, session, commit)?;
                 return Ok(reply);
             }
-            if waits {
+            if waits && !blocked {
                 st.nudges.insert(step.id.to_string(), spent + 1);
             }
             let mut silent = titled_open(st, silent);
@@ -2138,7 +2141,9 @@ impl Engine {
         }
         let signed_approval = self.plan_approval_signed(st, repo);
         let count = st.nudges.entry(step.id.to_string()).or_default();
-        *count += 1;
+        if !blocked {
+            *count += 1;
+        }
         let later = *count > 1;
         if signed_approval {
             // The step's instruction would ask for the approval again. `next` closes it

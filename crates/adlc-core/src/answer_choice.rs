@@ -107,6 +107,16 @@ pub(crate) fn resolve(question: &Question, text: &str) -> Result<Chosen, Refusal
         }
         return Ok(as_written);
     }
+    // A handover answer may give a reason after its option word, such as `retry — the cache
+    // was stale` (contract §7.2, "Handover answers"). The owner's words stay with the answer.
+    if question.id.starts_with("handover-")
+        && let Some(option) = leading_option(options, reply)
+    {
+        return Ok(Chosen {
+            text: option.to_string(),
+            reply: Some(text.to_string()),
+        });
+    }
     let word = reply
         .trim_matches(|c: char| c.is_ascii_punctuation() || c.is_whitespace())
         .to_lowercase();
@@ -124,6 +134,42 @@ pub(crate) fn resolve(question: &Question, text: &str) -> Result<Chosen, Refusal
             options.join(", ")
         ),
     ))
+}
+
+/// The option whose word starts `reply`, followed by a separator before the reason: a dash,
+/// colon, comma, semicolon, period or opening bracket. A reply that names a second option after
+/// it picks none.
+fn leading_option<'a>(options: &'a [String], reply: &str) -> Option<&'a str> {
+    let lower = reply.to_lowercase();
+    let word_end = |rest: &str| {
+        rest.chars()
+            .next()
+            .is_none_or(|c| !c.is_alphanumeric() && c != '-' && c != '_')
+    };
+    let separated = |rest: &str| {
+        let rest = rest.trim_start();
+        rest.starts_with(['—', '–', ':', ',', ';', '.', '('])
+            || (rest.starts_with('-') && rest[1..].starts_with(char::is_whitespace))
+    };
+    let option = options
+        .iter()
+        .filter(|o| !o.is_empty())
+        .filter(|o| {
+            lower
+                .strip_prefix(&o.to_lowercase())
+                .is_some_and(|rest| word_end(rest) && separated(rest))
+        })
+        .max_by_key(|o| o.len())?;
+    let rest = &lower[option.len()..];
+    let names_another = options.iter().filter(|o| *o != option).any(|other| {
+        let other = other.to_lowercase();
+        rest.match_indices(&other).any(|(at, _)| {
+            let before = rest[..at].chars().next_back();
+            before.is_none_or(|c| !c.is_alphanumeric() && c != '-' && c != '_')
+                && word_end(&rest[at + other.len()..])
+        })
+    });
+    (!names_another).then_some(option.as_str())
 }
 
 /// Refuse only when both fields unambiguously name different options.
@@ -407,6 +453,50 @@ mod tests {
 
     fn code(id: &str, options: &[&str], reply: &str) -> &'static str {
         resolve(&question(id, options), reply).unwrap_err().code
+    }
+
+    #[test]
+    fn a_handover_answer_may_give_a_reason_after_its_option_word() {
+        let options = ["retry", "revise-plan", "stop"];
+        // (question, reply, picked option or None when refused)
+        let rows = [
+            (
+                "handover-build",
+                "retry — the cache was stale",
+                Some("retry"),
+            ),
+            (
+                "handover-build",
+                "Retry: the base is fixed now.",
+                Some("retry"),
+            ),
+            ("handover-build", "stop, this is not worth it", Some("stop")),
+            (
+                "handover-build",
+                "revise-plan - the scope grew",
+                Some("revise-plan"),
+            ),
+            ("handover-build", "revise-plan because the scope grew", None),
+            ("handover-build", "retry it twice", None),
+            ("handover-build", "retrying later", None),
+            ("handover-build", "retry or stop?", None),
+            ("handover-build", "please retry", None),
+            ("not-run-build", "retry — the cache was stale", None),
+        ];
+        for (id, reply, want) in rows {
+            let got = resolve(&question(id, &options), reply);
+            match want {
+                Some(option) => assert_eq!(
+                    got.unwrap(),
+                    Chosen {
+                        text: option.into(),
+                        reply: Some(reply.into())
+                    },
+                    "{reply}"
+                ),
+                None => assert!(got.is_err(), "{id} {reply}"),
+            }
+        }
     }
 
     #[test]

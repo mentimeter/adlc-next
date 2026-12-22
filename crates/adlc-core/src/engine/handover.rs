@@ -537,6 +537,39 @@ pub(crate) fn since_last_nudge(log: &str, session: &str, now: u64) -> Option<u64
     None
 }
 
+/// The adapter's reply limit for a request without a work frame (§8, "Reply limits").
+pub(crate) const REPLY_LIMIT_MS: u64 = 10_000;
+
+/// Whether the agent of `session` was blocked since its last reminder: the core refused one of
+/// its calls other than `done` for a cause that is not an owner decision, or one such call took longer than the adapter's reply limit.
+/// Such a turn end spends no reminder (contract §7.2, "Rules for `done`: turn end"). A refused
+/// `done` keeps its own try count.
+pub(crate) fn blocked_since_last_nudge(log: &str, session: &str) -> bool {
+    for line in log_lines(log) {
+        let request = &line["request"];
+        if request["session"].as_str() != Some(session) {
+            continue;
+        }
+        let op = request["op"].as_str().unwrap_or_default();
+        if op == "turn-ended" && line["reply"]["nudge"].is_string() {
+            return false;
+        }
+        if !VERBS.contains(&op) || op == "done" {
+            continue;
+        }
+        // An owner decision has its own timed hold, so it does not block here.
+        let refused = line["reply"]["ok"] == false
+            && !line["cause"]
+                .as_str()
+                .is_some_and(|cause| OWNER_DECISIONS.contains(&cause));
+        let missed = line["ms"].as_u64().is_some_and(|ms| ms > REPLY_LIMIT_MS);
+        if refused || missed {
+            return true;
+        }
+    }
+    false
+}
+
 /// `text` in a fenced text block that no backtick run inside it can close.
 pub(crate) fn text_block(text: &str) -> String {
     let fence = "`".repeat(longest_backtick_run(text).max(2) + 1);
