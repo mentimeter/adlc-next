@@ -96,7 +96,8 @@ not count the first 50 table words, so a table costs less than the same prose.
   compares.
 - Use a `diff` fence for a small code change.
 - For a fix, use a `text` fence with only the failing lines, and link the failing job.
-- Use a mermaid diagram for a flow, a sequence or a dependency, instead of a list of steps.
+- Use a diagram for a flow, a sequence or a dependency, instead of a list of steps. Follow the rules under
+  "Diagrams".
 
 ## What leaves the body
 
