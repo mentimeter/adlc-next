@@ -169,6 +169,9 @@ The scope is one of: `core`, `gate`, `evidence`, `lint`, `review`, `paths`, `sig
 - Run the tests with `cargo nextest run`. It is the supported test runner. Its setup script
   [test-git-env.sh](scripts/test-git-env.sh) gives every test process a git environment with no global or system
   config, ignore or attributes file. Product code that a test calls in its own process runs git with that environment.
+- Its setup script [test-toolchain-path.sh](scripts/test-toolchain-path.sh) puts the bin folder of the toolchain that
+  runs nextest first on `PATH`. A test then starts that toolchain's `cargo` and `rustc` directly, without the rustup
+  proxy.
 - Plain `cargo test` does not run the setup script. Its test processes are not isolated, so a global ignore or
   attributes file on your computer can change a test.
 - A test that needs a global git config sets its own `GIT_CONFIG_GLOBAL` on the command or child process.

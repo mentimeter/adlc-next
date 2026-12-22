@@ -13,6 +13,11 @@ experimental = ["setup-scripts", "wrapper-scripts"]
 [scripts.setup.git-isolation]
 command = "bash scripts/test-git-env.sh"
 
+# Test processes start the toolchain's own cargo and rustc, not the rustup proxy. See
+# scripts/test-toolchain-path.sh.
+[scripts.setup.toolchain-path]
+command = "bash scripts/test-toolchain-path.sh"
+
 [scripts.setup.git-isolation-windows]
 command = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-git-env.ps1"
 
@@ -25,6 +30,11 @@ command = { command-line = "scripts/coverage-wrapper.sh", relative-to = "workspa
 platform = "cfg(not(windows))"
 filter = "all()"
 setup = "git-isolation"
+
+[[profile.default.scripts]]
+platform = "cfg(not(windows))"
+filter = "all()"
+setup = "toolchain-path"
 
 [[profile.default.scripts]]
 platform = "cfg(windows)"
