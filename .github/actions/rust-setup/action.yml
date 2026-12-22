@@ -30,11 +30,24 @@ runs:
         cargo clippy --version
         cargo fmt --version
 
+    # rust-cache makes its key from Cargo.lock and the manifests of the workspace members. The root
+    # manifest is not a member, so its build profiles are not in that key. This hash adds the root
+    # manifest to the key, so a profile change starts a new cache. Without it the key stays the same,
+    # and main never saves a cache again under a key that exists. The hash leaves out the workspace
+    # version, so a release keeps the cache. The assignment keeps the exit status of the commands.
+    - name: Hash the root manifest
+      id: manifest
+      if: inputs.cache == 'true'
+      shell: bash
+      run: |
+        hash=$(grep -v '^version = ' Cargo.toml | sha256sum | cut -d ' ' -f 1)
+        echo "hash=$hash" >> "$GITHUB_OUTPUT"
+
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       if: inputs.cache == 'true'
       with:
         # Jobs on one system that build the same targets share one cache.
-        shared-key: ${{ inputs.cache-key }}
+        shared-key: ${{ inputs.cache-key }}-${{ steps.manifest.outputs.hash }}
         # Only main writes the cache, so pull requests cannot fill it with entries
         # that main would not use. A pull_request_target run also has the ref of main,
         # but a pull request starts it, so it does not write the cache either.
