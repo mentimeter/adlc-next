@@ -400,6 +400,8 @@ pub(crate) fn write(
     description_rule: &str,
 ) -> std::io::Result<PathBuf> {
     let mut out = GUIDE.trim_end().to_owned();
+    out.push_str("\n\n## Diagrams\n\n");
+    out.push_str(crate::plan_diagram::RULES.trim_end());
     out.push_str("\n\n## The facts to cite\n\n");
     out.push_str(&format!(
         "- Body file: `{}`. Done saves the checked description there.\n",

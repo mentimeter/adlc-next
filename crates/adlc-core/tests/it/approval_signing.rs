@@ -2846,7 +2846,27 @@ fn plan_approval_carries_the_plan_diagram_at_the_run_level() {
         assert_eq!(diagram["level"], level, "{reply}");
         assert_eq!(diagram["meter"], meter, "{reply}");
         assert_eq!(diagram["ask"], false, "{reply}");
-        assert!(diagram["task"].is_string(), "{reply}");
+        let instruction = reply["instruction"].as_str().unwrap();
+        assert!(
+            instruction.contains("draw the plan diagram from")
+                && instruction.contains("with planDiagram.rules, and post it"),
+            "{instruction}"
+        );
+        let task = diagram["task"].as_str().unwrap();
+        let (parts, flows, changes) = (
+            task.find("`Parts`"),
+            task.find("`Flows`"),
+            task.find("`Changes`"),
+        );
+        assert!(
+            parts < flows && flows < changes && parts.is_some(),
+            "{task}"
+        );
+        assert_eq!(
+            diagram["rules"],
+            include_str!("../../src/diagram_rules.md").trim_end(),
+            "{reply}"
+        );
         let id = reply["questions"][0]["id"].as_str().unwrap();
         let follow = ask(&engine, "answer", json!({"question": id, "text": "change"}));
         // The follow-up question asks what to change: no approval request, so no diagram.
@@ -2881,6 +2901,12 @@ fn plan_approval_carries_the_plan_diagram_at_the_run_level() {
         );
         let later = ask(&engine, "done", json!({}));
         assert_eq!(later["planDiagram"]["ask"], true, "{later}");
+        let instruction = later["instruction"].as_str().unwrap();
+        assert!(
+            instruction
+                .contains("draw the diagram from the list that it returns with planDiagram.rules"),
+            "{instruction}"
+        );
     }
     let (_, _, _, reply) = setup_with_start(
         steps::planning(),

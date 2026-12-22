@@ -142,6 +142,10 @@ fn personal_draft_and_title_rule_change_publication_instructions() {
         "{guide}"
     );
     assert!(!guide.contains("The owner's description rule"), "{guide}");
+    assert!(
+        guide.contains(include_str!("../../src/diagram_rules.md").trim_end()),
+        "{guide}"
+    );
     let preferences = r#"{"pullRequest":{"draft":true,"titleRule":"Start with a verb","descriptionRule":"Lead with the user"}}"#;
     std::fs::write(&path, preferences).unwrap();
     assert_eq!(
@@ -1850,6 +1854,14 @@ fn the_judge_decides_the_tour_at_the_first_done_of_pull_request() {
             .as_str()
             .unwrap()
             .to_owned();
+        if tour {
+            let dir = state::run_dir(&repo.common_dir, &run);
+            let packet = std::fs::read_to_string(dir.join("artifacts/tour-packet.md")).unwrap();
+            assert!(
+                packet.contains(include_str!("../../src/diagram_rules.md").trim_end()),
+                "{name}: {packet}"
+            );
+        }
         assert_eq!(
             instruction.contains("Architecture tour:"),
             tour,

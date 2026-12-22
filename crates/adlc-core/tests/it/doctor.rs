@@ -376,11 +376,41 @@ fn doctor_installs_and_updates_the_static_skill_files() {
         )
         .unwrap();
         assert_eq!(std::fs::read_to_string(&skill).unwrap(), source, "{name}");
+        if name == "skills/adlc-pr-artifact/SKILL.md" {
+            let installed = std::fs::read_to_string(&skill).unwrap();
+            let block = installed
+                .split_once("<!-- diagram-rules:start -->\n")
+                .and_then(|(_, rest)| rest.split_once("<!-- diagram-rules:end -->"))
+                .map(|(block, _)| block)
+                .expect("the installed skill marks the shared rules with both delimiters");
+            assert_eq!(
+                block.trim_end(),
+                include_str!("../../src/diagram_rules.md").trim_end()
+            );
+        }
         run("up to date", true);
         std::fs::write(&skill, "stale").unwrap();
         run("updated", false);
         assert_eq!(std::fs::read_to_string(&skill).unwrap(), source, "{name}");
     }
+}
+
+#[test]
+fn pr_artifact_skill_holds_the_shared_diagram_rules() {
+    let skill = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../adapters/opencode/skills/adlc-pr-artifact/SKILL.md"),
+    )
+    .unwrap();
+    let block = skill
+        .split_once("<!-- diagram-rules:start -->\n")
+        .and_then(|(_, rest)| rest.split_once("<!-- diagram-rules:end -->"))
+        .map(|(block, _)| block)
+        .expect("the skill marks the shared rules with both delimiters");
+    assert_eq!(
+        block.trim_end(),
+        include_str!("../../src/diagram_rules.md").trim_end()
+    );
 }
 
 #[test]

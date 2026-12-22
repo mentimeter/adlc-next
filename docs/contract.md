@@ -8020,7 +8020,8 @@ never cut. Eval runs get neither the lines nor the file.
 The guide holds these parts, in this order:
 
 1. The body guide that ships with the core, [guide.md](../crates/adlc-core/src/pull_request_step/guide.md): the shape,
-   the title, plain words, artifacts, what leaves the body and the rules of the check.
+   the title, plain words, artifacts, what leaves the body and the rules of the check. A "Diagrams" section follows
+   it, with the shared diagram rules (§7.2, "Packet field: `planDiagram`").
 2. The facts to cite: the body file, the certified commit, the spec's blob URL at that commit, the repository's
    `pullRequest.titlePattern`, the comment that starts the repository's screenshot tool, when the run posts one
    (see "`pull-request`: screenshots"), and the record of each evidence check of the spec at that commit.
@@ -8744,7 +8745,8 @@ The core asks for a tour while it keeps none for the change key, at two points:
   the tour itself. It already reads the certified diff for the description, so the run starts no subagent then.
 
 1. The `pull-request` instruction names a packet in the run folder, `artifacts/tour-packet.md`. The packet holds the
-   task, the response schema, the run base, the commit to explain, the number of changed sections and the approved
+   task, the shared diagram rules (§7.2, "Packet field: `planDiagram`"), with a line that the core draws the layout,
+   so the label and content rules apply and the layout rules do not, the response schema, the run base, the commit to explain, the number of changed sections and the approved
    spec as data.
 2. The main agent reads the packet, the diff from the run base to the commit and the code around it. It writes no
    file.
@@ -16789,13 +16791,18 @@ repeat approval, the changes file that the prompt links.
 
 #### Packet field: `planDiagram`
 
-`planDiagram` is an architecture diagram of the planned change, which the planner draws and the agent shows in the chat
-while the owner decides. It is not part of the plan and approves nothing.
+`planDiagram` is an architecture diagram of the planned change, which the agent that holds the run draws from the
+planner's list and shows in the chat while the owner decides. It is not part of the plan and approves nothing.
+
+The shared diagram rules are written once, in
+[diagram_rules.md](../crates/adlc-core/src/diagram_rules.md). They state the readability goal and the known failures,
+and leave the form to the harness. The `planDiagram` field, the pull request guide ("Diagrams") and the tour packet
+carry them. The skill `adlc-pr-artifact` keeps a copy between two marker comments, and a test keeps the copy equal.
 
 The level is `planReview.diagram`, with the levels and meters of `pullRequest.artifacts` (§6, "`pull-request`:
 artifacts"):
 
-| Level | Meter | The planner draws the diagram |
+| Level | Meter | The planner lists the diagram |
 |---|---|---|
 | `off` | ○○○ | never |
 | `complex` | ●○○ | only when it rates the planned change complex |
@@ -16805,15 +16812,19 @@ artifacts"):
 - The level that `start` sets with `diagram` (`adlc-next start --diagram <level>`) wins for that run. Then the
   personal value wins, then the run base's `planReview.diagram`. The default is `off`. An eval run is always `off`.
 - At `plan` and `questions`, before any approval request of the run, a planner dispatch instruction asks the agent to
-  add the diagram task to the planner's brief. The planner returns the diagram in its report and writes no file.
+  add the diagram task to the planner's brief. The planner returns a Markdown list under `Plan diagram`, with the
+  headings `Parts`, `Flows` and `Changes`, or `No plan diagram`. It draws no diagram and writes no file.
 - At `plan-approval`, while the approval question is open and no team review blocks it, the packet holds
-  `{"level", "meter", "ask", "task"}`. `task` is the diagram task for a planner dispatch.
-- With `ask` `false`, the first approval request of the run, the agent posts the planner's diagram after the approval
-  request text and before the approval prompt. With no diagram from the planner, it dispatches the planner with `task`.
+  `{"level", "meter", "ask", "task", "rules"}`. `task` is the list task for a planner dispatch. `rules` is the shared
+  diagram rules.
+- With `ask` `false`, the first approval request of the run, the agent draws the diagram from the planner's list with
+  `rules` and posts it after the approval request text and before the approval prompt. With no list from the planner,
+  it dispatches the planner with `task`.
 - With `ask` `true`, after the owner answered an approval request of the run, the agent first asks the owner whether to
-  redraw the diagram. On yes, it dispatches the planner with `task` and posts the result.
-- The planner chooses the form that the harness renders, such as a Mermaid block. When the spec or the approval
-  request is shown above the diagram, the agent ends with one line that tells the owner to scroll up to read it.
+  redraw the diagram. On yes, it dispatches the planner with `task`, draws from the new list with `rules` and posts
+  the result.
+- The agent chooses the form that the harness renders. When the spec or the approval request is shown above the
+  diagram, the agent ends with one line that tells the owner to scroll up to read it.
 
 #### The approval reply text
 
