@@ -472,7 +472,7 @@ test("a change to the support crate tests only the tests that can use the change
 });
 
 // A workspace for the coverage map: adlc-core uses base and derive, a procedural macro crate. The map has a row for
-// each library file of base and adlc-core but new.rs, which is new. lib.rs of adlc-core reads table.rs with
+// each library file of base and adlc-core but new.rs, which is new, and one for the build script of base. lib.rs of adlc-core reads table.rs with
 // include_str!, and macros.rs defines a macro. gone.rs was deleted.
 const sourced = (name: string, deps: string[], sources: Record<string, string>, procMacro = false): Crate => {
   const files = new Map(Object.entries(sources));
@@ -497,6 +497,7 @@ const coverage: Coverage = {
     "crates/core/src/table.rs": ["adlc-core::it plan::steps"],
     "crates/core/src/gone.rs": ["adlc-core::it plan::steps"],
     "crates/base/src/lib.rs": ["base parse::tests::reads"],
+    "crates/base/build.rs": ["base parse::tests::reads"],
     "crates/base/src/parse.rs": ["base parse::tests::reads", "adlc-core::it plan::steps", "adlc-core::it plan::r#loop"],
     "crates/derive/src/lib.rs": ["adlc-core::it cli::runs"],
   })),
@@ -584,8 +585,10 @@ test("a coverage map fits a base only when its commit is an ancestor and no file
       else assert.match(String(found), fits as RegExp, name);
     }
     assert.match(String(coverageIn(join(root, "none.json"), commits.changed, root)), /No coverage map/);
-    writeFileSync(path, JSON.stringify({ commit: commits.first, files: { "crates/a/src/lib.rs": "a a::tests::one" } }));
-    assert.match(String(coverageIn(path, commits.changed, root)), /does not have the shape/);
+    for (const map of [{ commit: commits.first, files: { "crates/a/src/lib.rs": "a a::tests::one" } }, { commit: "main", files: {} }]) {
+      writeFileSync(path, JSON.stringify(map));
+      assert.match(String(coverageIn(path, commits.changed, root)), /does not have the shape/, JSON.stringify(map));
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
