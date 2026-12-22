@@ -14204,8 +14204,10 @@ otherwise write by hand.
   that merge-base adds or changes the run's `ticket.json`, and HEAD holds the folder `.adlc/changes/<run>/`. A
   detached HEAD refuses `detached-head`. An uncommitted change in the folder, an untracked file included, refuses
   `uncommitted-changes`.
-- The page shows the run, the folder, the worktree, the branch, HEAD, the number of files in the folder and the commit
-  subject `chore: remove stopped run <run>`. The buttons are `Yes, remove this folder` and `Keep the folder`.
+- The form asks about removing the old run folder. It names the folder and its file count, and says that the run's
+  saved state and commits stay. It shows the confirmation id in a small heading. The page also shows the run, worktree,
+  branch, HEAD and commit subject `chore: remove stopped run <run>`. The choices are `Yes, remove this folder` and
+  `Keep the folder`.
 - The confirmation binds the run, the folder, the worktree, the branch, HEAD, the folder's tree and its file count.
   The click takes the stopped run's lock and reads them again. Any difference refuses `confirmation-stale`, and
   nothing changes.

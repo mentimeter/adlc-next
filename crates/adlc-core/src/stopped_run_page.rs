@@ -11,7 +11,6 @@ use serde_json::{Value, json};
 pub(crate) const KIND: &str = "remove-stopped-run";
 pub(crate) const YES: &str = "Yes, remove this folder";
 pub(crate) const NO: &str = "Keep the folder";
-const BOUND: &str = "What the click does (checked again before it acts):";
 const REASON: usize = 300;
 
 fn bad(message: impl Into<String>) -> Refusal {
@@ -206,12 +205,13 @@ pub(crate) fn request(
     }
     let run = bound["run"].as_str().unwrap_or_default();
     let folder = bound["folder"].as_str().unwrap_or_default();
+    let files = bound["files"].as_u64().unwrap_or_default();
+    let file_word = if files == 1 { "file" } else { "files" };
     let detail = format!(
-        "{BOUND}\nRemove the folder `{folder}/` of stopped run {run} in one commit, `chore: remove stopped run {run}`. Nothing else changes.\nWorktree: {}\nBranch: {}\nHEAD: {}\nFiles in the folder: {}\nThe run's state and commits stay. Then the agent calls start again, and the new run checks every commit since the merge-base.\n\nAgent's reason (unverified): {shown_reason}",
+        "Ready to start fresh?\n\nI’ll remove the old ADLC run’s folder ({files} {file_word}) in one commit. Then we can start a new run. You won’t lose the run’s saved state or its commits.\n\nFolder: `{folder}/`\nRun: {run}\nWorktree: {}\nBranch: {}\nHEAD: {}\nCommit: chore: remove stopped run {run}\n\nAgent's reason (unverified): {shown_reason}",
         crate::remote_run::one_line(bound["worktree"].as_str().unwrap_or_default()),
         crate::remote_run::one_line(bound["branch"].as_str().unwrap_or_default()),
         bound["head"].as_str().unwrap_or_default(),
-        bound["files"],
     );
     Ok(Prepared {
         detail,

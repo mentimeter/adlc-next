@@ -798,7 +798,18 @@ fn form(ask: &Value) -> Value {
         .iter()
         .map(|option| json!({"label":option["label"], "description":option["effect"]}))
         .collect();
-    let text = form_text(ask["text"].as_str().unwrap_or_default());
+    let text = ask["text"].as_str().unwrap_or_default();
+    let text = if ask["confirmKind"] == crate::stopped_run_page::KIND {
+        match text.split_once("\n\n").and_then(|(id, detail)| {
+            let (summary, _) = detail.split_once("\nRun: ")?;
+            Some(format!("###### {id}\n\n## {summary}"))
+        }) {
+            Some(summary) => summary,
+            None => form_text(text),
+        }
+    } else {
+        form_text(text)
+    };
     json!({"questions":[{"header":HEADER,"question":text,"multiple":ask["multiple"],"options":options}]})
 }
 

@@ -193,6 +193,7 @@ fn leader_removal_vector_request(run: &str, session: &str) -> Value {
 fn leader_removal_in_linked_worktree() {
     for case in [
         "current",
+        "human prompt",
         "remote current",
         "remote vector",
         "head moved",
@@ -253,7 +254,7 @@ fn leader_removal_in_linked_worktree() {
             json!({"id":"confirm","op":"confirm","session":session,
                 "kind":"remove-stopped-run","params":{"run":run},"reason":"Check earlier work."})
         };
-        let prompt = leader_serve
+        let mut prompt = leader_serve
             .ask(&request.to_string(), Duration::from_secs(30))
             .unwrap();
         if case == "missing before request" {
@@ -265,6 +266,27 @@ fn leader_removal_in_linked_worktree() {
             continue;
         }
         assert_eq!(prompt["ok"], true, "{case}: {prompt}");
+        if case == "human prompt" {
+            let question = prompt["confirmPrompt"]["args"]["questions"][0]["question"]
+                .as_str()
+                .unwrap();
+            assert!(question.starts_with("###### Confirmation C-"), "{question}");
+            assert!(question.contains("## Ready to start fresh?"), "{question}");
+            assert!(question.contains(&folder), "{question}");
+            assert!(
+                question.contains("saved state or its commits"),
+                "{question}"
+            );
+            assert!(!question.contains("Worktree:"), "{question}");
+            let next = leader_serve
+                .ask(&request.to_string(), Duration::from_secs(30))
+                .unwrap();
+            assert_ne!(prompt["confirmPrompt"], next["confirmPrompt"]);
+            let stale = click(&leader, session, &prompt, "Yes, remove this folder");
+            assert_eq!(stale["refusal"]["code"], "confirmation-stale", "{stale}");
+            assert!(child.join(&folder).is_dir());
+            prompt = next;
+        }
         let html = prompt["confirmPage"]["parameters"]["html"]
             .as_str()
             .unwrap();
@@ -331,7 +353,10 @@ fn leader_removal_in_linked_worktree() {
             assert_eq!(git(&child, &["rev-parse", "HEAD"]), old_child_head);
             assert!(child.join(&folder).is_dir());
             assert!(!leader.join(&folder).exists());
-        } else if matches!(case, "current" | "remote current" | "remote vector") {
+        } else if matches!(
+            case,
+            "current" | "human prompt" | "remote current" | "remote vector"
+        ) {
             assert_eq!(reply["ok"], true, "{case}: {reply}");
             assert_eq!(
                 reply["commit"],
