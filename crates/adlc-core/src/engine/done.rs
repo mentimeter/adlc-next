@@ -790,6 +790,7 @@ impl Engine {
             let reply = match judge {
                 Some(judge) => match judge.ask(
                     &question.packet,
+                    crate::session_title::TOUR,
                     "The architecture tour question",
                     "the core then publishes no tour.",
                 )? {

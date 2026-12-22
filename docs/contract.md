@@ -15660,8 +15660,13 @@ While `waitingFor` is `owner`, the packet has no planner `dispatch`. The agent s
   has the title `P3–P4 · Tests + code`.
 - ` (try N)` follows from the second counted try of the step. ` (round N)` follows in a feedback round, where the first
   pass counts as round 1. Both read ` (r2, try 2)`.
+- A harness judge and the after-done roles (`approver`, `eval-owner`) have a title key, which names what they judge.
+  One `start` or `done` can dispatch the same key again with a new packet, such as the relation judge after the base
+  moves. The repeat gets ` (try N)` from its second dispatch. The core counts the earlier dispatches of the key among
+  the judge replies that the call carries, so the first dispatch of each call chain has no mark.
 - A step or role without an action keeps `<step> · <role>`, with the reviewer ID as the role.
-- A title fits 36 characters. The core shortens the action with `…`, never the phase or the marks.
+- A title fits 36 characters. The core shortens the action with `…`, never the marks. When the full phase leaves the
+  action and the marks too little room, the phase shows only its number, such as `P1 · Check branch commits (try 2)`.
 - A missing description does not refuse the call.
 
 The core maps names from the adapter's `harness` report (§8). The agent never guesses a provider prefix or an agent
@@ -28937,6 +28942,9 @@ The actions of child session titles (§7.2, "Packet field: `dispatch`"):
 | Any step | a reviewer | The reviewer ID as words, such as `Correctness`, in phase `P5 Review` |
 | Any step | `judge` | `Pick checks`. The judge at `start` takes the phase of `plan`. |
 | `build`, `static-checks` | `judge` that picks related tests | `Pick tests` |
+| `start` | `judge` of whether the request is about the branch's existing commits | `Check branch commits`, in phase `P1 Plan` |
+| Any step | `judge` of whether a reviewer needs an architecture tour | `Decide tour` |
+| `pull-request` | `judge` that shortens review findings for the footer | `Shorten findings` |
 | Any step | `approver` | `Approve for you` |
 | Any step | `eval-owner` | `Eval answer` |
 

@@ -7,6 +7,7 @@
 //! never remove a signal that the rules added. Each packet gets one try: a repeat without its
 //! reply adds the packet's signals.
 use crate::refusal::Refusal;
+use crate::session_title::Marks;
 use adlc_signals::{Diff, Signal, Source, Undecided};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -35,8 +36,18 @@ pub(crate) struct HarnessJudge {
     folder: PathBuf,
     /// The call that the agent repeats: `start` or `done`.
     verb: &'static str,
-    dispatch: Box<dyn Fn(&str) -> Value>,
+    /// The dispatch for a brief, a title key and the title's marks. The title key names what
+    /// the subagent judges, such as `judge` or `relation` (contract 7.2, "Packet field:
+    /// `dispatch`").
+    dispatch: Box<Dispatch>,
 }
+
+/// Builds a harness dispatch from the brief, the title key and the marks of its title.
+pub(crate) type Dispatch = dyn Fn(&str, &str, Marks) -> Value;
+
+/// The file in the judge folder that maps each dispatched packet id to its title key. Packet
+/// files go away when the core reads a reply, so the repeat count cannot come from them.
+const TITLES_FILE: &str = "titles.json";
 
 /// Read `judgeReplies`: an object of packet ids to reply text.
 pub(crate) fn replies(value: Option<&Value>) -> Result<BTreeMap<String, String>, Refusal> {
@@ -71,7 +82,7 @@ impl HarnessJudge {
         scope: &str,
         verb: &'static str,
         replies: BTreeMap<String, String>,
-        dispatch: Box<dyn Fn(&str) -> Value>,
+        dispatch: Box<Dispatch>,
     ) -> Self {
         Self {
             replies,
@@ -101,7 +112,7 @@ impl HarnessJudge {
         } else {
             "signal judge's diff judgment"
         };
-        match self.reply(&text, what, "adds the signals")? {
+        match self.reply(&text, "judge", what, "adds the signals")? {
             Answer::Reply(reply) => Ok(adlc_signals::judge::checked(undecided, from, Some(&reply))),
             Answer::Spent => Ok(adlc_signals::judge::checked(undecided, from, None)),
             Answer::TooLarge => Ok(adlc_signals::judge::add_all(
@@ -113,9 +124,16 @@ impl HarnessJudge {
     }
 
     /// The reply for this exact packet text, or a `judge-dispatch` refusal that asks for it.
-    /// `what` names the judgment in the refusal, and `fallback` says what the core does without
-    /// a reply. The caller checks the reply itself. Each packet gets one try, as for signals.
-    pub(crate) fn reply(&self, text: &str, what: &str, fallback: &str) -> Result<Answer, Refusal> {
+    /// `key` is the title key of the dispatch. `what` names the judgment in the refusal, and
+    /// `fallback` says what the core does without a reply. The caller checks the reply itself.
+    /// Each packet gets one try, as for signals.
+    pub(crate) fn reply(
+        &self,
+        text: &str,
+        key: &str,
+        what: &str,
+        fallback: &str,
+    ) -> Result<Answer, Refusal> {
         if text.len() > PACKET_LIMIT {
             return Ok(Answer::TooLarge);
         }
@@ -161,18 +179,50 @@ impl HarnessJudge {
                 same = if self.verb == "start" { " with the same request" } else { "" },
             ),
         )
-        .with_dispatch((self.dispatch)(&brief)))
+        .with_dispatch(self.dispatch(&brief, key, &id)))
     }
 
     fn path(&self, id: &str) -> PathBuf {
         self.folder.join(format!("{id}.txt"))
     }
 
+    /// The dispatch of packet `id` under the title key `key`. The title gets a `try N` mark
+    /// when this call chain already dispatched the same key: the agent passes the reply of each
+    /// earlier dispatch of this `start` or `done` again, so the earlier dispatches are the
+    /// replies here whose ids the titles file maps to `key`.
+    fn dispatch(&self, brief: &str, key: &str, id: &str) -> Value {
+        let file = self.folder.join(TITLES_FILE);
+        let mut titles: BTreeMap<String, String> = std::fs::read(&file)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        // Only the ids of this call chain count. Older entries go, so the file stays small.
+        titles.retain(|known, _| self.replies.contains_key(known));
+        let earlier = titles.values().filter(|known| *known == key).count();
+        titles.insert(id.to_owned(), key.to_owned());
+        // The file only marks titles. A failed write leaves a later repeat without its mark,
+        // and the packet file above already proved that the folder is writable.
+        if let Ok(bytes) = serde_json::to_vec(&titles) {
+            let _ = std::fs::write(&file, bytes);
+        }
+        let marks = Marks {
+            try_number: u32::try_from(earlier + 1).unwrap_or(u32::MAX),
+            round: None,
+        };
+        (self.dispatch)(brief, key, marks)
+    }
+
     /// Ask another packet-only role through the harness, with the same one try per packet as
     /// the judge: the reply for this exact packet, a spent try, or a `judge-dispatch` refusal
-    /// once the packet file is written. `what` names the question for the refusal, and
-    /// `otherwise` says what the core does without a reply.
-    pub(crate) fn ask(&self, text: &str, what: &str, otherwise: &str) -> Result<Asked, Refusal> {
+    /// once the packet file is written. `key` is the title key of the dispatch. `what` names
+    /// the question for the refusal, and `otherwise` says what the core does without a reply.
+    pub(crate) fn ask(
+        &self,
+        text: &str,
+        key: &str,
+        what: &str,
+        otherwise: &str,
+    ) -> Result<Asked, Refusal> {
         let id = packet_id(text);
         let path = self.path(&id);
         if let Some(reply) = self.replies.get(&id) {
@@ -211,7 +261,7 @@ impl HarnessJudge {
                 verb = self.verb,
             ),
         )
-        .with_dispatch((self.dispatch)(&brief)))
+        .with_dispatch(self.dispatch(&brief, key, &id)))
     }
 }
 
@@ -268,16 +318,13 @@ impl AfterDone {
         let harness = self.harness.clone();
         let model = model.filter(|_| self.model_per_dispatch);
         let step = self.step.clone();
-        let dispatch = move |brief: &str| {
+        let dispatch = move |brief: &str, key: &str, marks: Marks| {
             let mut dispatch = match &model {
                 Some(model) => model.dispatch(brief, harness.as_ref()),
                 None => adlc_models::harness_dispatch(harness.as_ref(), role, None, None, brief),
             };
-            dispatch["title"] = serde_json::json!(crate::session_title::dispatch_title(
-                &step,
-                role,
-                crate::session_title::Marks::default()
-            ));
+            dispatch["title"] =
+                serde_json::json!(crate::session_title::dispatch_title(&step, key, marks));
             dispatch
         };
         HarnessJudge::new(
@@ -317,7 +364,7 @@ pub(crate) fn for_point(
     let config = (capabilities.get("modelPerDispatch") == Some(&true))
         .then(|| crate::models::load(top).ok())
         .flatten();
-    let dispatch = move |brief: &str| {
+    let dispatch = move |brief: &str, key: &str, marks: Marks| {
         let mut dispatch = match &config {
             Some(config) => adlc_models::resolve(config, &adlc_models::Role::Judge)
                 .dispatch(brief, harness.as_ref()),
@@ -325,11 +372,8 @@ pub(crate) fn for_point(
         };
         // The judge at start decides the signals before the plan, so its title names the plan.
         let titled = if verb == "start" { "plan" } else { &step };
-        dispatch["title"] = serde_json::json!(crate::session_title::dispatch_title(
-            titled,
-            "judge",
-            crate::session_title::Marks::default()
-        ));
+        dispatch["title"] =
+            serde_json::json!(crate::session_title::dispatch_title(titled, key, marks));
         dispatch
     };
     Some(HarnessJudge::new(

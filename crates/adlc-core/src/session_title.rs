@@ -26,12 +26,29 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     // The judge that picks related tests at `build` and `static-checks`. A title key only: its
     // dispatch role is `judge`, so this key keeps its title apart from the judge of the diff.
     ("*", RELATED_TESTS, "Pick tests"),
+    // The judge at `start` of whether the request is about the branch's existing commits.
+    ("*", RELATION, "Check branch commits"),
+    // The judge of whether a reviewer needs an architecture tour.
+    ("*", TOUR, "Decide tour"),
+    // The judge that shortens review findings for the pull request footer.
+    ("*", FOOTER_SUMMARY, "Shorten findings"),
     ("*", "approver", "Approve for you"),
     ("*", "eval-owner", "Eval answer"),
 ];
 
 /// The title key of the judge that picks related tests (§11, "Related test selection").
 pub(crate) const RELATED_TESTS: &str = "related-tests";
+
+/// The title key of the retroactive relation judge at `start` (§5, "The judge through the
+/// harness"). Its dispatch role is `judge`.
+pub(crate) const RELATION: &str = "relation";
+
+/// The title key of the judge that decides whether a reviewer needs an architecture tour. Its
+/// dispatch role is `judge`; the `tour` role writes the tour itself.
+pub(crate) const TOUR: &str = "tour-judge";
+
+/// The title key of the judge that shortens footer findings. Its dispatch role is `judge`.
+pub(crate) const FOOTER_SUMMARY: &str = "footer-summary";
 
 /// The phase of every reviewer dispatch, also of a pre-review that starts at `mutation`.
 const REVIEW_PHASE: &str = "P5 Review";
@@ -386,12 +403,20 @@ pub(crate) fn dispatch_title(step: &str, role: &str, marks: Marks) -> String {
         ),
     };
     match (phase, action) {
-        (Some(phase), Some(action)) => fitted(
-            CHILD_WIDTH,
-            &format!("{phase}{SEP}"),
-            &action,
-            &marks.suffix(),
-        ),
+        (Some(phase), Some(action)) => {
+            let suffix = marks.suffix();
+            // The marks tell repeats apart, so they must not cost the action its words. When
+            // the full phase leaves too little room, the phase shows only its number.
+            let whole = phase.chars().count()
+                + SEP.chars().count()
+                + action.chars().count()
+                + suffix.chars().count();
+            let phase = match phase.split_once(' ') {
+                Some((number, _)) if !suffix.is_empty() && whole > CHILD_WIDTH => number,
+                _ => &phase,
+            };
+            fitted(CHILD_WIDTH, &format!("{phase}{SEP}"), &action, &suffix)
+        }
         _ => {
             let role = role.strip_prefix("reviewer.").unwrap_or(role);
             fitted(CHILD_WIDTH, &format!("{step}{SEP}"), role, "")
@@ -794,6 +819,47 @@ mod tests {
             ("plan", "planner", none, "P1 Plan · Write plan"),
             ("premortem", "premortem", none, "P1 Plan · List risks"),
             ("plan", "judge", none, "P1 Plan · Pick checks"),
+            ("plan", "judge", retry, "P1 Plan · Pick checks (try 2)"),
+            ("plan", RELATION, none, "P1 Plan · Check branch commits"),
+            ("plan", RELATION, retry, "P1 · Check branch commits (try 2)"),
+            (
+                "plan",
+                RELATION,
+                both,
+                "P1 · Check branch commi… (r2, try 3)",
+            ),
+            ("review", TOUR, none, "P5 Review · Decide tour"),
+            ("review", TOUR, retry, "P5 Review · Decide tour (try 2)"),
+            (
+                "pull-request",
+                FOOTER_SUMMARY,
+                none,
+                "P5 Review · Shorten findings",
+            ),
+            (
+                "build",
+                RELATED_TESTS,
+                retry,
+                "P4 Build · Pick tests (try 2)",
+            ),
+            (
+                "plan-approval",
+                "judge",
+                retry,
+                "P1 Plan · Read approval (try 2)",
+            ),
+            (
+                "review",
+                "approver",
+                retry,
+                "P5 Review · Approve for you (try 2)",
+            ),
+            (
+                "questions",
+                "eval-owner",
+                retry,
+                "P1 Plan · Eval answer (try 2)",
+            ),
             ("build", "judge", none, "P4 Build · Pick checks"),
             ("build", RELATED_TESTS, none, "P4 Build · Pick tests"),
             (
