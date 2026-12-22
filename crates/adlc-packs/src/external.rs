@@ -151,6 +151,8 @@ pub struct TargetEntry {
 
 /// The run entry that expands to the changed paths that an entry matches and that still exist.
 pub const FILES_TARGET: &str = "{files}";
+/// The run entry that expands to the changed paths that an entry matches and that the change adds.
+pub const ADDED_TARGET: &str = "{added}";
 
 /// `measure.at`: when the core runs the measurement of a practice.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -162,12 +164,24 @@ pub enum At {
     StaticChecks,
 }
 
+/// `measure.mode`: what a failed or unfinished measurement does.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Mode {
+    /// A `fail` refuses or asks the owner, as the contract says.
+    #[default]
+    Enforce,
+    /// The step runs, stores and signs as usual, and the report shows the verdict. A `fail` and
+    /// an `inconclusive` verdict never refuse and never ask the owner.
+    Report,
+}
+
 /// The measurement of a practice (contract §11.2, "Practices", `measure`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Measure {
     /// The command line. The core runs it without a shell.
     pub command: String,
     pub at: At,
+    pub mode: Mode,
     pub rules: adlc_evidence::measure::Rules,
     pub targets: Vec<TargetEntry>,
     pub timeout_seconds: u64,
@@ -618,15 +632,14 @@ fn parse_measure(id: &str, value: &Value) -> Result<Measure, String> {
     let object = value
         .as_object()
         .ok_or_else(|| format!("Practice `{id}` measure must be an object."))?;
-    for key in ["mode", "plan"] {
-        if object.contains_key(key) {
-            return Err(later(id, &format!("measure.{key}")));
-        }
+    if object.contains_key("plan") {
+        return Err(later(id, "measure.plan"));
     }
     only_keys(
         object,
         &[
             "at",
+            "mode",
             "command",
             "base",
             "targets",
@@ -645,6 +658,15 @@ fn parse_measure(id: &str, value: &Value) -> Result<Measure, String> {
         Some(_) => {
             return Err(format!(
                 "Practice `{id}` measure.at must be `after-review` or `static-checks`."
+            ));
+        }
+    };
+    let mode = match object.get("mode").map(Value::as_str) {
+        None | Some(Some("enforce")) => Mode::Enforce,
+        Some(Some("report")) => Mode::Report,
+        Some(_) => {
+            return Err(format!(
+                "Practice `{id}` measure.mode must be `enforce` or `report`."
             ));
         }
     };
@@ -690,6 +712,7 @@ fn parse_measure(id: &str, value: &Value) -> Result<Measure, String> {
                             item.as_str()
                                 .filter(|text| {
                                     *text == FILES_TARGET
+                                        || *text == ADDED_TARGET
                                         || !text.is_empty()
                                             && text.chars().count() <= 200
                                             && !text.chars().any(|c| c.is_control() || c == '{' || c == '}')
@@ -700,7 +723,7 @@ fn parse_measure(id: &str, value: &Value) -> Result<Measure, String> {
                 })
                 .ok_or_else(|| {
                     format!(
-                        "Practice `{id}` measure.targets `run` must be a list of 1 to {MAX_MEASURE_ENTRIES} targets, each 1 to 200 characters on one line, without braces. The one exception is the whole word `{{files}}`."
+                        "Practice `{id}` measure.targets `run` must be a list of 1 to {MAX_MEASURE_ENTRIES} targets, each 1 to 200 characters on one line, without braces. The exceptions are the whole words `{{files}}` and `{{added}}`."
                     )
                 })?;
             targets.push(TargetEntry { paths, run });
@@ -733,8 +756,14 @@ fn parse_measure(id: &str, value: &Value) -> Result<Measure, String> {
             ));
         }
     };
+    if mode == Mode::Report && gate == Gate::Require {
+        return Err(format!(
+            "Practice `{id}` measure.mode `report` cannot have measure.gate `require`: a report-only measurement never fails the gate. Use `advisory`, or set mode to `enforce`."
+        ));
+    }
     Ok(Measure {
         at,
+        mode,
         command,
         rules,
         targets,

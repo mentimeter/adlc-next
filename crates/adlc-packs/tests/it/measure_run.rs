@@ -22,6 +22,7 @@ fn write(top: &Path, path: &str, text: &str) {
 fn measure(rules: Value, timeout_seconds: u64, paths: &[&str]) -> Measure {
     Measure {
         at: adlc_packs::external::At::AfterReview,
+        mode: adlc_packs::external::Mode::Enforce,
         command: "sh tools/measure.sh".into(),
         rules: Rules::parse(&rules).unwrap(),
         targets: vec![TargetEntry {
@@ -203,9 +204,60 @@ fn files_target_gives_each_changed_path_that_the_change_keeps() {
     let only_deleted = measure_run::Changes {
         paths: vec!["src/gone.ts".into()],
         deleted: BTreeSet::from(["src/gone.ts".to_owned()]),
+        ..Default::default()
     };
     assert!(
         measure_run::run_targets(&rules, &only_deleted, &BTreeSet::new(), &BTreeSet::new())
             .is_empty()
     );
+}
+
+#[test]
+fn added_target_gives_each_path_that_the_change_adds() {
+    let top = support::scratch("measure-added-target");
+    let body = "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\n";
+    for path in [
+        "src/kept.ts",
+        "src/old-name.ts",
+        "src/moved.ts",
+        "src/edited.ts",
+    ] {
+        write(&top, path, &format!("{path}\n{body}"));
+    }
+    support::commit(&top);
+    let base = support::git(&top, &["rev-parse", "HEAD"]);
+    write(
+        &top,
+        "src/kept.ts",
+        &format!("src/kept.ts\n{body}changed\n"),
+    );
+    write(&top, "src/new.ts", "new\n");
+    // A pure rename adds nothing. A rename that also changed the file adds its new path.
+    support::git(&top, &["mv", "src/old-name.ts", "src/pure.ts"]);
+    support::git(&top, &["mv", "src/moved.ts", "src/changed-name.ts"]);
+    write(
+        &top,
+        "src/changed-name.ts",
+        &format!("src/moved.ts\n{body}one more line\n"),
+    );
+    write(&top, "docs/new.md", "new\n");
+    support::commit(&top);
+    let head = support::git(&top, &["rev-parse", "HEAD"]);
+    let changed = measure_run::changes_between(&top, &base, &head).unwrap();
+    assert_eq!(
+        changed.added,
+        BTreeSet::from([
+            "docs/new.md".to_owned(),
+            "src/changed-name.ts".to_owned(),
+            "src/new.ts".to_owned()
+        ])
+    );
+    let mut rules = measure(
+        json!({"groupBy": ["k"], "thresholds": {"existing": {"maxDropPoints": 5}}}),
+        60,
+        &["src/**"],
+    );
+    rules.targets[0].run = vec!["{added}".into()];
+    let got = measure_run::run_targets(&rules, &changed, &BTreeSet::new(), &BTreeSet::new());
+    assert_eq!(got, ["src/changed-name.ts", "src/new.ts"]);
 }

@@ -176,8 +176,20 @@ pub(crate) fn check(
         });
         let coverage = match latest {
             None => Coverage::NoStatement,
+            // A statement that does not pass also has to hold up: evidence that does not match
+            // its signed digests is wrong whatever the verdict says.
             Some(statement) if statement.predicate.result != StepResult::Pass => {
-                Coverage::NotPassed
+                match covering(
+                    reader,
+                    top,
+                    run,
+                    statement,
+                    item,
+                    records.get(&item.practice_id()),
+                ) {
+                    Coverage::Covered => Coverage::NotPassed,
+                    other => other,
+                }
             }
             Some(statement) => match measured_tree_stands(
                 top,

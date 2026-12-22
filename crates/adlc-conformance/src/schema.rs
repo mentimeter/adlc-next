@@ -4306,6 +4306,8 @@ pub const SPECS: &[Spec] = &[
             opt("changed", Ty::StrList),
             // The changed paths that the later commit deletes. They are in `changed` too.
             opt("deleted", Ty::StrList),
+            // The changed paths that the change adds (a rename that changed the file included).
+            opt("addedFiles", Ty::StrList),
             // The targets of `create` records, and of `reuse` and `update` records.
             opt("added", Ty::StrList),
             opt("extra", Ty::StrList),

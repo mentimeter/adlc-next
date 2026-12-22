@@ -12,7 +12,7 @@ use crate::state::{Answer, AnswerBy, Question};
 use crate::steps::{CheckCtx, Outcome, Step};
 use adlc_evidence::measure::Counts;
 use adlc_evidence::{Statement, StepResult};
-use adlc_packs::external::At;
+use adlc_packs::external::{At, Mode};
 use adlc_packs::measure_run::{self, Ran};
 use adlc_packs::measure_verdict::{Outcome as Verdict, Verdict as Decided};
 use serde_json::{Map, Value, json};
@@ -425,10 +425,13 @@ fn run(ctx: &CheckCtx, phase: Phase) -> Result<Outcome, Refusal> {
         let id = question_id(practice);
         let mine: Vec<&Attempt> = chain.iter().filter(|a| a.record == name).collect();
         let asked = mine.iter().filter(|a| !a.passed).count();
+        let report = practice.measure.mode == Mode::Report;
         if let Some(latest) = mine.last()
             && latest.tree == tree
         {
-            if latest.passed {
+            // A report-only practice asks nobody, so a statement of this tree that did not pass
+            // is as final as one that did.
+            if latest.passed || report {
                 continue;
             }
             if !retry_unused(
@@ -468,7 +471,8 @@ fn run(ctx: &CheckCtx, phase: Phase) -> Result<Outcome, Refusal> {
             &extra,
         )
         .map_err(refusal)?;
-        if (phase == Phase::Static || practice.measure.at == At::StaticChecks)
+        if !report
+            && (phase == Phase::Static || practice.measure.at == At::StaticChecks)
             && let Ran::Measured(measured) = &ran
             && measured.verdict.outcome == Verdict::Fail
         {
@@ -653,8 +657,10 @@ fn sign(
         .unwrap_or_default();
     let head = adlc_evidence::subject(&repo.top, "HEAD", None).map_err(evidence)?;
     let name = record_name(practice);
+    let report = practice.measure.mode == Mode::Report;
     let mut record = json!({
         "schema": RECORD_SCHEMA,
+        "mode": if report { "report" } else { "enforce" },
         "base": base,
         "head": head.git_commit,
         "tree": head.git_tree,
@@ -791,6 +797,8 @@ fn sign(
         },
     };
     adlc_evidence::append_local(&repo.top, ctx.run, statement, &signer).map_err(evidence)?;
+    // A report-only measurement asks nobody and sends nobody back to `build`.
+    let latest = latest.filter(|_| !report);
     if let Some(latest) = &latest {
         write_reasons(ctx.state_dir, &name, latest)?;
     }
@@ -924,6 +932,7 @@ mod tests {
             measure: adlc_packs::external::Measure {
                 command: "true".into(),
                 at: adlc_packs::external::At::AfterReview,
+                mode: adlc_packs::external::Mode::Enforce,
                 rules: adlc_evidence::measure::Rules::parse(&serde_json::json!({
                     "thresholds": {"head": {"minPassRate": 100}}, "base": "none"
                 }))

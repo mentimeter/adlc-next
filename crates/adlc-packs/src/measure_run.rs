@@ -9,7 +9,7 @@ use crate::{
     PackError,
     base_proof::{BaseExport, Temp, resolve_commit},
     changes, command,
-    external::FILES_TARGET,
+    external::{ADDED_TARGET, FILES_TARGET},
     external::{Files, Measure},
     measure_verdict::{self, Trial, Verdict},
 };
@@ -86,6 +86,9 @@ pub struct Changes {
     pub paths: Vec<String>,
     /// The changed paths that the later commit does not have.
     pub deleted: BTreeSet<String>,
+    /// The paths that the change adds: git status `A`, and the new path of a rename that changed
+    /// the file. A pure rename adds nothing.
+    pub added: BTreeSet<String>,
 }
 
 impl Changes {
@@ -139,7 +142,54 @@ pub fn changes_between(top: &Path, base: &str, head: &str) -> Result<Changes, Pa
     }
     found.paths.sort();
     found.paths.dedup();
+    found.added = added_between(top, base, head)?;
     Ok(found)
+}
+
+/// The paths that the change from `base` to `head` adds. A rename that changed the file counts
+/// as an addition of its new path, because the file is not the one that the base had.
+fn added_between(top: &Path, base: &str, head: &str) -> Result<BTreeSet<String>, PackError> {
+    let out = changes::git(
+        top,
+        &[
+            "diff",
+            "--name-status",
+            "-z",
+            "-M",
+            "--no-ext-diff",
+            base,
+            head,
+            "--",
+        ],
+    )?;
+    if !out.status.success() {
+        return Err(error(
+            format!("Git {}.", changes::git_stopped(&out)),
+            "Fetch the run base's objects, then call done again.",
+        ));
+    }
+    let mut fields = out
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|field| !field.is_empty());
+    let mut added = BTreeSet::new();
+    while let Some(status) = fields.next() {
+        // A rename or a copy names two paths, the old one and the new one.
+        let paths = if matches!(status.first(), Some(b'R' | b'C')) {
+            [fields.next(), fields.next()]
+        } else {
+            [fields.next(), None]
+        };
+        let new = paths[1].or(paths[0]);
+        let Some(Ok(new)) = new.map(std::str::from_utf8) else {
+            continue;
+        };
+        let pure = status.starts_with(b"R") && status.get(1..) == Some(b"100".as_slice());
+        if status == b"A" || (matches!(status.first(), Some(b'R' | b'C')) && !pure) {
+            added.insert(new.to_owned());
+        }
+    }
+    Ok(added)
 }
 
 fn matches_any(patterns: &[String], path: &str) -> bool {
@@ -148,7 +198,8 @@ fn matches_any(patterns: &[String], path: &str) -> bool {
 
 /// The targets of a run: the `run` list of every entry that a changed path matches, and the
 /// `added` targets, sorted and without repeats. The run entry `{files}` stands for the changed
-/// paths that the entry matches and that the change does not delete, one target each.
+/// paths that the entry matches and that the change does not delete, and `{added}` for those that
+/// it adds, one target each.
 pub fn targets_of(measure: &Measure, changed: &Changes, added: &BTreeSet<String>) -> Vec<String> {
     let mut targets: BTreeSet<String> = added.clone();
     for entry in &measure.targets {
@@ -164,6 +215,14 @@ pub fn targets_of(measure: &Measure, changed: &Changes, added: &BTreeSet<String>
                 targets.extend(
                     changed
                         .alive()
+                        .filter(|path| matches_any(&entry.paths, path))
+                        .cloned(),
+                );
+            } else if run == ADDED_TARGET {
+                targets.extend(
+                    changed
+                        .added
+                        .iter()
                         .filter(|path| matches_any(&entry.paths, path))
                         .cloned(),
                 );

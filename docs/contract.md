@@ -24457,7 +24457,7 @@ sorts what it finds into these cases:
 | Case | Name |
 |---|---|
 | The chain has no such statement | not covered |
-| The statement does not pass | not covered |
+| The statement does not pass, and it holds up (below) | not covered |
 | The statement passes, and its tree is not the tree of the last certificate, and the two trees differ in a path outside the run's own folder `.adlc/changes/<run>/` | not covered: it is of an older tree |
 | The record or a result file is missing from the evidence ref, or is larger than its limit | not covered: unreadable |
 | A blob does not match the digest in the statement, or the statement does not hold up (below) | integrity problem |
@@ -24467,7 +24467,8 @@ The core writes the run record after the last measurement, so the certified tree
 the run's own folder. A measured tree stands for the certified tree when the paths that differ between the two trees
 are all under `.adlc/changes/<run>/`. Any other path in the difference makes the statement of an older tree.
 
-The statement holds up when all of these are true. The gate takes each input from the base pack and the plan, never
+The statement holds up when all of these are true. A statement that does not pass is checked the same way before it counts
+as not covered, so a failed or inconclusive attempt cannot hide evidence that does not match its signed digests. The gate takes each input from the base pack and the plan, never
 from the pull request's pack:
 
 - The record has the schema `adlc.measure/1`, names the practice, and names the statement's tree.
@@ -27873,15 +27874,16 @@ verdict").
 | Key | Content |
 |---|---|
 | `command` | Required. A list of 1 to 16 words. A word is 1 to 200 characters on one line and holds no `'`. The core runs it without a shell. |
-| `targets` | A list of 1 to 32 entries `{paths, run}`. A changed path that matches an entry's `paths` adds its `run` targets to every run. A target is 1 to 200 characters on one line, without braces. The one exception is the entry `{files}`: it stands for the changed paths that the entry's `paths` match and that the change does not delete, one target each, so a practice can measure each changed file. A path that is not a valid target name (more than 128 characters, or a control character) makes the attempt `inconclusive`, and the reason names it. |
+| `targets` | A list of 1 to 32 entries `{paths, run}`. A changed path that matches an entry's `paths` adds its `run` targets to every run. A target is 1 to 200 characters on one line, without braces. Two entries are the exception. `{files}` stands for the changed paths that the entry's `paths` match and that the change does not delete, one target each, so a practice can measure each changed file. `{added}` stands for the matching paths that the change adds: git status `A`, and the new path of a rename that also changed the file. A pure rename adds nothing. A path that is not a valid target name (more than 128 characters, or a control character) makes the attempt `inconclusive`, and the reason names it. |
 | `base` | `overlay` (default) or `none`. With `none` only the head side runs. |
 | `groupBy`, `thresholds`, `trials` | As in "Measurement results and verdict". `thresholds` needs one limit. |
 | `timeoutSeconds` | The time limit of one command run, from 60 to 3600. The default is 600. |
 | `report` | `{artifact, heading}`. The pull request artifact and the description section of the measurement report (see "The measurement report"). `artifact` is 1 to 60 characters: lowercase letters, digits and `-`, starting with a letter. It is not `adlc-run-report`, `adlc-visual-diff` or `adlc-code-tour`, and no other active practice of the run base uses it: a practice of the same pack, or of a later pack, with a taken name refuses its pack. `heading` is 1 to 80 characters on one line. It does not start with `#` or `ADLC`. Both keys are required. |
+| `mode` | `enforce` (default) or `report`. With `report` the step runs, stores and signs as usual, and the report and the description show the verdict, but a `fail` or an `inconclusive` verdict never refuses a step and never asks the owner (see "Report-only practices"). `report` with `gate` `require` refuses the pack. Any other value refuses it. |
 | `at` | `after-review` (default) or `static-checks`. See "The `measure` step", "Measure at `static-checks`". Any other value refuses the pack. |
 | `gate` | `advisory` (default) or `require`. What the pull request gate does when the practice applies and no passing measurement covers the certified commit (§10, "Practices at the gate"). Any other value refuses the pack. |
 
-An unknown key, and `mode`, refuse the pack. A `targets` entry with `judge` refuses it too.
+An unknown key refuses the pack. A `targets` entry with `judge` refuses it too.
 
 #### Proof files and the inventory
 
@@ -28067,6 +28069,19 @@ It suits a cheap, deterministic practice whose failure the builder fixes. The pr
   does not ask the owner. The core signs no statement. It queues `static-checks` again in place of `measure`, with
   `measure` and the steps after it behind it, and refuses the `done` with the same text as a `fail` at `static-checks`.
   The builder fixes the change there. An `inconclusive` verdict at that point asks the owner, as step 7 says.
+
+**Report-only practices.** A practice with `measure.mode` `report` runs, stores its evidence and signs its statement as
+an `enforce` practice does. The statement's result is the verdict's. The record has `mode` `report`. Then:
+
+- A `fail` or an `inconclusive` verdict does not refuse `static-checks`, does not ask the owner and does not go back to
+  `build`. The step passes for that tree. A new tree measures again, as for any practice.
+- The measurement report and the description section show the verdict with `(report only)` after it.
+- The gate reads the mode from the base pack. A statement that does not pass is a notice there, never a finding, because
+  the pack cannot also set `measure.gate` to `require`. The gate still checks that a statement matches its files
+  (§10, "Practices at the gate").
+
+Use it to see a practice's numbers on real runs before it enforces. `adlc-next measure replay` shows what other
+thresholds would do to the stored measurements.
 
 The step passes only when every practice of the run has a `pass` statement for the tree at `HEAD`. A statement of
 another tree never counts: a rebuild, a review fix or a feedback round queues the step again, as it queues the other

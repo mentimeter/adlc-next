@@ -33,6 +33,8 @@ pub(crate) struct Page {
     pub pack: String,
     pub practice: String,
     pub verdict: String,
+    /// The practice only reports: its verdict never refused the run or asked the owner.
+    pub report_only: bool,
     /// Why the measurement did not run, or did not finish.
     pub reason: Option<String>,
     pub base: String,
@@ -118,6 +120,7 @@ impl Page {
             pack: record["pack"].as_str()?.to_owned(),
             practice: record["practice"].as_str()?.to_owned(),
             verdict: record["verdict"].as_str()?.to_owned(),
+            report_only: record["mode"] == "report",
             reason: record["reason"].as_str().map(str::to_owned),
             base: record["base"].as_str().unwrap_or_default().to_owned(),
             head: record["head"].as_str().unwrap_or_default().to_owned(),
@@ -133,6 +136,15 @@ impl Page {
             plan_link: None,
             handle: None,
         })
+    }
+
+    /// The verdict, and a note when the practice only reports.
+    fn label(&self) -> String {
+        if self.report_only {
+            format!("{} (report only)", self.verdict)
+        } else {
+            self.verdict.clone()
+        }
     }
 
     fn summary(&self) -> String {
@@ -166,7 +178,7 @@ impl Page {
             "<header><p class=\"kicker\">Measurement report</p><h1>{}</h1><p><span class=\"badge {}\">{}</span></p><p class=\"meta\">Practice <code>{}/{}</code> · base <code>{}</code> · head <code>{}</code> · {}</p></header>",
             escape(&self.heading),
             escape(&self.verdict),
-            escape(&self.verdict),
+            escape(&self.label()),
             escape(&self.pack),
             escape(&self.practice),
             escape(short(&self.base)),
@@ -227,7 +239,7 @@ impl Page {
         let mut text = format!(
             "## {}\n\n**{}**: {}/{}, base `{}`, head `{}`, {}.\n",
             escape(&self.heading),
-            self.verdict,
+            self.label(),
             escape(&self.pack),
             escape(&self.practice),
             short(&self.base),
@@ -403,6 +415,24 @@ mod tests {
         }
         assert!(section.contains("gamma&#124;delta"), "{section}");
         assert_eq!(super::super::artifacts::host_filter_problem(&html), None);
+    }
+
+    #[test]
+    fn a_report_only_verdict_says_so_on_the_page_and_in_the_section() {
+        let mut report = record("fail", json!([]));
+        report["mode"] = json!("report");
+        let page = Page::from_record(&report, "sample-report", "Sample report", None).unwrap();
+        assert!(page.render().contains("fail (report only)"));
+        assert!(page.section().contains("**fail (report only)**"));
+        let enforced = Page::from_record(
+            &record("fail", json!([])),
+            "sample-report",
+            "Sample report",
+            None,
+        )
+        .unwrap();
+        assert!(!enforced.render().contains("report only"));
+        assert!(!enforced.section().contains("report only"));
     }
 
     #[test]

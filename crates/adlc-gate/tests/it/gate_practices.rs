@@ -209,8 +209,9 @@ fn a_pass_on_an_older_tree_and_a_statement_that_does_not_pass_are_not_covered() 
     assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
     assert!(r.text.contains("older tree"), "{}", r.text);
 
+    let dropped = observation(10, 10);
     let f = fixture("require", "src.rs");
-    chain(&f, "fail", HOLDS, &f.head, StepResult::Fail);
+    chain(&f, "fail", (HOLDS.0, &dropped), &f.head, StepResult::Fail);
     let r = f.report(Mode::Enforce);
     assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
     assert!(r.text.contains("does not pass"), "{}", r.text);
@@ -377,4 +378,33 @@ fn a_statement_that_used_other_records_does_not_hold_up() {
         "{}",
         r.text
     );
+}
+
+#[test]
+fn a_statement_that_does_not_pass_still_has_to_hold_up() {
+    // (what the record says, the result of the statement, the files, the part of the finding)
+    let dropped = observation(10, 10);
+    let rows: [(&str, StepResult, (&str, &str), &str); 2] = [
+        ("fail", StepResult::Fail, HOLDS, "does not hold up"),
+        (
+            "fail",
+            StepResult::Fail,
+            (HOLDS.0, dropped.as_str()),
+            "does not pass",
+        ),
+    ];
+    for (said, result, files, part) in rows {
+        for gate in ["advisory", "require"] {
+            let f = fixture(gate, "src.rs");
+            chain(&f, said, files, &f.head, result.clone());
+            let r = f.report(Mode::Enforce);
+            let integrity = part == "does not hold up";
+            if integrity || gate == "require" {
+                assert_eq!(r.verdict, Verdict::Fail, "{part} {gate}: {}", r.text);
+            } else {
+                assert_eq!(r.verdict, Verdict::Pass, "{part} {gate}: {}", r.text);
+            }
+            assert!(r.text.contains(part), "{part} {gate}: {}", r.text);
+        }
+    }
 }

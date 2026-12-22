@@ -1,7 +1,7 @@
 //! The gate's check of a signed measurement, against the conformance vectors (contract §10,
 //! "Practices at the gate").
 use adlc_evidence::measure::Rules;
-use adlc_packs::external::{At, Gate, Measure, TargetEntry};
+use adlc_packs::external::{At, Gate, Measure, Mode, TargetEntry};
 use adlc_packs::measure_check::{Facts, check};
 use adlc_packs::measure_run::Changes;
 use serde_json::{Value, json};
@@ -24,6 +24,7 @@ fn run(vector: &Value) -> Result<(), String> {
         .collect();
     let measure = Measure {
         at: At::AfterReview,
+        mode: Mode::Enforce,
         command: "sh tools/measure.sh".into(),
         rules: Rules::parse(&vector["rules"]).map_err(|e| format!("rules refused: {e}"))?,
         targets: entries,
@@ -48,6 +49,7 @@ fn run(vector: &Value) -> Result<(), String> {
         changed: &Changes {
             paths: strings(vector, "changed"),
             deleted: strings(vector, "deleted").into_iter().collect(),
+            added: strings(vector, "addedFiles").into_iter().collect(),
         },
         added: &added,
         extra: &extra,

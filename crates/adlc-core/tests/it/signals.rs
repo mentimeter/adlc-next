@@ -1967,6 +1967,113 @@ fn a_practice_measures_at_static_checks_per_changed_file_and_the_builder_gets_th
     }
 }
 
+#[test]
+fn a_report_only_practice_never_refuses_or_asks_and_its_statement_says_so() {
+    if signing_fixture::isolated(
+        "signals::a_report_only_practice_never_refuses_or_asks_and_its_statement_says_so",
+    ) {
+        return;
+    }
+    // (name, `at`, base product, head product, script, the result of every statement)
+    let rows: &[(&str, &str, &str, &str, &str, &str)] = &[
+        (
+            "pass",
+            "after-review",
+            "bad\n",
+            "good\n",
+            MEASURE_SCRIPT,
+            "pass",
+        ),
+        (
+            "fail",
+            "after-review",
+            "good\n",
+            "bad\n",
+            MEASURE_SCRIPT,
+            "fail",
+        ),
+        (
+            "inconclusive",
+            "after-review",
+            "bad\n",
+            "good\n",
+            "echo broken >&2; exit 7\n",
+            "not-run",
+        ),
+        (
+            "fail at static-checks",
+            "static-checks",
+            "good\n",
+            "bad\n",
+            MEASURE_SCRIPT,
+            "fail",
+        ),
+    ];
+    for (name, at, base_product, head_product, script, result) in rows {
+        let at_start = json!({"verdicts": [
+            {"signal": "behavior-change", "verdict": "none", "reason": "docs"},
+            {"signal": "unclear-request", "verdict": "none", "reason": "clear"}
+        ]});
+        let at_done = json!({"verdicts": [
+            {"signal": "behavior-change", "verdict": "none", "reason": "docs"}
+        ]});
+        let mut r = Run::with_judge(&format!("signals-report-{name}"), at_start.clone());
+        r.judge = std::cell::RefCell::new(HarnessJudge::answering([at_start, at_done]));
+        r.table = "builtin";
+        commit_measure_pack(&r, script, base_product);
+        let pack = r.repo.join("tools/sample-pack/pack.json");
+        let text = std::fs::read_to_string(&pack).unwrap().replace(
+            r#""timeoutSeconds": 60"#,
+            &format!(r#""timeoutSeconds": 60, "mode": "report", "at": "{at}""#),
+        );
+        std::fs::write(&pack, text).unwrap();
+        r.commit_all();
+        let (id, mut done) = start_measure_run(&r);
+        for _ in 0..24 {
+            match done["step"].as_str() {
+                Some("plan-approval") => support::signing::approve_signal_plan(&r.repo, &id),
+                Some("build") => write_head(&r, head_product),
+                Some("review") => {
+                    for path in done["mayWrite"].as_array().into_iter().flatten() {
+                        let path = path.as_str().unwrap();
+                        if path.contains("review-r") {
+                            std::fs::write(r.repo.join(path), r#"{"findings":[],"complete":true}"#)
+                                .unwrap();
+                        }
+                    }
+                    r.commit_all();
+                }
+                _ => {}
+            }
+            assert_eq!(done["ok"], true, "{name}: {done}");
+            assert!(
+                !done["questions"].to_string().contains("\"measure-"),
+                "{name}: {done}"
+            );
+            if done["step"].is_null() {
+                break;
+            }
+            done = r.call(&["done"]);
+        }
+        assert!(
+            done["step"].is_null(),
+            "{name}: the run did not finish: {done}"
+        );
+        let statements = measure_statements(&r, &id);
+        assert!(!statements.is_empty(), "{name}");
+        for statement in &statements {
+            assert_eq!(statement["predicate"]["result"], *result, "{name}");
+            let entry: adlc_evidence::EvidenceRef =
+                serde_json::from_value(statement["predicate"]["evidence"][0].clone()).unwrap();
+            let record = adlc_evidence::read_evidence(&r.repo, &id, &entry)
+                .unwrap()
+                .unwrap();
+            let record: Value = serde_json::from_slice(&record).unwrap();
+            assert_eq!(record["mode"], "report", "{name}: {record}");
+        }
+    }
+}
+
 /// The measure pack with a `plan` section on its practice. The script needs the targets that the
 /// records give, and it writes one observation for each target of the run, on both sides.
 const PLAN_SCRIPT: &str = r#"test -f evals/proof.txt || { echo "no proof file" >&2; exit 3; }
