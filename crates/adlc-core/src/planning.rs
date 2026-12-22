@@ -286,7 +286,7 @@ End spec."#
 
 const CHANGE_BRIEF: &str = concat!(
     r#"Revise plan {run}. Read the full owner's change verbatim in `{requestFile}` and the original request.txt beside it; this brief copies neither.
-Update .adlc/changes/{folder}/ticket.json and spec.md to apply that change. Preserve every decision answer exactly. If the ticket is locked, edit only spec.md.
+Update .adlc/changes/{folder}/ticket.json, spec.md and practices.json as needed to apply that change. Preserve every decision answer exactly. If the ticket is locked, edit only spec.md and practices.json.
 "#,
     request_check_plan!(),
     build_route!(),
@@ -297,14 +297,14 @@ Keep one distinct Check N, runnable from repo root, under ### Checks per Done-wh
     spec_order!(),
     r#"
 "#,
-    planner_done!(),
+    "Commit changed plan files; if locked, scope git add and git commit to spec.md and practices.json, not the run folder. Call done, fix refusals.",
     " ",
     core_only!()
 );
 
 const EXISTING_CHANGE_BRIEF: &str = concat!(
     r#"Revise retroactive plan {run}. Read the owner's change verbatim in `{requestFile}` and the original request.txt beside it; this brief copies neither.
-Update .adlc/changes/{folder}/ticket.json and spec.md. Preserve every decision answer exactly. If frozen, edit only spec.md. Require ## Known gaps after ## Out of scope and before ---: intent the commits lack and nobody will build in this run, or None. Gaps: not Done-when; never add work to close them. Explicitly requested work belongs in ## Done when, not gaps.
+Update .adlc/changes/{folder}/ticket.json, spec.md and practices.json as needed. Preserve every decision answer exactly. If the ticket is locked, edit only spec.md and practices.json. Require ## Known gaps after ## Out of scope and before ---: intent the commits lack and nobody will build in this run, or None. Gaps: not Done-when; never add work to close them. Explicitly requested work belongs in ## Done when, not gaps.
 "#,
     request_check_plan!(),
     r#"
@@ -314,7 +314,7 @@ One distinct Check N, runnable from repo root, per Done-when line under ### Chec
     spec_order!(),
     r#"
 "#,
-    planner_done!(),
+    "Commit changed plan files; if locked, scope git add and git commit to spec.md and practices.json, not the run folder. Call done, fix refusals.",
     " ",
     core_only!()
 );
@@ -549,9 +549,8 @@ pub(crate) fn approval_commit_next(folder: &str, state_dir: &std::path::Path) ->
     if !state_dir.join("ticket-lock.json").exists() {
         return commit_next(folder);
     }
-    let spec = format!(".adlc/changes/{folder}/spec.md");
     format!(
-        "The ticket is locked. Ask the owner to commit spec.md in a terminal: `git add -- {spec}` then `git commit -m \"chore(plan): update plan files\" -- {spec}`. Ask the owner to restore any other listed files, then call done again."
+        "The ticket is locked. Ask the owner to commit only changed `.adlc/changes/{folder}/spec.md` and `.adlc/changes/{folder}/practices.json` paths in a terminal: `git add -- <paths>` then `git commit -m \"chore(plan): update plan files\" -- <paths>`. Ask the owner to restore any other listed files, then call done again."
     )
 }
 
@@ -565,7 +564,7 @@ pub fn table() -> StepTable {
     StepTable::new(vec![
         Step { id: "plan", instruction: concat!("Dispatch the planner to write .adlc/changes/{folder}/ticket.json and spec.md, with a runnable check for each Done-when outcome. The planner commits and calls done itself. When it returns, call next. If the step is still plan, do not dispatch again: commit the run folder from the repository root, then call done. For the whole run folder, that command is `git add -- .adlc/changes/{folder} && git commit -m \"chore(plan): update plan files\" -- .adlc/changes/{folder}`. After any other refusal, fix the plan files, commit them the same way and call done again. On uncommitted-changes, run its command from the repository root, then call done again. ", asked_route!()), may_write: &[".adlc/changes/{folder}/**"], why: "Check the ticket and the spec before work starts.", check: check_plan, dispatch: Some(planner) },
         Step { id: "questions", instruction: QUESTIONS_INSTRUCTION, may_write: &[".adlc/changes/{folder}/**"], why: "Owner decisions must be reflected in the plan or explicitly marked no change.", check: check_questions, dispatch: Some(questions_planner) },
-        Step { id: "plan-approval", instruction: concat!("Show the core's approval request once: post the approval question's text from questions as your reply, as written, and add nothing. If the packet asks a planner question or the settle question instead, relay it and submit the owner's answer with answer, as at the questions step. If the packet has openSpec and an openchamber tool exists, call it with action file.open and openSpec.path as parameters.path; otherwise the plugin opens the spec. Then, if the packet has approvalPrompt, call its tool with its args unchanged. Never reword the question, never draw a page for it and never answer it yourself. This overrides any harness advice to draw a page. An approval that the owner typed before this request was shown, such as an early \"Approve\", approves no plan: show the request and ask again. If the owner approves in chat in any words, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If that id is stale, you cannot identify the plan they approved, or its notices changed, show the current request and ask for approval again. Never show approval ids, digests or nonces to the owner. If the owner stops a prompt, tell them nothing was signed and show the current request again. Never submit approve with answer. If the owner asks for changes, submit change with answer, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet. Commit only the changed ticket.json, spec.md or questions.json paths with `git add -- <paths>` then `git commit -m \"chore(plan): update plan files\" -- <paths>`, and call done for a new approval request. After the owner approves, call done. On uncommitted-changes, follow its commit instructions, then call done again. ", asked_route!()), may_write: &[".adlc/changes/{folder}/**"], why: "The owner approves the part of the spec above the --- line and the decision answers, not the Appendix.", check: check_approval, dispatch: Some(approval_planner) },
+        Step { id: "plan-approval", instruction: concat!("Show the core's approval request once: post the approval question's text from questions as your reply, as written, and add nothing. If the packet asks a planner question or the settle question instead, relay it and submit the owner's answer with answer, as at the questions step. If the packet has openSpec and an openchamber tool exists, call it with action file.open and openSpec.path as parameters.path; otherwise the plugin opens the spec. Then, if the packet has approvalPrompt, call its tool with its args unchanged. Never reword the question, never draw a page for it and never answer it yourself. This overrides any harness advice to draw a page. An approval that the owner typed before this request was shown, such as an early \"Approve\", approves no plan: show the request and ask again. If the owner approves in chat in any words, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If that id is stale, you cannot identify the plan they approved, or its notices changed, show the current request and ask for approval again. Never show approval ids, digests or nonces to the owner. If the owner stops a prompt, tell them nothing was signed and show the current request again. Never submit approve with answer. If the owner asks for changes, submit change with answer, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet. Commit only the changed ticket.json, spec.md, practices.json or questions.json paths with `git add -- <paths>` then `git commit -m \"chore(plan): update plan files\" -- <paths>`, and call done for a new approval request. After the owner approves, call done. On uncommitted-changes, follow its commit instructions, then call done again. ", asked_route!()), may_write: &[".adlc/changes/{folder}/**"], why: "The owner approves the part of the spec above the --- line and the decision answers, not the Appendix.", check: check_approval, dispatch: Some(approval_planner) },
     ]).expect("planning steps have unique ids and short instructions")
 }
 fn planner(ctx: &CheckCtx) -> Option<Dispatch> {
@@ -640,7 +639,10 @@ fn approval_planner(ctx: &CheckCtx) -> Option<Dispatch> {
 pub(crate) fn locked_approval_writes(ctx: &CheckCtx) -> Option<Vec<String>> {
     ctx.state_dir.join("ticket-lock.json").exists().then(|| {
         approval_planner(ctx).map_or_else(Vec::new, |_| {
-            vec![format!(".adlc/changes/{}/spec.md", ctx.folder)]
+            vec![
+                format!(".adlc/changes/{}/spec.md", ctx.folder),
+                format!(".adlc/changes/{}/practices.json", ctx.folder),
+            ]
         })
     })
 }
