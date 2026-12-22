@@ -2613,6 +2613,7 @@ pub const SPECS: &[Spec] = &[
             opt("listed", Ty::StrList),
             opt("config", Ty::Obj),
             opt("baseConfig", Ty::Obj),
+            opt("mainModel", Ty::NonEmptyStr),
             req("expect", Ty::Obj),
         ],
         check: |v| {

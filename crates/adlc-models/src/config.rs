@@ -60,6 +60,22 @@ impl ModelsConfig {
         Self::from_config_json(None).expect("valid built-in models")
     }
 
+    /// The config with `model` as the builder: the model that wrote the change. The review
+    /// family rule then compares reviewers with it. A run whose main session made the change
+    /// passes the session model (contract §7.4).
+    #[must_use]
+    pub fn with_builder(mut self, model: ModelId) -> Self {
+        self.roles.insert(
+            Role::Builder.as_str(),
+            RoleSetting {
+                choice: Choice::Model(model),
+                effort: None,
+                fallback: RoleFallback::Off,
+            },
+        );
+        self
+    }
+
     pub fn from_config_json(text: Option<&str>) -> Result<Self, ConfigError> {
         let defaults: Value =
             serde_json::from_str(crate::DEFAULT_MODELS).expect("built-in models are JSON");

@@ -52,6 +52,9 @@ pub(crate) struct Record {
     /// Why the core opened no draft, when it did not try the host.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skipped: Option<String>,
+    /// Whether the skip needs no caveat: a run without a plan step had no usable title.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
     /// Why opening the draft failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -70,7 +73,7 @@ pub(crate) fn pull(dir: &Path) -> Option<PlanPull> {
 /// The caveat for the description when the core could not open the early draft.
 pub(crate) fn caveat(dir: &Path) -> Option<String> {
     let record = stored(dir)?;
-    let why = record.error.or(record.skipped)?;
+    let why = record.error.or(record.skipped.filter(|_| !record.quiet))?;
     Some(format!(
         "The core could not open the draft pull request before review, so CI and reviewers saw the change only at the end: {why}"
     ))
@@ -317,20 +320,72 @@ pub(crate) fn draft_body(
     body
 }
 
-/// The title of the early draft, from the plan and the config of the run base.
-fn title(top: &Path, dir: &Path, run: &str) -> Result<String, String> {
+/// Why the core opened no early draft, before it tried the host.
+#[derive(Debug)]
+pub(crate) struct Skipped {
+    pub why: String,
+    /// Whether the pull request description must state the skip as a caveat.
+    pub caveat: bool,
+}
+
+/// The longest request line that the early draft uses as its title.
+const REQUEST_TITLE_LIMIT: usize = 100;
+
+/// The title of the early draft. A run with a plan step uses the plan title. A run without one
+/// uses the first valid title of: the plan title, the title of the linked issue or ticket, and the
+/// first line of the request. When none is valid, it skips the draft with no caveat.
+pub(crate) fn pick_title(
+    planned: bool,
+    plan: Option<&str>,
+    issue: Option<&str>,
+    request: &str,
+    pattern: Option<&str>,
+    skip_tokens: &[String],
+) -> Result<String, Skipped> {
+    let from_plan = interim_title(plan, pattern, skip_tokens);
+    if planned {
+        return from_plan.map_err(|why| Skipped { why, caveat: true });
+    }
+    let line = request
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .filter(|line| line.chars().count() <= REQUEST_TITLE_LIMIT)
+        .filter(|_| !crate::named_issue::alone(request));
+    from_plan
+        .or_else(|_| interim_title(issue, pattern, skip_tokens))
+        .or_else(|_| interim_title(line, pattern, skip_tokens))
+        .map_err(|_| Skipped {
+            why: "the run has no plan step, and neither the linked issue nor the request gives a valid title.".into(),
+            caveat: false,
+        })
+}
+
+/// The title of the early draft, from the plan, the linked issue, the request and the config of
+/// the run base.
+fn title(top: &Path, dir: &Path, st: &RunState) -> Result<String, Skipped> {
+    let refused = |why: String| Skipped { why, caveat: true };
     let state: Value = std::fs::read(dir.join("state.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or(Value::Null);
-    let config = super::run_base_config(top, dir, &state).map_err(|refusal| refusal.message)?;
-    let pattern = super::guide::title_pattern(config.as_ref()).map_err(|r| r.message)?;
+    let config = super::run_base_config(top, dir, &state).map_err(|r| refused(r.message))?;
+    let pattern = super::guide::title_pattern(config.as_ref()).map_err(|r| refused(r.message))?;
     let tokens = match &config {
-        Some(config) => super::repository_skip_tokens(config).map_err(|r| r.message)?,
+        Some(config) => super::repository_skip_tokens(config).map_err(|r| refused(r.message))?,
         None => Vec::new(),
     };
-    interim_title(
-        crate::planning::plan_title(top, run).as_deref(),
+    // A run whose step list cannot be read counts as planned: its skip keeps the caveat.
+    let planned =
+        crate::state::step_ids(dir).is_none_or(|steps| steps.iter().any(|step| step == "plan"));
+    let issue = std::fs::read_to_string(dir.join("issue.md"))
+        .ok()
+        .and_then(|markdown| crate::named_issue::title(&markdown));
+    pick_title(
+        planned,
+        crate::planning::plan_title(top, &st.run).as_deref(),
+        issue.as_deref(),
+        &st.request,
         pattern.as_deref(),
         &tokens,
     )
@@ -343,7 +398,7 @@ fn open_with(
     st: &RunState,
     dir: &Path,
     head: &str,
-    title: Result<String, String>,
+    title: Result<String, Skipped>,
     host: &GitHubPullRequests,
 ) -> Record {
     let mut record = Record {
@@ -352,8 +407,9 @@ fn open_with(
     };
     let title = match title {
         Ok(title) => title,
-        Err(why) => {
-            record.skipped = Some(why);
+        Err(skipped) => {
+            record.skipped = Some(skipped.why);
+            record.quiet = !skipped.caveat;
             return record;
         }
     };
@@ -415,14 +471,14 @@ pub(crate) fn after_done(repo: &Repo, st: &RunState, step: &str, hold: bool, rep
         |dir| turned_off(&repo.top, dir),
         |dir| {
             (
-                title(&repo.top, dir, &st.run),
+                title(&repo.top, dir, st),
                 GitHubPullRequests::for_early_draft(&repo.top),
             )
         },
     );
 }
 
-type Inputs = (Result<String, String>, Result<GitHubPullRequests, Refusal>);
+type Inputs = (Result<String, Skipped>, Result<GitHubPullRequests, Refusal>);
 
 fn after_done_with(
     repo: &Repo,
@@ -650,11 +706,13 @@ mod tests {
 
     #[test]
     fn a_title_or_host_failure_opens_no_draft_and_never_blocks() {
-        let rows: &[(&str, bool, bool)] = &[
-            ("title breaks the pattern", false, true),
-            ("no token", true, false),
+        // (name, title, host, caveat)
+        let rows: &[(&str, Option<bool>, bool, bool)] = &[
+            ("title breaks the pattern", Some(true), true, true),
+            ("quick run with no usable title", Some(false), true, false),
+            ("no token", None, false, true),
         ];
-        for (name, title_ok, host_ok) in rows {
+        for (name, skip, host_ok, want_caveat) in rows {
             let (_scratch, repo, st) = run_repo("early-draft-skip");
             let server = super::super::host_fixture::Server::new();
             let mut reply = json!({"ok": true});
@@ -667,10 +725,12 @@ mod tests {
                 |_| false,
                 |_| {
                     (
-                        if *title_ok {
-                            Ok("feat: x".into())
-                        } else {
-                            Err("no match.".into())
+                        match skip {
+                            None => Ok("feat: x".into()),
+                            Some(caveat) => Err(Skipped {
+                                why: "no match.".into(),
+                                caveat: *caveat,
+                            }),
                         },
                         if *host_ok {
                             Ok(host(&server))
@@ -685,7 +745,114 @@ mod tests {
             assert!(server.requests.lock().unwrap().is_empty(), "{name}");
             let dir = crate::state::run_dir(&repo.common_dir, &st.run);
             assert!(super::super::opened_draft(&dir).is_none(), "{name}");
-            assert!(caveat(&dir).is_some(), "{name}");
+            assert_eq!(caveat(&dir).is_some(), *want_caveat, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_run_without_a_plan_step_takes_its_title_from_the_issue_then_the_request() {
+        let tokens = Vec::new();
+        let long = "word ".repeat(30);
+        /// (name, planned, plan, issue, request, pattern, title, caveat when skipped)
+        type Row<'a> = (
+            &'a str,
+            bool,
+            Option<&'a str>,
+            Option<&'a str>,
+            &'a str,
+            Option<&'a str>,
+            Option<&'a str>,
+            bool,
+        );
+        let rows: &[Row] = &[
+            (
+                "planned run uses the plan title",
+                true,
+                Some("feat: plan"),
+                Some("Issue"),
+                "Request",
+                None,
+                Some("feat: plan"),
+                true,
+            ),
+            (
+                "planned run without a plan title keeps the caveat",
+                true,
+                None,
+                Some("Issue title"),
+                "Request",
+                None,
+                None,
+                true,
+            ),
+            (
+                "quick run uses the issue title",
+                false,
+                None,
+                Some("Fix the save button"),
+                "Fix #7",
+                None,
+                Some("Fix the save button"),
+                false,
+            ),
+            (
+                "quick run uses the request line",
+                false,
+                None,
+                None,
+                "\n  Fix the save button\nMore text",
+                None,
+                Some("Fix the save button"),
+                false,
+            ),
+            (
+                "issue title breaks the pattern, request matches",
+                false,
+                None,
+                Some("Save button"),
+                "fix(app): keep the draft",
+                Some("^fix"),
+                Some("fix(app): keep the draft"),
+                false,
+            ),
+            (
+                "request that is only a reference",
+                false,
+                None,
+                None,
+                "#7",
+                None,
+                None,
+                false,
+            ),
+            (
+                "request line too long",
+                false,
+                None,
+                None,
+                &long,
+                None,
+                None,
+                false,
+            ),
+            (
+                "nothing matches the pattern",
+                false,
+                None,
+                Some("Save"),
+                "Keep it",
+                Some("^fix"),
+                None,
+                false,
+            ),
+        ];
+        for (name, planned, plan, issue, request, pattern, want, caveat) in rows {
+            let got = pick_title(*planned, *plan, *issue, request, *pattern, &tokens);
+            match (got, want) {
+                (Ok(title), Some(want)) => assert_eq!(title, *want, "{name}"),
+                (Err(skipped), None) => assert_eq!(skipped.caveat, *caveat, "{name}"),
+                (got, _) => panic!("{name}: {got:?}"),
+            }
         }
     }
 

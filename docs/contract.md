@@ -7939,7 +7939,14 @@ After a `done` that leaves `review` open, or `second-opinion` when the run has n
    with a stack base (§3, "The stack base") opens it against the parent branch while HEAD still carries the parent's
    tip. The `pull-request` instruction then names `gh pr create --base <parent branch>` the same way.
 
-The interim title is the plan title. The interim description has the shape of the final description. No model writes
+The interim title is the plan title. A run without a `plan` step uses the first valid title of this list:
+
+1. the plan title;
+2. the title of the linked issue or ticket, from `issue.md`;
+3. the first line of the request, when it has at most 100 characters and is not only an issue reference.
+
+A title is valid when it holds no CI-skip marker and matches the repository's `pullRequest.titlePattern` (§12). The
+interim description has the shape of the final description. No model writes
 either one. The core builds the description this way ([`early_draft.rs`](../crates/adlc-core/src/pull_request_step/early_draft.rs)):
 
 1. It starts with this banner:
@@ -7975,11 +7982,13 @@ The core tries once per run, and never when any of these hold:
 - the repository turned it off with `pullRequest.earlyDraft` (§12), or its config cannot be read;
 - the run is an eval run, or has no origin or no branch;
 - team review, or the owner read of a retroactive run, already found a pull request;
-- the plan title holds a CI-skip marker, or does not match the repository's `pullRequest.titlePattern` (§12).
+- the run has a `plan` step, and the plan title is missing or not valid;
+- the run has no `plan` step, and no title of the list above is valid. This skip adds no caveat.
 
 The run folder keeps the result as `early-draft.json`, and the log adds an `early-draft` event. The reply of that
 `done` holds `earlyDraft`: `ok`, and the number and URL, or the reason. A failed push or host call never changes the
-step's result. The `pull-request` step then opens the pull request with `gh pr create`, and the guide adds a caveat.
+step's result. The `pull-request` step then opens the pull request with `gh pr create`, and the guide adds a caveat,
+except for the skip that adds none.
 A repository that turned the early draft off leaves no `early-draft.json` and no caveat: the `pull-request` step opens
 the pull request ready, with `gh pr create --draft` only when personal `pullRequest.draft` is true or a rule that keeps
 a draft applies (see below).
@@ -18358,7 +18367,12 @@ The advisor call for an away owner uses the same `owner.away` setting and may an
   another family. A pinned approver in the planner's family, or no such model, means a person decides.
 - An unpinned reviewer moves to another configured model family when it shares the builder's family. A pinned reviewer
   with an explicit model fallback uses that fallback when it is from another family. Otherwise the pin stays and the
-  run output and doctor show an advisory note. When only one family is available, the statement says so.
+  run output and doctor show an advisory note. When only one family is available, the statement says so. The note of
+  a moved reviewer names the builder model.
+- The builder in the family rule is the model that wrote the change. In a run without a `build` step, the main session
+  makes the change. So review and second opinion use the session model as the builder when the `harness` report has
+  `sessionModel` (§8). Otherwise they use the configured builder. The configured builder stays the builder of every
+  run with a `build` step.
 - The family of a model is the text before the first `/` of its id. A model under a `models.virtualFamilies` prefix
   is its own family, named by its full id (§12). Every family comparison uses this rule, also for a model that the
   harness reports.
@@ -19894,7 +19908,9 @@ The core reads a model from the transcript only when all these rules hold. Other
 
 - The session model is the model of the last main-thread `assistant` entry.
 - The agent can write the transcript and the shell environment. So the session model is a note only. No gate, guard,
-  review, grant or step decision reads it.
+  grant or step decision reads it.
+- One choice reads it: in a run without a `build` step, it is the builder of the review family rule (§7.4, "Rules for
+  every handoff"). A false session model there can pick a reviewer from the family of the real session model.
 
 The agent calls the agent verbs through the `adlc_next` MCP tool (see "The `adlc_next` MCP tool" below). The
 **agent verbs** are `start`, `next`, `done`, `answer`, `status`, `why` and `rebase`. As a fallback, the agent runs them in the
