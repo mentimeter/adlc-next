@@ -110,6 +110,13 @@ The scope is one of: `core`, `gate`, `evidence`, `lint`, `review`, `paths`, `sig
   - A change to a crate's library runs every test of that crate and of each crate that depends on it. A crate that
     lists it only as a dev dependency runs its tests too, but the crates that depend on that crate do not. A dev
     dependency builds only into the tests of the crate that lists it.
+  - With a coverage map, a change to a library file runs only the tests whose code ran that file. The nightly
+    [coverage map](.github/workflows/coverage-map.yml) job runs every test once with coverage and saves, for each
+    library file under `crates/<crate>/src/`, the tests that ran it. The map applies only when its commit is an
+    ancestor of the pull request's base and no file under `crates/` was added since. Without such a map, the other
+    rules here apply. They also apply to a file with no row, a file of a procedural macro crate, a file that defines a
+    `macro_rules!` macro, and a file that `include!`, `include_str!` or `include_bytes!` reads: coverage does not see
+    code that runs only at compile time. A crate's `Cargo.toml` or `build.rs` is no library file.
   - A change to one module of the [conformance library](crates/adlc-conformance/src/lib.rs) runs only the tests of
     the files that use that module, or a module that uses it. A change to its `src/lib.rs`, its `build.rs` or a file
     outside its modules runs every test of each crate that uses the library.

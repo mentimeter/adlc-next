@@ -3,9 +3,9 @@
 # another through shared process state. Both profiles kill a hung test after five minutes
 # and name it in the report, so a local run stops on a hang as CI does.
 
-# Setup scripts are an experimental nextest feature. Every CI job installs the exact nextest version
+# Setup and wrapper scripts are experimental nextest features. Every CI job installs the exact nextest version
 # and checksum in .github/actions/rust-setup/action.yml (NEXTEST_VERSION).
-experimental = ["setup-scripts"]
+experimental = ["setup-scripts", "wrapper-scripts"]
 
 # Every test process reads no global or system git config, ignore or attributes file. Product code
 # that a test calls in its own process runs git with this environment. See scripts/test-git-env.sh.
@@ -15,6 +15,11 @@ command = "bash scripts/test-git-env.sh"
 
 [scripts.setup.git-isolation-windows]
 command = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-git-env.ps1"
+
+# Gives each test its own folder of coverage profiles when COVERAGE_PROFILES is set. Only the coverage profile
+# below uses it. See .github/workflows/coverage-map.yml.
+[scripts.wrapper.coverage]
+command = { command-line = "scripts/coverage-wrapper.sh", relative-to = "workspace-root" }
 
 [[profile.default.scripts]]
 platform = "cfg(not(windows))"
@@ -82,3 +87,17 @@ max-threads = 1
 filter = "binary_id(adlc-core::it) & test(/^run_passes_gate::(chat_reopen_by_the_owners_relayed_words|chat_reopen_needs_the_requesting_chats_page_and_binds_the_round|feedback_round_reopens_a_certified_run_and_passes_gate|reopen_recover_vectors_pass)$/)"
 test-group = "review-fixed-template"
 priority = 50
+
+# The coverage map run (.github/workflows/coverage-map.yml): every test once, with coverage counters, which make each
+# test slower. A failed test still gives the files that it ran, so the run reports every failure and retries nothing.
+[profile.coverage]
+retries = 0
+fail-fast = false
+slow-timeout = { period = "120s", terminate-after = 5 }
+failure-output = "final"
+final-status-level = "slow"
+
+[[profile.coverage.scripts]]
+platform = "cfg(not(windows))"
+filter = "all()"
+run-wrapper = "coverage"

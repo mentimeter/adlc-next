@@ -51,12 +51,23 @@ jobs:
         with:
           node-version: '24'
 
+      # The newest coverage map that coverage-map.yml saved on main. The key of this run never exists, so restore-keys
+      # picks the newest entry. ci-changes.ts uses the map only when it fits the base, and tests whole crates otherwise.
+      - name: Restore the coverage map
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/coverage-map
+          key: coverage-map-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: coverage-map-
+
       - name: Plan the jobs
         id: plan
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          COVERAGE_MAP: ${{ runner.temp }}/coverage-map/map.json
         run: node .github/scripts/ci-changes.ts
 
   # Only the Linux result job uses the required name rust (ubuntu-latest); secret-scan
