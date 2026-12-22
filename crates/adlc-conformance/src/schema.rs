@@ -832,7 +832,16 @@ pub const SPECS: &[Spec] = &[
             opt("limits", Ty::List),
             req("expect", Ty::OneOf(&["round", "ask", "limit"])),
             // The config key of the reached limit.
-            opt("limit", Ty::OneOf(&["rounds.perCause", "rounds.perRun"])),
+            opt(
+                "limit",
+                Ty::OneOf(&["rounds.perCause", "rounds.perRun", "rounds.maxCostUsd"]),
+            ),
+            // `rounds.maxCostUsd` from the repository config, in whole US dollars.
+            opt("maxCostUsd", Ty::Count),
+            // The run's cost so far: `{value, complete}`. Absent: no cost record.
+            opt("cost", Ty::Obj),
+            // Whether the end message says that the core did not check the dollar limit.
+            opt("costUnchecked", Ty::Bool),
         ],
         check: |_| Ok(()),
     },

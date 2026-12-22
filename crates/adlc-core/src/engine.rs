@@ -1410,12 +1410,19 @@ impl Engine {
         // The one stop decision: a new round for the cause while the round limits allow it,
         // then the end (contract §7.2, "Rules for `done`: the automatic retry").
         let round_key = crate::stop_point::cause_key(step, cause.as_deref());
+        let limits = crate::stop_point::limits(repo, st);
+        // The cost is read only for a dollar limit: it reads the run's usage records.
+        let cost = limits
+            .max_cost_usd
+            .and_then(|_| crate::stop_point::cost(repo, st));
         let decision = crate::stop_point::decide(
             None,
             crate::stop_point::cause_rounds(st, &round_key),
             crate::stop_point::run_rounds(st),
-            crate::stop_point::limits(repo, st),
+            limits,
+            cost,
         );
+        let cost_note = crate::stop_point::unchecked_cost_sentence(limits, cost);
         let limit = match decision {
             crate::stop_point::Outcome::Limit(limit) => Some(limit),
             _ => None,
@@ -1516,7 +1523,15 @@ impl Engine {
                     Ok(true) if st.waiting_for == WaitingFor::Agent => "Mutation could not complete. Call done to run its safety and preflight checks. If those checks pass, the run records mutation as not run; the gate remains red until waived.".into(),
                     Ok(true) => "Call next to see the remaining owner questions. After they are resolved, call done for the mutation safety and preflight checks.".into(),
                     Err(refusal) => return refusal,
-                    Ok(false) => match crate::unresolved::end(repo, st, step, code, &message, &facts, limit) {
+                    Ok(false) => match crate::unresolved::end(
+                        repo,
+                        st,
+                        step,
+                        code,
+                        &message,
+                        &facts,
+                        &crate::stop_point::Ending { limit, cost_note },
+                    ) {
                         Ok(report) => Self::unresolved_next(st, &report),
                         Err(error) => {
                             if let Some(before) = before {
@@ -1668,6 +1683,74 @@ impl Engine {
             run_dir,
             &json!({"ts":now_millis(),"event":"auto-retry","by":"core","step":step,"code":code,"cause":cause,"tries":FLAIL_LIMIT}),
         )
+    }
+
+    /// A try handover at the open step that a run saved before handovers named a need. While
+    /// the stop decision gives a round, the core closes the question and gives the agent new
+    /// tries, as at a new try handover. Otherwise the question stays open with its need. The
+    /// core writes no answer for it. A log that cannot be written leaves the question open.
+    pub(crate) fn settle_saved_handover(&self, st: &mut RunState, repo: &Repo, run_dir: &Path) {
+        let Some(step) = self.open_step(st, repo).map(|step| step.id.to_string()) else {
+            return;
+        };
+        let id = format!("{HANDOVER_PREFIX}{step}");
+        let Some(index) = st
+            .questions
+            .iter()
+            .position(|q| q.id == id && q.need.is_none())
+        else {
+            return;
+        };
+        let Some(refusal) = st
+            .counted_refusal
+            .clone()
+            .filter(|refusal| refusal.step == step)
+        else {
+            return;
+        };
+        let facts = refusal.facts.clone().unwrap_or_default();
+        let cause = facts.cause.clone();
+        let tries_spent = st.flail.get(&step).copied().unwrap_or(0) >= FLAIL_LIMIT;
+        let owner_only = facts.owner_fix.is_some()
+            || cause.as_deref().is_some_and(|cause| {
+                NO_AUTO_RETRY.contains(&cause) || handover::OWNER_DECISIONS.contains(&cause)
+            });
+        let key = crate::stop_point::cause_key(&step, cause.as_deref());
+        let limits = crate::stop_point::limits(repo, st);
+        let cost = limits
+            .max_cost_usd
+            .and_then(|_| crate::stop_point::cost(repo, st));
+        let decision = (tries_spent && !owner_only && crate::owner_waits::after_planning(&step))
+            .then(|| {
+                crate::stop_point::decide(
+                    None,
+                    crate::stop_point::cause_rounds(st, &key),
+                    crate::stop_point::run_rounds(st),
+                    limits,
+                    cost,
+                )
+            });
+        if decision != Some(crate::stop_point::Outcome::Round) {
+            st.questions[index].need = Some(crate::stop_point::need_of(&facts));
+            return;
+        }
+        if state::append_log(
+            run_dir,
+            &json!({"ts":now_millis(),"event":"auto-retry","by":"core","step":step,"cause":cause,"tries":FLAIL_LIMIT,"from":id}),
+        )
+        .is_err()
+        {
+            return;
+        }
+        crate::stop_point::take_round(st, &key);
+        st.questions.remove(index);
+        st.flail.remove(&step);
+        st.waits.remove(&step);
+        st.plan_problems.remove(&step);
+        st.nudges.remove(&step);
+        if st.questions.is_empty() {
+            st.waiting_for = WaitingFor::Agent;
+        }
     }
 
     /// The refusal after the core reverted a review fix, or the owner question when it could
@@ -4768,6 +4851,69 @@ mod tests {
                 assert_eq!(event["by"], "core", "{name}: {event}");
                 assert_eq!(event["step"], id, "{name}: {event}");
                 assert_eq!(event["tries"], FLAIL_LIMIT, "{name}: {event}");
+            }
+        }
+    }
+
+    /// A run saved before handovers named a need, waiting on its try handover, continues: `next`
+    /// gives the agent a round while the stop decision allows one, and writes no answer.
+    /// Otherwise the question stays open with its need (contract §7.2, "Rules for `done`: the
+    /// automatic retry").
+    #[test]
+    fn a_saved_try_handover_with_no_need_goes_through_the_stop_decision() {
+        // (name, step retried before the round count, owner fix, released to the agent, need)
+        let rows = [
+            ("first", false, false, true, None),
+            ("retried", true, false, false, Some(Need::Decision)),
+            ("owner-fix", false, true, false, Some(Need::OwnerFix)),
+        ];
+        for (name, retried, owner_fix, released, need) in rows {
+            let repo = temp_repo(&format!("saved-handover-{name}"));
+            let (engine, run) = after_plan(&repo, true, "custom", fails);
+            let common = git::discover(&repo).unwrap().common_dir;
+            let dir = state::run_dir(&common, &run);
+            let mut st = state::load(&common, &run).unwrap();
+            let id = "handover-custom";
+            st.questions = vec![Question {
+                id: id.into(),
+                text: "Synthetic saved handover.".into(),
+                options: Engine::retry_stop(),
+                ..Default::default()
+            }];
+            st.waiting_for = WaitingFor::Owner;
+            st.flail.insert("custom".into(), FLAIL_LIMIT);
+            st.counted_refusal = Some(state::CountedRefusal {
+                step: "custom".into(),
+                message: "Synthetic check failed.".into(),
+                next: "Fix the synthetic check, then call done.".into(),
+                fingerprint: None,
+                facts: Some(state::RefusalFacts {
+                    owner_fix: owner_fix.then(|| "Push the evidence again.".to_string()),
+                    ..Default::default()
+                }),
+            });
+            if retried {
+                st.auto_retried.insert("custom".into());
+            }
+            state::save_fixture(&dir, &st).unwrap();
+            let packet = ask(&engine, "next", json!({}));
+            let st = state::load(&common, &run).unwrap();
+            let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
+            let logged = log.lines().any(|line| {
+                serde_json::from_str::<Value>(line)
+                    .is_ok_and(|event| event["event"] == "auto-retry" && event["from"] == id)
+            });
+            assert_eq!(logged, released, "{name}: {log}");
+            assert!(st.answers.is_empty(), "{name}: {:?}", st.answers);
+            if released {
+                assert_eq!(packet["waitingFor"], "agent", "{name}: {packet}");
+                assert!(st.questions.is_empty(), "{name}");
+                assert_eq!(st.flail.get("custom"), None, "{name}");
+                assert_eq!(crate::stop_point::run_rounds(&st), 1, "{name}");
+            } else {
+                assert_eq!(packet["waitingFor"], "owner", "{name}: {packet}");
+                assert_eq!(st.questions[0].id, id, "{name}");
+                assert_eq!(st.questions[0].need, need, "{name}");
             }
         }
     }

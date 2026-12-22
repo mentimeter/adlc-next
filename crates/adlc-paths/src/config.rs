@@ -47,11 +47,16 @@ pub const ROUNDS_PER_RUN_DEFAULT: u32 = 8;
 /// The most rounds that `rounds.perCause` or `rounds.perRun` may allow.
 pub const ROUNDS_MAX: u32 = 50;
 
+/// The most US dollars that `rounds.maxCostUsd` may set.
+pub const MAX_COST_USD: f64 = 1_000_000.0;
+
 /// The limits of the automatic agent rounds after planning: `rounds` in `.adlc/config.json`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RoundLimits {
     pub per_cause: u32,
     pub per_run: u32,
+    /// The run's cost in US dollars above which the core gives no more rounds. None by default.
+    pub max_cost_usd: Option<f64>,
 }
 
 impl Default for RoundLimits {
@@ -59,29 +64,44 @@ impl Default for RoundLimits {
         Self {
             per_cause: ROUNDS_PER_CAUSE_DEFAULT,
             per_run: ROUNDS_PER_RUN_DEFAULT,
+            max_cost_usd: None,
         }
     }
 }
 
 /// `rounds.perCause` and `rounds.perRun`: how many automatic agent rounds the core gives after
-/// planning, for one cause and in the whole run.
+/// planning, for one cause and in the whole run. `rounds.maxCostUsd`: the run's cost in US
+/// dollars above which the core gives no more rounds.
 pub fn round_limits(config: &Value) -> Result<RoundLimits, ConfigError> {
     let Some(section) = config.get("rounds") else {
         return Ok(RoundLimits::default());
     };
     let Some(section) = section.as_object() else {
         return Err(error(format!(
-            "{FILE}: set rounds to an object with perCause and perRun, or remove it."
+            "{FILE}: set rounds to an object with perCause, perRun and maxCostUsd, or remove it."
         )));
     };
     if let Some(key) = section
         .keys()
-        .find(|key| !matches!(key.as_str(), "perCause" | "perRun"))
+        .find(|key| !matches!(key.as_str(), "perCause" | "perRun" | "maxCostUsd"))
     {
         return Err(error(format!(
-            "{FILE}: unknown key rounds.{key}. Remove it; use only perCause and perRun."
+            "{FILE}: unknown key rounds.{key}. Remove it; use only perCause, perRun and maxCostUsd."
         )));
     }
+    let max_cost_usd = match section.get("maxCostUsd") {
+        None => None,
+        Some(value) => Some(
+            value
+                .as_f64()
+                .filter(|usd| *usd > 0.0 && *usd <= MAX_COST_USD)
+                .ok_or_else(|| {
+                    error(format!(
+                        "{FILE}: set rounds.maxCostUsd to a number of US dollars above 0 and at most {MAX_COST_USD}, or remove it."
+                    ))
+                })?,
+        ),
+    };
     let read = |key: &str, default: u32| match section.get(key) {
         None => Ok(default),
         Some(value) => value
@@ -97,6 +117,7 @@ pub fn round_limits(config: &Value) -> Result<RoundLimits, ConfigError> {
     Ok(RoundLimits {
         per_cause: read("perCause", ROUNDS_PER_CAUSE_DEFAULT)?,
         per_run: read("perRun", ROUNDS_PER_RUN_DEFAULT)?,
+        max_cost_usd,
     })
 }
 

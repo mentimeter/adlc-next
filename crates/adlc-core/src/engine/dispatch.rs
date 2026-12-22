@@ -1262,6 +1262,15 @@ impl Engine {
                 ))
             })?;
         }
+        // A try handover saved before handovers named a need goes through the stop decision.
+        // The core writes no answer (contract §7.2, "Rules for `done`: the automatic retry").
+        if op == "next"
+            && interrupted.is_none()
+            && st.status == RunStatus::Open
+            && st.waiting_for == WaitingFor::Owner
+        {
+            self.settle_saved_handover(&mut st, &repo, &dir);
+        }
         // Release only recognized old mutation questions, without inventing an answer.
         // A saved blocker becomes a tree-bound pending skip, not a passed check.
         if matches!(op, "next" | "done")
