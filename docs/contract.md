@@ -1055,7 +1055,7 @@ A record has these fields:
 | `id` | Required. 1 to 16 characters of `A-Z`, `a-z`, `0-9` and `-`. Unique in the practice. |
 | `outcome` | Required. A JSON integer from 1 up to the number of outcomes of `## Done when`. The core writes it in decimal. |
 | `action` | Required. One of the practice's `plan.actions`. |
-| `target` | Required. 1 to 128 characters, with no space, no control character, no backtick and no `|`. Unique in the practice. |
+| `target` | Required. 1 to 512 characters, with no space, no control character, no backtick and no `|`. Unique in the practice. So a target can name every valid inventory item (§11.2, "Proof files and the inventory"). A measurement target has at most 128 characters (§11.2, "Measurement results and verdict"), so a longer target of a `create`, `update` or `reuse` record makes the measurement of its practice `inconclusive`. |
 | `path` | Required for `create`, `update` and `delete` when the practice has `files`. It is a path from the repository root, 1 to 200 characters with `/` separators, no `..` part, and the character rules of `target`. It matches a glob of `files.paths`. It is not allowed for another action, or when the practice has no `files`. |
 | `expect` | Required for `create` and `update`. Allowed for an action that is not `reuse` or `delete`. |
 | `reason` | Required for each action in `plan.reasonFor`. Allowed for any action. |
@@ -28311,10 +28311,18 @@ without the overlay of a measurement, and on the head tree. Each run writes the 
 ```
 
 - The file holds the keys `schema` and `items`, and no other. At most 4 MiB and 20000 items.
-- An item holds `id`, `path` and `digest`, and no other key. The `id` is 1 to 128 characters, with no space, no control
+- An item holds `id`, `path` and `digest`, and no other key. The `id` is 1 to 512 characters, with no space, no control
   character, no backtick and no `|`, and it is unique. The `path` is 1 to 512 characters. The `digest` is `sha256:` and
   64 lower-case hex digits. The repository chooses the ids: an item is a scenario, a metric of a scenario in a batch, or
   anything else whose silent change would weaken the proof.
+- An item that breaks a rule of the item above is **invalid**. The comparison skips it. A record **names** an invalid
+  item when the record's `target` is the item's `id`, or the record's `path` is the item's `path`.
+  - When a record names it, the check refuses, as for a file that breaks the rules. The refusal names the command, the
+    side and the rule.
+  - When no record names it, the check goes on. When `build` or `static-checks` then passes, the `notice` of its `done`
+    reply has a warning for each such item, at most 8. The warning names the side, the item's place in the file, its
+    `id` (at most 160 characters of it) and the rule.
+  - A rule of the file, such as the schema, the limits or a repeated `id`, still refuses the whole file.
 - An item **differs** when it is on one side only, or its path or digest differs.
 - Every item that differs is covered: a record has its `id` as `target`, or its `path` as the item's path. Else the run
   is refused with the item and the fix.
@@ -28332,8 +28340,8 @@ not checked. A record with another action is not checked.
 
 The core runs the command with its own environment and the two variables above, and a time limit of 600 seconds for each
 side. The command must not change a tracked file. A command that does not start, fails, times out, changes a tracked
-file or writes a file that breaks these rules refuses the check. The refusal names the command and the side. The
-harness that runs the command and the measurement should be a trust root (`signals.trust-root-change.paths`), so that a
+file or writes a file that breaks the rules of the file refuses the check. The refusal names the command and the side.
+The harness that runs the command and the measurement should be a trust root (`signals.trust-root-change.paths`), so that a
 change to it needs a plan approval and a second opinion.
 
 **When it runs.** The reconciliation runs at `build` when `done` is called and the checks of the step pass. A build after
