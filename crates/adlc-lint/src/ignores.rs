@@ -58,6 +58,11 @@ pub(crate) fn scan(path: &str, bytes: &[u8]) -> Vec<Ignore> {
 }
 
 fn marker(line: &str) -> Option<(usize, &str, &'static str)> {
+    // Every marker holds this text. One search skips the comment scan of each other line, which
+    // costs seconds on a file of several megabytes.
+    if !line.contains("adlc-lint-ignore") {
+        return None;
+    }
     for (at, _) in line.char_indices() {
         for mark in ["//", "#", "/*", "<!--", "--", ";"] {
             if let Some(rest) = line[at..].strip_prefix(mark) {
