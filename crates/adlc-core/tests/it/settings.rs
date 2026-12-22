@@ -350,9 +350,9 @@ fn new_personal_settings_round_trip_and_refuse_invalid_values() {
         ),
         (
             "pullRequest.description",
-            json!("ask"),
-            "keep",
             json!("keep"),
+            "update",
+            json!("update"),
             "rewrite",
         ),
         (
@@ -1463,6 +1463,17 @@ fn invalid(text: &str) {
     assert!(error.next.contains("pullRequest.hold"));
     assert!(error.next.contains(path.to_str().unwrap()));
 }
+#[test]
+fn a_stored_ask_description_reads_as_unset() {
+    let dir = adlc_conformance::fixture::Scratch::temp("settings-test");
+    let path = dir.join("settings.json");
+    std::fs::write(&path, r#"{"pullRequest":{"description":"ask"}}"#).unwrap();
+    assert_eq!(
+        Settings::read(&path).unwrap().pull_request_description,
+        None
+    );
+}
+
 #[test]
 fn non_boolean_hold() {
     invalid(r#"{"pullRequest":{"hold":"yes"}}"#);
