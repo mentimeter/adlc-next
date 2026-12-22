@@ -4,6 +4,9 @@
 # The script gives each test its own folder under $COVERAGE_PROFILES. Every process of the test, also each
 # adlc-next process that the test starts, writes its LLVM profile there. The folder also holds a file named
 # `test`: the binary id, the test name and the path of the test binary, one per line.
+# After the test, the script lists in `modules` the binaries that wrote a profile, and merges the profiles into
+# test.profdata, which is about 20 times smaller, so the profiles of a shard fit on the disk. A profile that it cannot
+# read is skipped; when it can read none, they all stay. $LLVM_BIN names the folder of llvm-profdata.
 # .github/scripts/coverage-map.ts reads these folders. Without COVERAGE_PROFILES, the test runs as it is.
 set -euo pipefail
 if [ -n "${COVERAGE_PROFILES:-}" ]; then
@@ -26,7 +29,7 @@ if [ -n "${COVERAGE_PROFILES:-}" ]; then
     name=${name#*-}
     echo "${name%%_*}"
   done | sort -u > "$folder/modules"
-  if [ "${#raw[@]}" -gt 0 ] && "${LLVM_BIN:+$LLVM_BIN/}llvm-profdata" merge -sparse -o "$folder/test.profdata" "${raw[@]}"; then
+  if [ "${#raw[@]}" -gt 0 ] && "${LLVM_BIN:+$LLVM_BIN/}llvm-profdata" merge -sparse --failure-mode=all -o "$folder/test.profdata" "${raw[@]}"; then
     rm -f "${raw[@]}"
   fi
   exit "$status"

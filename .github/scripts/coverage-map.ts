@@ -10,9 +10,9 @@
 //     Joins the rows of every shard into <folder>/map.json and <folder>/latest.json. When <folder>/latest.json
 //     already holds the rows of the run before, each row of map.json is the union of both runs.
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
-import { join, relative, sep } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { promisify } from "node:util";
 
 // The map. `files` holds each library file by its path from the repository root, and the sorted tests whose code ran
@@ -90,7 +90,9 @@ async function rows(profiles: string, root: string, out: string, objects: string
       try {
         if (!raw.length) throw new Error("no profile");
         const merged = join(folder, "merged.profdata");
-        await run(join(bin, "llvm-profdata"), ["merge", "-sparse", "-o", merged, ...raw]);
+        // A process that a test left running, or one that was stopped, can leave a profile that cannot be read. The
+        // other profiles of the test still count.
+        await run(join(bin, "llvm-profdata"), ["merge", "-sparse", "--failure-mode=all", "-o", merged, ...raw]);
         // Most tests start no other binary. Reading the objects of the binaries they did not start costs time for nothing.
         const modules = existsSync(join(folder, "modules")) ? readFileSync(join(folder, "modules"), "utf8").split("\n").filter(Boolean).length : 2;
         const others = modules > 1 ? objects.flatMap((object) => ["-object", object]) : [];
@@ -105,6 +107,7 @@ async function rows(profiles: string, root: string, out: string, objects: string
     }
   };
   await Promise.all(Array.from({ length: availableParallelism() }, worker));
+  mkdirSync(dirname(out), { recursive: true });
   writeFileSync(out, JSON.stringify(found));
   console.log(`${Object.keys(found).length} tests exported, ${failed} failed, in ${((Date.now() - started) / 1000).toFixed(0)} s.`);
 }
