@@ -105,6 +105,11 @@ pub(crate) const QUESTIONS: &[(&str, Match)] = &[
         "advisory-<id>",
         Match::Prefix(crate::advisory_step::QUESTION_PREFIX),
     ),
+    // A measurement that failed or could not finish.
+    (
+        "measure-<pack>.<practice>",
+        Match::Prefix(crate::measure_step::QUESTION_PREFIX),
+    ),
     // A plan approval that a lapsed policy decision or a late signal opens again.
     ("approval-<digest>", Match::Prefix("approval-")),
     // The settle question before a reopened approval.

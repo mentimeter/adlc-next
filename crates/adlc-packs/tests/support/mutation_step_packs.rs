@@ -206,6 +206,7 @@ impl Scenario {
             frozen_base: None,
             built_tree: None,
             retroactive: None,
+            verification: Vec::new(),
         }
     }
     fn check(&self, mixed: bool) -> Verdict {
@@ -2933,16 +2934,15 @@ fn mutation_with_no_mutants_runs_no_test_command() {
 }
 
 #[test]
-fn mutation_skips_stories_and_test_support_files() {
+fn mutation_skips_test_support_files() {
     let config = json!({
         "test": {"command": "git diff --no-index --quiet -- .git/green .git/green"},
-        "packs": {"use": ["storybook"], "storybook": {"build": "true"}},
     });
     let scenario = Scenario::with_config(false, config, None, None);
     let top = &scenario.scratch.path;
     // Each row: a changed path and the reason that mutation gives for not mutating it.
     let rows = [
-        ("src/Button.stories.tsx", Some("story")),
+        ("src/Button.stories.tsx", None),
         ("src/__mocks__/api.ts", Some("test support")),
         ("src/setupTests.ts", Some("test support")),
         (".storybook/main.ts", None),
@@ -3201,6 +3201,7 @@ fn the_mutation_baseline_runs_the_selected_scopes_when_ci_runs_the_broad_tests()
             frozen_base: None,
             built_tree: None,
             retroactive: None,
+            verification: Vec::new(),
         };
         // Both packages and the committed run folder changed.
         let before = json!({"files":[

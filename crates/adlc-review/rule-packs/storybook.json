@@ -1,7 +1,0 @@
-{
-  "schema": "adlc.storybook-pack/1",
-  "rules": ["missing-story", "build", "test"],
-  "components": ["**/components/**/*.tsx", "**/components/**/*.jsx"],
-  "exclude": ["**/index.tsx", "**/index.jsx"],
-  "stories": ["**/*.stories.tsx", "**/*.stories.ts", "**/*.stories.jsx", "**/*.stories.js", "**/*.stories.mdx"]
-}

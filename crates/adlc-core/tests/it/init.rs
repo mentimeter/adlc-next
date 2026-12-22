@@ -529,9 +529,10 @@ fn stub_tsconfig_and_no_pack_have_no_test() {
         (
             "unrelated",
             "",
-            "none found (built in: rust, typescript, ruby)",
+            "none found (built in: rust, typescript, ruby, python)",
         ),
         ("Gemfile", "source \"https://rubygems.org\"\n", "ruby"),
+        ("pyproject.toml", "[project]\nname = \"demo\"\n", "python"),
     ] {
         let r = Repo::new();
         r.put(name, contents);
@@ -544,31 +545,125 @@ fn stub_tsconfig_and_no_pack_have_no_test() {
 }
 
 #[test]
-fn a_gemfile_names_a_test_command_only_when_it_shows_rspec() {
-    for (files, expected) in [
+fn a_ruby_or_python_manifest_names_a_test_command_only_when_it_shows_the_runner() {
+    const PYPROJECT: &str = "[project]\nname = \"demo\"\n";
+    for (files, pack, expected, effect) in [
         (
             vec![(
                 "Gemfile",
                 "source \"https://rubygems.org\"\ngem \"rails\"\n",
             )],
+            "ruby (Gemfile)",
+            None,
             None,
         ),
         (
             vec![("Gemfile", "group :test do\n  gem \"minitest\"\nend\n")],
+            "ruby (Gemfile)",
+            None,
             None,
         ),
         (
             vec![("Gemfile", "gem \"rspec\"\n")],
+            "ruby (Gemfile)",
             Some("bundle exec rspec"),
+            None,
         ),
         (
             vec![("Gemfile", "  gem 'rspec-rails', require: false\n")],
+            "ruby (Gemfile)",
             Some("bundle exec rspec"),
+            None,
         ),
-        (vec![("Gemfile", "# gem \"rspec\"\n")], None),
+        (
+            vec![("Gemfile", "# gem \"rspec\"\n")],
+            "ruby (Gemfile)",
+            None,
+            None,
+        ),
         (
             vec![("Gemfile", ""), (".rspec", "--color\n")],
+            "ruby (Gemfile)",
             Some("bundle exec rspec"),
+            None,
+        ),
+        // A pyproject.toml alone names no test runner and no environment manager.
+        (
+            vec![("pyproject.toml", PYPROJECT)],
+            "python (pyproject.toml)",
+            None,
+            None,
+        ),
+        (
+            vec![("pyproject.toml", PYPROJECT), ("uv.lock", "version = 1\n")],
+            "python (pyproject.toml)",
+            None,
+            None,
+        ),
+        (
+            vec![(
+                "pyproject.toml",
+                "[project]\nname = \"demo\"\ndependencies = [\"pytester-lib\", \"pytest_tools\"]\n",
+            )],
+            "python (pyproject.toml)",
+            None,
+            None,
+        ),
+        (
+            vec![(
+                "pyproject.toml",
+                "[project]\nname = \"demo\"\n\n[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\n",
+            )],
+            "python (pyproject.toml)",
+            Some("python3 -m pytest"),
+            Some("python3 that is first on PATH"),
+        ),
+        (
+            vec![
+                (
+                    "pyproject.toml",
+                    "[project]\nname = \"demo\"\n\n[dependency-groups]\ndev = [\"pytest>=8\"]\n",
+                ),
+                ("uv.lock", "version = 1\n"),
+            ],
+            "python (pyproject.toml)",
+            Some("uv run --locked pytest"),
+            Some("can download and install packages"),
+        ),
+        (
+            vec![
+                ("pyproject.toml", PYPROJECT),
+                ("pytest.ini", "[pytest]\n"),
+                ("poetry.lock", ""),
+            ],
+            "python (pyproject.toml)",
+            Some("poetry run pytest"),
+            Some("installs nothing"),
+        ),
+        (
+            vec![
+                ("setup.py", "from setuptools import setup\nsetup()\n"),
+                ("tox.ini", "[pytest]\naddopts = -q\n"),
+            ],
+            "python (setup.py)",
+            Some("python3 -m pytest"),
+            Some("starts no service"),
+        ),
+        (
+            vec![
+                ("setup.py", "from setuptools import setup\nsetup()\n"),
+                ("setup.cfg", "[tool:pytest]\n"),
+                ("pdm.lock", ""),
+            ],
+            "python (setup.py)",
+            Some("pdm run pytest"),
+            None,
+        ),
+        (
+            vec![("pyproject.toml", PYPROJECT), ("conftest.py", "")],
+            "python (pyproject.toml)",
+            Some("python3 -m pytest"),
+            None,
         ),
     ] {
         let r = Repo::new();
@@ -576,11 +671,28 @@ fn a_gemfile_names_a_test_command_only_when_it_shows_rspec() {
             r.put(name, contents);
         }
         let text = r.success();
-        assert!(text.contains("packs: ruby (Gemfile)"), "{files:?}: {text}");
+        assert!(
+            text.contains(&format!("packs: {pack}")),
+            "{files:?}: {text}"
+        );
         let v: Value = serde_json::from_str(&r.config()).unwrap();
         match expected {
             Some(command) => assert_eq!(v["test"]["command"], command, "{files:?}"),
             None => assert!(v.get("test").is_none(), "{files:?}: {v}"),
+        }
+        let notes: Vec<&str> = text
+            .lines()
+            .filter(|line| line.starts_with("test: note: "))
+            .collect();
+        match effect {
+            Some(effect) => assert!(
+                notes.len() == 1 && notes[0].contains(effect),
+                "{files:?}: {text}"
+            ),
+            None if pack.starts_with("ruby") || expected.is_none() => {
+                assert!(notes.is_empty(), "{files:?}: {text}");
+            }
+            None => assert_eq!(notes.len(), 1, "{files:?}: {text}"),
         }
     }
 }
@@ -908,11 +1020,11 @@ fn init_writes_the_recommended_rule_packs_once() {
     for (script, expected) in [
         (
             None,
-            "set packs.storybook.build to your story build command",
+            "set build in .adlc-packs/storybook/settings.json to your story build command",
         ),
         (
             Some(r#"{"scripts":{"build-storybook":"storybook build"}}"#),
-            "set packs.storybook.build to \"npm run build-storybook\"",
+            "set build in .adlc-packs/storybook/settings.json to {\"argv\":[\"npm\",\"run\",\"build-storybook\"]}",
         ),
     ] {
         let repo = Repo::new();
@@ -928,7 +1040,7 @@ fn init_writes_the_recommended_rule_packs_once() {
         let text = repo.success();
         assert!(text.contains(expected), "{text}");
         assert!(
-            text.contains("add storybook to packs.use without removing other packs"),
+            text.contains("write the `storybook` practice to the pack folder"),
             "{text}"
         );
         assert!(text.contains("proposal: signals.behavior-change.judgePaths = [\"keep/flags.ts\",\"src/analytics.ts\",\"src/feature-flags.ts\"]"), "{text}");
@@ -941,6 +1053,7 @@ fn init_writes_the_recommended_rule_packs_once() {
     repo.put(".storybook/main.js", "");
     let text = repo.success();
     assert!(!text.contains("proposal: Storybook found"), "{text}");
+    assert!(text.contains("proposal: Storybook move"), "{text}");
     assert_eq!(repo.config(), enabled);
 
     for (apply, script, lock, manager) in [
@@ -1044,48 +1157,30 @@ fn init_writes_the_recommended_rule_packs_once() {
         let choice = adlc_packs::rule_packs::choice(Some(&after)).unwrap();
         assert!(choice.packs.iter().any(|pack| pack.id == "accessibility"));
         assert_eq!(
-            choice.packs.iter().any(|pack| pack.id == "storybook"),
-            script
+            config["packs"]["external"],
+            serde_json::json!([{"id": "storybook", "path": ".adlc-packs/storybook"}])
         );
+        assert!(
+            config["signals"]["trust-root-change"]["paths"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!(".adlc-packs/**")),
+            "{after}"
+        );
+        let settings: Value = serde_json::from_str(
+            &fs::read_to_string(repo.0.join(".adlc-packs/storybook/settings.json")).unwrap(),
+        )
+        .unwrap();
         if script {
             assert_eq!(
-                config["packs"]["storybook"]["build"],
-                format!("{manager} run build-storybook")
+                settings["build"],
+                serde_json::json!({"argv": [manager, "run", "build-storybook"]})
             );
-            let rules = adlc_signals::RepoRules::from_config_json(Some(&after)).unwrap();
-            for (path, behavior) in [
-                ("src/Button.stories.tsx", false),
-                ("src/Button.tsx", true),
-                (".storybook/main.ts", true),
-            ] {
-                let diff = adlc_signals::Diff {
-                    files: vec![adlc_signals::FileChange {
-                        path: path.into(),
-                        status: adlc_signals::Status::Modified,
-                        old: Some("export const value = 1;\n".into()),
-                        new: Some("export const value = 2;\n".into()),
-                        binary: false,
-                        mode_changed: false,
-                        symlink_changed: false,
-                        old_link: false,
-                        new_link: false,
-                        generated: false,
-                    }],
-                    ..Default::default()
-                };
-                let outcome = adlc_signals::diff_rules(&diff, &rules.clone().union(rules.clone()));
-                assert_eq!(
-                    outcome
-                        .raised
-                        .iter()
-                        .any(|signal| signal.id == adlc_signals::SignalId::BehaviorChange),
-                    behavior,
-                    "{path}: {outcome:?}"
-                );
-            }
         } else {
             assert!(
-                text.contains("set packs.storybook.build to your story build command"),
+                text.contains(
+                    "set build in .adlc-packs/storybook/settings.json to your story build command"
+                ),
                 "{text}"
             );
         }
@@ -1128,7 +1223,187 @@ fn init_writes_the_recommended_rule_packs_once() {
             "missing {id}"
         );
     }
-    assert!(choice.packs.iter().any(|pack| pack.id == "storybook"));
+    assert_eq!(choice.external.len(), 1);
+    assert_eq!(choice.external[0].config.id, "storybook");
+}
+
+#[test]
+fn init_moves_the_built_in_storybook_pack_to_the_practice() {
+    let original = r#"{"models":{},"test":{"command":"custom test"},"signing":{"mode":"unsigned"},"signals":{"trust-root-change":{"paths":["policy/**"]}},"packs":{"use":["accessibility","rust-lint","storybook","typescript-lint","visual-check"],"storybook":{"build":"npm run sb:build","test":"npm run sb:test","components":["src/ui/**/*.tsx"],"exclude":["src/ui/index.tsx"],"stories":["src/ui/**/*.story.tsx"]},"visual-check":{"stories":"npm run capture"}}}"#;
+    let repo = Repo::new();
+    repo.put(".adlc/config.json", original);
+    let text = repo.success();
+    assert!(text.contains("proposal: Storybook move"), "{text}");
+    assert!(text.contains("init --apply-proposals"), "{text}");
+    assert_eq!(repo.config(), original);
+    assert!(!repo.0.join(".adlc-packs").exists());
+
+    let output = repo
+        .command(BIN)
+        .args(["init", "--apply-proposals"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success(), "{text}");
+    assert!(text.contains("plain commit to the base branch"), "{text}");
+    let after = repo.config();
+    let config: Value = serde_json::from_str(&after).unwrap();
+    assert_eq!(
+        config["packs"]["use"],
+        serde_json::json!([
+            "accessibility",
+            "rust-lint",
+            "typescript-lint",
+            "visual-check"
+        ])
+    );
+    assert!(config["packs"].get("storybook").is_none(), "{after}");
+    assert_eq!(
+        config["packs"]["external"],
+        serde_json::json!([{"id": "storybook", "path": ".adlc-packs/storybook"}])
+    );
+    assert_eq!(
+        config["signals"]["trust-root-change"]["paths"],
+        serde_json::json!(["policy/**", ".adlc-packs/**"])
+    );
+    // The old globs reach `visual-check`, which has its own story globs.
+    let visual = &config["packs"]["visual-check"];
+    assert_eq!(visual["stories"], "npm run capture");
+    assert_eq!(
+        visual["storyGlobs"],
+        serde_json::json!(["src/ui/**/*.story.tsx"])
+    );
+    assert_eq!(
+        visual["componentGlobs"],
+        serde_json::json!(["src/ui/**/*.tsx"])
+    );
+    assert_eq!(
+        visual["componentExclude"],
+        serde_json::json!(["src/ui/index.tsx"])
+    );
+    adlc_packs::rule_packs::choice(Some(&after)).unwrap();
+    // The pack holds the old commands and globs, in agreement, and is a valid pack.
+    let mut files = std::collections::BTreeMap::new();
+    for name in ["pack.json", "settings.json", "stories.mjs", "builder.md"] {
+        files.insert(
+            name.to_owned(),
+            fs::read(repo.0.join(".adlc-packs/storybook").join(name)).unwrap(),
+        );
+    }
+    let settings: Value = serde_json::from_slice(&files["settings.json"]).unwrap();
+    assert_eq!(
+        settings["build"],
+        serde_json::json!({"argv": ["npm", "run", "sb:build"]})
+    );
+    assert_eq!(
+        settings["test"],
+        serde_json::json!({"argv": ["npm", "run", "sb:test"]})
+    );
+    assert_eq!(
+        settings["stories"],
+        serde_json::json!(["src/ui/**/*.story.tsx"])
+    );
+    assert_eq!(settings["exclude"], serde_json::json!(["src/ui/index.tsx"]));
+    let reference = adlc_packs::external::ExternalRef {
+        id: "storybook".into(),
+        path: ".adlc-packs/storybook".into(),
+        paths: vec![],
+        required: false,
+    };
+    let pack = adlc_packs::external::validate(&reference, &files).unwrap();
+    let practice = &pack.practices[0];
+    assert_eq!(
+        practice.files.as_ref().unwrap().paths,
+        ["src/ui/**/*.story.tsx"]
+    );
+    assert!(practice.when.paths.contains(&"src/ui/**/*.tsx".to_owned()));
+    assert!(
+        practice
+            .when
+            .paths
+            .contains(&"src/ui/**/*.story.tsx".to_owned())
+    );
+    assert!(
+        !practice
+            .when
+            .paths
+            .iter()
+            .any(|path| path.contains("components"))
+    );
+    // An excluded component still raises the practice, so that its story build runs: the
+    // exclusions are in `settings.json` and act on the missing-story check only.
+    assert!(practice.when.exclude.is_empty());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&files["settings.json"]).unwrap()["exclude"],
+        serde_json::json!(["src/ui/index.tsx"])
+    );
+    let measure = practice.measure.as_ref().unwrap();
+    assert!(
+        measure.targets[0]
+            .paths
+            .contains(&"src/ui/**/*.tsx".to_owned())
+    );
+    assert!(
+        measure.targets[1]
+            .paths
+            .contains(&"src/ui/**/*.story.tsx".to_owned())
+    );
+    // A second run changes nothing.
+    let modified = fs::metadata(repo.0.join(".adlc/config.json"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    let output = repo
+        .command(BIN)
+        .args(["init", "--apply-proposals"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(repo.config(), after);
+    assert_eq!(
+        fs::metadata(repo.0.join(".adlc/config.json"))
+            .unwrap()
+            .modified()
+            .unwrap(),
+        modified
+    );
+}
+
+#[test]
+fn init_refuses_to_move_a_command_line_that_it_cannot_convert() {
+    // (name, the old settings, a part of the refusal line, the old line before the leading assignments)
+    let rows: &[(&str, &str, &str)] = &[
+        ("a chain", r#"{"build":"npm run a && npm run b"}"#, "`&`"),
+        (
+            "a test pipe",
+            r#"{"build":"npm run a","test":"npm test | tee log"}"#,
+            "`|`",
+        ),
+        (
+            "not a string",
+            r#"{"build":["npm","run","a"]}"#,
+            "not a command line string",
+        ),
+    ];
+    for (name, storybook, part) in rows {
+        let original = format!(
+            r#"{{"models":{{}},"test":{{"command":"custom test"}},"signing":{{"mode":"unsigned"}},"packs":{{"use":["accessibility","storybook"],"storybook":{storybook}}}}}"#
+        );
+        let repo = Repo::new();
+        repo.put(".adlc/config.json", &original);
+        let output = repo
+            .command(BIN)
+            .args(["init", "--apply-proposals"])
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(output.status.success(), "{name}: {text}");
+        assert!(text.contains("refused: Storybook move"), "{name}: {text}");
+        assert!(text.contains(part), "{name}: {text}");
+        // Nothing moved: the config and the folder stay as they were.
+        assert_eq!(repo.config(), original, "{name}");
+        assert!(!repo.0.join(".adlc-packs").exists(), "{name}");
+    }
 }
 
 #[test]
@@ -1141,7 +1416,6 @@ fn refused_config_is_untouched() {
         r#"{"models":false}"#,
         r#"{"packs":["accessibility"]}"#,
         r#"{"packs":{"use":["accessibility","rust-lint","typescript-lint","visual-check"]}}"#,
-        r#"{"packs":{"use":["accessibility","rust-lint","typescript-lint","storybook"]}}"#,
         r#"{"packs":{"use":["rust-lint","typescript-lint"],"off":[{"rule":"rust-lint/lint-off-blanket","reason":"This repository wants fewer findings from this rule here"}]}}"#,
     ] {
         let r = Repo::new();

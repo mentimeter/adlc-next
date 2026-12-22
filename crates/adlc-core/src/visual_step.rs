@@ -67,8 +67,7 @@ fn captures_now(not_run: &[bool], answers: &[crate::state::Answer]) -> bool {
 /// asks [`QUESTION`].
 pub(crate) fn record(ctx: &CheckCtx) -> Result<Option<String>, Refusal> {
     let base = adlc_packs::changes::base(ctx.state_dir).map_err(refusal)?;
-    let Some((settings, storybook)) = visual_check::at_base(ctx.top, &base).map_err(refusal)?
-    else {
+    let Some(settings) = visual_check::at_base(ctx.top, &base).map_err(refusal)? else {
         return Ok(None);
     };
     let repo = crate::git::discover(ctx.top)?;
@@ -93,7 +92,7 @@ pub(crate) fn record(ctx: &CheckCtx) -> Result<Option<String>, Refusal> {
     }
     let changed =
         adlc_packs::changes::changed_files_in(ctx.top, ctx.state_dir, &base).map_err(refusal)?;
-    let rung = visual_check::rung(ctx.top, &settings, storybook.as_ref(), &changed);
+    let rung = visual_check::rung(ctx.top, &settings, &changed);
     let outcome =
         match visual_capture::capture(ctx.top, &base, &settings, &rung).map_err(refusal)? {
             visual_capture::Captured::NotRun(reason) => Err(reason),
@@ -626,9 +625,8 @@ if [ -f "shots/retake-$ADLC_VISUAL_RETAKE/noise.png" ]; then cp "shots/retake-$A
     #[test]
     fn stories_rung_passes_the_story_files_as_targets() {
         let mut use_ = adlc_packs::rule_packs::recommended().unwrap();
-        use_.extend(["storybook".into(), "visual-check".into()]);
+        use_.extend(["visual-check".into()]);
         let config = json!({"signing": {"mode": "unsigned"}, "packs": {"use": use_,
-            "storybook": {"build": "true"},
             "visual-check": {"stories": "env EXPECT_TARGET=src/components/Button.stories.tsx sh capture.sh", "retakes": 2}}});
         let (repo, run) = started(
             "visual-step-stories",

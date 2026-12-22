@@ -10,6 +10,9 @@ use support::{Host, ID, repo, subject, template};
 #[path = "../../../adlc-evidence/tests/support/run_data.rs"]
 mod run_data_vectors;
 
+#[path = "gate_practices.rs"]
+mod gate_practices;
+
 #[test]
 fn run_data_verbatim_patch_id_vectors() {
     run_data_vectors::check("--verbatim");
@@ -656,9 +659,19 @@ impl Fixture {
         )
     }
     fn build(config: &str) -> Self {
+        Self::build_with(config, &[])
+    }
+    /// Like [`Self::build`], with `files` committed on the base before its config.
+    fn build_with(config: &str, files: &[(&str, &str)]) -> Self {
         let repo = Repo::new();
         std::fs::create_dir_all(repo.0.join(".adlc/changes").join(ID)).unwrap();
         std::fs::create_dir_all(repo.0.join("tests")).unwrap();
+        for (path, text) in files {
+            if let Some(parent) = std::path::Path::new(path).parent() {
+                std::fs::create_dir_all(repo.0.join(parent)).unwrap();
+            }
+            repo.commit(path, text);
+        }
         let base = repo.commit(".adlc/config.json", config);
         let ticket = json!({"schema":"adlc.ticket/1","id":ID,"title":"Synthetic change","request":{"text":"Change behavior","source":{"kind":"test","ref":null}},"scope":[],"signals":[{"id":"behavior-change","from":"request","reason":"Synthetic behavior"}],"steps":STEPS,"size":"full","decisions":[],"tests":{"required":true,"skipReason":null},"links":{"issue":null,"stack":{"parent":null}}});
         repo.commit(
@@ -853,6 +866,8 @@ impl Fixture {
                 append_policy(&self.repo.0, ID, st, signer, Approver::Rules)
             } else if *step == "plan-approval" && approver == "model" {
                 append_policy(&self.repo.0, ID, st, signer, Approver::Model)
+            } else if *step == "plan-approval" && approver == "leader" {
+                append_leader(&self.repo.0, ID, st, signer)
             } else if *step == "plan-approval" && approver == "prompt" {
                 append_person_from(&self.repo.0, ID, st, signer, ApprovalSource::Prompt)
             } else if *step == "plan-approval" && matches!(approver, "remote" | "remote-all") {
@@ -5667,6 +5682,39 @@ fn a_proxy_answer_counts_only_where_the_base_allows_it_contract() {
             }
         }
     }
+    // A leader's plan approval: `Adlc-Actor: leader`, never a person's. It passes only where the
+    // base allows leader answers and requires no signed person.
+    let record = json!({"schema":"adlc.gate-record/1","counts":{"person":0,"policy":0,"leader":2},"decisions":[]});
+    // (row, humanGates, passes)
+    for (row, gates, passes) in [
+        (
+            "allowed",
+            r#"{"level":"standard","leaderAnswers":"allowed"}"#,
+            true,
+        ),
+        ("not allowed", r#"{"level":"standard"}"#, false),
+        (
+            "remote approval required",
+            r#"{"level":"standard","leaderAnswers":"allowed","remoteApproval":"required"}"#,
+            false,
+        ),
+        (
+            "countersignature required",
+            r#"{"level":"standard","leaderAnswers":"allowed","ownerCountersign":"required"}"#,
+            false,
+        ),
+    ] {
+        let config = format!(
+            r#"{{"signing":{{"mode":"git","emailDomain":"example.org"}},"humanGates":{gates}}}"#
+        );
+        let report = policy_report(&config, "leader", Some(record.clone()), Mode::Enforce);
+        assert_eq!(
+            report.verdict == Verdict::Pass,
+            passes,
+            "leader approval, {row}: {}",
+            report.text
+        );
+    }
     let allowed = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":{"level":"standard","proxyAnswers":"allowed"}}"#;
     // A record without a proxy answer keeps its report line.
     let report = policy_report(
@@ -7825,6 +7873,7 @@ fn a_waiver_never_certifies_under_a_delegated_run_signer_contract() {
                 express: true,
                 policy: true,
                 policy_waiver: true,
+                leader: false,
             },
             std::slice::from_ref(&delegation),
             "2026-12-11T00:00:00Z",

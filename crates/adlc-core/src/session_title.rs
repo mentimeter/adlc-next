@@ -32,6 +32,8 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ("*", TOUR, "Decide tour"),
     // The judge that shortens review findings for the pull request footer.
     ("*", FOOTER_SUMMARY, "Shorten findings"),
+    // The judge of which changed files a practice measurement needs.
+    ("*", MEASURE_FILES, "Pick files"),
     ("*", "approver", "Approve for you"),
     ("*", "eval-owner", "Eval answer"),
 ];
@@ -49,6 +51,10 @@ pub(crate) const TOUR: &str = "tour-judge";
 
 /// The title key of the judge that shortens footer findings. Its dispatch role is `judge`.
 pub(crate) const FOOTER_SUMMARY: &str = "footer-summary";
+
+/// The title key of the judge that picks the changed files a practice measurement needs. Its
+/// dispatch role is `judge`.
+pub(crate) const MEASURE_FILES: &str = "measure-files";
 
 /// The phase of every reviewer dispatch, also of a pre-review that starts at `mutation`.
 const REVIEW_PHASE: &str = "P5 Review";
@@ -842,6 +848,7 @@ mod tests {
                 retry,
                 "P4 Build · Pick tests (try 2)",
             ),
+            ("measure", MEASURE_FILES, none, "P5 Review · Pick files"),
             (
                 "plan-approval",
                 "judge",

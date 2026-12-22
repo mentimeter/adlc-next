@@ -1305,11 +1305,17 @@ fn is_test(packs: &[Pack], file: &str) -> bool {
 /// The signal rules of the run base's config, for the paths that are no production code
 /// (contract §5, "Paths that change no behavior"). When the config cannot be read, no file is a
 /// story, so story files are mutated as code.
-fn non_production_rules(top: &Path, base: &str) -> adlc_signals::RepoRules {
-    crate::team_rules::base_text(top, base, ".adlc/config.json")
+fn non_production_rules(
+    top: &Path,
+    base: &str,
+    verification: &[String],
+) -> adlc_signals::RepoRules {
+    let mut rules = crate::team_rules::base_text(top, base, ".adlc/config.json")
         .ok()
         .and_then(|text| adlc_signals::RepoRules::from_config_json(text.as_deref()).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    rules.verification.push(verification.to_vec());
+    rules
 }
 
 /// Whether the changed file `file` is code that mutation mutates: a pack owns it, and it is
@@ -2069,6 +2075,7 @@ pub fn survivors(top: &Path, run: &str, folder: &str, state: &Path) -> Option<(S
         frozen_base: None,
         built_tree: None,
         retroactive: None,
+        verification: Vec::new(),
     };
     let survivors = unexplained(&ctx, &result).ok()?;
     if survivors.is_empty() {
@@ -2567,6 +2574,12 @@ fn save_pause(state: &Path, estimate_ms: u64) -> Result<(), PackError> {
 /// `run_dir`. A `retry` accepts the estimate of the last pause. Without an unanswered pause,
 /// such as at a handover for another cause, nothing changes.
 pub fn record_owner_answer(run_dir: &Path, choice: &str) -> Result<(), PackError> {
+    record_answer_by(run_dir, choice, "owner")
+}
+
+/// Records `choice` as [`record_owner_answer`] does, with `by`: who answered the pause, such
+/// as `owner` or `leader`. The budget reads only the choice.
+pub fn record_answer_by(run_dir: &Path, choice: &str, by: &str) -> Result<(), PackError> {
     let state = run_dir.join("mutation");
     let pause = state.join(PAUSE_FILE);
     let Some(estimate_ms) = fs::read(&pause)
@@ -2576,7 +2589,7 @@ pub fn record_owner_answer(run_dir: &Path, choice: &str) -> Result<(), PackError
     else {
         return Ok(());
     };
-    let answer = match (choice, Owner::read(&state)) {
+    let mut answer = match (choice, Owner::read(&state)) {
         (_, Owner::Continue) | ("continue", _) => json!({"choice": "continue"}),
         ("retry", Owner::Retry { accepted_ms }) => {
             json!({"choice": "retry", "acceptedMs": accepted_ms.max(estimate_ms)})
@@ -2584,6 +2597,10 @@ pub fn record_owner_answer(run_dir: &Path, choice: &str) -> Result<(), PackError
         ("retry", Owner::Unanswered) => json!({"choice": "retry", "acceptedMs": estimate_ms}),
         _ => return Ok(()),
     };
+    // The owner's answer keeps its earlier shape; any other answerer is named.
+    if by != "owner" {
+        answer["by"] = json!(by);
+    }
     adlc_evidence::write_atomic(&state.join(ANSWER_FILE), answer.to_string().as_bytes()).map_err(
         |e| {
             error(format!(
@@ -3383,7 +3400,7 @@ pub(crate) fn generate<'p, E>(
 ) -> Result<Result<Generated, (&'p Pack, E)>, PackError> {
     let paths = changed.paths.clone();
     let marked = adlc_signals::generated_paths(ctx.top, base, &paths);
-    let support = non_production_rules(ctx.top, base);
+    let support = non_production_rules(ctx.top, base, &ctx.verification);
     let lines = lines_to_mutate(ctx, packs, changed, &paths, &marked, &support)?;
     let mut generated = Generated::default();
     // A test file that code uses can hold code that no mutant checks.
@@ -3402,8 +3419,8 @@ pub(crate) fn generate<'p, E>(
             Some(skipped_test(file))
         } else if marked.contains(file) {
             Some(json!({"file":file,"reason":"generated"}))
-        } else if support.is_story(file) {
-            Some(json!({"file":file,"reason":"story"}))
+        } else if support.is_verification(file) {
+            Some(json!({"file":file,"reason":"verification file"}))
         } else if adlc_signals::test_support(file) {
             Some(json!({"file":file,"reason":"test support"}))
         } else {

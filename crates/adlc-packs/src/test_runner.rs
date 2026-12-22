@@ -30,6 +30,8 @@ pub(crate) struct Ask {
     /// The markers with which a test file leaves its own tests out: the focus and skip
     /// markers of the pack, then the skip markers of the form.
     pub skip_markers: Vec<String>,
+    /// How the core reads the failed tests from the output at `test-first`, such as `pytest`.
+    pub failure_summary: Option<String>,
 }
 
 impl Ask {
@@ -138,6 +140,7 @@ pub(crate) fn ask(top: &Path, base: &str, pack: &Pack, command: &str) -> Option<
             .chain(&form.skip_markers)
             .cloned()
             .collect(),
+        failure_summary: form.failure_summary.clone(),
     };
     let args = program_words(command)?;
     let Some(script) = test_proof::script_of(command) else {
@@ -196,6 +199,22 @@ fn script_pass_through<'a>(
         "bun" if !script.folder_option => Some((&[], rest)),
         _ => None,
     }
+}
+
+/// The format of the failure summary of `command` at `test-first`: the `failureSummary` of
+/// the runner form of the first built-in pack that knows the command (contract §6,
+/// "`test-first`: pytest outcomes"). `None` when no pack knows the command or its form names
+/// none.
+pub(crate) fn failure_summary(
+    top: &Path,
+    base: &str,
+    packs: &[Pack],
+    command: &str,
+) -> Option<String> {
+    packs
+        .iter()
+        .find_map(|pack| ask(top, base, pack, command))
+        .and_then(|ask| ask.failure_summary)
 }
 
 /// One frozen test file that a runner command must report.

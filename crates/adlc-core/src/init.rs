@@ -31,6 +31,8 @@ struct Detection {
     packs: Vec<String>,
     tests: Vec<String>,
     missing_dependencies: Vec<String>,
+    /// What a proposed test command does beside the tests, by command.
+    effects: Vec<(String, String)>,
 }
 
 #[derive(serde::Deserialize)]
@@ -47,6 +49,7 @@ enum TestKind {
     Cargo,
     Package,
     Bundle,
+    Python,
 }
 
 fn root_packs() -> Vec<RootPack> {
@@ -127,6 +130,76 @@ fn uses_rspec(top: &Path) -> bool {
         })
 }
 
+/// Whether a line of an INI or TOML file is the section header `name`.
+fn section(text: &str, name: &str) -> bool {
+    text.lines().any(|line| {
+        let line = line.split('#').next().unwrap_or("").trim();
+        line.strip_prefix('[')
+            .and_then(|inner| inner.strip_suffix(']'))
+            .is_some_and(|inner| inner.trim() == name)
+    })
+}
+
+/// Whether the text names the package `pytest` or a `pytest-` plugin as a quoted
+/// requirement, such as `"pytest>=8"` or `'pytest-cov'`.
+fn names_pytest(text: &str) -> bool {
+    ["\"pytest", "'pytest"].iter().any(|start| {
+        text.match_indices(start).any(|(at, found)| {
+            text[at + found.len()..]
+                .chars()
+                .next()
+                .is_some_and(|next| !(next.is_ascii_alphanumeric() || next == '_'))
+        })
+    })
+}
+
+/// Whether the repository shows that it runs pytest: a pytest config file, a pytest table or
+/// section in `pyproject.toml`, `setup.cfg` or `tox.ini`, a root `conftest.py`, or `pytest` as a
+/// requirement in `pyproject.toml`. A `pyproject.toml` alone names no test runner.
+fn uses_pytest(top: &Path) -> bool {
+    let read = |name: &str| fs::read_to_string(top.join(name)).unwrap_or_default();
+    let pyproject = read("pyproject.toml");
+    ["pytest.ini", ".pytest.ini", "conftest.py"]
+        .iter()
+        .any(|name| top.join(name).is_file())
+        || section(&pyproject, "tool.pytest.ini_options")
+        || section(&pyproject, "tool.pytest")
+        || names_pytest(&pyproject)
+        || section(&read("setup.cfg"), "tool:pytest")
+        || section(&read("tox.ini"), "pytest")
+}
+
+/// The pytest command for the environment manager that the root lock file names, and what
+/// it does beside the tests.
+fn pytest_command(top: &Path) -> (String, String) {
+    let tests = "pytest runs the tests and each conftest.py as they are; the core starts no service, database or container for them";
+    if top.join("uv.lock").is_file() {
+        (
+            "uv run --locked pytest".into(),
+            format!(
+                "uv run first syncs the project environment from uv.lock, so it can download and install packages; {tests}"
+            ),
+        )
+    } else if top.join("poetry.lock").is_file() {
+        (
+            "poetry run pytest".into(),
+            format!("poetry run uses the environment of the project and installs nothing; {tests}"),
+        )
+    } else if top.join("pdm.lock").is_file() {
+        (
+            "pdm run pytest".into(),
+            format!("pdm run uses the environment of the project; {tests}"),
+        )
+    } else {
+        (
+            "python3 -m pytest".into(),
+            format!(
+                "it runs the python3 that is first on PATH, so activate the project's virtual environment first or set test.command; {tests}"
+            ),
+        )
+    }
+}
+
 /// The test script of a package that `init` can name as a command, or `None`.
 fn test_script(value: &Value) -> Option<&str> {
     value["scripts"]["test"]
@@ -169,6 +242,7 @@ fn detect(top: &Path) -> Result<Detection, Refusal> {
         packs: Vec::new(),
         tests: Vec::new(),
         missing_dependencies: Vec::new(),
+        effects: Vec::new(),
     };
     for (pack, marker) in detected_root_packs(top, Path::is_file) {
         found.packs.push(format!("{} ({marker})", pack.id));
@@ -186,6 +260,15 @@ fn detect(top: &Path) -> Result<Detection, Refusal> {
                     }
                     .into(),
                 );
+            }
+            TestKind::Python => {
+                // A pyproject.toml names no test runner and no environment manager. Propose
+                // pytest only when the repository shows it.
+                if uses_pytest(top) {
+                    let (command, effect) = pytest_command(top);
+                    found.effects.push((command.clone(), effect));
+                    found.tests.push(command);
+                }
             }
             TestKind::Bundle => {
                 // A Gemfile does not name a test runner. Propose one only when the repository shows it.
@@ -326,9 +409,29 @@ fn validate(text: &str) -> Result<(), Refusal> {
         )
     })?;
     adlc_packs::config::check_test_settings(text).map_err(|e| refused(e.message))?;
-    adlc_packs::rule_packs::choice(Some(text))
+    // A config that still names the removed built-in `storybook` pack is valid input of `init`,
+    // which moves it (contract §11.2, "The storybook practice"). Every other rule applies.
+    adlc_packs::rule_packs::choice(Some(&without_builtin_storybook(text)))
         .map_err(|e| refused(format!("{} {}", e.message, e.next)))?;
     Ok(())
+}
+
+/// The config text without the names of the removed built-in `storybook` pack. Only the check
+/// of `init` reads it.
+fn without_builtin_storybook(text: &str) -> String {
+    if !adlc_packs::rule_packs::names_removed_storybook(Some(text)) {
+        return text.to_owned();
+    }
+    let Ok(mut value) = serde_json::from_str::<Value>(text) else {
+        return text.to_owned();
+    };
+    if let Some(packs) = value.get_mut("packs").and_then(Value::as_object_mut) {
+        packs.remove("storybook");
+        if let Some(list) = packs.get_mut("use").and_then(Value::as_array_mut) {
+            list.retain(|pack| pack != "storybook");
+        }
+    }
+    value.to_string()
 }
 
 pub(crate) fn real_config_path(top: &Path) -> Result<bool, Refusal> {
@@ -593,6 +696,9 @@ fn initialize(
         }
         additions.push(("test", test));
         lines.push(format!("test: added ({command})"));
+        for (_, effect) in found.effects.iter().filter(|(of, _)| of == command) {
+            lines.push(format!("test: note: {effect}."));
+        }
         lines.extend(added_broad_tests_lines(&ci));
     } else if found.tests.len() > 1 {
         lines.push(format!(
@@ -676,6 +782,28 @@ fn initialize(
     {
         lines.push("proposals: review these, then run adlc-next init --apply-proposals to apply the available proposals. Init detects them again, so review changes to the source files and tracked paths before applying".into());
     }
+    let mut pack_written = false;
+    if applied.contains(&"packs.storybook")
+        && let Some(files) = proposals.pack_files()
+    {
+        check_type(&repo.top.join(".adlc-packs"), true)?;
+        for (name, text) in files {
+            let file = repo.top.join(&name);
+            if check_type(&file, false)? {
+                lines.push(format!("{name}: kept"));
+                continue;
+            }
+            write_file(file.parent().expect("a file"), &file, &name, None, &text)?;
+            pack_written = true;
+        }
+        lines.push(format!(
+            "{}: written (the `storybook` practice; set build and test in settings.json)",
+            proposals::STORY_PACK_DIR
+        ));
+    }
+    if applied.contains(&"packs.storybook") && proposals.moves_builtin_storybook() {
+        lines.push("storybook: the move is a plain commit to the base branch, made without adlc-next. A run cannot start while the base config names `storybook`, and open pull requests fail the gate until the base has the move".into());
+    }
     if original.as_deref() != Some(merged.as_str()) {
         validate(&merged)?;
         adlc_signals::RepoRules::from_config_json(Some(&merged))
@@ -753,6 +881,9 @@ fn initialize(
         }
     };
     let mut changed = vec![".adlc/config.json"];
+    if pack_written {
+        changed.push(proposals::STORY_PACK_DIR);
+    }
     if ignore_changed {
         changed.push(".gitignore");
     }

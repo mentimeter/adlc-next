@@ -361,6 +361,18 @@ pub(crate) fn publish(
     html: &str,
     commit: Option<&str>,
 ) -> Value {
+    publish_labelled(dir, host, pull, (name, None), html, commit)
+}
+
+/// [`publish`] for an artifact whose link line has a `label`, as a measurement report has.
+pub(crate) fn publish_labelled(
+    dir: &Path,
+    host: &dyn PullRequests,
+    pull: (u64, &str),
+    (name, label): (&str, Option<&str>),
+    html: &str,
+    commit: Option<&str>,
+) -> Value {
     let (number, url) = pull;
     let html = &publication_links(html);
     let folder = dir.join(DIR);
@@ -389,7 +401,7 @@ pub(crate) fn publish(
                 let link = format!("{url}/artifacts/{artifact}");
                 record["number"] = json!(artifact);
                 record["url"] = json!(link);
-                match link_in_description(host, number, name, &link) {
+                match link_in_description(host, number, name, label, &link) {
                     Ok(Some(changed)) => {
                         record["descriptionLink"] =
                             json!(if changed { "written" } else { "present" });
@@ -423,12 +435,43 @@ pub(crate) fn publish(
 
 /// The start of the description line that links artifact `name`: its emoji and its label.
 /// The run report has none: the ADLC block links it.
-fn link_start(name: &str) -> Option<&'static str> {
+fn link_start(name: &str, label: Option<&str>) -> Option<String> {
     match name {
-        super::tour::NAME => Some("- 🗺️ [Visual code tour]("),
-        super::visual_report::NAME => Some("- 🖼️ [Visual diff]("),
-        _ => None,
+        super::tour::NAME => Some("- 🗺️ [Visual code tour](".into()),
+        super::visual_report::NAME => Some("- 🖼️ [Visual diff](".into()),
+        super::run_report::NAME => None,
+        // A measurement report: the pack's heading is the label.
+        name => Some(format!(
+            "{MEASURE_LINK}{}](",
+            link_label(label.unwrap_or(name))
+        )),
     }
+}
+
+/// `text` as the text of a Markdown link.
+fn link_label(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        if matches!(c, '\\' | '[' | ']') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The start of the link line of a measurement report, before its label.
+const MEASURE_LINK: &str = "- 📏 [";
+
+/// The hidden mark that ends the link line of the measurement report `name`. Core pages have
+/// none: their lines are told apart by their start.
+fn measure_key(name: &str) -> Option<String> {
+    let core = [
+        super::tour::NAME,
+        super::visual_report::NAME,
+        super::run_report::NAME,
+    ];
+    (!core.contains(&name)).then(|| format!("<!-- adlc-artifact: {name} -->"))
 }
 
 /// The URL of artifact `name` that the run's `pull-request.json` records as published for
@@ -448,13 +491,21 @@ fn link_in_description(
     host: &dyn PullRequests,
     number: u64,
     name: &str,
+    label: Option<&str>,
     url: &str,
 ) -> Result<Option<bool>, Refusal> {
-    let Some(start) = link_start(name) else {
+    let Some(start) = link_start(name, label) else {
         return Ok(None);
     };
+    // A measurement report line names its artifact in a hidden mark, so that two reports with
+    // one heading never replace each other.
+    let key = measure_key(name);
+    let line = match &key {
+        Some(key) => format!("{start}{url}). {key}"),
+        None => format!("{start}{url})."),
+    };
     let body = host.description(number)?;
-    let wanted = with_link(&body, start, &format!("{start}{url})."));
+    let wanted = with_link(&body, &start, key.as_deref(), &line);
     if wanted == body {
         return Ok(Some(false));
     }
@@ -464,21 +515,26 @@ fn link_in_description(
 
 /// `body` with the link line `line`, whose start is `start`. The line replaces an earlier line
 /// with the same start. Else it goes after the other link lines, else after the first
-/// paragraph of the first section, else at the top. The rest of `body` does not change.
-pub(crate) fn with_link(body: &str, start: &str, line: &str) -> String {
+/// paragraph of the first section, else at the top. The rest of `body` does not change. With a
+/// `key`, the earlier line is the measurement report line that holds the key.
+pub(crate) fn with_link(body: &str, start: &str, key: Option<&str>, line: &str) -> String {
     let newline = if body.contains("\r\n") { "\r\n" } else { "\n" };
     let mut lines: Vec<&str> = body.split(newline).collect();
-    if let Some(at) = lines.iter().position(|text| text.starts_with(start)) {
+    let same = |text: &str| match key {
+        Some(key) => text.starts_with(MEASURE_LINK) && text.contains(key),
+        None => text.starts_with(start),
+    };
+    if let Some(at) = lines.iter().position(|text| same(text)) {
         lines[at] = line;
         return lines.join(newline);
     }
-    let starts: Vec<&str> = [super::tour::NAME, super::visual_report::NAME]
+    let starts: Vec<String> = [super::tour::NAME, super::visual_report::NAME]
         .into_iter()
-        .filter_map(link_start)
+        .filter_map(|name| link_start(name, None))
         .collect();
-    let other = lines
-        .iter()
-        .rposition(|text| starts.iter().any(|start| text.starts_with(start)));
+    let other = lines.iter().rposition(|text| {
+        text.starts_with(MEASURE_LINK) || starts.iter().any(|start| text.starts_with(start))
+    });
     if let Some(at) = other {
         lines.insert(at + 1, line);
         return lines.join(newline);
@@ -525,20 +581,51 @@ fn pages(
     run: &str,
     level: ArtifactsLevel,
     commit: &str,
-) -> Vec<(&'static str, String)> {
+) -> Vec<(String, String, Option<String>)> {
     let mut report = super::run_report::Report::read(top, dir, run, commit);
     report.detail = wants_run_report(level, &report);
-    let mut pages = vec![(super::run_report::NAME, report.render())];
+    let mut pages = vec![(super::run_report::NAME.to_owned(), report.render(), None)];
+    // A measurement report goes out at every level, `off` too: the pack asked for it.
+    let measured = super::measure_report::read(top, dir, run, commit)
+        .into_iter()
+        .map(|page| {
+            (
+                page.artifact.clone(),
+                page.render(),
+                Some(page.heading.clone()),
+            )
+        });
     if level == ArtifactsLevel::Off {
+        pages.extend(measured);
         return pages;
     }
     if let Some(page) = super::visual_report::VisualPage::read(top, dir, run) {
-        pages.push((super::visual_report::NAME, page.render()));
+        pages.push((super::visual_report::NAME.to_owned(), page.render(), None));
     }
     if let Some(html) = super::tour::render_for(top, dir, commit) {
-        pages.push((super::tour::NAME, html));
+        pages.push((super::tour::NAME.to_owned(), html, None));
     }
+    pages.extend(measured);
     pages
+}
+
+/// The artifact names that the run's `pull-request.json` records as not published for `commit`.
+pub(crate) fn refused_names(dir: &Path, commit: &str) -> Vec<String> {
+    names_not_published(
+        &recorded(dir)
+            .into_iter()
+            .filter(|record| record["commit"] == commit)
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// The names of the `records` that the host did not publish.
+pub(crate) fn names_not_published(records: &[Value]) -> Vec<String> {
+    records
+        .iter()
+        .filter(|record| record["status"] != "published")
+        .filter_map(|record| record["name"].as_str().map(str::to_owned))
+        .collect()
 }
 
 /// Publish the pages of the run in `dir` at `commit` on pull request `pull` (see [`pages`]).
@@ -553,7 +640,16 @@ pub(crate) fn publish_all(
 ) -> Vec<Value> {
     pages(top, dir, run, level, commit)
         .into_iter()
-        .map(|(name, html)| publish(dir, host, pull, name, &html, Some(commit)))
+        .map(|(name, html, label)| {
+            publish_labelled(
+                dir,
+                host,
+                pull,
+                (&name, label.as_deref()),
+                &html,
+                Some(commit),
+            )
+        })
         .collect()
 }
 
@@ -570,7 +666,7 @@ pub(crate) enum Consent<'a> {
 /// The question before the description changes.
 fn description_question(number: u64) -> String {
     format!(
-        "Rewrite the ADLC block in the description of pull request #{number} so it links the run report? [y/N] "
+        "Rewrite the footer block in the description of pull request #{number} so it matches the run report and the measurement reports? [y/N] "
     )
 }
 
@@ -633,13 +729,22 @@ pub(crate) fn rebuild(
             (number, &url),
             &commit,
         );
-        if let Some(at) = records
+        let at = records
             .iter()
-            .position(|r| r["name"] == super::run_report::NAME && r["url"].is_string())
-        {
-            let link = records[at]["url"].as_str().unwrap_or_default().to_owned();
+            .position(|r| r["name"] == super::run_report::NAME && r["url"].is_string());
+        let link = at.and_then(|at| records[at]["url"].as_str().map(str::to_owned));
+        let refused = names_not_published(&records);
+        if let Some(at) = at.or_else(|| (!refused.is_empty()).then_some(0)) {
             let (status, reason) = link_report(
-                &repo.top, &dir, &run.run, &host, number, &commit, &link, consent,
+                &repo.top,
+                &dir,
+                &run.run,
+                &host,
+                number,
+                &commit,
+                link.as_deref(),
+                &refused,
+                consent,
             );
             records[at]["descriptionLink"] = json!(status);
             if let Some(reason) = reason {
@@ -668,7 +773,7 @@ pub(crate) fn rebuild(
         let folder = dir.join(DIR);
         pages(&repo.top, &dir, &run.run, level, &commit)
             .into_iter()
-            .map(|(name, html)| {
+            .map(|(name, html, _)| {
                 let html = publication_links(&html);
                 let file = folder.join(format!("{name}.html"));
                 std::fs::create_dir_all(&folder)
@@ -724,7 +829,8 @@ fn link_report(
     host: &dyn PullRequests,
     number: u64,
     commit: &str,
-    link: &str,
+    link: Option<&str>,
+    refused: &[String],
     consent: Consent,
 ) -> (&'static str, Option<String>) {
     let wanted = host.description(number).and_then(|body| {
@@ -737,7 +843,8 @@ fn link_report(
             &body,
             false,
             &checks,
-            Some(link),
+            link,
+            refused,
         )?;
         Ok((!super::follow_ups::same_body(&wanted, &body)).then_some(wanted))
     });
@@ -864,6 +971,30 @@ pub(crate) fn notice(records: &[Value]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_reports_with_one_heading_keep_their_own_link_lines() {
+        let line = |name: &str, url: &str| {
+            let start = link_start(name, Some("Same heading")).unwrap();
+            let key = measure_key(name);
+            let text = format!("{start}{url}). {}", key.clone().unwrap());
+            (start, key, text)
+        };
+        let (start_a, key_a, line_a) = line("report-a", "https://example.org/a/1");
+        let (start_b, key_b, line_b) = line("report-b", "https://example.org/b/2");
+        let (_, _, newer_a) = line("report-a", "https://example.org/a/3");
+        let body = "Lead.\n\n## Notes\n";
+        let first = with_link(body, &start_a, key_a.as_deref(), &line_a);
+        let both = with_link(&first, &start_b, key_b.as_deref(), &line_b);
+        assert!(both.contains(&line_a) && both.contains(&line_b), "{both}");
+        let again = with_link(&both, &start_a, key_a.as_deref(), &newer_a);
+        assert!(
+            again.contains(&newer_a) && again.contains(&line_b),
+            "{again}"
+        );
+        assert!(!again.contains(&line_a), "{again}");
+        assert_eq!(again.matches("📏").count(), 2, "{again}");
+    }
 
     #[test]
     fn a_refusal_names_its_cause() {
@@ -1171,7 +1302,8 @@ mod tests {
                 &host,
                 7,
                 &"a".repeat(40),
-                link,
+                Some(link),
+                &[],
                 Consent::Ask(&mut ask),
             );
             assert_eq!(got, (status, None), "{answer}");

@@ -56,6 +56,9 @@ pub struct Ctx<'a> {
     pub built_tree: Option<String>,
     /// Starting head and intent source from the core's sealed ticket.
     pub retroactive: Option<Retroactive>,
+    /// The proof file and registry globs of the practices of the run base's packs. Mutation
+    /// does not mutate these files (contract §5, "Paths that change no behavior").
+    pub verification: Vec<String>,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -649,6 +652,11 @@ fn run_test_first_at_head(
                     |bytes| String::from_utf8_lossy(&bytes).into_owned(),
                 );
                 let read_as = configured.get(index).copied().unwrap_or(command);
+                if let Exit::Code(code) = ran.exit
+                    && let Some(error) = pytest_refusal(ctx, read_as, command, &output, code, tests)
+                {
+                    return Err(error);
+                }
                 if !has_data
                     && let Some(error) =
                         outside_run(ctx.top, run, tests, &output, whole, command, read_as)
@@ -704,6 +712,30 @@ fn run_test_first_at_head(
         "Change the test so it fails for the missing behaviour, then call done.",
     )
     .with_cause("test-passed"))
+}
+
+/// The refusal for the failed `test-first` output of a pytest command, or `None` when the
+/// output is proof or the command has no runner form that reads the pytest summary
+/// (contract §6, "`test-first`: pytest outcomes"). `read_as` is the configured command.
+fn pytest_refusal(
+    ctx: &Ctx,
+    read_as: &str,
+    command: &str,
+    output: &str,
+    code: i32,
+    tests: &[String],
+) -> Option<PackError> {
+    let base = changes::base(ctx.run_dir).ok()?;
+    let packs = manifest::builtin().ok()?;
+    let summary = crate::test_runner::failure_summary(ctx.top, &base, packs, read_as)?;
+    (summary == crate::pytest_outcome::PYTEST).then(|| {
+        crate::pytest_outcome::refusal(
+            output,
+            code,
+            &format!("The test command `{command}`"),
+            tests,
+        )
+    })?
 }
 
 /// The refusal when the failed `test-first` output of `command` names failed tests and none
@@ -1410,8 +1442,6 @@ enum CheckSource {
         shipped: bool,
         files: Vec<String>,
     },
-    /// A command that a rule pack runs, as the run base's config sets it.
-    RulePack,
     /// A check of the repository's own (contract §11.1, "Repository checks"). `files` are
     /// the changed paths that made it run and that still exist, for `{files}`.
     Repository {
@@ -1481,8 +1511,6 @@ impl CheckCommand {
                         .map_err(|error| setup::program(error, Some(pack), label, true))
                 }
             }
-            CheckSource::RulePack => command::run(ctx.top, command, &limits)
-                .map_err(|error| setup::program(error, None, label, true)),
             CheckSource::Repository { files } => {
                 command::run_args(ctx.top, command, files, &limits)
                     .map_err(|error| setup::program(error, None, label, true))
@@ -1495,7 +1523,7 @@ impl CheckCommand {
             label,
             matches!(
                 source,
-                CheckSource::Static { .. } | CheckSource::RulePack | CheckSource::Repository { .. }
+                CheckSource::Static { .. } | CheckSource::Repository { .. }
             ),
         )?;
         Ok(ran)
@@ -6279,43 +6307,8 @@ fn static_check(
             },
         });
     }
-    // The opt-in storybook pack runs only here, with the settings of the run base (§11.2).
-    let stories = crate::storybook::at_base(ctx.top, &base)?.and_then(|settings| {
-        let stories = crate::storybook::plan(ctx.top, &settings, &changed.paths);
-        for check in &stories.checks {
-            plan.checks.push(CheckCommand {
-                id: check.key.replace('/', "-"),
-                label: format!("Static check `{}`", check.key),
-                command: check.command.clone(),
-                source: CheckSource::RulePack,
-            });
-        }
-        stories.missing_message(&settings)
-    });
     let report = crate::lint::run(ctx.top, &mut changed, plan.lint)?;
     let mut result = run_checks(ctx, "static-checks", plan.checks);
-    if let Some(message) = stories {
-        crate::trace::cause("static-check-failed");
-        match &mut result {
-            Err(error) => {
-                not_only_on_base(error);
-                error.message.push_str(&format!("\n{message}"));
-                if error.kind == crate::ErrorKind::Setup {
-                    error.kind = crate::ErrorKind::Other;
-                    error.cause = None;
-                    error
-                        .next
-                        .push_str("\nAdd the missing stories as well, then call done.");
-                }
-            }
-            Ok(()) => {
-                result = Err(PackError::new(
-                    message,
-                    "Dispatch the builder to add a story for each listed component, then call done. The core runs every check itself.",
-                ))
-            }
-        }
-    }
     let mut lint_record = report.to_json();
     if !plan.team_notices.is_empty() {
         lint_record["teamNotices"] = serde_json::json!(plan.team_notices);

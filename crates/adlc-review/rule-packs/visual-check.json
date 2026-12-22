@@ -2,5 +2,8 @@
   "schema": "adlc.visual-check-pack/1",
   "rules": ["changed", "flaky"],
   "retakes": 3,
-  "tolerance": { "pixels": 0, "channel": 0 }
+  "tolerance": { "pixels": 0, "channel": 0 },
+  "storyGlobs": ["**/*.stories.tsx", "**/*.stories.ts", "**/*.stories.jsx", "**/*.stories.js", "**/*.stories.mdx"],
+  "componentGlobs": ["**/components/**/*.tsx", "**/components/**/*.jsx"],
+  "componentExclude": ["**/index.tsx", "**/index.jsx"]
 }

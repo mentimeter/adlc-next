@@ -505,6 +505,32 @@ pub const VERBS: &[Verb] = &[
                           compare review with the base and head team rules",
     },
     Verb {
+        name: "measure",
+        aliases: &[],
+        flags: &[
+            valued("--pack", Values::Free),
+            valued("--practice", Values::Free),
+            valued("--results", Values::Free),
+            valued("--base", Values::Free),
+            valued("--last", Values::Free),
+            valued("--set", Values::Free),
+            valued("--target", Values::Free),
+            valued("--added", Values::Free),
+        ],
+        args: &[Values::Fixed(&["verdict", "try", "replay"])],
+        help: "  measure verdict --pack FILE [--practice ID] --results DIR [--set KEY=VALUE]… [--target TARGET]… [--added TARGET]…
+                          apply the thresholds of a pack's practice to result files in DIR/<trial>/<side>.json
+                          and print the verdict and one line per group; --set tries another threshold;
+                          exits 0 for pass, 1 for fail and 3 for inconclusive
+  measure try [--base REV] [--practice ID] [--set KEY=VALUE]… [--target TARGET]… [--added TARGET]…
+                          run the measurement of the working tree's practice for the change since REV (default:
+                          the run base of start), on both sides, and print the verdict; it signs and stores
+                          nothing and is not evidence
+  measure replay [--last N] [--practice ID] [--set KEY=VALUE]…
+                          apply other thresholds to the stored measurements of the newest N runs (default 20)
+                          that this clone holds, and print how many verdicts stay and which ones flip",
+    },
+    Verb {
         name: "doctor",
         aliases: &[],
         flags: &[
@@ -560,7 +586,7 @@ pub const VERBS: &[Verb] = &[
                           --learn-ci also adds the weekly learn job to CI, which signs its learn
                           statements unless --unsigned; --verify-ci also adds a CI job that
                           checks each pull request's certificate with the newest public release;
-                          --apply-proposals applies the detected signal and Storybook proposals",
+                          --apply-proposals applies the detected signal proposals and writes the Storybook practice",
     },
     Verb {
         name: "settings",
@@ -718,6 +744,7 @@ mod tests {
         parsed.extend(flag_literals(include_str!("../../adlc-models/src/call.rs")));
         parsed.extend(flag_literals(include_str!("../../adlc-gate/src/cli.rs")));
         parsed.extend(flag_literals(include_str!("review_eval.rs")));
+        parsed.extend(flag_literals(include_str!("measure_verb.rs")));
         let table: BTreeSet<String> = VERBS
             .iter()
             .flat_map(|verb| verb.flags.iter())

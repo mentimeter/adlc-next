@@ -95,6 +95,7 @@ fn signing_vectors_match_identity_judgments() {
                 express: v["allowExpress"].as_bool().unwrap_or(false),
                 policy: v["allowPolicy"].as_bool().unwrap_or(false),
                 policy_waiver: v["allowPolicyWaiver"].as_bool().unwrap_or(false),
+                leader: v["allowLeader"].as_bool().unwrap_or(false),
             },
         );
         assert_eq!(
@@ -126,6 +127,7 @@ fn delegated_signer_vectors_match_the_judgment() {
                 express: v["allowExpress"].as_bool().unwrap_or(false),
                 policy: v["allowPolicy"].as_bool().unwrap_or(false),
                 policy_waiver: v["allowPolicyWaiver"].as_bool().unwrap_or(false),
+                leader: v["allowLeader"].as_bool().unwrap_or(false),
             },
         );
         // The trusted base's files: one that sets `signing.delegatedSigners` to `off`

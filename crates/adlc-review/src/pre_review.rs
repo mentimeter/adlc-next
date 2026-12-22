@@ -183,6 +183,8 @@ pub fn prepare(ctx: &Context, drop: &Path) -> Result<Vec<Handoff>> {
         &tree,
     )?;
     packet.changed_checks = ctx.changed_checks.clone();
+    packet.dropped_targets = adlc_packs::measure_judgment::dropped_lines(ctx.run_dir);
+    packet.measurement_findings = adlc_packs::measure_findings::reviewer_lines(ctx.run_dir);
     let manifest = packet.manifest()?;
     // Prepare every request before writing any file.
     let texts = ids

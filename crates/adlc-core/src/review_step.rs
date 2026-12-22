@@ -533,6 +533,7 @@ pub(crate) fn why(
     if !adlc_review::reviewers::all()
         .iter()
         .any(|spec| spec.id == id)
+        && !adlc_review::reviewers::is_practice_id(id)
     {
         return Err(Refusal::new(
             "unknown-reviewer",

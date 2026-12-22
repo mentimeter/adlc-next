@@ -8,7 +8,7 @@
 //! reply adds the packet's signals.
 use crate::refusal::Refusal;
 use crate::session_title::Marks;
-use adlc_signals::{Diff, Signal, Source, Undecided};
+use adlc_signals::{Diff, PracticeQuestion, Signal, Source, Undecided, practice::Judged};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
@@ -95,32 +95,42 @@ impl HarnessJudge {
         }
     }
 
-    /// Judge the undecided signals with the reply for this exact packet, or ask for a dispatch.
+    /// Judge the undecided signals and practices with the reply for this exact packet, or ask
+    /// for a dispatch.
     pub(crate) fn judge(
         &self,
         undecided: &[Undecided],
+        practices: &[PracticeQuestion],
         from: Source,
         request: &str,
         diff: &Diff,
-    ) -> Result<Vec<Signal>, Refusal> {
-        if undecided.is_empty() {
-            return Ok(vec![]);
+    ) -> Result<(Vec<Signal>, Judged), Refusal> {
+        if undecided.is_empty() && practices.is_empty() {
+            return Ok((vec![], Judged::default()));
         }
-        let text = adlc_signals::judge::harness_packet(undecided, request, diff);
+        let text = adlc_signals::judge::harness_packet_with(undecided, practices, request, diff);
         let what = if from == Source::Request {
             "signal judge's request judgment"
         } else {
             "signal judge's diff judgment"
         };
-        match self.reply(&text, "judge", what, "adds the signals")? {
-            Answer::Reply(reply) => Ok(adlc_signals::judge::checked(undecided, from, Some(&reply))),
-            Answer::Spent => Ok(adlc_signals::judge::checked(undecided, from, None)),
-            Answer::TooLarge => Ok(adlc_signals::judge::add_all(
-                undecided,
-                from,
-                "judge packet too large; add conservatively",
-            )),
-        }
+        let checked = match self.reply(&text, "judge", what, "adds the signals")? {
+            Answer::Reply(reply) => {
+                adlc_signals::judge::checked_with(undecided, practices, from, Some(&reply))
+            }
+            Answer::Spent => adlc_signals::judge::checked_with(undecided, practices, from, None),
+            Answer::TooLarge => {
+                const REASON: &str = "judge packet too large; add conservatively";
+                return Ok((
+                    adlc_signals::judge::add_all(undecided, from, REASON),
+                    Judged {
+                        raised: adlc_signals::judge::add_all_practices(practices, from, REASON),
+                        left_out: vec![],
+                    },
+                ));
+            }
+        };
+        Ok((checked.signals, checked.practices))
     }
 
     /// The reply for this exact packet text, or a `judge-dispatch` refusal that asks for it.

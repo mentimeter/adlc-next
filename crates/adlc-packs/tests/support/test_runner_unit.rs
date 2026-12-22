@@ -111,6 +111,7 @@ fn the_arguments_name_the_results_file_and_stay_literal_words() {
         format: "jest-json".into(),
         files: Vec::new(),
         skip_markers: Vec::new(),
+        failure_summary: None,
     };
     let results = Path::new("/tmp/results dir/test.results");
     assert_eq!(

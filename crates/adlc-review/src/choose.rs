@@ -36,16 +36,20 @@ pub enum Reason {
     },
 }
 
+/// `practice` holds the ids of the reviewers that the practices of the run base's packs add
+/// (contract §11.2, "The `review` section"). A practice reviewer is chosen by its signal, or
+/// because the run lists it, and by no path rule.
 pub fn by_rules(
     paths: &[String],
     listed: &[String],
     signals: &[String],
+    practice: &[String],
     base: &Settings,
     working: &Settings,
 ) -> Result<Vec<Choice>> {
     if listed
         .iter()
-        .any(|id| !crate::reviewers::all().iter().any(|s| &s.id == id))
+        .any(|id| !crate::reviewers::all().iter().any(|s| &s.id == id) && !practice.contains(id))
     {
         return Err("Unknown reviewer. Restore the run reviewer list and retry done.".into());
     }
@@ -96,8 +100,31 @@ pub fn by_rules(
             });
         }
     }
+    for id in practice {
+        let signal = practice_signal(id);
+        let mut reasons = vec![];
+        if signals.contains(&signal) {
+            reasons.push(Reason::Signal { signal });
+        } else if listed.contains(id) {
+            reasons.push(Reason::Listed);
+        }
+        if !reasons.is_empty() {
+            choices.push(Choice {
+                reviewer: id.clone(),
+                reasons,
+            });
+        }
+    }
+    choices.sort_by(|a, b| a.reviewer.cmp(&b.reviewer));
     Ok(choices)
 }
+/// The signal that adds the practice reviewer `id`: `<pack>.<practice>` is the reviewer of the
+/// signal `repository/<pack>/<practice>`.
+fn practice_signal(id: &str) -> String {
+    let (pack, practice) = id.split_once('.').unwrap_or((id, ""));
+    format!("repository/{pack}/{practice}")
+}
+
 pub fn choose(
     top: &Path,
     base: &str,
@@ -108,7 +135,25 @@ pub fn choose(
     let base_config = config::at_tree(top, base, "base")?;
     let working_config = config::at_tree(top, tree, "working tree")?;
     let paths = crate::snapshot::paths(top, base, tree)?;
-    by_rules(&paths, listed, signals, &base_config, &working_config)
+    let practice = practice_ids(top, base)?;
+    by_rules(
+        &paths,
+        listed,
+        signals,
+        &practice,
+        &base_config,
+        &working_config,
+    )
+}
+
+/// The ids of the reviewers that the practices of the packs at `base` add.
+pub fn practice_ids(top: &Path, base: &str) -> Result<Vec<String>> {
+    let choice = crate::external::base_choice(top, base)?
+        .map_err(|e| format!("{} {}", e.message, e.next))?;
+    Ok(crate::external::practice_reviewers(&choice.external)
+        .into_iter()
+        .map(|reviewer| reviewer.id)
+        .collect())
 }
 
 /// The reviewers that the diff of a fix chooses, from `from` to `fixed`:
@@ -152,6 +197,23 @@ pub fn for_fix(
         .map(|signal| signal.id.as_str())
         .chain(outcome.undecided.iter().map(|open| open.id.as_str()))
         .collect();
+    // The practices of the base's packs apply to the fix as they apply to the whole change: their
+    // paths, changed lines and built-in signals raise their signals, and each adds its reviewer.
+    let practice = practice_ids(top, base)?;
+    let practice_signals: Vec<String> = if practice.is_empty() {
+        Vec::new()
+    } else {
+        let choice = crate::external::base_choice(top, base)?
+            .map_err(|e| format!("{} {}", e.message, e.next))?;
+        let rules = adlc_packs::practice_rules::rules_of(&choice.external, str::to_owned);
+        let present: Vec<(String, adlc_signals::Source)> = signals
+            .iter()
+            .map(|id| ((*id).to_owned(), adlc_signals::Source::Diff))
+            .collect();
+        let mut raised = adlc_signals::practice::at_diff(&rules, &diff).raised;
+        raised.extend(adlc_signals::practice::from_signals(&rules, &present));
+        raised.into_iter().map(|signal| signal.id).collect()
+    };
     let mut reviewers: BTreeSet<String> = crate::reviewers::all()
         .iter()
         .filter(|spec| spec.signals.iter().any(|id| signals.contains(id.as_str())))
@@ -161,9 +223,16 @@ pub fn for_fix(
     let base_config = config::at_tree(top, base, "base")?;
     let working_config = config::at_tree(top, fixed, "working tree")?;
     reviewers.extend(
-        by_rules(&paths, &[], &[], &base_config, &working_config)?
-            .into_iter()
-            .map(|choice| choice.reviewer),
+        by_rules(
+            &paths,
+            &[],
+            &practice_signals,
+            &practice,
+            &base_config,
+            &working_config,
+        )?
+        .into_iter()
+        .map(|choice| choice.reviewer),
     );
     Ok(reviewers.into_iter().collect())
 }
@@ -239,7 +308,7 @@ pub fn reply(v: &Value) -> Value {
     let result = (|| {
         let base = config::parse(v.get("baseConfig").unwrap_or(&json!({})))?;
         let working = config::parse(v.get("config").unwrap_or(&json!({})))?;
-        by_rules(&strings("paths"), &listed, &signals, &base, &working)
+        by_rules(&strings("paths"), &listed, &signals, &[], &base, &working)
     })();
     match result {
         Ok(choices) => {

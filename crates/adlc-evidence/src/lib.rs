@@ -18,6 +18,7 @@ mod github;
 mod grant;
 mod identity;
 pub mod ignore_baseline;
+pub mod measure;
 mod memo;
 mod mutation_off;
 mod mutation_tool_error;
@@ -79,9 +80,9 @@ pub use object_id::object_id;
 pub use waiver::{WAIVABLE_STEPS, WAIVED_PREFIX, WAIVER_STEP, WaiverTarget, waived, waiver_target};
 
 pub use chain::{
-    append, append_base_move, append_express, append_feedback_round, append_local, append_person,
-    append_person_from, append_person_local, append_policy, append_waiver, chain_signals,
-    check_chain, check_chain_entries_allowed, check_chain_entries_delegated,
+    append, append_base_move, append_express, append_feedback_round, append_leader, append_local,
+    append_person, append_person_from, append_person_local, append_policy, append_waiver,
+    chain_signals, check_chain, check_chain_entries_allowed, check_chain_entries_delegated,
     check_chain_entries_with_approvals, check_chain_entries_with_express, check_chain_with_express,
     check_statements, checked_chain, closed_tip, closing, entry_signals, eval_tip, read_chain,
 };

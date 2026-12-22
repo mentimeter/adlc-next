@@ -1,6 +1,7 @@
 //! Language packs and core-driven build checks.
 
 pub mod base_failures;
+pub mod base_packs;
 pub mod base_proof;
 pub mod changes;
 mod check_files;
@@ -11,7 +12,17 @@ pub mod external;
 pub mod failed_tests;
 pub mod learned_lint;
 pub mod manifest;
+pub mod measure_check;
+pub mod measure_findings;
+pub mod measure_judgment;
+pub mod measure_run;
+pub mod measure_verdict;
 mod module_paths;
+mod pack_files;
+pub mod practice_plan;
+pub mod practice_rules;
+mod pytest_outcome;
+pub mod reconcile;
 pub mod related_cargo;
 mod related_data;
 pub mod related_plan;
@@ -26,7 +37,6 @@ pub mod static_base;
 pub mod static_commands;
 pub mod static_overlap;
 pub mod steps;
-pub mod storybook;
 pub mod team_lint;
 pub mod team_rules;
 pub mod test_data;
@@ -162,6 +172,17 @@ pub fn test_first_outside_run_refusal(
             .iter()
             .any(|module| name.starts_with(&format!("{module}::")))
     })
+}
+
+/// The `test-first` refusal for a failed pytest run, or `None` when the output is proof
+/// (contract §6, "`test-first`: pytest outcomes"). `exit` is the exit code of the test
+/// command, and `run_files` are the run's changed test files.
+pub fn test_first_pytest_refusal(
+    output: &str,
+    exit: i32,
+    run_files: &[String],
+) -> Option<PackError> {
+    pytest_outcome::refusal(output, exit, "The test command", run_files)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

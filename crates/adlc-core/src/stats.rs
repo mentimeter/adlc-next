@@ -503,6 +503,66 @@ pub fn step_times(logs: &[Vec<Value>]) -> (Vec<StepRow>, RunTime) {
     (rows, run_time)
 }
 
+/// The fewest `light` runs with a review before `stats` proposes a tighter or looser rule.
+pub const PROPOSAL_RUNS: u64 = 20;
+
+/// How often review raises a `light` run (§7.1, "Review raises").
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReviewRaises {
+    /// Runs whose log has a `review-level` line from `light`: a check of `review` or
+    /// `second-opinion` passed while the run was `light`.
+    pub light_runs: u64,
+    /// Those runs with a line whose `raised` is true: a confirmed review tag raised the level.
+    pub raised: u64,
+}
+
+impl ReviewRaises {
+    /// `tighter` when review raised at least 1 in 5 of the `light` runs, `looser` when it raised
+    /// none, and `None` between the two or with fewer than [`PROPOSAL_RUNS`] runs.
+    pub fn proposal(&self) -> Option<&'static str> {
+        if self.light_runs < PROPOSAL_RUNS {
+            None
+        } else if self.raised.saturating_mul(5) >= self.light_runs {
+            Some("tighter")
+        } else if self.raised == 0 {
+            Some("looser")
+        } else {
+            None
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "lightRuns": self.light_runs,
+            "raised": self.raised,
+            "proposal": self.proposal(),
+        })
+    }
+}
+
+/// Counts the `light` runs that passed a review check, and those that review raised. Each run
+/// counts once. A line without `from: "light"` or a boolean `raised` counts as no line.
+pub fn review_raises(logs: &[Vec<Value>]) -> ReviewRaises {
+    let mut out = ReviewRaises {
+        light_runs: 0,
+        raised: 0,
+    };
+    for entries in logs {
+        let lines: Vec<bool> = entries
+            .iter()
+            .filter(|entry| entry["event"] == "review-level" && entry["from"] == "light")
+            .filter_map(|entry| entry["raised"].as_bool())
+            .collect();
+        if !lines.is_empty() {
+            out.light_runs += 1;
+            if lines.contains(&true) {
+                out.raised += 1;
+            }
+        }
+    }
+    out
+}
+
 /// The `stats` reply: one row per check, one row per step, the run line, the number of run
 /// folders read, and the counts of `learn report`.
 pub fn stats(cwd: &Path) -> Result<Value, Refusal> {
@@ -517,6 +577,7 @@ pub fn stats(cwd: &Path) -> Result<Value, Refusal> {
         "checks": rows.iter().map(Row::to_json).collect::<Vec<_>>(),
         "steps": steps.iter().map(StepRow::to_json).collect::<Vec<_>>(),
         "runTime": run_time.to_json(),
+        "reviewRaises": review_raises(&logs).to_json(),
         "findings": crate::learn::learned::stats_findings(&repo.top),
     }))
 }
@@ -584,6 +645,7 @@ pub fn render(reply: &Value) -> String {
         }
     }
     render_steps(reply, &mut out);
+    render_review_raises(&reply["reviewRaises"], &mut out);
     let findings = &reply["findings"];
     if let Some(code) = findings["unavailable"].as_str() {
         out.push_str(&format!(
@@ -730,6 +792,29 @@ fn render_steps(reply: &Value, out: &mut String) {
     }
     out.push_str(&line);
     out.push('\n');
+}
+
+/// Appends the review raise line, and the proposal when there is one.
+fn render_review_raises(raises: &Value, out: &mut String) {
+    let runs = raises["lightRuns"].as_u64().unwrap_or(0);
+    let raised = raises["raised"].as_u64().unwrap_or(0);
+    if runs == 0 {
+        out.push_str("review raises: no light run has passed review\n");
+        return;
+    }
+    out.push_str(&format!(
+        "review raises: {raised} of {runs} light runs ({}%)\n",
+        raised * 100 / runs
+    ));
+    match raises["proposal"].as_str() {
+        Some("tighter") => out.push_str(
+            "proposal: review raises 1 in 5 light runs or more. Consider a tighter rule: a lower light line limit, or a level floor for the paths that review raised.\n",
+        ),
+        Some("looser") => out.push_str(&format!(
+            "proposal: review raised no light run in {runs} runs. The light rules may be tighter than this repository needs.\n"
+        )),
+        _ => {}
+    }
 }
 
 /// A length of time in milliseconds, such as `850ms`, `12s`, `4m05s` or `2h03m`. `-` when
