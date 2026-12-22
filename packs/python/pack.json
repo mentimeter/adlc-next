@@ -12,7 +12,8 @@
   ],
   "mutation": {
     "addedTestNames": ["test_*.py", "*_test.py"],
-    "addedTestForbiddenDirs": ["fixtures", "helpers"]
+    "addedTestForbiddenDirs": ["fixtures", "helpers"],
+    "env": [{ "name": "PYTHONDONTWRITEBYTECODE", "value": "1" }]
   },
   "test": {
     "command": null,
@@ -72,5 +73,8 @@
       "missing": "Python 3",
       "fix": "Install the Python 3 version that the repository names, and put it first on PATH, or activate the project's virtual environment."
     }
-  ]
+  ],
+  "syntaxCheck": "python3 -I -B -c \"import sys; sys.excepthook = lambda kind, error, trace: print(kind.__name__, error, file=sys.stderr); [compile(open(path, 'rb').read(), path, 'exec', dont_inherit=True) for path in sys.argv[1:]]\" {files}",
+  "grammars": [{ "files": ["**/*.py"], "wasm": "python.wasm" }],
+  "rules": "rules.json"
 }

@@ -132,6 +132,8 @@ fn test_repo_vectors_name_real_files_and_lines() {
             "package.json"
         } else if case.id().starts_with("ruby-") {
             "Gemfile"
+        } else if case.id().starts_with("python-") {
+            "pyproject.toml"
         } else {
             "Cargo.toml"
         };
