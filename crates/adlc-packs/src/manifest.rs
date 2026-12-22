@@ -272,6 +272,8 @@ pub(crate) struct Mutation {
     pub stop_at: Option<StopAt>,
     /// Mutants of this pack may run in worker copies of the tree (`mutation.parallel`).
     pub parallel: Option<Parallel>,
+    /// The environment variables that each mutant test run gets (`mutation.env`).
+    pub env: Vec<(String, String)>,
 }
 /// How worker copies of the tree hold a pack's installed dependency folders.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1274,6 +1276,33 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                 .transpose()?
                 .unwrap_or_default(),
             style_only: mutation["styleOnly"].as_bool().unwrap_or(false),
+            env: mutation
+                .get("env")
+                .map(|env| {
+                    let entries = env.as_array().map(Vec::as_slice).unwrap_or_default();
+                    entries
+                        .iter()
+                        .map(|entry| {
+                            let name = entry["name"].as_str().unwrap_or("");
+                            let value = entry["value"].as_str().unwrap_or("");
+                            let plain_name = name
+                                .chars()
+                                .next()
+                                .is_some_and(|c| c.is_ascii_uppercase() || c == '_')
+                                && name
+                                    .chars()
+                                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+                            if !plain_name || value.contains(['\0', '\r', '\n']) {
+                                return Err(error(
+                                    "/mutation/env must list {name, value} entries: a name of uppercase letters, digits and `_` that does not start with a digit, and a value on one line.".into(),
+                                ));
+                            }
+                            Ok((name.to_owned(), value.to_owned()))
+                        })
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .transpose()?
+                .unwrap_or_default(),
             parallel: mutation
                 .get("parallel")
                 .map(|parallel| {
@@ -1394,6 +1423,20 @@ pub(crate) fn plain_output(path: &str) -> bool {
 
 fn safe_id(id: &str) -> bool {
     !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+/// The environment variables of the `mutation.env` of every built-in pack. Each mutant test
+/// run gets them (contract §11.1, "Mutation").
+pub(crate) fn mutant_env() -> Vec<(&'static str, &'static str)> {
+    builtin()
+        .map(|packs| {
+            packs
+                .iter()
+                .flat_map(|pack| &pack.mutation.env)
+                .map(|(name, value)| (name.as_str(), value.as_str()))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 pub fn builtin() -> Result<&'static [Pack], PackError> {

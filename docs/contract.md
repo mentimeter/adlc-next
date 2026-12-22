@@ -5023,7 +5023,7 @@ The pinning tests are `any_change_to_a_source_a_test_or_the_command_runs_the_bas
 | `killed` | Tests fail, and either report a test failure or the pack's `syntaxCheck` passes |
 | `survived` | Tests pass |
 | `invalid` | The mutated source does not parse |
-| `unviable` | Tests fail without a reported test failure, and `syntaxCheck` fails |
+| `unviable` | Tests fail without a reported test failure, and `syntaxCheck` fails or the tests report a load failure |
 | `timeout` | The tests did not finish within the limit |
 
 A reported test failure proves that the mutant compiled. The core accepts:
@@ -5031,7 +5031,18 @@ A reported test failure proves that the mutant compiled. The core accepts:
 - libtest's failed-test count above zero,
 - Node's TAP or spec assertion diagnostic within a failing test record,
 - a complete vitest report,
-- a complete Jest report.
+- a complete Jest report,
+- a pytest summary line with a failed count above zero.
+
+A pytest summary line is the last non-empty line of the output, such as `==== 1 failed, 2 passed in 0.12s ====` or
+`1 failed in 0.02s`. Each part is a count and an outcome word of pytest (`failed`, `passed`, `skipped`, `deselected`,
+`xfailed`, `xpassed`, `error`, `errors`, `warning`, `warnings` or `rerun`), and the line ends with the time of the run.
+Another word, or a line after it, makes the output no pytest report. A failed test beside a setup error still counts.
+
+A **load failure** is a pytest summary line that counts errors and no failed test. The tests did not run: a module did
+not import during the collection, or a fixture failed at setup. Such a run proves no kill. The core still runs
+`syntaxCheck`. When the check passes, the mutant is `unviable`, and its `syntaxCheck` records `pass`. A mutant whose
+source does not compile also stops the collection, and its check fails as usual.
 
 A complete vitest report meets all of these:
 
@@ -5085,7 +5096,9 @@ second copy of each failed test under `Summary of all failing tests` when many f
 such a report falls back to `syntaxCheck`.
 
 The [`kill-evidence` vectors](../conformance/vectors/mutator/kill-evidence.jsonl) pin these rules with real vitest
-3.2.4 and Jest 29.7 output and with forged variants.
+3.2.4, Jest 29.7 and pytest output and with forged variants. The
+[`import-failure-is-no-kill` vector](../conformance/vectors/mutator/python-test-repo.jsonl) pins the load failure on
+the Python test repository.
 
 A TAP `not ok` alone is not enough, because it can be a build or import failure. Mutation test runs keep the last 64 KiB
 of output for this. The core reads only the current command's captured output. Unknown or truncated reports fall back to
@@ -5098,7 +5111,7 @@ as `invalid` ones, have no `syntaxCheck` field.
 | `syntaxCheck.status` | Meaning |
 |---|---|
 | `not-run` | The tests passed or reported a test failure, so the core did not need the check |
-| `pass` | The tests failed without a reported test failure, and the check passed |
+| `pass` | The tests failed without a reported test failure, and the check passed. A load failure then makes the mutant `unviable` |
 | `fail` | The check failed or timed out |
 
 A `fail` also holds `syntaxCheck.reason`. It is the first non-empty output line of the check without colour codes, cut to
@@ -6413,6 +6426,13 @@ Packs are data. The TypeScript and Rust forms live in each pack's `pack.json`:
 - `mutation.styleOnly`, a boolean. `true` skips the pack's style-only mutants (see "Mutation: style-only mutants").
 - `mutation.parallel`, an object that allows workers. Its optional `shared` holds `dir`, `nextTo` and `ownDirs`, each
   a plain name or a list of plain names. See "Mutation: parallel workers".
+- `mutation.env`, a list of `{name, value}` entries. A name has uppercase letters, digits and `_`, and does not start
+  with a digit. A value is on one line. Each mutant test run gets the entries of every built-in pack, after the
+  assignments at the start of its command. Baseline runs and checks do not get them. The Python pack sets
+  `PYTHONDONTWRITEBYTECODE=1`, so that Python writes no bytecode of a mutant to `__pycache__`. Python checks a cached
+  file by the time and size of its source, and a mutant often has the size of the original. The test
+  `only_a_mutant_run_keeps_python_from_writing_bytecode` in
+  [`python_pack.rs`](../crates/adlc-packs/tests/it/python_pack.rs) pins this.
 
 The manifest loader refuses unknown or malformed keys. The mutation code holds no language-specific form.
 
@@ -6630,8 +6650,10 @@ The pinning tests are in [`style_only_tests.rs`](../crates/adlc-packs/src/mutati
 
 A changed line holds code when it holds a token inside a `@code` capture of the pack's `code` query (§11.1). Comments
 and other grammar extras never count. The Rust and TypeScript packs capture statements and tail expressions inside
-function bodies. The Ruby pack captures statements inside method and block bodies. So changes only to comments, blank
-lines, attributes, imports, declarations or signatures hold no code.
+function bodies. The Ruby pack captures statements inside method and block bodies. The Python pack captures statements
+inside function bodies, also methods and `async` functions. So changes only to comments, blank lines, attributes,
+imports, declarations or signatures hold no code. For Python, this includes module docstrings, module constants and class
+bodies.
 
 When changed code lines in mutated files give no mutant at all, mutation passes whether or not the run has a
 failing-test proof. The core asks no question and needs no waiver.
