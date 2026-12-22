@@ -17109,7 +17109,7 @@ run:
 
 | Question id | When |
 | --- | --- |
-| `handover-<step>` | A handover at the open step: after the tries of a cause with no automatic retry, for an immediate cause, after setup refusals, after spent reminders or for a blocker report. When the open step is past the last step, it can be any step of the run |
+| `handover-<step>` | A handover at the open step: after the tries of a cause with no automatic retry, for an immediate cause, after setup refusals, after spent reminders or for a blocker report. When the open step is past the last step, it can be any step of the run. At `build`, after proof files that do not match the approved records, it also offers `revise plan` (§11.2, "Proof files and the inventory") |
 | `not-run-<step>` | A step that could not run, such as review without a provider key. The step is one of `test-first`, `base-proof`, `build`, `static-checks`, `removal-check`, `advisory-check`, `mutation`, `review`, `second-opinion` and `visual-check`. It can also be a step that the signals want and the run's step table does not have (§5), but not `premortem`: the core never asks about it |
 | `advisory-<id>` | An advisory that blocks the run |
 | `measure-<pack>.<practice>` | A measurement of a practice that failed or could not finish (§11.2, "The `measure` step"). Ids hold no `.`, so two practices never share an id |
@@ -28447,8 +28447,11 @@ without the overlay of a measurement, and on the head tree. Each run writes the 
     `id` (at most 160 characters of it) and the rule.
   - A rule of the file, such as the schema, the limits or a repeated `id`, still refuses the whole file.
 - An item **differs** when it is on one side only, or its path or digest differs.
-- Every item that differs is covered: a record has its `id` as `target`, or its `path` as the item's path. Else the run
-  is refused with the item and the fix.
+- Every item that differs is covered. A record has its `id` as `target`, or its `path` as the item's path. Or the
+  item's path is under `files.registries` on the run base or on the head: such an item is free, as a changed registry
+  is. Else the run is refused with the item and the fix.
+- A record can still name an item in a registry. The table below applies to it, so a `create` record still needs the
+  item on the head.
 - Each record that names an item agrees with the table:
 
 | Action | Run base | Head |
@@ -28473,6 +28476,17 @@ its signal is new, is reconciled after its amendment (§5, "A late practice"). T
 measures, so a change after `build` cannot reach the measurement. A refusal says to bring the files in line with the
 records. The plan is approved, so a record cannot change at that point. The builder calls `done` with `reason` when the
 plan must change, and the core asks the owner. The gate does not run this check.
+
+**A plan change at `build`.** When the checks of `build` pass and only the proof files do not match the approved
+records, `handover-build` also offers `revise plan`. This holds for the handover after the tries and for a blocker
+report after such a refusal.
+
+- `revise plan` queues `plan-approval` before the open `build`, and the approval becomes the open step. The steps after
+  `build` stay.
+- The core records the owner's `change` of the plan, as `revise plan` does after a failed measurement. The change
+  request quotes the problems of the refusal as data, never as an instruction. The planner's brief names the change
+  request. The planner changes the records, and the owner approves the plan again.
+- Only the owner chooses it. A leader, a proxy, the away policy and a policy never do (§12, "Leader answers").
 
 The vectors are [`file-reconcile.jsonl`](../conformance/vectors/packs/file-reconcile.jsonl), for each row of the table,
 the file rules and the inventory file. The engine test is `a_build_that_the_approved_records_do_not_cover_is_refused`
@@ -29893,7 +29907,7 @@ acts under the run lock, where it checks the leader rules and the waits again. T
 |---|---|
 | An open planner question `D<n>` at the `questions` step | Answers it |
 | The plan approval `approval-<digest>` at the `plan-approval` step | Approves the plan, or answers `change` |
-| A handover, the mutation pause included | Any option that it offers, such as `retry`, `fix`, `continue`, `accept` or `stop` |
+| A handover, the mutation pause included | Any option that it offers, such as `retry`, `fix`, `continue`, `accept` or `stop`, but `revise plan` |
 | A `not-run-*` question | Any option that it offers. `continue` signs no waiver |
 | A planner question that the agent asked (`askedByAgent`) | Answers it with `answer`, not with its `agent-question` page |
 | A review-like handover (`review-handover`) | Accepts it or restarts the review |
@@ -29914,7 +29928,7 @@ names the leader: the mutation pause's saved answer has `by: leader`, the log's 
 
 Every other wait stays with the owner, and refuses `leader-answer-not-allowed`. These include the hosts and link
 questions, the named issue, the test command, the run's models, the pull request description, `settle-first`,
-`pull-request-merged`, advisories, `change-*` and reopens. Their answers write personal settings, the request,
+`pull-request-merged`, advisories, `change-*`, `revise plan` at a handover and reopens. Their answers write personal settings, the request,
 committed config or run settings, or count as the owner's for the whole run.
 
 These confirmation kinds also refuse `leader-answer-not-allowed`:

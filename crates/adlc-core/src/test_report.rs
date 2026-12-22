@@ -260,6 +260,12 @@ pub(crate) fn decorate_build_handover(
     }
     options.push("retry".to_string());
     bullets.push(format!("- `retry`: {retry_line}"));
+    // Only the proof files do not match the approved records: the owner may change the plan
+    // (contract §11.2, "Proof files and the inventory").
+    if crate::file_reconcile::offers_revise_plan(Some(facts)) {
+        options.push(crate::file_reconcile::REVISE_PLAN.to_string());
+        bullets.push(crate::file_reconcile::REVISE_PLAN_LINE.to_string());
+    }
     options.push("stop".to_string());
     bullets.push(format!(
         "- `stop`: end the run. Commits stay on the branch, and `adlc-next resume --run {}` can resume later.",

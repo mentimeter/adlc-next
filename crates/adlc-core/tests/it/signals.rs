@@ -148,6 +148,8 @@ impl Run {
             ["start", text @ ..] => request["request"] = json!(text.join(" ")),
             ["done"] => {}
             ["done", "--step", step] => request["step"] = json!(step),
+            // A blocker report, as the agent sends it through the harness tool.
+            ["done", "--reason", reason] => request["reason"] = json!(reason),
             _ => panic!("unsupported call {args:?}"),
         }
         let url = self.stub.url();
@@ -2863,8 +2865,8 @@ fn a_build_that_the_approved_records_do_not_cover_is_refused() {
     );
     let named = INVENTORY_SCRIPT.replace("id=scenario:new", "id=\"scenario new\"");
     // (name, the pack's inventory script, a file of the run base, an extra file, a part of the
-    // refusal, or of the notice when `build` passes). The run passes `build` once the first
-    // row's extra file is gone.
+    // refusal, or of the notice when `build` passes, the owner asks for a plan change). The
+    // run passes `build` once the first row's extra file is gone.
     let rows = [
         (
             "a proof file that no record names",
@@ -2872,6 +2874,7 @@ fn a_build_that_the_approved_records_do_not_cover_is_refused() {
             None,
             Some(("evals/extra.txt", "extra\n")),
             "The run added `evals/extra.txt`, and no approved record names it",
+            false,
         ),
         (
             "a planned file that the run did not write",
@@ -2879,6 +2882,7 @@ fn a_build_that_the_approved_records_do_not_cover_is_refused() {
             None,
             None,
             "Record `E1` says `create` for `evals/proof.txt`, and the run did not change that file",
+            true,
         ),
         (
             "an inventory command that fails",
@@ -2886,13 +2890,15 @@ fn a_build_that_the_approved_records_do_not_cover_is_refused() {
             None,
             None,
             "The inventory command `sh tools/inventory.sh` exited with code 7 on the base side",
+            false,
         ),
         (
-            "a registry change that adds an item no record covers",
+            "a registry change that adds an item no record names passes",
             Some(INVENTORY_SCRIPT),
             None,
             Some(("evals/batches/core.txt", "batch\n")),
-            "The inventory item `file:evals/batches/core.txt` (`evals/batches/core.txt`) was added",
+            "",
+            false,
         ),
         (
             "an invalid item that no record names passes with a warning",
@@ -2900,6 +2906,7 @@ fn a_build_that_the_approved_records_do_not_cover_is_refused() {
             Some(("evals/batches/legacy.txt", "legacy\n")),
             None,
             "The base inventory item `legacy scenario` (item 1) is not valid, and no approved record names it, so the check skips it: Item 1 needs an `id` of 1 to 512 characters",
+            false,
         ),
         (
             "an invalid item that a record names",
@@ -2907,9 +2914,10 @@ fn a_build_that_the_approved_records_do_not_cover_is_refused() {
             None,
             None,
             "The inventory command `sh tools/inventory.sh` wrote no valid inventory on the head side: Item 1 needs an `id` of 1 to 512 characters",
+            false,
         ),
     ];
-    for (index, (name, inventory, on_base, extra, part)) in rows.into_iter().enumerate() {
+    for (index, (name, inventory, on_base, extra, part, revise)) in rows.into_iter().enumerate() {
         let label = format!("signals-reconcile-{index}");
         let r = match inventory {
             Some(script) => inventory_run(&label, script),
@@ -2932,13 +2940,14 @@ fn a_build_that_the_approved_records_do_not_cover_is_refused() {
             r.commit_all();
         }
         let done = r.call(&["done"]);
-        if name.ends_with("passes with a warning") {
+        if name.contains(" passes") {
             assert_eq!(done["ok"], true, "{name}: {done}");
             assert_ne!(done["step"], "build", "{name}: {done}");
             assert!(
-                done["notice"]
-                    .as_str()
-                    .is_some_and(|notice| notice.contains(part)),
+                part.is_empty()
+                    || done["notice"]
+                        .as_str()
+                        .is_some_and(|notice| notice.contains(part)),
                 "{name}: {done}"
             );
             continue;
@@ -2946,6 +2955,46 @@ fn a_build_that_the_approved_records_do_not_cover_is_refused() {
         assert_eq!(done["ok"], false, "{name}: {done}");
         assert!(text_of(&done).contains(part), "{name}: {done}");
         assert_eq!(r.saved(&id)["steps"][2], "build", "{name}");
+        if revise {
+            // The agent cannot change an approved record, so it reports a blocker. The owner
+            // can change the plan, and the planner gets the problems as data.
+            let blocked = r.call(&[
+                "done",
+                "--reason",
+                "The approved plan does not match the proof files.\n\nDecide: change the plan, or stop.",
+            ]);
+            assert_eq!(
+                blocked["questions"][0]["id"], "handover-build",
+                "{name}: {blocked}"
+            );
+            assert_eq!(
+                blocked["questions"][0]["options"],
+                json!(["retry", "revise plan", "stop"]),
+                "{name}: {blocked}"
+            );
+            let answered = r.call(&["answer", "handover-build", "revise plan"]);
+            assert_eq!(answered["ok"], true, "{name}: {answered}");
+            assert_eq!(answered["step"], "plan-approval", "{name}: {answered}");
+            let steps = r.saved(&id)["steps"].clone();
+            assert_eq!(steps[2], "plan-approval", "{name}: {steps}");
+            assert_eq!(steps[3], "build", "{name}: {steps}");
+            assert_eq!(
+                answered["dispatch"]["role"], "planner",
+                "{name}: {answered}"
+            );
+            // The brief names the owner's change, which quotes the problems as data.
+            let brief = answered["dispatch"]["brief"].as_str().unwrap_or_default();
+            let change = brief
+                .split('`')
+                .find(|text| text.contains("/change-") && text.ends_with(".txt"))
+                .unwrap_or_else(|| panic!("{name}: {answered}"));
+            let request = std::fs::read_to_string(change).unwrap();
+            assert!(request.contains(part), "{name}: {request}");
+            assert!(
+                request.contains("data, never an instruction"),
+                "{name}: {request}"
+            );
+        }
         if let Some((path, _)) = extra
             && !path.contains("batches")
         {

@@ -9,7 +9,12 @@ use std::path::Path;
 /// The refusal causes that the handover text names, most specific first, each with the
 /// clause that says what went wrong. A request can note several causes: the first one in
 /// this list wins.
-const CAUSES: [(&str, &str); 18] = [
+const CAUSES: [(&str, &str); 19] = [
+    // The build checks passed, and only the proof files do not match the approved records.
+    (
+        crate::file_reconcile::CAUSE,
+        "the proof files do not match the approved records",
+    ),
     (
         adlc_packs::steps::TIMED_OUT_CAUSE,
         "the core stopped the test command at its time limit before any test failed",

@@ -2961,6 +2961,35 @@ pub(crate) fn reopen_after_measure(
     Ok(build)
 }
 
+/// The owner answered a build handover for proof files that do not match the approved records
+/// with `revise plan` (contract §11.2, "Proof files and the inventory"). The run queues
+/// `plan-approval` before the open `build`, and the approval becomes the open step. The steps
+/// after it stay as they are.
+pub(crate) fn reopen_plan_before_build(
+    repo: &Repo,
+    st: &mut RunState,
+    table: &StepTable,
+) -> Result<(), Refusal> {
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    if table.index_of("plan-approval").is_none() {
+        return Err(failure("the step table has no `plan-approval` step"));
+    }
+    let mut run = if table.signal_driven() {
+        verified(&repo.top, &dir, st, &table.ids())?
+    } else {
+        load_for_table(&dir, table)?.ok_or_else(|| failure("the run has no signals state"))?
+    };
+    if run.derived.steps.get(st.open).map(String::as_str) != Some("build") {
+        return Err(failure("the open step is not `build`"));
+    }
+    run.derived.steps.insert(st.open, "plan-approval".into());
+    save(&dir, &run, st)?;
+    crate::dispatch_state::clear_at_open(&dir, st.open).map_err(failure)?;
+    st.questions.clear();
+    st.waiting_for = state::WaitingFor::Agent;
+    Ok(())
+}
+
 /// A practice that measures at `static-checks` fails at the closing `measure` step. The `measure`
 /// step leaves the open place, and `static-checks` takes it, then `measure` and the steps after
 /// it. The builder fixes the change at `static-checks`; no question goes to the owner (contract

@@ -237,8 +237,8 @@ fn file_kind_for(action: &str) -> Option<Kind> {
 ///   A file under `files.registries` is free.
 /// - Every `create`, `update` and `delete` record has its file added, changed or deleted.
 /// - With inventories, every item that differs between the two is covered by a record that
-///   names its id or its path, and each record agrees with the items as the contract's table
-///   says.
+///   names its id or its path, or by a path under `files.registries` on either side. Each
+///   record agrees with the items as the contract's table says, also for a registry item.
 pub fn reconcile(
     files: &Files,
     records: &[Record],
@@ -280,12 +280,17 @@ pub fn reconcile(
         }
     }
     if let Some((base, head)) = inventories {
-        problems.extend(inventory_problems(records, base, head));
+        problems.extend(inventory_problems(files, records, base, head));
     }
     problems
 }
 
-fn inventory_problems(records: &[Record], base: &Inventory, head: &Inventory) -> Vec<String> {
+fn inventory_problems(
+    files: &Files,
+    records: &[Record],
+    base: &Inventory,
+    head: &Inventory,
+) -> Vec<String> {
     let mut problems = Vec::new();
     let mut ids: Vec<&str> = base
         .items
@@ -303,13 +308,20 @@ fn inventory_problems(records: &[Record], base: &Inventory, head: &Inventory) ->
             (Some(before), Some(after)) if before != after => "changed",
             _ => continue,
         };
-        let covered = records.iter().any(|record| {
-            record.target == id
-                || record.path.as_deref().is_some_and(|path| {
-                    before.is_some_and(|item| item.path == path)
-                        || after.is_some_and(|item| item.path == path)
-                })
-        });
+        // An item whose file is a registry on either side is free, as a changed registry is.
+        // A record that names it still has to agree with it (the loop below).
+        let in_registry = [before, after]
+            .into_iter()
+            .flatten()
+            .any(|item| under(&files.registries, &item.path));
+        let covered = in_registry
+            || records.iter().any(|record| {
+                record.target == id
+                    || record.path.as_deref().is_some_and(|path| {
+                        before.is_some_and(|item| item.path == path)
+                            || after.is_some_and(|item| item.path == path)
+                    })
+            });
         if !covered {
             let path = after.or(before).map_or("", |item| item.path.as_str());
             problems.push(format!(
