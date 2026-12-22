@@ -16,8 +16,28 @@ impl Scenario {
     pub fn new(label: &str, required: bool, reason: &str) -> Self {
         Self::with_files(label, required, reason, &[])
     }
+    /// Like `new`, with an adapter that reports `judgeDispatch`, so the judge answers through
+    /// the harness.
+    pub fn judged(label: &str, required: bool, reason: &str) -> Self {
+        Self::build(
+            label,
+            required,
+            reason,
+            &[],
+            json!({"capabilities":{"judgeDispatch":true}}),
+        )
+    }
     /// Like `new`, with extra files or replacements committed in the run's base.
     pub fn with_files(label: &str, required: bool, reason: &str, files: &[(&str, &str)]) -> Self {
+        Self::build(label, required, reason, files, json!({}))
+    }
+    fn build(
+        label: &str,
+        required: bool,
+        reason: &str,
+        files: &[(&str, &str)],
+        mut start: Value,
+    ) -> Self {
         let top = super::scratch_repo(label);
         let source =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/packs/rust/test-repo");
@@ -88,7 +108,8 @@ impl Scenario {
             _target_scratch: target_scratch,
             _top_scratch: top,
         };
-        let reply = scenario.ask("start", json!({"request":"Make zero-weight shipping free"}));
+        start["request"] = json!("Make zero-weight shipping free");
+        let reply = scenario.ask("start", start);
         assert_eq!(reply["step"], "test-first", "{reply}");
         assert_eq!(reply["dispatch"]["role"], "builder");
         scenario.run = reply["run"].as_str().unwrap().into();

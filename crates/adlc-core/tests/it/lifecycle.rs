@@ -539,6 +539,8 @@ fn root_session_title_tracks_waiting_retry_and_stop() {
         answer(&mut model, "retry")["sessionTitle"],
         "stub-one · Export rows"
     );
+    // A report counts after a refused check at the step.
+    model.one(Call::send("done"));
     ask_for_a_design_decision(&mut model);
     assert_eq!(
         answer(&mut model, "stop")["sessionTitle"],

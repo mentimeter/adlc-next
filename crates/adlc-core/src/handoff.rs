@@ -93,7 +93,7 @@ pub(crate) fn fresh_session(obj: &Map<String, Value>) -> Result<bool, Refusal> {
             "bad-request",
             format!("`{ANSWER_FIELD}` must be `{FRESH_SESSION}`."),
             format!(
-                "Pass `{ANSWER_FIELD}` as `{FRESH_SESSION}` when the owner chose a fresh session after a long-chat refusal, or omit it."
+                "Pass `{ANSWER_FIELD}` as `{FRESH_SESSION}` after a long-chat refusal that chose a fresh session, or omit it."
             ),
         )),
     }
@@ -111,9 +111,9 @@ pub(crate) fn save(
     let Some(asked) = crate::long_chat::asked_request(&repo.common_dir, session) else {
         return Err(Refusal::new(
             "bad-request",
-            "adlc-next did not ask about a long chat in this session.",
+            "adlc-next did not choose a fresh session for a long chat in this session.",
             format!(
-                "Call start without `{ANSWER_FIELD}`. Pass it only after a long-chat refusal, when the owner chose a fresh session."
+                "Call start without `{ANSWER_FIELD}`. Pass it only after a long-chat refusal that chose a fresh session."
             ),
         ));
     };

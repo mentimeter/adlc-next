@@ -181,7 +181,8 @@ fn builder_handover_refusal_tells_the_builder_to_return_to_the_main_agent() {
         "{main}"
     );
 
-    // A blocker report never runs the check or advances the step. The core asks the owner;
+    // After a refused check, a blocker report never runs the check or advances the step. The
+    // core asks the owner;
     // a builder subagent returns to the holder instead of presenting the question itself.
     for (case, child, build, policy) in [
         ("holder", false, false, false),
@@ -231,6 +232,11 @@ fn builder_handover_refusal_tells_the_builder_to_return_to_the_main_agent() {
             "builder-scenario"
         };
         let step = if build { "build" } else { "test-first" };
+        // A report counts only after a refused check at the step. Without one, the core runs
+        // the step's checks (contract §7.2, "Refusals").
+        let refused = support::handle(&engine, &json!({"session":session, "op":"done"}));
+        assert!(refused["refusal"].is_object(), "{case}: {refused}");
+        let _ = std::fs::remove_file(s.top.join("check-ran"));
         let secret = format!("{}{}{}", "gh", "p_", "Z".repeat(36));
         for extra in [
             json!({"reason":" "}),
@@ -1257,4 +1263,89 @@ fn build_attempts_other_checks_when_a_program_is_missing() {
         "a missing program must not stop the remaining checks"
     );
     assert!(s.state().join("output/build/test.log").exists());
+}
+
+/// A blocker report at a step where no check refused says nothing blocks the step. The core
+/// runs the step's checks as for `done` without `reason`, advances when they pass, and asks the
+/// owner nothing (contract §7.2, "Refusals").
+#[test]
+fn a_report_with_no_refusal_at_the_step_runs_the_checks() {
+    let mut s = Scenario::new("blocker-report-checked", false, "Synthetic metadata change");
+    let reply = s.ask(
+        "done",
+        json!({"reason":"Nothing stopped the run; the change and its checks are complete.\n\nDecide: No owner decision is needed."}),
+    );
+    assert!(
+        reply["questions"].as_array().is_none_or(Vec::is_empty),
+        "{reply}"
+    );
+    assert_ne!(reply["step"], "test-first", "{reply}");
+    assert_ne!(reply["waitingFor"], "owner", "{reply}");
+    let log = std::fs::read_to_string(s.state().join("log.jsonl")).unwrap();
+    assert!(
+        log.lines().any(|line| {
+            let event: Value = serde_json::from_str(line).unwrap();
+            event["event"] == "blocker-report" && event["outcome"] == "checked"
+        }),
+        "{log}"
+    );
+}
+
+/// With a judge route, the judge sorts a blocker report after a refused check before any owner
+/// question (contract §7.2, "Refusals"). `agent-fix` gives the work back to the agent,
+/// `owner-needed` asks the owner, and `complete` or no usable answer runs the step's checks.
+#[test]
+fn the_judge_sorts_a_blocker_report_before_the_owner_sees_it() {
+    let report = "The test command cannot reach the package registry.\n\nDecide: give the run a registry token, or stop.";
+    let verdict =
+        |verdict: &str| json!({"verdict":verdict,"reason":"Synthetic reason."}).to_string();
+    for (row, reply, outcome) in [
+        ("agent-fix", verdict("agent-fix"), Some("agent-fix")),
+        ("owner-needed", verdict("owner-needed"), None),
+        ("complete", verdict("complete"), Some("complete")),
+        ("no answer", String::new(), Some("no-verdict")),
+        ("bad answer", "retry".to_owned(), Some("no-verdict")),
+    ] {
+        let mut s = Scenario::judged("blocker-judge", true, "Synthetic behaviour change");
+        let refused = s.done();
+        assert_eq!(refused["ok"], false, "{row}: {refused}");
+        let dispatch = s.ask("done", json!({"reason":report}));
+        assert_eq!(
+            dispatch["refusal"]["code"], "judge-dispatch",
+            "{row}: {dispatch}"
+        );
+        let brief = dispatch["refusal"]["dispatch"]["brief"].as_str().unwrap();
+        let path = brief
+            .split_once("Read the file ")
+            .and_then(|(_, rest)| rest.split_once(" and follow it."))
+            .map(|(path, _)| std::path::PathBuf::from(path))
+            .unwrap();
+        let id = path.file_stem().unwrap().to_string_lossy().into_owned();
+        let sorted = s.ask("done", json!({"reason":report,"judgeReplies":{id:reply}}));
+        let asked = sorted["questions"]
+            .as_array()
+            .is_some_and(|questions| !questions.is_empty());
+        assert_eq!(asked, outcome.is_none(), "{row}: {sorted}");
+        match outcome {
+            Some("agent-fix") => {
+                assert_eq!(
+                    sorted["refusal"]["code"], "blocker-agent-fix",
+                    "{row}: {sorted}"
+                )
+            }
+            // The step's own check runs, and it still finds no test.
+            Some(_) => assert_eq!(
+                sorted["refusal"]["code"], refused["refusal"]["code"],
+                "{row}: {sorted}"
+            ),
+            None => {}
+        }
+        let log = std::fs::read_to_string(s.state().join("log.jsonl")).unwrap();
+        let logged = log.lines().any(|line| {
+            let event: Value = serde_json::from_str(line).unwrap();
+            event["event"] == "blocker-report"
+                && Some(event["outcome"].as_str().unwrap()) == outcome
+        });
+        assert_eq!(logged, outcome.is_some(), "{row}: {log}");
+    }
 }

@@ -757,7 +757,7 @@ pub fn signals_fixture() -> StepTable {
 pub(crate) fn minimal_step() -> Step {
     Step {
         id: "minimal",
-        instruction: "Make the requested change. Commit it with `git add <paths>` and `git commit -m \"<message>\"` from the repository root, then call done. Write each commit subject as `type(scope): summary`. If the repository has git hooks in a hooks folder, put `-c core.hooksPath=/dev/null` after `git`. New signals in the diff add steps.",
+        instruction: "Make the requested change. Commit it with `git add <paths>` and `git commit -m \"<message>\"` from the repository root, then call done without `reason`. adlc-next runs the checks after done, so you need not run them first. Call done with `reason` only when the owner must run a command or make a decision. Write each commit subject as `type(scope): summary`. If the repository has git hooks in a hooks folder, put `-c core.hooksPath=/dev/null` after `git`. New signals in the diff add steps.",
         may_write: &["**"],
         why: "A change with no signal takes the minimal path.",
         check: crate::signals::minimal,

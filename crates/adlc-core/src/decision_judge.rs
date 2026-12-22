@@ -1,0 +1,114 @@
+//! The judge's choices that replace an owner question: the long chat at `start` and the
+//! blocker report at `done` (contract §7.2, "A long chat at `start`" and "Refusals").
+//!
+//! The core writes the question as a packet, and the harness judge returns one JSON object
+//! with a `verdict` and a `reason`. The core checks the reply itself. A reply that is not one
+//! such object counts as no answer, and the caller takes its fallback.
+
+use serde_json::Value;
+
+/// The verdicts for a blocker report, in the order of [`blocker_packet`].
+pub(crate) const BLOCKER_VERDICTS: &[&str] = &["complete", "agent-fix", "owner-needed"];
+
+/// The verdicts for a long chat, in the order of [`long_chat_packet`].
+pub(crate) const LONG_CHAT_VERDICTS: &[&str] = &["fresh", "here"];
+
+/// The longest reason that the core keeps from a reply, in characters.
+const REASON_LIMIT: usize = 500;
+
+/// One checked reply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Verdict {
+    pub(crate) verdict: &'static str,
+    pub(crate) reason: String,
+}
+
+/// The verdict of `reply` when it is one JSON object with a `verdict` from `allowed` and a
+/// nonempty `reason`. A code fence around the object is allowed. Every other reply is `None`.
+pub(crate) fn parse(reply: &str, allowed: &[&'static str]) -> Option<Verdict> {
+    let text = reply.trim();
+    let text = text
+        .strip_prefix("```json")
+        .or_else(|| text.strip_prefix("```"))
+        .and_then(|rest| rest.trim_end().strip_suffix("```"))
+        .unwrap_or(text)
+        .trim();
+    let value: Value = serde_json::from_str(text).ok()?;
+    let object = value.as_object()?;
+    if object.keys().any(|key| key != "verdict" && key != "reason") {
+        return None;
+    }
+    let verdict = object.get("verdict")?.as_str()?;
+    let verdict = *allowed.iter().find(|allowed| **allowed == verdict)?;
+    let reason = object.get("reason")?.as_str()?.trim();
+    if reason.is_empty() || reason.chars().any(|c| c.is_control() && c != '\n') {
+        return None;
+    }
+    Some(Verdict {
+        verdict,
+        reason: reason.chars().take(REASON_LIMIT).collect(),
+    })
+}
+
+/// The packet that asks whether a blocker report at `step` needs the owner. `refusal` is the
+/// saved refusal of the step, and `report` is the agent's report.
+pub(crate) fn blocker_packet(step: &str, refusal: Option<&str>, report: &str) -> String {
+    let refusal = refusal.unwrap_or("(none)");
+    format!(
+        "You sort a blocker report for adlc-next. The agent at step `{step}` stopped and wrote the report below. \
+         Decide who acts next. Do not run commands and do not change files.\n\n\
+         Return only one JSON object: {{\"verdict\": \"...\", \"reason\": \"...\"}}. The reason is one or two plain sentences.\n\n\
+         Verdicts:\n\
+         - `complete`: the report says that the work of the step is done, or nothing blocks it. The core then runs the step's checks.\n\
+         - `agent-fix`: the agent can remove the blocker itself, for example by changing code, a test, a check command or a file in the repository. The core then gives the work back to the agent with your reason.\n\
+         - `owner-needed`: only the owner can act. The report needs a decision that changes the approved plan, or the owner's authority: signing, credentials, network routes, accounts or tracked configuration outside the change. The core then asks the owner.\n\n\
+         Choose `owner-needed` only when the report names such a decision or authority. A `Decide:` line that asks for nothing is not a decision.\n\n\
+         The last refusal at the step:\n\n<<<refusal\n{refusal}\nrefusal>>>\n\n\
+         The report:\n\n<<<report\n{report}\nreport>>>\n"
+    )
+}
+
+/// The packet that asks whether a run in a long chat starts in a fresh session.
+pub(crate) fn long_chat_packet(tokens: u64, request: Option<&str>, has_context: bool) -> String {
+    let request = request.unwrap_or("(no request: check the branch's commits)");
+    let context = if has_context {
+        "The agent passed context from this chat."
+    } else {
+        "The agent passed no context from this chat."
+    };
+    format!(
+        "You choose where an adlc-next run starts. The chat already holds about {tokens} tokens, and each later call of the run rereads them. \
+         The harness can open a fresh session and send it the request without the owner. Do not run commands and do not change files.\n\n\
+         Return only one JSON object: {{\"verdict\": \"...\", \"reason\": \"...\"}}. The reason is one or two plain sentences.\n\n\
+         Verdicts:\n\
+         - `fresh`: start in a fresh session. The agent writes a short summary of what this chat agreed, and the fresh session starts from the request and that summary.\n\
+         - `here`: start in this chat. Choose it when the run needs details of this chat that a short summary cannot carry.\n\n\
+         {context}\n\n\
+         The request:\n\n<<<request\n{request}\nrequest>>>\n"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::Value;
+
+    /// The decision-judge vectors (contract §7.2, "Refusals" and "A long chat at `start`").
+    #[test]
+    fn decision_judge_vectors() {
+        let text = include_str!("../../../conformance/vectors/run-state/decision-judge.jsonl");
+        for line in text.lines() {
+            let v: Value = serde_json::from_str(line).unwrap();
+            let id = v["id"].as_str().unwrap();
+            let allowed = match v["question"].as_str().unwrap() {
+                "blocker" => super::BLOCKER_VERDICTS,
+                _ => super::LONG_CHAT_VERDICTS,
+            };
+            let parsed = super::parse(v["reply"].as_str().unwrap(), allowed);
+            assert_eq!(
+                parsed.as_ref().map(|parsed| parsed.verdict),
+                v["expect"]["verdict"].as_str(),
+                "{id}: {parsed:?}"
+            );
+        }
+    }
+}

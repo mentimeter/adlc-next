@@ -714,6 +714,27 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "run-state/decision-judge.jsonl",
+        id_prefix: "decision-judge.",
+        fields: &[
+            // The question that the judge answers instead of the owner.
+            req("question", Ty::OneOf(&["blocker", "long-chat"])),
+            // The judge's reply text, word for word.
+            req("reply", Ty::Str),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    // The verdict that the core reads, or `null` for no answer.
+                    req("verdict", Ty::NonEmptyStrOrNull),
+                ],
+                "expect",
+            )
+        },
+    },
+    Spec {
         file: "run-state/blocker-report.jsonl",
         id_prefix: "blocker-report.",
         fields: &[
@@ -4847,7 +4868,12 @@ pub const SPECS: &[Spec] = &[
     Spec {
         file: "adapter/serve.jsonl",
         id_prefix: "serve.",
-        fields: &[req("exchange", Ty::List), opt("providerFixture", Ty::Bool)],
+        fields: &[
+            req("exchange", Ty::List),
+            opt("providerFixture", Ty::Bool),
+            // The core runs under OpenChamber, which opens a fresh session without the owner.
+            opt("openChamber", Ty::Bool),
+        ],
         check: check_serve,
     },
     Spec {
@@ -5965,10 +5991,16 @@ fn check_serve(v: &Value) -> Result<(), String> {
             &[
                 opt("send", Ty::Obj),
                 opt("raw", Ty::Str),
+                // The harness judge's reply text to a `judge-dispatch` refusal of this send. The
+                // runner repeats the send with the reply, and `expect` checks the repeat.
+                opt("judgeReply", Ty::Str),
                 req("expect", Ty::Obj),
             ],
             &what,
         )?;
+        if step.get("judgeReply").is_some() && step.get("send").is_none() {
+            return Err(format!("{what}.judgeReply needs send"));
+        }
         match (step.get("send"), step.get("raw")) {
             (Some(send), None) => {
                 let Some(object) = send.as_object() else {

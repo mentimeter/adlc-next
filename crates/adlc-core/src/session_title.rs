@@ -34,6 +34,10 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ("*", FOOTER_SUMMARY, "Shorten findings"),
     // The judge of which changed files a practice measurement needs.
     ("*", MEASURE_FILES, "Pick files"),
+    // The judge that sorts a blocker report before any owner question.
+    ("*", BLOCKER_JUDGE, "Sort blocker"),
+    // The judge of whether a run in a long chat starts in a fresh session.
+    ("*", LONG_CHAT_JUDGE, "Choose session"),
     ("*", "approver", "Approve for you"),
     ("*", "eval-owner", "Eval answer"),
 ];
@@ -55,6 +59,14 @@ pub(crate) const FOOTER_SUMMARY: &str = "footer-summary";
 /// The title key of the judge that picks the changed files a practice measurement needs. Its
 /// dispatch role is `judge`.
 pub(crate) const MEASURE_FILES: &str = "measure-files";
+
+/// The title key of the judge that sorts a blocker report (§7.2, "Refusals"). Its dispatch
+/// role is `judge`.
+pub(crate) const BLOCKER_JUDGE: &str = "blocker-judge";
+
+/// The title key of the judge of a long chat at `start` (§7.2, "A long chat at `start`"). Its
+/// dispatch role is `judge`.
+pub(crate) const LONG_CHAT_JUDGE: &str = "long-chat-judge";
 
 /// The phase of every reviewer dispatch, also of a pre-review that starts at `mutation`.
 const REVIEW_PHASE: &str = "P5 Review";
@@ -831,6 +843,8 @@ mod tests {
                 "P4 Build · Pick tests (try 2)",
             ),
             ("measure", MEASURE_FILES, none, "P5 Review · Pick files"),
+            ("build", BLOCKER_JUDGE, none, "P4 Build · Sort blocker"),
+            ("plan", LONG_CHAT_JUDGE, none, "P1 Plan · Choose session"),
             (
                 "plan-approval",
                 "judge",

@@ -770,6 +770,7 @@ impl Engine {
         }
         // A new run in a long chat pays for the chat on every call (contract §7.2, "A long chat
         // at `start`"). An answer that resumes start was already asked in this chat.
+        let mut long_chat_here = None;
         if self.eval.is_none() && approved_work.is_none() {
             if crate::handoff::fresh_session(obj)? {
                 return crate::handoff::save(
@@ -780,11 +781,16 @@ impl Engine {
                     obj,
                 );
             }
-            crate::long_chat::check(
+            long_chat_here = crate::long_chat::check(
                 &repo.common_dir,
                 session,
                 obj.get(crate::long_chat::FIELD),
                 request.as_deref(),
+                context
+                    .as_deref()
+                    .is_some_and(|context| !context.trim().is_empty()),
+                harness_judge.as_ref(),
+                crate::worktree::Host::detect() == crate::worktree::Host::OpenChamber,
             )?;
         }
         // Eval runs skip issue reads, so they never compare the issue's repository.
@@ -1478,6 +1484,9 @@ impl Engine {
                 let step = crate::state::step_id(&dir, st.open).unwrap_or_else(|| "start".into());
                 let (set, unmatched) =
                     crate::run_models::place(&named_models, &harness_models, &step);
+                if let Some(here) = long_chat_here.take() {
+                    let _ = crate::state::append_log(&dir, &here.event());
+                }
                 for reason in models.unread.iter().chain(&unmatched) {
                     let _ = crate::state::append_log(
                         &dir,
