@@ -11035,7 +11035,7 @@ Each row has these fields:
 | `wallMs`, `ownerWaitMs`, `coreMs` | The sums, in milliseconds. `null` for a model |
 | `timeComplete` | False when a sum holds an unknown value. `null` for a model |
 | `refusals` | The refusals, summed over all causes. `null` for a model |
-| `inputTokens`, `outputTokens` | The sums, as the block of the description counts them |
+| `inputTokens`, `outputTokens` | Input includes input, cache-read and cache-write tokens. Output includes output and reasoning tokens. |
 | `tokensComplete` | False when an entry has an unknown count |
 | `costUsd`, `costComplete` | The sum of the known costs, and whether every cost is known |
 
@@ -11043,9 +11043,9 @@ Each row has these fields:
   `totals` and `reviewRaises` (see "Review raises"). `reviewRaises` reads the newest record of each run, with or
   without `stats`.
 - The text form is a table with the columns `runs`, `rounds`, `wall`, `owner_wait`, `core`, `refused`, `tokens_in`,
-  `tokens_out` and `cost_usd`. A `+` marks a sum that has an unknown part. The review raises lines come next, and the
-  last line gives `runs` and `records`. Without a record that holds `stats`, it prints `no record has stats` and the
-  review raises lines.
+  `tokens_out` and `cost_usd`. A token count is a plain number below 1000, then `12.5k` or `2.7M`. A `+` marks a sum
+  that has an unknown part. The review raises lines come next, and the last line gives `runs` and `records`. Without a
+  record that holds `stats`, it prints `no record has stats` and the review raises lines.
 
 `totals` sums the parts of the sections beside `steps` (§7.2, "Run stats") over the same runs. `--by` does not change
 it. A part that no section holds has `runs: 0`.
