@@ -497,7 +497,7 @@ test("a long done shows the running check in the title, and its reply restores t
     assert.equal(done.result.ok, true);
     const titles = (await fake.drive({ kind: "session-updates" })).map(update => update.title);
     assert.ok(titles.length >= 2, JSON.stringify(titles));
-    assert.equal(titles[0], "#123 · P4 Build · Mutation 4/14 · Mutant");
+    assert.equal(titles[0], "#123 · P4 Build · Mutation 4/14");
     assert.equal(titles.at(-1), "#123 · P4 Build");
     assert.ok(titles.every(title => !title.includes("⏳")), JSON.stringify(titles));
   }, { checkTitlePoll: { after: 200, every: 300 } });
@@ -552,7 +552,7 @@ test("a stop that ends a running done restarts the core, keeps the armed wakes, 
 test("check polls reject another run, call, session or an unqualified snapshot", async t => {
   const run = "T-01J0000000000000000000000B";
   for (const row of [
-    { name: "explicit run", mode: "slow-done-titles", run, expected: ["#123 · P4 Build · Mutation 4/14 · Mutant", "#123 · P4 Build"] },
+    { name: "explicit run", mode: "slow-done-titles", run, expected: ["#123 · P4 Build · Mutation 4/14", "#123 · P4 Build"] },
     { name: "wrong explicit run", mode: "slow-done-titles-wrong-run", run, expected: ["#123 · P4 Build"] },
     { name: "implicit other run", mode: "slow-done-titles-implicit-other-run", expected: ["#123 · P4 Build"] },
     { name: "different call on the same run", mode: "slow-done-titles-wrong-call", expected: ["#123 · P4 Build"] },

@@ -13160,13 +13160,17 @@ When OpenChamber runs the core (`OPENCHAMBER_RUNTIME` is set), the instruction o
 of `mutants.leftMs` in whole minutes, rounded up, from 1 to 1440, else 5. The agent then ends its turn and does not
 poll. The guard allows the wait in every step (§8, "Harness read tools").
 
-The `sessionTitle` of such a `status` names the step and the known command kind after the phase, such as
-`#242 · P4 Build · Mutation 4/14 · Mutant · 1h 05m · Export rows`. When the step name repeats the phase name, the
-title names it once: `#242 · P4 Build · Test · Export rows`. It includes mutant counts when available. For Cargo
-test targets it can also show the finished count out of the started count. From the first full minute of `elapsedMs`,
-the check is followed by that time in whole minutes, such as `3m` or `4h 12m`. It never puts command text or target
-names in the title. It has no `⏳`: that mark is only for a wait for a person. The test
-`check_labels_name_the_running_check_its_mutant_progress_and_its_time` in
+The `sessionTitle` of such a `status` is `[<issue> · ]<phase>[ · <progress>]`, such as
+`#242 · P4 Build · Mutation 4/14` or `P3 Test · 2/3 targets finished`. It has no label, no step name, no command kind
+and no elapsed time.
+
+- The progress is the mutant count at `mutation`, then the finished count out of the started count of Cargo test
+  targets. A check without progress shows only the phase.
+- A feedback round follows the progress, as in other titles.
+- It never puts command text or target names in the title.
+- It has no `⏳`: that mark is only for a wait for a person. A run that waits for a person keeps its waiting title.
+
+The test `check_labels_name_only_the_progress_of_the_running_check` in
 [session_title.rs](../crates/adlc-core/src/session_title.rs) pins these words.
 
 The OpenCode adapter gives each `done` a new UUID in `checkCallId`. The core puts a valid UUID in the running marker
@@ -30390,6 +30394,7 @@ issue goes first and the rest of the label goes last. While the run is open, the
 | Waiting for team review | `⏳ #123 · P1 Plan · Waiting for team review · Scoped review reruns` |
 | Waiting for an engineer | `⏳ #123 · P1 Plan · Waiting for an engineer · Scoped review reruns` |
 | Opening the pull request | `#123 · P5 Review · Opening the PR · Scoped review reruns` |
+| A `done` check runs | `#123 · P4 Build · 1/2 targets finished`, without the label (§7.2, "`status`: a running check") |
 | A feedback round | `#123 · P4 Build · Round 2 · Scoped review reruns`. The first pass counts as round 1. |
 | A step without a phase | The step ID as the state, such as `#123 · stub-one · Scoped review reruns` |
 | Pull request completed | `#123 · ✓ PR #470 · Scoped review reruns`, or `#123 · ⚠ PR #470 not certified · …` |
