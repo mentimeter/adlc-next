@@ -21,6 +21,7 @@ fn write(top: &Path, path: &str, text: &str) {
 
 fn measure(rules: Value, timeout_seconds: u64, paths: &[&str]) -> Measure {
     Measure {
+        at: adlc_packs::external::At::AfterReview,
         command: "sh tools/measure.sh".into(),
         rules: Rules::parse(&rules).unwrap(),
         targets: vec![TargetEntry {
@@ -156,4 +157,55 @@ fn a_change_that_matches_no_target_passes_before_any_command_runs() {
         "a change with no target must not run a command: {ran:?}"
     );
     assert_eq!(measure_run::NOTHING_TO_MEASURE, "nothing to measure");
+}
+
+#[test]
+fn files_target_gives_each_changed_path_that_the_change_keeps() {
+    let top = support::scratch("measure-files-target");
+    for path in ["src/kept.ts", "src/gone.ts", "src/same.ts", "docs/a.md"] {
+        write(&top, path, "one\n");
+    }
+    support::commit(&top);
+    let base = support::git(&top, &["rev-parse", "HEAD"]);
+    write(&top, "src/kept.ts", "two\n");
+    write(&top, "src/new.ts", "new\n");
+    write(&top, "docs/a.md", "two\n");
+    std::fs::remove_file(top.join("src/gone.ts")).unwrap();
+    support::commit(&top);
+    let head = support::git(&top, &["rev-parse", "HEAD"]);
+    let changed = measure_run::changes_between(&top, &base, &head).unwrap();
+    assert_eq!(
+        changed.paths,
+        ["docs/a.md", "src/gone.ts", "src/kept.ts", "src/new.ts"]
+    );
+    assert_eq!(changed.deleted, BTreeSet::from(["src/gone.ts".to_owned()]));
+    let mut rules = measure(
+        json!({"groupBy": ["k"], "thresholds": {"existing": {"maxDropPoints": 5}}}),
+        60,
+        &["src/**"],
+    );
+    // (the run entries of `src/**`, the targets)
+    let rows: &[(&[&str], &[&str])] = &[
+        (&["{files}"], &["src/kept.ts", "src/new.ts"]),
+        (
+            &["{files}", "area:a"],
+            &["area:a", "src/kept.ts", "src/new.ts"],
+        ),
+        (&["area:a"], &["area:a"]),
+    ];
+    for (run, targets) in rows {
+        rules.targets[0].run = run.iter().map(|item| (*item).to_owned()).collect();
+        let got = measure_run::run_targets(&rules, &changed, &BTreeSet::new(), &BTreeSet::new());
+        assert_eq!(&got, targets, "{run:?}");
+    }
+    // A change that only deletes a matched file adds no `{files}` target.
+    rules.targets[0].run = vec!["{files}".into()];
+    let only_deleted = measure_run::Changes {
+        paths: vec!["src/gone.ts".into()],
+        deleted: BTreeSet::from(["src/gone.ts".to_owned()]),
+    };
+    assert!(
+        measure_run::run_targets(&rules, &only_deleted, &BTreeSet::new(), &BTreeSet::new())
+            .is_empty()
+    );
 }

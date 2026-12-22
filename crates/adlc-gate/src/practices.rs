@@ -455,7 +455,7 @@ fn recheck(
             "the record names a base or a tree that is not an object id".into(),
         ));
     }
-    let changed = adlc_packs::measure_run::changed_between(top, base, tree).map_err(|error| {
+    let changed = adlc_packs::measure_run::changes_between(top, base, tree).map_err(|error| {
         Coverage::Unreadable(format!(
             "cannot compare the record's base and tree: {}",
             error.message

@@ -1366,6 +1366,24 @@ printf '{"schema":"adlc.measurement/1","observations":[{"target":"area:a","label
 /// files at `build`, and call `done` until the run reaches the `measure` step. Returns the run
 /// id.
 fn run_to_measure(r: &Run, head_product: &str) -> String {
+    let (id, done) = start_measure_run(r);
+    let at_build = || write_head(r, head_product);
+    let done = advance_to_measure(r, &id, done, &at_build);
+    assert_eq!(done["step"], "measure", "{done}");
+    id
+}
+
+/// The change that the measure runs build: the product, a new proof file and a deleted one.
+fn write_head(r: &Run, head_product: &str) {
+    std::fs::write(r.repo.join("docs/product.txt"), head_product).unwrap();
+    std::fs::write(r.repo.join("evals/proof.txt"), "new proof\n").unwrap();
+    let _ = std::fs::remove_file(r.repo.join("evals/old.txt"));
+    r.commit_all();
+}
+
+/// Start a run on the measure pack, plan and approve it up to the first `done` after the plan.
+/// Returns the run id and the packet of that `done`.
+fn start_measure_run(r: &Run) -> (String, Value) {
     let p = r.call(&["start", "Edit docs/product.txt"]);
     assert_eq!(p["step"], "plan", "{p}");
     let id = p["run"].as_str().unwrap().to_owned();
@@ -1388,15 +1406,7 @@ fn run_to_measure(r: &Run, head_product: &str) -> String {
     std::fs::write(r.repo.join(format!(".adlc/changes/{folder}/spec.md")), spec).unwrap();
     r.commit_all();
     let done = r.call(&["done"]);
-    let at_build = || {
-        std::fs::write(r.repo.join("docs/product.txt"), head_product).unwrap();
-        std::fs::write(r.repo.join("evals/proof.txt"), "new proof\n").unwrap();
-        std::fs::remove_file(r.repo.join("evals/old.txt")).unwrap();
-        r.commit_all();
-    };
-    let done = advance_to_measure(r, &id, done, &at_build);
-    assert_eq!(done["step"], "measure", "{done}");
-    id
+    (id, done)
 }
 
 /// Call `done` from the packet `done` until the run is at `measure`: approve the plan, run
@@ -1757,6 +1767,204 @@ fn a_run_that_measured_and_finished_is_covered_at_the_gate() {
         report.text
     );
     assert_eq!(report.verdict, adlc_gate::Verdict::Pass, "{}", report.text);
+}
+
+/// A measurement for each target that `ADLC_MEASURE_TARGETS` lists, one observation each. A target
+/// passes when `$CONDITION` succeeds for it (`$t` is the target). A failure carries one finding.
+const STATIC_SCRIPT: &str = r#"out='{"schema":"adlc.measurement/1","observations":['
+sep=''
+while read -r t; do
+  if CONDITION; then
+    obs="\"passed\":1,\"failed\":0"
+  else
+    obs="\"passed\":0,\"failed\":1,\"findings\":[{\"path\":\"$t\",\"line\":1,\"rule\":\"needs-proof\",\"message\":\"nothing proves $t\"}]"
+  fi
+  out="$out$sep{\"target\":\"$t\",\"labels\":{\"k\":\"v\"},$obs,\"skipped\":0,\"errored\":0}"
+  sep=,
+done < "$ADLC_MEASURE_TARGETS"
+printf '%s]}' "$out" > "$ADLC_MEASURE_OUT"
+"#;
+
+/// The measure pack with `measure.at` `static-checks`, one `{files}` target for each changed file
+/// under `docs/`, and the rules that `thresholds` and `base` give.
+fn commit_static_pack(r: &Run, condition: &str, base_product: &str, thresholds: &str, base: &str) {
+    commit_measure_pack(
+        r,
+        &STATIC_SCRIPT.replace("CONDITION", condition),
+        base_product,
+    );
+    let pack = r.repo.join("tools/sample-pack/pack.json");
+    let text = std::fs::read_to_string(&pack)
+        .unwrap()
+        .replace(r#""run": ["area:a"]"#, r#""run": ["{files}"]"#)
+        .replace(
+            r#""thresholds": {"existing": {"maxDropPoints": 5}},"#,
+            &format!(r#""thresholds": {thresholds}, "base": "{base}", "at": "static-checks","#),
+        );
+    std::fs::write(&pack, text).unwrap();
+    r.commit_all();
+}
+
+#[test]
+fn a_practice_measures_at_static_checks_per_changed_file_and_the_builder_gets_the_findings() {
+    if signing_fixture::isolated(
+        "signals::a_practice_measures_at_static_checks_per_changed_file_and_the_builder_gets_the_findings",
+    ) {
+        return;
+    }
+    // (name, condition, thresholds, base mode, base product, head product, a fix that makes it pass)
+    let new_problems = r#"{"existing": {"maxNewFailed": 0}}"#;
+    let head_only = r#"{"head": {"minPassRate": 100}}"#;
+    let rows: &[(&str, &str, &str, &str, &str, &str)] = &[
+        // A finding that the head adds refuses; the fix removes it.
+        (
+            "new-finding",
+            r#"grep -q good "$t""#,
+            new_problems,
+            "overlay",
+            "good\n",
+            "bad\n",
+        ),
+        // A finding that the base had is not new, so it passes at once.
+        (
+            "old-finding",
+            r#"grep -q good "$t""#,
+            new_problems,
+            "overlay",
+            "bad\n",
+            "bad\n",
+        ),
+        // A changed file without its proof refuses and names the file.
+        (
+            "missing-story",
+            r#"test -f "stories/$(basename "$t").story""#,
+            head_only,
+            "none",
+            "x\n",
+            "y\n",
+        ),
+    ];
+    for (name, condition, thresholds, base, base_product, head_product) in rows {
+        let at_start = json!({"verdicts": [
+            {"signal": "behavior-change", "verdict": "none", "reason": "docs"},
+            {"signal": "unclear-request", "verdict": "none", "reason": "clear"}
+        ]});
+        let at_done = json!({"verdicts": [
+            {"signal": "behavior-change", "verdict": "none", "reason": "docs"}
+        ]});
+        let mut r = Run::with_judge(&format!("signals-static-{name}"), at_start.clone());
+        r.judge = std::cell::RefCell::new(HarnessJudge::answering([at_start, at_done]));
+        r.table = "builtin";
+        commit_static_pack(&r, condition, base_product, thresholds, base);
+        let (id, mut done) = start_measure_run(&r);
+        let mut refused = None;
+        for _ in 0..16 {
+            match done["step"].as_str() {
+                Some("plan-approval") => support::signing::approve_signal_plan(&r.repo, &id),
+                Some("build") => write_head(&r, head_product),
+                _ => {}
+            }
+            if done["ok"] == false && done["refusal"]["code"] == "static-checks" {
+                refused = Some(done.clone());
+                break;
+            }
+            if matches!(done["step"].as_str(), Some("review" | "measure")) {
+                break;
+            }
+            assert_eq!(done["ok"], true, "{name}: {done}");
+            done = r.call(&["done"]);
+        }
+        if *name == "old-finding" {
+            assert!(refused.is_none(), "{name}: {refused:?}");
+            assert_eq!(measure_statements(&r, &id).len(), 1, "{name}");
+            continue;
+        }
+        let refused = refused.unwrap_or_else(|| panic!("{name}: no refusal; {done}"));
+        let text = refused.to_string();
+        assert!(text.contains("did not pass"), "{name}: {text}");
+        assert!(text.contains("docs/product.txt"), "{name}: {text}");
+        assert!(
+            text.contains("nothing proves docs/product.txt"),
+            "{name}: {text}"
+        );
+        assert_eq!(
+            measure_statements(&r, &id).len(),
+            0,
+            "{name}: no statement for a failure"
+        );
+        // The builder fixes the change and the step passes with one signed statement.
+        match *name {
+            "new-finding" => write_head(&r, "good\n"),
+            _ => {
+                std::fs::create_dir_all(r.repo.join("stories")).unwrap();
+                std::fs::write(r.repo.join("stories/product.txt.story"), "story\n").unwrap();
+                r.commit_all();
+            }
+        }
+        let fixed = r.call(&["done"]);
+        assert_ne!(fixed["step"], "static-checks", "{name}: {fixed}");
+        let statements = measure_statements(&r, &id);
+        assert_eq!(statements.len(), 1, "{name}: {fixed}");
+        assert_eq!(statements[0]["predicate"]["result"], "pass", "{name}");
+        // Review changed the tree, so the closing `measure` step measures again and signs a second
+        // statement for the final tree. It does not ask the owner.
+        let mut at = fixed;
+        for _ in 0..8 {
+            if at["step"] == "measure" {
+                break;
+            }
+            if at["step"] == "review" {
+                for path in at["mayWrite"].as_array().into_iter().flatten() {
+                    let path = path.as_str().unwrap();
+                    if path.contains("review-r") {
+                        std::fs::write(r.repo.join(path), r#"{"findings":[],"complete":true}"#)
+                            .unwrap();
+                    }
+                }
+                r.commit_all();
+            }
+            assert_eq!(at["ok"], true, "{name}: {at}");
+            at = r.call(&["done"]);
+        }
+        assert_eq!(at["step"], "measure", "{name}: {at}");
+        if *name == "new-finding" {
+            // A change after the static check breaks it again. The closing step measures the
+            // new tree, sends the run back to `static-checks` for the builder and asks nobody.
+            write_head(&r, "bad\n");
+            let back = r.call(&["done"]);
+            assert_eq!(back["ok"], false, "{name}: {back}");
+            assert_eq!(back["refusal"]["code"], "static-checks", "{name}: {back}");
+            assert!(
+                back.to_string().contains("nothing proves docs/product.txt"),
+                "{name}: {back}"
+            );
+            assert!(
+                !back.to_string().contains("measure-sample"),
+                "{name}: no question: {back}"
+            );
+            assert_eq!(measure_statements(&r, &id).len(), 1, "{name}: {back}");
+            assert_eq!(r.call(&["status"])["step"], "static-checks", "{name}");
+            write_head(&r, "good again\n");
+            let fixed = r.call(&["done"]);
+            assert_eq!(fixed["ok"], true, "{name}: {fixed}");
+            assert_eq!(fixed["step"], "measure", "{name}: {fixed}");
+            assert_eq!(measure_statements(&r, &id).len(), 2, "{name}: {fixed}");
+            let closed = r.call(&["done"]);
+            assert_eq!(closed["ok"], true, "{name}: {closed}");
+            assert_eq!(measure_statements(&r, &id).len(), 2, "{name}: {closed}");
+            continue;
+        }
+        let closed = r.call(&["done"]);
+        assert_eq!(closed["ok"], true, "{name}: {closed}");
+        let statements = measure_statements(&r, &id);
+        assert_eq!(statements.len(), 2, "{name}: {closed}");
+        assert_eq!(statements[1]["predicate"]["result"], "pass", "{name}");
+        assert_ne!(
+            statements[0]["subject"][0]["digest"]["gitTree"],
+            statements[1]["subject"][0]["digest"]["gitTree"],
+            "{name}"
+        );
+    }
 }
 
 /// The measure pack with a `plan` section on its practice. The script needs the targets that the

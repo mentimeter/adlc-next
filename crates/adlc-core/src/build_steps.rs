@@ -749,6 +749,12 @@ fn static_checks_unreconciled(
             None => steps::static_checks_after_review(pack),
         },
     );
+    // A practice with `measure.at` `static-checks` measures after the pack checks pass
+    // (contract §11.2, "The `measure` step").
+    let outcome = match outcome {
+        Outcome::Pass => crate::measure_step::at_static_checks(ctx),
+        other => other,
+    };
     // The opt-in visual-check pack records its statement after the checks pass (§11.2).
     // A failed capture asks the owner.
     if ctx.on_done && matches!(outcome, Outcome::Pass) {

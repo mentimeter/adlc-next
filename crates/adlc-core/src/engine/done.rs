@@ -1509,6 +1509,10 @@ impl Engine {
             Outcome::WaitingRefusal { message, next } => {
                 Err(Refusal::new("not-ready", message, next))
             }
+            Outcome::RequeueStaticChecks { message, next } => {
+                crate::signals::requeue_static_checks(repo, st, &self.table)?;
+                Err(Refusal::new("static-checks", message, next))
+            }
             Outcome::Ask { questions } => {
                 if terminal_review && let Err(refusal) = publish(st) {
                     return Err(self.flail(

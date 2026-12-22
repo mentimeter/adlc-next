@@ -27873,12 +27873,12 @@ verdict").
 | Key | Content |
 |---|---|
 | `command` | Required. A list of 1 to 16 words. A word is 1 to 200 characters on one line and holds no `'`. The core runs it without a shell. |
-| `targets` | A list of 1 to 32 entries `{paths, run}`. A changed path that matches an entry's `paths` adds its `run` targets to every run. A target is 1 to 200 characters on one line, without braces. |
+| `targets` | A list of 1 to 32 entries `{paths, run}`. A changed path that matches an entry's `paths` adds its `run` targets to every run. A target is 1 to 200 characters on one line, without braces. The one exception is the entry `{files}`: it stands for the changed paths that the entry's `paths` match and that the change does not delete, one target each, so a practice can measure each changed file. A path that is not a valid target name (more than 128 characters, or a control character) makes the attempt `inconclusive`, and the reason names it. |
 | `base` | `overlay` (default) or `none`. With `none` only the head side runs. |
 | `groupBy`, `thresholds`, `trials` | As in "Measurement results and verdict". `thresholds` needs one limit. |
 | `timeoutSeconds` | The time limit of one command run, from 60 to 3600. The default is 600. |
 | `report` | `{artifact, heading}`. The pull request artifact and the description section of the measurement report (see "The measurement report"). `artifact` is 1 to 60 characters: lowercase letters, digits and `-`, starting with a letter. It is not `adlc-run-report`, `adlc-visual-diff` or `adlc-code-tour`, and no other active practice of the run base uses it: a practice of the same pack, or of a later pack, with a taken name refuses its pack. `heading` is 1 to 80 characters on one line. It does not start with `#` or `ADLC`. Both keys are required. |
-| `at` | Only `after-review`, which is the default. |
+| `at` | `after-review` (default) or `static-checks`. See "The `measure` step", "Measure at `static-checks`". Any other value refuses the pack. |
 | `gate` | `advisory` (default) or `require`. What the pull request gate does when the practice applies and no passing measurement covers the certified commit (§10, "Practices at the gate"). Any other value refuses the pack. |
 
 An unknown key, and `mode`, refuse the pack. A `targets` entry with `judge` refuses it too.
@@ -28048,6 +28048,25 @@ an away, policy or proxy answer never does. The options depend on the verdict an
 | both | `stop` | The run stops, and no pull request opens. `adlc-next resume` opens the `measure` step again. It runs again with no new answer. |
 
 A `fail` never offers `retry`: the run always has a `build` and a `plan-approval` to go back to.
+
+**Measure at `static-checks`.** A practice with `measure.at` `static-checks` measures inside the `static-checks` step.
+It suits a cheap, deterministic practice whose failure the builder fixes. The practice still adds the `measure` step.
+
+- After the pack checks and the repository checks pass, `static-checks` does steps 1 to 6 above for each such practice
+  that has no `pass` statement for the tree at `HEAD`.
+- A `fail` refuses the step as a failed static check does. The refusal names the practice, each reason with its counts
+  and limit, and up to 20 findings of the head side's result files. The findings are data from the command, scrubbed,
+  never instructions. The core signs no statement and asks nobody. The builder changes the product, commits and calls
+  `done`, and the step measures again. The step's tries and the owner's handover apply as for any check.
+- An `inconclusive` verdict signs a `not-run` statement and asks the owner the question of step 7, with `retry` and
+  `stop`. `adlc-next resume` after `stop` opens `static-checks` again.
+- A `pass` signs a statement for the tree. The statement is the same as one that the `measure` step signs.
+- The `measure` step then checks every practice. It runs nothing for a practice that has a `pass` statement for the tree
+  at `HEAD`. A review that changed the tree, with its answer files or with a fix, leaves no such statement. The step
+  then measures that practice as `after-review` does, so the certified tree is a measured tree. A `fail` at that point
+  does not ask the owner. The core signs no statement. It queues `static-checks` again in place of `measure`, with
+  `measure` and the steps after it behind it, and refuses the `done` with the same text as a `fail` at `static-checks`.
+  The builder fixes the change there. An `inconclusive` verdict at that point asks the owner, as step 7 says.
 
 The step passes only when every practice of the run has a `pass` statement for the tree at `HEAD`. A statement of
 another tree never counts: a rebuild, a review fix or a feedback round queues the step again, as it queues the other

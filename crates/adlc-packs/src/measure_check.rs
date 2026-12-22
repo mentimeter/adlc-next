@@ -6,7 +6,7 @@
 //! counts from the result files, and computes the verdict again. A record that says otherwise
 //! was not made by the rules of the base. The check is pure: no command, no model, no clock.
 use crate::external::Measure;
-use crate::measure_run::run_targets;
+use crate::measure_run::{Changes, run_targets};
 use crate::measure_verdict::{Trial, verdict};
 use adlc_evidence::measure::{BaseMode, Measurement};
 use serde_json::Value;
@@ -19,7 +19,7 @@ pub struct Facts<'a> {
     /// The record `adlc.measure/1` of the statement.
     pub record: &'a Value,
     /// The paths that differ between the record's base and head commits.
-    pub changed: &'a [String],
+    pub changed: &'a Changes,
     /// The targets of the `create` records, and of the `reuse` and `update` records.
     pub added: &'a BTreeSet<String>,
     pub extra: &'a BTreeSet<String>,

@@ -4304,6 +4304,8 @@ pub const SPECS: &[Spec] = &[
             opt("entries", Ty::List),
             // The paths that differ between the record's base and head.
             opt("changed", Ty::StrList),
+            // The changed paths that the later commit deletes. They are in `changed` too.
+            opt("deleted", Ty::StrList),
             // The targets of `create` records, and of `reuse` and `update` records.
             opt("added", Ty::StrList),
             opt("extra", Ty::StrList),

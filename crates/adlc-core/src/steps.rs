@@ -177,6 +177,13 @@ pub enum Outcome {
     Ask {
         questions: Vec<Question>,
     },
+    /// The measurement of a practice that measures at `static-checks` fails when the closing
+    /// `measure` step measures the final tree. The core queues `static-checks` again for the
+    /// builder and asks nobody (contract §11.2, "The `measure` step").
+    RequeueStaticChecks {
+        message: String,
+        next: String,
+    },
     NotReady {
         message: String,
         next: String,

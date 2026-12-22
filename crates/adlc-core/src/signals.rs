@@ -2931,6 +2931,32 @@ pub(crate) fn reopen_after_measure(
     Ok(build)
 }
 
+/// A practice that measures at `static-checks` fails at the closing `measure` step. The `measure`
+/// step leaves the open place, and `static-checks` takes it, then `measure` and the steps after
+/// it. The builder fixes the change at `static-checks`; no question goes to the owner (contract
+/// §11.2, "The `measure` step").
+pub(crate) fn requeue_static_checks(
+    repo: &Repo,
+    st: &mut RunState,
+    table: &StepTable,
+) -> Result<(), Refusal> {
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let mut run = verified(&repo.top, &dir, st, &table.ids())?;
+    let queued = crate::measure_step::queue_static_checks(&run.derived.steps, st.open, |id| {
+        table.index_of(id).is_some()
+    })
+    .ok_or_else(|| {
+        failure("the open step is not `measure`, or the schedule holds no `static-checks`")
+    })?;
+    run.derived.steps.truncate(st.open);
+    run.derived.steps.extend(queued);
+    save(&dir, &run, st)?;
+    crate::dispatch_state::clear_at_open(&dir, st.open).map_err(failure)?;
+    st.questions.clear();
+    st.waiting_for = state::WaitingFor::Agent;
+    Ok(())
+}
+
 /// Queues a feedback round after a finished run (contract §6, "`pull-request`: a
 /// feedback round"): `build`, then each later check that the run's schedule held,
 /// in the fixed order, then the `pull-request` tail when the schedule held it.
@@ -4366,6 +4392,7 @@ pub(crate) fn after_with_eval(
                 ));
             }
             Outcome::Ask { .. }
+            | Outcome::RequeueStaticChecks { .. }
             | Outcome::Continue
             | Outcome::PullRequestHeld
             | Outcome::MutationToolError(_)

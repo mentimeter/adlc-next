@@ -9,10 +9,11 @@ use crate::{
     PackError,
     base_proof::{BaseExport, Temp, resolve_commit},
     changes, command,
+    external::FILES_TARGET,
     external::{Files, Measure},
     measure_verdict::{self, Trial, Verdict},
 };
-use adlc_evidence::measure::{BaseMode, MAX_RESULT_BYTES, Measurement};
+use adlc_evidence::measure::{BaseMode, MAX_NAME_CHARS, MAX_RESULT_BYTES, Measurement};
 use adlc_paths::glob;
 use std::{
     collections::BTreeSet,
@@ -78,13 +79,36 @@ pub(crate) fn exit_text(exit: command::Exit, timeout: Duration) -> String {
     }
 }
 
+/// The paths that differ between two commits, and which of them the later commit deletes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Changes {
+    /// Every changed path, deletions included, sorted.
+    pub paths: Vec<String>,
+    /// The changed paths that the later commit does not have.
+    pub deleted: BTreeSet<String>,
+}
+
+impl Changes {
+    /// The changed paths that the later commit still has.
+    pub fn alive(&self) -> impl Iterator<Item = &String> {
+        self.paths
+            .iter()
+            .filter(|path| !self.deleted.contains(*path))
+    }
+}
+
 /// The paths that differ between `base` and `head`, deletions included, sorted.
 pub fn changed_between(top: &Path, base: &str, head: &str) -> Result<Vec<String>, PackError> {
+    Ok(changes_between(top, base, head)?.paths)
+}
+
+/// [`changed_between`] with the deleted paths named.
+pub fn changes_between(top: &Path, base: &str, head: &str) -> Result<Changes, PackError> {
     let out = changes::git(
         top,
         &[
             "diff",
-            "--name-only",
+            "--name-status",
             "-z",
             "--no-renames",
             "--no-ext-diff",
@@ -99,15 +123,23 @@ pub fn changed_between(top: &Path, base: &str, head: &str) -> Result<Vec<String>
             "Fetch the run base's objects, then call done again.",
         ));
     }
-    let mut paths: Vec<String> = out
+    let mut fields = out
         .stdout
         .split(|byte| *byte == 0)
-        .filter(|path| !path.is_empty())
-        .filter_map(|path| std::str::from_utf8(path).ok().map(str::to_owned))
-        .collect();
-    paths.sort();
-    paths.dedup();
-    Ok(paths)
+        .filter(|field| !field.is_empty());
+    let mut found = Changes::default();
+    while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
+        let Ok(path) = std::str::from_utf8(path) else {
+            continue;
+        };
+        if status.starts_with(b"D") {
+            found.deleted.insert(path.to_owned());
+        }
+        found.paths.push(path.to_owned());
+    }
+    found.paths.sort();
+    found.paths.dedup();
+    Ok(found)
 }
 
 fn matches_any(patterns: &[String], path: &str) -> bool {
@@ -115,12 +147,29 @@ fn matches_any(patterns: &[String], path: &str) -> bool {
 }
 
 /// The targets of a run: the `run` list of every entry that a changed path matches, and the
-/// `added` targets, sorted and without repeats.
-pub fn targets_of(measure: &Measure, changed: &[String], added: &BTreeSet<String>) -> Vec<String> {
+/// `added` targets, sorted and without repeats. The run entry `{files}` stands for the changed
+/// paths that the entry matches and that the change does not delete, one target each.
+pub fn targets_of(measure: &Measure, changed: &Changes, added: &BTreeSet<String>) -> Vec<String> {
     let mut targets: BTreeSet<String> = added.clone();
     for entry in &measure.targets {
-        if changed.iter().any(|path| matches_any(&entry.paths, path)) {
-            targets.extend(entry.run.iter().cloned());
+        if !changed
+            .paths
+            .iter()
+            .any(|path| matches_any(&entry.paths, path))
+        {
+            continue;
+        }
+        for run in &entry.run {
+            if run == FILES_TARGET {
+                targets.extend(
+                    changed
+                        .alive()
+                        .filter(|path| matches_any(&entry.paths, path))
+                        .cloned(),
+                );
+            } else {
+                targets.insert(run.clone());
+            }
         }
     }
     targets.into_iter().collect()
@@ -130,7 +179,7 @@ pub fn targets_of(measure: &Measure, changed: &[String], added: &BTreeSet<String
 /// sorted and without repeats. The core and the gate both take the targets from here.
 pub fn run_targets(
     measure: &Measure,
-    changed: &[String],
+    changed: &Changes,
     added: &BTreeSet<String>,
     extra: &BTreeSet<String>,
 ) -> Vec<String> {
@@ -142,11 +191,12 @@ pub fn run_targets(
 }
 
 /// The changed paths under `files.paths` and `files.registries`.
-pub fn overlay_paths(files: Option<&Files>, changed: &[String]) -> Vec<String> {
+pub fn overlay_paths(files: Option<&Files>, changed: &Changes) -> Vec<String> {
     let Some(files) = files else {
         return Vec::new();
     };
     changed
+        .paths
         .iter()
         .filter(|path| matches_any(&files.paths, path) || matches_any(&files.registries, path))
         .cloned()
@@ -218,10 +268,18 @@ pub fn measure_with(
 ) -> Result<Ran, PackError> {
     let base = resolve_commit(top, base)?;
     let head = resolve_commit(top, "HEAD")?;
-    let changed = changed_between(top, &base, &head)?;
+    let changed = changes_between(top, &base, &head)?;
     let targets = run_targets(measure, &changed, added, extra);
     if targets.is_empty() {
         return Ok(Ran::NothingToMeasure);
+    }
+    if let Some(bad) = targets.iter().find(|target| {
+        target.chars().count() > MAX_NAME_CHARS || target.chars().any(char::is_control)
+    }) {
+        return Ok(Ran::Inconclusive(format!(
+            "The target `{}` is not a name that a result file can hold: a target has 1 to {MAX_NAME_CHARS} characters and no control character. Rename the changed file, or narrow `measure.targets` so that `{{files}}` leaves it out, then run the measurement again.",
+            bad.escape_debug()
+        )));
     }
     let overlay = overlay_paths(files, &changed);
     let both = measure.rules.base == BaseMode::Overlay;

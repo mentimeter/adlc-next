@@ -149,11 +149,25 @@ pub struct TargetEntry {
     pub run: Vec<String>,
 }
 
+/// The run entry that expands to the changed paths that an entry matches and that still exist.
+pub const FILES_TARGET: &str = "{files}";
+
+/// `measure.at`: when the core runs the measurement of a practice.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum At {
+    /// The `measure` step, after `review` and `second-opinion`.
+    #[default]
+    AfterReview,
+    /// Inside `static-checks`, after the pack checks, and again at the end.
+    StaticChecks,
+}
+
 /// The measurement of a practice (contract §11.2, "Practices", `measure`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Measure {
     /// The command line. The core runs it without a shell.
     pub command: String,
+    pub at: At,
     pub rules: adlc_evidence::measure::Rules,
     pub targets: Vec<TargetEntry>,
     pub timeout_seconds: u64,
@@ -625,13 +639,15 @@ fn parse_measure(id: &str, value: &Value) -> Result<Measure, String> {
         ],
         &format!("practices[{id}].measure."),
     )?;
-    if let Some(at) = object.get("at")
-        && at.as_str() != Some("after-review")
-    {
-        return Err(format!(
-            "Practice `{id}` measure.at must be `after-review`. This version of adlc-next cannot run a measurement at another point."
-        ));
-    }
+    let at = match object.get("at").map(Value::as_str) {
+        None | Some(Some("after-review")) => At::AfterReview,
+        Some(Some("static-checks")) => At::StaticChecks,
+        Some(_) => {
+            return Err(format!(
+                "Practice `{id}` measure.at must be `after-review` or `static-checks`."
+            ));
+        }
+    };
     let command = command_line(id, "measure.command", object.get("command"))?;
     let rules = adlc_evidence::measure::Rules::parse(value)
         .map_err(|error| format!("Practice `{id}` measure: {error}"))?;
@@ -673,9 +689,10 @@ fn parse_measure(id: &str, value: &Value) -> Result<Measure, String> {
                         .map(|item| {
                             item.as_str()
                                 .filter(|text| {
-                                    !text.is_empty()
-                                        && text.chars().count() <= 200
-                                        && !text.chars().any(|c| c.is_control() || c == '{' || c == '}')
+                                    *text == FILES_TARGET
+                                        || !text.is_empty()
+                                            && text.chars().count() <= 200
+                                            && !text.chars().any(|c| c.is_control() || c == '{' || c == '}')
                                 })
                                 .map(str::to_owned)
                         })
@@ -683,7 +700,7 @@ fn parse_measure(id: &str, value: &Value) -> Result<Measure, String> {
                 })
                 .ok_or_else(|| {
                     format!(
-                        "Practice `{id}` measure.targets `run` must be a list of 1 to {MAX_MEASURE_ENTRIES} targets, each 1 to 200 characters on one line, without braces."
+                        "Practice `{id}` measure.targets `run` must be a list of 1 to {MAX_MEASURE_ENTRIES} targets, each 1 to 200 characters on one line, without braces. The one exception is the whole word `{{files}}`."
                     )
                 })?;
             targets.push(TargetEntry { paths, run });
@@ -717,6 +734,7 @@ fn parse_measure(id: &str, value: &Value) -> Result<Measure, String> {
         }
     };
     Ok(Measure {
+        at,
         command,
         rules,
         targets,
