@@ -87,7 +87,7 @@ fn run_continues_after_an_upgrade_that_adds_and_changes_later_steps() {
 
 /// Every ref in the repository and the commit that each names.
 fn refs(repo: &Path) -> String {
-    let out = std::process::Command::new("git")
+    let out = adlc_conformance::test_env::git()
         .args(["show-ref", "--head"])
         .current_dir(repo)
         .output()
