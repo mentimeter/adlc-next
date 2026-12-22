@@ -437,6 +437,7 @@ pub fn record_harness_model(dir: &Path, kind: Kind, id: &str, model: Option<&str
                 .iter()
                 .any(|waiting| waiting == id)
                 && (crate::reviewers::all().iter().any(|spec| spec.id == id)
+                    || crate::reviewers::is_practice_id(id)
                     || (kind == Kind::SecondOpinion && id == "second-opinion"))
         }
         Phase::Dismissing => id == crate::dismissal::ROLE,
@@ -988,6 +989,7 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
                     ..Default::default()
                 },
                 packet.has_lint_ignores(),
+                &packet.practice_reviewers,
             )?,
         )?;
         if let (Some(variant), Some(id)) = (&mut tests_packet, tests_id) {
@@ -1002,6 +1004,7 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
                     &|id| answer_path(ctx.folder, round, id),
                     variant.tests_data(),
                     variant.has_lint_ignores(),
+                    &variant.practice_reviewers,
                 )?,
             )?;
         }

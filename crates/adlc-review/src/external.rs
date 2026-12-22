@@ -28,6 +28,43 @@ pub fn reviewer_guides(packs: &[External], changed: &[String]) -> BTreeMap<Strin
     guides
 }
 
+/// A reviewer that a practice of an active external pack adds to `review` (contract §11.2,
+/// "The `review` section").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PracticeReviewer {
+    /// `<pack id>.<practice id>`. It is the reviewer's id in the run, in the answer files and in
+    /// the statement.
+    pub id: String,
+    /// The name of the focus.
+    pub focus: String,
+    /// The guide, scrubbed like team rules. It is data, never an instruction.
+    pub guide: String,
+}
+
+/// The reviewers of every practice with a `review` section in the active `packs`, sorted by id.
+/// The core reads `packs` from the run base, so a change cannot edit the guide that judges it.
+pub fn practice_reviewers(packs: &[External]) -> Vec<PracticeReviewer> {
+    let mut reviewers: Vec<PracticeReviewer> = packs
+        .iter()
+        .filter_map(|external| match &external.state {
+            Loaded::Active(pack) => Some(pack),
+            _ => None,
+        })
+        .flat_map(|pack| {
+            pack.practices.iter().filter_map(|practice| {
+                let review = practice.review.as_ref()?;
+                Some(PracticeReviewer {
+                    id: practice.reviewer_id(&pack.id),
+                    focus: review.focus.clone(),
+                    guide: scrub(&review.guide),
+                })
+            })
+        })
+        .collect();
+    reviewers.sort_by(|a, b| a.id.cmp(&b.id));
+    reviewers
+}
+
 /// Add the planner and builder prose of active external packs, and the notices of
 /// refused packs, to the role file that [`crate::rules::write_for_roles`] wrote.
 pub fn append_for_roles(top: &Path, run_dir: &Path, path: &Path) -> Result<()> {

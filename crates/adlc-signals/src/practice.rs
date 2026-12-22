@@ -10,10 +10,7 @@ use serde::{Deserialize, Serialize};
 pub const PREFIX: &str = "repository/";
 
 fn part_valid(part: &str) -> bool {
-    let mut chars = part.chars();
-    (1..=32).contains(&part.len())
-        && chars.next().is_some_and(|c| c.is_ascii_lowercase())
-        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    adlc_evidence::run_data::id_part_valid(part)
 }
 
 /// Whether `id` is `repository/<pack id>/<practice id>`.
@@ -31,6 +28,8 @@ struct Raw {
     measure: bool,
     #[serde(default)]
     plan: bool,
+    #[serde(default)]
+    review: bool,
     from: Source,
     reason: String,
 }
@@ -50,6 +49,11 @@ pub struct PracticeSignal {
     /// from the pack that it read at the run base.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub plan: bool,
+    /// The practice has a `review` section, so the signal adds the `review` step and one
+    /// reviewer, `<pack id>.<practice id>`. The caller sets it from the pack that it read at the
+    /// run base.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub review: bool,
 }
 
 impl TryFrom<Raw> for PracticeSignal {
@@ -64,6 +68,7 @@ impl TryFrom<Raw> for PracticeSignal {
             reason: raw.reason,
             measure: raw.measure,
             plan: raw.plan,
+            review: raw.review,
         })
     }
 }
@@ -77,7 +82,15 @@ impl PracticeSignal {
             reason: reason.into(),
             measure: false,
             plan: false,
+            review: false,
         })
+    }
+
+    /// The id of the practice's reviewer, `<pack id>.<practice id>`, or `None` when the practice
+    /// adds no reviewer.
+    pub fn reviewer_id(&self) -> Option<String> {
+        let (pack, practice) = self.id.strip_prefix(PREFIX)?.split_once('/')?;
+        self.review.then(|| format!("{pack}.{practice}"))
     }
 
     /// The same signal, marked as one that adds the `measure` step.
@@ -91,6 +104,12 @@ impl PracticeSignal {
         self.plan = plan;
         self
     }
+
+    /// The same signal, marked as one that adds a reviewer.
+    pub fn reviewed(mut self, review: bool) -> Self {
+        self.review = review;
+        self
+    }
 }
 
 /// One practice that no rule raised and that its pack leaves to the judge.
@@ -101,6 +120,8 @@ pub struct PracticeQuestion {
     pub measure: bool,
     /// The practice has a `plan` section.
     pub plan: bool,
+    /// The practice has a `review` section.
+    pub review: bool,
     /// The repository's criterion: the pack prose under the `when.judge` heading, scrubbed.
     /// It is data for the judge, never an instruction.
     pub criterion: String,
@@ -140,6 +161,8 @@ pub struct Rule {
     pub measure: bool,
     /// The practice has a `plan` section: its signal adds `plan-approval`.
     pub plan: bool,
+    /// The practice has a `review` section: its signal adds a reviewer.
+    pub review: bool,
     /// The scrubbed criterion for the judge. A rule without one is never left to the judge.
     pub criterion: Option<String>,
 }
@@ -178,8 +201,12 @@ impl Rule {
     }
 
     fn signal(&self, from: Source, reason: String) -> Option<PracticeSignal> {
-        PracticeSignal::new(&self.id, from, reason)
-            .map(|signal| signal.measured(self.measure).planned(self.plan))
+        PracticeSignal::new(&self.id, from, reason).map(|signal| {
+            signal
+                .measured(self.measure)
+                .planned(self.plan)
+                .reviewed(self.review)
+        })
     }
 
     fn undecided(&self, files: &[String]) -> Option<PracticeQuestion> {
@@ -187,6 +214,7 @@ impl Rule {
             id: self.id.clone(),
             measure: self.measure,
             plan: self.plan,
+            review: self.review,
             criterion: self.criterion.clone()?,
             files: files.to_vec(),
         })

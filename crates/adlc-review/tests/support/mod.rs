@@ -110,7 +110,10 @@ impl Provider for StandIn {
         }
         let answer = if let Some(checks) = dismissal_checks(request, !self.overturn_dismissals) {
             checks
-        } else if self.finding && request.system.contains("reviewer.correctness") {
+        } else if self.finding
+            && (request.system.contains("reviewer.correctness")
+                || request.system.contains("reviewer.sample.layers"))
+        {
             json!({"findings":[{"severity":"high","path":"src/a.rs","line":1,"text":"Synthetic bug"}]})
         } else {
             json!({"findings":[]})

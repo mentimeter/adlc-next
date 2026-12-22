@@ -21,6 +21,10 @@ pub const MAX_PRACTICES: usize = 16;
 pub const MAX_WHEN_ENTRIES: usize = 32;
 /// The most bytes of the prose under a `when.judge` heading.
 pub const MAX_JUDGE_BYTES: usize = 2048;
+/// The most bytes of prose under a `review.guide` heading.
+pub const MAX_REVIEW_GUIDE_BYTES: usize = 4096;
+/// The most characters of `review.focus`.
+pub const MAX_FOCUS_CHARS: usize = 40;
 /// The most characters of a `changedLines` pattern, as for `pullRequest.titlePattern`.
 pub const MAX_PATTERN_CHARS: usize = 200;
 /// The pack file in the pack folder.
@@ -114,6 +118,27 @@ pub struct Practice {
     pub measure: Option<Measure>,
     /// The plan records of the practice (contract §11.2, "The `plan` section").
     pub plan: Option<Plan>,
+    /// The reviewer that the practice adds to `review` (contract §11.2, "The `review` section").
+    pub review: Option<Review>,
+}
+
+/// The `review` section of a practice: a reviewer with its own focus.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Review {
+    /// The name that the reviewer's instructions and the report show.
+    pub focus: String,
+    /// `reviewer#<heading slug>`.
+    pub anchor: String,
+    /// The prose under that heading. It is data, never an instruction.
+    pub guide: String,
+}
+
+impl Practice {
+    /// The id of the practice's reviewer: `<pack id>.<practice id>`. Neither part holds a `.`,
+    /// and no built-in reviewer id holds one, so the id never names a built-in reviewer.
+    pub fn reviewer_id(&self, pack: &str) -> String {
+        format!("{pack}.{}", self.id)
+    }
 }
 
 /// The `plan` section of a practice: the heading of its spec section and the actions of its records.
@@ -314,10 +339,7 @@ impl External {
 }
 
 fn id_valid(id: &str) -> bool {
-    let mut chars = id.chars();
-    (1..=32).contains(&id.len())
-        && chars.next().is_some_and(|c| c.is_ascii_lowercase())
-        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    adlc_evidence::run_data::id_part_valid(id)
 }
 
 /// Whether `path` is a plain relative path that stays inside its root: no leading `/` or
@@ -574,9 +596,7 @@ fn version_valid(version: &str) -> bool {
         })
 }
 
-/// The keys of a practice that a later version of the pack schema reads.
-const LATER_PRACTICE_KEYS: [&str; 1] = ["review"];
-
+/// The refusal for a key that a later version of the pack schema reads.
 fn later(id: &str, key: &str) -> String {
     format!(
         "Practice `{id}` has the key `{key}`, which this version of adlc-next cannot read. Remove it, or update adlc-next."
@@ -987,6 +1007,64 @@ fn glob_list(value: Option<&Value>, what: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+fn parse_review(
+    id: &str,
+    value: &Value,
+    prose: &BTreeMap<String, (String, String)>,
+) -> Result<Review, String> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| format!("Practice `{id}` review must be an object."))?;
+    only_keys(
+        object,
+        &["focus", "guide"],
+        &format!("practices[{id}].review."),
+    )?;
+    let focus = object
+        .get("focus")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if focus.trim() != focus
+        || focus.is_empty()
+        || focus.chars().count() > MAX_FOCUS_CHARS
+        || focus
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '`' | '|'))
+    {
+        return Err(format!(
+            "Practice `{id}` review.focus must be 1 to {MAX_FOCUS_CHARS} characters on one line, with no space at either end, no backtick and no `|`."
+        ));
+    }
+    let anchor = object
+        .get("guide")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let section = anchor
+        .strip_prefix("reviewer#")
+        .and_then(|heading| {
+            prose
+                .get("reviewer")
+                .and_then(|(_, text)| heading_section(text, heading))
+        })
+        .filter(|text| !text.is_empty());
+    let Some(guide) = section else {
+        return Err(format!(
+            "Practice `{id}` review.guide must be `reviewer#<heading>` and name a heading of the `reviewer` prose, with text under it."
+        ));
+    };
+    if guide.len() > MAX_REVIEW_GUIDE_BYTES {
+        return Err(format!(
+            "The prose under `{anchor}` holds {} bytes, more than the limit of {MAX_REVIEW_GUIDE_BYTES} bytes for a reviewer guide. Shorten it.",
+            guide.len()
+        ));
+    }
+    Ok(Review {
+        focus: focus.to_owned(),
+        anchor: anchor.to_owned(),
+        guide,
+    })
+}
+
 fn parse_practices(
     list: &Value,
     prose: &BTreeMap<String, (String, String)>,
@@ -1011,15 +1089,9 @@ fn parse_practices(
         if practices.iter().any(|done| done.id == id) {
             return Err(format!("Practice `{id}` is in {MANIFEST} more than once."));
         }
-        if let Some(key) = fields
-            .keys()
-            .find(|key| LATER_PRACTICE_KEYS.contains(&key.as_str()))
-        {
-            return Err(later(id, key));
-        }
         only_keys(
             fields,
-            &["id", "when", "files", "measure", "plan"],
+            &["id", "when", "files", "measure", "plan", "review"],
             &format!("practices[{id}]."),
         )?;
         let files = fields
@@ -1033,6 +1105,10 @@ fn parse_practices(
         let plan = fields
             .get("plan")
             .map(|value| parse_plan(id, value))
+            .transpose()?;
+        let review = fields
+            .get("review")
+            .map(|value| parse_review(id, value, prose))
             .transpose()?;
         if let Some(report) = measure.as_ref().and_then(|measure| measure.report.as_ref())
             && let Some(other) = practices.iter().find(|done| {
@@ -1170,6 +1246,7 @@ fn parse_practices(
             files,
             measure,
             plan,
+            review,
         });
     }
     for (at, practice) in practices.iter().enumerate() {

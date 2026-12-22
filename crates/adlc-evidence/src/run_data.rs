@@ -85,17 +85,35 @@ pub fn listed(file: &str) -> bool {
     digits
         .parse::<u8>()
         .is_ok_and(|round| round >= 1 && round.to_string() == digits)
-        && [
-            "accessibility",
-            "contract",
-            "correctness",
-            "security",
-            "spec-diff",
-            "tests",
-            "second-opinion",
-            "dismissal",
-        ]
-        .contains(&id)
+        && (practice_reviewer(id)
+            || [
+                "accessibility",
+                "contract",
+                "correctness",
+                "security",
+                "spec-diff",
+                "tests",
+                "second-opinion",
+                "dismissal",
+            ]
+            .contains(&id))
+}
+
+/// Whether `part` is a pack id or a practice id: 1 to 32 characters of `a-z`, `0-9` and `-`,
+/// starting with a letter.
+pub fn id_part_valid(part: &str) -> bool {
+    (1..=32).contains(&part.len())
+        && part.starts_with(|c: char| c.is_ascii_lowercase())
+        && part
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Whether `id` is the id of a practice reviewer: `<pack id>.<practice id>`. No built-in
+/// reviewer id holds a `.`.
+pub fn practice_reviewer(id: &str) -> bool {
+    id.split_once('.')
+        .is_some_and(|(pack, practice)| id_part_valid(pack) && id_part_valid(practice))
 }
 
 /// The run files that stay on the branch after a finish. The finish folds every other listed
@@ -445,6 +463,8 @@ mod tests {
             "review-r6-security.json",
             "review-r255-tests.json",
             "review-r1-dismissal.json",
+            "review-r1-sample.layers.json",
+            "review-r255-sample.layers.json",
             "review-eval-1.json",
             "review-eval-65535.json",
         ] {
@@ -463,6 +483,17 @@ mod tests {
             "review-r+6-security.json",
             "review-r 6-security.json",
             "review-r1-unknown.json",
+            "review-r1-a.json",
+            "review-r1-a.b.c.json",
+            "review-r1-a..b.json",
+            "review-r1-.b.json",
+            "review-r1-a..json",
+            "review-r1-Sample.layers.json",
+            "review-r1-1a.b.json",
+            "review-r1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.b.json",
+            "review-r0-a.b.json",
+            "review-r01-a.b.json",
+            "review-r256-a.b.json",
             "review-eval-0.json",
             "review-eval-01.json",
             "review-eval-65536.json",

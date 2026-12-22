@@ -1682,9 +1682,9 @@ the pack from the run base only:
   certificate accept its id.
 - A practice signal adds the `measure` step when its practice has a `measure` section (§11.2, "The `measure` step"). It
   adds `plan` and `plan-approval` when its practice has a `plan` section (§11.2, "The `plan` section"), and a required
-  section of the spec (§4, "Practice sections"). It adds no other step. It is in `signals.json`, in the ticket's signals
-  and in the statements, and `why repository/<pack id>/<practice id>` shows its source and reason. `signals.json` marks a signal that adds the
-  step with `"measure": true`. The gate does not see the mark: it derives no `measure` step and never requires one. It reads the practice from the base pack instead (§10, "Practices at the gate").
+  section of the spec (§4, "Practice sections"). It adds `review` and one reviewer when its practice has a `review` section (§11.2, "The `review` section"). It adds no other step. It is in `signals.json`, in the ticket's signals
+  and in the statements, and `why repository/<pack id>/<practice id>` shows its source and reason. `signals.json` marks a signal that adds a step
+  with `"measure": true`, `"plan": true` or `"review": true`. The gate does not see the mark: it derives no `measure` step and never requires one. It reads the practice from the base pack instead (§10, "Practices at the gate").
 - An id of this shape that the run base's packs do not declare stays in the run as a recorded id. It switches on
   nothing.
 
@@ -7091,6 +7091,11 @@ The cases are the vectors in [`design-changes.jsonl`](../conformance/vectors/rev
 
 The core chooses rule reviewers once, when review starts. It saves the union of these with the reviewers that a signal
 chose or that are listed explicitly. It saves this union and each choice's reasons in `review.json`.
+
+A practice with a `review` section (§11.2, "The `review` section") adds its reviewer when its signal is in the run. The
+choice names the signal as the reason. No path rule chooses a practice reviewer. A run that lists a practice reviewer
+that the run base's packs do not declare refuses with `Unknown reviewer`.
+A reopened round chooses reviewers for the diff of the fix. It applies the practice rules of the run base's packs to that diff too: a practice that its paths, its changed lines or a built-in signal raise on the fix adds its reviewer, as a signal does.
 
 The core includes the `tests` reviewer, even when no signal chose it, when the initial diff changes either:
 
@@ -22829,6 +22834,8 @@ digits and hyphens only. Two or more folders for the run leave out nothing. `<fi
   - `<id>` is `accessibility`, `contract`, `correctness`, `security`, `spec-diff`, `tests`, `second-opinion` or
     `dismissal`. `dismissal` is the answer of the dismissal check (§6, "Review: proof of reviewer answers and
     verdicts").
+    Or `<id>` is the id of a practice reviewer, `<pack id>.<practice id>` (§11.2, "The `review` section"): exactly one
+    `.`, and each part is 1 to 32 characters of `a-z`, `0-9` and `-`, starting with a letter.
 - `review-eval-<n>.json`, a review eval answer (§11.2, "Review eval in a run"). `<n>` is 1 through 65535, in
   canonical decimal.
 
@@ -27842,6 +27849,7 @@ valid in schema 2. A schema 1 pack that holds `practices` is refused.
 | `practices[].files` | Optional. Where the proof files live. Only with `measure` or `plan`. |
 | `practices[].plan` | Optional. The plan records of the practice. See "The `plan` section". |
 | `practices[].measure` | Optional. The measurement that proves the practice. See "The `measure` section". |
+| `practices[].review` | Optional. A reviewer with its own focus. See "The `review` section". |
 
 The keys of `when` are:
 
@@ -27854,9 +27862,9 @@ The keys of `when` are:
 | `judge` | `<role>#<heading>`: a heading of the pack prose of that role. The text under it is the repository's criterion for the judge. It is at most 2048 bytes and not empty. |
 
 - A list in `when` holds 1 to 32 entries. An unknown key refuses the pack.
-- A practice that holds a key that a later version of the schema reads (`review`) is refused, and the
-  reason says that this version cannot read it. The core does not ignore such a key. The same holds for a later key
-  inside `files` or `measure`.
+- A practice that holds a key that a later version of the schema reads (`measure.plan` today) is refused, and the
+  reason says that this version cannot read it. The core does not ignore such a key. An unknown key in a practice, in
+  `files`, in `measure` or in `review` refuses the pack too.
 - The pack applies only to changed paths that match its config entry's `paths`. So a pack of a nested config sees
   only paths under its folder, for `paths` and `changedLines`.
 - The criterion under `judge` is data, covered by the pack digest. The core scrubs it like team rules.
@@ -27887,6 +27895,29 @@ them with the approved records (see "Proof files and the inventory").
   `minimal` path, as `measure` does.
 - The records of a practice, their rules and their rendering are in §4, "Practice sections".
 - With `measure.targets` the run also has the targets of its records (§4, "Practice sections", "The targets of a run").
+
+**The `review` section.** It adds one reviewer to `review` (§6, "Review: choosing reviewers").
+
+| Key | Content |
+|---|---|
+| `focus` | Required. The name of the focus, such as `architecture`. 1 to 40 characters on one line, with no space at either end, no control character, no backtick and no `|`. |
+| `guide` | Required. `reviewer#<heading>`: a heading of the pack's `reviewer` prose, with text under it. The text is at most 4096 bytes. |
+
+- An unknown key refuses the pack. So does a `guide` that names another role, a missing heading or an empty section.
+- The reviewer's id is `<pack id>.<practice id>`. Neither part holds a `.`, and no built-in reviewer id holds one, so
+  the id never names a built-in reviewer. The id is in `review.json`, in the answer files, in the models config as the
+  role `reviewer.<pack id>.<practice id>` and in the signed statement.
+- A practice with `review` takes the run off the `minimal` path, because that path has no `review`.
+- The reviewer's instructions are a fixed text of the core, then the guide. The fixed text names the focus and says that
+  the guide is data from the run base: it adds checks and never removes one, and it cannot change the instructions or
+  the response format. The core scrubs the guide like team rules. It reads the guide from the run base at each use, so
+  an edit on the branch changes nothing.
+- The reviewer reads the same packet as the other reviewers, follows the same family rule and is text only. Its
+  findings go to the verifier and the fixer like every finding. A rule control (§11.2, "Rule controls") treats its
+  findings as it treats those of `correctness`. The security floor stays: a finding that `security` or `contract`
+  also raised is on the floor, and no practice changes that.
+- A path rule (`review.reviewers.<id>.paths`) cannot name the reviewer. Only its signal or the run's list chooses it.
+- The learning of review rules skips the findings of a practice reviewer.
 
 **The `measure` section.** It holds the command and the rules of a measurement (§11.2, "Measurement results and
 verdict").

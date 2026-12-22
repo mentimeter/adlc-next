@@ -4625,7 +4625,7 @@ pub fn why(dir: &Path, table: &StepTable, id: &str) -> Result<Option<Value>, Ref
     Ok(Some(reply))
 }
 /// The explanation of a practice signal: what raised it, or what the judge said when it left the
-/// practice out. A practice signal adds no step of its own in this version.
+/// practice out. A practice signal with a `review` section adds its reviewer.
 fn practice_why(dir: &Path, id: &str) -> Result<Value, Refusal> {
     let run = load(dir)?;
     let present = run
@@ -4645,6 +4645,9 @@ fn practice_why(dir: &Path, id: &str) -> Result<Value, Refusal> {
         "reason": present.map(|signal| signal.reason.as_str()),
         "steps": Vec::<String>::new()
     });
+    if let Some(reviewer) = present.and_then(adlc_signals::PracticeSignal::reviewer_id) {
+        reply["reviewers"] = json!([reviewer]);
+    }
     if !left_out.is_empty() {
         reply["leftOut"] = json!(left_out);
     }

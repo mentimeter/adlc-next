@@ -111,6 +111,42 @@ fn a_feedback_round_keeps_its_queued_pull_request_tail() {
 }
 
 #[test]
+fn a_review_practice_adds_its_reviewer_and_leaves_the_minimal_path() {
+    let all = steps::ORDER
+        .iter()
+        .copied()
+        .chain(["pull-request"])
+        .collect::<Vec<_>>();
+    // (the practice has `review`, whether the run has the `review` step)
+    for (review, reviews) in [(false, false), (true, true)] {
+        let mut set = SignalSet::default();
+        set.merge_practice([adlc_signals::PracticeSignal::new(
+            "repository/sample/proof",
+            Source::Diff,
+            "a path",
+        )
+        .unwrap()
+        .reviewed(review)]);
+        let derived = steps::derive(&set, &all);
+        assert_eq!(
+            derived.reviewers.iter().any(|id| id == "sample.proof"),
+            review,
+            "review {review}"
+        );
+        assert_eq!(
+            derived.steps.contains(&"review".into()),
+            reviews,
+            "review {review}"
+        );
+        assert_eq!(
+            derived.steps.contains(&"minimal".into()),
+            !reviews,
+            "review {review}"
+        );
+    }
+}
+
+#[test]
 fn a_measure_practice_adds_its_step_and_each_rebuild_runs_it_again() {
     let owned = |ids: &[&str]| ids.iter().map(|id| (*id).to_string()).collect::<Vec<_>>();
     let practice = |measure: bool| {

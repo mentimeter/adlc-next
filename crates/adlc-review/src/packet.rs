@@ -307,6 +307,10 @@ pub struct Packet {
     /// not in the instructions. The packet data does not hold it.
     #[serde(skip)]
     pub(crate) inactive_packs: BTreeSet<String>,
+    /// The reviewers that the practices of the run base's external packs add. Their guides are
+    /// in the instructions, so the packet data does not hold them.
+    #[serde(skip)]
+    pub(crate) practice_reviewers: Vec<crate::external::PracticeReviewer>,
 }
 
 /// One design change of `review` in a `second-opinion` packet (contract §6, "Review: design
@@ -1077,6 +1081,7 @@ impl Packet {
             owner_decisions: vec![],
             lint,
             inactive_packs,
+            practice_reviewers: crate::external::practice_reviewers(&choice.external),
         })
     }
     pub fn render(&self) -> Result<String> {

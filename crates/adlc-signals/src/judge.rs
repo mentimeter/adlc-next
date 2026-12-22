@@ -264,9 +264,12 @@ pub fn checked_with(
             _ => "harness judge: missing or conflicting verdicts; add conservatively".to_owned(),
         };
         if let Some(signal) = PracticeSignal::new(&question.id, from, reason) {
-            judged
-                .raised
-                .push(signal.measured(question.measure).planned(question.plan));
+            judged.raised.push(
+                signal
+                    .measured(question.measure)
+                    .planned(question.plan)
+                    .reviewed(question.review),
+            );
         }
     }
     Checked {
@@ -284,7 +287,8 @@ pub fn add_all_practices(
     practices
         .iter()
         .filter_map(|q| {
-            PracticeSignal::new(&q.id, from, reason).map(|s| s.measured(q.measure).planned(q.plan))
+            PracticeSignal::new(&q.id, from, reason)
+                .map(|s| s.measured(q.measure).planned(q.plan).reviewed(q.review))
         })
         .collect()
 }

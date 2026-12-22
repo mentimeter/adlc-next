@@ -1,4 +1,4 @@
-use crate::{SignalId, SignalSet};
+use crate::{PracticeSignal, SignalId, SignalSet};
 use serde::{Deserialize, Serialize};
 pub const ORDER: &[&str] = &[
     "plan",
@@ -505,7 +505,13 @@ fn derive_inner(
     if planned {
         wanted.push("plan-approval");
     }
-    let minimal = !measured && !planned && signals.iter().all(|s| keeps_minimal(s.id));
+    // A practice with a `review` section adds `review` and one reviewer, and leaves the `minimal`
+    // path, which has no review (contract §11.2, "The `review` section").
+    let reviewed = signals.practices().any(|practice| practice.review);
+    if reviewed {
+        wanted.push("review");
+    }
+    let minimal = !measured && !planned && !reviewed && signals.iter().all(|s| keeps_minimal(s.id));
     if signals.contains(SignalId::Retroactive) {
         wanted.retain(|step| *step != "test-first");
     }
@@ -533,6 +539,7 @@ fn derive_inner(
     let minimal = minimal && size == "quick";
     let requirements = size_requirements(size).expect("derived size is known");
     let mut reviewers = crate::reviewers::select(signals);
+    reviewers.extend(signals.practices().filter_map(PracticeSignal::reviewer_id));
     if size_requirements_enabled {
         wanted.extend_from_slice(requirements.steps);
         for reviewer in requirements.reviewers {

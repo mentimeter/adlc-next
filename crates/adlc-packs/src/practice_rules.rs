@@ -22,6 +22,7 @@ pub fn rules_of(packs: &[External], criterion: impl Fn(&str) -> String) -> Vec<p
                 signals: item.when.signals.clone(),
                 measure: item.measure.is_some(),
                 plan: item.plan.is_some(),
+                review: item.review.is_some(),
                 criterion: item.when.judge_text.as_deref().map(&criterion),
             });
         }
