@@ -9,7 +9,7 @@ use adlc_core::{
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf};
 
-const WAIT: &str = "A subagent you dispatched is still working. To wait for it, end your turn now and write nothing: this hook lets the next turn end pass, and the subagent's return wakes you. Do not poll it with a shell loop. When it returns, call done.";
+const WAIT: &str = "A subagent you dispatched is still working. To wait for it, write one short line that says what you wait for, then end your turn: this hook lets the next turn end pass, and the subagent's return wakes you. Do not poll it with a shell loop. When it returns, call done.";
 const HOLD: &str = "The subagent may still be editing the working tree. Until it returns, do not commit, stash or push, even when another hook asks you to: the run's steps decide commits and pushes, and done's reply names what to commit.";
 
 fn output(run: &str) -> String {

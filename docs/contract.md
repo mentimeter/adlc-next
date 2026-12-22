@@ -17502,9 +17502,10 @@ For every step, a turn end of a session that the holder started and a change of 
 
 While the dispatch is outstanding, a turn end of the holder adds no try and spends no reminder:
 
-- The first such turn end nudges with `A subagent you dispatched is still working. To wait for it, end your turn now
-  and write nothing: this hook lets the next turn end pass, and the subagent's return wakes you. Do not poll it with a
-  shell loop. When it returns, call done.`
+- The first such turn end nudges with `A subagent you dispatched is still working. To wait for it, write one short line
+  that says what you wait for, then end your turn: this hook lets the next turn end pass, and the subagent's return
+  wakes you. Do not poll it with a shell loop. When it returns, call done.` A harness such as OpenCode asks for more
+  when a turn ends with no visible text, so the nudge asks for one line.
 - Later turn ends stay silent. So a harness that answers a nudge with a new turn does not loop, and ending the turn is
   the agent's way to wait. The guard does not need to allow a polling loop for it.
 - The reply carries `wakeAfterMs`: the time left until the 30-minute limit, plus one second. A scheduled wake before
