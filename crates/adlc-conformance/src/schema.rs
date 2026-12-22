@@ -1020,6 +1020,28 @@ pub const SPECS: &[Spec] = &[
             if v["expect"].get("steps").is_some() && v.get("logs").is_none() {
                 return Err("expect.steps needs logs".into());
             }
+            if let Some(raises) = v["expect"].get("reviewRaises") {
+                if v.get("logs").is_none() {
+                    return Err("expect.reviewRaises needs logs".into());
+                }
+                check_fields(
+                    raises,
+                    &[
+                        // Light runs with a review-level line, and those that review raised.
+                        req("lightRuns", Ty::Count),
+                        req("raised", Ty::Count),
+                        // `tighter`, `looser` or null.
+                        req("proposal", Ty::NonEmptyStrOrNull),
+                    ],
+                    "expect.reviewRaises",
+                )?;
+                if !matches!(
+                    raises["proposal"].as_str(),
+                    None | Some("tighter" | "looser")
+                ) {
+                    return Err("expect.reviewRaises.proposal is tighter, looser or null".into());
+                }
+            }
             for step in v["expect"]["steps"].as_array().into_iter().flatten() {
                 check_fields(
                     step,
@@ -1090,6 +1112,8 @@ pub const SPECS: &[Spec] = &[
                     opt("bad", Ty::Obj),
                     opt("steps", Ty::List),
                     opt("runTime", Ty::Obj),
+                    // How often review raised a light run, from the logs.
+                    opt("reviewRaises", Ty::Obj),
                 ],
                 "expect",
             )?;
@@ -2666,6 +2690,41 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "test-first/pytest-outcome.jsonl",
+        id_prefix: "pytest-outcome.",
+        fields: &[
+            // The output of the failed pytest command.
+            req("output", Ty::StrList),
+            // Its exit code.
+            req("exit", Ty::Count),
+            // The run's changed test files.
+            req("runFiles", Ty::StrList),
+            // The `test-first` judgment: proof, or the cause of the refusal.
+            req(
+                "expect",
+                Ty::OneOf(&[
+                    "pass",
+                    "test-failed",
+                    "test-failed-outside-run",
+                    "test-timed-out",
+                ]),
+            ),
+            // Text that the refusal message and next action include.
+            opt("messageIncludes", Ty::StrList),
+            opt("nextIncludes", Ty::StrList),
+        ],
+        check: |v| {
+            let texts = ["messageIncludes", "nextIncludes"]
+                .iter()
+                .any(|field| v.get(field).is_some());
+            if texts && v["expect"] == "pass" {
+                Err("refusal text needs an expect that refuses".into())
+            } else {
+                Ok(())
+            }
+        },
+    },
+    Spec {
         file: "test-first/test-outside-run.jsonl",
         id_prefix: "test-outside-run.",
         fields: &[
@@ -2750,7 +2809,7 @@ pub const SPECS: &[Spec] = &[
         file: "packs/runner-results.jsonl",
         id_prefix: "runner-results.",
         fields: &[
-            req("format", Ty::OneOf(&["jest-json"])),
+            req("format", Ty::OneOf(&["jest-json", "junit-file"])),
             // The frozen test files that the one test command covers.
             req("frozen", Ty::StrList),
             // The frozen test files that hold a skip or focus marker themselves.
@@ -3597,6 +3656,7 @@ pub const SPECS: &[Spec] = &[
             opt("allowExpress", Ty::Bool),
             opt("allowPolicy", Ty::Bool),
             opt("allowPolicyWaiver", Ty::Bool),
+            opt("allowLeader", Ty::Bool),
             req(
                 "expect",
                 Ty::OneOf(&[
@@ -3646,6 +3706,7 @@ pub const SPECS: &[Spec] = &[
             opt("allowExpress", Ty::Bool),
             opt("allowPolicy", Ty::Bool),
             opt("allowPolicyWaiver", Ty::Bool),
+            opt("allowLeader", Ty::Bool),
             req(
                 "expect",
                 Ty::OneOf(&[

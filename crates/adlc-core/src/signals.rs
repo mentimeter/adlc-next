@@ -3281,6 +3281,18 @@ fn log_reopened_approval(dir: &Path) {
     );
 }
 
+/// Logs the level of a `light` run after a check of `review` or `second-opinion`, for
+/// `adlc-next stats` (§7.1, "Review raises"). `raised` is true when a confirmed review tag
+/// added `sensitive-code` and the level grew. A log that cannot be written changes nothing else.
+fn log_review_level(dir: &Path, step: &str, to: &str, review_signal_added: bool) {
+    let raised = review_signal_added
+        && adlc_signals::steps::size_rank(to) > adlc_signals::steps::size_rank("light");
+    let _ = state::append_log(
+        dir,
+        &json!({"ts": crate::engine::now_millis(), "event": "review-level", "step": step, "from": "light", "to": to, "raised": raised}),
+    );
+}
+
 /// The most paths that the reason of a signal added after approval names.
 const ADDED_PATHS: usize = 3;
 
@@ -4129,6 +4141,7 @@ pub(crate) fn after_with_eval(
         added.push(existing_test_signal());
     }
     let earlier: Vec<SignalId> = run.signals.iter().map(|signal| signal.id).collect();
+    let size_before = run.derived.size.clone();
     let review_signal = if matches!(step, "review" | "second-opinion") {
         review_signal(repo, st)?
     } else {
@@ -4597,6 +4610,9 @@ pub(crate) fn after_with_eval(
         st.minimal_head_advanced = true;
     }
     save(&dir, &run, st)?;
+    if matches!(step, "review" | "second-opinion") && size_before == "light" {
+        log_review_level(&dir, step, &run.derived.size, review_signal_added);
+    }
     if amendment.is_some() {
         crate::dispatch_state::clear_at_open(&dir, st.open + 1).map_err(failure)?;
         st.questions.clear();

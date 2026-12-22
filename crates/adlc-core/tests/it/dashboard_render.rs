@@ -180,6 +180,18 @@ fn without_cost(line: &str) -> String {
         .to_owned()
 }
 
+// Rows of `snapshot` have no start time, so a shown Run time cell is `--`. Drop it and the cost
+// to check the cells before them.
+fn without_run_time(line: &str, header: &str) -> String {
+    let line = without_cost(line);
+    if visible(header).0.contains("Run time") {
+        let rest = line.strip_suffix("--").unwrap_or_else(|| panic!("{line}"));
+        rest.trim_end().to_owned()
+    } else {
+        line
+    }
+}
+
 #[test]
 fn progress_and_phase_start_at_same_columns() {
     let mut view = snapshot();
@@ -233,13 +245,26 @@ fn progress_and_phase_start_at_same_columns() {
             },
         ] {
             let text = render::table(&view, cols, style);
+            let header = text.lines().next().unwrap();
             let mut positions = vec![];
             let mut row_moves = vec![];
             for line in text.lines() {
                 let (line, mut moves) = visible(line);
                 assert!(width::display_width(&line) <= cols, "{cols}: {line}");
-                let stripped = without_cost(&line);
-                if stripped != line {
+                let row = view
+                    .runs
+                    .iter()
+                    .any(|row| line.starts_with(render::state_symbol(row.state, style.emoji)));
+                if !row {
+                    continue;
+                }
+                // The Run time and cost cells each start with a move.
+                let cut = without_cost(&line);
+                if cut != line {
+                    moves.pop();
+                }
+                let stripped = without_run_time(&line, header);
+                if stripped != cut {
                     moves.pop();
                 }
                 let line = stripped;
@@ -418,7 +443,7 @@ fn progress_floors_clamps_and_leaves_zero_total_blank() {
                 .iter()
                 .find(|line| line.starts_with(render::state_symbol(state, style.emoji)))
                 .unwrap();
-            let row = &without_cost(row);
+            let row = &without_run_time(row, &lines[0]);
             let clock = width::display_width(row.trim_end_matches("1m").trim_end_matches("--"));
             let at = |col| {
                 row.char_indices()
@@ -730,16 +755,25 @@ fn colour_only_ignores_the_session_variables_of_the_test_process() {
 #[test]
 fn time_in_step_yellow_then_red() {
     let mut view = snapshot();
-    for (age, code) in [
-        (45 * 60_000 - 1, None),
-        (45 * 60_000, Some("33")),
-        (75 * 60_000 - 1, Some("33")),
-        (75 * 60_000, Some("31")),
+    // The step's age, the run's start and the colour. Only In step is coloured: an old run
+    // with a young step has no colour.
+    for (age, started, code) in [
+        (45 * 60_000 - 1, 0, None),
+        (45 * 60_000, 0, Some("33")),
+        (75 * 60_000 - 1, 0, Some("33")),
+        (75 * 60_000, 0, Some("31")),
+        (60_000, NOW - 80 * 60_000, None),
+        (45 * 60_000, NOW - 80 * 60_000, Some("33")),
     ] {
         for row in &mut view.runs {
             row.times.step_since = NOW - age;
+            row.times.started = started;
         }
         let text = render::table(&view, 100, STYLED);
+        assert!(
+            visible(text.lines().next().unwrap()).0.contains("Run time"),
+            "{text}"
+        );
         assert_eq!(text.contains("\x1b[33m"), code == Some("33"));
         assert_eq!(text.contains("\x1b[31m"), code == Some("31"));
     }
@@ -790,6 +824,7 @@ fn headers_bold_capitalised() {
             "Phase",
             "Started at",
             "In step",
+            "Run time",
         ] {
             assert!(plain.contains(title), "{plain}");
         }
@@ -960,10 +995,16 @@ fn unknown_schedule_has_blank_step_cell() {
     ] {
         let text = render::table(&view, 120, style);
         assert!(!text.contains("unknown step"));
+        let header = text.lines().next().unwrap();
         let rows: Vec<_> = text
             .lines()
             .filter(|line| {
-                let plain = without_cost(&visible(line).0);
+                let plain = visible(line).0;
+                let plain = if plain.ends_with("N/A") {
+                    without_run_time(&plain, header)
+                } else {
+                    plain
+                };
                 plain.ends_with("1m") || plain.ends_with("--")
             })
             .collect();
@@ -972,7 +1013,8 @@ fn unknown_schedule_has_blank_step_cell() {
             let (line, moves) = visible(row);
             assert!(line.ends_with("N/A"), "{line}");
             if style.cursor_moves {
-                assert_eq!(moves.len(), 8);
+                // One move for each column after the state symbol, Run time included.
+                assert_eq!(moves.len(), 9);
             } else {
                 assert!(moves.is_empty());
             }
@@ -1245,7 +1287,8 @@ fn full_branch_and_request_space() {
     // A request longer than its lines wraps, then is cut at the end.
     let mut view = snapshot();
     view.runs[0].request = "x".repeat(400);
-    let text = render::table(&view, 130, PLAIN);
+    // Run time takes nine of the 139 cells.
+    let text = render::table(&view, 139, PLAIN);
     let lines: Vec<_> = text.lines().collect();
     let first = lines
         .iter()
@@ -1379,7 +1422,8 @@ fn request_urls_show_in_full_and_link_on_a_capable_terminal() {
     let mut view = snapshot();
     view.runs.truncate(1);
     view.runs[0].request = format!("Fix the bug in {url}, then close it");
-    for cols in [60, 80, 100] {
+    // At 69 cells, Request keeps nine cells beside Run time.
+    for cols in [69, 80, 100] {
         for (style, linked) in [(PLAIN, false), (STYLED, true)] {
             let text = render::table(&view, cols, style);
             let lines: Vec<_> = text.lines().collect();
@@ -1644,13 +1688,14 @@ fn finished_time_is_not_urgent_and_output_has_no_trailing_padding() {
         let plain = visible(line).0;
         assert_eq!(plain.trim_end(), plain);
     }
+    let header = text.lines().next().unwrap();
     let done = text.lines().find(|line| line.contains('✅')).unwrap();
-    assert!(without_cost(&visible(done).0).ends_with("--"));
+    assert!(without_run_time(&visible(done).0, header).ends_with("--"));
     assert!(!done.contains("\x1b[31m"));
     view.runs[5].times.finished = Some(NOW);
     let text = render::table(&view, 100, STYLED);
     let done = text.lines().find(|line| line.contains('✅')).unwrap();
-    assert!(without_cost(&visible(done).0).ends_with("1h 5m"));
+    assert!(without_run_time(&visible(done).0, header).ends_with("1h 5m"));
     assert!(!done.contains("\x1b[31m"));
     assert!(!done.contains("\x1b[33m"));
     view.runs[5].session.gone = Some(true);
@@ -1661,36 +1706,71 @@ fn finished_time_is_not_urgent_and_output_has_no_trailing_padding() {
 }
 
 #[test]
-fn in_step_width_matches_the_displayed_clock() {
+fn in_step_and_run_time_widths_match_the_displayed_clocks() {
+    const MINUTE: u64 = 60_000;
+    // The state, `now`, stepSince, finished, session gone and In step, then started and Run time.
     let cases = [
-        (State::Waiting, NOW, NOW - 60_000, None, false, "1m"),
-        (State::Waiting, NOW, NOW + 60_000, None, false, "0s"),
-        (State::Waiting, NOW, 0, None, false, "--"),
-        (State::Done, NOW, NOW - 65 * 60_000, None, false, "--"),
+        (
+            State::Waiting,
+            NOW,
+            NOW - MINUTE,
+            None,
+            false,
+            "1m",
+            0,
+            "--",
+        ),
+        (
+            State::Waiting,
+            NOW,
+            NOW + MINUTE,
+            None,
+            false,
+            "0s",
+            0,
+            "--",
+        ),
+        (State::Waiting, NOW, 0, None, false, "--", 0, "--"),
         (
             State::Done,
             NOW,
-            NOW - 65 * 60_000,
+            NOW - 65 * MINUTE,
+            None,
+            false,
+            "--",
+            0,
+            "--",
+        ),
+        (
+            State::Done,
+            NOW,
+            NOW - 65 * MINUTE,
             Some(NOW),
             false,
             "1h 5m",
+            0,
+            "--",
         ),
         (
             State::Done,
             NOW,
-            NOW - 60_000,
-            Some(NOW - 120_000),
+            NOW - MINUTE,
+            Some(NOW - 2 * MINUTE),
             false,
             "0s",
+            0,
+            "--",
         ),
-        (State::Waiting, NOW, 0, None, true, "session gone"),
-        (State::Done, NOW, 0, None, true, "session gone"),
+        (State::Waiting, NOW, 0, None, true, "session gone", 0, "--"),
+        (State::Done, NOW, 0, None, true, "session gone", 0, "--"),
         (
             State::Waiting,
             u64::MAX,
             1,
             None,
             false,
+            "213503982334d 14h",
+            1,
             "213503982334d 14h",
         ),
         (
@@ -1700,17 +1780,84 @@ fn in_step_width_matches_the_displayed_clock() {
             Some(u64::MAX),
             false,
             "213503982334d 14h",
+            0,
+            "--",
         ),
         (
             State::Waiting,
             u64::MAX,
-            u64::MAX - 60_000,
+            u64::MAX - MINUTE,
             None,
             false,
             "1m",
+            0,
+            "--",
+        ),
+        // Run time is the run's age: an open run counts to now, a done run to its finish.
+        (
+            State::Working,
+            NOW,
+            NOW - 19 * MINUTE,
+            None,
+            false,
+            "19m",
+            NOW - 34 * MINUTE,
+            "34m",
+        ),
+        (
+            State::Waiting,
+            NOW,
+            NOW - 30_000,
+            None,
+            false,
+            "30s",
+            NOW - 45_000,
+            "45s",
+        ),
+        (
+            State::Done,
+            NOW,
+            NOW - 20 * MINUTE,
+            Some(NOW - 5 * MINUTE),
+            false,
+            "15m",
+            NOW - 95 * MINUTE,
+            "1h 30m",
+        ),
+        (
+            State::Done,
+            NOW,
+            NOW - 20 * MINUTE,
+            None,
+            false,
+            "--",
+            NOW - 95 * MINUTE,
+            "--",
+        ),
+        // A gone session changes In step only.
+        (
+            State::Idle,
+            NOW,
+            NOW - MINUTE,
+            None,
+            true,
+            "session gone",
+            NOW - 2 * MINUTE,
+            "2m",
         ),
     ];
-    for (state, now, since, finished, gone, expected) in cases {
+    // The text between two display columns, without its trailing spaces.
+    let cell = |line: &str, from: usize, to: usize| {
+        let at = |col: usize| {
+            line.char_indices()
+                .map(|(byte, _)| byte)
+                .chain([line.len()])
+                .find(|byte| width::display_width(&line[..*byte]) >= col)
+                .unwrap_or(line.len())
+        };
+        line[at(from)..at(to)].trim_end().to_owned()
+    };
+    for (state, now, since, finished, gone, expected, started, run_time) in cases {
         let mut view = snapshot();
         view.now = now;
         view.runs.truncate(1);
@@ -1718,6 +1865,7 @@ fn in_step_width_matches_the_displayed_clock() {
         row.state = state;
         row.group = state.group();
         row.branch = Some("feature/full-branch".into());
+        row.times.started = started;
         row.times.step_since = since;
         row.times.finished = finished;
         row.session.gone = Some(gone);
@@ -1728,6 +1876,7 @@ fn in_step_width_matches_the_displayed_clock() {
         let mut hidden = view.runs[0].clone();
         hidden.group = "unlisted";
         hidden.session.gone = Some(true);
+        hidden.times.started = 1;
         view.runs.push(hidden.clone());
         hidden.group = if state == State::Done {
             "waiting"
@@ -1753,19 +1902,18 @@ fn in_step_width_matches_the_displayed_clock() {
             let text = render::table(&view, 160, style);
             let lines: Vec<_> = text.lines().map(visible).collect();
             let header = &lines[0].0;
-            let clock_col = width::display_width(&header[..header.find("In step").unwrap()]);
-            let cost_col = width::display_width(&header[..header.find("Cost").unwrap()]);
-            assert_eq!(cost_col - clock_col - 1, expected.len().max(7), "{text}");
+            let col = |title: &str| width::display_width(&header[..header.find(title).unwrap()]);
+            let (clock_col, run_col, cost_col) = (col("In step"), col("Run time"), col("Cost"));
+            assert_eq!(run_col - clock_col - 1, expected.len().max(7), "{text}");
+            assert_eq!(cost_col - run_col - 1, run_time.len().max(8), "{text}");
             let rows: Vec<_> = lines
                 .iter()
                 .filter(|(line, _)| line.starts_with(render::state_symbol(state, style.emoji)))
                 .collect();
             assert_eq!(rows.len(), 1, "{text}");
             let line = &rows[0].0;
-            // Started at comes first and can also show `--`.
-            let start = line.rfind(expected).unwrap();
-            assert_eq!(width::display_width(&line[..start]), clock_col, "{text}");
-            assert!(line[start..].starts_with(&format!("{expected} ")), "{text}");
+            assert_eq!(cell(line, clock_col, run_col), expected, "{text}");
+            assert_eq!(cell(line, run_col, cost_col), run_time, "{text}");
             assert!(line.contains("feature/full-branch"), "{text}");
             assert!(lines.iter().all(|(line, moves)| {
                 width::display_width(line) <= 160 && moves.iter().all(|col| *col <= 160)
@@ -1833,7 +1981,7 @@ fn narrow_header_starts_with_branch_until_the_state_cell_and_branch_fit() {
 }
 
 #[test]
-fn started_at_drops_first_until_its_header_fits() {
+fn run_time_then_started_at_drop_first_until_their_headers_fit() {
     let one = {
         let mut view = short_runs();
         view.runs.truncate(1);
@@ -1922,6 +2070,43 @@ fn started_at_drops_first_until_its_header_fits() {
              Stalled and failed (1)\n\
              ~ 2   repo feature/x 14% | P1 --         1m\n\
              Hidden: 12 done, 3 abandoned | 2 runs\n",
+        ),
+        // Run time goes before Started at, and returns when its eight-cell header and a gap fit.
+        (
+            &one,
+            PLAIN,
+            56,
+            "   #   Repository   Branch    Phase   Started at In step\n\n\
+             Waiting for you (1)\n\
+             🙋 1   repo         feature/x 0% · P0 --         1m\n\
+             Hidden: 12 done, 3 abandoned | 1 runs\n",
+        ),
+        (
+            &one,
+            PLAIN,
+            57,
+            "   #   Repo Branch    Phase   Started at In step Run time\n\n\
+             Waiting for you (1)\n\
+             🙋 1   repo feature/x 0% · P0 --         1m      --\n\
+             Hidden: 12 done, 3 abandoned | 1 runs\n",
+        ),
+        (
+            &one,
+            ASCII,
+            55,
+            "  #   Repository   Branch    Phase   Started at In step\n\n\
+             Waiting for you (1)\n\
+             ? 1   repo         feature/x 0% | P0 --         1m\n\
+             Hidden: 12 done, 3 abandoned | 1 runs\n",
+        ),
+        (
+            &one,
+            ASCII,
+            56,
+            "  #   Repo Branch    Phase   Started at In step Run time\n\n\
+             Waiting for you (1)\n\
+             ? 1   repo feature/x 0% | P0 --         1m      --\n\
+             Hidden: 12 done, 3 abandoned | 1 runs\n",
         ),
     ] {
         assert_eq!(

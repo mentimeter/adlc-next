@@ -1138,6 +1138,17 @@ pub(crate) fn check(
                         == Some(adlc_signals::gates::Settles::Grant)
                 })
         });
+    // A leader plan approval passes the signature check only where the trusted base allows
+    // leader answers, requires no signed person (a remote approval or the owner's
+    // countersignature), and no plan-approval gate keeps the approval with a person (contract
+    // §12, "Leader answers"). It never counts as a person's approval.
+    let allow_leader = !eval
+        && adlc_signals::gates::leader_may_approve(&approval_gates)
+        && policy.human_gates.as_ref().is_some_and(|table| {
+            table.leader_answers_allowed
+                && !table.remote_approval_required
+                && !table.owner_countersign_required
+        });
     // A delegated run signer certifies only where the trusted base allows it (contract
     // §10, "Delegated run signers").
     if !policy.delegated_signers {
@@ -1152,6 +1163,7 @@ pub(crate) fn check(
             express: policy.allow_express,
             policy: allow_policy,
             policy_waiver: allow_policy_waiver,
+            leader: allow_leader,
         },
         &delegations,
         clock.now(),

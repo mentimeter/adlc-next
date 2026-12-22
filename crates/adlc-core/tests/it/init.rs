@@ -529,9 +529,10 @@ fn stub_tsconfig_and_no_pack_have_no_test() {
         (
             "unrelated",
             "",
-            "none found (built in: rust, typescript, ruby)",
+            "none found (built in: rust, typescript, ruby, python)",
         ),
         ("Gemfile", "source \"https://rubygems.org\"\n", "ruby"),
+        ("pyproject.toml", "[project]\nname = \"demo\"\n", "python"),
     ] {
         let r = Repo::new();
         r.put(name, contents);
@@ -544,31 +545,125 @@ fn stub_tsconfig_and_no_pack_have_no_test() {
 }
 
 #[test]
-fn a_gemfile_names_a_test_command_only_when_it_shows_rspec() {
-    for (files, expected) in [
+fn a_ruby_or_python_manifest_names_a_test_command_only_when_it_shows_the_runner() {
+    const PYPROJECT: &str = "[project]\nname = \"demo\"\n";
+    for (files, pack, expected, effect) in [
         (
             vec![(
                 "Gemfile",
                 "source \"https://rubygems.org\"\ngem \"rails\"\n",
             )],
+            "ruby (Gemfile)",
+            None,
             None,
         ),
         (
             vec![("Gemfile", "group :test do\n  gem \"minitest\"\nend\n")],
+            "ruby (Gemfile)",
+            None,
             None,
         ),
         (
             vec![("Gemfile", "gem \"rspec\"\n")],
+            "ruby (Gemfile)",
             Some("bundle exec rspec"),
+            None,
         ),
         (
             vec![("Gemfile", "  gem 'rspec-rails', require: false\n")],
+            "ruby (Gemfile)",
             Some("bundle exec rspec"),
+            None,
         ),
-        (vec![("Gemfile", "# gem \"rspec\"\n")], None),
+        (
+            vec![("Gemfile", "# gem \"rspec\"\n")],
+            "ruby (Gemfile)",
+            None,
+            None,
+        ),
         (
             vec![("Gemfile", ""), (".rspec", "--color\n")],
+            "ruby (Gemfile)",
             Some("bundle exec rspec"),
+            None,
+        ),
+        // A pyproject.toml alone names no test runner and no environment manager.
+        (
+            vec![("pyproject.toml", PYPROJECT)],
+            "python (pyproject.toml)",
+            None,
+            None,
+        ),
+        (
+            vec![("pyproject.toml", PYPROJECT), ("uv.lock", "version = 1\n")],
+            "python (pyproject.toml)",
+            None,
+            None,
+        ),
+        (
+            vec![(
+                "pyproject.toml",
+                "[project]\nname = \"demo\"\ndependencies = [\"pytester-lib\", \"pytest_tools\"]\n",
+            )],
+            "python (pyproject.toml)",
+            None,
+            None,
+        ),
+        (
+            vec![(
+                "pyproject.toml",
+                "[project]\nname = \"demo\"\n\n[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\n",
+            )],
+            "python (pyproject.toml)",
+            Some("python3 -m pytest"),
+            Some("python3 that is first on PATH"),
+        ),
+        (
+            vec![
+                (
+                    "pyproject.toml",
+                    "[project]\nname = \"demo\"\n\n[dependency-groups]\ndev = [\"pytest>=8\"]\n",
+                ),
+                ("uv.lock", "version = 1\n"),
+            ],
+            "python (pyproject.toml)",
+            Some("uv run --locked pytest"),
+            Some("can download and install packages"),
+        ),
+        (
+            vec![
+                ("pyproject.toml", PYPROJECT),
+                ("pytest.ini", "[pytest]\n"),
+                ("poetry.lock", ""),
+            ],
+            "python (pyproject.toml)",
+            Some("poetry run pytest"),
+            Some("installs nothing"),
+        ),
+        (
+            vec![
+                ("setup.py", "from setuptools import setup\nsetup()\n"),
+                ("tox.ini", "[pytest]\naddopts = -q\n"),
+            ],
+            "python (setup.py)",
+            Some("python3 -m pytest"),
+            Some("starts no service"),
+        ),
+        (
+            vec![
+                ("setup.py", "from setuptools import setup\nsetup()\n"),
+                ("setup.cfg", "[tool:pytest]\n"),
+                ("pdm.lock", ""),
+            ],
+            "python (setup.py)",
+            Some("pdm run pytest"),
+            None,
+        ),
+        (
+            vec![("pyproject.toml", PYPROJECT), ("conftest.py", "")],
+            "python (pyproject.toml)",
+            Some("python3 -m pytest"),
+            None,
         ),
     ] {
         let r = Repo::new();
@@ -576,11 +671,28 @@ fn a_gemfile_names_a_test_command_only_when_it_shows_rspec() {
             r.put(name, contents);
         }
         let text = r.success();
-        assert!(text.contains("packs: ruby (Gemfile)"), "{files:?}: {text}");
+        assert!(
+            text.contains(&format!("packs: {pack}")),
+            "{files:?}: {text}"
+        );
         let v: Value = serde_json::from_str(&r.config()).unwrap();
         match expected {
             Some(command) => assert_eq!(v["test"]["command"], command, "{files:?}"),
             None => assert!(v.get("test").is_none(), "{files:?}: {v}"),
+        }
+        let notes: Vec<&str> = text
+            .lines()
+            .filter(|line| line.starts_with("test: note: "))
+            .collect();
+        match effect {
+            Some(effect) => assert!(
+                notes.len() == 1 && notes[0].contains(effect),
+                "{files:?}: {text}"
+            ),
+            None if pack.starts_with("ruby") || expected.is_none() => {
+                assert!(notes.is_empty(), "{files:?}: {text}");
+            }
+            None => assert_eq!(notes.len(), 1, "{files:?}: {text}"),
         }
     }
 }

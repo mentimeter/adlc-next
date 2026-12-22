@@ -6,5 +6,6 @@
     "test": "package",
     "dependency": "typescript"
   },
-  {"id": "ruby", "files": ["Gemfile"], "test": "bundle"}
+  {"id": "ruby", "files": ["Gemfile"], "test": "bundle"},
+  {"id": "python", "files": ["pyproject.toml", "setup.py"], "test": "python"}
 ]

@@ -1442,7 +1442,7 @@ fn expanded_content_shows_sections_with_the_request_progress_and_linked_places()
     // Collapsed, the Session column shows the start of the request, cut.
     let screen = view.draw(80, 30, plain_style());
     assert!(!screen.contains("https://"), "{screen:?}");
-    assert!(screen.contains("Fix the thi~"), "{screen:?}");
+    assert!(screen.contains("Fix the~"), "{screen:?}");
     view.handle(Key::Enter);
     let screen = view.draw(80, 30, plain_style());
     let lines: Vec<_> = screen.split("\r\n").collect();
@@ -1572,13 +1572,14 @@ fn session_column_shows_the_session_name_and_search_matches_it() {
     let line = screen.lines().find(|l| l.contains("topic/3")).unwrap();
     assert!(line.contains("Dashboard rows"), "{screen:?}");
     assert!(!line.contains("Request 3"), "{screen:?}");
-    // Session comes after Phase, Started at and In step, and before Cost, in header and row.
+    // Session comes after Phase, Started at, In step and Run time, and before Cost, in header
+    // and row.
     let header = screen.lines().find(|l| l.contains("Branch")).unwrap();
     let at = |text: &str, part: &str| {
         text.find(part)
             .unwrap_or_else(|| panic!("{part}: {text:?}"))
     };
-    for part in ["Phase", "Started at", "In step"] {
+    for part in ["Phase", "Started at", "In step", "Run time"] {
         assert!(at(header, part) < at(header, "Session"), "{header:?}");
     }
     assert!(at(header, "Session") < at(header, "Cost"), "{header:?}");

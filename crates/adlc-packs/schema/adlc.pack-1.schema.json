@@ -272,8 +272,9 @@
                   "args": { "$ref": "#/$defs/words" },
                   "refuseArgs": { "type": "array", "items": { "type": "string", "minLength": 1 } },
                   "skipMarkers": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-                  "results": { "enum": ["jest-json"] },
-                  "files": { "$ref": "#/$defs/globs" }
+                  "results": { "enum": ["jest-json", "junit-file"] },
+                  "files": { "$ref": "#/$defs/globs" },
+                  "failureSummary": { "enum": ["pytest"] }
                 }
               }
             }

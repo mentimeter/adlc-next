@@ -1,6 +1,8 @@
 use crate::evidence_repo;
 #[path = "../support/lint_step.rs"]
 mod lint_step;
+#[path = "../support/python_step.rs"]
+mod python_step;
 #[path = "../support/repository_check_step.rs"]
 mod repository_check_step;
 #[path = "../support/runner_proof_step.rs"]
@@ -2261,6 +2263,57 @@ fn test_outside_run_vectors_pass() {
             &texts("output").join("\n"),
             &texts("runTests"),
             &texts("modules"),
+        );
+        let cause = refusal
+            .as_ref()
+            .map_or("pass", |error| error.cause.unwrap_or("none"));
+        if cause != case.get("expect").as_str().unwrap() {
+            failures.push(format!("{}: judged {cause}", case.at()));
+            continue;
+        }
+        let Some(refusal) = refusal else { continue };
+        for (field, text) in [
+            ("messageIncludes", &refusal.message),
+            ("nextIncludes", &refusal.next),
+        ] {
+            for part in texts(field) {
+                if !text.contains(&part) {
+                    failures.push(format!("{}: {field} {part:?} in {text:?}", case.at()));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn pytest_outcome_vectors_pass() {
+    const FILE: &str = "test-first/pytest-outcome.jsonl";
+    let cases = adlc_conformance::vectors::parse(
+        FILE,
+        include_str!("../../../../conformance/vectors/test-first/pytest-outcome.jsonl"),
+    )
+    .expect("read pytest-outcome vectors");
+    let mut failures = Vec::new();
+    for case in cases {
+        adlc_conformance::schema::check_vector(FILE, &case.value)
+            .unwrap_or_else(|error| panic!("{}: {error}", case.at()));
+        let texts = |field: &str| -> Vec<String> {
+            case.value
+                .get(field)
+                .and_then(|v| v.as_array())
+                .map(|list| {
+                    list.iter()
+                        .map(|text| text.as_str().unwrap().to_owned())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let exit = i32::try_from(case.get("exit").as_u64().unwrap()).unwrap();
+        let refusal = adlc_packs::test_first_pytest_refusal(
+            &texts("output").join("\n"),
+            exit,
+            &texts("runFiles"),
         );
         let cause = refusal
             .as_ref()

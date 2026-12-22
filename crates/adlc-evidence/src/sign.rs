@@ -451,6 +451,7 @@ pub fn explicit_actor(repo: &Path, commit: &str) -> Result<Option<&'static str>,
         ["eval"] => Some("eval"),
         ["express"] => Some("express"),
         ["policy"] => Some("policy"),
+        ["leader"] => Some("leader"),
         _ => None,
     })
 }
