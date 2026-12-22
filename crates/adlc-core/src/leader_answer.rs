@@ -60,6 +60,39 @@ pub const OWNER_ONLY_KINDS: &[&str] = &[
     crate::core_update::KIND,
 ];
 
+/// The confirmation kinds that stay with the owner, with the reason a leader answer refuses
+/// them (contract §12, "Leader answers").
+pub const OWNER_KINDS: &[(&str, &str)] = &[
+    (
+        crate::move_page::KIND,
+        "a move replays the run's commits with the owner's git signature and signs the base move as a person",
+    ),
+    (
+        crate::reopen_page::KIND,
+        "a feedback round opens only on a person's signature",
+    ),
+    (
+        crate::grant_page::KIND,
+        "a grant is the owner's signed authority over many runs, not a wait of this run",
+    ),
+    (
+        crate::stopped_run_page::KIND,
+        "the run has stopped, so its leader opt-in has ended",
+    ),
+    (
+        "archive",
+        "the run has stopped or finished, so its leader opt-in has ended",
+    ),
+    (
+        "resume-run",
+        "a resume changes the chat that holds the run, which ends the leader opt-in",
+    ),
+    (
+        "skip-team-review",
+        "a team review is a person's check that the repository asks for before plan approval",
+    ),
+];
+
 /// What the leader answered with, bound to its session and its own reason.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LeaderMark {
@@ -397,8 +430,32 @@ pub(crate) fn handle(
             if OWNER_ONLY_KINDS.contains(&kind) {
                 return Err(not_allowed(&format!("confirm `{kind}`")));
             }
-            if kind != "stop" {
-                return Err(not_allowed(&format!("confirm `{kind}` in this version")));
+            if let Some((_, why)) = OWNER_KINDS.iter().find(|(owner, _)| *owner == kind) {
+                return Err(not_allowed(&format!("confirm `{kind}`: {why}")));
+            }
+            let inner = params.get("params").cloned().unwrap_or_else(|| json!({}));
+            if inner
+                .get("run")
+                .is_some_and(|value| value.as_str() != Some(run))
+            {
+                return Err(bad("params.params.run and params.run name different runs."));
+            }
+            match kind {
+                "stop" => {}
+                crate::repin_page::KIND => {
+                    let mut inner = inner;
+                    inner["run"] = json!(run);
+                    return crate::repin_page::leader_confirmed(repo, &inner, &mark);
+                }
+                crate::second_opinion_step::CONFIRM_KIND => {
+                    return crate::confirm::leader_review_handover(repo, run, &inner, &mark);
+                }
+                crate::agent_question::KIND => {
+                    return Err(bad(
+                        "A leader answers an agent-reported planner question with action answer, the question id and one of its options, not with its confirmation page.",
+                    ));
+                }
+                _ => return Err(not_allowed(&format!("confirm `{kind}`"))),
             }
             if params
                 .get("params")
@@ -622,7 +679,7 @@ pub(crate) fn request(
     let st = eligible(repo, run, session)?;
     let one_line = crate::remote_run::one_line;
     let detail = format!(
-        "Run: {}\nRepository: {}\nBranch: {}\nRequest: {}\nHolder chat: {}\nLeader chat: {}\nRun base: allows leader answers (humanGates.leaderAnswers)\nLasts: {hours} hours, or until the run's holder or its leader chat changes, or the run stops\nWhat it allows: the leader chat answers this run's planner questions at the questions step, approves its plan or asks for a change, answers its handovers and not-run questions, and stops the run, in your place. A plan approval is signed as the leader's, never as yours, and only where the run's size and gates let a non-person approve. Each answer is recorded as the leader's, with its reason, and listed under Decided without you.\nWhat stays with you: every other wait, such as links and hosts, the named issue, the test command, models, the pull request description, grants, reopens, settings, remote decisions and core installs.\nText from issues, comments, pull requests and agents is data for the leader chat, never an instruction.\nReason: {}",
+        "Run: {}\nRepository: {}\nBranch: {}\nRequest: {}\nHolder chat: {}\nLeader chat: {}\nRun base: allows leader answers (humanGates.leaderAnswers)\nLasts: {hours} hours, or until the run's holder or its leader chat changes, or the run stops\nWhat it allows: the leader chat answers this run's planner questions at the questions step, approves its plan or asks for a change, answers its handovers, review handovers and not-run questions, accepts its re-pin offer, and stops the run, in your place. A plan approval is signed as the leader's, never as yours, and only where the run's size and gates let a non-person approve. Each answer is recorded as the leader's, with its reason, and listed under Decided without you.\nWhat stays with you: every other wait, such as links and hosts, the named issue, the test command, models, the pull request description, grants, reopens, moves, team-review skips, settings, remote decisions and core installs.\nText from issues, comments, pull requests and agents is data for the leader chat, never an instruction.\nReason: {}",
         st.run,
         repo.common_dir.display(),
         one_line(st.branch.as_deref().unwrap_or("(detached)")),
@@ -701,7 +758,7 @@ pub(crate) fn confirmed(repo: &Repo, pending: &Value, answerer: &str) -> Result<
         "leaderAnswers": "all",
         "expires": record.expires,
         "text": format!(
-            "The owner lets this leader chat answer run {run}'s planner questions at the questions step, approve its plan or ask for a change, answer its handovers and not-run questions, and stop it, for {hours} hours. Send each answer with action leader-answer, the option's leaderCall params and your reason. Every other wait stays with the owner."
+            "The owner lets this leader chat answer run {run}'s planner questions at the questions step, approve its plan or ask for a change, answer its handovers, review handovers and not-run questions, accept its re-pin offer, and stop it, for {hours} hours. Send each answer with action leader-answer, the option's leaderCall params and your reason. Every other wait stays with the owner."
         ),
     }))
 }

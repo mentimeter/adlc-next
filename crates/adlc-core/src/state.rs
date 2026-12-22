@@ -166,7 +166,8 @@ impl AnswerBy {
 pub struct LeaderDecision {
     /// The wait that the leader answered: a question id, or `stop` for a stop of the run.
     pub wait: String,
-    /// The remote run action: `answer`, `retry` or `stop`.
+    /// The remote run action (`answer`, `retry`, `approve` or `stop`), or the confirmation kind
+    /// (`review-handover` or `repin`).
     pub action: String,
     /// The recorded choice.
     pub choice: String,

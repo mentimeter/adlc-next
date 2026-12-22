@@ -1573,6 +1573,16 @@ fn agent_text_cannot_draw_a_fake_answer_line() {
 /// the questions step with planner question D1 open. `gates` is the base's `humanGates`
 /// section, `organisation` the organisation policy file, both committed before the start.
 fn leader_model(label: &str, gates: Option<Value>, organisation: Option<Value>) -> (Model, String) {
+    leader_model_asked(label, gates, organisation, false)
+}
+
+/// [`leader_model`]. With `asked`, the agent reports asking D1 itself (`askedByAgent`).
+fn leader_model_asked(
+    label: &str,
+    gates: Option<Value>,
+    organisation: Option<Value>,
+    asked: bool,
+) -> (Model, String) {
     let mut model = Model::asking_first(label);
     if gates.is_some() || organisation.is_some() {
         let mut config =
@@ -1599,9 +1609,15 @@ fn leader_model(label: &str, gates: Option<Value>, organisation: Option<Value>) 
     let run = started["run"].as_str().unwrap().to_owned();
     support::planning::write_plan(&model.repo, &run);
     let folder = support::planning::folder(&model.repo, &run);
+    let mut d1 = json!({"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV","reason":"Keeps rows portable."});
+    if asked {
+        d1["askedByAgent"] = json!(true);
+    }
     std::fs::write(
-        model.repo.join(format!(".adlc/changes/{folder}/questions.json")),
-        json!([{"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV","reason":"Keeps rows portable."}]).to_string(),
+        model
+            .repo
+            .join(format!(".adlc/changes/{folder}/questions.json")),
+        json!([d1]).to_string(),
     )
     .unwrap();
     let questions = model.one(Call::send_with("done", json!({"session":"holder"})));
@@ -1874,6 +1890,56 @@ fn a_leader_answer_needs_the_base_the_owners_click_and_the_leader_link() {
             "leader-answer-not-allowed",
         ),
         (
+            "move",
+            json!({"run":run,"action":"confirm","kind":"move","params":{"run":run}}),
+            "leader-answer-not-allowed",
+        ),
+        (
+            "reopen",
+            json!({"run":run,"action":"confirm","kind":"reopen","params":{"run":run}}),
+            "leader-answer-not-allowed",
+        ),
+        (
+            "grant",
+            json!({"run":run,"action":"confirm","kind":"grant","params":{}}),
+            "leader-answer-not-allowed",
+        ),
+        (
+            "remove stopped run",
+            json!({"run":run,"action":"confirm","kind":"remove-stopped-run","params":{"run":run}}),
+            "leader-answer-not-allowed",
+        ),
+        (
+            "archive",
+            json!({"run":run,"action":"confirm","kind":"archive","params":{"run":run}}),
+            "leader-answer-not-allowed",
+        ),
+        (
+            "resume",
+            json!({"run":run,"action":"confirm","kind":"resume-run","params":{"run":run}}),
+            "leader-answer-not-allowed",
+        ),
+        (
+            "team review skip",
+            json!({"run":run,"action":"confirm","kind":"skip-team-review","params":{"run":run}}),
+            "leader-answer-not-allowed",
+        ),
+        (
+            "review handover without a waiting review",
+            json!({"run":run,"action":"confirm","kind":"review-handover","params":{"answer":"accept"}}),
+            "confirmation-step",
+        ),
+        (
+            "re-pin without an offer",
+            json!({"run":run,"action":"confirm","kind":"repin","params":{"run":run,"addresses":["HTTPS_PROXY=http://127.0.0.1:9"]}}),
+            "no-repin",
+        ),
+        (
+            "agent question page",
+            json!({"run":run,"action":"confirm","kind":"agent-question","params":{"question":"D1"}}),
+            "bad-request",
+        ),
+        (
             "owner words",
             json!({"run":run,"action":"answer","question":"D1","answer":"TSV","reply":"TSV please"}),
             "bad-request",
@@ -2042,34 +2108,50 @@ fn a_leader_answer_needs_the_base_the_owners_click_and_the_leader_link() {
 /// change. The approval is signed `Adlc-Actor: leader`, never as a person's, and a base that
 /// requires a signed person refuses it.
 fn leader_approval_cases() {
-    // (label, humanGates, answer, refusal code or None)
-    for (label, gates, answer, code) in [
+    // (label, humanGates, answer, refusal code or None, D1 asked by the agent)
+    for (label, gates, answer, code, asked) in [
         (
             "leader-approve",
             json!({"leaderAnswers":"allowed"}),
             "approve",
             None,
+            false,
+        ),
+        (
+            "leader-agent-asked",
+            json!({"leaderAnswers":"allowed"}),
+            "approve",
+            None,
+            true,
         ),
         (
             "leader-change",
             json!({"leaderAnswers":"allowed"}),
             "change",
             None,
+            false,
         ),
         (
             "leader-approve-remote-required",
             json!({"leaderAnswers":"allowed","remoteApproval":"required"}),
             "approve",
             Some("person-remote-required"),
+            false,
         ),
         (
             "leader-approve-countersign-required",
             json!({"leaderAnswers":"allowed","ownerCountersign":"required"}),
             "approve",
             Some("person-remote-required"),
+            false,
         ),
     ] {
-        let (mut model, run) = leader_model(label, Some(gates), None);
+        let (mut model, run) = leader_model_asked(label, Some(gates), None, asked);
+        assert_eq!(
+            state(&model.repo, &run)["questions"][0]["askedByAgent"] == true,
+            asked,
+            "{label}"
+        );
         let page = opt_in(&mut model, "remote", &run);
         let on = click(&model, "remote", &page, "Yes, let the leader chat answer");
         assert_eq!(on["ok"], true, "{label}: {on}");
@@ -2079,6 +2161,13 @@ fn leader_approval_cases() {
             json!({"run":run,"action":"answer","question":"D1","answer":"CSV"}),
         );
         assert_eq!(d1["ok"], true, "{label}: {d1}");
+        let by = state(&model.repo, &run)["answers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|answer| answer["question"] == "D1")
+            .map(|answer| answer["by"].clone());
+        assert_eq!(by, Some(json!("leader")), "{label}");
         let ticket = model.repo.join(format!(
             ".adlc/changes/{}/ticket.json",
             support::planning::folder(&model.repo, &run)
