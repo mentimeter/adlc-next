@@ -1276,9 +1276,21 @@ fn a_waiting_verifier_keeps_an_earlier_count() {
     refuse_invalid();
     assert_eq!(ask(&engine, "next")["waitingFor"], "agent");
     refuse_invalid();
-    // The earlier count ends the first set of tries: the core retries the step itself.
+    // The earlier count ends the first set of tries: the core gives the agent a round.
     assert_eq!(crate::support::auto_retries(&repo.top, &run, "review"), 1);
     assert_eq!(ask(&engine, "next")["waitingFor"], "agent");
+    // The other rounds run their own sets of tries.
+    let rounds = adlc_paths::config::ROUNDS_PER_CAUSE_DEFAULT as usize;
+    for round in 2..=rounds {
+        for _ in 0..adlc_core::engine::FLAIL_LIMIT {
+            refuse_invalid();
+        }
+        assert_eq!(
+            crate::support::auto_retries(&repo.top, &run, "review"),
+            round
+        );
+        assert_eq!(ask(&engine, "next")["waitingFor"], "agent");
+    }
     for _ in 0..adlc_core::engine::FLAIL_LIMIT {
         refuse_invalid();
     }
@@ -1390,9 +1402,10 @@ fn waits_past_the_limit_count_as_tries() {
             assert!(next["questions"].is_null(), "{next}");
             assert_eq!(ask(&engine, "status")["flail"]["count"], 0);
         };
-        // The first set of tries ends in the automatic retry, which also clears the waits.
-        // The second set ends the run with no question.
-        for set in 0..2 {
+        // The first sets of tries end in the automatic rounds, which also clear the waits.
+        // The set after them ends the run with no question.
+        let rounds = adlc_paths::config::ROUNDS_PER_CAUSE_DEFAULT as usize;
+        for set in 0..=rounds {
             for _ in 0..10 {
                 wait_without_a_try();
             }
@@ -1406,8 +1419,8 @@ fn waits_past_the_limit_count_as_tries() {
                         .contains("after many checks"),
                     "{reply}"
                 );
-                let retried = set == 0 && count == adlc_core::engine::FLAIL_LIMIT;
-                if set == 1 && count == adlc_core::engine::FLAIL_LIMIT {
+                let retried = set < rounds && count == adlc_core::engine::FLAIL_LIMIT;
+                if set == rounds && count == adlc_core::engine::FLAIL_LIMIT {
                     break;
                 }
                 assert_eq!(
@@ -1418,7 +1431,10 @@ fn waits_past_the_limit_count_as_tries() {
                 assert_eq!(next["waitingFor"], "agent", "{next}");
                 assert!(next["questions"].is_null(), "{next}");
             }
-            assert_eq!(crate::support::auto_retries(&repo.top, &run, "review"), 1);
+            assert_eq!(
+                crate::support::auto_retries(&repo.top, &run, "review"),
+                (set + 1).min(rounds)
+            );
         }
 
         // The run ended with no question (contract §7.2, "Rules for `done`: an unresolved end").
@@ -2740,9 +2756,10 @@ fn a_reviewer_cut_off_at_its_step_limit_ends_the_run_and_is_never_clean() {
         repo.write(path, text);
     }
     commit(&repo);
-    // The first set of tries ends in the automatic retry, the second ends the run with no
-    // question.
-    for set in 0..2 {
+    // The first sets of tries end in the automatic rounds, the set after them ends the run
+    // with no question.
+    let rounds = adlc_paths::config::ROUNDS_PER_CAUSE_DEFAULT as usize;
+    for set in 0..=rounds {
         for _ in 0..3 {
             let refused = ask(&engine, "done");
             assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
@@ -2754,8 +2771,11 @@ fn a_reviewer_cut_off_at_its_step_limit_ends_the_run_and_is_never_clean() {
                 "{refused}"
             );
         }
-        assert_eq!(crate::support::auto_retries(&repo.top, &run, "review"), 1);
-        if set == 0 {
+        assert_eq!(
+            crate::support::auto_retries(&repo.top, &run, "review"),
+            (set + 1).min(rounds)
+        );
+        if set < rounds {
             assert_eq!(ask(&engine, "next")["waitingFor"], "agent");
         }
     }
