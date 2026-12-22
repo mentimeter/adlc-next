@@ -3,8 +3,9 @@
 //! A run pins its route variables at start. When a later call refuses `route-changed` and
 //! the values differ only in proxy addresses, the core keeps the call's values as a pending
 //! re-pin. Only the owner can accept it: in their terminal, with a signed remote decision,
-//! or in the chat where the run's trusted base allows chat approval. The agent never
-//! re-pins, and nothing re-pins by itself.
+//! or in the chat where the run's trusted base allows chat approval. An opted-in leader chat
+//! can accept it in the owner's place, as the leader's. The run's agent never re-pins, and
+//! nothing re-pins by itself.
 use crate::{
     git::Repo,
     refusal::Refusal,
@@ -35,6 +36,12 @@ pub enum Route<'a> {
         addresses: &'a [String],
         session: &'a str,
     },
+    /// An opted-in leader chat, in the owner's place, with the new proxy addresses that its
+    /// leaderCall names (contract §12, "Leader answers"). It is recorded as the leader's.
+    Leader {
+        addresses: &'a [String],
+        mark: &'a crate::leader_answer::LeaderMark,
+    },
 }
 
 impl Route<'_> {
@@ -44,6 +51,7 @@ impl Route<'_> {
             Self::Remote { .. } => "remote",
             Self::Chat { .. } => "chat",
             Self::Page { .. } => "page",
+            Self::Leader { .. } => "leader",
         }
     }
 }
@@ -207,7 +215,8 @@ pub(crate) fn apply_checked(
     }
     if let Route::Terminal { addresses }
     | Route::Remote { addresses, .. }
-    | Route::Page { addresses, .. } = &route
+    | Route::Page { addresses, .. }
+    | Route::Leader { addresses, .. } = &route
         && let Some(pinned) = st.routes.as_ref()
         && let Err(reason) = routes::check_addresses(pinned, &pending.routes, addresses)
     {
@@ -231,6 +240,7 @@ pub(crate) fn apply_checked(
         Route::Remote { decision, .. } => (Some((*decision).to_string()), None, None),
         Route::Chat { reply, .. } => (None, Some(reply.clone()), None),
         Route::Page { session, .. } => (None, None, Some((*session).to_string())),
+        Route::Leader { mark, .. } => (None, None, Some(mark.session.clone())),
     };
     let entry = RouteRepin {
         question: offer.question,
@@ -247,6 +257,10 @@ pub(crate) fn apply_checked(
     st.routes_pending = None;
     st.route_change = None;
     st.route_repins.push(entry.clone());
+    if let Route::Leader { mark, .. } = &route {
+        st.leader_decisions
+            .push(mark.decision(&entry.question, "repin", "accept", at));
+    }
     state::save_atomic(&dir, &st).map_err(|error| {
         Refusal::new(
             "state-io",
@@ -255,20 +269,21 @@ pub(crate) fn apply_checked(
         )
         .for_owner()
     })?;
-    let _ = state::append_log(
-        &dir,
-        &json!({
-            "ts": at,
-            "event": "route-repin",
-            "question": entry.question,
-            "from": entry.from,
-            "to": entry.to,
-            "changed": entry.changed,
-            "route": entry.route,
-            "decision": entry.decision,
-            "session": entry.session,
-        }),
-    );
+    let mut logged = json!({
+        "ts": at,
+        "event": "route-repin",
+        "question": entry.question,
+        "from": entry.from,
+        "to": entry.to,
+        "changed": entry.changed,
+        "route": entry.route,
+        "decision": entry.decision,
+        "session": entry.session,
+    });
+    if let Route::Leader { mark, .. } = &route {
+        logged["reason"] = json!(mark.reason);
+    }
+    let _ = state::append_log(&dir, &logged);
     Ok(entry)
 }
 

@@ -2368,6 +2368,15 @@ fn record_inner(
     if matches!(step, "build" | "static-checks" | "certificate") {
         record_broad_tests(repo, st, step, &mut evidence, &mut notices)?;
     }
+    // Invalid inventory items that no record names do not stop the step; say which they are.
+    if matches!(step, "build" | "static-checks")
+        && let Some(notice) = crate::file_reconcile::notice(
+            &state::run_dir(&repo.common_dir, &st.run),
+            &digest.git_tree,
+        )
+    {
+        notices.push(notice);
+    }
     let notice = (!notices.is_empty()).then(|| notices.join(" "));
     let mutation = mutation.filter(|_| step == "mutation" && result == StepResult::Pass);
     let entries = adlc_evidence::read_chain(&repo.top, &st.run).map_err(failure)?;

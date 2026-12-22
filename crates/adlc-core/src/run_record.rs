@@ -330,6 +330,9 @@ pub fn build(st: &RunState) -> Value {
     if let Some(stats) = &st.stats {
         record.insert("stats".into(), stats.clone());
     }
+    if let Some(level) = &st.review_level {
+        record.insert("reviewLevel".into(), level.clone());
+    }
     Value::Object(record)
 }
 

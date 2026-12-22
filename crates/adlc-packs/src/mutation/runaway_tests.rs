@@ -313,7 +313,8 @@ fn the_runaway_pause_checks_the_estimate_once_and_then_the_wall_time_of_the_key(
 
     // The saved answer to a pause names who gave it, unless the owner did: a leader chat's
     // answer is never the owner's (contract §12, "Leader answers").
-    let run_dir = std::env::temp_dir().join(format!("adlc-runaway-by-{}", std::process::id()));
+    let scratch = adlc_conformance::fixture::Scratch::temp("runaway-by");
+    let run_dir = scratch.join("run");
     // (who answered, choice, the saved answer)
     for (by, choice, saved) in [
         ("owner", "continue", json!({"choice": "continue"})),
@@ -336,5 +337,4 @@ fn the_runaway_pause_checks_the_estimate_once_and_then_the_wall_time_of_the_key(
                 .unwrap();
         assert_eq!(written, saved, "{by} {choice}");
     }
-    let _ = fs::remove_dir_all(&run_dir);
 }
