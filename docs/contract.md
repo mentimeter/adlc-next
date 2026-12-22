@@ -28031,6 +28031,10 @@ For one practice the core does this:
    that gave it, with the base and head counts, and the digest of every result file. A line of a group that `existing.minDecided`
    reported has `tooSmall` set to `true`.
    The statement's result is `pass` for `pass`, `fail` for `fail` and `not-run` with the reasons for `inconclusive`.
+   Evidence stores a text with its secrets redacted, and the statement signs the digest of the stored bytes. So the
+   core checks each result file and the plan records first. When the redaction would change one of them, the attempt is
+   `inconclusive`, its reason names the side and the trial, and the core stores no result file. The digest, the stored
+   bytes and the measured bytes are then the same, and the gate computes the verdict from the same files as the core.
 
 On `pass` the step passes. On `fail` or `inconclusive` the core asks the owner `measure-<pack id>-<practice id>`, with
 no recommendation. The text names each reason with its base and head counts and its limit. Only the owner answers it:

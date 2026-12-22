@@ -467,6 +467,37 @@ fn question(practice: &Measured, id: &str, latest: &Latest, ways: Ways) -> Quest
     }
 }
 
+/// Evidence stores a text with its secrets redacted, and the statement signs the digest of what
+/// is stored. A result file or a records text that the redaction would change is therefore not
+/// the text that was measured, and the gate would compute another verdict from it. Such an
+/// attempt is inconclusive and stores neither file, so the stored bytes, the signed digest and
+/// the measured bytes stay the same.
+fn keep_secrets_out(ran: Ran, used: Option<&str>) -> (Ran, Option<&str>) {
+    let known = adlc_evidence::known_from_env();
+    let known: Vec<&str> = known.iter().map(String::as_str).collect();
+    let altered = |bytes: &[u8]| {
+        std::str::from_utf8(bytes).is_ok_and(|text| adlc_evidence::scrub(text, &known) != text)
+    };
+    if used.is_some_and(|text| altered(text.as_bytes())) {
+        return (
+            Ran::Inconclusive(
+                "The plan records hold a value that looks like a secret, and evidence would store it redacted. Remove the value from the records, get the plan approved again, then run the measurement again.".into(),
+            ),
+            None,
+        );
+    }
+    if let Ran::Measured(measured) = &ran
+        && let Some(file) = measured.files.iter().find(|file| altered(&file.bytes))
+    {
+        let reason = format!(
+            "The result file of the {} side, trial {}, holds a value that looks like a secret, and evidence would store it redacted. Make the measurement command leave the value out of the result file, then run the measurement again.",
+            file.side, file.trial
+        );
+        return (Ran::Inconclusive(reason), used);
+    }
+    (ran, used)
+}
+
 /// Store the evidence of one attempt and sign its statement. Returns the reasons when the
 /// attempt did not pass, so the owner is asked.
 fn sign(
@@ -478,6 +509,7 @@ fn sign(
     ran: Ran,
 ) -> Result<Option<Latest>, Refusal> {
     let signer = crate::signing::for_run(repo, st, ctx.eval)?.signer;
+    let (ran, used) = keep_secrets_out(ran, used);
     let signals = crate::signals::load(ctx.state_dir)?
         .map(|s| s.signals.ids())
         .unwrap_or_default();

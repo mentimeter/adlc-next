@@ -1466,13 +1466,29 @@ fn a_measure_step_proves_a_practice_and_asks_the_owner_when_it_does_not_pass() {
             "inconclusive",
             "retry",
         ),
+        (
+            "secret",
+            "bad\n",
+            "good\n",
+            "SCRIPT_SECRET",
+            "inconclusive",
+            "retry",
+        ),
     ];
+    // Built at run time, so that no secret-shaped string is committed.
+    let token = format!("ghp_{}", "aB3dE5gH7".repeat(4));
+    let leaking = MEASURE_SCRIPT.replace(
+        r#""labels":{"k":"v"}"#,
+        &format!(r#""labels":{{"k":"v","note":"{token}"}}"#),
+    );
     let editing = format!(
         "{MEASURE_SCRIPT}if [ \"$ADLC_MEASURE_SIDE\" = base ]; then echo more >> docs/product.txt; fi\n"
     );
     for (name, base_product, head_product, script, verdict, owner) in rows {
         let script = if *script == "SCRIPT_EDIT" {
             editing.as_str()
+        } else if *script == "SCRIPT_SECRET" {
+            leaking.as_str()
         } else {
             script
         };
@@ -1541,6 +1557,8 @@ fn a_measure_step_proves_a_practice_and_asks_the_owner_when_it_does_not_pass() {
             assert_eq!(statements[0]["predicate"]["result"], "not-run", "{name}");
             let part = if *name == "edit" {
                 "changed a tracked file on the base side"
+            } else if *name == "secret" {
+                "holds a value that looks like a secret"
             } else {
                 "exited with code 7"
             };
@@ -1572,6 +1590,20 @@ fn a_measure_step_proves_a_practice_and_asks_the_owner_when_it_does_not_pass() {
                 looser.contains("sample/proof  fail → pass"),
                 "{name}: {looser}"
             );
+        }
+        if *name == "secret" {
+            // The attempt stores no result file. No blob of the evidence ref holds the token, and
+            // every entry of the statement reads back with the digest that it signed.
+            let entries = statements[0]["predicate"]["evidence"].as_array().unwrap();
+            assert_eq!(entries.len(), 1, "{name}: {entries:?}");
+            for entry in entries {
+                let entry: adlc_evidence::EvidenceRef =
+                    serde_json::from_value(entry.clone()).unwrap();
+                let bytes = adlc_evidence::read_evidence(&r.repo, &id, &entry)
+                    .unwrap()
+                    .unwrap();
+                assert!(!String::from_utf8_lossy(&bytes).contains(&token), "{name}");
+            }
         }
         // The same tree asks again without a new run.
         let again = r.call(&["done"]);
