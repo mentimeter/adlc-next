@@ -310,4 +310,31 @@ fn the_runaway_pause_checks_the_estimate_once_and_then_the_wall_time_of_the_key(
         Some((3, 450_000))
     );
     assert_eq!(prior_finished_from(None, false), None);
+
+    // The saved answer to a pause names who gave it, unless the owner did: a leader chat's
+    // answer is never the owner's (contract §12, "Leader answers").
+    let run_dir = std::env::temp_dir().join(format!("adlc-runaway-by-{}", std::process::id()));
+    // (who answered, choice, the saved answer)
+    for (by, choice, saved) in [
+        ("owner", "continue", json!({"choice": "continue"})),
+        (
+            "leader",
+            "continue",
+            json!({"choice": "continue", "by": "leader"}),
+        ),
+        (
+            "leader",
+            "retry",
+            json!({"choice": "retry", "acceptedMs": 60_000, "by": "leader"}),
+        ),
+    ] {
+        let _ = fs::remove_dir_all(&run_dir);
+        save_pause(&run_dir.join("mutation"), 60_000).unwrap();
+        record_answer_by(&run_dir, choice, by).unwrap();
+        let written: Value =
+            serde_json::from_slice(&fs::read(run_dir.join("mutation").join(ANSWER_FILE)).unwrap())
+                .unwrap();
+        assert_eq!(written, saved, "{by} {choice}");
+    }
+    let _ = fs::remove_dir_all(&run_dir);
 }

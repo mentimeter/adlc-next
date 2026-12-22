@@ -146,8 +146,10 @@ fn recommendation_session(repo: &Repo, st: &RunState, session: &str) -> Result<(
 
 /// Page approvals are chat approvals, not signed remote decisions. Read only the run's
 /// trusted base and refuse when the gate would require a remote signature.
-fn approval_policy(repo: &Repo, st: &RunState) -> Result<(), Refusal> {
-    if crate::engine::no_approve_action(st) {
+/// A leader approval forwards no page proof, so `leader` skips the harness check; every other
+/// check holds.
+fn approval_policy(repo: &Repo, st: &RunState, leader: bool) -> Result<(), Refusal> {
+    if !leader && crate::engine::no_approve_action(st) {
         return Err(refused(
             "confirmation-unavailable",
             "This run's harness does not forward proof for a remote approval page.",
@@ -569,6 +571,17 @@ pub(crate) fn request(
     reason: &str,
     session: &str,
 ) -> Result<Prepared, Refusal> {
+    request_as(repo, params, reason, session, false)
+}
+
+/// [`request`]. With `leader`, the action is a leader answer: no page is shown.
+fn request_as(
+    repo: &Repo,
+    params: &Value,
+    reason: &str,
+    session: &str,
+    leader: bool,
+) -> Result<Prepared, Refusal> {
     let parsed = parse(params)?;
     if let Some(common) = params.get("commonDir") {
         let same = common
@@ -667,7 +680,7 @@ pub(crate) fn request(
         let _lock = crate::approve::lock_for_approval(&dir)?;
         let current = state::load(&repo.common_dir, parsed.run)?;
         approval_session(repo, &current, session)?;
-        approval_policy(target, &current)?;
+        approval_policy(target, &current, leader)?;
         if state_digest(&current) != state_digest(&st)
             || worktree(repo, &current)?.as_ref().map(|w| &w.top) != Some(&target.top)
         {
@@ -843,9 +856,7 @@ fn recheck(
         return Err(session_refusal());
     }
     if let Some(mark) = leader {
-        if mark.session != answerer
-            || parse(&pending["params"]).is_ok_and(|parsed| parsed.action == Action::Approve)
-        {
+        if mark.session != answerer {
             return Err(stale());
         }
         crate::leader_answer::authorize(repo, st, &mark.session, true)?;
@@ -872,7 +883,7 @@ fn recheck(
     }
     if parsed.action == Action::Approve {
         approval_session(repo, st, answerer)?;
-        approval_policy(target.ok_or_else(stale)?, st)?;
+        approval_policy(target.ok_or_else(stale)?, st, leader.is_some())?;
     }
     let question =
         target_question(repo, st, parsed.action, parsed.question).map_err(|_| stale())?;
@@ -929,6 +940,7 @@ struct ApprovalConfirm<'a> {
     target: &'a Repo,
     pending: &'a Value,
     answerer: &'a str,
+    leader: Option<&'a LeaderMark>,
 }
 
 impl crate::approve::Confirm for ApprovalConfirm<'_> {
@@ -953,7 +965,7 @@ impl crate::approve::Confirm for ApprovalConfirm<'_> {
             self.answerer,
             &st,
             Some(self.target),
-            None,
+            self.leader,
         )
         .is_ok()
             && approval_content(self.target, &st, question)
@@ -971,7 +983,7 @@ impl crate::approve::Confirm for ApprovalConfirm<'_> {
             self.answerer,
             st,
             Some(self.target),
-            None,
+            self.leader,
         )?;
         let question = target_question(
             self.repo,
@@ -996,7 +1008,7 @@ impl crate::approve::Confirm for ApprovalConfirm<'_> {
             self.answerer,
             st,
             Some(self.target),
-            None,
+            self.leader,
         )
     }
 }
@@ -1007,18 +1019,13 @@ pub(crate) fn confirmed(repo: &Repo, pending: &Value, answerer: &str) -> Result<
 }
 
 /// A leader answer (contract §12, "Leader answers"): the same checks as a page request, then
-/// the same action, recorded as the leader's. It never approves a plan. `params` are the
-/// remote run params of the ask block's `leaderCall`.
+/// the same action, recorded as the leader's. A plan approval is signed `Adlc-Actor: leader`,
+/// never as a person's. `params` are the remote run params of the ask block's `leaderCall`.
 pub(crate) fn leader_act(repo: &Repo, params: &Value, mark: &LeaderMark) -> Result<Value, Refusal> {
     let parsed = parse(params)?;
     if parsed.reply.is_some() {
         return Err(bad(
             "A leader answer takes no params.reply: reply holds only the owner's own words.",
-        ));
-    }
-    if parsed.action == Action::Approve {
-        return Err(crate::leader_answer::not_allowed(
-            "approve a plan: the approval is signed as the owner's",
         ));
     }
     let st = state::load(&repo.common_dir, parsed.run)?;
@@ -1033,7 +1040,7 @@ pub(crate) fn leader_act(repo: &Repo, params: &Value, mark: &LeaderMark) -> Resu
             "change a recommended answer of the plan",
         ));
     }
-    let prepared = request(repo, params, &mark.reason, &mark.session)?;
+    let prepared = request_as(repo, params, &mark.reason, &mark.session, true)?;
     if let Some(question) = prepared.params["question"].as_str() {
         let choice = prepared.params["answer"]
             .as_str()
@@ -1104,21 +1111,21 @@ fn confirmed_as(
             // publication path after another actor closed this question.
             let lock = crate::approve::lock_for_approval(&dir)?;
             let current = state::load(&repo.common_dir, parsed.run)?;
-            recheck(repo, pending, answerer, &current, Some(target), None)?;
+            recheck(repo, pending, answerer, &current, Some(target), leader)?;
             let mut confirm = ApprovalConfirm {
                 repo,
                 target,
                 pending,
                 answerer,
+                leader,
+            };
+            let source = match leader {
+                Some(mark) => crate::approve::Source::Leader { mark },
+                None => crate::approve::Source::Chat,
             };
             let token = state::borrow_run_lock(&dir, &lock);
             let signed = state::with_borrowed_run_lock(token, || {
-                crate::approve::approve_signed(
-                    target,
-                    parsed.run,
-                    crate::approve::Source::Chat,
-                    &mut confirm,
-                )
+                crate::approve::approve_signed(target, parsed.run, source, &mut confirm)
             })?;
             let saved = state::load(&repo.common_dir, parsed.run).map_err(|error| refused(
                 error.code,

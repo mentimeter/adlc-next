@@ -521,6 +521,24 @@ pub fn decision_fits(gate: &str, question: &str, answer: &str) -> bool {
 /// person's grant that names it (see [`Effective::keeps_decisions`]).
 pub const TRUST_ROOT: &str = "trustRoot";
 
+/// The plan-approval gates that a leader answer never settles, whatever the policy says: a
+/// change to the gate policy, to an instruction document, to a trust root or to a CODEOWNERS
+/// file (contract §12, "Leader answers"). Through these, a leader could approve a plan that
+/// lifts its own guards.
+pub const PERSON_ONLY_APPROVAL: &[&str] = &[
+    POLICY_CHANGE,
+    INSTRUCTION_APPROVAL,
+    TRUST_ROOT_APPROVAL,
+    OWNERSHIP_CHANGE,
+];
+
+/// Whether a leader answer may approve a plan whose plan-approval gates are `gates`.
+pub fn leader_may_approve(gates: &[String]) -> bool {
+    !gates
+        .iter()
+        .any(|gate| PERSON_ONLY_APPROVAL.contains(&gate.as_str()))
+}
+
 /// The signals that keep every decision after the plan with a person, whatever the
 /// policy says: a change to the trust root or to the gate policy (a change under `.adlc/`
 /// or a `floorPaths` entry). [`Effective::keeps_decisions`] lets the `trustRoot` gate

@@ -62,13 +62,23 @@ pub enum Source<'a> {
         /// The one-time code that the prompt showed.
         code: &'a str,
     },
+    /// An opted-in leader chat, in the owner's place (contract §12, "Leader answers"). The
+    /// statement carries `Adlc-Actor: leader`, never `person`, and the answer is the leader's.
+    Leader {
+        /// The leader's session and its own reason.
+        mark: &'a crate::leader_answer::LeaderMark,
+    },
 }
 
 impl Source<'_> {
     fn signed(self) -> ApprovalSource {
         match self {
             Self::Terminal => ApprovalSource::Terminal,
-            Self::Chat | Self::ChatTyped { .. } | Self::AgentRelayed { .. } => ApprovalSource::Chat,
+            // A leader approval signs no person statement; only the refusal texts read this.
+            Self::Chat
+            | Self::ChatTyped { .. }
+            | Self::AgentRelayed { .. }
+            | Self::Leader { .. } => ApprovalSource::Chat,
             Self::Remote { .. } => ApprovalSource::Remote,
             Self::Prompt { .. } => ApprovalSource::Prompt,
         }
@@ -83,6 +93,7 @@ impl Source<'_> {
             Self::AgentRelayed { .. } => approval::Origin::AgentRelayed,
             Self::Remote { .. } => approval::Origin::Remote,
             Self::Prompt { .. } => approval::Origin::Prompt,
+            Self::Leader { .. } => approval::Origin::Leader,
         }
     }
 }
@@ -100,6 +111,7 @@ fn approved_by(origin: approval::Origin) -> Option<(&'static str, &'static str)>
         Origin::Remote => ("the owner", "a signed remote decision"),
         Origin::Prompt => ("the owner", "the harness's question prompt"),
         Origin::Express => ("express approval", "the owner's settings"),
+        Origin::Leader => ("the leader chat", "a leader answer, in the owner's place"),
         Origin::Policy | Origin::Grant | Origin::Github | Origin::Eval => return None,
     })
 }
@@ -533,6 +545,9 @@ fn approve_person(
         check_plan_and_answers(repo, &current)?;
         check_team_review(repo, &current, &covered, skip)?;
     }
+    if matches!(source, Source::Leader { .. }) {
+        leader_approvable(repo, &st)?;
+    }
     let text = covered_text(&covered);
     crate::test_command::require_clean_for_approval(repo, &st)?;
     let notices = prompt_notices(repo, &st)?;
@@ -565,6 +580,9 @@ fn approve_person(
     confirm.recheck(&st, &current)?;
     check_plan_and_answers(repo, &st)?;
     check_team_review(repo, &st, &covered, skip)?;
+    if matches!(source, Source::Leader { .. }) {
+        leader_approvable(repo, &st)?;
+    }
     let signer = signing::for_person(repo, &st)?.signer;
     // `build` reads the Appendix checks at this commit (contract §4).
     let plan_commit = crate::statements::head(repo)?;
@@ -620,20 +638,32 @@ fn approve_person(
             )?);
     }
     confirm.before_sign(&st, &id)?;
-    let commit =
-        adlc_evidence::append_person_local(&repo.top, run, statement, &signer, source.signed())
-            .map_err(signing::evidence_error)?;
+    let commit = match source {
+        Source::Leader { .. } => adlc_evidence::append_leader(&repo.top, run, statement, &signer),
+        _ => {
+            adlc_evidence::append_person_local(&repo.top, run, statement, &signer, source.signed())
+        }
+    }
+    .map_err(signing::evidence_error)?;
     // Publish through the run's own namespace: refs/adlc/*, or the branch mirror when
     // origin refused refs/adlc/* at start. A failed push leaves the approval signed; the
     // run's published refs then lag, and the next done publishes again.
     let unpublished = crate::publication::publish(repo, &mut st).err();
+    let at = crate::engine::now_millis();
     st.answers.push(Answer {
         reply: None,
         question: id.clone(),
         text: "approve".into(),
-        by: state::AnswerBy::Owner,
-        at: crate::engine::now_millis(),
+        by: match source {
+            Source::Leader { .. } => state::AnswerBy::Leader,
+            _ => state::AnswerBy::Owner,
+        },
+        at,
     });
+    if let Source::Leader { mark } = source {
+        st.leader_decisions
+            .push(mark.decision(&id, "approve", "approve", at));
+    }
     st.questions.retain(|q| q.id != id);
     st.waiting_for = WaitingFor::Agent;
     state::save_atomic(&dir, &st).map_err(|_| {
@@ -663,6 +693,10 @@ fn approve_person(
         }
         Source::Prompt { code } => {
             event["code"] = json!(code);
+        }
+        Source::Leader { mark } => {
+            event["session"] = json!(mark.session);
+            event["reason"] = json!(mark.reason);
         }
         _ => {}
     }
@@ -1635,6 +1669,40 @@ fn express_eligible(
         return Ok(None);
     }
     Ok(Some(covered))
+}
+
+/// Refuses a leader approval where the gate needs a person: the run's size needs a person's
+/// approval, or a plan-approval gate keeps the approval with a person (contract §12, "Leader
+/// answers"). The run's own signals and the plan's ticket signals both count.
+fn leader_approvable(repo: &Repo, st: &state::RunState) -> Result<(), Refusal> {
+    if size_needs_person(repo, st)? {
+        return Err(crate::leader_answer::not_allowed(
+            "approve this plan: the run's size needs a person to approve it",
+        ));
+    }
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let table = crate::cli::engine_for(repo.top.clone())?.table;
+    let mut signals = crate::signals::signal_ids(&dir, &table)?;
+    let plan = planning::checked_plan(&repo.top, &st.run)?;
+    for signal in plan.ticket["signals"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|signal| signal["id"].as_str())
+    {
+        if !signals.iter().any(|known| known == signal) {
+            signals.push(signal.into());
+        }
+    }
+    let gates = approval_gates(&signals).ok_or_else(|| {
+        crate::leader_answer::not_allowed("approve a plan whose signals cannot be read")
+    })?;
+    if !adlc_signals::gates::leader_may_approve(&gates) {
+        return Err(crate::leader_answer::not_allowed(
+            "approve a plan that changes the gate policy, an instruction document, a trust root or a CODEOWNERS file",
+        ));
+    }
+    Ok(())
 }
 
 fn size_needs_person(repo: &Repo, st: &state::RunState) -> Result<bool, Refusal> {

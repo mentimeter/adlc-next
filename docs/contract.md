@@ -23735,6 +23735,16 @@ A policy approval (§6) carries `Adlc-Actor: policy`, then `Adlc-Approver: rules
   "GitHub approval of a retroactive run").
   `verify --chain` and the core's own summary apply the same rule to the run's base config and its policy file.
 
+A leader approval (§12, "Leader answers") carries `Adlc-Actor: leader` and no approval source. The run's signer
+signs it. It is the approval of an opted-in leader chat, never a person's.
+
+- It is evidence only (`approval-by-leader`), unless the verifier allows it.
+- The gate allows it only when the trusted base allows leader answers, requires no signed person
+  (`remoteApproval` or `ownerCountersign`), and no plan-approval gate keeps the approval with a person (§10, "Human
+  gate decisions"). `verify --chain` and the core's own summary apply the same rule to the run's base config.
+- It never counts as a person's approval. A size that needs a person to approve the plan fails the gate with it.
+- The `signing.identity.leader-*` and `signing.delegated.delegate-leader-*` vectors pin it.
+
 An express approval (§6) carries `Adlc-Actor: express` and no approval source. The run's signer signs it.
 
 - It is evidence only (`approval-by-express`), unless the verifier allows express approvals. Then the verifier judges
@@ -24649,6 +24659,10 @@ pull request that no rule matches, records that do not render to the approved se
 The gate checks each decision of the human gate policy (§12) against the effective table of the trusted base: its
 `.adlc/config.json` and the policy file that it names. The paths of the pull request's diff apply the `paths` caps.
 
+- A plan approval with `Adlc-Actor: leader` passes only when the trusted base sets `humanGates.leaderAnswers` to
+  `allowed`, does not require `remoteApproval` or `ownerCountersign`, and no plan-approval gate of the gate's signals
+  is `policyChange`, `planApproval.instruction-change`, `planApproval.trust-root-change` or `ownershipChange`. It is
+  never a person's approval (§12, "Leader answers").
 - A plan approval with `Adlc-Actor: policy` counts as an owner approval only when every plan-approval gate of the
   gate's signals has the value `policy`, or the value `grant` and the run's valid grant names it ("Run grants at
   the gate" below). `gate-policy-change` maps to `policyChange`, which is always `person`.
@@ -29317,7 +29331,7 @@ optional.
 | `promptApproval` | `off` or `allowed`. `allowed` lets a person approve a plan in the harness's native question prompt (§8, "Plan approval through the prompt"; §10, "Prompt approvals"). It holds only when one file sets `allowed` and no file sets `off`, so the organisation policy can forbid it | `off` |
 | `promptRefreeze` | Obsolete. It still parses as `off` or `allowed`, and it changes nothing. `doctor` prints `human-gates obsolete: humanGates.promptRefreeze (repository) changes nothing; remove it` | None |
 | `proxyAnswers` | `off` or `allowed`. `allowed` marks a dogfood repository: a relayed proxy may answer its planner questions ("Proxy answers" below). It holds as `promptApproval` does | `off` |
-| `leaderAnswers` | `off` or `allowed`. `allowed` lets the owner let a leader chat answer some unsigned waits of a child run ("Leader answers" below). It holds as `promptApproval` does | `off` |
+| `leaderAnswers` | `off` or `allowed`. `allowed` lets the owner let a leader chat answer the planner questions, plan approval, handovers, not-run questions and stop of a child run ("Leader answers" below). A leader approval never counts as a person's. It holds as `promptApproval` does | `off` |
 | `chatApproval` | `off` or `allowed`. Chat approval lets the agent relay the owner's chat approval of a plan under Claude Code (§8, "Plan approval in the chat under Claude Code"). It holds unless a file of the base or the organisation policy sets `off`, and never where `remoteApproval` or `ownerCountersign` is `required` | `allowed` |
 
 Values, from the most to the least supervised:
@@ -29632,24 +29646,36 @@ hours}`. `hours` is optional: 1 to 24, and 8 by default.
   of the run's tree can send it.
 - The log gets `leader-answers-on` and `leader-answers-off`.
 
-**What a leader can decide.** A leader answer uses the `remote-run` actions `answer`, `retry` and `stop`, and `confirm`
-with kind `stop`. The core checks them as the owner's remote actions, then acts under the run lock, where it checks the
-leader rules and the waits again. The waits are an allow-list:
+**What a leader can decide.** A leader answer uses the `remote-run` actions `answer`, `retry`, `approve` and `stop`,
+and `confirm` with kind `stop`. The core checks them as the owner's remote actions, then acts under the run lock, where
+it checks the leader rules and the waits again. The waits are an allow-list:
 
 | Wait | A leader answer |
 |---|---|
 | An open planner question `D<n>` at the `questions` step | Answers it |
-| A handover, except the mutation pause | Retries the step or stops the run |
-| A `not-run-*` question | Only `stop` |
+| The plan approval `approval-<digest>` at the `plan-approval` step | Approves the plan, or answers `change` |
+| A handover, the mutation pause included | Any option that it offers, such as `retry`, `fix`, `continue`, `accept` or `stop` |
+| A `not-run-*` question | Any option that it offers. `continue` signs no waiver |
 | The run | Stops it |
 | An away answer or a recommended answer | Never replaces it |
 
-Every other wait stays with the owner, and refuses `leader-answer-not-allowed`. These include plan approval and its
-`change` choice, the hosts and link questions, the named issue, the test command, the run's models, the pull request
-description, `settle-first`, `pull-request-merged`, advisories, reopens and the mutation pause. Their answers sign,
-write personal settings, the request, committed config or run settings, or count as the owner's for the whole run. A
-leader answer never waives a step, grants, moves a run, makes a remote decision or installs a core, and every
-confirmation kind other than `stop` refuses.
+**A leader's plan approval.** The core signs it with `Adlc-Actor: leader`, never `person` (§9.3), with the run's
+signer. It runs every check of the owner's remote approval, such as team review and the plan checks. It also refuses
+`leader-answer-not-allowed` when the run's size needs a person to approve the plan, or when a plan-approval gate is
+`policyChange`, `planApproval.instruction-change`, `planApproval.trust-root-change` or `ownershipChange`. Through those,
+a leader could approve a plan that lifts its own guards. A base that requires `remoteApproval` or `ownerCountersign`
+refuses it with `person-remote-required`. The gate checks the same rules (§10, "Human gate decisions").
+
+**Other records of a leader's answer.** Where the owner's answer writes a record that names the owner, the leader's
+names the leader: the mutation pause's saved answer has `by: leader`, the log's `build-fix-approved` and
+`build-continued` have `by: leader`, and a continued failure's summary names the leader chat.
+
+Every other wait stays with the owner, and refuses `leader-answer-not-allowed`. These include the hosts and link
+questions, the named issue, the test command, the run's models, the pull request description, `settle-first`,
+`pull-request-merged`, advisories, `change-*` and reopens. Their answers write personal settings, the request,
+committed config or run settings, or count as the owner's for the whole run. The accept or restart of a review-like
+handover needs its own confirmation page. A leader answer never grants, moves a run, makes a remote decision or
+installs a core, and every confirmation kind other than `stop` refuses.
 
 | Case | Refusal |
 |---|---|
@@ -29665,6 +29691,8 @@ A refusal records nothing. Its next action names the owner's route, such as the 
 
 - Run state records the answer `by: leader`, and keeps each leader decision in `leaderDecisions`: `wait`, `action`,
   `choice`, `session`, `reason` and `at`. The reason is the leader's words, never the owner's.
+- A plan approval's log entry `plan-approved` has `source: leader`, `session` and `reason`. Its statement carries
+  `Adlc-Actor: leader`.
 - The ticket records a planner answer `by: leader`.
 - A leader stop records `stopped` with `by: leader` and the leader chat. A stop ends the opt-in.
 - The run record entry has `leader` and `leaderReason`. The log request has `source: leader-answer`.

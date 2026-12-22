@@ -1849,9 +1849,9 @@ fn a_leader_answer_needs_the_base_the_owners_click_and_the_leader_link() {
     // What stays with the owner, and malformed requests, refuse and record nothing.
     for (row, params, code) in [
         (
-            "approve",
+            "approve before plan-approval",
             json!({"run":run,"action":"approve"}),
-            "leader-answer-not-allowed",
+            "no-open-approval",
         ),
         (
             "opt-in kind",
@@ -1934,17 +1934,15 @@ fn a_leader_answer_needs_the_base_the_owners_click_and_the_leader_link() {
         json!({"run":run,"action":"retry","question":"handover-questions"}),
     );
     assert_eq!(retried["ok"], true, "{retried}");
-    // A not-run continue waives the step as the owner: it stays with the owner.
+    // A not-run continue lets the run go on as the leader's answer. It signs no waiver: the
+    // gate still reports the step as not run.
     ask_question(&model.repo, &run, "not-run-review", &["continue", "stop"]);
-    refused(
-        &leader_answer(
-            &mut model,
-            "remote",
-            json!({"run":run,"action":"answer","question":"not-run-review","answer":"continue"}),
-        ),
-        "leader-answer-not-allowed",
-        "not-run continue",
+    let continued = leader_answer(
+        &mut model,
+        "remote",
+        json!({"run":run,"action":"answer","question":"not-run-review","answer":"continue"}),
     );
+    assert_eq!(continued["ok"], true, "not-run continue: {continued}");
     // The holder's leader link changes: the opt-in no longer counts, and it is gone.
     model.one(Call::send_with("tool-before", json!({"session":"holder","parentSession":null,"leaderSession":null,"tool":"read","args":{"path":"README.md"}})));
     refused(
@@ -2007,7 +2005,11 @@ fn a_leader_answer_needs_the_base_the_owners_click_and_the_leader_link() {
         .iter()
         .map(|d| d["wait"].as_str().unwrap())
         .collect();
-    assert_eq!(waits, ["D1", "handover-questions", "stop"], "{saved}");
+    assert_eq!(
+        waits,
+        ["D1", "handover-questions", "not-run-review", "stop"],
+        "{saved}"
+    );
     let by: Vec<&str> = saved["answers"]
         .as_array()
         .unwrap()
@@ -2033,4 +2035,117 @@ fn a_leader_answer_needs_the_base_the_owners_click_and_the_leader_link() {
     assert!(text.contains(r#""source":"leader""#), "{record}");
     assert!(text.contains(r#""leader":"remote""#), "{record}");
     assert!(!text.contains(r#""source":"owner""#), "{record}");
+    leader_approval_cases();
+}
+
+/// Contract §12, "Leader answers": an opted-in leader chat approves the plan or asks for a
+/// change. The approval is signed `Adlc-Actor: leader`, never as a person's, and a base that
+/// requires a signed person refuses it.
+fn leader_approval_cases() {
+    // (label, humanGates, answer, refusal code or None)
+    for (label, gates, answer, code) in [
+        (
+            "leader-approve",
+            json!({"leaderAnswers":"allowed"}),
+            "approve",
+            None,
+        ),
+        (
+            "leader-change",
+            json!({"leaderAnswers":"allowed"}),
+            "change",
+            None,
+        ),
+        (
+            "leader-approve-remote-required",
+            json!({"leaderAnswers":"allowed","remoteApproval":"required"}),
+            "approve",
+            Some("person-remote-required"),
+        ),
+        (
+            "leader-approve-countersign-required",
+            json!({"leaderAnswers":"allowed","ownerCountersign":"required"}),
+            "approve",
+            Some("person-remote-required"),
+        ),
+    ] {
+        let (mut model, run) = leader_model(label, Some(gates), None);
+        let page = opt_in(&mut model, "remote", &run);
+        let on = click(&model, "remote", &page, "Yes, let the leader chat answer");
+        assert_eq!(on["ok"], true, "{label}: {on}");
+        let d1 = leader_answer(
+            &mut model,
+            "remote",
+            json!({"run":run,"action":"answer","question":"D1","answer":"CSV"}),
+        );
+        assert_eq!(d1["ok"], true, "{label}: {d1}");
+        let ticket = model.repo.join(format!(
+            ".adlc/changes/{}/ticket.json",
+            support::planning::folder(&model.repo, &run)
+        ));
+        let mut value: Value = serde_json::from_slice(&std::fs::read(&ticket).unwrap()).unwrap();
+        for decision in value["decisions"].as_array_mut().unwrap() {
+            decision["noChange"] = json!(true);
+        }
+        std::fs::write(&ticket, value.to_string()).unwrap();
+        let packet = model.one(Call::send_with("done", json!({"session":"holder"})));
+        assert_eq!(packet["step"], "plan-approval", "{label}: {packet}");
+        let id = state(&model.repo, &run)["questions"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let params = if answer == "approve" {
+            json!({"run":run,"action":"approve","question":id})
+        } else {
+            json!({"run":run,"action":"answer","question":id,"answer":answer})
+        };
+        let reply = leader_answer(&mut model, "remote", params);
+        let saved = state(&model.repo, &run);
+        let approved = model
+            .log(&run)
+            .into_iter()
+            .find(|entry| entry["event"] == "plan-approved");
+        if let Some(code) = code {
+            assert_eq!(reply["refusal"]["code"], code, "{label}: {reply}");
+            assert!(approved.is_none(), "{label}");
+            assert_eq!(
+                saved["leaderDecisions"].as_array().unwrap().len(),
+                1,
+                "{label}"
+            );
+            continue;
+        }
+        assert_eq!(reply["ok"], true, "{label}: {reply}");
+        let recorded = saved["answers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["question"] == id.as_str())
+            .unwrap()
+            .clone();
+        assert_eq!(recorded["by"], "leader", "{label}: {saved}");
+        assert_eq!(recorded["text"], answer, "{label}: {saved}");
+        let decision = saved["leaderDecisions"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .clone();
+        assert_eq!(decision["wait"], id.as_str(), "{label}: {saved}");
+        assert_eq!(decision["choice"], answer, "{label}: {saved}");
+        assert_eq!(decision["session"], "remote", "{label}: {saved}");
+        if answer != "approve" {
+            assert!(approved.is_none(), "{label}: a change signs nothing");
+            continue;
+        }
+        let approved = approved.unwrap();
+        assert_eq!(approved["source"], "leader", "{label}: {approved}");
+        assert_eq!(approved["session"], "remote", "{label}: {approved}");
+        let commit = approved["commit"].as_str().unwrap();
+        assert_eq!(
+            adlc_evidence::actor(&model.repo, commit).unwrap(),
+            "leader",
+            "{label}: the approval is never a person's"
+        );
+    }
 }

@@ -734,6 +734,7 @@ fn certified_identity(
             express: true,
             policy: true,
             policy_waiver: true,
+            leader: true,
         },
     );
     match report {

@@ -141,6 +141,7 @@ pub fn check_chain_entries_with_approvals(
             express: allow_express,
             policy: allow_policy,
             policy_waiver: false,
+            leader: false,
         },
     )
 }
@@ -547,6 +548,29 @@ pub fn append_express(
     append_actor(repo, ticket, st, signer, "express", None, false)
 }
 
+/// Stages a real plan approval that an opted-in leader chat gave in the owner's place
+/// (contract §12, "Leader answers"). It carries `Adlc-Actor: leader`, never `person`, and the
+/// run's signer signs it. The gate accepts it only where the trusted base allows leader
+/// answers.
+pub fn append_leader(
+    repo: &Path,
+    ticket: &str,
+    st: Statement,
+    signer: &Signer,
+) -> Result<String, Error> {
+    if st.predicate.step != "plan-approval"
+        || st.predicate.result != crate::StepResult::Pass
+        || st.predicate.eval
+        || matches!(signer, Signer::Eval { .. })
+    {
+        return Err(Error::new(
+            "Leader statements are only passing real plan approvals.",
+            "Use append_local for other engine statements.",
+        ));
+    }
+    append_actor(repo, ticket, st, signer, "leader", None, false)
+}
+
 /// Stages a real plan approval or waiver that the human gate policy decided (contract
 /// §9.3). It carries `Adlc-Actor: policy` and `Adlc-Approver: <approver>`, never `person`.
 /// A policy waiver always names the model approver: only a person's grant opens it.
@@ -880,13 +904,14 @@ fn append_statement(
         approver,
         fell_back,
     )?;
-    if matches!(actor, "person" | "express" | "policy")
+    if matches!(actor, "person" | "express" | "policy" | "leader")
         && matches!(signer, Signer::Git | Signer::RunKey { .. })
         && !sign::signed_or_fell_back(repo, &commit)?
     {
         let (who, retry) = match actor {
             "person" => ("person", "approve again"),
             "policy" => ("policy", "done again"),
+            "leader" => ("leader", "send the leader answer again"),
             _ => ("express", "done again"),
         };
         return Err(Error::new(
