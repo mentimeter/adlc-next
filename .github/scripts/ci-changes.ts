@@ -5,6 +5,8 @@
 // A pull request that runs the Rust jobs tests only what it can change:
 // - a change to a crate's library tests that crate and every crate that depends on it. A dev dependency
 //   builds only into the tests of the crate that lists it, so the script does not follow it further;
+// - with a coverage map that fits the base, a change to a library file tests only the tests whose code ran the file.
+//   See coverageIn and mapRow;
 // - a change to one module of the conformance library tests only the test files that use that module;
 // - a change to test code, or to a file that only test code reads, tests only those tests: one
 //   test module when the file is a module of an integration test target, else the whole target or crate. The
@@ -31,6 +33,7 @@ export type Plan = { rust: boolean; site: boolean; packages: string[] | null; fi
 // `devDeps` holds the deps that only its tests use: a crate that it lists only as a dev dependency.
 // `renamed` holds the deps that its code may name by another name, such as `x = { package = "y" }`.
 // `sources` holds every Rust file of the crate by its path from the crate folder, to follow `mod` lines.
+// `procMacro` is true for a procedural macro crate, whose code runs only at compile time.
 export type Crate = {
   name: string;
   deps: string[];
@@ -40,11 +43,19 @@ export type Crate = {
   tests: Map<string, string>;
   modules: Map<string, Set<string>>;
   sources?: Map<string, string>;
+  procMacro?: boolean;
 };
 // Crates by their folder under crates/.
 export type Workspace = Map<string, Crate>;
 // The text of each JavaScript or TypeScript file of the repository, by its path from the root.
 export type Scripts = Map<string, string>;
+// A coverage map that fits the pull request's base: each library file by its path from the repository root, and the
+// tests whose code ran it at `commit`, each as "<binary id> <test name>". See coverageIn.
+export type Coverage = { commit: string; files: Map<string, string[]> };
+
+// The longest filterset that the plan gives with coverage map tests. The filter goes to nextest in one argument and
+// one environment variable, which Linux limits to 128 KiB. A longer one runs the whole test binary of each such test.
+const MAX_FILTER = 64 * 1024;
 
 const everything = (reason: string): Plan => ({ rust: true, site: true, packages: null, filter: null, reason });
 
@@ -291,12 +302,18 @@ type Include = { folder: string; relative: string; value: string; target?: strin
 
 const TEST_ONLY = /#\[cfg\((?:test|all\((?:[^()]*,\s*)?test\s*[,)])/;
 
+// Code that a file compiles from another file: #[path], #[cfg_attr(..., path)] and include!.
+const COMPILES = /#\[(?:cfg_attr\([^\]]*?\b)?path\s*=\s*"([^"]+)"|\binclude!\s*\(\s*"([^"]+)"/g;
+// Files that a file reads at compile time: include!, include_str! and include_bytes!. Coverage does not see them.
+// The empty first group never matches, so the value sits in the second group, where includesIn reads an include!.
+const READS_AT_COMPILE = /(?!)()|\binclude(?:_str|_bytes)?!\s*\(\s*"([^"]+)"/g;
+
 // Every include of the workspace's Rust files. A crate without `sources` gives the includes of its test code.
-function includesIn(workspace: Workspace): Include[] {
+function includesIn(workspace: Workspace, pattern: RegExp = COMPILES): Include[] {
   const found: Include[] = [];
   for (const [folder, crate] of workspace) {
     for (const [relative, text] of crate.sources ?? crate.tests) {
-      for (const match of text.matchAll(/#\[(?:cfg_attr\([^\]]*?\b)?path\s*=\s*"([^"]+)"|\binclude!\s*\(\s*"([^"]+)"/g)) {
+      for (const match of text.matchAll(pattern)) {
         const value = match[1] ?? match[2];
         const start = text.lastIndexOf("\n", match.index - 1) + 1;
         const lines = text.slice(0, start).split("\n").slice(0, -1);
@@ -446,8 +463,11 @@ export function isFullRun(event: string): boolean {
   return event !== "pull_request";
 }
 
-// `scripts` holds the repository's scripts and `data` its data files, as scriptsIn and dataIn read them.
-export function plan(event: string, files: string[], workspace: Workspace, scripts: Scripts = new Map(), data: Scripts = new Map()): Plan {
+// `scripts` holds the repository's scripts and `data` its data files, as scriptsIn and dataIn read them. `coverage` is
+// the coverage map when it fits the base. See coverageIn.
+export function plan(
+  event: string, files: string[], workspace: Workspace, scripts: Scripts = new Map(), data: Scripts = new Map(), coverage?: Coverage,
+): Plan {
   if (isFullRun(event)) return everything(`A ${event || "manual"} run tests every crate.`);
   // An empty diff gives no evidence, so run every job.
   if (files.length === 0) return everything("The diff is empty.");
@@ -467,6 +487,23 @@ export function plan(event: string, files: string[], workspace: Workspace, scrip
     ? supportModules(conformance)
     : undefined;
   const includes = includesIn(workspace);
+  const readAtCompile = coverage ? includesIn(workspace, READS_AT_COMPILE) : [];
+  // Tests that the coverage map selects, by crate, then by test binary.
+  const mapped = new Map<string, Map<string, Set<string>>>();
+  const mappedFiles: string[] = [];
+  // Changed library files that the map cannot tell about.
+  const unmapped: string[] = [];
+  // The tests in the map's row of a changed library file, or undefined when the map cannot tell. Coverage counts
+  // only code that runs when the tests run, so the map cannot tell for a file of a procedural macro crate, a file
+  // that defines a macro_rules! macro, a file that include!, include_str! or include_bytes! reads, a file that the
+  // workspace does not hold, such as a deleted one, or a file with no row, such as a new one.
+  const mapRow = (owner: Crate, relative: string, file: string): string[] | undefined => {
+    const text = owner.sources?.get(relative);
+    if (!coverage || owner.procMacro || text === undefined || !/^src\/.+\.rs$/.test(relative)) return undefined;
+    if (/\bmacro_rules!/.test(text) || readAtCompile.some((include) => canName(include, file))) return undefined;
+    const row = coverage.files.get(file);
+    return row?.length ? row : undefined;
+  };
   // Selects the tests of a file that compiles a changed file through `include`. `testOnly` is true when the change
   // can reach only test code, such as code that uses a dev dependency.
   // - a library file whose include is not under #[cfg(test)] changes the library;
@@ -544,12 +581,24 @@ export function plan(event: string, files: string[], workspace: Workspace, scrip
       const owner = workspace.get(folder);
       const relative = file.slice(`crates/${folder}/`.length);
       const reached = owner?.name === CONFORMANCE ? support?.reached(relative) : undefined;
+      const row = owner && !isTestCode(relative) ? mapRow(owner, relative, file) : undefined;
       if (!owner) unknown ??= file;
       else if (isTestCode(relative)) addTests(owner.name, testsOf(owner, relative));
-      else if (reached) {
+      else if (row) {
+        mappedFiles.push(file);
+        for (const entry of row) {
+          const [binary, test] = entry.split(" ");
+          const name = binary.split("::")[0];
+          const binaries = mapped.get(name) ?? mapped.set(name, new Map()).get(name)!;
+          binaries.set(binary, (binaries.get(binary) ?? new Set()).add(test));
+        }
+      } else if (reached) {
         addTests(CONFORMANCE, `package(=${CONFORMANCE})`);
         supportChange(reached);
-      } else changed.add(owner.name);
+      } else {
+        if (coverage) unmapped.push(file);
+        changed.add(owner.name);
+      }
     } else {
       if (VECTORS.test(file) && named && byName.has(CONFORMANCE)) addTests(CONFORMANCE, `package(=${CONFORMANCE})`);
       if (RUST_FREE.some((pattern) => pattern.test(file))) return;
@@ -570,22 +619,35 @@ export function plan(event: string, files: string[], workspace: Workspace, scrip
   };
   for (const file of files) visit(file, []);
   if (unknown) return { rust: true, site, packages: null, filter: null, reason: `No single crate owns ${unknown}.` };
-  if (!changed.size && !tests.size) {
+  if (!changed.size && !tests.size && !mapped.size) {
     return { rust: false, site, packages: [], filter: null, reason: "No changed path is Rust work." };
   }
   const whole = withDependents(workspace, changed);
+  // The map's tests of each test binary: one filter for the binary, or the whole binary when the filter would be too
+  // long. A crate that runs every test needs neither.
+  const mapFilters = (exact: boolean) => [...mapped].flatMap(([name, binaries]) =>
+    whole.includes(name) || tests.get(name)?.has(`package(=${name})`) ? [] : [...binaries].map(([binary, names]) => {
+      const escaped = [...names].sort().map((test) => test.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&"));
+      return exact ? `(binary_id(=${binary}) & test(/^(?:${escaped.join("|")})$/))` : `binary_id(=${binary})`;
+    }));
   const parts = whole.map((name) => `package(=${name})`);
   for (const [name, filters] of [...tests].sort(([a], [b]) => (a < b ? -1 : 1))) {
     if (whole.includes(name)) continue;
     // A crate whose every test runs needs no narrower filter.
     parts.push(...(filters.has(`package(=${name})`) ? [`package(=${name})`] : [...filters].sort()));
   }
-  const packages = [...new Set([...whole, ...tests.keys()])].sort();
+  const exact = mapFilters(true);
+  parts.push(...([...parts, ...exact].join(" | ").length <= MAX_FILTER ? exact : mapFilters(false)).sort());
+  const packages = [...new Set([...whole, ...tests.keys(), ...mapped.keys()])].sort();
   const why = [
+    mappedFiles.length
+      ? `Coverage map of ${coverage!.commit.slice(0, 12)}: ${mappedFiles.length} changed library ${mappedFiles.length === 1 ? "file runs" : "files run"} only the tests that ran ${mappedFiles.length === 1 ? "it" : "them"}.`
+      : "",
     changed.size ? `Library changed: ${[...changed].sort().join(", ")}, so they and their dependents run every test.` : "",
     [...tests.keys()].some((name) => !whole.includes(name))
       ? `Only some tests read the other changes: ${[...tests.keys()].filter((name) => !whole.includes(name)).sort().join(", ")}.`
       : "",
+    unmapped.length ? `The coverage map cannot tell which tests ran ${unmapped.sort().join(", ")}.` : "",
   ].filter(Boolean).join(" ");
   if (whole.length === workspace.size) return { rust: true, site, packages: null, filter: null, reason: `Every crate is affected. ${why}` };
   return { rust: true, site, packages, filter: parts.join(" | "), reason: why };
@@ -702,6 +764,7 @@ export function workspaceIn(root: string): Workspace {
     }
     workspace.set(folder, {
       name: names.get(folder)!,
+      procMacro: /^\s*proc[-_]macro\s*=\s*true\b/m.test(manifests.get(folder)!),
       deps: [...deps].sort(),
       devDeps: [...deps].filter((dep) => !normal.has(dep)).sort(),
       renamed: [...renamed].sort(),
@@ -745,6 +808,36 @@ export function dataIn(root: string): Scripts {
   return data;
 }
 
+// Reads the coverage map that .github/workflows/coverage-map.yml saves, and returns it when it fits `base`. Otherwise
+// returns why not, and the plan selects whole crates, as without a map. The map fits when:
+// - its commit is an ancestor of `base`, so every change since the map is in `base` or in the pull request;
+// - no file under crates/ was added between its commit and `base`. A new file can hold code or tests that the map does
+//   not know, and it has no row.
+export function coverageIn(path: string, base: string, cwd: string = process.cwd()): Coverage | string {
+  if (!existsSync(path)) return "No coverage map was found.";
+  let map: { commit?: unknown; files?: unknown };
+  try {
+    map = JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return `The coverage map ${path} is no JSON.`;
+  }
+  const files = map.files;
+  if (typeof map.commit !== "string" || !/^[0-9a-f]{40}$/.test(map.commit) || typeof files !== "object" || files === null ||
+    !Object.values(files).every((row) => Array.isArray(row) && row.every((test) => typeof test === "string" && /^\S+ \S+$/.test(test)))) {
+    return `The coverage map ${path} does not have the shape that coverage-map.ts writes.`;
+  }
+  const commit = map.commit;
+  const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
+  try {
+    git("merge-base", "--is-ancestor", commit, base);
+  } catch {
+    return `The coverage map's commit ${commit.slice(0, 12)} is no ancestor of the base.`;
+  }
+  const added = git("diff", "--name-only", "--no-renames", "-z", "--diff-filter=A", commit, base, "--", "crates/").split("\0").filter(Boolean);
+  if (added.length) return `${added[0]} was added after the coverage map's commit ${commit.slice(0, 12)}, so the map may miss its tests.`;
+  return { commit, files: new Map(Object.entries(files as Record<string, string[]>)) };
+}
+
 export function changedFiles(base: string, head: string, cwd: string = process.cwd()): string[] {
   // Three dots: the changes since the merge base, as the pull request shows them.
   // --no-renames lists both sides of a rename, so a moved file counts where it was and where it is.
@@ -775,7 +868,14 @@ if (import.meta.main) {
       console.log(`${files.length} changed paths:\n${files.join("\n")}`);
     }
     const pull = event === "pull_request";
-    const result = plan(event, files, workspaceIn(process.cwd()), pull ? scriptsIn(process.cwd()) : new Map(), pull ? dataIn(process.cwd()) : new Map());
+    // COVERAGE_MAP names the map that the changes job restores from the cache. A missing map selects whole crates.
+    let coverage: Coverage | undefined;
+    if (pull && process.env.COVERAGE_MAP) {
+      const found = coverageIn(process.env.COVERAGE_MAP, process.env.BASE_SHA ?? "");
+      if (typeof found === "string") console.log(`${found} A library change tests whole crates.`);
+      else coverage = found;
+    }
+    const result = plan(event, files, workspaceIn(process.cwd()), pull ? scriptsIn(process.cwd()) : new Map(), pull ? dataIn(process.cwd()) : new Map(), coverage);
     const packages = packageArgs(result);
     const filter = result.filter ?? "all()";
     console.log(`rust=${result.rust}\nsite=${result.site}\npackages=${packages}\nfilter=${filter}\n${result.reason}`);

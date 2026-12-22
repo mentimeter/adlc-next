@@ -1,0 +1,218 @@
+name: Coverage map
+
+# Builds the coverage map that ci-changes.ts reads: for each library file, the tests whose code ran it. With the map, a
+# pull request that changes a library file runs only those tests. The map is no required check: without a map, or with
+# one that does not fit the base of a pull request, CI tests whole crates.
+#
+# The run builds the tests with coverage counters, runs every test once with the coverage profile of
+# .config/nextest.toml, and exports the files that each test ran. Each step writes its time to the run's summary.
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+  # A change to how the map is built runs this workflow on the pull request, so the pull request shows its cost and its
+  # map. The cache of a pull request run stays with that pull request.
+  push:
+    branches: [rafael/kind-bell-yqy19h-2247]
+  pull_request:
+    paths:
+      - .github/workflows/coverage-map.yml
+      - .github/scripts/coverage-map.ts
+      - scripts/coverage-wrapper.sh
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coverage-map-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  # One job builds the test binaries with coverage counters, as a nextest archive, as in ci.yml.
+  build:
+    name: coverage map (build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      RUSTFLAGS: -C instrument-coverage
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The flags differ from the test build of ci.yml, so this job keeps its own cache.
+      - uses: ./.github/actions/rust-setup
+        with:
+          cache-key: rust-coverage
+
+      # Build scripts run with coverage counters too. Their profiles go to a folder outside the checkout.
+      - name: Archive the tests
+        run: |
+          start=$(date +%s)
+          LLVM_PROFILE_FILE="$RUNNER_TEMP/build-profiles/%p-%m.profraw" \
+            cargo nextest archive --locked --workspace --profile coverage --archive-file "$RUNNER_TEMP/nextest-archive.tar.zst"
+          echo "Build with coverage: $(( $(date +%s) - start )) s on $(nproc) cores" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: List the tests
+        run: |
+          mkdir -p "$RUNNER_TEMP/shard-plan"
+          LLVM_PROFILE_FILE="$RUNNER_TEMP/build-profiles/%p-%m.profraw" \
+            cargo nextest list --locked --workspace --profile coverage --message-format json > "$RUNNER_TEMP/shard-plan/list.json"
+
+      # The test times of the latest main run, which ci.yml saves, so the shards finish together.
+      - name: Restore the test timings
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/shard-plan/timings.json
+          key: test-timings-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: test-timings-
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-archive
+          path: |
+            ${{ runner.temp }}/nextest-archive.tar.zst
+            ${{ runner.temp }}/shard-plan/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 1
+
+  # Each shard runs its slice of the tests, each test with its own profile folder, and then exports the files that each
+  # test ran. A failed test still gives the files that it ran, so a failure does not stop the map.
+  tests:
+    name: coverage map (tests ${{ matrix.shard }}/${{ strategy.job-total }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/rust-setup
+        with:
+          cache: 'false'
+
+      # llvm-profdata and llvm-cov of the pinned toolchain read the profiles that its rustc wrote. The wrapper script
+      # and coverage-map.ts find them through LLVM_BIN.
+      - name: Install llvm-tools
+        run: |
+          rustup component add llvm-tools
+          echo "LLVM_BIN=$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin" >> "$GITHUB_ENV"
+
+      - name: Download the test archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage-archive
+          path: ${{ runner.temp }}
+
+      - name: Pick the shard's tests
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
+        run: |
+          filter=$(node .github/scripts/shard-plan.ts filter "$RUNNER_TEMP/shard-plan/list.json" "$RUNNER_TEMP/shard-plan/timings.json" "$SHARD" "$SHARDS")
+          echo "SHARD_FILTER=$filter" >> "$GITHUB_ENV"
+
+      - name: Make the scratch folder
+        run: mkdir -p target/tmp
+
+      # The exit status of nextest is kept in the summary, not in the step: the map needs every test's files.
+      - name: cargo nextest with coverage
+        env:
+          COVERAGE_PROFILES: ${{ runner.temp }}/profiles
+        run: |
+          start=$(date +%s)
+          status=0
+          cargo nextest run --archive-file "$RUNNER_TEMP/nextest-archive.tar.zst" --workspace-remap . --extract-to . \
+            --extract-overwrite --profile coverage -E "$SHARD_FILTER" || status=$?
+          {
+            echo "Tests with coverage: $(( $(date +%s) - start )) s, nextest exit status $status"
+            echo "Profiles: $(find "$COVERAGE_PROFILES" -mindepth 1 -maxdepth 1 -type d | wc -l) tests, $(du -sh "$COVERAGE_PROFILES" | cut -f1)"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          df -h /
+
+      - name: Export the files that each test ran
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          start=$(date +%s)
+          node .github/scripts/coverage-map.ts rows "$RUNNER_TEMP/profiles" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/rows/rows-$SHARD.json" \
+            target/debug/adlc-next | tee "$RUNNER_TEMP/export.log"
+          echo "Export: $(( $(date +%s) - start )) s on $(nproc) cores. $(tail -n 1 "$RUNNER_TEMP/export.log")" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-rows-${{ matrix.shard }}
+          path: ${{ runner.temp }}/rows/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  # Joins the rows of every shard into the map and saves it in the cache. A missing shard fails this job, so no map
+  # leaves out the tests of a shard.
+  join:
+    name: coverage map (join)
+    needs: tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-rows-*
+          path: rows
+          merge-multiple: true
+
+      # The map of the run before, so a file keeps the tests of both runs. The key of this run never exists, so
+      # restore-keys picks the newest map.
+      - name: Restore the previous map
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/coverage-map
+          key: coverage-map-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: coverage-map-
+
+      - name: Join the rows
+        env:
+          COMMIT: ${{ github.sha }}
+        run: |
+          count=$(find rows -name 'rows-*.json' | wc -l)
+          if [ "$count" -ne 12 ]; then
+            echo "Found the rows of $count shards, not 12. Open the log of each tests job." >&2
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/coverage-map"
+          node .github/scripts/coverage-map.ts join "$COMMIT" "$RUNNER_TEMP/coverage-map" rows/rows-*.json | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Print the map (measurement only)
+        run: gzip -9 -c "$RUNNER_TEMP/coverage-map/map.json" | base64 -w 4000
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/coverage-map
+          key: coverage-map-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-map
+          path: ${{ runner.temp }}/coverage-map/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7

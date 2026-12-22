@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
-  changedFiles, code, dataIn, packageArgs, plan, readersOf, scriptsIn, withDependents, workspaceIn, type Crate, type Scripts, type Workspace,
+  changedFiles, code, coverageIn, dataIn, packageArgs, plan, readersOf, scriptsIn, withDependents, workspaceIn, type Coverage, type Crate,
+  type Scripts, type Workspace,
 } from "./ci-changes.ts";
 
 const crate = (name: string, deps: string[], library = "", tests: Record<string, string> = {}, modules: Record<string, string[]> = {}): Crate => ({
@@ -467,6 +468,126 @@ test("a change to the support crate tests only the tests that can use the change
     }
   } finally {
     for (const root of roots) rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// A workspace for the coverage map: adlc-core uses base and derive, a procedural macro crate. The map has a row for
+// each library file of base and adlc-core but new.rs, which is new. lib.rs of adlc-core reads table.rs with
+// include_str!, and macros.rs defines a macro. gone.rs was deleted.
+const sourced = (name: string, deps: string[], sources: Record<string, string>, procMacro = false): Crate => {
+  const files = new Map(Object.entries(sources));
+  const tests = new Map([...files].filter(([path]) => path.startsWith("tests/")));
+  const library = [...files].filter(([path]) => !path.startsWith("tests/")).map(([, text]) => text).join("\n");
+  return { name, deps, devDeps: [], library, tests, modules: new Map([["it", new Set(["cli", "plan"])]]), sources: files, procMacro };
+};
+const mapped: Workspace = new Map([
+  ["core", sourced("adlc-core", ["base", "derive"], {
+    "src/lib.rs": 'mod engine;\nmod macros;\nmod new;\nconst TABLE: &str = include_str!("table.rs");\n',
+    "src/engine.rs": "pub fn run() {}\n", "src/macros.rs": "macro_rules! step {\n    () => {};\n}\n", "src/new.rs": "pub fn later() {}\n",
+    "src/table.rs": "pub fn rows() {}\n", "tests/it/main.rs": "mod cli;\nmod plan;\n", "tests/it/cli.rs": "#[test]\nfn runs() {}\n",
+  })],
+  ["base", sourced("base", [], { "src/lib.rs": "mod parse;\n", "src/parse.rs": "pub fn parse() {}\n", "build.rs": "fn main() {}\n" })],
+  ["derive", sourced("derive", [], { "src/lib.rs": "pub fn derive() {}\n" }, true)],
+]);
+const coverage: Coverage = {
+  commit: "c".repeat(40),
+  files: new Map(Object.entries({
+    "crates/core/src/engine.rs": ["adlc-core engine::tests::unit", "adlc-core::it cli::runs"],
+    "crates/core/src/macros.rs": ["adlc-core::it plan::steps"],
+    "crates/core/src/table.rs": ["adlc-core::it plan::steps"],
+    "crates/core/src/gone.rs": ["adlc-core::it plan::steps"],
+    "crates/base/src/lib.rs": ["base parse::tests::reads"],
+    "crates/base/src/parse.rs": ["base parse::tests::reads", "adlc-core::it plan::steps", "adlc-core::it plan::r#loop"],
+    "crates/derive/src/lib.rs": ["adlc-core::it cli::runs"],
+  })),
+};
+// The map with a row so long that its filter would pass the limit.
+const crowded: Coverage = {
+  ...coverage,
+  files: new Map([...coverage.files, ["crates/core/src/engine.rs", Array.from({ length: 6000 }, (_, i) => `adlc-core::it cli::case_${i}`)]]),
+};
+const engineTests = "(binary_id(=adlc-core) & test(/^(?:engine::tests::unit)$/)) | (binary_id(=adlc-core::it) & test(/^(?:cli::runs)$/))";
+const wholeBase = "package(=adlc-core) | package(=base)";
+// Each row: a name, the changed files, the map (or none), and the crates and the filter that the plan selects.
+const coverageCases: [string, string[], Coverage | undefined, string[] | null, string | null][] = [
+  ["map used: a library file runs the tests in its row", ["crates/core/src/engine.rs"], coverage, ["adlc-core"], engineTests],
+  ["map used: a file of a dependency runs its row's tests in each crate, not every test of its dependents", ["crates/base/src/parse.rs"],
+    coverage, ["adlc-core", "base"],
+    "(binary_id(=adlc-core::it) & test(/^(?:plan::r#loop|plan::steps)$/)) | (binary_id(=base) & test(/^(?:parse::tests::reads)$/))"],
+  ["map used, with a test change: the row's tests and the changed test module", ["crates/core/src/engine.rs", "crates/core/tests/it/plan.rs"],
+    coverage, ["adlc-core"], `(binary_id(=adlc-core::it) & test(/^plan::/)) | ${engineTests}`],
+  ["a row whose filter is too long: each of its test binaries", ["crates/core/src/engine.rs", "crates/base/src/parse.rs"], crowded,
+    ["adlc-core", "base"], "binary_id(=adlc-core::it) | binary_id(=base)"],
+  ["no map, or a map older than the base that does not fit it: whole crates", ["crates/core/src/engine.rs"], undefined, ["adlc-core"],
+    "package(=adlc-core)"],
+  ["a file with no row: its crate", ["crates/core/src/new.rs"], coverage, ["adlc-core"], "package(=adlc-core)"],
+  ["a deleted file: its crate", ["crates/core/src/gone.rs"], coverage, ["adlc-core"], "package(=adlc-core)"],
+  ["a file with no row and a file with one: the crate covers the row", ["crates/core/src/new.rs", "crates/core/src/engine.rs"], coverage,
+    ["adlc-core"], "package(=adlc-core)"],
+  ["a build file: its crate and its dependents", ["crates/base/build.rs"], coverage, ["adlc-core", "base"], wholeBase],
+  ["a manifest: its crate and its dependents", ["crates/base/Cargo.toml"], coverage, ["adlc-core", "base"], wholeBase],
+  ["Cargo.lock: every crate", ["Cargo.lock", "crates/core/src/engine.rs"], coverage, null, null],
+  ["a file that include_str! reads: its crate", ["crates/core/src/table.rs"], coverage, ["adlc-core"], "package(=adlc-core)"],
+  ["a file that defines a macro: its crate", ["crates/core/src/macros.rs"], coverage, ["adlc-core"], "package(=adlc-core)"],
+  ["a procedural macro crate: it and its dependents", ["crates/derive/src/lib.rs"], coverage, ["adlc-core", "derive"],
+    "package(=adlc-core) | package(=derive)"],
+];
+
+test("with a coverage map, a library change tests only the tests whose code ran the file", () => {
+  for (const [name, files, map, packages, filter] of coverageCases) {
+    const result = plan("pull_request", files, mapped, new Map(), new Map(), map);
+    assert.deepEqual([result.packages, result.filter], [packages, filter], name);
+  }
+  assert.equal(plan("push", ["crates/core/src/engine.rs"], mapped, new Map(), new Map(), coverage).packages, null);
+});
+
+// Each row: a name, the commit of the map and the commit of the base, by name, and whether the map fits.
+const fitCases: [string, string, string, boolean | RegExp][] = [
+  ["map used: its commit is the base", "added", "added", true],
+  ["map used: older than the base, which changed only files", "added", "changed", true],
+  ["map used: older than the base, which added a file outside crates/", "changed", "docs", true],
+  ["a map older than the base, which added a file under crates/", "first", "added", /crates\/a\/src\/new\.rs was added/],
+  ["a map newer than the base", "changed", "first", /no ancestor of the base/],
+  ["a map of another branch", "side", "changed", /no ancestor of the base/],
+  ["a map of an unknown commit", "unknown", "changed", /no ancestor of the base/],
+];
+
+test("a coverage map fits a base only when its commit is an ancestor and no file under crates/ was added since", () => {
+  const root = mkdtempSync(join(tmpdir(), "ci-changes-"));
+  const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], {
+    encoding: "utf8",
+    env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+  }).trim();
+  const commit = (path: string, text: string) => {
+    mkdirSync(join(root, path, ".."), { recursive: true });
+    writeFileSync(join(root, path), text);
+    git("add", ".");
+    git("commit", "--quiet", "-m", path);
+    return git("rev-parse", "HEAD");
+  };
+  try {
+    git("init", "--quiet", "--initial-branch=main");
+    git("config", "user.email", "ci@example.invalid");
+    git("config", "user.name", "CI");
+    const commits: Record<string, string> = { unknown: "d".repeat(40) };
+    commits.first = commit("crates/a/src/lib.rs", "pub fn a() {}\n");
+    commits.added = commit("crates/a/src/new.rs", "pub fn b() {}\n");
+    commits.changed = commit("crates/a/src/lib.rs", "pub fn a() { b() }\n");
+    commits.docs = commit("docs/notes.md", "Notes.\n");
+    git("switch", "--quiet", "-c", "side", commits.first);
+    commits.side = commit("crates/a/src/side.rs", "pub fn c() {}\n");
+    const path = join(root, "map.json");
+    for (const [name, mapAt, baseAt, fits] of fitCases) {
+      writeFileSync(path, JSON.stringify({ commit: commits[mapAt], files: { "crates/a/src/lib.rs": ["a a::tests::one"] } }));
+      const found = coverageIn(path, commits[baseAt], root);
+      if (fits === true) assert.deepEqual(found, { commit: commits[mapAt], files: new Map([["crates/a/src/lib.rs", ["a a::tests::one"]]]) }, name);
+      else assert.match(String(found), fits as RegExp, name);
+    }
+    assert.match(String(coverageIn(join(root, "none.json"), commits.changed, root)), /No coverage map/);
+    writeFileSync(path, JSON.stringify({ commit: commits.first, files: { "crates/a/src/lib.rs": "a a::tests::one" } }));
+    assert.match(String(coverageIn(path, commits.changed, root)), /does not have the shape/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
 
