@@ -897,6 +897,14 @@ fn remote_confirmation(
         .and_then(Value::as_str)
         .filter(|kind| !kind.is_empty() && *kind != crate::remote_run::KIND)
         .ok_or_else(bad)?;
+    // The leader's own opt-in page has its own route, never a nested one.
+    if kind == crate::leader_answer::KIND {
+        return Err(refused(
+            "confirmation-kind",
+            "Kind leader-answers is not a remote run confirmation.",
+            "Call confirm with kind leader-answers and params {run, value: all} in the leader chat.",
+        ));
+    }
     let mut params = outer.get("params").cloned().unwrap_or_else(|| json!({}));
     let fields = params.as_object_mut().ok_or_else(bad)?;
     if fields.get("run").is_some_and(|other| other != run) {
@@ -1015,6 +1023,16 @@ pub(crate) fn request(
             == Some("confirm")
     {
         return remote_confirmation(repo, obj, session);
+    }
+    // Turning leader answers off only takes a right away, so it needs no click.
+    if obj.get("kind").and_then(Value::as_str) == Some(crate::leader_answer::KIND)
+        && obj.get("params").is_some_and(crate::leader_answer::is_off)
+    {
+        return crate::leader_answer::turn_off(
+            repo,
+            obj.get("params").unwrap_or(&Value::Null),
+            session,
+        );
     }
     request_inner(repo, obj, session, None)
 }
@@ -1558,6 +1576,17 @@ fn request_inner(
                 prepared.detail,
                 crate::remote_page::YES,
                 crate::remote_page::NO,
+            )
+        }
+        crate::leader_answer::KIND => {
+            let prepared = crate::leader_answer::request(repo, &params, reason, session)?;
+            params = prepared.params;
+            run = Some(prepared.run);
+            snapshot = Some(prepared.snapshot);
+            (
+                prepared.detail,
+                crate::leader_answer::YES,
+                crate::leader_answer::NO,
             )
         }
         crate::core_update::KIND => {
@@ -2192,7 +2221,8 @@ fn unreadable_choice() -> Refusal {
 }
 
 fn relay_session_allowed(repo: &Repo, pending: &Value, answerer: &str) -> Result<bool, Refusal> {
-    if pending["remote"] == true {
+    // Only the owner's click turns leader answers on: relayed words never do.
+    if pending["remote"] == true || pending["kind"] == crate::leader_answer::KIND {
         return Err(refused(
             "confirmation-kind",
             "A remote confirmation does not accept relayed words.",
@@ -2407,6 +2437,7 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
         || pending["kind"] == crate::repin_page::KIND
         || pending["kind"] == crate::move_page::KIND
         || pending["kind"] == crate::stopped_run_page::KIND
+        || pending["kind"] == crate::leader_answer::KIND
     {
         // Bound to the requesting top-level chat, not to the run's holder or its ancestors.
         crate::remote_run::allowed(repo, &pending, answerer)
@@ -2618,6 +2649,10 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
         // The reply already says how the holder chat continues.
         Some(crate::remote_run::KIND) => {
             return crate::remote_run::confirmed(repo, &pending, answerer);
+        }
+        // Only the owner's click on this page lets the leader chat answer.
+        Some(crate::leader_answer::KIND) => {
+            return crate::leader_answer::confirmed(repo, &pending, answerer);
         }
         // The reply says how the holder chat continues the round.
         Some(crate::reopen_page::KIND) => {

@@ -143,11 +143,76 @@ pub const MCP_ANSWERS: &str = "answers";
 /// "Settings for one run"). Only `start` and `next` take it.
 pub const MCP_OVERRIDES: &str = "overrides";
 
+/// The object field of the `adlc_next` MCP tool that holds a leader answer's params: the
+/// `leaderCall` params of an ask block's option (contract §12, "Leader answers").
+pub const MCP_PARAMS: &str = "params";
+
+/// The action of the `adlc_next` MCP tool that sends a leader answer: an opted-in leader chat
+/// answers an unsigned wait of a child run in the owner's place (contract §12, "Leader
+/// answers"). The core checks the base limit, the owner's opt-in and the leader link.
+pub const MCP_LEADER_ANSWER: &str = crate::leader_answer::OP;
+
+/// The only fields of an [`MCP_LEADER_ANSWER`] call.
+pub const MCP_LEADER_FIELDS: &[&str] = &["session", "action", "run", "reason", MCP_PARAMS];
+
+/// The denial of [`MCP_PARAMS`] on an action other than [`MCP_LEADER_ANSWER`], or of a leader
+/// answer with another field, without params or without a reason. `None` when the call's
+/// fields are right.
+pub fn mcp_leader_answer_denial(
+    verb: &str,
+    object: &serde_json::Map<String, Value>,
+) -> Option<(String, String)> {
+    let next = format!(
+        "Call adlc_next with action `{MCP_LEADER_ANSWER}`, the run, your own one-line reason, and the selected option's leaderCall params as `{MCP_PARAMS}`."
+    );
+    if verb != MCP_LEADER_ANSWER {
+        return object.contains_key(MCP_PARAMS).then(|| {
+            (
+                format!(
+                    "The adlc_next action `{verb}` has no field `{MCP_PARAMS}`. Only `{MCP_LEADER_ANSWER}` takes it."
+                ),
+                format!("Call adlc_next with action `{verb}` without `{MCP_PARAMS}`."),
+            )
+        });
+    }
+    if let Some(key) = object
+        .keys()
+        .find(|key| !MCP_LEADER_FIELDS.contains(&key.as_str()))
+    {
+        return Some((
+            format!(
+                "The adlc_next action `{MCP_LEADER_ANSWER}` has no field `{key}`. It takes only session, run, reason and {MCP_PARAMS}: never the owner's words or a proxy."
+            ),
+            next,
+        ));
+    }
+    let missing = if !object.get(MCP_PARAMS).is_some_and(Value::is_object) {
+        Some(MCP_PARAMS)
+    } else if object
+        .get("reason")
+        .and_then(Value::as_str)
+        .is_none_or(|reason| reason.trim().is_empty())
+    {
+        Some("reason")
+    } else {
+        None
+    }?;
+    Some((
+        format!("The adlc_next action `{MCP_LEADER_ANSWER}` needs `{missing}`."),
+        next,
+    ))
+}
+
 /// Every field name of the `adlc_next` MCP tool, for a denial that lists them.
 pub fn mcp_field_list() -> String {
     MCP_FIELDS
         .iter()
-        .chain([&MCP_JUDGE_REPLIES, &MCP_ANSWERS, &MCP_OVERRIDES])
+        .chain([
+            &MCP_JUDGE_REPLIES,
+            &MCP_ANSWERS,
+            &MCP_OVERRIDES,
+            &MCP_PARAMS,
+        ])
         .copied()
         .collect::<Vec<_>>()
         .join(", ")
@@ -306,13 +371,13 @@ fn mcp_approve_field_denial(verb: &str, key: &str) -> (String, String) {
     )
 }
 
-/// The actions of the `adlc_next` MCP tool: the agent verbs, [`MCP_APPROVE`] and
-/// [`MCP_CHAT_STOP`].
+/// The actions of the `adlc_next` MCP tool: the agent verbs, [`MCP_APPROVE`],
+/// [`MCP_CHAT_STOP`] and [`MCP_LEADER_ANSWER`].
 pub fn mcp_actions() -> Vec<&'static str> {
     AGENT_VERBS
         .iter()
         .copied()
-        .chain([MCP_APPROVE, MCP_CHAT_STOP])
+        .chain([MCP_APPROVE, MCP_CHAT_STOP, MCP_LEADER_ANSWER])
         .collect()
 }
 
@@ -337,6 +402,7 @@ pub fn mcp_call(input: &Value, session: &str) -> Result<&'static str, (String, S
             && *key != MCP_JUDGE_REPLIES
             && *key != MCP_ANSWERS
             && *key != MCP_OVERRIDES
+            && *key != MCP_PARAMS
     }) {
         return Err((
             format!("The adlc_next tool has no field `{key}`."),
@@ -371,6 +437,9 @@ pub fn mcp_call(input: &Value, session: &str) -> Result<&'static str, (String, S
         return Err(denial);
     }
     if let Some(denial) = mcp_answers_denial(verb, object) {
+        return Err(denial);
+    }
+    if let Some(denial) = mcp_leader_answer_denial(verb, object) {
         return Err(denial);
     }
     if let Some(denial) = mcp_artifacts_denial(verb, object) {

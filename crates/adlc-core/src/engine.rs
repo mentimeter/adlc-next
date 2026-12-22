@@ -2232,7 +2232,25 @@ impl Engine {
         repo: &Repo,
         obj: &Map<String, Value>,
     ) -> Result<Value, Refusal> {
+        self.answer_as(st, repo, obj, None)
+    }
+
+    /// [`Self::answer`]. With `leader`, an opted-in leader chat answers in the owner's place
+    /// (contract §12, "Leader answers"): the answer is recorded as `leader`, never the owner's.
+    /// Only the core sets `leader`, after it checked the leader's authorization.
+    pub(crate) fn answer_as(
+        &self,
+        st: &mut RunState,
+        repo: &Repo,
+        obj: &Map<String, Value>,
+        leader: Option<&crate::leader_answer::LeaderMark>,
+    ) -> Result<Value, Refusal> {
         if let Some(batch) = obj.get("answers") {
+            if leader.is_some() {
+                return Err(crate::leader_answer::not_allowed(
+                    "answer several questions in one call",
+                ));
+            }
             return self.answer_batch(st, repo, obj, batch);
         }
         let (Some(id), Some(text)) = (
@@ -2260,6 +2278,12 @@ impl Engine {
             Some(crate::proxy_answer::SOURCE) => crate::proxy_answer::request("answer", obj)?,
             _ => None,
         };
+        // A leader answer carries no owner's words and names no proxy.
+        if leader.is_some() && (proxy.is_some() || owner_words.is_some()) {
+            return Err(crate::leader_answer::not_allowed(
+                "carry the owner's words or a proxy",
+            ));
+        }
         let proxy_note = match &proxy {
             Some(_) => crate::proxy_answer::note(obj)?,
             None => None,
@@ -2289,6 +2313,16 @@ impl Engine {
             ));
         }
         let frozen = st.recommended_frozen;
+        if leader.is_some()
+            && st
+                .answers
+                .iter()
+                .any(|a| a.question == id && a.by.replaceable(frozen))
+        {
+            return Err(crate::leader_answer::not_allowed(
+                "replace an away or recommended answer",
+            ));
+        }
         if st
             .answers
             .iter()
@@ -2344,6 +2378,8 @@ impl Engine {
         let before = st.clone();
         let by = if proxy.is_some() {
             AnswerBy::Proxy
+        } else if leader.is_some() {
+            AnswerBy::Leader
         } else {
             AnswerBy::Owner
         };
@@ -2357,6 +2393,20 @@ impl Engine {
         let recorded = self.record_answer(st, repo, index, &chosen.text, reply, by);
         if recorded.is_err() {
             Self::restore_after_failed_answer(st, repo, before);
+        } else if let Some(mark) = leader {
+            let at = st
+                .answers
+                .iter()
+                .rev()
+                .find(|a| a.question == id && a.by == AnswerBy::Leader)
+                .map_or_else(now_millis, |a| a.at);
+            let action = if chosen.text.trim().eq_ignore_ascii_case("retry") {
+                "retry"
+            } else {
+                "answer"
+            };
+            st.leader_decisions
+                .push(mark.decision(id, action, &chosen.text, at));
         }
         recorded
     }
@@ -2838,8 +2888,9 @@ impl Engine {
         // when its contents match the recorded answer.
         self.packet(st, repo)?;
         // The ticket names who answered. The core's later sync writes `owner` only where
-        // no decision exists yet.
+        // no decision exists yet, so a leader's planner answer is written here.
         if (matches!(by, AnswerBy::Proxy | AnswerBy::Agent)
+            || by == AnswerBy::Leader && crate::answer_choice::is_planner_question(id)
             || matches!(
                 by,
                 AnswerBy::Away | AnswerBy::Eval | AnswerBy::Policy | AnswerBy::Recommended

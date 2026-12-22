@@ -566,8 +566,13 @@ impl Engine {
         // The chat stop is an op only for Claude Code's `adlc_next` tool. Every other route
         // stops a run as before (contract §8, "Stop in the chat under Claude Code").
         let chat_stop = op == crate::chat_approval::STOP_OP && self.claude_mcp;
+        // A leader answer is an op only for the harness tools: the OpenCode tool through
+        // serve and Claude Code's `adlc_next` tool (contract §12, "Leader answers").
+        let leader_answer = op == crate::leader_answer::OP
+            && (self.serve || self.claude_mcp)
+            && self.eval.is_none();
         let snapshot_only = matches!(op, "next-snapshot" | "status-snapshot");
-        if !OPS.contains(&op) && !chat_stop && !snapshot_only {
+        if !OPS.contains(&op) && !chat_stop && !snapshot_only && !leader_answer {
             return Err(Refusal::new(
                 "unknown-op",
                 format!("`{op}` is not an op."),
@@ -697,6 +702,9 @@ impl Engine {
         }
         if op == "tool-before" {
             return self.tool_before(&repo, obj, &session);
+        }
+        if leader_answer {
+            return crate::leader_answer::handle(&repo, obj, &session, self.claude_mcp);
         }
         if op == "confirm" {
             if self.eval.is_some() {

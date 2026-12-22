@@ -1284,6 +1284,7 @@ impl Engine {
                 refused_replies: Vec::new(),
                 proxy_sources: Default::default(),
                 proxy_notes: Default::default(),
+                leader_decisions: Vec::new(),
                 stopped_at: None,
                 stopped_step: None,
                 stopped_head: None,

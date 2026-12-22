@@ -621,6 +621,8 @@ pub(crate) fn record(repo: &Repo, st: &RunState) -> Option<adlc_signals::gates::
             policy: count(&[AnswerBy::Policy]) - granted,
             grant: granted,
             proxy: count(&[AnswerBy::Proxy]),
+            // Each decision of a leader chat, a stop included. Never a person's.
+            leader: st.leader_decisions.len() as u64,
         },
         decisions: decisions
             .into_iter()
@@ -685,14 +687,16 @@ pub(crate) fn summary(repo: &Repo, st: &RunState) -> Option<String> {
 }
 
 /// The "Decided without you" list of the finished reply: each policy decision, then each
-/// away answer marked `person (away)`, in answer order. Away answers count as a person's.
-/// `None` when the policy decided nothing, so a run without it keeps its reply.
+/// away answer marked `person (away)`, in answer order, then each decision of a leader chat.
+/// Away answers count as a person's; a leader's never do. `None` when neither the policy nor
+/// a leader chat decided anything, so a run without them keeps its reply.
 pub(crate) fn without_you(repo: &Repo, st: &RunState) -> Option<String> {
     let policy = decisions(repo, st);
-    if policy.is_empty() {
+    let leader = crate::leader_answer::without_you(st);
+    if policy.is_empty() && leader.is_empty() {
         return None;
     }
-    let items: Vec<String> = st
+    let mut items: Vec<String> = st
         .answers
         .iter()
         .flat_map(|answer| match answer.by {
@@ -713,7 +717,7 @@ pub(crate) fn without_you(repo: &Repo, st: &RunState) -> Option<String> {
                     )
                 })
                 .collect(),
-            AnswerBy::Away => vec![format!(
+            AnswerBy::Away if !policy.is_empty() => vec![format!(
                 "{} ({}, person (away)): {}",
                 answer.question,
                 gate(&answer.question).unwrap_or("unknown gate"),
@@ -722,6 +726,7 @@ pub(crate) fn without_you(repo: &Repo, st: &RunState) -> Option<String> {
             _ => vec![],
         })
         .collect();
+    items.extend(leader);
     (!items.is_empty()).then(|| items.join("; "))
 }
 
@@ -1864,22 +1869,86 @@ mod tests {
 
     #[test]
     fn a_proxy_answer_counts_apart_and_never_as_a_person() {
-        let (_top, repo, mut st) = run(
-            "gate-record-proxy",
-            json!({"signing":{"mode":"unsigned"},"humanGates":{"proxyAnswers":"allowed"}}),
-        );
-        st.answers = vec![
-            answer("D1", "CSV", AnswerBy::Proxy, 10),
-            answer("D2", "Keep", AnswerBy::Owner, 20),
-        ];
-        let record = record(&repo, &st).unwrap();
-        assert_eq!(record.counts.person, 1);
-        assert_eq!(record.counts.proxy, 1);
-        assert_eq!(
-            serde_json::to_value(record.counts).unwrap(),
-            json!({"person":1,"policy":0,"proxy":1})
-        );
-        assert!(without_you(&repo, &st).is_none());
+        // (label, base humanGates, the first answer's decider, counts, "Decided without you")
+        for (label, gates, by, counts, without) in [
+            (
+                "gate-record-proxy",
+                json!({"proxyAnswers":"allowed"}),
+                AnswerBy::Proxy,
+                json!({"person":1,"policy":0,"proxy":1}),
+                None,
+            ),
+            (
+                "gate-record-leader",
+                json!({"leaderAnswers":"allowed"}),
+                AnswerBy::Leader,
+                json!({"person":1,"policy":0,"leader":1}),
+                Some(
+                    "D1 (answer, leader chat lead-1): CSV; the leader's reason, in its own words: \"The owner wants CSV.\"",
+                ),
+            ),
+        ] {
+            let (top, repo, mut st) = run(
+                label,
+                json!({"signing":{"mode":"unsigned"},"humanGates":gates}),
+            );
+            st.answers = vec![
+                answer("D1", "CSV", by, 10),
+                answer("D2", "Keep", AnswerBy::Owner, 20),
+            ];
+            if by == AnswerBy::Leader {
+                st.leader_decisions = vec![crate::state::LeaderDecision {
+                    wait: "D1".into(),
+                    action: "answer".into(),
+                    choice: "CSV".into(),
+                    session: "lead-1".into(),
+                    reason: "The owner wants CSV.".into(),
+                    at: 10,
+                }];
+            }
+            let record = record(&repo, &st).unwrap();
+            assert_eq!(record.counts.person, 1, "{label}");
+            assert_eq!(
+                serde_json::to_value(record.counts).unwrap(),
+                counts,
+                "{label}"
+            );
+            assert_eq!(without_you(&repo, &st).as_deref(), without, "{label}");
+            // The pull request description lists each leader answer in the core's block.
+            let dir = top.join("pr-body");
+            std::fs::create_dir_all(&dir).unwrap();
+            crate::state::save_atomic(&dir, &st).unwrap();
+            let body = crate::pull_request_step::guide::body_with_footer(
+                &top,
+                &dir,
+                &st.run,
+                None,
+                "## Why\n\nSynthetic change.\n",
+                false,
+                &[],
+                None,
+            )
+            .unwrap();
+            let listed = without.map(|item| {
+                format!(
+                    "{}\n- {}",
+                    crate::pull_request_step::guide::LEADER_DECIDED,
+                    crate::pull_request_step::follow_ups::plain(item)
+                )
+            });
+            assert_eq!(
+                listed
+                    .as_ref()
+                    .is_some_and(|line| body.contains(line.as_str())),
+                without.is_some(),
+                "{label}: {body}"
+            );
+            assert_eq!(
+                body.contains(crate::pull_request_step::guide::LEADER_DECIDED),
+                without.is_some(),
+                "{label}: {body}"
+            );
+        }
     }
 
     /// A grant key made at run time, outside the repository: its private key path and

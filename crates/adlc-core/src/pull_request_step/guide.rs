@@ -277,7 +277,7 @@ pub(crate) fn caveats(top: &Path, dir: &Path, run: &str, without_you: Option<&st
     }
     if let Some(items) = without_you {
         lines.push(format!(
-            "Decided without the owner, by the human gate policy or an away answer: {items}."
+            "Decided without the owner, by the human gate policy, an away answer or a leader chat: {items}."
         ));
     }
     lines
@@ -573,6 +573,26 @@ fn join_footer(sections: &str, block: &str) -> String {
     }
 }
 
+/// The title of the core's list of leader answers in the pull request description.
+pub(crate) const LEADER_DECIDED: &str =
+    "**Decided without you** by a leader chat, not by the owner:";
+
+/// The core's list of the run's leader answers, from the run state in `dir`. `None` when a
+/// leader chat decided nothing.
+fn leader_decisions_line(dir: &Path) -> Option<String> {
+    let st: crate::state::RunState =
+        serde_json::from_slice(&std::fs::read(dir.join("state.json")).ok()?).ok()?;
+    let items = crate::leader_answer::without_you(&st);
+    if items.is_empty() {
+        return None;
+    }
+    let mut line = LEADER_DECIDED.to_owned();
+    for item in items {
+        line.push_str(&format!("\n- {}", super::follow_ups::plain(&item)));
+    }
+    Some(line)
+}
+
 /// Add the core's footer without changing the author's text or exceeding the host's limit.
 /// `checks` are the Appendix checks that the owner decides on (contract §4, "Appendix checks at
 /// build"). `report` is the URL of the published run report for `certified`: with it, the ADLC
@@ -609,6 +629,11 @@ pub(crate) fn body_with_footer(
             "⚠️ Mutation did not complete: {}",
             plain_reason(&reason)
         ));
+    }
+    // Each leader answer, in the core's own block, so no author text can drop it (contract
+    // §12, "Leader answers"). The line stays when the footer compacts.
+    if let Some(line) = leader_decisions_line(dir) {
+        incomplete.push(line);
     }
     let mutation_off = crate::statements::mutation_off_line(top, dir, run);
     let heavy_load = crate::run_stats::heavy_load(dir);
@@ -1392,7 +1417,7 @@ mod tests {
         for wanted in [
             "ran no mutants",
             "checked no package",
-            "Decided without the owner, by the human gate policy or an away answer: D1: CSV, by the policy.",
+            "Decided without the owner, by the human gate policy, an away answer or a leader chat: D1: CSV, by the policy.",
             "declares no screenshot tool, so the run took none. A reviewer attaches it.",
             "Review did not fix these findings: R1. The core lists them in the description, in its own sections. Do not list them yourself.",
         ] {
