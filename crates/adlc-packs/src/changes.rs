@@ -332,6 +332,9 @@ pub fn record_base_at(top: &Path, run_dir: &Path, base: &str) -> Result<(), Pack
 }
 /// The empty tree in this repository's object format, without writing an object.
 pub fn empty_tree(top: &Path) -> Result<String, PackError> {
+    if let Some(id) = adlc_evidence::empty_tree_id(top) {
+        return Ok(id.into());
+    }
     let bytes = success(git(top, &["hash-object", "-t", "tree", "--stdin"])?)?;
     Ok(String::from_utf8_lossy(&bytes).trim().into())
 }

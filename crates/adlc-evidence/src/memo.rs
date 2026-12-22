@@ -710,6 +710,18 @@ fn width_of(format: &[u8]) -> Option<usize> {
     }
 }
 
+/// The id of the empty tree in `repo`'s object format: what `git hash-object -t tree
+/// --stdin` prints for no input. The id depends only on the object format, which
+/// [`full_width`] reads once per request. `None` when git names no format that this tool
+/// knows; the caller then asks git.
+pub fn empty_tree_id(repo: &Path) -> Option<&'static str> {
+    match full_width(repo)? {
+        40 => Some("4b825dc642cb6eb9a060e54bf8d69288fbee4904"),
+        64 => Some("6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"),
+        _ => None,
+    }
+}
+
 /// The object format of `repo`, `sha1` or `sha256`, as [`full_width`] keeps it. `None`
 /// when git named no format that this tool knows.
 pub(crate) fn object_format(repo: &Path) -> Option<&'static str> {
@@ -1109,6 +1121,38 @@ mod tests {
             reuse_object_reads(|| {
                 assert!(ran(&repo.0, args), "{name}: the first read runs");
                 assert_eq!(!ran(&repo.0, args), kept, "{name}");
+            });
+        }
+    }
+
+    /// The empty tree id needs no git start in a request, and it is the id that git
+    /// computes in each object format.
+    #[test]
+    fn the_empty_tree_id_is_the_one_that_git_computes() {
+        let owner = crate::git::fixtures::Repo::empty();
+        for format in ["sha1", "sha256"] {
+            let repo = crate::git::fixtures::Repo(owner.0.join(format));
+            std::fs::create_dir(&repo.0).unwrap();
+            let init = std::process::Command::new("git")
+                .args(["init", "--quiet", &format!("--object-format={format}")])
+                .current_dir(&repo.0)
+                .output()
+                .unwrap();
+            assert!(init.status.success(), "{format}");
+            let mut command = crate::git_read_command(&repo.0).unwrap();
+            let out =
+                crate::git_output(command.args(["hash-object", "-t", "tree", "--stdin"]), &[])
+                    .unwrap();
+            assert!(out.status.success(), "{format}");
+            let expected = String::from_utf8(out.stdout).unwrap();
+            assert_eq!(empty_tree_id(&repo.0), Some(expected.trim()), "{format}");
+            reuse_object_reads(|| {
+                assert_eq!(empty_tree_id(&repo.0), Some(expected.trim()), "{format}");
+                // The request keeps the object format, so a second read starts no git.
+                assert!(
+                    MEMO.with_borrow(|memo| memo.widths.contains_key(&repo.0)),
+                    "{format}"
+                );
             });
         }
     }

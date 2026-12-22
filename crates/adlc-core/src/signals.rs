@@ -1514,23 +1514,21 @@ pub(crate) fn rule_packs_at(
         )
     };
     // base_config checked that the base is a commit. The reader of the run base takes its id.
-    let output = adlc_evidence::git_output(
-        reader(top)?.args([
-            "rev-parse",
-            "--verify",
-            "--end-of-options",
-            &format!("{base}^{{commit}}"),
-        ]),
-        &[],
-    )
-    .map_err(|e| unreadable(format!("Cannot resolve the run base {base}: {e}.")))?;
-    if !output.status.success() {
-        return Err(unreadable(format!(
-            "Cannot resolve the run base {base}. {}",
-            git_stderr("rev-parse", &output.stderr)
-        )));
-    }
-    let base = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    // A full id peels to the same commit for the whole request, so the request reads it once.
+    let peeled = format!("{base}^{{commit}}");
+    let args = ["rev-parse", "--verify", "--end-of-options", peeled.as_str()];
+    let stdout = adlc_evidence::reuse_object_output(top, &args, || {
+        let output = adlc_evidence::git_output(reader(top)?.args(args), &[])
+            .map_err(|e| unreadable(format!("Cannot resolve the run base {base}: {e}.")))?;
+        if !output.status.success() {
+            return Err(unreadable(format!(
+                "Cannot resolve the run base {base}. {}",
+                git_stderr("rev-parse", &output.stderr)
+            )));
+        }
+        Ok(output.stdout)
+    })?;
+    let base = String::from_utf8_lossy(&stdout).trim().to_owned();
     let choice = adlc_review::external::base_choice(top, &base)
         .map_err(unreadable)?
         .map_err(|e| Refusal::new("config", e.message, e.next))?;
