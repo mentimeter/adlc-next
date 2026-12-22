@@ -399,7 +399,9 @@ fn read_listed_commands(top: &Path, dir: &Path, review_like: bool) -> Option<Vec
     let checks = packs.iter().flat_map(|pack| {
         pack.static_checks.iter().filter_map(|check| {
             let resolved = resolver.resolve(&format!("{}/{}", pack.id, check.id), check);
-            (check.lint.is_none() || resolved.source != Source::Pack).then_some(resolved.command)
+            (resolved.source != Source::Unconfigured
+                && (check.lint.is_none() || resolved.source != Source::Pack))
+                .then_some(resolved.command)
         })
     });
     Some(

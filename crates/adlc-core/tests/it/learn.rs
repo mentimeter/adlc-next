@@ -452,6 +452,13 @@ fn stats_vectors_pass() {
                 "proposal": raises.proposal()});
             assert_eq!(got, *want, "{}", case.at());
         }
+        // The review raises of `stats --records` are checked where the vector states them.
+        if let Some(want) = v["expect"].get("recordReviewRaises") {
+            let raises = adlc_core::record_stats::review_raises(v["records"].as_array().unwrap());
+            let got = json!({"lightRuns": raises.light_runs, "raised": raises.raised,
+                "proposal": raises.proposal()});
+            assert_eq!(got, *want, "{}", case.at());
+        }
         // The step table and the run line are checked where the vector states them.
         if let Some(want) = v["expect"].get("steps") {
             let logs: Vec<Vec<Value>> = v["logs"]

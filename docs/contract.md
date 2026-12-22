@@ -1055,7 +1055,7 @@ A record has these fields:
 | `id` | Required. 1 to 16 characters of `A-Z`, `a-z`, `0-9` and `-`. Unique in the practice. |
 | `outcome` | Required. A JSON integer from 1 up to the number of outcomes of `## Done when`. The core writes it in decimal. |
 | `action` | Required. One of the practice's `plan.actions`. |
-| `target` | Required. 1 to 128 characters, with no space, no control character, no backtick and no `|`. Unique in the practice. |
+| `target` | Required. 1 to 512 characters, with no space, no control character, no backtick and no `|`. Unique in the practice. So a target can name every valid inventory item (§11.2, "Proof files and the inventory"). A measurement target has at most 128 characters (§11.2, "Measurement results and verdict"), so a longer target of a `create`, `update` or `reuse` record makes the measurement of its practice `inconclusive`. |
 | `path` | Required for `create`, `update` and `delete` when the practice has `files`. It is a path from the repository root, 1 to 200 characters with `/` separators, no `..` part, and the character rules of `target`. It matches a glob of `files.paths`. It is not allowed for another action, or when the practice has no `files`. |
 | `expect` | Required for `create` and `update`. Allowed for an action that is not `reuse` or `delete`. |
 | `reason` | Required for each action in `plan.reasonFor`. Allowed for any action. |
@@ -9499,6 +9499,10 @@ command follows:
 | `(.adlc/config.json staticChecks)` | The repository configuration |
 | `(pack default)` | The pack |
 
+A check whose markers are not at `HEAD` prints `static-check <pack>/<id>: not run: HEAD has no <markers>. Fix:
+configure the tool there, or set staticChecks <pack>/<id> in .adlc/config.json` (§11.1, "Checks that the repository
+configures"). The `pack-tools` line does not look for the program of such a check, and the dry run does not run it.
+
 - Doctor uses the resolution rule in §11.1, with `HEAD` in place of the run base.
 - When the package manager settings changed, the default line says so.
 - Doctor reads the script definition. It never runs the script without `--run-static-checks`.
@@ -10885,7 +10889,13 @@ sorted by id.
 ##### Review raises
 
 `stats` also counts how often review raises a `light` run (§5, "Run levels"). The count helps a repository tune its
-level rules (§12, "Repository `signals`").
+level rules (§12, "Repository `signals`"). Each mode reads its own source:
+
+| Mode | Reads | Counts |
+|---|---|---|
+| `stats` | The `review-level` lines in `log.jsonl` of each run folder in this clone | The runs of this clone |
+| `stats --records` | The `reviewLevel` of the newest committed run record of each run (§7.2, "Review level in the record") | The runs of every clone whose records reached the history |
+
 
 - When a check of `review` or `second-opinion` passes in a run whose level was `light`, the core writes a
   `review-level` line to `log.jsonl`: `{ts, event: "review-level", step, from: "light", to, raised}`. `to` is the level
@@ -10893,13 +10903,17 @@ level rules (§12, "Repository `signals`").
   the level") and the level grew.
 - A light run is a run with at least one such line. A raised run is a light run with a line whose `raised` is true. A
   run counts once. A line with another `from`, or without a boolean `raised`, counts as no line.
+- `stats --records` counts the same way from `reviewLevel`. A run whose newest record has no `reviewLevel`, such as a
+  record from an older core, counts as no run.
 - `stats` prints `review raises: <raised> of <light runs> light runs (<percent>%)`, with the percent rounded down.
   Without a light run, it prints `review raises: no light run has passed review`.
 - With at least 20 light runs, `stats` proposes a rule. It proposes `tighter` when review raised at least 1 in 5 of
   them, and `looser` when it raised none. The text names what to change. It changes no config.
-- `--json` adds `reviewRaises`: `{lightRuns, raised, proposal}`. `proposal` is `tighter`, `looser` or `null`.
+- `--json` adds `reviewRaises`: `{lightRuns, raised, proposal}`. `proposal` is `tighter`, `looser` or `null`. The
+  `stats --records` reply has the same key, and its text form has the same lines after the table.
 - The [stats vectors](../conformance/vectors/run-state/stats.jsonl) whose ids start with `stats.review-raises` pin the
-  count and the proposal.
+  count and the proposal from the logs. Those whose ids start with `stats.records-review-raises` pin them from the
+  records.
 
 Refusals exit 1:
 
@@ -10941,11 +10955,13 @@ Each row has these fields:
 | `tokensComplete` | False when an entry has an unknown count |
 | `costUsd`, `costComplete` | The sum of the known costs, and whether every cost is known |
 
-- The reply is `ok`, `by`, `records` (the runs that have a record), `runs` (the runs with `stats`), `rows` and
-  `totals`.
+- The reply is `ok`, `by`, `records` (the runs that have a record), `runs` (the runs with `stats`), `rows`,
+  `totals` and `reviewRaises` (see "Review raises"). `reviewRaises` reads the newest record of each run, with or
+  without `stats`.
 - The text form is a table with the columns `runs`, `rounds`, `wall`, `owner_wait`, `core`, `refused`, `tokens_in`,
-  `tokens_out` and `cost_usd`. A `+` marks a sum that has an unknown part. The last line gives `runs` and `records`.
-  Without a record that holds `stats`, it prints `no record has stats`.
+  `tokens_out` and `cost_usd`. A `+` marks a sum that has an unknown part. The review raises lines come next, and the
+  last line gives `runs` and `records`. Without a record that holds `stats`, it prints `no record has stats` and the
+  review raises lines.
 
 `totals` sums the parts of the sections beside `steps` (§7.2, "Run stats") over the same runs. `--by` does not change
 it. A part that no section holds has `runs: 0`.
@@ -14681,7 +14697,7 @@ words (§7.1):
 #### The run record
 
 The **run record** is `.adlc/changes/<run>/run-record.json`. It holds what a clone without the run folder needs to
-know about a run. Only the core writes it, from run state and the run folder. It has five parts:
+know about a run. Only the core writes it, from run state and the run folder. It has six parts:
 
 | Key | Holds |
 |---|---|
@@ -14690,6 +14706,7 @@ know about a run. Only the core writes it, from run state and the run folder. It
 | `relatedTests` | The related-test plans that the run's checks ran (§11.1, "Related test selection"), and the step-tests records of the later steps that reused a plan (§11.1, "One selection per tree") |
 | `runFiles` | The run files that a record commit folded in |
 | `stats` | The run's measurements, once the run has finished |
+| `reviewLevel` | The level of a `light` run after its review checks, for `stats --records` |
 
 - `questions.json` stays the planner's list of questions until plan approval. The record keeps a copy once a
   record commit folds it (see "Folded run files").
@@ -14698,7 +14715,8 @@ know about a run. Only the core writes it, from run state and the run folder. It
 The record is a JSON object `{"schema":"adlc.run-record/1","run":"<run>","decisions":[…]}`, with `followUps` when
 the run has findings that it does not fix (see "Follow-ups in the record"), `relatedTests` when a check ran a
 related-test plan (see "Related tests in the record"), `runFiles` once a record commit folds run
-files (see "Folded run files"), and `stats` once the run has finished (see "Run stats"). It has one entry for each recorded answer,
+files (see "Folded run files"), `stats` once the run has finished (see "Run stats"), and `reviewLevel` once a review
+check passed while the run was `light` (see "Review level in the record"). It has one entry for each recorded answer,
 in the order the core recorded them. A replaced away answer keeps both entries. A move onto a newer base comes before the first
 answer recorded after it, and so does an owner re-pin of the routes. A stopped run ends with one stop entry. A
 resumption adds the stop that it ended and a `resume` entry, before the first answer recorded after it. Each entry
@@ -14763,6 +14781,20 @@ Related tests in the record:
   `run-record.related-tests-keep-each-check-in-position-order` and `run-record.empty-related-tests-are-omitted` pin
   the order and the absence. `run_record_vectors_pass` in
   [`run_record_vectors.rs`](../crates/adlc-core/tests/it/run_record_vectors.rs) runs them.
+
+Review level in the record:
+
+- When a check of `review` or `second-opinion` passes while the run is `light`, the core keeps
+  `reviewLevel: {from: "light", to, raised}` in run state. It writes it from the same point as the `review-level` log
+  line (§7.1, "Review raises"). `to` is the level after the latest such check.
+- `raised` is true when a review check raised the run, and it stays true. A run that review raised is no longer
+  `light`, so a later check does not change the key.
+- The record holds `reviewLevel` as run state keeps it. The key is absent for a run that was not `light` at a review
+  check. It is an optional key of version 2, as `stats` is. An older reader skips it, and a record without it still
+  parses.
+- `reviewLevel` is not an entry. A run with only `reviewLevel` gets no record.
+- The [run-record vectors](../conformance/vectors/run-state/run-record.jsonl) whose ids start with
+  `run-record.review-level` pin the key and its place.
 
 Folded run files:
 
@@ -16128,8 +16160,13 @@ While `waitingFor` is `owner`, the packet has no planner `dispatch`. The agent s
   has the title `P3–P4 · Tests + code`.
 - ` (try N)` follows from the second counted try of the step. ` (round N)` follows in a feedback round, where the first
   pass counts as round 1. Both read ` (r2, try 2)`.
+- A harness judge and the after-done roles (`approver`, `eval-owner`) have a title key, which names what they judge.
+  One `start` or `done` can dispatch the same key again with a new packet, such as the relation judge after the base
+  moves. The repeat gets ` (try N)` from its second dispatch. The core counts the earlier dispatches of the key among
+  the judge replies that the call carries, so the first dispatch of each call chain has no mark.
 - A step or role without an action keeps `<step> · <role>`, with the reviewer ID as the role.
-- A title fits 36 characters. The core shortens the action with `…`, never the phase or the marks.
+- A title fits 36 characters. The core shortens the action with `…`, never the marks. When the full phase leaves the
+  action and the marks too little room, the phase shows only its number, such as `P1 · Check branch commits (try 2)`.
 - A missing description does not refuse the call.
 
 The core maps names from the adapter's `harness` report (§8). The agent never guesses a provider prefix or an agent
@@ -20905,9 +20942,10 @@ names the route ("Review endpoint evidence" in §9.2).
 
 #### Re-pinning a run's routes
 
-A **re-pin** is an owner decision that moves a run's route pin to new values. Only the owner decides it. The core
-never re-pins by itself, and the agent never re-pins. A cloud platform can move its proxy to a new port while a run
-waits, and a re-pin lets the run go on without a new start.
+A **re-pin** is an owner decision that moves a run's route pin to new values. Only the owner decides it, or a leader
+chat that the owner opted in (§12, "Leader answers"). The core never re-pins by itself, and the run's agent never
+re-pins. A cloud platform can move its proxy to a new port while a run waits, and a re-pin lets the run go on without
+a new start.
 
 **The offer.** A `route-changed` refusal of `next`, `done`, `answer` or `approve` offers a re-pin only when all of
 these hold:
@@ -27204,6 +27242,34 @@ The pinning tests are `review_fix_reruns_the_checks_on_the_final_head` in
 - Repository `.adlc/config.json` `staticChecks` maps `pack/check-id` to replacement commands. The core refuses
   unknown keys. The run reads this config at the run base (§6, "The run's config").
 - A repository adds checks of its own with `repositoryChecks`. See "Repository checks".
+- A command check may set `configuredBy`. See "Checks that the repository configures".
+
+#### Checks that the repository configures
+
+Some tools are not in every project of a language, and their default rules would refuse code that never used them. A
+command check marks such a tool with `configuredBy`: a nonempty list of markers. The shipped command runs only when one
+marker is at the repository root at the run base.
+
+| Marker field | Meaning |
+| --- | --- |
+| `file` | Required. A file name at the repository root, with no `/`. Without `table`, the file is the marker. |
+| `table` | Optional. A TOML table or INI section, such as `tool.ruff`, as dotted plain names. A subtable, such as `[tool.ruff.lint]`, also counts. An array table (`[[…]]`) does not. |
+| `key` | Optional; needs `table`. The table itself must set this key, with `=` or `:`. A subtable does not count. |
+
+- The core reads the markers at the run base, as it reads `.adlc/config.json` (§6, "The run's config"). So a change
+  cannot turn a check on or off for its own run. A base that the core cannot read counts as configured, and the
+  check runs.
+- A `.adlc/config.json` `staticChecks` override always runs. It is configuration of its own.
+- A check without a marker runs nowhere: not at `test-first`, not beside build's tests, not at `static-checks` and
+  not in mutation. The instruction sentence of "Package scripts" names it: `<pack>/<id> does not run (the run base has
+  no <markers>; set staticChecks <pack>/<id> in .adlc/config.json to run it)`.
+- A lint check cannot set `configuredBy`.
+- The Python pack sets `configuredBy` on all three of its checks: Ruff format, Ruff check and mypy.
+
+The test `python_static_checks_run_only_when_the_run_base_configures_their_tool` in
+[`python_step.rs`](../crates/adlc-packs/tests/support/python_step.rs) pins these rules on the Python workspace.
+`configured_by_names_root_files_tables_and_keys_of_a_command_check` in
+[`manifest.rs`](../crates/adlc-packs/tests/it/manifest.rs) pins the markers that the loader takes.
 
 #### Repository checks
 
@@ -27402,7 +27468,8 @@ The first root lockfile **at the run's base**, in this order, picks the manager:
 | None of these | npm |
 
 On `test-first`, `build` and `static-checks`, the core appends one sentence to the packet's `instruction`. The
-sentence names each selected script, config override or script fallback, with its reason.
+sentence names each selected script, config override or script fallback, with its reason. It also names each check
+that does not run because its tool has no marker at the run base (see "Checks that the repository configures").
 
 - The sentence covers only checks from built-in packs that own a changed file that still exists.
 - When every such check uses its default without a script fallback, the core leaves the instruction unchanged.
@@ -28367,10 +28434,18 @@ without the overlay of a measurement, and on the head tree. Each run writes the 
 ```
 
 - The file holds the keys `schema` and `items`, and no other. At most 4 MiB and 20000 items.
-- An item holds `id`, `path` and `digest`, and no other key. The `id` is 1 to 128 characters, with no space, no control
+- An item holds `id`, `path` and `digest`, and no other key. The `id` is 1 to 512 characters, with no space, no control
   character, no backtick and no `|`, and it is unique. The `path` is 1 to 512 characters. The `digest` is `sha256:` and
   64 lower-case hex digits. The repository chooses the ids: an item is a scenario, a metric of a scenario in a batch, or
   anything else whose silent change would weaken the proof.
+- An item that breaks a rule of the item above is **invalid**. The comparison skips it. A record **names** an invalid
+  item when the record's `target` is the item's `id`, or the record's `path` is the item's `path`.
+  - When a record names it, the check refuses, as for a file that breaks the rules. The refusal names the command, the
+    side and the rule.
+  - When no record names it, the check goes on. When `build` or `static-checks` then passes, the `notice` of its `done`
+    reply has a warning for each such item, at most 8. The warning names the side, the item's place in the file, its
+    `id` (at most 160 characters of it) and the rule.
+  - A rule of the file, such as the schema, the limits or a repeated `id`, still refuses the whole file.
 - An item **differs** when it is on one side only, or its path or digest differs.
 - Every item that differs is covered: a record has its `id` as `target`, or its `path` as the item's path. Else the run
   is refused with the item and the fix.
@@ -28388,8 +28463,8 @@ not checked. A record with another action is not checked.
 
 The core runs the command with its own environment and the two variables above, and a time limit of 600 seconds for each
 side. The command must not change a tracked file. A command that does not start, fails, times out, changes a tracked
-file or writes a file that breaks these rules refuses the check. The refusal names the command and the side. The
-harness that runs the command and the measurement should be a trust root (`signals.trust-root-change.paths`), so that a
+file or writes a file that breaks the rules of the file refuses the check. The refusal names the command and the side.
+The harness that runs the command and the measurement should be a trust root (`signals.trust-root-change.paths`), so that a
 change to it needs a plan approval and a second opinion.
 
 **When it runs.** The reconciliation runs at `build` when `done` is called and the checks of the step pass. A build after
@@ -29185,6 +29260,18 @@ refuses these without changing them:
   that the core starts no service, database or container for the tests. `init` and `doctor` install nothing.
 - The test `a_ruby_or_python_manifest_names_a_test_command_only_when_it_shows_the_runner` in
   [`init.rs`](../crates/adlc-core/tests/it/init.rs) pins the Ruby and Python rules.
+- For the Python pack, `init` also looks at the static checks of the pack (§11.1, "Checks that the repository
+  configures"). It reads the markers in the working tree. When `.adlc/config.json` already has `staticChecks`, it
+  prints `static checks: kept` and adds nothing. Otherwise:
+  - For each check without a marker, it prints a `static checks: note:` line that names the files that turn the
+    check on.
+  - When the root lock file names an environment manager, as in the table above, it adds a `staticChecks` entry for
+    each check with a marker: the manager's prefix, such as `uv run --locked`, and the pack's command. It prints
+    `static checks: added (<keys>, through `<prefix>`)` and a note that says what the prefix does.
+  - Without such a lock file, it adds nothing, and a note says that the checks run the tools from PATH.
+
+  The test `a_python_project_gets_the_static_checks_that_its_files_configure` in
+  [`init.rs`](../crates/adlc-core/tests/it/init.rs) pins these rules.
 - When the package `test` script is one plain Vitest or Jest call, the package suggestion is the direct runner
   (`npx vitest run` or `npx jest`). Mutation selects related tests only for a direct runner.
 - `init` also scans the folders below the root that hold a package file (the scan of §11.1, Tool setup). A package
@@ -29799,8 +29886,8 @@ hours}`. `hours` is optional: 1 to 24, and 8 by default.
 - The log gets `leader-answers-on` and `leader-answers-off`.
 
 **What a leader can decide.** A leader answer uses the `remote-run` actions `answer`, `retry`, `approve` and `stop`,
-and `confirm` with kind `stop`. The core checks them as the owner's remote actions, then acts under the run lock, where
-it checks the leader rules and the waits again. The waits are an allow-list:
+and `confirm` with kind `stop`, `review-handover` or `repin`. The core checks them as the owner's remote actions, then
+acts under the run lock, where it checks the leader rules and the waits again. The waits are an allow-list:
 
 | Wait | A leader answer |
 |---|---|
@@ -29808,6 +29895,9 @@ it checks the leader rules and the waits again. The waits are an allow-list:
 | The plan approval `approval-<digest>` at the `plan-approval` step | Approves the plan, or answers `change` |
 | A handover, the mutation pause included | Any option that it offers, such as `retry`, `fix`, `continue`, `accept` or `stop` |
 | A `not-run-*` question | Any option that it offers. `continue` signs no waiver |
+| A planner question that the agent asked (`askedByAgent`) | Answers it with `answer`, not with its `agent-question` page |
+| A review-like handover (`review-handover`) | Accepts it or restarts the review |
+| The run's re-pin offer (`repin`) | Accepts it, with the offered proxy addresses |
 | The run | Stops it |
 | An away answer or a recommended answer | Never replaces it |
 
@@ -29825,9 +29915,22 @@ names the leader: the mutation pause's saved answer has `by: leader`, the log's 
 Every other wait stays with the owner, and refuses `leader-answer-not-allowed`. These include the hosts and link
 questions, the named issue, the test command, the run's models, the pull request description, `settle-first`,
 `pull-request-merged`, advisories, `change-*` and reopens. Their answers write personal settings, the request,
-committed config or run settings, or count as the owner's for the whole run. The accept or restart of a review-like
-handover needs its own confirmation page. A leader answer never grants, moves a run, makes a remote decision or
-installs a core, and every confirmation kind other than `stop` refuses.
+committed config or run settings, or count as the owner's for the whole run.
+
+These confirmation kinds also refuse `leader-answer-not-allowed`:
+
+| Kind | Why it stays with the owner |
+|---|---|
+| `setting` | It writes the owner's personal settings |
+| `leader-answers` | A leader cannot turn on its own opt-in |
+| `remote-decision` | It is the owner's signed decision |
+| `update-core` | It replaces the core that enforces these rules |
+| `move` | It replays the run's commits with the owner's git signature, and only a person signs a base move |
+| `reopen` | Only a person signs a feedback round |
+| `grant` | It is the owner's signed authority over many runs, not a wait of this run |
+| `remove-stopped-run` and `archive` | The run has stopped or finished, so its opt-in has ended |
+| `resume-run` | It changes the chat that holds the run, which ends the opt-in |
+| `skip-team-review` | A team review is a person's check that the repository asks for before plan approval |
 
 | Case | Refusal |
 |---|---|
@@ -29846,6 +29949,9 @@ A refusal records nothing. Its next action names the owner's route, such as the 
 - A plan approval's log entry `plan-approved` has `source: leader`, `session` and `reason`. Its statement carries
   `Adlc-Actor: leader`.
 - The ticket records a planner answer `by: leader`.
+- A review handover's answer is `by: leader`, and its log request has `source: leader-answer` and `reason`.
+- A re-pin has `route: leader` and the leader chat's `session` in `routeRepins`, and its `route-repin` log entry has
+  `reason`.
 - A leader stop records `stopped` with `by: leader` and the leader chat. A stop ends the opt-in.
 - The run record entry has `leader` and `leaderReason`. The log request has `source: leader-answer`.
 - The `gate-record` counts each leader decision in `leader`, apart from `person` (§9.2, "Close evidence"). A run with
@@ -30224,6 +30330,10 @@ The actions of child session titles (§7.2, "Packet field: `dispatch`"):
 | Any step | a reviewer | The reviewer ID as words, such as `Correctness`, in phase `P5 Review` |
 | Any step | `judge` | `Pick checks`. The judge at `start` takes the phase of `plan`. |
 | `build`, `static-checks` | `judge` that picks related tests | `Pick tests` |
+| `start` | `judge` of whether the request is about the branch's existing commits | `Check branch commits`, in phase `P1 Plan` |
+| Any step | `judge` of whether a reviewer needs an architecture tour | `Decide tour` |
+| `pull-request` | `judge` that shortens review findings for the footer | `Shorten findings` |
+| `measure` | `judge` that picks the changed files a practice measurement needs | `Pick files` |
 | Any step | `approver` | `Approve for you` |
 | Any step | `eval-owner` | `Eval answer` |
 

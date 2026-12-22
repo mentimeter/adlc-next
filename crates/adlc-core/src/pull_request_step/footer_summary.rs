@@ -331,6 +331,7 @@ pub(crate) fn settle(dir: &Path, judge: Option<&HarnessJudge>) -> Result<bool, R
     };
     let asked = judge.ask(
         &record.packet,
+        crate::session_title::FOOTER_SUMMARY,
         "Shortening the review findings for the pull request footer",
         "the core then refuses the description as too large.",
     )?;
@@ -405,7 +406,7 @@ mod tests {
             "session",
             "done",
             replies,
-            Box::new(|brief| json!({"brief": brief})),
+            Box::new(|brief, _, _| json!({"brief": brief})),
         )
     }
 

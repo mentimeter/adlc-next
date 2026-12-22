@@ -2854,12 +2854,79 @@ fn review_state_digest(repo: &Repo, run: &str, step: &str) -> Result<String, Ref
         .map_err(io_error)
 }
 
+/// A leader answer for a review step that waits for the owner (contract §12, "Leader
+/// answers"): the same checks as the page's request, then the same decision, recorded as the
+/// leader's. No page is shown and no confirmation record is written. `params` are the page
+/// params: `answer`, `accept` or `restart`, and optionally the `step`.
+pub(crate) fn leader_review_handover(
+    repo: &Repo,
+    run: &str,
+    params: &Value,
+    mark: &crate::leader_answer::LeaderMark,
+) -> Result<Value, Refusal> {
+    let st = get_run(repo, Some(run))?;
+    if st.eval {
+        return Err(crate::approve::eval_refusal());
+    }
+    if st.status != RunStatus::Open {
+        return Err(refused(
+            "confirmation-session",
+            "The run is not open.",
+            "Start a new run if needed.",
+        ));
+    }
+    let decision = params["answer"]
+        .as_str()
+        .and_then(adlc_review::step::OwnerDecision::parse)
+        .ok_or_else(|| {
+            refused(
+                "bad-request",
+                "A review decision needs params.answer `accept` or `restart`.",
+                "Pass params.answer as accept or restart.",
+            )
+        })?;
+    let (step, _) = review_waiting(repo, &st)?;
+    if params
+        .get("step")
+        .is_some_and(|named| named.as_str() != Some(step.as_str()))
+    {
+        return Err(refused(
+            "confirmation-stale",
+            "The review step that waits is not the one in params.step.",
+            "Read the ask block again and send its current leaderCall.",
+        ));
+    }
+    let pending = json!({
+        "session": mark.session,
+        "run": st.run,
+        "kind": crate::second_opinion_step::CONFIRM_KIND,
+        "params": {"answer": decision.as_str(), "step": step},
+        "snapshot": state_digest(&st),
+        "reviewDigest": review_state_digest(repo, &st.run, &step)?,
+    });
+    review_handover_by(repo, &pending, &mark.session, Some(mark))
+}
+
 fn review_handover(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value, Refusal> {
+    review_handover_by(repo, pending, answerer, None)
+}
+
+/// [`review_handover`]. With `leader`, the decision is a leader answer: the leader's opt-in is
+/// checked again under the run lock in place of the page's session, generation and the away
+/// setting.
+fn review_handover_by(
+    repo: &Repo,
+    pending: &Value,
+    answerer: &str,
+    leader: Option<&crate::leader_answer::LeaderMark>,
+) -> Result<Value, Refusal> {
     let run = pending_run(pending)?.ok_or_else(|| io_error("missing run"))?;
     let dir = state::run_dir(&repo.common_dir, run);
     let _lock = state::lock(&dir)?;
     let mut st = state::load(&repo.common_dir, run)?;
-    away_off()?;
+    if leader.is_none() {
+        away_off()?;
+    }
     if st.eval {
         return Err(crate::approve::eval_refusal());
     }
@@ -2874,8 +2941,12 @@ fn review_handover(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value
             RETRY,
         )
     };
+    let session_ok = match leader {
+        Some(mark) => mark.session == answerer,
+        None => allowed_session(repo, pending, answerer),
+    };
     if st.status != RunStatus::Open
-        || !allowed_session(repo, pending, answerer)
+        || !session_ok
         || pending["snapshot"].as_str() != Some(state_digest(&st).as_str())
     {
         return Err(stale());
@@ -2886,16 +2957,32 @@ fn review_handover(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value
     {
         return Err(stale());
     }
-    check_generation(repo, pending)?;
+    match leader {
+        Some(mark) => crate::leader_answer::authorize(repo, &st, &mark.session, true)?,
+        None => check_generation(repo, pending)?,
+    }
     let question = crate::second_opinion_step::handover_id(&step);
+    let at = crate::engine::now_millis();
     st.questions.retain(|q| q.id != question);
     st.answers.push(crate::state::Answer {
-        question,
+        question: question.clone(),
         text: decision.as_str().into(),
         reply: None,
-        by: crate::state::AnswerBy::Owner,
-        at: crate::engine::now_millis(),
+        by: if leader.is_some() {
+            crate::state::AnswerBy::Leader
+        } else {
+            crate::state::AnswerBy::Owner
+        },
+        at,
     });
+    if let Some(mark) = leader {
+        st.leader_decisions.push(mark.decision(
+            &question,
+            crate::second_opinion_step::CONFIRM_KIND,
+            decision.as_str(),
+            at,
+        ));
+    }
     st.counted_refusal = None;
     if st.questions.is_empty() {
         st.waiting_for = crate::state::WaitingFor::Agent;
@@ -2904,7 +2991,14 @@ fn review_handover(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value
     crate::engine::persist(
         &dir,
         &st,
-        &json!({"op":"confirm","kind":crate::second_opinion_step::CONFIRM_KIND,"step":step,"answer":decision.as_str(),"session":answerer,"source":"chat"}),
+        &match leader {
+            Some(mark) => {
+                json!({"op":"confirm","kind":crate::second_opinion_step::CONFIRM_KIND,"step":step,"answer":decision.as_str(),"session":answerer,"source":crate::leader_answer::OP,"reason":mark.reason})
+            }
+            None => {
+                json!({"op":"confirm","kind":crate::second_opinion_step::CONFIRM_KIND,"step":step,"answer":decision.as_str(),"session":answerer,"source":"chat"})
+            }
+        },
         &reply,
         None,
     )?;

@@ -13,8 +13,14 @@ fn strings(value: &Value) -> Vec<String> {
         .collect()
 }
 
+/// One side of an inventory vector: a list of `[id, path, digest letter]`, or the text of an
+/// inventory file.
 fn inventory(items: &Value) -> Inventory {
+    if let Some(text) = items.as_str() {
+        return Inventory::parse(text.as_bytes()).unwrap();
+    }
     let mut inventory = Inventory {
+        invalid: vec![],
         items: items
             .as_array()
             .unwrap()
@@ -34,8 +40,18 @@ fn check(vector: &Value) -> Result<(), String> {
     let expect = &vector["expect"];
     if let Some(text) = vector["inventoryText"].as_str() {
         return match (Inventory::parse(text.as_bytes()), expect["error"].as_str()) {
-            (Ok(got), None) if Some(got.items.len() as u64) == expect["items"].as_u64() => Ok(()),
-            (Ok(got), None) => Err(format!("{} items", got.items.len())),
+            (Ok(got), None) => {
+                let invalid: Vec<&str> = got.invalid.iter().map(|i| i.reason.as_str()).collect();
+                let invalid_ok = match expect["invalid"].as_str() {
+                    Some(part) => matches!(invalid.as_slice(), [reason] if reason.contains(part)),
+                    None => invalid.is_empty(),
+                };
+                if Some(got.items.len() as u64) == expect["items"].as_u64() && invalid_ok {
+                    Ok(())
+                } else {
+                    Err(format!("{} items, invalid {invalid:?}", got.items.len()))
+                }
+            }
             (Err(got), Some(part)) if got.contains(part) => Ok(()),
             (got, _) => Err(format!("{got:?}")),
         };
@@ -77,17 +93,28 @@ fn check(vector: &Value) -> Result<(), String> {
         &changed,
         both.as_ref().map(|(base, head)| (base, head)),
     );
-    let wanted = strings(&expect["problems"]);
-    if got.len() == wanted.len()
-        && got
-            .iter()
-            .zip(&wanted)
-            .all(|(got, part)| got.contains(part))
-    {
-        Ok(())
-    } else {
-        Err(format!("{got:#?}"))
+    let (mut stops, mut warnings) = (vec![], vec![]);
+    if let Some((base, head)) = &both {
+        for flagged in reconcile::invalid_items(&records, base, head) {
+            if flagged.named {
+                stops.push(reconcile::named_fault("sh tools/inventory.sh", &flagged).message);
+            } else {
+                warnings.push(reconcile::warning(&flagged));
+            }
+        }
     }
+    for (got, key) in [(got, "problems"), (stops, "stops"), (warnings, "warnings")] {
+        let wanted = strings(&expect[key]);
+        if got.len() != wanted.len()
+            || !got
+                .iter()
+                .zip(&wanted)
+                .all(|(got, part)| got.contains(part))
+        {
+            return Err(format!("{key}: {got:#?}"));
+        }
+    }
+    Ok(())
 }
 
 #[test]

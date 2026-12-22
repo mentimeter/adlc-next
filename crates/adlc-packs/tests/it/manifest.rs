@@ -685,6 +685,82 @@ fn only_a_command_check_can_cover_the_syntax_check() {
 }
 
 #[test]
+fn configured_by_names_root_files_tables_and_keys_of_a_command_check() {
+    let value: Value = serde_json::from_str(RUST).unwrap();
+    // The index of each check in the shipped Rust pack: format, clippy, security-lint. The
+    // markers, and the error that the loader or the schema gives, or `None` for a pass.
+    for (index, markers, error) in [
+        (1, json!([{"file": "clippy.toml"}]), None),
+        (
+            1,
+            json!([{"file": "Cargo.toml", "table": "lints.clippy"}]),
+            None,
+        ),
+        (
+            1,
+            json!([{"file": "setup.cfg", "table": "mypy", "key": "files"}]),
+            None,
+        ),
+        (
+            2,
+            json!([{"file": "lint.toml"}]),
+            Some("/staticChecks/security-lint/configuredBy"),
+        ),
+        (1, json!([]), Some("configuredBy")),
+        (
+            1,
+            json!([{"file": "src/clippy.toml"}]),
+            Some("configuredBy"),
+        ),
+        (1, json!([{"file": "../clippy.toml"}]), Some("configuredBy")),
+        (
+            1,
+            json!([{"file": "Cargo.toml", "key": "name"}]),
+            Some("configuredBy"),
+        ),
+        (
+            1,
+            json!([{"file": "Cargo.toml", "table": "lints..clippy"}]),
+            Some("configuredBy"),
+        ),
+        (
+            1,
+            json!([{"file": "Cargo.toml", "table": "a b"}]),
+            Some("configuredBy"),
+        ),
+        (
+            1,
+            json!([{"file": "Cargo.toml", "other": 1}]),
+            Some("configuredBy"),
+        ),
+    ] {
+        let mut changed = value.clone();
+        changed["staticChecks"][index]["configuredBy"] = markers.clone();
+        match (parse("rust", &changed.to_string()), error) {
+            (Ok(pack), None) => assert_eq!(
+                pack.static_checks[index].configured_by.len(),
+                markers.as_array().unwrap().len()
+            ),
+            (Err(found), Some(error)) => {
+                assert!(found.message.contains(error), "{markers}: {found}")
+            }
+            (found, error) => panic!("{markers}: expected {error:?}, got {found:?}"),
+        }
+    }
+    let python = builtin()
+        .unwrap()
+        .iter()
+        .find(|pack| pack.id == "python")
+        .unwrap();
+    assert!(
+        python
+            .static_checks
+            .iter()
+            .all(|check| !check.configured_by.is_empty())
+    );
+}
+
+#[test]
 fn check_outputs_are_exact_relative_paths() {
     let rust = builtin()
         .unwrap()

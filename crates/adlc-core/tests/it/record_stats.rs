@@ -27,13 +27,17 @@ fn usage(slim: bool, alias: &str, input: u64, cost: Option<f64>) -> Value {
         "tokensComplete": true, "costUsd": {"value": cost, "complete": cost.is_some()}})
 }
 
-/// Commits a record for `run` on the current branch at `date`.
-fn commit_record(dir: &Path, run: &str, stats: Option<Value>, date: &str) {
+/// Commits a record for `run` on the current branch at `date`, with the `reviewLevel` that
+/// `review` holds.
+fn commit_record(dir: &Path, run: &str, stats: Option<Value>, review: Option<Value>, date: &str) {
     let folder = dir.join(".adlc/changes").join(run);
     std::fs::create_dir_all(&folder).unwrap();
     let mut record = json!({"schema": "adlc.run-record/1", "run": run, "decisions": []});
     if let Some(stats) = stats {
         record["stats"] = stats;
+    }
+    if let Some(review) = review {
+        record["reviewLevel"] = review;
     }
     std::fs::write(folder.join("run-record.json"), record.to_string()).unwrap();
     git(dir, &["add", "-A"]);
@@ -106,21 +110,32 @@ fn records_by_step_model_and_month(slim: bool) -> [Value; 4] {
         dir,
         "T-1",
         Some(section(2000, Some(0.5), "0.10.0")),
+        None,
         "2026-11-20T10:00:00Z",
     );
     // A record without stats and a run without a record add nothing.
-    commit_record(dir, "T-2", None, "2026-11-25T10:00:00Z");
+    // T-2 was a light run that review did not raise.
+    let light = |to: &str, raised: bool| Some(json!({"from": "light", "to": to, "raised": raised}));
+    commit_record(
+        dir,
+        "T-2",
+        None,
+        light("light", false),
+        "2026-11-25T10:00:00Z",
+    );
     // The same run again: the newest record with stats counts, once.
     commit_record(
         dir,
         "T-3",
         Some(section(4000, None, "0.9.0")),
+        light("light", false),
         "2026-12-02T10:00:00Z",
     );
     commit_record(
         dir,
         "T-3",
         Some(section(4500, None, "0.9.0")),
+        light("deep", true),
         "2026-12-03T10:00:00Z",
     );
 
@@ -131,6 +146,11 @@ fn records_by_step_model_and_month(slim: bool) -> [Value; 4] {
     };
     let by_step = rows(&["--records", "--json"]);
     assert_eq!(by_step["by"], "step");
+    // The newest record of each run counts: T-3 was raised, T-2 was not, T-1 has no field.
+    assert_eq!(
+        by_step["reviewRaises"],
+        json!({"lightRuns": 2, "raised": 1, "proposal": null})
+    );
     assert_eq!(
         (&by_step["runs"], &by_step["records"]),
         (&json!(2), &json!(3))
@@ -195,6 +215,10 @@ fn records_by_step_model_and_month(slim: bool) -> [Value; 4] {
         text.contains("2 runs with stats, of 3 runs with a record."),
         "{text}"
     );
+    assert!(
+        text.contains("review raises: 1 of 2 light runs (50%)"),
+        "{text}"
+    );
     assert!(text.contains("+ Some values are unknown."), "{text}");
     [by_step, by_model, by_month, by_version]
 }
@@ -207,7 +231,13 @@ fn stats_records_reads_nothing_and_refuses_bad_flags() {
     git(dir, &["add", "-A"]);
     git(dir, &["commit", "--quiet", "-m", "Base"]);
     let (code, text, _) = stats(dir, &["--records"]);
-    assert_eq!((code, text.as_str()), (0, "no record has stats\n"));
+    assert_eq!(
+        (code, text.as_str()),
+        (
+            0,
+            "no record has stats\nreview raises: no light run has passed review\n"
+        )
+    );
     for args in [
         &["--by", "step"][..],
         &["--records", "--by"],

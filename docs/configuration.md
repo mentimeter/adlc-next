@@ -285,7 +285,8 @@ change up to 100 lines, and lets a change touch 30 files before it raises `wide-
   ``light (repo rule: `levels.limits.light.lines: 100`)``. See [level limits](contract.md#level-limits).
 
 To choose a level rule, run `adlc-next stats`. It counts how often review raised a `light` run, and with 20 light runs
-or more it proposes a tighter or a looser rule. See [review raises](contract.md#review-raises).
+or more it proposes a tighter or a looser rule. `adlc-next stats --records` counts the same from the committed run
+records, so it covers the runs of every clone. See [review raises](contract.md#review-raises).
 
 A change to CODEOWNERS files only raises `ownership-change`, not `trust-root-change`. A person approves the plan, and
 the second opinion does not run. To keep the second opinion, add the CODEOWNERS path to `trust-root-change`. See

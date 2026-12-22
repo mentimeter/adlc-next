@@ -3285,12 +3285,30 @@ fn log_reopened_approval(dir: &Path) {
 /// `adlc-next stats` (§7.1, "Review raises"). `raised` is true when a confirmed review tag
 /// added `sensitive-code` and the level grew. A log that cannot be written changes nothing else.
 fn log_review_level(dir: &Path, step: &str, to: &str, review_signal_added: bool) {
-    let raised = review_signal_added
-        && adlc_signals::steps::size_rank(to) > adlc_signals::steps::size_rank("light");
+    let raised = review_raised(to, review_signal_added);
     let _ = state::append_log(
         dir,
         &json!({"ts": crate::engine::now_millis(), "event": "review-level", "step": step, "from": "light", "to": to, "raised": raised}),
     );
+}
+
+/// Keeps the level of a `light` run after a review check in run state, for the run record's
+/// `reviewLevel` (§7.2, "Review level in the record"). `raised` stays true once a review
+/// raised the run, as the log count does.
+fn record_review_level(st: &mut RunState, to: &str, review_signal_added: bool) {
+    let raised = review_raised(to, review_signal_added)
+        || st
+            .review_level
+            .as_ref()
+            .is_some_and(|level| level["raised"] == true);
+    st.review_level = Some(json!({"from": "light", "to": to, "raised": raised}));
+}
+
+/// Whether a review check raised a `light` run: a confirmed review tag added
+/// `sensitive-code` and the level grew.
+fn review_raised(to: &str, review_signal_added: bool) -> bool {
+    review_signal_added
+        && adlc_signals::steps::size_rank(to) > adlc_signals::steps::size_rank("light")
 }
 
 /// The most paths that the reason of a signal added after approval names.
@@ -4552,6 +4570,7 @@ pub(crate) fn after_with_eval(
     save(&dir, &run, st)?;
     if matches!(step, "review" | "second-opinion") && size_before == "light" {
         log_review_level(&dir, step, &run.derived.size, review_signal_added);
+        record_review_level(st, &run.derived.size, review_signal_added);
     }
     if amendment.is_some() {
         crate::dispatch_state::clear_at_open(&dir, st.open + 1).map_err(failure)?;

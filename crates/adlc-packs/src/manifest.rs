@@ -57,6 +57,20 @@ pub struct StaticCheck {
     pub covers_syntax_check: bool,
     pub test_first: Option<TestFirstCheck>,
     pub(crate) nearest: Option<Nearest>,
+    /// The repository files that show that the repository uses the check's tool. When the
+    /// list is not empty, the shipped command runs only when one of them is at the run base
+    /// (contract §11.1, "Checks that the repository configures").
+    pub configured_by: Vec<ConfigMarker>,
+}
+/// A file at the repository root, and optionally a table and a key in it, that shows that the
+/// repository configures a tool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigMarker {
+    pub file: String,
+    /// A TOML table or INI section, such as `tool.ruff`. Its subtables count too.
+    pub table: Option<String>,
+    /// A key that the table itself sets, such as `files`.
+    pub key: Option<String>,
 }
 /// A form of a check that runs for the nearest package of the changed files.
 #[derive(Debug, Clone)]
@@ -1019,6 +1033,19 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                 "/staticChecks/{id}/nearest: only a command check that is not a format check can set nearest."
             )));
         }
+        let configured_by = match check.get("configuredBy") {
+            None => Vec::new(),
+            Some(_) if lint.is_some() => {
+                return Err(error(format!(
+                    "/staticChecks/{id}/configuredBy: the core runs a lint check itself. Remove configuredBy or use a command check."
+                )));
+            }
+            Some(markers) => config_markers(markers).ok_or_else(|| {
+                error(format!(
+                    "/staticChecks/{id}/configuredBy must list at least one marker, each with a root file name without slashes, an optional dotted table of plain names, and a key only with a table."
+                ))
+            })?,
+        };
         checks.push(StaticCheck {
             id: id.into(),
             command: command
@@ -1034,6 +1061,7 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                 refuse: opt.get("refuse").map(strings).unwrap_or_default(),
             }),
             nearest,
+            configured_by,
         });
     }
     if !safe_id(source) {
@@ -1315,6 +1343,41 @@ fn package_key(package: &Value) -> Option<PackageKey> {
         && plain(&package.table)
         && plain(&package.key))
     .then_some(package)
+}
+
+fn config_markers(markers: &Value) -> Option<Vec<ConfigMarker>> {
+    let plain = |part: &str| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    };
+    let markers = markers.as_array().filter(|markers| !markers.is_empty())?;
+    markers
+        .iter()
+        .map(|marker| {
+            let marker = ConfigMarker {
+                file: marker["file"].as_str()?.into(),
+                table: match marker.get("table") {
+                    None => None,
+                    Some(table) => Some(table.as_str()?.to_owned()),
+                },
+                key: match marker.get("key") {
+                    None => None,
+                    Some(key) => Some(key.as_str()?.to_owned()),
+                },
+            };
+            (plain_output(&marker.file)
+                && !marker.file.contains('/')
+                && marker
+                    .table
+                    .as_deref()
+                    .is_none_or(|table| table.split('.').all(plain))
+                && marker.key.as_deref().is_none_or(plain)
+                && (marker.key.is_none() || marker.table.is_some()))
+            .then_some(marker)
+        })
+        .collect()
 }
 
 /// A declared check output is a plain relative path: no glob, no `.` or `..` part.
