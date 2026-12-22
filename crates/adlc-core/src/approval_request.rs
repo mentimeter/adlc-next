@@ -1154,13 +1154,19 @@ mod tests {
 
     #[test]
     fn the_planned_signals_line_groups_paths_by_signal() {
-        use SignalId::{OwnershipChange, TrustRootChange};
+        use SignalId::{
+            GatePolicyChange, InstructionChange, OwnershipChange, SensitiveCode, TrustRootChange,
+        };
         let hit = |path: &str, id| (path.to_string(), id);
         let cases = [
             (vec![], None::<&str>),
+            (vec![hit("AGENTS.md", TrustRootChange)], None),
             (
-                vec![hit("AGENTS.md", TrustRootChange)],
-                Some("This plan edits `AGENTS.md`, a trust-root path. Approving covers that."),
+                vec![
+                    hit("AGENTS.md", TrustRootChange),
+                    hit("a/AGENTS.md", TrustRootChange),
+                ],
+                None,
             ),
             (
                 vec![
@@ -1170,15 +1176,42 @@ mod tests {
                     hit(".github/CODEOWNERS", OwnershipChange),
                 ],
                 Some(
-                    "This plan edits `AGENTS.md`, `a/AGENTS.md`, trust-root paths; `.github/CODEOWNERS`, a CODEOWNERS file. Approving covers that.",
+                    "This plan edits `.github/CODEOWNERS`, a CODEOWNERS file. Approving covers that.",
+                ),
+            ),
+            (
+                vec![
+                    hit(".github/CODEOWNERS", TrustRootChange),
+                    hit(".github/CODEOWNERS", OwnershipChange),
+                ],
+                Some(
+                    "This plan edits `.github/CODEOWNERS`, a CODEOWNERS file. Approving covers that.",
+                ),
+            ),
+            (
+                vec![hit("docs/guide.md", InstructionChange)],
+                Some(
+                    "This plan edits `docs/guide.md`, an instruction document. Approving covers that.",
+                ),
+            ),
+            (
+                vec![hit("src/auth.rs", SensitiveCode)],
+                Some(
+                    "This plan edits `src/auth.rs`, a sensitive-code path. Approving covers that.",
+                ),
+            ),
+            (
+                vec![hit("policy.json", GatePolicyChange)],
+                Some(
+                    "This plan edits `policy.json`, a file that sets adlc-next's own rules. Approving covers that.",
                 ),
             ),
             (
                 (0..5)
-                    .map(|n| hit(&format!("d{n}/AGENTS.md"), TrustRootChange))
+                    .map(|n| hit(&format!("d{n}/CODEOWNERS"), OwnershipChange))
                     .collect(),
                 Some(
-                    "This plan edits `d0/AGENTS.md`, `d1/AGENTS.md`, `d2/AGENTS.md` and 2 more, trust-root paths. Approving covers that.",
+                    "This plan edits `d0/CODEOWNERS`, `d1/CODEOWNERS`, `d2/CODEOWNERS` and 2 more, CODEOWNERS files. Approving covers that.",
                 ),
             ),
         ];
