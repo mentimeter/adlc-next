@@ -571,8 +571,12 @@ impl Engine {
         let leader_answer = op == crate::leader_answer::OP
             && (self.serve || self.claude_mcp)
             && self.eval.is_none();
+        // The leader opt-in through the native prompt is an op only for Claude Code's
+        // `adlc_next` tool, which has no confirmation page (contract §12, "Leader answers").
+        let leader_opt_in =
+            op == crate::leader_answer::OPT_IN_OP && self.claude_mcp && self.eval.is_none();
         let snapshot_only = matches!(op, "next-snapshot" | "status-snapshot");
-        if !OPS.contains(&op) && !chat_stop && !snapshot_only && !leader_answer {
+        if !OPS.contains(&op) && !chat_stop && !snapshot_only && !leader_answer && !leader_opt_in {
             return Err(Refusal::new(
                 "unknown-op",
                 format!("`{op}` is not an op."),
@@ -705,6 +709,9 @@ impl Engine {
         }
         if leader_answer {
             return crate::leader_answer::handle(&repo, obj, &session, self.claude_mcp);
+        }
+        if leader_opt_in {
+            return crate::leader_answer::native_opt_in(&repo, obj, &session);
         }
         if op == "confirm" {
             if self.eval.is_some() {
