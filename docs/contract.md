@@ -17179,6 +17179,7 @@ run:
 | `handover-<step>` | A handover at the open step: after the tries of a cause with no automatic retry, for an immediate cause, after setup refusals, after spent reminders or for a blocker report. When the open step is past the last step, it can be any step of the run. At `build`, after proof files that do not match the approved records, it also offers `revise plan` (§11.2, "Proof files and the inventory") |
 | `not-run-<step>` | A step that could not run, such as review without a provider key. The step is one of `test-first`, `base-proof`, `build`, `static-checks`, `removal-check`, `advisory-check`, `mutation`, `review`, `second-opinion` and `visual-check`. It can also be a step that the signals want and the run's step table does not have (§5), but not `premortem`: the core never asks about it |
 | `advisory-<id>` | An advisory that blocks the run |
+| `measure-<pack>.<practice>.targets` | Targets of a measurement that the changed files raise and the approved plan does not cover (§11.2, "Targets outside the approved plan") |
 | `measure-<pack>.<practice>` | A measurement of a practice that failed or could not finish (§11.2, "The `measure` step"). Ids hold no `.`, so two practices never share an id |
 | `approval-<digest>` | A plan approval that a lapsed policy decision or a late signal opens again |
 | `settle-first` | The settle question before an approval that opens again |
@@ -24808,13 +24809,17 @@ from the pull request's pack:
 
 - The record has the schema `adlc.measure/1`, names the practice, and names the statement's tree.
 - The targets of the record are the targets that `measure.targets` of the base pack and the records of the plan give for
-  the change between the record's base and its tree, less the targets that the record drops. The core and the gate take
+  the change between the record's base and its tree, less the targets that the record drops or skips. The core and the gate take
   them from the same function.
 - Each target that the record drops (`dropped`, §11.2, "A judgment per target") is a candidate of a `judge` entry of the
   base pack, has a reason, and has a `blob` that is the file's blob at the record's tree. The statement's
   `measure-judge-reply-<entry>` evidence matches its digest, and the rules of the reply give exactly the dropped targets
   of that entry, each with the reason that the record gives. The gate calls no model: it only applies those rules to
   the stored reply.
+- Each target that the record skips (`skipped`, §11.2, "Targets outside the approved plan") is a target that a
+  `measure.targets` entry of the base pack gives for the change, and no record of the plan gives. No judgment drops it.
+  Each file that the item names raises it, and the choice is `skip them`. The gate cannot see the plan as the owner
+  approved it, so it trusts the signed choice for the rest.
 - The records that the measurement used are the records of the plan (see "Plan records" below). The statement's
   `practice-records/<pack id>/<practice id>` entry and the record's `recordsDigest` are the SHA-256 of their canonical
   rendering.
@@ -28583,7 +28588,10 @@ of it. The page has:
   points, and the result with its limit. A side shows `passed/decided`, and its skipped and errored checks as counts of
   their own, such as `7/8 (2 skipped, 1 errored)`, because they are not decided. A group that the record marks
   `tooSmall` reads `reported, not decided`;
-- the trials, the targets, the cost that the command reported (shown, never a limit) and a link to the plan of the run.
+- the trials, the targets, the cost that the command reported (shown, never a limit) and a link to the plan of the run;
+- the targets that the owner skipped (see "Targets outside the approved plan"), each with the files that raised it and
+  the owner's choice. The description also lists them, as it lists the dropped targets, whether or not the practice has
+  a `report`.
 
 The core publishes the page as the pull request artifact `report.artifact` (§6, "`pull-request`: artifacts"), at every
 artifacts level, `off` included. A run in eval mode publishes nothing. A run with no `measure` statement for the
@@ -28595,7 +28603,7 @@ run folder. A later publish that the host accepts removes the section. The core 
 in the description as a Markdown code span, so a cell holds no emphasis, no link, no automatic link, no `@` mention
 and no issue reference. The page escapes the same values as HTML.
 
-All the sections of the measurement reports and the lists of dropped targets share one budget of 16 KiB in the
+All the sections of the measurement reports and the lists of dropped and skipped targets share one budget of 16 KiB in the
 description, so that they never push it past the limit of the host. When they do not fit, the tables of all of them
 lose rows together, and each cut table says how many rows it lost. A text that still does not fit ends with a line that
 says so. The page and the run folder hold the full report.
@@ -28658,7 +28666,8 @@ For one practice the core does this:
    for each result file. The record has the schema `adlc.measure/1`. It names the base and head commits, the tree, the
    pack id, practice id and pack digest, the targets, the added targets (the targets of the `create` records), the proof files that the base side got, the verdict and the lines
    that gave it, with the base and head counts, and the digest of every result file. A line of a group that `existing.minDecided`
-   reported has `tooSmall` set to `true`.
+   reported has `tooSmall` set to `true`. A record of an attempt after the owner chose `skip them` has `skipped` (see
+   "Targets outside the approved plan").
    The statement's result is `pass` for `pass`, `fail` for `fail` and `not-run` with the reasons for `inconclusive`.
    Evidence stores a text with its secrets redacted, and the statement signs the digest of the stored bytes. So the
    core checks each result file and the plan records first. When the redaction would change one of them, the attempt is
@@ -28683,6 +28692,35 @@ An answer belongs to the attempt that its question asked about. When the core as
 Only an answer that comes after that mark, to that question, answers that attempt. So a `retry` that answered an
 earlier attempt, also one from before a `base-move`, never answers a later attempt, and the answer to the question of
 one practice never answers the question of another.
+
+**Targets outside the approved plan.** A file that the run changes at `build`, and that the plan did not name, can add
+a target after approval. Before it measures a practice, the `measure` step compares two sets of targets:
+
+- The **approved targets**: the targets of the records, and the targets that `measure.targets` gives for the files that
+  the approved spec plans to change. These are the files that the record check at the planning steps reads (see "Plan
+  records"). A planned file counts as a changed and an added file.
+- The **actual targets**: the targets of the records, and the targets that `measure.targets` gives for the run's
+  changed files.
+
+An actual target that is not approved, and that no judgment drops, is an **extra target**. With an extra target, the
+core asks the owner `measure-<pack id>.<practice id>.targets` and runs no measurement before the answer. The text
+lists each extra target with up to three changed files that raised it, then a count of the rest. Only the owner
+answers it, as for the question of a failed measurement.
+
+| Option | Effect |
+|---|---|
+| `skip them` | The core measures only the approved targets. The record has `skipped`: one item for each extra target, with `target`, `files` (the changed files that raised it) and `choice` (`skip them`). The measurement report and the pull request description list them. |
+| `run them` | The core measures the approved and the extra targets. |
+| `stop` | The run stops, and no pull request opens. |
+
+- The question needs no state from the approval, so it also applies to a run that was approved before the question
+  existed.
+- When the core asks, it records the extra targets and the number of answers in the run folder file
+  `measure-targets-asked.json`. An answer counts only while the extra targets stay the same. Other extra targets ask
+  again.
+- With no extra target, the step does not ask.
+- A report-only practice never asks: it measures every target. The measurement at `static-checks` does not ask either.
+  The `measure` step asks before it measures such a practice again.
 
 **Measure at `static-checks`.** A practice with `measure.at` `static-checks` measures inside the `static-checks` step.
 It suits a cheap, deterministic practice whose failure the builder fixes. The practice still adds the `measure` step. It keeps the `minimal` path (§11.2, "The `measure` step").
