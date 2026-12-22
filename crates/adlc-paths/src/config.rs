@@ -40,6 +40,66 @@ pub fn normalize_skip_text(text: &str) -> String {
         .collect()
 }
 
+/// The automatic agent rounds for one cause after planning when `rounds.perCause` is absent.
+pub const ROUNDS_PER_CAUSE_DEFAULT: u32 = 2;
+/// The automatic agent rounds in one run when `rounds.perRun` is absent.
+pub const ROUNDS_PER_RUN_DEFAULT: u32 = 8;
+/// The most rounds that `rounds.perCause` or `rounds.perRun` may allow.
+pub const ROUNDS_MAX: u32 = 50;
+
+/// The limits of the automatic agent rounds after planning: `rounds` in `.adlc/config.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RoundLimits {
+    pub per_cause: u32,
+    pub per_run: u32,
+}
+
+impl Default for RoundLimits {
+    fn default() -> Self {
+        Self {
+            per_cause: ROUNDS_PER_CAUSE_DEFAULT,
+            per_run: ROUNDS_PER_RUN_DEFAULT,
+        }
+    }
+}
+
+/// `rounds.perCause` and `rounds.perRun`: how many automatic agent rounds the core gives after
+/// planning, for one cause and in the whole run.
+pub fn round_limits(config: &Value) -> Result<RoundLimits, ConfigError> {
+    let Some(section) = config.get("rounds") else {
+        return Ok(RoundLimits::default());
+    };
+    let Some(section) = section.as_object() else {
+        return Err(error(format!(
+            "{FILE}: set rounds to an object with perCause and perRun, or remove it."
+        )));
+    };
+    if let Some(key) = section
+        .keys()
+        .find(|key| !matches!(key.as_str(), "perCause" | "perRun"))
+    {
+        return Err(error(format!(
+            "{FILE}: unknown key rounds.{key}. Remove it; use only perCause and perRun."
+        )));
+    }
+    let read = |key: &str, default: u32| match section.get(key) {
+        None => Ok(default),
+        Some(value) => value
+            .as_u64()
+            .filter(|n| (1..=u64::from(ROUNDS_MAX)).contains(n))
+            .map(|n| n as u32)
+            .ok_or_else(|| {
+                error(format!(
+                    "{FILE}: set rounds.{key} to an integer from 1 to {ROUNDS_MAX}, or remove it."
+                ))
+            }),
+    };
+    Ok(RoundLimits {
+        per_cause: read("perCause", ROUNDS_PER_CAUSE_DEFAULT)?,
+        per_run: read("perRun", ROUNDS_PER_RUN_DEFAULT)?,
+    })
+}
+
 /// The feedback rounds a run may take when `pullRequest.feedbackRounds` is absent.
 pub const FEEDBACK_ROUNDS_DEFAULT: u8 = 5;
 /// The most feedback rounds that `pullRequest.feedbackRounds` may allow.

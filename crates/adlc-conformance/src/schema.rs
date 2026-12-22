@@ -808,6 +808,35 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "run-state/stop-decision.jsonl",
+        id_prefix: "stop-decision.",
+        fields: &[
+            // The kind of stop.
+            req(
+                "path",
+                Ty::OneOf(&[
+                    "report",
+                    "unchanged-repeat",
+                    "setup",
+                    "time-limit",
+                    "spent-reminders",
+                ]),
+            ),
+            // What the owner is needed for, or `null` when the agent or the core can go on.
+            // One of `owner-fix`, `setup`, `decision` and `blocker`.
+            req("need", Ty::NonEmptyStrOrNull),
+            // The rounds already given for the cause and in the run.
+            req("causeRounds", Ty::Count),
+            req("runRounds", Ty::Count),
+            // `[perCause, perRun]` from the repository config. Absent: the defaults.
+            opt("limits", Ty::List),
+            req("expect", Ty::OneOf(&["round", "ask", "limit"])),
+            // The config key of the reached limit.
+            opt("limit", Ty::OneOf(&["rounds.perCause", "rounds.perRun"])),
+        ],
+        check: |_| Ok(()),
+    },
+    Spec {
         file: "run-state/post-plan-owner-waits.jsonl",
         id_prefix: "post-plan-owner-waits.",
         fields: &[

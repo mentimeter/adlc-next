@@ -145,6 +145,7 @@ pub mod state;
 pub mod stats;
 pub mod steps;
 pub mod stop;
+pub(crate) mod stop_point;
 pub mod stopped_run_page;
 mod team_review;
 pub mod test_report;

@@ -1644,11 +1644,13 @@ fn kill_mid_step_resumes_with_new_session() {
 fn flail_counter_ends_the_run_after_the_automatic_retry() {
     let mut model = Model::new("lifecycle-flail");
     let run = start(&mut model);
-    // The first time the tries run out, the core retries the step itself and asks no one.
-    for _ in 0..3 {
+    // The first times the tries run out, the core gives the agent automatic rounds and asks
+    // no one.
+    let rounds = adlc_paths::config::ROUNDS_PER_CAUSE_DEFAULT as usize;
+    for _ in 0..3 * rounds {
         assert_refusal(&model.one(Call::send("done")), "not-ready");
     }
-    assert_eq!(support::auto_retries(&model.repo, &run, "stub-one"), 1);
+    assert_eq!(support::auto_retries(&model.repo, &run, "stub-one"), rounds);
     let next = model.one(Call::send("next"));
     assert_eq!(next["waitingFor"], "agent", "{next}");
     assert!(next["questions"].is_null(), "{next}");
@@ -1660,7 +1662,7 @@ fn flail_counter_ends_the_run_after_the_automatic_retry() {
     assert_refusal(&second, "not-ready");
     let third = model.one(Call::send("done"));
     assert_refusal(&third, "not-ready");
-    assert_eq!(support::auto_retries(&model.repo, &run, "stub-one"), 1);
+    assert_eq!(support::auto_retries(&model.repo, &run, "stub-one"), rounds);
     let next_action = third["refusal"]["next"].as_str().unwrap();
     assert!(next_action.contains("asks no question"), "{next_action}");
     assert!(!next_action.contains("handover-stub-one"), "{next_action}");

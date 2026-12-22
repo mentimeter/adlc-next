@@ -35,7 +35,13 @@ pub fn auto_retries(repo: &std::path::Path, run: &str, step: &str) -> usize {
         })
         .count();
     let st = adlc_core::state::load(&discovered.common_dir, run).unwrap();
-    assert_eq!(st.auto_retried.contains(step), count > 0, "{log}");
+    let rounds: u32 = st
+        .rounds
+        .iter()
+        .filter(|(key, _)| key.starts_with(&format!("{step}:")))
+        .map(|(_, n)| *n)
+        .sum();
+    assert_eq!(rounds as usize, count, "{log}");
     count
 }
 
@@ -49,10 +55,11 @@ pub fn spend_the_automatic_retry(
     run: &str,
     step: &str,
 ) -> serde_json::Value {
-    for _ in 0..adlc_core::engine::FLAIL_LIMIT {
+    let rounds = adlc_paths::config::ROUNDS_PER_CAUSE_DEFAULT;
+    for _ in 0..rounds * adlc_core::engine::FLAIL_LIMIT {
         handle(engine, &serde_json::json!({"op":"done","session":session}));
     }
-    assert_eq!(auto_retries(repo, run, step), 1);
+    assert_eq!(auto_retries(repo, run, step), rounds as usize);
     let status = handle(
         engine,
         &serde_json::json!({"op":"status","session":session}),

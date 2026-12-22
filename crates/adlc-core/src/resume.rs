@@ -260,6 +260,10 @@ fn reopen(dir: &Path, st: &mut RunState, step: Option<String>) {
     st.waiting_for = WaitingFor::Agent;
     st.questions.clear();
     st.counted_refusal = None;
+    // The owner's resumption gives the agent new automatic rounds (contract §7.2, "Rules for
+    // `done`: the automatic retry").
+    st.rounds.clear();
+    st.auto_retried.clear();
     // The stop ended the run's planner and builder sessions.
     st.builder = None;
     st.builder_step = None;

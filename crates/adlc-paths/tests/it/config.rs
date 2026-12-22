@@ -238,6 +238,35 @@ fn feedback_rounds_default_to_five_and_take_one_to_twenty() {
 }
 
 #[test]
+fn round_limits_default_to_two_per_cause_and_eight_per_run() {
+    use adlc_paths::config::{RoundLimits, round_limits};
+    use serde_json::json;
+    let limits = |per_cause, per_run| Ok(RoundLimits { per_cause, per_run });
+    for (name, config, expected) in [
+        ("absent", json!({}), limits(2, 8)),
+        ("empty", json!({"rounds":{}}), limits(2, 8)),
+        (
+            "both",
+            json!({"rounds":{"perCause":1,"perRun":50}}),
+            limits(1, 50),
+        ),
+        ("one", json!({"rounds":{"perRun":3}}), limits(2, 3)),
+    ] {
+        assert_eq!(round_limits(&config), expected, "{name}");
+    }
+    for (bad, key) in [
+        (json!({"rounds":{"perCause":0}}), "rounds.perCause"),
+        (json!({"rounds":{"perRun":51}}), "rounds.perRun"),
+        (json!({"rounds":{"perRun":"8"}}), "rounds.perRun"),
+        (json!({"rounds":{"perStep":2}}), "rounds.perStep"),
+        (json!({"rounds":3}), "rounds"),
+    ] {
+        let error = round_limits(&bad).unwrap_err();
+        assert!(error.message.contains(key), "{}", error.message);
+    }
+}
+
+#[test]
 fn early_draft_takes_a_boolean_and_defaults_to_true() {
     use adlc_paths::config::{pull_request_early_draft, pull_request_skip_tokens};
     use serde_json::json;

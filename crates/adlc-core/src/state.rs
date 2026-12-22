@@ -90,6 +90,36 @@ pub struct Question {
         skip_serializing_if = "Option::is_none"
     )]
     pub blocker_builder: Option<String>,
+    /// Why a question after planning needs the owner (contract §7.2, "Rules for
+    /// `done`: the automatic retry"). Every handover that the core opens names one. A question saved before
+    /// the field existed has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub need: Option<Need>,
+}
+
+/// Why a handover needs the owner: the agent and the core cannot go on alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Need {
+    /// Only the owner can fix the cause, such as a red base, a time limit or a blocked revert.
+    OwnerFix,
+    /// The setup of the repository or of the machine blocks the step.
+    Setup,
+    /// The owner chooses between ways to go on, such as `fix` and `continue`.
+    Decision,
+    /// The agent reported a blocker that needs the owner.
+    Blocker,
+}
+
+impl Need {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Need::OwnerFix => "owner-fix",
+            Need::Setup => "setup",
+            Need::Decision => "decision",
+            Need::Blocker => "blocker",
+        }
+    }
 }
 
 /// An answer, kept word for word.
@@ -606,6 +636,11 @@ pub struct RunState {
     /// owner question (contract §7.2, "Rules for `done`: the automatic retry").
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub auto_retried: BTreeSet<String>,
+    /// The automatic rounds that the core gave the agent after planning, by `<step>:<cause>`
+    /// (contract §7.2, "Rules for `done`: the automatic retry"). A run saved before this field
+    /// counts one round for each step in `auto_retried`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rounds: BTreeMap<String, u32>,
     /// The owner's other options for recommended answers in the open change round, one line
     /// each, for the planner (contract §7.2, "Recommended answers").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2327,6 +2362,7 @@ pub(crate) mod tests {
             flail: BTreeMap::from([("stub-one".to_string(), 2)]),
             setup_refusals: BTreeMap::new(),
             auto_retried: BTreeSet::new(),
+            rounds: BTreeMap::new(),
             recommended_changes: Vec::new(),
             recommended_frozen: false,
             waits: BTreeMap::new(),
