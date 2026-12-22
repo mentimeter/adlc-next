@@ -111,7 +111,53 @@ pub(crate) fn reports_failed_test(output: &str) -> bool {
             return true;
         }
     }
-    vitest_failed(&lines) || jest_failed(&lines)
+    vitest_failed(&lines)
+        || jest_failed(&lines)
+        || pytest_counts(&lines).is_some_and(|c| c.failed > 0)
+}
+
+/// Whether `output` is a pytest report whose tests did not run because of collection,
+/// import or setup errors: its last line counts errors and no failed test. Such a run proves
+/// no kill (contract §6, "Mutation: outcomes").
+pub(crate) fn reports_load_failure(output: &str) -> bool {
+    let lines = output.lines().collect::<Vec<_>>();
+    pytest_counts(&lines).is_some_and(|counts| counts.failed == 0 && counts.errors > 0)
+}
+
+/// The counts of the summary line of pytest.
+struct PytestCounts {
+    failed: u64,
+    errors: u64,
+}
+
+/// The counts of the last non-empty line when it is the summary line of pytest, such as
+/// `==== 1 failed, 2 passed in 0.12s ====` or `1 error in 0.05s`. Every part must be a count
+/// and an outcome word of pytest, and the line must end with the time of the run.
+fn pytest_counts(lines: &[&str]) -> Option<PytestCounts> {
+    let last = lines
+        .iter()
+        .map(|line| strip_csi(line))
+        .rfind(|line| !line.trim().is_empty())?;
+    let line = last.trim().trim_matches('=').trim();
+    let (parts, time) = line.rsplit_once(" in ")?;
+    let time = time.split(" (").next().unwrap_or(time);
+    time.strip_suffix('s')?.parse::<f64>().ok()?;
+    let mut counts = PytestCounts {
+        failed: 0,
+        errors: 0,
+    };
+    for part in parts.split(", ") {
+        let (count, word) = part.split_once(' ')?;
+        let count = count.parse::<u64>().ok()?;
+        match word {
+            "failed" => counts.failed += count,
+            "error" | "errors" => counts.errors += count,
+            "passed" | "skipped" | "deselected" | "xfailed" | "xpassed" | "warning"
+            | "warnings" | "rerun" => {}
+            _ => return None,
+        }
+    }
+    Some(counts)
 }
 
 /// Load, syntax and transform diagnostics. Any of them anywhere in the output means

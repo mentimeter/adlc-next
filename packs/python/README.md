@@ -164,16 +164,93 @@ member in `.adlc/config.json`:
   member's command, or leave out `scopes`.
 - The configured commands win. The core does not change them.
 
+## Mutation
+
+Mutation changes the code of a run one small step at a time, and runs the test command on each mutant
+([contract 6](../../docs/contract.md#mutation-outcomes)). The Python pack mutates the `.py` files that are code, not
+tests or test support.
+
+### Write tests during mutation
+
+- Add or change tests in a test file that this run created at `test-first`, or in **new test files** named
+  `test_*.py` or `*_test.py`. See [contract 6](../../docs/contract.md#mutation-tests-in-run-owned-files).
+- A new file under `fixtures` or `helpers` is not a new test.
+- Or explain intentional survivors in `.adlc/changes/{folder}/mutation.json`.
+
+### What kills a mutant
+
+| pytest result of a mutant | Outcome |
+| --- | --- |
+| The tests pass | `survived` |
+| A test fails, also with an error that the code raised in the test | `killed` |
+| Only collection, import or setup errors, such as a module that raises while it loads | `unviable`: no test ran, so this is no kill |
+| The mutant does not compile | `unviable` |
+| The tests run past the limit | `timeout` |
+
+- The core reads the last line of pytest, such as `1 failed, 2 passed in 0.12s`. Keep it: a wrapper that prints more
+  lines after pytest makes the core fall back to the syntax check.
+- Mutation runs the configured test command, with its scopes. It does not select tests for Python.
+
+### Syntax check
+
+The syntax check compiles each file with `compile()` in `python3 -I -B`. It runs no project code, imports no project
+module and writes no bytecode. It uses the `python3` that is first on `PATH`, so activate the project's environment
+when the project uses syntax that an older Python does not know.
+
+### Bytecode and restoring the source
+
+- Each mutant test run gets `PYTHONDONTWRITEBYTECODE=1` (`mutation.env` in [`pack.json`](pack.json)). Python checks a
+  cached file only by the time and size of its source, and a mutant often has the size of the original. So no cached
+  mutant can stand in for the restored source.
+- The core writes each mutant with a newer time, and restores the source after each mutant. When the core stops during
+  a mutant, a restore journal keeps the original source. See
+  [contract 6](../../docs/contract.md#mutation-restoring-the-source).
+
+### The rules
+
+[`rules.json`](rules.json) is data only. It holds these mutations:
+
+- comparison and equality swaps, `is` to `is not`, and `and` and `or` swaps;
+- arithmetic, `//`, `%`, compound assignment, and decimal integer ±1;
+- `True` and `False`, `return` values and early returns;
+- removed `not`, and the negation of every `if`, `elif`, `while` and conditional expression condition.
+
+Rule facts that the data cannot show:
+
+- Only statements inside function bodies count as code. A changed import, module constant, class attribute, decorator,
+  signature or module docstring alone gives no "changed code without mutants" report.
+- The integer rules skip floats and integers that use `_`, `0x`, `0b` or `0o`.
+- `+` and `*` also work on strings and lists. A mutant of them can raise an error in a test, not change a result.
+
+### The grammar
+
+`python.wasm` is the unchanged `tree-sitter-python.wasm` asset from
+[tree-sitter-python v0.25.0](https://github.com/tree-sitter/tree-sitter-python/releases/tag/v0.25.0). The same file is
+in the signed npm package `tree-sitter-python@0.25.0`. Its MIT licence is in [LICENSE](LICENSE). Its SHA-256 is
+`16108b50df4ee9a30168794252ab55e7c93bfc5765d7fa0aa3e335752c515f47`. Verify it from this folder:
+
+```sh
+shasum -a 256 -c grammars.sha256
+```
+
+To update the grammar:
+
+1. Download a release asset.
+2. Verify its published provenance and checksum.
+3. Record the version and checksum here and in [`grammars.sha256`](grammars.sha256).
+4. Keep the grammar licence next to it.
+5. Run the workspace tests.
+
 ## What the pack does not do yet
 
 - **Ruff and mypy only.** Other tools, such as Black, Flake8 or Pyright, need a `repositoryChecks` entry
   ([contract 11.1](../../docs/contract.md#repository-checks)). The Python checks do not run at `test-first`.
-- **No mutation.** The pack has no grammar and no mutation rules, so mutation does not mutate Python files. The mutation
-  statement names them.
+- **Classic mutation only.** Mutation runs the whole configured test command on each mutant. It does not select
+  related tests, stop at the first failed test or use parallel workers for Python.
 - **pytest only.** Another runner, such as `python -m unittest`, keeps the exit code at `build`, and `test-first` does
   not read its output.
-- **Bytecode caches.** pytest writes `__pycache__/` folders. Ignore them in `.gitignore`, or set
-  `PYTHONDONTWRITEBYTECODE=1` for the runs.
+- **Bytecode caches.** pytest writes `__pycache__/` folders when it runs the tests. Ignore them in `.gitignore`, or set
+  `PYTHONDONTWRITEBYTECODE=1` for the runs. Mutant runs write none.
 - **A file that skips each of its tests.** A test of test-first that marks all of its tests as skipped still needs one
   test that passed at `build`.
 
@@ -184,11 +261,21 @@ The synthetic repositories are in [`conformance/packs/python`](../../conformance
 - `workspace`: a `uv` workspace with two `src/` layout members, nested packages, a root `conftest.py`, a member
   `conftest.py`, root tests and member tests;
 - `single`: one project with a `src/` layout;
-- `mixed`: a Python API and a TypeScript web folder in one repository.
+- `mixed`: a Python API and a TypeScript web folder in one repository;
+- `test-repo`: the mutation test repository, with a failing, a passing, a hollow and a strong test. The hollow test
+  leaves survivors, and the strong test kills every mutant. `zones.py` raises while it loads when some of its mutants
+  run, so the vectors show that an import error is no kill.
 
 The tests need Python 3 with pytest, Ruff and mypy. [`scripts/python-tools.sh`](../../scripts/python-tools.sh) installs the tools that
 CI uses into a new virtual environment. Then run:
 
 ```sh
 cargo nextest run -p adlc-packs --test it python
+```
+
+The mutation vectors are in [`python-test-repo.jsonl`](../../conformance/vectors/mutator/python-test-repo.jsonl). In
+the test repository, run:
+
+```sh
+python3 -m pytest -q -p no:cacheprovider tests/test_strong.py
 ```
