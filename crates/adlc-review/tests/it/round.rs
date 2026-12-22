@@ -1960,6 +1960,20 @@ const STATED_REVIEWERS: &[(&str, &[&str])] = &[
     ("steps.floor-highest-wins", &["correctness", "tests"]),
     ("steps.floor-deleted-path", &["correctness", "tests"]),
     ("steps.floor-run-folder-ignored", &[]),
+    (
+        "steps.limit-light-lines-loosened",
+        &["correctness", "tests"],
+    ),
+    (
+        "steps.limit-light-lines-working-ignored",
+        &["correctness", "tests"],
+    ),
+    ("steps.limit-light-lines-unused", &["correctness", "tests"]),
+    (
+        "steps.limit-light-lines-tightened",
+        &["correctness", "tests"],
+    ),
+    ("steps.limit-wide-files-loosened", &["correctness", "tests"]),
 ];
 
 #[test]
