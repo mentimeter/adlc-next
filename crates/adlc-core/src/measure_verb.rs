@@ -1,6 +1,7 @@
-//! `adlc-next measure`: apply the thresholds of a practice to result files on disk, or run its
-//! measurement for the current change (contract §7.1, "Measurement verdict: `adlc-next measure
-//! verdict`" and "`adlc-next measure try`"). The rules are in [`adlc_packs::measure_verdict`].
+//! `adlc-next measure`: apply the thresholds of a practice to result files on disk, run its
+//! measurement for the current change, or apply other thresholds to the stored measurements of
+//! past runs (contract §7.1, "Measurement verdict: `adlc-next measure verdict`", "`adlc-next
+//! measure try`" and "`adlc-next measure replay`"). The rules are in [`adlc_packs::measure_verdict`].
 
 use adlc_evidence::measure::{self, Measurement, Rules};
 use adlc_packs::measure_verdict::{self, Line, Outcome, Trial, Verdict};
@@ -9,7 +10,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// The usage line of the verb.
-pub const USAGE: &str = "Use measure verdict --pack FILE [--practice ID] --results DIR [--set KEY=VALUE]… [--target TARGET]… [--added TARGET]…, or measure try [--base REV] [--practice ID] [--set KEY=VALUE]… [--target TARGET]… [--added TARGET]….";
+pub const USAGE: &str = "Use measure verdict --pack FILE [--practice ID] --results DIR [--set KEY=VALUE]… [--target TARGET]… [--added TARGET]…, measure try [--base REV] [--practice ID] [--set KEY=VALUE]… [--target TARGET]… [--added TARGET]…, or measure replay [--last N] [--practice ID] [--set KEY=VALUE]….";
 
 /// Exit code of an inconclusive verdict. Exit code 2 stays a usage error.
 const INCONCLUSIVE_EXIT: i32 = 3;
@@ -20,6 +21,7 @@ struct Args {
     practice: Option<String>,
     results: Option<PathBuf>,
     base: Option<String>,
+    last: Option<usize>,
     set: Vec<(String, String)>,
     targets: Vec<String>,
     added: Vec<String>,
@@ -40,6 +42,12 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--practice" if parsed.practice.is_none() => parsed.practice = Some(value()?),
             "--results" if parsed.results.is_none() => parsed.results = Some(value()?.into()),
             "--base" if parsed.base.is_none() => parsed.base = Some(value()?),
+            "--last" if parsed.last.is_none() => {
+                let text = value()?;
+                parsed.last = Some(text.parse::<usize>().ok().filter(|n| *n > 0).ok_or_else(
+                    || format!("--last takes a whole number above 0, not `{text}`. {USAGE}"),
+                )?);
+            }
             "--set" => {
                 let text = value()?;
                 let (key, value) = text
@@ -278,16 +286,81 @@ fn try_measure(args: &Args) -> Result<(String, i32), String> {
     Ok((text, code))
 }
 
+/// Compare the stored measurements of past runs with the same measurements under the `--set`
+/// thresholds, and render the verdicts that change. The rules are those of the practices in the
+/// config at `HEAD`.
+fn replay_measurements(args: &Args) -> Result<String, String> {
+    if args.pack.is_some()
+        || args.results.is_some()
+        || args.base.is_some()
+        || !args.targets.is_empty()
+        || !args.added.is_empty()
+    {
+        return Err(format!(
+            "measure replay takes only --last, --practice and --set. {USAGE}"
+        ));
+    }
+    let cwd = std::env::current_dir()
+        .map_err(|error| format!("Cannot read the current folder: {error}."))?;
+    let repo = crate::git::discover(&cwd).map_err(|r| format!("{} {}", r.message, r.next))?;
+    let rules: std::collections::BTreeMap<String, Rules> =
+        crate::signals::practices::measured(&repo.top, Some("HEAD"))
+            .map_err(|r| format!("{} {}", r.message, r.next))?
+            .into_iter()
+            .map(|item| {
+                (
+                    format!("{}/{}", item.pack, item.practice),
+                    item.measure.rules,
+                )
+            })
+            .filter(|(name, _)| {
+                args.practice
+                    .as_ref()
+                    .is_none_or(|id| name == id || name.ends_with(&format!("/{id}")))
+            })
+            .collect();
+    if rules.is_empty() {
+        return Err("No practice with a `measure` section matches. The config at HEAD must use a pack that has one. Check the id with --practice.".into());
+    }
+    let (stored, skipped) = crate::measure_replay::gather(
+        &repo.top,
+        args.last.unwrap_or(crate::measure_replay::DEFAULT_LAST),
+    )?;
+    // A measurement of another practice is not a skip: the filter chose.
+    let stored: Vec<_> = if args.practice.is_some() {
+        stored
+            .into_iter()
+            .filter(|item| rules.contains_key(&item.practice))
+            .collect()
+    } else {
+        stored
+    };
+    let replayed = crate::measure_replay::compare(&stored, &rules, &args.set)?;
+    Ok(crate::measure_replay::render(&replayed, &skipped))
+}
+
 /// Usage errors return `Err`; a verdict prints and returns its exit code: 0 for `pass`, 1 for
 /// `fail` and 3 for `inconclusive`. A file or rule problem exits 1.
 pub fn run(args: &[String]) -> Result<i32, String> {
     let [sub, rest @ ..] = args else {
         return Err(format!("measure needs a subcommand. {USAGE}"));
     };
-    if !matches!(sub.as_str(), "verdict" | "try") {
+    if !matches!(sub.as_str(), "verdict" | "try" | "replay") {
         return Err(format!("Unknown measure subcommand `{sub}`. {USAGE}"));
     }
     let args = parse(rest)?;
+    if sub == "replay" {
+        return match replay_measurements(&args) {
+            Ok(text) => {
+                print!("{text}");
+                Ok(0)
+            }
+            Err(message) => {
+                eprintln!("adlc-next: measure replay stopped: {message}");
+                Ok(1)
+            }
+        };
+    }
     if sub == "try" {
         return match try_measure(&args) {
             Ok((text, code)) => {

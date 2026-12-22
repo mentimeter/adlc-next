@@ -362,7 +362,7 @@ fn run(ctx: &CheckCtx) -> Result<Outcome, Refusal> {
             ctx,
             &st,
             &repo,
-            (practice, used.as_deref()),
+            (practice, used.as_deref(), &added),
             &base_commit,
             ran,
         )? {
@@ -473,7 +473,7 @@ fn sign(
     ctx: &CheckCtx,
     st: &crate::state::RunState,
     repo: &crate::git::Repo,
-    (practice, used): (&Measured, Option<&str>),
+    (practice, used, added): (&Measured, Option<&str>, &BTreeSet<String>),
     base: &str,
     ran: Ran,
 ) -> Result<Option<Latest>, Refusal> {
@@ -491,6 +491,9 @@ fn sign(
         "pack": practice.pack,
         "practice": practice.practice,
         "packDigest": practice.pack_digest,
+        // The targets of the `create` records. `measure replay` needs them to apply the rules of
+        // an added target again.
+        "added": added,
     });
     let mut files = Vec::new();
     if let Some(text) = used {

@@ -1546,6 +1546,33 @@ fn a_measure_step_proves_a_practice_and_asks_the_owner_when_it_does_not_pass() {
             };
             assert!(text.contains(part), "{name}: {text}");
         }
+        if *verdict == "fail" {
+            // The stored measurement replays with the pack's own values, and with a looser limit
+            // that turns the failure into a pass.
+            let replay = |set: &[&str]| {
+                let mut args = vec!["measure", "replay"];
+                for value in set {
+                    args.extend(["--set", value]);
+                }
+                let out = support::command()
+                    .args(args)
+                    .current_dir(&r.repo)
+                    .output()
+                    .unwrap();
+                assert_eq!(out.status.code(), Some(0), "{name}: {out:?}");
+                String::from_utf8_lossy(&out.stdout).into_owned()
+            };
+            assert_eq!(replay(&[]), "1 runs · 1 unchanged\n", "{name}");
+            let looser = replay(&["existing.maxDropPoints=100"]);
+            assert!(
+                looser.starts_with("1 runs · 0 unchanged · 1 fail → pass\n"),
+                "{name}: {looser}"
+            );
+            assert!(
+                looser.contains("sample/proof  fail → pass"),
+                "{name}: {looser}"
+            );
+        }
         // The same tree asks again without a new run.
         let again = r.call(&["done"]);
         assert_eq!(measure_statements(&r, &id).len(), 1, "{name}: {again}");

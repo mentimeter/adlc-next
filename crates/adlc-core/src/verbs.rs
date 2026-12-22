@@ -512,11 +512,12 @@ pub const VERBS: &[Verb] = &[
             valued("--practice", Values::Free),
             valued("--results", Values::Free),
             valued("--base", Values::Free),
+            valued("--last", Values::Free),
             valued("--set", Values::Free),
             valued("--target", Values::Free),
             valued("--added", Values::Free),
         ],
-        args: &[Values::Fixed(&["verdict", "try"])],
+        args: &[Values::Fixed(&["verdict", "try", "replay"])],
         help: "  measure verdict --pack FILE [--practice ID] --results DIR [--set KEY=VALUE]… [--target TARGET]… [--added TARGET]…
                           apply the thresholds of a pack's practice to result files in DIR/<trial>/<side>.json
                           and print the verdict and one line per group; --set tries another threshold;
@@ -524,7 +525,10 @@ pub const VERBS: &[Verb] = &[
   measure try [--base REV] [--practice ID] [--set KEY=VALUE]… [--target TARGET]… [--added TARGET]…
                           run the measurement of the working tree's practice for the change since REV (default:
                           the run base of start), on both sides, and print the verdict; it signs and stores
-                          nothing and is not evidence",
+                          nothing and is not evidence
+  measure replay [--last N] [--practice ID] [--set KEY=VALUE]…
+                          apply other thresholds to the stored measurements of the newest N runs (default 20)
+                          that this clone holds, and print how many verdicts stay and which ones flip",
     },
     Verb {
         name: "doctor",

@@ -9993,6 +9993,37 @@ signs nothing, stores no evidence and changes no run.
 - It prints the verdict as `measure verdict` does. Its last line says that the run is not evidence.
 - The exit codes are those of `measure verdict`. Any other problem exits 1 and says how to fix it.
 
+#### Measurement replay: `adlc-next measure replay`
+
+`adlc-next measure replay [--last N] [--practice ID] [--set KEY=VALUE]…` applies other thresholds to the measurements
+that past runs stored. It runs no command, calls no model, signs nothing and writes nothing.
+
+- It reads the local `refs/adlc/cert/*` chains of this clone, merged or not. For each run it takes the latest `measure`
+  statement of each practice after the run's last `base-move`. It keeps the newest `N` statements by their time. `N` is
+  20 by default.
+- It reads the record `measure/<pack id>/<practice id>` and the result files of each statement from the run's evidence
+  ref in this clone. Each blob must match its digest in the statement. The targets are those of the record. The added
+  targets are the record's `added` list, which a record made before the key existed lacks, so it reads as none.
+- The rules come from the practices in the `.adlc/config.json` at `HEAD` and their packs, as for `measure try`.
+  `--practice` limits the replay to one practice, as `PACK/ID` or as `ID`. `--set` acts as in `measure verdict`. It
+  applies to every practice that the replay covers.
+- For each statement it computes the verdict under the pack's own rules and under the rules with `--set`, from the same
+  files (§11.2, "Measurement results and verdict"). It does not compare with the verdict that the statement recorded,
+  because the pack may have changed since.
+- The first line says how many statements it compared, how many verdicts stay, and how many move from one verdict to
+  another, such as `20 runs · 17 unchanged · 3 pass → fail`. Then one line for each verdict that moves: the run, the
+  practice, the two verdicts and the first reason of the new one.
+- A last line for each cause says how many statements it skipped: a chain that this clone cannot read; a record or a
+  result file that the clone lacks or that does not match its digest; a statement that measured nothing; a practice that
+  the pack no longer has.
+- It exits 0, also when verdicts move. A rule or a `--set` that it cannot use exits 1 and says how to fix it. A usage
+  error exits 2.
+
+The table test is `other_thresholds_flip_the_verdicts_that_they_change` in
+[`measure_replay.rs`](../crates/adlc-core/src/measure_replay.rs). The `fail-stop` row of
+`a_measure_step_proves_a_practice_and_asks_the_owner_when_it_does_not_pass` in
+[`signals.rs`](../crates/adlc-core/tests/it/signals.rs) replays a real chain.
+
 #### Recurring findings: `adlc-next learn report`
 
 `adlc-next learn report [--days N] [--runs N]` counts recurring finding fingerprints (§9.2) in merged, certified runs.
@@ -27996,7 +28027,7 @@ For one practice the core does this:
 7. It stores each result file and one record on the evidence ref, and signs one `measure` statement for the attempt.
    The statement's evidence holds the record `measure/<pack id>/<practice id>` first, then `measure-result-<side>-<trial>`
    for each result file. The record has the schema `adlc.measure/1`. It names the base and head commits, the tree, the
-   pack id, practice id and pack digest, the targets, the proof files that the base side got, the verdict and the lines
+   pack id, practice id and pack digest, the targets, the added targets (the targets of the `create` records), the proof files that the base side got, the verdict and the lines
    that gave it, with the base and head counts, and the digest of every result file. A line of a group that `existing.minDecided`
    reported has `tooSmall` set to `true`.
    The statement's result is `pass` for `pass`, `fail` for `fail` and `not-run` with the reasons for `inconclusive`.
