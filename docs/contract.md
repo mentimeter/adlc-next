@@ -1403,8 +1403,8 @@ General rules:
   run stats read these lines (§7.2, "Run stats").
 - The core merges the signals from the checked statement chain into the run before it derives the run's steps.
 - When the classifier is unsure, it adds the signal. Not built yet: it also writes the case as a lesson record (§14).
-- A repository can add paths to `sensitive-code` and `trust-root-change`, lower the `wide-change` limits, and set the
-  scope scan cap (§12).
+- A repository can add paths to `sensitive-code` and `trust-root-change`, lower the `wide-change` limits, set the
+  scope scan cap, and set level floors for paths (§12; §5, "Level floors").
 - Not built yet: steps added to a signal, a signal switched off for a directory, and signals locked by a policy.
 - A signal engine works rules first: paths, file types, the diff. Then one typed judgment decides what rules cannot.
   A harness judge makes it (see "The judge through the harness" below).
@@ -1960,6 +1960,30 @@ person already approved the same plan, that approval carries over. Otherwise the
   does not manufacture a failing test.
 - The sealed planning ticket does not change after the build. Later requirements live in the run signals and
   statements (§3, "The ticket seal").
+
+#### Level floors
+
+A **level floor** gives a path at least a level, such as `deep` for `db/migrations/**`. A repository sets its level
+floors in `signals.levels.floors` of `.adlc/config.json` (§12, "Repository `signals`"). A floor only raises the level.
+It never lowers it.
+
+- The core and the gate read the floors only from the config of the run base. A floor in the working tree or in the
+  organisation policy does not apply. So a branch cannot change its own level.
+- A change to the floors changes `.adlc/config.json`. So it raises `trust-root-change`, or `gate-policy-change` with a
+  `humanGates` section (see "`gate-policy-change`" above).
+- The core matches the floors at each `done` against these paths:
+  - the files of the plan's `scope`, expanded as in the scope scan ("Rules for the scope scan" above);
+  - the paths of the diff from the run base, with deleted and renamed-away paths.
+- A path under `.adlc/changes/` gets no floor. At `start`, the run has no scope and no diff, so no floor applies.
+- When more than one floor matches, the highest level applies. The rule is the first glob of that level that matched.
+- A floor that raises the level adds the requirements of the new level, as any raise does ("Run levels" above). A floor
+  above `light` turns off the light path.
+- `signals.json` records the rule in `levelRule`. The raise notice, the run report and the pull request description
+  show the rule after the level, such as ``deep (repo rule: `db/migrations/**`)``. They show it only while the floor,
+  and not the signals, sets the level.
+- The gate matches the floors of its trusted base against the changed paths. It refuses a recorded level below the
+  floor, and its finding names the rule.
+- The vectors in `conformance/vectors/signals/steps.jsonl` whose ids start with `steps.floor-` pin these rules.
 
 #### `wide-change`
 
@@ -28125,6 +28149,14 @@ an integer from 1 to 100000. The lowest of the base, working and built-in values
 `signals` may also hold `"scope-scan": {"files": 200}`. It sets the cap of the scope scan (§5, "Rules for the scope
 scan"). The value is an integer from 0 to 100000. With 0, no folder or glob entry raises a signal at `plan`. The lowest
 of the base and working values applies. Without either, the cap is 200.
+
+`signals` may also hold `"levels": {"floors": [{"paths": ["db/migrations/**"], "level": "deep"}]}`. It sets the
+level floors (§5, "Level floors"):
+
+- `floors` is a list of at most 50 objects. Each holds only `paths`, a nonempty list of path globs, and `level`:
+  `light`, `full` or `deep`. A glob cannot hold a backtick.
+- Only the config of the run base applies. The working config is still checked: other keys and values refuse
+  `config`.
 
 `signals` may also hold `"behavior-change": {"nonProduction": [], "judgePaths": [], "translations": []}`. Each key is
 optional. Each is a list of path globs. A path counts only when the lists of the base and working configs both match it

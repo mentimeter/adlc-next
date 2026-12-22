@@ -873,8 +873,25 @@ pub(crate) fn check(
             Some(false) => {}
             None => violations.push("Cannot verify the run's earlier diff sizes; restore the statement commits and retry verify.".into()),
         }
+        // A repository floor of the trusted base config can raise the level, never lower it
+        // (contract §5, "Level floors").
+        let renamed = diff
+            .files
+            .iter()
+            .filter_map(|file| file.status.renamed_from());
+        let mut label = floor.clone();
+        if let Some(rule) = policy
+            .rules
+            .level_floor(changed.iter().map(String::as_str).chain(renamed))
+            .filter(|rule| {
+                adlc_signals::steps::size_rank(&rule.level) > adlc_signals::steps::size_rank(&floor)
+            })
+        {
+            label = rule.label();
+            floor = rule.level;
+        }
         if adlc_signals::steps::size_rank(size) < adlc_signals::steps::size_rank(&floor) {
-            violations.push(format!("The recorded run size is below the required {floor} size; finish the required steps and publish a new certificate."));
+            violations.push(format!("The recorded run size is below the required {label} size; finish the required steps and publish a new certificate."));
         }
     }
     // A grant opens its `grant` gates only when it holds (contract §10, "Run grants").

@@ -246,6 +246,22 @@ expanded files can raise signals before the approval, so a build that edits them
 `scope-scan.files` is the most files that one entry can expand to. The default is 200. An entry with more files raises
 nothing at `plan`. See [when signals are computed](contract.md#when-signals-are-computed).
 
+A **level floor** gives a path at least a run level. For example, this floor makes each run that changes a migration
+`deep`:
+
+```json
+{
+  "signals": {
+    "levels": { "floors": [{ "paths": ["db/migrations/**"], "level": "deep" }] }
+  }
+}
+```
+
+- `level` is `light`, `full` or `deep`. A floor only raises a level. It never lowers it.
+- Only the floors of the run base apply, so a branch cannot change its own level.
+- The level line names the rule, such as ``deep (repo rule: `db/migrations/**`)``. See
+  [level floors](contract.md#level-floors).
+
 A change to CODEOWNERS files only raises `ownership-change`, not `trust-root-change`. A person approves the plan, and
 the second opinion does not run. To keep the second opinion, add the CODEOWNERS path to `trust-root-change`. See
 [ownership-only changes](contract.md#ownership-only-changes).

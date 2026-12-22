@@ -429,6 +429,22 @@ pub fn derive_at_least(
     derive_inner(signals, available, bounded, previous, true)
 }
 
+/// Raise `derived` to the level of a repository floor (contract §5, "Level floors"). A floor
+/// only raises: a level at or above it stays as it is. Returns the floor when it raised the level.
+pub fn raise_to_floor(
+    derived: &mut RunSteps,
+    signals: &SignalSet,
+    available: &[&str],
+    floor: Option<&crate::LevelRule>,
+) -> Option<crate::LevelRule> {
+    let floor = floor?;
+    if size_rank(&floor.level)? <= size_rank(&derived.size)? {
+        return None;
+    }
+    *derived = derive_at_least(signals, available, false, &floor.level);
+    Some(floor.clone())
+}
+
 /// The signal-only schedule used for certificates from older cores.
 pub fn derive_legacy(signals: &SignalSet, available: &[&str]) -> RunSteps {
     derive_inner(signals, available, false, "quick", false)

@@ -471,6 +471,7 @@ pub fn steps_reply(v: &Value) -> Value {
     let available = strings(&v["available"]);
     let refs: Vec<_> = available.iter().map(String::as_str).collect();
     let mut diff_counts = None;
+    let mut floor = None;
     let bounded = if let Some(facts) = v.get("diffFacts") {
         // Run the same deterministic diff rules as the signal vectors. In particular, the
         // base paths let the ownership rule prove whether CODEOWNERS affects only new paths.
@@ -511,9 +512,13 @@ pub fn steps_reply(v: &Value) -> Value {
         let manifests = manifest_dirs(manifests.iter().map(String::as_str));
         let config =
             |key| RepoRules::from_config_json(facts.get(key).map(Value::to_string).as_deref());
-        match config("baseConfig")
-            .and_then(|base| config("config").map(|current| base.union(current)))
-        {
+        // A floor counts only from the config of the run base (contract §5, "Level floors").
+        floor = config("baseConfig")
+            .ok()
+            .and_then(|base| base.level_floor(diff.files.iter().map(|file| file.path.as_str())));
+        match config("baseConfig").and_then(|base| {
+            config("config").map(|current| base.union(current.without_level_floors()))
+        }) {
             Ok(rules) => {
                 let is_test = |path: &str| tests.iter().any(|test| test == path);
                 let counts = wide_counts(&diff, &rules, &is_test, Some(&manifests));
@@ -527,11 +532,15 @@ pub fn steps_reply(v: &Value) -> Value {
     } else {
         v["bounded"] == true
     };
-    let derived = match v["previousSize"].as_str() {
+    let mut derived = match v["previousSize"].as_str() {
         Some(previous) => steps::derive_at_least(&set, &refs, bounded, previous),
         None => steps::derive_bounded(&set, &refs, bounded),
     };
+    let rule = steps::raise_to_floor(&mut derived, &set, &refs, floor.as_ref());
     let mut reply = json!(derived);
+    if v.get("diffFacts").is_some() {
+        reply["levelRule"] = json!(rule.map(|rule| rule.label()));
+    }
     if let Some(counts) = diff_counts {
         reply["diffCounts"] = counts;
     }

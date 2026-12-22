@@ -208,8 +208,21 @@ fn raise(top: &Path, run: &crate::signals::RunSignals, st: &RunState) -> Option<
     } else {
         adds.join(", ")
     };
-    let why = why(&run.signals, &st.observed_size_signals);
-    Some(increase(old, size, &adds, &why, person_approved(top, st)))
+    // A repository floor that sets the new size names its rule (contract §5, "Level floors").
+    let (label, why) = match run.level_rule.as_ref().filter(|rule| rule.level == size) {
+        Some(rule) => (
+            rule.label(),
+            format!(
+                "The repository sets at least {} for paths that match `{}`.",
+                rule.level, rule.glob
+            ),
+        ),
+        None => (
+            size.to_owned(),
+            why(&run.signals, &st.observed_size_signals),
+        ),
+    };
+    Some(increase(old, &label, &adds, &why, person_approved(top, st)))
 }
 
 /// Every size raise of the run, for the plan approval text: the raises already observed and
