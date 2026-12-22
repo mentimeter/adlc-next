@@ -441,3 +441,45 @@ test("CI plants a hostile personal settings file before every Rust test and conf
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// rust-cache does not read the root manifest, so the setup action adds its hash to the cache key.
+test("the Rust cache key follows the root manifest but not the workspace version", () => {
+  const action = readFileSync(new URL("../actions/rust-setup/action.yml", import.meta.url), "utf8");
+  const start = action.indexOf("    - name: Hash the root manifest\n");
+  assert.notEqual(start, -1, "missing step Hash the root manifest");
+  const step = action.slice(start, action.indexOf("\n    - ", start + 1));
+  const id = step.match(/^ {6}id: (\w+)$/m)?.[1];
+  assert.ok(id, "the hash step has no id");
+  assert.ok(action.includes(`        shared-key: \${{ inputs.cache-key }}-\${{ steps.${id}.outputs.hash }}\n`));
+  const script = step.slice(step.indexOf("      run: |\n") + "      run: |\n".length)
+    .split("\n").map((line) => line.replace(/^ {8}/, "")).join("\n");
+  const manifest = (version: string, profile: string) =>
+    `[workspace]\nmembers = ["crates/*"]\n\n[workspace.package]\nversion = "${version}"\nedition = "2024"\n\n${profile}`;
+  const sha2 = "[profile.dev.package.sha2]\nopt-level = 3\n";
+  const dir = mkdtempSync(join(tmpdir(), "manifest-hash-"));
+  try {
+    let run = 0;
+    const hash = (text: string) => {
+      const output = join(dir, `output-${run++}`);
+      writeFileSync(join(dir, "Cargo.toml"), text);
+      writeFileSync(output, "");
+      execFileSync("bash", ["-e", "-o", "pipefail", "-c", script], { cwd: dir, env: { ...process.env, GITHUB_OUTPUT: output } });
+      const line = readFileSync(output, "utf8");
+      assert.match(line, /^hash=[0-9a-f]+\n$/);
+      return line;
+    };
+    const base = hash(manifest("0.1.0", sha2));
+    const cases: [string, string, boolean][] = [
+      ["the same manifest", manifest("0.1.0", sha2), true],
+      ["a new workspace version", manifest("0.2.0", sha2), true],
+      ["a changed profile", manifest("0.1.0", sha2.replace("3", "2")), false],
+      ["a removed profile", manifest("0.1.0", ""), false],
+    ];
+    for (const [name, text, same] of cases) assert.equal(hash(text) === base, same, name);
+    // A checkout without the root manifest fails the step, so the key never silently loses the hash.
+    rmSync(join(dir, "Cargo.toml"));
+    assert.throws(() => execFileSync("bash", ["-e", "-o", "pipefail", "-c", script], { cwd: dir, env: { ...process.env, GITHUB_OUTPUT: join(dir, "missing") }, stdio: "pipe" }));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
