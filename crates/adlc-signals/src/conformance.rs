@@ -492,6 +492,7 @@ pub fn steps_reply(v: &Value) -> Value {
     let refs: Vec<_> = available.iter().map(String::as_str).collect();
     let mut diff_counts = None;
     let mut floor = None;
+    let mut limits = None;
     let bounded = if let Some(facts) = v.get("diffFacts") {
         // Run the same deterministic diff rules as the signal vectors. In particular, the
         // base paths let the ownership rule prove whether CODEOWNERS affects only new paths.
@@ -545,7 +546,9 @@ pub fn steps_reply(v: &Value) -> Value {
                 diff_counts = Some(
                     json!({"lines":counts.lines,"files":counts.files,"modules":counts.modules}),
                 );
-                steps::bounded_diff(&diff, &rules, &is_test, Some(&manifests))
+                let bounded = steps::bounded_diff(&diff, &rules, &is_test, Some(&manifests));
+                limits = Some((rules, counts));
+                bounded
             }
             Err(_) => false,
         }
@@ -556,7 +559,20 @@ pub fn steps_reply(v: &Value) -> Value {
         Some(previous) => steps::derive_at_least(&set, &refs, bounded, previous),
         None => steps::derive_bounded(&set, &refs, bounded),
     };
-    let rule = steps::raise_to_floor(&mut derived, &set, &refs, floor.as_ref());
+    let mut rule = steps::raise_to_floor(&mut derived, &set, &refs, floor.as_ref());
+    // A limit above its built-in value that kept the level names its rule (contract §5,
+    // "Level limits").
+    if rule.is_none()
+        && let Some((rules, counts)) = &limits
+    {
+        rule = rules
+            .loosened_limit(counts, derived.size == "light")
+            .map(|glob| crate::LevelRule {
+                glob,
+                level: derived.size.clone(),
+                kind: crate::RuleKind::Limit,
+            });
+    }
     let mut reply = json!(derived);
     if v.get("diffFacts").is_some() {
         reply["levelRule"] = json!(rule.map(|rule| rule.label()));

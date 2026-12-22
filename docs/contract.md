@@ -1055,7 +1055,7 @@ A record has these fields:
 | `id` | Required. 1 to 16 characters of `A-Z`, `a-z`, `0-9` and `-`. Unique in the practice. |
 | `outcome` | Required. A JSON integer from 1 up to the number of outcomes of `## Done when`. The core writes it in decimal. |
 | `action` | Required. One of the practice's `plan.actions`. |
-| `target` | Required. 1 to 128 characters, with no space, no control character, no backtick and no `|`. Unique in the practice. |
+| `target` | Required. 1 to 512 characters, with no space, no control character, no backtick and no `|`. Unique in the practice. So a target can name every valid inventory item (§11.2, "Proof files and the inventory"). A measurement target has at most 128 characters (§11.2, "Measurement results and verdict"), so a longer target of a `create`, `update` or `reuse` record makes the measurement of its practice `inconclusive`. |
 | `path` | Required for `create`, `update` and `delete` when the practice has `files`. It is a path from the repository root, 1 to 200 characters with `/` separators, no `..` part, and the character rules of `target`. It matches a glob of `files.paths`. It is not allowed for another action, or when the practice has no `files`. |
 | `expect` | Required for `create` and `update`. Allowed for an action that is not `reuse` or `delete`. |
 | `reason` | Required for each action in `plan.reasonFor`. Allowed for any action. |
@@ -1572,7 +1572,8 @@ General rules:
 - The core merges the signals from the checked statement chain into the run before it derives the run's steps.
 - When the classifier is unsure, it adds the signal. Not built yet: it also writes the case as a lesson record (§14).
 - A repository can add paths to `sensitive-code` and `trust-root-change`, lower the `wide-change` limits, set the
-  scope scan cap, and set level floors for paths (§12; §5, "Level floors").
+  scope scan cap, set level floors for paths, and set the level limits within fixed bounds (§12; §5, "Level floors"
+  and "Level limits").
 - Not built yet: steps added to a signal, a signal switched off for a directory, and signals locked by a policy.
 - A signal engine works rules first: paths, file types, the diff. Then one typed judgment decides what rules cannot.
   A harness judge makes it (see "The judge through the harness" below).
@@ -2164,7 +2165,8 @@ it (§6). The vectors in `conformance/vectors/signals/` pin these rules.
 
 A behavior change can be `light` when it has no signal that adds an owner step and no `sensitive-code` signal. At
 `plan`, each scope entry must name a concrete file, and the counted scope must cover one module. The diff confirms the
-limit when it has at most 50 counted lines in one module and no `wide-change`. The gate checks the scope against the
+limit when it has at most 50 counted lines in one module and no `wide-change`. A repository can set the line limit
+within a fixed bound ("Level limits" below). The gate checks the scope against the
 committed trees and the diff again. A plan that names a CODEOWNERS edit still needs approval before build. The
 new-path exception applies to a CODEOWNERS change first found in the diff.
 
@@ -2244,6 +2246,38 @@ It never lowers it.
   floor, and its finding names the rule.
 - The vectors in `conformance/vectors/signals/steps.jsonl` whose ids start with `steps.floor-` pin these rules.
 
+#### Level limits
+
+A **level limit** is a size limit that sets a level: the `light` line limit ("Run levels" above) and the `wide-change`
+limits ("`wide-change`" below). A repository sets them in `signals.levels.limits` of `.adlc/config.json` (§12,
+"Repository `signals`"). A value can be lower or higher than the built-in limit, but never above its fixed bound:
+
+| Limit | Built-in | Bound |
+|---|---|---|
+| `light.lines` | 50 | 150 |
+| `wide-change.lines` | 500 | 1000 |
+| `wide-change.files` | 20 | 30 |
+| `wide-change.modules` | 3 | 5 |
+
+- The bounds are at most three times the built-in limits. The `wide-change` bounds stay below the `wide-change-deep`
+  limits of 2000 lines and 40 files, so a loose limit never removes the `deep` level.
+- The core and the gate read the limits only from the config of the run base. A limit in the working tree or in the
+  organisation policy does not apply. So a branch cannot loosen its own level.
+- `signals.wide-change` of the base or working config can still lower a `wide-change` limit. The lowest value applies.
+- A change to the limits changes `.adlc/config.json`. So it raises `trust-root-change`, or `gate-policy-change` with a
+  `humanGates` section.
+- A **loosening** is a limit above its built-in value that the diff needs to stay at its level. At each `done`, the
+  core checks the diff from the run base. When a loosening applies, `signals.json` records it in `levelRule`, with the
+  current level. The level line then shows it, such as ``light (repo rule: `levels.limits.light.lines: 100`)``: in a
+  notice when it starts to apply, in the run report and in the pull request description. A floor that sets the level
+  takes the place of a loosening in the level line.
+- The `light` line limit counts only for a `light` run. A `wide-change` limit counts at any level, because it removes
+  the `spec-diff` reviewer.
+- The gate applies the limits of its trusted base when it recomputes `wide-change` and the `light` limit.
+- The vectors whose ids start with `steps.limit-` in `conformance/vectors/signals/steps.jsonl`, and with
+  `signals.wide.limits-` and `signals.config.levels-limit-` in `conformance/vectors/signals/rules.jsonl`, pin these
+  rules.
+
 #### `wide-change`
 
 The core and the gate raise `wide-change` from the diff when it has any of these:
@@ -2253,7 +2287,8 @@ The core and the gate raise `wide-change` from the diff when it has any of these
 - more than 3 counted modules.
 
 The signal adds the `spec-diff` reviewer and makes the level at least `full`. `signals.wide-change` in the repository
-config can lower each of these limits, never raise it (§12).
+config can lower each of these limits, never raise it (§12). `signals.levels.limits` of the run base can raise them
+within fixed bounds ("Level limits" above).
 
 A diff with more than 2,000 counted lines or more than 40 counted files also raises the separate `wide-change-deep`
 signal, alongside `wide-change`. It adds `premortem` and makes size `deep`.
@@ -4957,7 +4992,7 @@ The pinning tests are `any_change_to_a_source_a_test_or_the_command_runs_the_bas
 | `killed` | Tests fail, and either report a test failure or the pack's `syntaxCheck` passes |
 | `survived` | Tests pass |
 | `invalid` | The mutated source does not parse |
-| `unviable` | Tests fail without a reported test failure, and `syntaxCheck` fails |
+| `unviable` | Tests fail without a reported test failure, and `syntaxCheck` fails or the tests report a load failure |
 | `timeout` | The tests did not finish within the limit |
 
 A reported test failure proves that the mutant compiled. The core accepts:
@@ -4965,7 +5000,18 @@ A reported test failure proves that the mutant compiled. The core accepts:
 - libtest's failed-test count above zero,
 - Node's TAP or spec assertion diagnostic within a failing test record,
 - a complete vitest report,
-- a complete Jest report.
+- a complete Jest report,
+- a pytest summary line with a failed count above zero.
+
+A pytest summary line is the last non-empty line of the output, such as `==== 1 failed, 2 passed in 0.12s ====` or
+`1 failed in 0.02s`. Each part is a count and an outcome word of pytest (`failed`, `passed`, `skipped`, `deselected`,
+`xfailed`, `xpassed`, `error`, `errors`, `warning`, `warnings` or `rerun`), and the line ends with the time of the run.
+Another word, or a line after it, makes the output no pytest report. A failed test beside a setup error still counts.
+
+A **load failure** is a pytest summary line that counts errors and no failed test. The tests did not run: a module did
+not import during the collection, or a fixture failed at setup. Such a run proves no kill. The core still runs
+`syntaxCheck`. When the check passes, the mutant is `unviable`, and its `syntaxCheck` records `pass`. A mutant whose
+source does not compile also stops the collection, and its check fails as usual.
 
 A complete vitest report meets all of these:
 
@@ -5019,7 +5065,9 @@ second copy of each failed test under `Summary of all failing tests` when many f
 such a report falls back to `syntaxCheck`.
 
 The [`kill-evidence` vectors](../conformance/vectors/mutator/kill-evidence.jsonl) pin these rules with real vitest
-3.2.4 and Jest 29.7 output and with forged variants.
+3.2.4, Jest 29.7 and pytest output and with forged variants. The
+[`import-failure-is-no-kill` vector](../conformance/vectors/mutator/python-test-repo.jsonl) pins the load failure on
+the Python test repository.
 
 A TAP `not ok` alone is not enough, because it can be a build or import failure. Mutation test runs keep the last 64 KiB
 of output for this. The core reads only the current command's captured output. Unknown or truncated reports fall back to
@@ -5032,7 +5080,7 @@ as `invalid` ones, have no `syntaxCheck` field.
 | `syntaxCheck.status` | Meaning |
 |---|---|
 | `not-run` | The tests passed or reported a test failure, so the core did not need the check |
-| `pass` | The tests failed without a reported test failure, and the check passed |
+| `pass` | The tests failed without a reported test failure, and the check passed. A load failure then makes the mutant `unviable` |
 | `fail` | The check failed or timed out |
 
 A `fail` also holds `syntaxCheck.reason`. It is the first non-empty output line of the check without colour codes, cut to
@@ -6347,6 +6395,13 @@ Packs are data. The TypeScript and Rust forms live in each pack's `pack.json`:
 - `mutation.styleOnly`, a boolean. `true` skips the pack's style-only mutants (see "Mutation: style-only mutants").
 - `mutation.parallel`, an object that allows workers. Its optional `shared` holds `dir`, `nextTo` and `ownDirs`, each
   a plain name or a list of plain names. See "Mutation: parallel workers".
+- `mutation.env`, a list of `{name, value}` entries. A name has uppercase letters, digits and `_`, and does not start
+  with a digit. A value is on one line. Each mutant test run gets the entries of every built-in pack, after the
+  assignments at the start of its command. Baseline runs and checks do not get them. The Python pack sets
+  `PYTHONDONTWRITEBYTECODE=1`, so that Python writes no bytecode of a mutant to `__pycache__`. Python checks a cached
+  file by the time and size of its source, and a mutant often has the size of the original. The test
+  `only_a_mutant_run_keeps_python_from_writing_bytecode` in
+  [`python_pack.rs`](../crates/adlc-packs/tests/it/python_pack.rs) pins this.
 
 The manifest loader refuses unknown or malformed keys. The mutation code holds no language-specific form.
 
@@ -6564,8 +6619,10 @@ The pinning tests are in [`style_only_tests.rs`](../crates/adlc-packs/src/mutati
 
 A changed line holds code when it holds a token inside a `@code` capture of the pack's `code` query (§11.1). Comments
 and other grammar extras never count. The Rust and TypeScript packs capture statements and tail expressions inside
-function bodies. The Ruby pack captures statements inside method and block bodies. So changes only to comments, blank
-lines, attributes, imports, declarations or signatures hold no code.
+function bodies. The Ruby pack captures statements inside method and block bodies. The Python pack captures statements
+inside function bodies, also methods and `async` functions. So changes only to comments, blank lines, attributes,
+imports, declarations or signatures hold no code. For Python, this includes module docstrings, module constants and class
+bodies.
 
 When changed code lines in mutated files give no mutant at all, mutation passes whether or not the run has a
 failing-test proof. The core asks no question and needs no waiver.
@@ -9464,6 +9521,10 @@ command follows:
 | `(.adlc/config.json staticChecks)` | The repository configuration |
 | `(pack default)` | The pack |
 
+A check whose markers are not at `HEAD` prints `static-check <pack>/<id>: not run: HEAD has no <markers>. Fix:
+configure the tool there, or set staticChecks <pack>/<id> in .adlc/config.json` (§11.1, "Checks that the repository
+configures"). The `pack-tools` line does not look for the program of such a check, and the dry run does not run it.
+
 - Doctor uses the resolution rule in §11.1, with `HEAD` in place of the run base.
 - When the package manager settings changed, the default line says so.
 - Doctor reads the script definition. It never runs the script without `--run-static-checks`.
@@ -10850,7 +10911,13 @@ sorted by id.
 ##### Review raises
 
 `stats` also counts how often review raises a `light` run (§5, "Run levels"). The count helps a repository tune its
-level rules (§12, "Repository `signals`").
+level rules (§12, "Repository `signals`"). Each mode reads its own source:
+
+| Mode | Reads | Counts |
+|---|---|---|
+| `stats` | The `review-level` lines in `log.jsonl` of each run folder in this clone | The runs of this clone |
+| `stats --records` | The `reviewLevel` of the newest committed run record of each run (§7.2, "Review level in the record") | The runs of every clone whose records reached the history |
+
 
 - When a check of `review` or `second-opinion` passes in a run whose level was `light`, the core writes a
   `review-level` line to `log.jsonl`: `{ts, event: "review-level", step, from: "light", to, raised}`. `to` is the level
@@ -10858,13 +10925,17 @@ level rules (§12, "Repository `signals`").
   the level") and the level grew.
 - A light run is a run with at least one such line. A raised run is a light run with a line whose `raised` is true. A
   run counts once. A line with another `from`, or without a boolean `raised`, counts as no line.
+- `stats --records` counts the same way from `reviewLevel`. A run whose newest record has no `reviewLevel`, such as a
+  record from an older core, counts as no run.
 - `stats` prints `review raises: <raised> of <light runs> light runs (<percent>%)`, with the percent rounded down.
   Without a light run, it prints `review raises: no light run has passed review`.
 - With at least 20 light runs, `stats` proposes a rule. It proposes `tighter` when review raised at least 1 in 5 of
   them, and `looser` when it raised none. The text names what to change. It changes no config.
-- `--json` adds `reviewRaises`: `{lightRuns, raised, proposal}`. `proposal` is `tighter`, `looser` or `null`.
+- `--json` adds `reviewRaises`: `{lightRuns, raised, proposal}`. `proposal` is `tighter`, `looser` or `null`. The
+  `stats --records` reply has the same key, and its text form has the same lines after the table.
 - The [stats vectors](../conformance/vectors/run-state/stats.jsonl) whose ids start with `stats.review-raises` pin the
-  count and the proposal.
+  count and the proposal from the logs. Those whose ids start with `stats.records-review-raises` pin them from the
+  records.
 
 Refusals exit 1:
 
@@ -10906,11 +10977,13 @@ Each row has these fields:
 | `tokensComplete` | False when an entry has an unknown count |
 | `costUsd`, `costComplete` | The sum of the known costs, and whether every cost is known |
 
-- The reply is `ok`, `by`, `records` (the runs that have a record), `runs` (the runs with `stats`), `rows` and
-  `totals`.
+- The reply is `ok`, `by`, `records` (the runs that have a record), `runs` (the runs with `stats`), `rows`,
+  `totals` and `reviewRaises` (see "Review raises"). `reviewRaises` reads the newest record of each run, with or
+  without `stats`.
 - The text form is a table with the columns `runs`, `rounds`, `wall`, `owner_wait`, `core`, `refused`, `tokens_in`,
-  `tokens_out` and `cost_usd`. A `+` marks a sum that has an unknown part. The last line gives `runs` and `records`.
-  Without a record that holds `stats`, it prints `no record has stats`.
+  `tokens_out` and `cost_usd`. A `+` marks a sum that has an unknown part. The review raises lines come next, and the
+  last line gives `runs` and `records`. Without a record that holds `stats`, it prints `no record has stats` and the
+  review raises lines.
 
 `totals` sums the parts of the sections beside `steps` (§7.2, "Run stats") over the same runs. `--by` does not change
 it. A part that no section holds has `runs: 0`.
@@ -14646,7 +14719,7 @@ words (§7.1):
 #### The run record
 
 The **run record** is `.adlc/changes/<run>/run-record.json`. It holds what a clone without the run folder needs to
-know about a run. Only the core writes it, from run state and the run folder. It has five parts:
+know about a run. Only the core writes it, from run state and the run folder. It has six parts:
 
 | Key | Holds |
 |---|---|
@@ -14655,6 +14728,7 @@ know about a run. Only the core writes it, from run state and the run folder. It
 | `relatedTests` | The related-test plans that the run's checks ran (§11.1, "Related test selection"), and the step-tests records of the later steps that reused a plan (§11.1, "One selection per tree") |
 | `runFiles` | The run files that a record commit folded in |
 | `stats` | The run's measurements, once the run has finished |
+| `reviewLevel` | The level of a `light` run after its review checks, for `stats --records` |
 
 - `questions.json` stays the planner's list of questions until plan approval. The record keeps a copy once a
   record commit folds it (see "Folded run files").
@@ -14663,7 +14737,8 @@ know about a run. Only the core writes it, from run state and the run folder. It
 The record is a JSON object `{"schema":"adlc.run-record/1","run":"<run>","decisions":[…]}`, with `followUps` when
 the run has findings that it does not fix (see "Follow-ups in the record"), `relatedTests` when a check ran a
 related-test plan (see "Related tests in the record"), `runFiles` once a record commit folds run
-files (see "Folded run files"), and `stats` once the run has finished (see "Run stats"). It has one entry for each recorded answer,
+files (see "Folded run files"), `stats` once the run has finished (see "Run stats"), and `reviewLevel` once a review
+check passed while the run was `light` (see "Review level in the record"). It has one entry for each recorded answer,
 in the order the core recorded them. A replaced away answer keeps both entries. A move onto a newer base comes before the first
 answer recorded after it, and so does an owner re-pin of the routes. A stopped run ends with one stop entry. A
 resumption adds the stop that it ended and a `resume` entry, before the first answer recorded after it. Each entry
@@ -14728,6 +14803,20 @@ Related tests in the record:
   `run-record.related-tests-keep-each-check-in-position-order` and `run-record.empty-related-tests-are-omitted` pin
   the order and the absence. `run_record_vectors_pass` in
   [`run_record_vectors.rs`](../crates/adlc-core/tests/it/run_record_vectors.rs) runs them.
+
+Review level in the record:
+
+- When a check of `review` or `second-opinion` passes while the run is `light`, the core keeps
+  `reviewLevel: {from: "light", to, raised}` in run state. It writes it from the same point as the `review-level` log
+  line (§7.1, "Review raises"). `to` is the level after the latest such check.
+- `raised` is true when a review check raised the run, and it stays true. A run that review raised is no longer
+  `light`, so a later check does not change the key.
+- The record holds `reviewLevel` as run state keeps it. The key is absent for a run that was not `light` at a review
+  check. It is an optional key of version 2, as `stats` is. An older reader skips it, and a record without it still
+  parses.
+- `reviewLevel` is not an entry. A run with only `reviewLevel` gets no record.
+- The [run-record vectors](../conformance/vectors/run-state/run-record.jsonl) whose ids start with
+  `run-record.review-level` pin the key and its place.
 
 Folded run files:
 
@@ -16093,8 +16182,13 @@ While `waitingFor` is `owner`, the packet has no planner `dispatch`. The agent s
   has the title `P3–P4 · Tests + code`.
 - ` (try N)` follows from the second counted try of the step. ` (round N)` follows in a feedback round, where the first
   pass counts as round 1. Both read ` (r2, try 2)`.
+- A harness judge and the after-done roles (`approver`, `eval-owner`) have a title key, which names what they judge.
+  One `start` or `done` can dispatch the same key again with a new packet, such as the relation judge after the base
+  moves. The repeat gets ` (try N)` from its second dispatch. The core counts the earlier dispatches of the key among
+  the judge replies that the call carries, so the first dispatch of each call chain has no mark.
 - A step or role without an action keeps `<step> · <role>`, with the reviewer ID as the role.
-- A title fits 36 characters. The core shortens the action with `…`, never the phase or the marks.
+- A title fits 36 characters. The core shortens the action with `…`, never the marks. When the full phase leaves the
+  action and the marks too little room, the phase shows only its number, such as `P1 · Check branch commits (try 2)`.
 - A missing description does not refuse the call.
 
 The core maps names from the adapter's `harness` report (§8). The agent never guesses a provider prefix or an agent
@@ -27170,6 +27264,34 @@ The pinning tests are `review_fix_reruns_the_checks_on_the_final_head` in
 - Repository `.adlc/config.json` `staticChecks` maps `pack/check-id` to replacement commands. The core refuses
   unknown keys. The run reads this config at the run base (§6, "The run's config").
 - A repository adds checks of its own with `repositoryChecks`. See "Repository checks".
+- A command check may set `configuredBy`. See "Checks that the repository configures".
+
+#### Checks that the repository configures
+
+Some tools are not in every project of a language, and their default rules would refuse code that never used them. A
+command check marks such a tool with `configuredBy`: a nonempty list of markers. The shipped command runs only when one
+marker is at the repository root at the run base.
+
+| Marker field | Meaning |
+| --- | --- |
+| `file` | Required. A file name at the repository root, with no `/`. Without `table`, the file is the marker. |
+| `table` | Optional. A TOML table or INI section, such as `tool.ruff`, as dotted plain names. A subtable, such as `[tool.ruff.lint]`, also counts. An array table (`[[…]]`) does not. |
+| `key` | Optional; needs `table`. The table itself must set this key, with `=` or `:`. A subtable does not count. |
+
+- The core reads the markers at the run base, as it reads `.adlc/config.json` (§6, "The run's config"). So a change
+  cannot turn a check on or off for its own run. A base that the core cannot read counts as configured, and the
+  check runs.
+- A `.adlc/config.json` `staticChecks` override always runs. It is configuration of its own.
+- A check without a marker runs nowhere: not at `test-first`, not beside build's tests, not at `static-checks` and
+  not in mutation. The instruction sentence of "Package scripts" names it: `<pack>/<id> does not run (the run base has
+  no <markers>; set staticChecks <pack>/<id> in .adlc/config.json to run it)`.
+- A lint check cannot set `configuredBy`.
+- The Python pack sets `configuredBy` on all three of its checks: Ruff format, Ruff check and mypy.
+
+The test `python_static_checks_run_only_when_the_run_base_configures_their_tool` in
+[`python_step.rs`](../crates/adlc-packs/tests/support/python_step.rs) pins these rules on the Python workspace.
+`configured_by_names_root_files_tables_and_keys_of_a_command_check` in
+[`manifest.rs`](../crates/adlc-packs/tests/it/manifest.rs) pins the markers that the loader takes.
 
 #### Repository checks
 
@@ -27368,7 +27490,8 @@ The first root lockfile **at the run's base**, in this order, picks the manager:
 | None of these | npm |
 
 On `test-first`, `build` and `static-checks`, the core appends one sentence to the packet's `instruction`. The
-sentence names each selected script, config override or script fallback, with its reason.
+sentence names each selected script, config override or script fallback, with its reason. It also names each check
+that does not run because its tool has no marker at the run base (see "Checks that the repository configures").
 
 - The sentence covers only checks from built-in packs that own a changed file that still exists.
 - When every such check uses its default without a script fallback, the core leaves the instruction unchanged.
@@ -28333,10 +28456,18 @@ without the overlay of a measurement, and on the head tree. Each run writes the 
 ```
 
 - The file holds the keys `schema` and `items`, and no other. At most 4 MiB and 20000 items.
-- An item holds `id`, `path` and `digest`, and no other key. The `id` is 1 to 128 characters, with no space, no control
+- An item holds `id`, `path` and `digest`, and no other key. The `id` is 1 to 512 characters, with no space, no control
   character, no backtick and no `|`, and it is unique. The `path` is 1 to 512 characters. The `digest` is `sha256:` and
   64 lower-case hex digits. The repository chooses the ids: an item is a scenario, a metric of a scenario in a batch, or
   anything else whose silent change would weaken the proof.
+- An item that breaks a rule of the item above is **invalid**. The comparison skips it. A record **names** an invalid
+  item when the record's `target` is the item's `id`, or the record's `path` is the item's `path`.
+  - When a record names it, the check refuses, as for a file that breaks the rules. The refusal names the command, the
+    side and the rule.
+  - When no record names it, the check goes on. When `build` or `static-checks` then passes, the `notice` of its `done`
+    reply has a warning for each such item, at most 8. The warning names the side, the item's place in the file, its
+    `id` (at most 160 characters of it) and the rule.
+  - A rule of the file, such as the schema, the limits or a repeated `id`, still refuses the whole file.
 - An item **differs** when it is on one side only, or its path or digest differs.
 - Every item that differs is covered: a record has its `id` as `target`, or its `path` as the item's path. Else the run
   is refused with the item and the fix.
@@ -28354,8 +28485,8 @@ not checked. A record with another action is not checked.
 
 The core runs the command with its own environment and the two variables above, and a time limit of 600 seconds for each
 side. The command must not change a tracked file. A command that does not start, fails, times out, changes a tracked
-file or writes a file that breaks these rules refuses the check. The refusal names the command and the side. The
-harness that runs the command and the measurement should be a trust root (`signals.trust-root-change.paths`), so that a
+file or writes a file that breaks the rules of the file refuses the check. The refusal names the command and the side.
+The harness that runs the command and the measurement should be a trust root (`signals.trust-root-change.paths`), so that a
 change to it needs a plan approval and a second opinion.
 
 **When it runs.** The reconciliation runs at `build` when `done` is called and the checks of the step pass. A build after
@@ -29151,6 +29282,18 @@ refuses these without changing them:
   that the core starts no service, database or container for the tests. `init` and `doctor` install nothing.
 - The test `a_ruby_or_python_manifest_names_a_test_command_only_when_it_shows_the_runner` in
   [`init.rs`](../crates/adlc-core/tests/it/init.rs) pins the Ruby and Python rules.
+- For the Python pack, `init` also looks at the static checks of the pack (§11.1, "Checks that the repository
+  configures"). It reads the markers in the working tree. When `.adlc/config.json` already has `staticChecks`, it
+  prints `static checks: kept` and adds nothing. Otherwise:
+  - For each check without a marker, it prints a `static checks: note:` line that names the files that turn the
+    check on.
+  - When the root lock file names an environment manager, as in the table above, it adds a `staticChecks` entry for
+    each check with a marker: the manager's prefix, such as `uv run --locked`, and the pack's command. It prints
+    `static checks: added (<keys>, through `<prefix>`)` and a note that says what the prefix does.
+  - Without such a lock file, it adds nothing, and a note says that the checks run the tools from PATH.
+
+  The test `a_python_project_gets_the_static_checks_that_its_files_configure` in
+  [`init.rs`](../crates/adlc-core/tests/it/init.rs) pins these rules.
 - When the package `test` script is one plain Vitest or Jest call, the package suggestion is the direct runner
   (`npx vitest run` or `npx jest`). Mutation selects related tests only for a direct runner.
 - `init` also scans the folders below the root that hold a package file (the scan of §11.1, Tool setup). A package
@@ -29390,6 +29533,10 @@ level floors (§5, "Level floors"):
 
 - `floors` is a list of at most 50 objects. Each holds only `paths`, a nonempty list of path globs, and `level`:
   `light`, `full` or `deep`. A glob cannot hold a backtick.
+- `limits` sets the level limits (§5, "Level limits"), such as
+  `"limits": {"light": {"lines": 100}, "wide-change": {"lines": 800, "files": 30, "modules": 4}}`. `light` holds only
+  `lines`. `wide-change` holds only `lines`, `files` and `modules`. Each key is optional. Each value is an integer from 1
+  to its bound: 150 for `light.lines`, 1000 for `wide-change.lines`, 30 for `files` and 5 for `modules`.
 - Only the config of the run base applies. The working config is still checked: other keys and values refuse
   `config`.
 
@@ -30205,6 +30352,10 @@ The actions of child session titles (§7.2, "Packet field: `dispatch`"):
 | Any step | a reviewer | The reviewer ID as words, such as `Correctness`, in phase `P5 Review` |
 | Any step | `judge` | `Pick checks`. The judge at `start` takes the phase of `plan`. |
 | `build`, `static-checks` | `judge` that picks related tests | `Pick tests` |
+| `start` | `judge` of whether the request is about the branch's existing commits | `Check branch commits`, in phase `P1 Plan` |
+| Any step | `judge` of whether a reviewer needs an architecture tour | `Decide tour` |
+| `pull-request` | `judge` that shortens review findings for the footer | `Shorten findings` |
+| `measure` | `judge` that picks the changed files a practice measurement needs | `Pick files` |
 | Any step | `approver` | `Approve for you` |
 | Any step | `eval-owner` | `Eval answer` |
 

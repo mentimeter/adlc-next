@@ -388,7 +388,7 @@ pub fn bounded_diff(
 ) -> bool {
     let counts = crate::wide_counts(diff, rules, is_test, manifests);
     counts.modules == Some(1)
-        && counts.lines <= BOUNDED_MAX_LINES
+        && counts.lines <= rules.light_lines()
         && crate::wide_signals(diff, rules, is_test, manifests).is_empty()
 }
 

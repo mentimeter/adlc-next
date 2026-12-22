@@ -68,10 +68,29 @@ pub struct Item {
     pub digest: String,
 }
 
-/// What an inventory command listed, sorted by id.
+/// The most characters of an item's `id` and of its `path`.
+pub const MAX_ID_CHARS: usize = 512;
+pub const MAX_PATH_CHARS: usize = 512;
+
+/// An item that breaks the item rules. The comparison skips it. It stops the check only when a
+/// record names it (see [`invalid_items`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Invalid {
+    /// The item's place in the file, from 1.
+    pub number: usize,
+    /// The `id` and the `path` as the file has them, when they are strings.
+    pub id: Option<String>,
+    pub path: Option<String>,
+    /// The rule that the item breaks, such as `Item 3 needs an `id` of 1 to 512 characters`.
+    pub reason: String,
+}
+
+/// What an inventory command listed: the valid items sorted by id, and the invalid items in
+/// file order.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Inventory {
     pub items: Vec<Item>,
+    pub invalid: Vec<Invalid>,
 }
 
 fn word_valid(text: &str, most: usize) -> bool {
@@ -91,8 +110,49 @@ fn digest_valid(digest: &str) -> bool {
     })
 }
 
+/// One item of an inventory file, or the rule that it breaks.
+fn parse_item(number: usize, entry: &Value) -> Result<Item, String> {
+    let at = format!("Item {number}");
+    let entry = entry
+        .as_object()
+        .ok_or_else(|| format!("{at} must be an object"))?;
+    if let Some(key) = entry
+        .keys()
+        .find(|key| !["id", "path", "digest"].contains(&key.as_str()))
+    {
+        return Err(format!("{at} has the unknown key `{key}`"));
+    }
+    let field = |key: &str| entry.get(key).and_then(Value::as_str);
+    let id = field("id")
+        .filter(|id| word_valid(id, MAX_ID_CHARS))
+        .ok_or_else(|| {
+            format!(
+                "{at} needs an `id` of 1 to {MAX_ID_CHARS} characters, with no space, no control character, no backtick and no `|`"
+            )
+        })?;
+    let path = field("path")
+        .filter(|path| {
+            (1..=MAX_PATH_CHARS).contains(&path.chars().count())
+                && !path.chars().any(char::is_control)
+        })
+        .ok_or_else(|| {
+            format!("{at} (`{id}`) needs a `path` of 1 to {MAX_PATH_CHARS} characters")
+        })?;
+    let digest = field("digest")
+        .filter(|digest| digest_valid(digest))
+        .ok_or_else(|| {
+            format!("{at} (`{id}`) needs a `digest` of `sha256:` and 64 lower-case hex digits")
+        })?;
+    Ok(Item {
+        id: id.to_owned(),
+        path: path.to_owned(),
+        digest: digest.to_owned(),
+    })
+}
+
 impl Inventory {
-    /// Read the file that an inventory command wrote.
+    /// Read the file that an inventory command wrote. A file that breaks a file rule is an
+    /// error. An item that breaks an item rule goes to [`Inventory::invalid`].
     pub fn parse(bytes: &[u8]) -> Result<Self, String> {
         let text = std::str::from_utf8(bytes).map_err(|_| "The file is not UTF-8 text")?;
         let value: Value = serde_json::from_str(text)
@@ -118,48 +178,29 @@ impl Inventory {
             ));
         }
         let mut items: Vec<Item> = Vec::with_capacity(list.len());
+        let mut invalid = Vec::new();
         for (index, entry) in list.iter().enumerate() {
-            let at = format!("Item {}", index + 1);
-            let entry = entry
-                .as_object()
-                .ok_or_else(|| format!("{at} must be an object"))?;
-            if let Some(key) = entry
-                .keys()
-                .find(|key| !["id", "path", "digest"].contains(&key.as_str()))
-            {
-                return Err(format!("{at} has the unknown key `{key}`"));
+            match parse_item(index + 1, entry) {
+                Ok(item) => {
+                    if items.iter().any(|done| done.id == item.id) {
+                        return Err(format!("The id `{}` appears more than once", item.id));
+                    }
+                    items.push(item);
+                }
+                Err(reason) => {
+                    let text =
+                        |key: &str| entry.get(key).and_then(Value::as_str).map(str::to_owned);
+                    invalid.push(Invalid {
+                        number: index + 1,
+                        id: text("id"),
+                        path: text("path"),
+                        reason,
+                    });
+                }
             }
-            let field = |key: &str| entry.get(key).and_then(Value::as_str);
-            let id = field("id")
-                .filter(|id| word_valid(id, 128))
-                .ok_or_else(|| {
-                    format!(
-                        "{at} needs an `id` of 1 to 128 characters, with no space, no control character, no backtick and no `|`"
-                    )
-                })?;
-            let path = field("path")
-                .filter(|path| {
-                    (1..=512).contains(&path.chars().count()) && !path.chars().any(char::is_control)
-                })
-                .ok_or_else(|| format!("{at} (`{id}`) needs a `path` of 1 to 512 characters"))?;
-            let digest = field("digest")
-                .filter(|digest| digest_valid(digest))
-                .ok_or_else(|| {
-                    format!(
-                        "{at} (`{id}`) needs a `digest` of `sha256:` and 64 lower-case hex digits"
-                    )
-                })?;
-            if items.iter().any(|item| item.id == id) {
-                return Err(format!("The id `{id}` appears more than once"));
-            }
-            items.push(Item {
-                id: id.to_owned(),
-                path: path.to_owned(),
-                digest: digest.to_owned(),
-            });
         }
         items.sort_by(|a, b| a.id.cmp(&b.id));
-        Ok(Self { items })
+        Ok(Self { items, invalid })
     }
 
     fn get(&self, id: &str) -> Option<&Item> {
@@ -336,6 +377,78 @@ fn inventory_problems(records: &[Record], base: &Inventory, head: &Inventory) ->
     problems
 }
 
+/// An invalid inventory item of one side, and whether an approved record names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Flagged<'a> {
+    /// `base` or `head`.
+    pub side: &'static str,
+    pub item: &'a Invalid,
+    pub named: bool,
+}
+
+/// The invalid items of both sides, base first. A record names an item when its `target` is
+/// the item's `id`, or its `path` is the item's `path`. A named item stops the check with
+/// [`named_fault`]. Any other gives a [`warning`] and does not stop it.
+pub fn invalid_items<'a>(
+    records: &[Record],
+    base: &'a Inventory,
+    head: &'a Inventory,
+) -> Vec<Flagged<'a>> {
+    [("base", base), ("head", head)]
+        .into_iter()
+        .flat_map(|(side, inventory)| {
+            inventory.invalid.iter().map(move |item| Flagged {
+                side,
+                item,
+                named: records.iter().any(|record| {
+                    item.id.as_deref() == Some(record.target.as_str())
+                        || (item.path.is_some() && item.path == record.path)
+                }),
+            })
+        })
+        .collect()
+}
+
+/// The refusal for an invalid item that a record names: the error of an invalid inventory file.
+pub fn named_fault(command_line: &str, flagged: &Flagged<'_>) -> PackError {
+    inventory_fault(
+        command_line,
+        &format!(
+            "wrote no valid inventory on the {} side: {}",
+            flagged.side, flagged.item.reason
+        ),
+    )
+}
+
+/// The warning for an invalid item that no record names. It names the side and the item.
+pub fn warning(flagged: &Flagged<'_>) -> String {
+    const MOST_CHARS: usize = 160;
+    let item = &flagged.item;
+    let name = match &item.id {
+        Some(id) => {
+            let shown: String = id.chars().take(MOST_CHARS).collect();
+            let cut = if id.chars().count() > MOST_CHARS {
+                "…"
+            } else {
+                ""
+            };
+            format!("`{}{cut}` (item {})", shown.escape_debug(), item.number)
+        }
+        None => format!("number {}", item.number),
+    };
+    format!(
+        "The {} inventory item {name} is not valid, and no approved record names it, so the check skips it: {}.",
+        flagged.side, item.reason
+    )
+}
+
+fn inventory_fault(command_line: &str, what: &str) -> PackError {
+    PackError::new(
+        format!("The inventory command `{command_line}` {what}."),
+        "Fix the command, or the proof files that it reads, then call done again. The command comes from the pack; ask the owner when the pack is at fault.",
+    )
+}
+
 /// The files that differ between `base` and `head`, deletions included, sorted by path.
 pub fn changed_files(top: &Path, base: &str, head: &str) -> Result<Vec<Changed>, PackError> {
     let out = changes::git(
@@ -390,12 +503,7 @@ pub fn run_inventory(
     command_line: &str,
     pack_dir: &str,
 ) -> Result<(Inventory, Inventory), PackError> {
-    let fault = |what: String| {
-        PackError::new(
-            format!("The inventory command `{command_line}` {what}."),
-            "Fix the command, or the proof files that it reads, then call done again. The command comes from the pack; ask the owner when the pack is at fault.",
-        )
-    };
+    let fault = |what: String| inventory_fault(command_line, &what);
     let base = resolve_commit(top, base)?;
     let head = resolve_commit(top, "HEAD")?;
     let export = BaseExport::new(top, &base, &head, &[]).map_err(|error| {

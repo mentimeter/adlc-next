@@ -3,10 +3,12 @@
 //!
 //! It reads each committed `.adlc/changes/<run>/run-record.json` with a `stats` section,
 //! sums the numbers by step, model, month or core version, and writes nothing. A run counts once, from the
-//! newest record that has a section. It does not read run folders.
+//! newest record that has a section. It also counts how often review raised a `light` run,
+//! from the `reviewLevel` of each run's newest record. It does not read run folders.
 
 use crate::refusal::Refusal;
 use crate::run_stats::read;
+use crate::stats::{ReviewRaises, render_review_raises};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -161,8 +163,16 @@ struct Found {
     stats: Value,
 }
 
+/// What the committed records hold: the newest record with a `stats` section of each run, the
+/// number of runs with a record, and the `reviewLevel` part of the newest record of each run.
+struct Read {
+    found: Vec<Found>,
+    runs: usize,
+    newest: BTreeMap<String, Value>,
+}
+
 /// The newest committed record with a `stats` section of each run, in the history of every ref.
-fn read_records(top: &Path) -> Result<(Vec<Found>, usize), Refusal> {
+fn read_records(top: &Path) -> Result<Read, Refusal> {
     let listing = crate::git::git_read(
         top,
         &[
@@ -184,6 +194,7 @@ fn read_records(top: &Path) -> Result<(Vec<Found>, usize), Refusal> {
     let mut seen = BTreeSet::new();
     let mut with_stats = BTreeSet::new();
     let mut found = Vec::new();
+    let mut newest = BTreeMap::new();
     let mut read = 0;
     for line in listing.lines() {
         if let Some(date) = line.strip_prefix('\u{1}') {
@@ -219,6 +230,12 @@ fn read_records(top: &Path) -> Result<(Vec<Found>, usize), Refusal> {
             continue;
         };
         let run = record["run"].as_str().unwrap_or(folder).to_owned();
+        if !seen.contains(&run) {
+            newest.insert(
+                run.clone(),
+                json!({"reviewLevel": record["reviewLevel"].take()}),
+            );
+        }
         seen.insert(run.clone());
         if with_stats.contains(&run) {
             continue;
@@ -233,7 +250,33 @@ fn read_records(top: &Path) -> Result<(Vec<Found>, usize), Refusal> {
             });
         }
     }
-    Ok((found, seen.len()))
+    Ok(Read {
+        found,
+        runs: seen.len(),
+        newest,
+    })
+}
+
+/// How often review raised a `light` run, from the `reviewLevel` of the newest record of each
+/// run. A record without `reviewLevel`, or with one from another level or without a boolean
+/// `raised`, counts as no run (§7.1, "Review raises").
+pub fn review_raises<'a>(records: impl IntoIterator<Item = &'a Value>) -> ReviewRaises {
+    let mut out = ReviewRaises {
+        light_runs: 0,
+        raised: 0,
+    };
+    for record in records {
+        let level = &record["reviewLevel"];
+        if level["from"] != "light" {
+            continue;
+        }
+        let Some(raised) = level["raised"].as_bool() else {
+            continue;
+        };
+        out.light_runs += 1;
+        out.raised += u64::from(raised);
+    }
+    out
 }
 
 /// The sort position of a step id: the built-in order first, then the rest by id.
@@ -454,7 +497,11 @@ fn version_order(a: &str, b: &str) -> std::cmp::Ordering {
 /// The `stats --records` reply for the clone at `cwd`.
 pub fn records(cwd: &Path, by: By) -> Result<Value, Refusal> {
     let repo = crate::git::discover(cwd)?;
-    let (found, records) = read_records(&repo.top)?;
+    let Read {
+        found,
+        runs: records,
+        newest,
+    } = read_records(&repo.top)?;
     let mut rows: BTreeMap<String, Row> = BTreeMap::new();
     for record in &found {
         for step in record.stats["steps"].as_array().into_iter().flatten() {
@@ -506,6 +553,7 @@ pub fn records(cwd: &Path, by: By) -> Result<Value, Refusal> {
         "runs": found.len(),
         "rows": keys.iter().map(|key| rows[*key].to_json(key)).collect::<Vec<_>>(),
         "totals": totals(found.iter().map(|record| &record.stats)),
+        "reviewRaises": review_raises(newest.values()).to_json(),
     }))
 }
 
@@ -513,7 +561,9 @@ pub fn records(cwd: &Path, by: By) -> Result<Value, Refusal> {
 pub fn render(reply: &Value) -> String {
     let rows = reply["rows"].as_array().cloned().unwrap_or_default();
     if rows.is_empty() {
-        return "no record has stats\n".to_owned();
+        let mut out = "no record has stats\n".to_owned();
+        render_review_raises(&reply["reviewRaises"], &mut out);
+        return out;
     }
     let by = reply["by"].as_str().unwrap_or("step");
     let mut table = vec![[
@@ -603,6 +653,7 @@ pub fn render(reply: &Value) -> String {
     if partial || totals_partial {
         out.push_str("+ Some values are unknown. The number is a lower bound.\n");
     }
+    render_review_raises(&reply["reviewRaises"], &mut out);
     out.push_str(&format!(
         "{} runs with stats, of {} runs with a record.\n",
         reply["runs"], reply["records"]

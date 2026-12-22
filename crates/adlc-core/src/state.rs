@@ -734,6 +734,15 @@ pub struct RunState {
     /// The core takes them once, when the run first finishes (contract 7.2, "Run stats").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stats: Option<Value>,
+    /// The level of a `light` run after its review checks, as the run record keeps it in
+    /// `reviewLevel`: `from`, `to` and whether a review raised it (contract 7.2, "Review
+    /// level in the record"). Absent for a run that was not `light` at a review check.
+    #[serde(
+        default,
+        rename = "reviewLevel",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub review_level: Option<Value>,
     /// The run files that a finish folded into the run record, by file name, as the
     /// record keeps them in `runFiles` (contract 7.2, "Folded run files").
     #[serde(
@@ -809,6 +818,10 @@ pub struct RunState {
     pub(crate) observed_size_reviewers: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) observed_size_signals: Vec<String>,
+    /// The level line of the repository limit that kept the level at the last size
+    /// observation, such as ``light (repo rule: `levels.limits.light.lines: 100`)``.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) observed_level_rule: Option<String>,
     /// The signal engine's original diff boundaries, independent of signals.json.
     #[serde(default)]
     pub signal_base: Option<SignalBase>,
@@ -2355,6 +2368,7 @@ pub(crate) mod tests {
             follow_ups: Vec::new(),
             related_tests: BTreeMap::new(),
             stats: None,
+            review_level: None,
             team_review_skip: None,
             rebases: Vec::new(),
             base_move: None,
@@ -2375,6 +2389,7 @@ pub(crate) mod tests {
             observed_size_steps: Vec::new(),
             observed_size_reviewers: Vec::new(),
             observed_size_signals: Vec::new(),
+            observed_level_rule: None,
             signal_base: None,
             minimal_head: None,
             minimal_head_advanced: false,
@@ -2809,6 +2824,39 @@ pub(crate) mod tests {
                     "⬆️ **This run now needs more checks: light → deep.** A person approves the plan once.\n  - **Adds:** plan approval, a premortem, a second opinion\n  - **Why?:** {why}"
                 )])
             );
+        }
+
+        // A repository limit that keeps the level shows once, and again only when it changes
+        // (contract §5, "Level limits"). A limit rule never reads as a raise.
+        let mut state = sample();
+        state.observed_size = Some("light".into());
+        state.observed_size_steps = vec!["plan".into(), "review".into()];
+        state.observed_size_reviewers = vec!["security".into()];
+        for (glob, notices) in [
+            (
+                Some("levels.limits.light.lines: 100"),
+                json!([
+                    "🚦 **This run is light (repo rule: `levels.limits.light.lines: 100`).** The repository set a looser level limit, so the run does not need more checks. The gate reads the same rule."
+                ]),
+            ),
+            (Some("levels.limits.light.lines: 100"), Value::Null),
+            (None, Value::Null),
+            (
+                Some("levels.limits.wide-change.files: 30"),
+                json!([
+                    "🚦 **This run is light (repo rule: `levels.limits.wide-change.files: 30`).** The repository set a looser level limit, so the run does not need more checks. The gate reads the same rule."
+                ]),
+            ),
+        ] {
+            let level_rule =
+                glob.map(|glob| json!({"glob": glob, "level": "light", "kind": "limit"}));
+            let signals = json!({"base":null,"signals":[{"id":"behavior-change","from":"diff","reason":"A change."}],"steps":["plan","review"],"notRun":[],"reviewers":["security"],"size":"light","levelRule":level_rule});
+            std::fs::write(dir.join("signals.json"), signals.to_string()).unwrap();
+            let mut reply = json!({});
+            crate::engine::size_notice::update(&common, &dir, &mut state, &mut reply, true)
+                .unwrap();
+            assert_eq!(reply["sizeNotices"], notices, "{glob:?}");
+            state.pending_sizes.clear();
         }
 
         // Every possible increase uses the same approval wording, with both approval states.
