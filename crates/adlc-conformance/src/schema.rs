@@ -4562,6 +4562,9 @@ pub const SPECS: &[Spec] = &[
                         opt("basePaths", Ty::StrList),
                         opt("config", Ty::Obj),
                         opt("baseConfig", Ty::Obj),
+                        // The organisation policy that the base config names, for its
+                        // `signals.levels.cap` (§12, "Organisation cap").
+                        opt("policyConfig", Ty::Obj),
                     ],
                     "diffFacts",
                 )?;

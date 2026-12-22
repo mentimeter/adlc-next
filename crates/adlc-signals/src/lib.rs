@@ -315,6 +315,10 @@ pub struct RepoRules {
     /// The `signals.levels.ceilings` entries (contract §5, "Level ceilings"). A union keeps the
     /// ceilings of its first config only: the core and the gate read them from the run base.
     pub ceilings: Vec<LevelFloor>,
+    /// The `signals.levels.cap` of the organisation policy: the loosest limits that any
+    /// repository may use, and whether ceilings apply (contract §12, "Organisation cap"). A
+    /// union keeps the tighter value of each part and applies it to the limits and ceilings.
+    pub cap: LevelCap,
 }
 /// The most `signals.levels.floors` entries that a config may hold.
 const FLOORS_MAX: usize = 50;
@@ -334,18 +338,82 @@ pub struct LevelLimits {
     pub wide_files: Option<u64>,
     pub wide_modules: Option<u64>,
 }
-fn level_limits(value: Option<&serde_json::Value>) -> Result<LevelLimits, ConfigError> {
-    let message = format!(
-        "Use only light (with lines) and wide-change (with lines, files and modules) in signals.levels.limits in .adlc/config.json. Each is an integer from 1 to its bound: light.lines {LIGHT_LINES_BOUND}, wide-change.lines {WIDE_LINES_BOUND}, files {WIDE_FILES_BOUND}, modules {WIDE_MODULES_BOUND}."
-    );
+/// The `signals.levels.cap` of an organisation policy (contract §12, "Organisation cap"). Each
+/// limit is the highest value that a repository's `signals.levels.limits` may take. A cap below
+/// the built-in limit allows no loosening, and it never tightens the built-in limit.
+/// `ceilings: false` turns every level ceiling off. A part that the cap does not set bounds
+/// nothing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LevelCap {
+    pub limits: LevelLimits,
+    pub ceilings: Option<bool>,
+}
+impl LevelCap {
+    /// The cap that allows no loosening: every limit at its built-in value, and no ceiling.
+    /// The core uses it when it cannot read the organisation policy, so it fails closed.
+    pub fn closed() -> Self {
+        Self {
+            limits: LevelLimits {
+                light_lines: Some(steps::BOUNDED_MAX_LINES),
+                wide_lines: Some(rules::wide::LINES),
+                wide_files: Some(rules::wide::FILES),
+                wide_modules: Some(rules::wide::MODULES),
+            },
+            ceilings: Some(false),
+        }
+    }
+    /// The tighter value of each part of two caps.
+    fn tighter(self, other: Self) -> Self {
+        let lower = |a: Option<u64>, b: Option<u64>| match (a, b) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        Self {
+            limits: LevelLimits {
+                light_lines: lower(self.limits.light_lines, other.limits.light_lines),
+                wide_lines: lower(self.limits.wide_lines, other.limits.wide_lines),
+                wide_files: lower(self.limits.wide_files, other.limits.wide_files),
+                wide_modules: lower(self.limits.wide_modules, other.limits.wide_modules),
+            },
+            ceilings: match (self.ceilings, other.ceilings) {
+                (Some(a), Some(b)) => Some(a && b),
+                (a, b) => a.or(b),
+            },
+        }
+    }
+}
+fn level_cap(value: Option<&serde_json::Value>) -> Result<LevelCap, ConfigError> {
     let invalid = || ConfigError {
-        message: message.clone(),
+        message: format!(
+            "Use only light (with lines), wide-change (with lines, files and modules) and ceilings (true or false) in signals.levels.cap of the organisation policy. Each limit is an integer from 1 to its bound: light.lines {LIGHT_LINES_BOUND}, wide-change.lines {WIDE_LINES_BOUND}, files {WIDE_FILES_BOUND}, modules {WIDE_MODULES_BOUND}."
+        ),
+    };
+    let Some(cap) = value.and_then(|value| value.get("signals")?.get("levels")?.get("cap")) else {
+        return Ok(LevelCap::default());
+    };
+    let mut cap = cap.as_object().ok_or_else(invalid)?.clone();
+    let ceilings = match cap.remove("ceilings") {
+        None => None,
+        Some(value) => Some(value.as_bool().ok_or_else(invalid)?),
+    };
+    let limits = limit_values(&cap).ok_or_else(invalid)?;
+    Ok(LevelCap { limits, ceilings })
+}
+fn level_limits(value: Option<&serde_json::Value>) -> Result<LevelLimits, ConfigError> {
+    let invalid = || ConfigError {
+        message: format!(
+            "Use only light (with lines) and wide-change (with lines, files and modules) in signals.levels.limits in .adlc/config.json. Each is an integer from 1 to its bound: light.lines {LIGHT_LINES_BOUND}, wide-change.lines {WIDE_LINES_BOUND}, files {WIDE_FILES_BOUND}, modules {WIDE_MODULES_BOUND}."
+        ),
     };
     let Some(limits) = value.and_then(|value| value.get("signals")?.get("levels")?.get("limits"))
     else {
         return Ok(LevelLimits::default());
     };
-    let limits = limits.as_object().ok_or_else(invalid)?;
+    limit_values(limits.as_object().ok_or_else(invalid)?).ok_or_else(invalid)
+}
+/// The `light` and `wide-change` values of a `limits` or `cap` object. `None` for an unknown
+/// key or a value outside 1 to its fixed bound.
+fn limit_values(limits: &serde_json::Map<String, serde_json::Value>) -> Option<LevelLimits> {
     let mut out = LevelLimits::default();
     for (group, values) in limits {
         let keys: &[(&str, u64)] = match group.as_str() {
@@ -355,19 +423,15 @@ fn level_limits(value: Option<&serde_json::Value>) -> Result<LevelLimits, Config
                 ("files", WIDE_FILES_BOUND),
                 ("modules", WIDE_MODULES_BOUND),
             ],
-            _ => return Err(invalid()),
+            _ => return None,
         };
-        let values = values.as_object().ok_or_else(invalid)?;
+        let values = values.as_object()?;
         for (key, value) in values {
             let bound = keys
                 .iter()
                 .find(|(name, _)| name == key)
-                .map(|(_, bound)| *bound)
-                .ok_or_else(invalid)?;
-            let n = value
-                .as_u64()
-                .filter(|n| (1..=bound).contains(n))
-                .ok_or_else(invalid)?;
+                .map(|(_, bound)| *bound)?;
+            let n = value.as_u64().filter(|n| (1..=bound).contains(n))?;
             match (group.as_str(), key.as_str()) {
                 ("light", _) => out.light_lines = Some(n),
                 (_, "lines") => out.wide_lines = Some(n),
@@ -376,7 +440,7 @@ fn level_limits(value: Option<&serde_json::Value>) -> Result<LevelLimits, Config
             }
         }
     }
-    Ok(out)
+    Some(out)
 }
 /// One `signals.levels.floors` or `signals.levels.ceilings` entry: the globs, and the least or
 /// the most level of a path that they match.
@@ -425,7 +489,7 @@ fn level_entries(
     allowed: &[&str],
 ) -> Result<Vec<LevelFloor>, ConfigError> {
     let message = format!(
-        "Use only floors, ceilings and limits in signals.levels in .adlc/config.json. Make {key} a list of at most 50 objects, each with only paths (a nonempty list of path globs without a backtick) and level ({}).",
+        "Use only floors, ceilings, limits and cap in signals.levels in .adlc/config.json. Make {key} a list of at most 50 objects, each with only paths (a nonempty list of path globs without a backtick) and level ({}).",
         allowed.join(", ")
     );
     let invalid = || ConfigError {
@@ -437,7 +501,7 @@ fn level_entries(
     let levels = levels.as_object().ok_or_else(invalid)?;
     if levels
         .keys()
-        .any(|key| !matches!(key.as_str(), "floors" | "ceilings" | "limits"))
+        .any(|key| !matches!(key.as_str(), "floors" | "ceilings" | "limits" | "cap"))
     {
         return Err(invalid());
     }
@@ -568,10 +632,11 @@ impl RepoRules {
             .and_then(|value| value.get("policy")?.as_str())
             .filter(|path| adlc_paths::config::relative_pattern(path).is_ok())
             .map(String::from);
-        Ok(Self {
+        let rules = Self {
             floors: level_entries(value.as_ref(), "floors", &["light", "full", "deep"])?,
             ceilings: level_entries(value.as_ref(), "ceilings", &["light"])?,
             limits: level_limits(value.as_ref())?,
+            cap: level_cap(value.as_ref())?,
             non_production: vec![adlc_paths::config::patterns_at(
                 text,
                 &["signals", "behavior-change", "nonProduction"],
@@ -602,7 +667,45 @@ impl RepoRules {
                 text,
                 &["signals", "trust-root-change", "paths"],
             )?,
-        })
+        };
+        let cap = rules.cap;
+        Ok(rules.capped(cap))
+    }
+    /// The rules with `cap` applied: each limit at most the cap's value, but never below its
+    /// built-in value, and no ceiling when the cap turns them off (contract §12, "Organisation
+    /// cap"). The cap only takes loosening away.
+    pub fn capped(mut self, cap: LevelCap) -> Self {
+        let clamp = |limit: Option<u64>, cap: Option<u64>, built_in: u64| match (limit, cap) {
+            (Some(limit), Some(cap)) => Some(limit.min(cap.max(built_in))),
+            (limit, _) => limit,
+        };
+        self.limits = LevelLimits {
+            light_lines: clamp(
+                self.limits.light_lines,
+                cap.limits.light_lines,
+                steps::BOUNDED_MAX_LINES,
+            ),
+            wide_lines: clamp(
+                self.limits.wide_lines,
+                cap.limits.wide_lines,
+                rules::wide::LINES,
+            ),
+            wide_files: clamp(
+                self.limits.wide_files,
+                cap.limits.wide_files,
+                rules::wide::FILES,
+            ),
+            wide_modules: clamp(
+                self.limits.wide_modules,
+                cap.limits.wide_modules,
+                rules::wide::MODULES,
+            ),
+        };
+        if cap.ceilings == Some(false) {
+            self.ceilings.clear();
+        }
+        self.cap = self.cap.tighter(cap);
+        self
     }
     /// The scope-scan cap that applies: the lowest configured value, or the built-in one.
     pub fn scope_files_cap(&self) -> u64 {
@@ -629,8 +732,8 @@ impl RepoRules {
         self.floors.extend(other.floors);
         // The limits and ceilings of `other` never apply: the first config of a union is the
         // run base's, and only its limits and ceilings count (contract §5, "Level limits" and
-        // "Level ceilings").
-        self
+        // "Level ceilings"). Its cap does: a cap only takes loosening away.
+        self.capped(other.cap)
     }
     /// The rules without the `signals.levels` limits. The gate reads them only from the run
     /// base's `.adlc/config.json`, so an organisation policy sets none.

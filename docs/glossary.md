@@ -53,6 +53,7 @@ maintainers use them to talk about a run. They are **spec**, **plan approval**, 
 | **Mutation preview** | A record of what the mutation step would run: the files, the mutants and the test command. It comes from static work only. See [the contract](contract.md#mutation-preview). |
 | **Mutation testing** | A check that makes small deliberate bugs in changed code. A good test fails for each one. |
 | **Next action** | The instruction that the core returns with a refusal. It says what to do next. |
+| **Organisation cap** | The loosest level limits that any repository of the organisation may use, and whether level ceilings apply. The organisation policy sets it. See [the contract](contract.md#organisation-cap). |
 | **Out of scope** | The spec section that lists what the plan does not do, so that nobody assumes it. |
 | **Owner** | The person who asks for a change. The owner answers questions, approves plans and merges. |
 | **Pack** | A folder of data that teaches the core a language or a set of rules. It holds no program code. |

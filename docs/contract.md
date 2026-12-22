@@ -2263,6 +2263,8 @@ limits ("`wide-change`" below). A repository sets them in `signals.levels.limits
   limits of 2000 lines and 40 files, so a loose limit never removes the `deep` level.
 - The core and the gate read the limits only from the config of the run base. A limit in the working tree or in the
   organisation policy does not apply. So a branch cannot loosen its own level.
+- The organisation policy can cap the limits below their bounds (§12, "Organisation cap"). The level line then names
+  the capped value.
 - `signals.wide-change` of the base or working config can still lower a `wide-change` limit. The lowest value applies.
 - A change to the limits changes `.adlc/config.json`. So it raises `trust-root-change`, or `gate-policy-change` with a
   `humanGates` section.
@@ -2297,6 +2299,7 @@ repository sets its ceilings in `signals.levels.ceilings` of `.adlc/config.json`
   the level as usual.
 - The core and the gate read the ceilings only from the config of the run base. A ceiling in the working tree or in
   the organisation policy does not apply. So a branch cannot lower its own level.
+- The organisation policy can turn every ceiling off (§12, "Organisation cap").
 - A change to the ceilings changes `.adlc/config.json`. So it raises `trust-root-change`, or `gate-policy-change` with
   a `humanGates` section.
 - `signals.json` records the ceiling in `levelRule`. The level line shows it, such as
@@ -29546,6 +29549,8 @@ level floors (§5, "Level floors"):
   `"limits": {"light": {"lines": 100}, "wide-change": {"lines": 800, "files": 30, "modules": 4}}`. `light` holds only
   `lines`. `wide-change` holds only `lines`, `files` and `modules`. Each key is optional. Each value is an integer from 1
   to its bound: 150 for `light.lines`, 1000 for `wide-change.lines`, 30 for `files` and 5 for `modules`.
+- `cap` is for the organisation policy (§12, "Organisation cap"). In a repository config it can only tighten the
+  repository's own limits.
 - Only the config of the run base applies. The working config is still checked: other keys and values refuse
   `config`.
 
@@ -30461,6 +30466,33 @@ protected base branch, never from the change under review. So a change cannot po
 
 A repository that drops the setting has no organisation lock. Code-owner review of `.adlc/config.json` guards
 against that. Personal settings cannot name a policy.
+
+#### Organisation cap
+
+The **organisation cap** is the loosest set of level rules that any repository of the organisation may use. The
+policy file holds it in `signals.levels.cap`:
+
+```json
+{"signals": {"levels": {"cap": {"light": {"lines": 80}, "wide-change": {"files": 25}, "ceilings": false}}}}
+```
+
+| Key | Value |
+|---|---|
+| `light.lines` | The highest `light` line limit that a repository may set (§5, "Level limits") |
+| `wide-change.lines`, `.files`, `.modules` | The highest `wide-change` limits that a repository may set |
+| `ceilings` | `false` turns off every level ceiling (§5, "Level ceilings"). `true` or no key leaves them on |
+
+- Each key is optional. A limit is an integer from 1 to its fixed bound, as in `signals.levels.limits`. Other keys and
+  values refuse `config`, and the gate refuses the policy.
+- A repository limit above the cap counts as the cap. A cap below the built-in limit allows no loosening, but it never
+  tightens the built-in limit. A key that the cap leaves out bounds nothing beyond the fixed bound.
+- The cap only takes loosening away. It never sets a limit or a ceiling of its own.
+- The core reads the policy file from the run base, as the gate does ("Finding the policy"). When the run base has no
+  readable policy file with valid signal rules, the core uses the closed cap: every limit at its built-in value and no
+  ceiling. The gate refuses such a policy.
+- The gate applies the cap of its trusted base when it recomputes the level.
+- The vectors whose ids start with `steps.cap-` in `conformance/vectors/signals/steps.jsonl`, and with
+  `signals.config.levels-cap-` in `conformance/vectors/signals/rules.jsonl`, pin these rules.
 
 #### Rule pack locks and nested configs
 
