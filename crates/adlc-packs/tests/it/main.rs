@@ -35,6 +35,7 @@ mod mutation_switched_typescript;
 mod planning_paths;
 mod portable;
 mod process_groups;
+mod python_pack;
 mod ruby_pack;
 mod rule_pack_vectors;
 mod rust_pack;

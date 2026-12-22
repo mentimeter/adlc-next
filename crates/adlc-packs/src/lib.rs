@@ -12,6 +12,7 @@ pub mod failed_tests;
 pub mod learned_lint;
 pub mod manifest;
 mod module_paths;
+mod pytest_outcome;
 pub mod related_cargo;
 mod related_data;
 pub mod related_plan;
@@ -162,6 +163,17 @@ pub fn test_first_outside_run_refusal(
             .iter()
             .any(|module| name.starts_with(&format!("{module}::")))
     })
+}
+
+/// The `test-first` refusal for a failed pytest run, or `None` when the output is proof
+/// (contract §6, "`test-first`: pytest outcomes"). `exit` is the exit code of the test
+/// command, and `run_files` are the run's changed test files.
+pub fn test_first_pytest_refusal(
+    output: &str,
+    exit: i32,
+    run_files: &[String],
+) -> Option<PackError> {
+    pytest_outcome::refusal(output, exit, "The test command", run_files)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

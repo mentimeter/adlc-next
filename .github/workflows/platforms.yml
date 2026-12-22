@@ -74,6 +74,12 @@ jobs:
       - name: Hostile personal settings
         run: bash scripts/hostile-personal-settings.sh "$HOME"
 
+      # The Python pack tests run pytest, Ruff and mypy. The assignment keeps the exit status of the script.
+      - name: Python tools
+        run: |
+          bin=$(bash scripts/python-tools.sh "$RUNNER_TEMP/python-tools")
+          echo "$bin" >> "$GITHUB_PATH"
+
       - name: cargo nextest
         # The guard test fails, not skips, when the git-isolation setup script did not run.
         env:
