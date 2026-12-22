@@ -21,7 +21,7 @@ const CHECKED_STEPS: &[&str] = &[
 // Statements the gate accepts but never requires. `advisory-check` needs the
 // network, so the gate does not repeat it; the core records it when it did not run.
 // `visual-check` belongs to an opt-in pack, and its finding goes to the owner, not the gate.
-const RECORDED_ONLY: &[&str] = &["advisory-check", VISUAL_CHECK];
+const RECORDED_ONLY: &[&str] = &["advisory-check", VISUAL_CHECK, "measure"];
 const VISUAL_CHECK: &str = "visual-check";
 /// The statements that the chain must hold: the steps that the signals derive, plus the checked
 /// steps that the ticket records. A run whose ticket records `build` planned, so it never needs a
@@ -170,6 +170,8 @@ pub(crate) struct Checked {
     /// The "Reviews" section, the missing capabilities and the vacuous mutation line
     /// (contract §10, "Reviews and missing capabilities"). Notices; they never fail.
     pub reviews: Vec<String>,
+    /// Practices of the base pack that apply and that `measure.gate` leaves to a notice.
+    pub practices: Vec<String>,
     /// The plan approval predates `approved-checks`, so the gate did not
     /// compare the Appendix checks with the approved ones.
     pub checks_not_frozen: bool,
@@ -523,6 +525,7 @@ fn bounded_history_step(step: &str) -> bool {
             | "mutation"
             | "review"
             | "second-opinion"
+            | "measure"
             | "certificate"
     )
 }
@@ -764,6 +767,8 @@ pub(crate) fn check(
                 from: Source::Request,
                 reason: "Recorded signal".into(),
             }]);
+        } else if adlc_signals::is_practice_id(name) {
+            // A practice signal adds no step that the gate requires. The base pack decides what it means.
         } else {
             findings.push(format!(
                 "Unknown recorded signal {}; upgrade the gate before certifying.",
@@ -1834,6 +1839,8 @@ pub(crate) fn check(
     let flaky = crate::flaky::check(reader, top, id, &statements, secret, &mut findings);
     let unproven = crate::unproven::check(reader, top, id, &statements, secret, &mut findings);
     crate::review_eval::check(reader, top, id, base, head, &statements, &mut findings);
+    let practices =
+        crate::practices::check(reader, view, id, folder, diff, &statements, &mut findings);
     let reviews = crate::capabilities::check(
         reader,
         top,
@@ -1942,6 +1949,7 @@ pub(crate) fn check(
         flaky,
         unproven,
         reviews,
+        practices,
         checks_not_frozen,
         waived,
         visual_not_run,
@@ -3471,6 +3479,29 @@ pub(crate) fn evidence_blob(
     statement: &Statement,
     name: &str,
 ) -> Option<Vec<u8>> {
+    evidence_blob_up_to(reader, top, run, statement, name, 64 * 1024).ok()
+}
+
+/// Why an evidence blob of a statement could not be used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BlobProblem {
+    /// The statement names no such blob once, or the evidence ref does not hold it, or it is
+    /// larger than the limit.
+    Unreadable,
+    /// The blob that the ref holds under the digest has another digest.
+    Mismatch,
+}
+
+/// The blob that `statement` names as `name`, from the run's evidence ref, when it is at most
+/// `max` bytes and matches the digest in the statement.
+pub(crate) fn evidence_blob_up_to(
+    reader: &dyn git::GitRead,
+    top: &Path,
+    run: &str,
+    statement: &Statement,
+    name: &str,
+    max: usize,
+) -> Result<Vec<u8>, BlobProblem> {
     let refs: Vec<_> = statement
         .predicate
         .evidence
@@ -3478,25 +3509,31 @@ pub(crate) fn evidence_blob(
         .filter(|e| e.name == name)
         .collect();
     let [reference] = refs.as_slice() else {
-        return None;
+        return Err(BlobProblem::Unreadable);
     };
-    let hex = reference.digest.strip_prefix("sha256:")?;
+    let unreadable = || BlobProblem::Unreadable;
+    let hex = reference
+        .digest
+        .strip_prefix("sha256:")
+        .ok_or_else(unreadable)?;
     if hex.len() != 64
         || !hex
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     {
-        return None;
+        return Err(BlobProblem::Unreadable);
     }
     // One verify copies the run's evidence ref into its view once.
     let copied = format!("gate-evidence\0{}\0{run}", top.display());
-    adlc_evidence::once_per_request(&copied, || reader.evidence(top, run)).ok()?;
+    adlc_evidence::once_per_request(&copied, || reader.evidence(top, run))
+        .map_err(|_| BlobProblem::Unreadable)?;
     let evidence_ref = format!("refs/adlc/evidence/{}/{run}", adlc_evidence::shard(run));
-    let commit = git::resolve(top, &evidence_ref).ok()?;
+    let commit = git::resolve(top, &evidence_ref).map_err(|_| BlobProblem::Unreadable)?;
     let path = format!("sha256/{hex}");
-    let entry = git::run(top, &["ls-tree", "-z", &commit, "--", &path], &[]).ok()?;
+    let entry = git::run(top, &["ls-tree", "-z", &commit, "--", &path], &[])
+        .map_err(|_| BlobProblem::Unreadable)?;
     if !entry.starts_with(b"100644 blob ") {
-        return None;
+        return Err(BlobProblem::Unreadable);
     }
     let oid = git::text(
         top,
@@ -3507,16 +3544,23 @@ pub(crate) fn evidence_blob(
             &format!("{commit}:{path}"),
         ],
     )
-    .ok()?;
+    .map_err(|_| BlobProblem::Unreadable)?;
     let size: usize = git::text(top, &["cat-file", "-s", &oid])
-        .ok()?
+        .map_err(|_| BlobProblem::Unreadable)?
         .parse()
-        .ok()?;
-    if size > 64 * 1024 {
-        return None;
+        .map_err(|_| BlobProblem::Unreadable)?;
+    if size > max {
+        return Err(BlobProblem::Unreadable);
     }
-    let bytes = git::file(top, &commit, &path).ok()??;
-    (adlc_evidence::sha256(&bytes) == reference.digest).then_some(bytes)
+    let bytes = git::file(top, &commit, &path)
+        .ok()
+        .flatten()
+        .ok_or(BlobProblem::Unreadable)?;
+    if adlc_evidence::sha256(&bytes) == reference.digest {
+        Ok(bytes)
+    } else {
+        Err(BlobProblem::Mismatch)
+    }
 }
 
 fn mutation_tool_error(

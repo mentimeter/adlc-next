@@ -134,7 +134,10 @@ fn policy_and_nested_configs_come_from_the_base_only() {
     repo.base = git(&repo.top, &["rev-parse", "HEAD"]);
     // A branch commit and the working tree lock a pack that the base does not use, and add
     // a nested config that turns a pack off.
-    repo.write("policy/org.json", r#"{"packs": {"lock": ["storybook"]}}"#);
+    repo.write(
+        "policy/org.json",
+        r#"{"packs": {"lock": ["visual-check"]}}"#,
+    );
     repo.write("web/.adlc/config.json", r#"{"packs": {"off": []}}"#);
     git(&repo.top, &["add", "-A"]);
     git(
@@ -158,7 +161,7 @@ fn policy_and_nested_configs_come_from_the_base_only() {
         .unwrap()
         .unwrap_err();
     assert!(
-        error.message.contains("Pack `storybook` is locked on"),
+        error.message.contains("Pack `visual-check` is locked on"),
         "{error}"
     );
 }

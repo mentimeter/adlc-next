@@ -10,6 +10,8 @@ pub mod gates;
 pub mod grants;
 pub mod judge;
 mod living;
+pub mod practice;
+pub use practice::{PracticeJudgment, PracticeQuestion, PracticeSignal, is_practice_id};
 pub mod remote;
 pub mod retract;
 pub mod reviewers;
@@ -34,8 +36,9 @@ pub use rules::{Removed, RemovedName, code_file, definitions, removed, test_like
 pub use rules::{
     ScopeFacts, WideCounts, config_unavailable, dependency_only, diff_rules, done_when_list,
     ignored, in_scope_text, legacy_wide_change, manifest_dirs, paths_raising, plan_rules,
-    planner_signals, request_paths, request_rules, scope_files, scope_path_signals,
-    spec_path_signals, wide_change, wide_counts, wide_signals, without_judge,
+    planner_signals, request_paths, request_rules, request_scan_paths, scope_files,
+    scope_path_signals, scope_paths, spec_path_signals, spec_scan_paths, wide_change, wide_counts,
+    wide_signals, without_judge,
 };
 use serde::{Deserialize, Serialize};
 
@@ -133,6 +136,7 @@ pub struct SignalSet(Vec<RecordedSignal>);
 #[serde(untagged)]
 enum RecordedSignal {
     Known(Signal),
+    Practice(PracticeSignal),
     Unknown(UnknownSignal),
 }
 
@@ -148,6 +152,7 @@ impl RecordedSignal {
     fn id(&self) -> &str {
         match self {
             Self::Known(signal) => signal.id.as_str(),
+            Self::Practice(signal) => &signal.id,
             Self::Unknown(signal) => &signal.id,
         }
     }
@@ -173,6 +178,47 @@ impl SignalSet {
         added
     }
 
+    /// Adds practice signals. Returns the ids that were new. Like `merge`, a real source
+    /// replaces a `Chain` source.
+    pub fn merge_practice(
+        &mut self,
+        signals: impl IntoIterator<Item = PracticeSignal>,
+    ) -> Vec<String> {
+        let mut added = Vec::new();
+        for signal in signals {
+            if let Some(existing) = self.0.iter_mut().find(|s| s.id() == signal.id) {
+                if signal.from != Source::Chain
+                    && matches!(existing, RecordedSignal::Practice(s) if s.from == Source::Chain)
+                {
+                    *existing = RecordedSignal::Practice(signal);
+                } else if signal.from != Source::Chain
+                    && let RecordedSignal::Practice(have) = existing
+                {
+                    // Each scan of the run adds its part to the reason (contract §5, "Practice
+                    // signals"), so "Raised by" names the paths of every scan.
+                    have.reason = practice::combine_reasons(&have.reason, &signal.reason);
+                }
+            } else {
+                added.push(signal.id.clone());
+                self.0.push(RecordedSignal::Practice(signal));
+            }
+        }
+        self.sort();
+        added
+    }
+
+    /// The practice signals of the run (contract §5, "Practice signals").
+    pub fn practices(&self) -> impl Iterator<Item = &PracticeSignal> {
+        self.0.iter().filter_map(|s| match s {
+            RecordedSignal::Practice(signal) => Some(signal),
+            _ => None,
+        })
+    }
+
+    pub fn contains_practice(&self, id: &str) -> bool {
+        self.practices().any(|signal| signal.id == id)
+    }
+
     /// Unknown ids stay in the certificate but cannot switch on steps.
     pub fn merge_chain(&mut self, ids: impl IntoIterator<Item = String>) {
         for id in ids {
@@ -183,7 +229,10 @@ impl SignalSet {
             let reason = "kept from the statement chain".into();
             self.0.push(match SignalId::parse(&id) {
                 Some(id) => RecordedSignal::Known(Signal { id, from, reason }),
-                None => RecordedSignal::Unknown(UnknownSignal { id, from, reason }),
+                None => match PracticeSignal::new(&id, from, reason.clone()) {
+                    Some(signal) => RecordedSignal::Practice(signal),
+                    None => RecordedSignal::Unknown(UnknownSignal { id, from, reason }),
+                },
             });
         }
         self.sort();
@@ -213,7 +262,7 @@ impl SignalSet {
     pub fn iter(&self) -> impl Iterator<Item = &Signal> {
         self.0.iter().filter_map(|s| match s {
             RecordedSignal::Known(signal) => Some(signal),
-            RecordedSignal::Unknown(_) => None,
+            RecordedSignal::Practice(_) | RecordedSignal::Unknown(_) => None,
         })
     }
     pub fn ids(&self) -> Vec<String> {
@@ -240,10 +289,6 @@ pub struct RepoRules {
     pub floor: Vec<String>,
     /// The file that `policy` names, as written. It counts only with `human_gates`.
     pub policy: Vec<String>,
-    /// The story globs of the `storybook` pack, one list for each config read. An empty list
-    /// means that config does not turn the pack on. A path is a story only when every list
-    /// matches it, so a branch config can narrow the stories of its base but never widen them.
-    pub stories: Vec<Vec<String>>,
     /// The `signals.behavior-change.nonProduction` globs, one list for each config read. A path
     /// that every list matches raises no `behavior-change`. An empty list matches nothing, so a
     /// branch config can narrow the base list but never widen it.
@@ -254,6 +299,12 @@ pub struct RepoRules {
     /// The `signals.behavior-change.translations` globs, one list for each config read. A path
     /// that every list matches is a translation file, besides the built-in locale layouts.
     pub translations: Vec<Vec<String>>,
+    /// The `files.paths` and `files.registries` globs of the practices of the external packs,
+    /// one list for each read of the packs. A path that every list matches is a verification
+    /// file: it raises no `behavior-change`, mutation skips it and wide-change does not count
+    /// it as production code. A config never holds this list. The core reads it from the packs
+    /// of the run base, so a branch can narrow the proof files of its base but never widen them.
+    pub verification: Vec<Vec<String>>,
     /// The `signals.levels.floors` entries: a path that one of them matches gets at least its
     /// level (contract §5, "Level floors"). A floor only raises a level. The core and the gate
     /// read them only from the config of the run base.
@@ -521,7 +572,6 @@ impl RepoRules {
             floors: level_entries(value.as_ref(), "floors", &["light", "full", "deep"])?,
             ceilings: level_entries(value.as_ref(), "ceilings", &["light"])?,
             limits: level_limits(value.as_ref())?,
-            stories: vec![rules::non_production::stories(value.as_ref())],
             non_production: vec![adlc_paths::config::patterns_at(
                 text,
                 &["signals", "behavior-change", "nonProduction"],
@@ -534,6 +584,7 @@ impl RepoRules {
                 text,
                 &["signals", "behavior-change", "translations"],
             )?],
+            verification: Vec::new(),
             human_gates: gates.is_some(),
             floor: gates.map(|gates| gates.floor_paths).unwrap_or_default(),
             policy: policy.into_iter().collect(),
@@ -571,10 +622,10 @@ impl RepoRules {
         self.human_gates |= other.human_gates;
         self.floor.extend(other.floor);
         self.policy.extend(other.policy);
-        self.stories.extend(other.stories);
         self.non_production.extend(other.non_production);
         self.judge_paths.extend(other.judge_paths);
         self.translations.extend(other.translations);
+        self.verification.extend(other.verification);
         self.floors.extend(other.floors);
         // The limits and ceilings of `other` never apply: the first config of a union is the
         // run base's, and only its limits and ceilings count (contract §5, "Level limits" and
@@ -716,6 +767,11 @@ impl RepoRules {
     pub fn is_listed_non_production(&self, path: &str) -> bool {
         every_list_matches(&self.non_production, path)
     }
+    /// Whether every read of the packs lists `path` under the `files` of a practice (contract
+    /// §5, "Paths that change no behavior").
+    pub fn is_verification(&self, path: &str) -> bool {
+        every_list_matches(&self.verification, path)
+    }
     /// Whether every config read lists `path` under `signals.behavior-change.judgePaths`.
     pub fn is_judge_path(&self, path: &str) -> bool {
         every_list_matches(&self.judge_paths, path)
@@ -723,22 +779,6 @@ impl RepoRules {
     /// Whether every config read lists `path` under `signals.behavior-change.translations`.
     pub fn is_listed_translation(&self, path: &str) -> bool {
         every_list_matches(&self.translations, path)
-    }
-    /// The rules without the story globs. The gate reads the `storybook` pack only from the
-    /// repository's config, as a run does, so an organisation policy neither turns it on nor off.
-    pub fn without_stories(mut self) -> Self {
-        self.stories.clear();
-        self
-    }
-    /// Whether `path` is a story of the `storybook` pack (contract §5, "Paths that change no
-    /// behavior"). A path under a `.storybook` folder is Storybook config, so it is never a story.
-    pub fn is_story(&self, path: &str) -> bool {
-        !self.stories.is_empty()
-            && !rules::non_production::storybook_config(path)
-            && self
-                .stories
-                .iter()
-                .all(|globs| adlc_paths::glob::any_match(globs, path))
     }
     /// The rules without the `humanGates` floor. The gate reads the floor only from the
     /// repository's config, as a run does, so both compute the same signals.

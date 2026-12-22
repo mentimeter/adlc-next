@@ -1,4 +1,4 @@
-use crate::{SignalId, SignalSet};
+use crate::{PracticeSignal, SignalId, SignalSet};
 use serde::{Deserialize, Serialize};
 pub const ORDER: &[&str] = &[
     "plan",
@@ -14,6 +14,7 @@ pub const ORDER: &[&str] = &[
     "mutation",
     "review",
     "second-opinion",
+    "measure",
 ];
 pub const TAIL: &[&str] = &["pull-request"];
 
@@ -35,6 +36,7 @@ pub const BUILT: &[&str] = &[
     "mutation",
     "review",
     "second-opinion",
+    "measure",
     "visual-check",
 ];
 
@@ -83,6 +85,7 @@ pub const PHASES: &[(&str, u8, &str)] = &[
     ("mutation", 4, "Build"),
     ("review", 5, "Review"),
     ("second-opinion", 5, "Review"),
+    ("measure", 5, "Review"),
     ("pull-request", 5, "Review"),
 ];
 
@@ -108,6 +111,46 @@ pub fn phase_label(step: &str) -> Option<String> {
     Some(format!("P{number} {}", phase_name(number)?))
 }
 
+/// The steps of a round after `held`: `build`, then each later check that `held` has and that
+/// runs again after a build, in the fixed order, then the tail steps that `held` has. `table_has`
+/// and `keep` filter the steps.
+pub fn round(
+    held: &[String],
+    table_has: impl Fn(&str) -> bool,
+    keep: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    ORDER
+        .iter()
+        .chain(TAIL)
+        .filter(|id| {
+            keep(id)
+                && table_has(id)
+                && (**id == "build"
+                    || (held.iter().any(|step| step == *id)
+                        && (repeatable(id) || TAIL.contains(id))))
+        })
+        .map(|id| (*id).to_owned())
+        .collect()
+}
+
+/// The schedule after a practice with a `plan` section raises its signal when the run has passed
+/// `plan-approval` (contract §5, "A late practice"): the steps up to `open` stay, then
+/// `plan-approval` again, then the round of `build`. `None` when `held` has no `plan-approval` at
+/// or before `open`, or the table has none: the rule for a run with no passing approval applies.
+pub fn after_late_practice(
+    held: &[String],
+    open: usize,
+    table_has: impl Fn(&str) -> bool,
+) -> Option<Vec<String>> {
+    if !table_has("plan-approval") || !held.iter().take(open + 1).any(|id| id == "plan-approval") {
+        return None;
+    }
+    let mut steps: Vec<String> = held.iter().take(open + 1).cloned().collect();
+    steps.push("plan-approval".into());
+    steps.extend(round(held, &table_has, |_| true));
+    Some(steps)
+}
+
 /// Only build and checks of the final code may occur more than once.
 pub fn repeatable(step: &str) -> bool {
     step == "build" || post_build(step)
@@ -129,6 +172,7 @@ fn post_build(step: &str) -> bool {
             | "mutation"
             | "review"
             | "second-opinion"
+            | "measure"
     )
 }
 
@@ -276,7 +320,7 @@ pub fn explain(
 }
 /// Steps that check the committed change without a plan or a build. When a run's signals want only
 /// these, it keeps the `minimal` path and runs them after `static-checks`, in [`ORDER`] (contract §6).
-pub const AFTER_MINIMAL: &[&str] = &["advisory-check", "review"];
+pub const AFTER_MINIMAL: &[&str] = &["advisory-check", "review", "measure"];
 
 /// Whether signal `id` leaves the run on the `minimal` path. Test-only signals can add a
 /// `tests` review without a plan.
@@ -484,7 +528,34 @@ fn derive_inner(
     for s in signals.iter() {
         wanted.extend_from_slice(added_by(s.id));
     }
-    let minimal = signals.iter().all(|s| keeps_minimal(s.id));
+    // A practice with a `measure` section adds its step and takes the run off the `minimal` path,
+    // as `removal` does: a failed measurement needs a `build` to go back to (contract §11.2,
+    // "Practices").
+    let measured = signals.practices().any(|practice| practice.measure);
+    if measured {
+        wanted.push("measure");
+    }
+    // A practice that measures only at `static-checks` is the exception: its `fail` refuses
+    // `static-checks` like any static check, so it needs no `build` to go back to. It keeps the
+    // `minimal` path, unless a `review` could change the tree after `static-checks`.
+    let measured_late = signals
+        .practices()
+        .any(|practice| practice.measure && !practice.static_only);
+    // A practice with a `plan` section needs a plan and its approval, so it leaves the `minimal`
+    // path too (contract §11.2, "The `plan` section").
+    let planned = signals.practices().any(|practice| practice.plan);
+    if planned {
+        wanted.push("plan-approval");
+    }
+    // A practice with a `review` section adds `review` and one reviewer, and leaves the `minimal`
+    // path, which has no review (contract §11.2, "The `review` section").
+    let reviewed = signals.practices().any(|practice| practice.review);
+    if reviewed {
+        wanted.push("review");
+    }
+    let measured_late = measured_late || (measured && wanted.contains(&"review"));
+    let minimal =
+        !measured_late && !planned && !reviewed && signals.iter().all(|s| keeps_minimal(s.id));
     if signals.contains(SignalId::Retroactive) {
         wanted.retain(|step| *step != "test-first");
     }
@@ -512,6 +583,7 @@ fn derive_inner(
     let minimal = minimal && size == "quick";
     let requirements = size_requirements(size).expect("derived size is known");
     let mut reviewers = crate::reviewers::select(signals);
+    reviewers.extend(signals.practices().filter_map(PracticeSignal::reviewer_id));
     if size_requirements_enabled {
         wanted.extend_from_slice(requirements.steps);
         for reviewer in requirements.reviewers {

@@ -56,6 +56,9 @@ pub struct Ctx<'a> {
     pub built_tree: Option<String>,
     /// Starting head and intent source from the core's sealed ticket.
     pub retroactive: Option<Retroactive>,
+    /// The proof file and registry globs of the practices of the run base's packs. Mutation
+    /// does not mutate these files (contract §5, "Paths that change no behavior").
+    pub verification: Vec<String>,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -1410,8 +1413,6 @@ enum CheckSource {
         shipped: bool,
         files: Vec<String>,
     },
-    /// A command that a rule pack runs, as the run base's config sets it.
-    RulePack,
     /// A check of the repository's own (contract §11.1, "Repository checks"). `files` are
     /// the changed paths that made it run and that still exist, for `{files}`.
     Repository {
@@ -1481,8 +1482,6 @@ impl CheckCommand {
                         .map_err(|error| setup::program(error, Some(pack), label, true))
                 }
             }
-            CheckSource::RulePack => command::run(ctx.top, command, &limits)
-                .map_err(|error| setup::program(error, None, label, true)),
             CheckSource::Repository { files } => {
                 command::run_args(ctx.top, command, files, &limits)
                     .map_err(|error| setup::program(error, None, label, true))
@@ -1495,7 +1494,7 @@ impl CheckCommand {
             label,
             matches!(
                 source,
-                CheckSource::Static { .. } | CheckSource::RulePack | CheckSource::Repository { .. }
+                CheckSource::Static { .. } | CheckSource::Repository { .. }
             ),
         )?;
         Ok(ran)
@@ -6279,43 +6278,8 @@ fn static_check(
             },
         });
     }
-    // The opt-in storybook pack runs only here, with the settings of the run base (§11.2).
-    let stories = crate::storybook::at_base(ctx.top, &base)?.and_then(|settings| {
-        let stories = crate::storybook::plan(ctx.top, &settings, &changed.paths);
-        for check in &stories.checks {
-            plan.checks.push(CheckCommand {
-                id: check.key.replace('/', "-"),
-                label: format!("Static check `{}`", check.key),
-                command: check.command.clone(),
-                source: CheckSource::RulePack,
-            });
-        }
-        stories.missing_message(&settings)
-    });
     let report = crate::lint::run(ctx.top, &mut changed, plan.lint)?;
     let mut result = run_checks(ctx, "static-checks", plan.checks);
-    if let Some(message) = stories {
-        crate::trace::cause("static-check-failed");
-        match &mut result {
-            Err(error) => {
-                not_only_on_base(error);
-                error.message.push_str(&format!("\n{message}"));
-                if error.kind == crate::ErrorKind::Setup {
-                    error.kind = crate::ErrorKind::Other;
-                    error.cause = None;
-                    error
-                        .next
-                        .push_str("\nAdd the missing stories as well, then call done.");
-                }
-            }
-            Ok(()) => {
-                result = Err(PackError::new(
-                    message,
-                    "Dispatch the builder to add a story for each listed component, then call done. The core runs every check itself.",
-                ))
-            }
-        }
-    }
     let mut lint_record = report.to_json();
     if !plan.team_notices.is_empty() {
         lint_record["teamNotices"] = serde_json::json!(plan.team_notices);

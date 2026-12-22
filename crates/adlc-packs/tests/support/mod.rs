@@ -260,6 +260,7 @@ impl TypeScriptScenario {
             frozen_base: None,
             built_tree: None,
             retroactive: None,
+            verification: Vec::new(),
         }
     }
     pub fn spec(&self, first: &str, second: &str) {

@@ -354,15 +354,17 @@ fn threshold(item_tokens: usize) -> usize {
 }
 
 /// Collects eligible right-side targets from `spec`:
-/// - each `## Done when` outcome that has a command check or a `pull-request:` evidence check
+/// - each `## Done when` outcome that has a command check, a `measure:` check or a `pull-request:` evidence check
 ///   (appending the evidence check's `<record>` text, never command text);
 /// - each `## Out of scope` item that states a reason.
 fn spec_targets(spec: &Spec) -> Vec<(BTreeSet<String>, BTreeSet<String>)> {
     let checks = spec.checks();
     let evidence = spec.evidence_checks();
+    let measures = spec.measure_checks();
     let mut targets = Vec::new();
     for outcome in spec.done_when() {
-        let has_command = checks.iter().any(|c| c.number == outcome.number);
+        let has_command = checks.iter().any(|c| c.number == outcome.number)
+            || measures.iter().any(|c| c.number == outcome.number);
         let ev = evidence.iter().find(|c| c.number == outcome.number);
         if has_command {
             targets.push(tokens(&outcome.text));

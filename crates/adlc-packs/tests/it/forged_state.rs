@@ -76,6 +76,7 @@ impl Scenario {
                 .map(|statement| statement.subject[0].digest.git_commit.clone()),
             built_tree: last("build").map(|statement| statement.subject[0].digest.git_tree.clone()),
             retroactive: None,
+            verification: Vec::new(),
         }
     }
     fn statement(&self, step: &str) {

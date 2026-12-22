@@ -441,8 +441,24 @@ fn headings_out_of_order_refused() {
     assert!(spec::parse(&fixture("out-of-order")).is_err());
 }
 #[test]
-fn unknown_h2_refused() {
-    assert!(spec::parse(&fixture("unknown-heading")).is_err());
+fn unknown_h2_is_a_practice_section_that_only_a_declared_practice_allows() {
+    let spec = spec::parse(&fixture("unknown-heading")).unwrap();
+    let sections = spec.practice_sections();
+    assert_eq!(sections.len(), 1);
+    assert_eq!(sections[0].heading, "Surprise");
+    // (name, the headings that active practices declare, whether the spec is refused)
+    for (name, declared, refused) in [
+        ("no practice", vec![], true),
+        ("another practice", vec!["Evals".to_owned()], true),
+        ("the practice", vec!["Surprise".to_owned()], false),
+        ("another letter case", vec!["SURPRISE".to_owned()], false),
+    ] {
+        assert_eq!(
+            !spec.check_practice_sections(&declared).is_empty(),
+            refused,
+            "{name}"
+        );
+    }
 }
 #[test]
 fn fenced_heading_ignored() {

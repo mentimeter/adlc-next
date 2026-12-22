@@ -282,13 +282,18 @@ mod tests {
                     ("contract", &[][..]),
                     ("correctness", &["security"][..]),
                     ("tests", &["contract"][..]),
+                    // A practice reviewer never is the floor, but a finding that the security
+                    // reviewer also raised stays on it.
+                    ("sample.layers", &["security"][..]),
                 ] {
                     let (kept, _) = apply(&controls, vec![finding(reviewer, before, merged)]);
                     assert_eq!(kept.len(), 1, "{reviewer} {before:?} {set:?}");
                     assert_eq!(kept[0].severity, before, "{reviewer}");
                 }
-                let (kept, _) = apply(&controls, vec![finding("correctness", before, &[])]);
-                assert!(kept.is_empty(), "{before:?} {set:?}");
+                for reviewer in ["correctness", "sample.layers"] {
+                    let (kept, _) = apply(&controls, vec![finding(reviewer, before, &[])]);
+                    assert!(kept.is_empty(), "{reviewer} {before:?} {set:?}");
+                }
             }
         }
     }

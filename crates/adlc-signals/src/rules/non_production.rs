@@ -3,8 +3,6 @@
 use crate::{FileChange, RepoRules};
 use serde_json::Value;
 
-/// The data of the `storybook` pack. Its `stories` list holds the default story globs.
-const STORYBOOK: &str = include_str!("../../../adlc-review/rule-packs/storybook.json");
 // `TEST_SUPPORT`: the `testSupport` globs of every built-in pack, from `build.rs`.
 include!(concat!(env!("OUT_DIR"), "/test_support.rs"));
 /// Image types whose bytes hold no code that a program runs.
@@ -18,36 +16,6 @@ fn strings(value: &Value) -> Option<Vec<String>> {
         .collect()
 }
 
-/// The story globs of one config: `packs.storybook.stories`, or the pack defaults, when
-/// `packs.use` names `storybook`. Otherwise, or for a shape that the pack refuses, none.
-pub(crate) fn stories(config: Option<&Value>) -> Vec<String> {
-    let Some(packs) = config.and_then(|config| config.get("packs")) else {
-        return vec![];
-    };
-    let on = packs["use"]
-        .as_array()
-        .is_some_and(|ids| ids.iter().any(|id| id == "storybook"));
-    if !on {
-        return vec![];
-    }
-    match packs["storybook"].get("stories") {
-        None => serde_json::from_str::<Value>(STORYBOOK)
-            .ok()
-            .and_then(|data| strings(&data["stories"]))
-            .unwrap_or_default(),
-        Some(list) => strings(list).unwrap_or_default(),
-    }
-}
-
-/// Whether `path` is under a `.storybook` folder, which holds Storybook config.
-pub(crate) fn storybook_config(path: &str) -> bool {
-    let mut parts: Vec<&str> = path.split('/').collect();
-    parts.pop();
-    parts
-        .iter()
-        .any(|part| part.eq_ignore_ascii_case(".storybook"))
-}
-
 /// Whether `path` is a test support file of a built-in pack, such as a mock or the test setup
 /// file: code that only tests run. The broad e2e glob does not cover test configuration, but
 /// a more specific support glob still can, such as a fixture of a config file.
@@ -58,10 +26,11 @@ pub fn test_support(path: &str) -> bool {
     })
 }
 
-/// Whether `path` is no production code by its path: a story, a test support file or a path
-/// that the repository lists under `signals.behavior-change.nonProduction`.
+/// Whether `path` is no production code by its path: a test support file or a path that the
+/// repository lists under `signals.behavior-change.nonProduction`, or a verification file of a
+/// pack practice. A story is one only when a practice lists it under `files.paths`.
 pub fn non_production(path: &str, repo: &RepoRules) -> bool {
-    repo.is_story(path) || test_support(path) || repo.is_listed_non_production(path)
+    test_support(path) || repo.is_listed_non_production(path) || repo.is_verification(path)
 }
 
 /// Whether either side of the change is a symbolic link.

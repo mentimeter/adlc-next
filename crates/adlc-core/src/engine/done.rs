@@ -305,6 +305,32 @@ impl Engine {
         footer_summary::settle(dir, judge.as_ref())
     }
 
+    /// Settle the judgments that a measurement asked for, once, after a `measure-judgment-needed`
+    /// refusal at `static-checks` or `measure`. The cheap judge answers through the harness, with
+    /// this done's judge replies. A judge that does not answer keeps every target. An error is
+    /// the judge's dispatch refusal.
+    fn settle_measure_judgment(
+        &self,
+        st: &RunState,
+        repo: &Repo,
+        dir: &Path,
+        open: &str,
+        obj: &Map<String, Value>,
+    ) -> Result<(), Refusal> {
+        use crate::signals::harness_judge;
+        let replies = harness_judge::replies(obj.get(harness_judge::REPLIES_FIELD))?;
+        let judge = harness_judge::for_point(
+            harness_judge::Point::Done(open),
+            &st.session,
+            &repo.common_dir,
+            &repo.top,
+            &st.capabilities,
+            adapter::parse_harness(st.harness.as_ref())?,
+            replies,
+        );
+        crate::measure_step::settle_judgments(dir, judge.as_ref())
+    }
+
     /// Resolve an uncertain test selection without counting a build refusal. The typed plan
     /// lives only in this call and goes straight to the selected pack check.
     fn select_related(
@@ -1211,6 +1237,23 @@ impl Engine {
                             .then_some(refusal.message.as_str());
                         self.select_related(st, repo, &ctx, open.id, obj, invalid)?
                     }
+                    Outcome::Refused(refusal)
+                        if refusal.code == crate::measure_step::JUDGMENT_NEEDED =>
+                    {
+                        self.settle_measure_judgment(st, repo, &dir, open.id, obj)?;
+                        match check() {
+                            Outcome::Refused(again)
+                                if again.code == crate::measure_step::JUDGMENT_NEEDED =>
+                            {
+                                Outcome::Refused(crate::refusal::Refusal::new(
+                                    "measure",
+                                    "The measurement's judgment could not be settled.",
+                                    "Call done again.",
+                                ))
+                            }
+                            other => other,
+                        }
+                    }
                     Outcome::Refused(refusal) if refusal.code == footer_summary::NEEDED => {
                         if self.settle_footer_summary(st, repo, &dir, obj)? {
                             match check() {
@@ -1252,6 +1295,18 @@ impl Engine {
                 }
             }
         };
+        // The judgments of the practices that measure after review are asked once `build` has
+        // passed, so that the reviewers see what they drop.
+        if check_executed
+            && open.id == "build"
+            && matches!(outcome, Outcome::Pass)
+            && matches!(
+                crate::measure_step::judge_early(&ctx),
+                Err(ref refusal) if refusal.code == crate::measure_step::JUDGMENT_NEEDED
+            )
+        {
+            self.settle_measure_judgment(st, repo, &dir, open.id, obj)?;
+        }
         let incomplete = match &outcome {
             Outcome::Pass if open.id == "mutation" => st
                 .pending_mutation_skip
@@ -1344,7 +1399,7 @@ impl Engine {
                 crate::signals::after_judgment(repo, st, &self.table, harness_judge.as_ref())
             })?
         } else {
-            vec![]
+            crate::signals::Added::default()
         };
         // Review can finish with an owner question or a stale-snapshot refusal,
         // not just Pass. Record its terminal facts before returning any of them.
@@ -1513,6 +1568,10 @@ impl Engine {
             }
             Outcome::WaitingRefusal { message, next } => {
                 Err(Refusal::new("not-ready", message, next))
+            }
+            Outcome::RequeueStaticChecks { message, next } => {
+                crate::signals::requeue_static_checks(repo, st, &self.table)?;
+                Err(Refusal::new("static-checks", message, next))
             }
             Outcome::Ask { questions } => {
                 if terminal_review && let Err(refusal) = publish(st) {
@@ -1761,7 +1820,7 @@ impl Engine {
                     crate::statements::require_clean_under_with(repo, open.id, prefix, commit_next)
                         .is_ok()
                 });
-                timing::phase("signals", || {
+                let late_practice = timing::phase("signals", || {
                     crate::signals::after_with_eval(
                         repo,
                         st,
@@ -1994,6 +2053,15 @@ impl Engine {
                     )?;
                 }
                 st.open += 1;
+                if let Some(request) = late_practice {
+                    // The plan approval is open again. The planner gets the late practice as the
+                    // owner's change request, as after `revise plan` (contract §5, "A late
+                    // practice").
+                    self.packet(st, repo)?;
+                    let covered = crate::planning::covered_plan(&repo.top, &st.run)?;
+                    crate::away::record_plan_change(&dir, &covered, st, request)
+                        .map_err(|e| state_io(&dir, &e))?;
+                }
                 if open.id == "mutation" {
                     st.pending_mutation_skip = None;
                 }

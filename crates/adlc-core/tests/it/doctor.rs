@@ -1730,10 +1730,21 @@ fn doctor_shows_the_human_gate_table_only_with_a_section() {
         assert_eq!(
             text.lines()
                 .filter(|line| line.starts_with(
-                    "storybook: note: .storybook/ exists, but the storybook pack is off."
+                    "storybook: note: .storybook/ exists, but no `storybook` practice is set up."
                 ))
                 .count(),
             usize::from(*expected_storybook),
+            "{text}"
+        );
+        // A config that still names the removed built-in pack gets the migration notice.
+        let moved = config.is_some_and(|config| config.contains("\"storybook\""));
+        assert_eq!(
+            text.lines()
+                .filter(|line| line.starts_with("storybook: warning:")
+                    && line.contains("not a built-in rule pack any more")
+                    && line.contains("adlc-next init --apply-proposals"))
+                .count(),
+            usize::from(moved),
             "{text}"
         );
     }

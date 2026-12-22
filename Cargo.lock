@@ -119,6 +119,7 @@ dependencies = [
  "adlc-paths",
  "adlc-signals",
  "adlc-ticket",
+ "regex",
  "serde_json",
  "sha2 0.11.3",
  "tree-sitter",
@@ -160,6 +161,7 @@ dependencies = [
  "adlc-models",
  "adlc-paths",
  "adlc-ticket",
+ "regex",
  "serde",
  "serde_json",
 ]

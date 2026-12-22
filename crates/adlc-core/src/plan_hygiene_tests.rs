@@ -21,6 +21,7 @@ fn allows_only_real_run_artifact_names_and_regular_files() {
     for name in [
         "ticket.json",
         "spec.md",
+        "practices.json",
         "questions.json",
         "mutation.json",
         "review-verdicts.json",

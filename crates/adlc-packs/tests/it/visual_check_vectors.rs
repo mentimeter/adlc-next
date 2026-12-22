@@ -24,15 +24,7 @@ fn git(top: &std::path::Path, args: &[&str]) -> String {
 fn config(vector: &Value, key: &str) -> String {
     let mut packs = rule_packs::recommended().unwrap();
     packs.push("visual-check".into());
-    let mut config = json!({"packs": {"use": packs, "visual-check": vector[key]}});
-    if vector["storybook"] == true {
-        config["packs"]["use"]
-            .as_array_mut()
-            .unwrap()
-            .push("storybook".into());
-        config["packs"]["storybook"] = json!({"build": "npm run build-storybook"});
-    }
-    config.to_string()
+    json!({"packs": {"use": packs, "visual-check": vector[key]}}).to_string()
 }
 
 #[test]
@@ -67,9 +59,9 @@ fn ladder_vectors_pass() {
                 &["commit", "--quiet", "-am", "Synthetic branch config"],
             );
         }
-        let (settings, storybook) = visual_check::at_base(top, &base).unwrap().unwrap();
+        let settings = visual_check::at_base(top, &base).unwrap().unwrap();
         let changed: Vec<String> = serde_json::from_value(vector["changed"].clone()).unwrap();
-        let rung = visual_check::rung(top, &settings, storybook.as_ref(), &changed);
+        let rung = visual_check::rung(top, &settings, &changed);
         let expect = &vector["expect"];
         let ok = match &rung {
             Rung::Stories { targets, command } => {

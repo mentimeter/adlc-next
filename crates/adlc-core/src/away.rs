@@ -352,8 +352,6 @@ impl Engine {
         crate::engine::adapter::parse_harness(st.harness.as_ref())?;
         if step == Some("plan-approval") {
             let covered = crate::planning::covered_plan(&repo.top, &st.run)?;
-            let approval = format!("approval-{}", &covered.hash()[7..19]);
-            let change = adlc_ticket::approval::change_id(&covered);
             let mut request = format!("The owner answered `{id}`: `{text}`");
             let recommended = st
                 .answers
@@ -373,19 +371,7 @@ impl Engine {
                     answer.text = request;
                 }
             } else {
-                adlc_ticket::approval::decide(&dir, &covered, &[(&approval, "change")])
-                    .map_err(io)?;
-                adlc_ticket::approval::record_change(&dir, &covered, &request).map_err(io)?;
-                for (question, text) in [(approval, "change".into()), (change, request)] {
-                    st.answers.push(Answer {
-                        reply: None,
-                        question,
-                        text,
-                        by: AnswerBy::Owner,
-                        at: now_millis(),
-                    });
-                }
-                st.questions.clear();
+                record_plan_change(&dir, &covered, st, request).map_err(io)?;
             }
         }
         let answer = st
@@ -415,6 +401,31 @@ impl Engine {
         .map_err(io)?;
         Ok(packet)
     }
+}
+
+/// Record the owner's `change` of the covered plan, with the change request that the planner
+/// reads: the decision on the approval and the two answers. The open questions go.
+pub(crate) fn record_plan_change(
+    dir: &std::path::Path,
+    covered: &adlc_ticket::approval::Covered,
+    st: &mut RunState,
+    request: String,
+) -> std::io::Result<()> {
+    let approval = format!("approval-{}", &covered.hash()[7..19]);
+    let change = adlc_ticket::approval::change_id(covered);
+    adlc_ticket::approval::decide(dir, covered, &[(&approval, "change")])?;
+    adlc_ticket::approval::record_change(dir, covered, &request)?;
+    for (question, text) in [(approval, "change".to_owned()), (change, request)] {
+        st.answers.push(Answer {
+            reply: None,
+            question,
+            text,
+            by: AnswerBy::Owner,
+            at: now_millis(),
+        });
+    }
+    st.questions.clear();
+    Ok(())
 }
 
 /// The change request of the open change round for recommended answers: the last `change-`
