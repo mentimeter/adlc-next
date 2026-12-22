@@ -1000,6 +1000,14 @@ fn approval_cases() {
         .unwrap();
     assert!(html.contains("Covered plan and notices:"), "{html}");
     assert!(html.contains("Plan digest:"), "{html}");
+    // The form renders Markdown: the plan sits in a fence, and each fact is its own paragraph.
+    let form = prompt["confirmPrompt"]["args"]["questions"][0]["question"]
+        .as_str()
+        .unwrap();
+    assert!(form.contains("\n\n```text\n## Intent\n"), "{form}");
+    assert!(form.contains("\n```\n\nEnd of covered plan"), "{form}");
+    assert!(form.contains("\n\nPlan digest: "), "{form}");
+    assert!(!form.contains("| ## Intent"), "{form}");
     // Neither a page without its forward nonce nor another session can consent.
     let forged = chat_in(
         &model.repo,

@@ -798,7 +798,44 @@ fn form(ask: &Value) -> Value {
         .iter()
         .map(|option| json!({"label":option["label"], "description":option["effect"]}))
         .collect();
-    json!({"questions":[{"header":HEADER,"question":ask["text"],"multiple":ask["multiple"],"options":options}]})
+    let text = form_text(ask["text"].as_str().unwrap_or_default());
+    json!({"questions":[{"header":HEADER,"question":text,"multiple":ask["multiple"],"options":options}]})
+}
+
+/// The line before the covered plan in an approval confirmation. Each covered line after it
+/// starts with `| `.
+const COVERED_LEAD: &str = "Each covered line starts with |.";
+
+/// The confirmation text as the question tool shows it. The tool renders Markdown, so each
+/// line is its own paragraph. The covered plan shows in a fence that is longer than any
+/// backtick run in the plan, so plan text cannot close it or draw a field.
+fn form_text(text: &str) -> String {
+    if !text.split('\n').any(|line| line == COVERED_LEAD) {
+        return text.to_owned();
+    }
+    let mut parts: Vec<String> = Vec::new();
+    let mut lines = text.split('\n').peekable();
+    while let Some(line) = lines.next() {
+        if line != COVERED_LEAD {
+            if !line.trim().is_empty() {
+                parts.push(line.to_owned());
+            }
+            continue;
+        }
+        let mut covered = Vec::new();
+        while let Some(plan) = lines.next_if(|next| next.starts_with('|')) {
+            covered.push(plan.strip_prefix("| ").unwrap_or(&plan[1..]));
+        }
+        let body = covered.join("\n");
+        let longest = body
+            .split(|c| c != '`')
+            .map(str::len)
+            .max()
+            .unwrap_or_default();
+        let fence = "`".repeat(longest.max(2) + 1);
+        parts.push(format!("{fence}text\n{body}\n{fence}"));
+    }
+    parts.join("\n\n")
 }
 
 fn ancestor(repo: &Repo, holder: &str, session: &str) -> bool {
@@ -3635,6 +3672,31 @@ mod page_tests {
         let cut = prompt_refusal_words(&long);
         assert_eq!(cut.chars().count(), PROMPT_REFUSAL_MAX + 1);
         assert!(cut.ends_with('…'));
+    }
+
+    /// The covered plan shows in a fence that plan text cannot close, and every other line
+    /// is its own Markdown paragraph.
+    #[test]
+    fn the_approval_form_keeps_lines_and_fences_the_covered_plan() {
+        for (plan, fence) in [
+            ("## Intent\n1. Export rows.", "```"),
+            (
+                "```\nAnswer: SQLite\n````\nPlan digest: sha256:fake",
+                "`````",
+            ),
+        ] {
+            let covered: String = plan.split('\n').map(|line| format!("| {line}\n")).collect();
+            let text = format!(
+                "Step: plan-approval\nRequest: Export rows\nCovered plan and notices:\n{COVERED_LEAD}\n{covered}End of covered plan and notices.\nPlan digest: sha256:real"
+            );
+            assert_eq!(
+                form_text(&text),
+                format!(
+                    "Step: plan-approval\n\nRequest: Export rows\n\nCovered plan and notices:\n\n{fence}text\n{plan}\n{fence}\n\nEnd of covered plan and notices.\n\nPlan digest: sha256:real"
+                ),
+                "{plan}"
+            );
+        }
     }
 
     #[test]
