@@ -1836,7 +1836,7 @@ impl Engine {
                 let state_dir = ctx.state_dir.to_path_buf();
                 let commit_next = |paths: &[String]| {
                     if open.id == "plan-approval" && state_dir.join("ticket-lock.json").exists() {
-                        crate::planning::approval_commit_next(&run_id, &state_dir)
+                        crate::planning::approval_commit_next(&run_id, &state_dir, paths)
                     } else {
                         crate::planning::commit_paths_next(&run_id, paths)
                     }
