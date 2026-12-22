@@ -2,8 +2,7 @@
 #![cfg_attr(not(unix), allow(dead_code))]
 use crate::existing_steps;
 use crate::fixture;
-#[path = "../support/gate_server.rs"]
-mod gate_server;
+use crate::gate_server;
 use crate::support;
 
 use adlc_conformance::core::{HarnessJudge, Serve};

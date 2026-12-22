@@ -1,9 +1,10 @@
-//! The GitHub approval of a retroactive run (contract §6, "Who settles `plan-approval`").
+//! The GitHub author's approval of a retroactive run (contract §6, "Who settles
+//! `plan-approval`").
 //!
-//! When reviewers approved the head of a retroactive run on GitHub, their approval settles the
-//! plan approval, unless the base policy keeps it with a person. The statement carries
-//! `Adlc-Actor: policy` and `Adlc-Approver: github`. The gate checks the approvers against
-//! the host again.
+//! A retroactive run never asks a person to approve its plan. The author of its pull request on
+//! GitHub settles the plan approval automatically, unless the base policy keeps it with a
+//! person. The statement carries `Adlc-Actor: policy` and `Adlc-Approver: github`, never
+//! `person`. The gate checks the author against the host again.
 use crate::{
     engine::Engine,
     git::Repo,
@@ -16,14 +17,14 @@ use serde_json::{Value, json};
 /// The approver of a GitHub approval, as the run log and the `gate-record` name it.
 pub(crate) const APPROVER: &str = "github";
 
-/// Settles the open plan approval of a retroactive run with the reviewers' approval of the
-/// head on GitHub. Returns whether it did. Real runs only. A failure before the statement
-/// leaves the question for a person; a failure after it keeps the answer.
+/// Settles the open plan approval of a retroactive run with the author of its pull request on
+/// GitHub. Returns whether it did. Real runs only. A failure before the statement leaves the
+/// question for a person; a failure after it keeps the answer.
 pub(crate) fn settle(engine: &Engine, repo: &Repo, st: &mut RunState) -> Result<bool, Refusal> {
     if st.eval || st.status != RunStatus::Open {
         return Ok(false);
     }
-    let Some(owner) = approving_owner(st) else {
+    let Some(author) = author(st) else {
         return Ok(false);
     };
     if !base_allows(repo, st) {
@@ -37,12 +38,18 @@ pub(crate) fn settle(engine: &Engine, repo: &Repo, st: &mut RunState) -> Result<
     let at = crate::engine::now_millis();
     let question = format!("approval-{}", &covered.hash()[7..19]);
     let gates = vec![RETROACTIVE.to_string()];
+    let reason = match &author.login {
+        Some(login) => format!(
+            "The pull request author {login} approved the plan automatically. No person approved it in the run."
+        ),
+        None => "The author of the run's pull request approved the plan automatically. No person approved it in the run.".to_string(),
+    };
     let logged = json!({
         "source": APPROVER,
         "approver": APPROVER,
         "gates": gates,
-        "pullRequest": owner.pull_request,
-        "approvers": owner.logins,
+        "pullRequest": author.pull_request,
+        "author": author.login,
     });
     let mut intent = false;
     let mut signed = false;
@@ -59,7 +66,7 @@ pub(crate) fn settle(engine: &Engine, repo: &Repo, st: &mut RunState) -> Result<
             // The decision's log line comes first: a signed statement always has it.
             state::append_log(
                 &state::run_dir(&repo.common_dir, &st.run),
-                &json!({"ts":at,"event":"policy-decision","gate":RETROACTIVE,"question":question,"answer":"approve","by":"policy","approver":APPROVER}),
+                &json!({"ts":at,"event":"policy-decision","gate":RETROACTIVE,"question":question,"answer":"approve","by":"policy","approver":APPROVER,"reason":reason}),
             )
             .map_err(|_| {
                 Refusal::new(
@@ -99,32 +106,37 @@ pub(crate) fn settle(engine: &Engine, repo: &Repo, st: &mut RunState) -> Result<
     }
 }
 
-/// The owner record's approval, when reviewers approved the head and nobody's latest
-/// review requests changes.
-struct Approving {
+/// The GitHub author of a retroactive run's pull request, as the owner read found it.
+struct Author {
+    /// The pull request number, or `null` when the run has no pull request yet.
     pull_request: Value,
-    logins: Vec<Value>,
+    /// The author's login, or `None` when the run has no pull request yet. The run opens
+    /// it, so its author is the person who ran the run. The gate reads the login from the host.
+    login: Option<String>,
 }
 
-fn approving_owner(st: &RunState) -> Option<Approving> {
+/// The author of the run's pull request. `None` when the owner read cannot name one: the
+/// host was not read, several pull requests matched, or the author is a bot.
+fn author(st: &RunState) -> Option<Author> {
     let owner = &st.retroactive.as_ref()?["owner"];
-    if owner["kind"] != "pr-approvers" || owner["changesRequestedCount"].as_u64().unwrap_or(0) > 0 {
-        return None;
+    let pull = &owner["pullRequest"];
+    if let Some(number) = pull["number"].as_u64() {
+        let login = pull["author"].as_str()?;
+        return Some(Author {
+            pull_request: json!(number),
+            login: Some(login.to_owned()),
+        });
     }
-    let number = owner["pullRequest"]["number"].as_u64()?;
-    let logins: Vec<Value> = owner["approvers"]
-        .as_array()?
-        .iter()
-        .filter_map(|approver| approver["login"].as_str())
-        .map(|login| json!(login))
-        .collect();
-    (!logins.is_empty()).then(|| Approving {
-        pull_request: json!(number),
-        logins,
-    })
+    // GitHub answered and holds no open pull request for the branch.
+    ["no-open-pull-request", "head-not-pushed"]
+        .contains(&owner["reason"].as_str().unwrap_or_default())
+        .then_some(Author {
+            pull_request: Value::Null,
+            login: None,
+        })
 }
 
-/// Whether the run base's policy lets a GitHub approval settle the plan approval of
+/// Whether the run base's policy lets the GitHub author settle the plan approval of
 /// a retroactive run for the paths that the run changed. Any doubt leaves it with a person.
 fn base_allows(repo: &Repo, st: &RunState) -> bool {
     let Ok(Some(base)) = crate::signals::trusted_run_base(repo, st) else {

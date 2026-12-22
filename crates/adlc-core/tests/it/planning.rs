@@ -858,7 +858,7 @@ fn planner_brief_preserves_answer_and_check_instructions() {
         "quotes allowed",
         "options:[]: suggest free-text answer",
         "noChange:true, specSection:null",
-        "Done-when line N: one Check N runnable here",
+        "Done-when line N: one Check N runnable at repo-root",
         "Core runs test command; checks add filters.",
         "keep steps/size/tests; append-only signals add steps (unsure:",
         "paths only where asked; others/code/commands below",

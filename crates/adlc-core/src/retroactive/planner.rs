@@ -8,7 +8,7 @@ as-built spec from B..H and intent.txt: ## Intent: why; ## Done when: diff behav
 "#,
     crate::planning::request_check_plan!(),
     r#"
-Intent: outcome sentence+issue link if any; reason bullets/boundary only if unclear. Each Done-when outcome's first line reads alone. {textLimits} Config-only without new tests: ## Behavior choices: `- No new test: <reason>`. Paths/commands/implementation below ---. One runnable Check N per outcome; never repeat the full test command. Absence-only? Test retained behavior. Don't test docs. Checks: tracked tests/scripts/files, not run-folder fixtures; may quote an argument; scripts for pipes/redirects/`;`/`&&`/`$`.
+Intent: outcome sentence+any issue link; reason bullets/boundary only if unclear. Each Done-when outcome's first line reads alone. {textLimits} Config-only without new tests: ## Behavior choices: `- No new test: <reason>`. Paths/commands/implementation below ---. One runnable Check N per outcome, from repo root; never repeat the full test command. Absence-only? Test retained behavior. Don't test docs. Checks: tracked tests/scripts/files, not run-folder fixtures; may quote an argument; pipes/redirects/`;`/`&&`/`$`: scripts.
 "#,
     crate::planning::spec_order!(),
     r#"
@@ -26,7 +26,7 @@ as-built: ## Intent: request; ## Done when: existing behavior, explicitly reques
 "#,
     crate::planning::request_check_plan!(),
     r#"
-Intent: outcome sentence+issue link if any; reason bullets/boundary only if unclear. Each Done-when outcome's first line reads alone. {textLimits} Config-only without new tests: ## Behavior choices: `- No new test: <reason>`. Other paths/commands/implementation below ---. One runnable Check N per outcome; never repeat the full test command. Absence-only? Test retained behavior. Don't test docs. Checks: tracked tests/scripts/files, not run-folder fixtures; may quote an argument; scripts for pipes/redirects/`;`/`&&`/`$`.
+Intent: outcome sentence+any issue link; reason bullets/boundary only if unclear. Each Done-when outcome's first line reads alone. {textLimits} Config-only without new tests: ## Behavior choices: `- No new test: <reason>`. Other paths/commands/implementation below ---. One runnable Check N per outcome, from repo root; never repeat the full test command. Absence-only? Test retained behavior. Don't test docs. Checks: tracked tests/scripts/files, not run-folder fixtures; may quote an argument; pipes/redirects/`;`/`&&`/`$`: scripts.
 "#,
     crate::planning::spec_order!(),
     r#"

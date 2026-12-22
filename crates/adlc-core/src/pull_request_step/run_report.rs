@@ -40,6 +40,8 @@ pub(crate) struct Report {
     pub issue: Option<(String, Option<String>)>,
     /// The current core-derived size, not the size sealed in the ticket.
     pub size: Option<&'static str>,
+    /// The glob of the repository floor that sets the current size, when one does.
+    pub level_rule: Option<String>,
     pub scope: Vec<String>,
     /// The ticket or its scope could not be read.
     pub scope_missing: bool,
@@ -237,6 +239,21 @@ pub(crate) fn current_size(dir: &Path) -> Option<&'static str> {
     adlc_ticket::canonical_size(&run.derived.size)
 }
 
+/// The repository floor that sets the current size, when the floor and not the signals set it
+/// (contract §5, "Level floors").
+pub(crate) fn current_rule(dir: &Path) -> Option<adlc_signals::LevelRule> {
+    let run = crate::signals::load(dir).ok()??;
+    let size = adlc_ticket::canonical_size(&run.derived.size)?;
+    run.level_rule.filter(|rule| rule.level == size)
+}
+
+/// The size with the rule that set it, such as ``deep (repo rule: `db/migrations/**`)``, for
+/// Markdown. Only the size when no rule set it.
+pub(crate) fn current_level(dir: &Path) -> Option<String> {
+    let size = current_size(dir)?;
+    Some(current_rule(dir).map_or_else(|| size.to_owned(), |rule| rule.label()))
+}
+
 fn git(top: &Path, args: &[&str]) -> Option<Vec<u8>> {
     let output =
         adlc_evidence::git_output(adlc_evidence::git_read_command(top).ok()?.args(args), &[])
@@ -333,6 +350,7 @@ impl Report {
             handle: crate::state::readable_handle_in_dir(dir, run),
             commit: commit.into(),
             size: current_size(dir),
+            level_rule: current_rule(dir).map(|rule| rule.glob),
             scope_missing: true,
             commit_url: commit_url(top, commit),
             issue: state
@@ -580,7 +598,7 @@ impl Report {
             let _ = write!(out, " · <a href=\"{}\">spec</a>", e(url));
         }
         if let Some(size) = self.size {
-            let _ = write!(out, " · Run: {}", e(size));
+            let _ = write!(out, " · Run: {}{}", e(size), self.rule_note(&e));
         }
         out.push_str("</p></header>");
 
@@ -673,6 +691,13 @@ impl Report {
         out.push_str(&self.stats);
     }
 
+    /// The note after the size that names the repository floor that set it, or nothing.
+    fn rule_note(&self, e: &dyn Fn(&str) -> String) -> String {
+        self.level_rule.as_deref().map_or_else(String::new, |glob| {
+            format!(" <span>(repo rule: <code>{}</code>)</span>", e(glob))
+        })
+    }
+
     /// The detail sections, after the summary.
     fn render_detail(&self, out: &mut String, e: &dyn Fn(&str) -> String) {
         // The size of the change first, so scope growth shows at a glance.
@@ -693,8 +718,9 @@ impl Report {
         if let Some(size) = self.size {
             let _ = write!(
                 out,
-                "<div class=\"stat \"><span>Run:</span><strong>{}</strong></div>",
-                e(size)
+                "<div class=\"stat \"><span>Run:</span><strong>{}</strong>{}</div>",
+                e(size),
+                self.rule_note(e)
             );
         }
         for (label, value, tone) in [

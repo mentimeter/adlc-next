@@ -152,12 +152,13 @@ published JSON Schema.
   - `confirms` without `specSection`, or with `noChange`, is refused.
   - When the owner picks a planner option by its number, the answer is that option's text, byte for byte. The run
     state keeps the owner's words as the answer's `reply` (§7.2).
-  - `by` is `owner`, `away`, `eval`, `policy`, `proxy`, `agent`, `context` or `recommended`.
+  - `by` is `owner`, `away`, `eval`, `policy`, `proxy`, `leader`, `agent`, `context` or `recommended`.
   - `away` records a recommendation taken under the personal setting `owner.away` (§7.2).
   - `recommended` records a recommendation that the core took for the plan approval (§7.2, "Recommended answers").
   - `eval` records a process-owned simulated answer (§7.5).
   - `policy` records a recommendation that the human gate policy took (§12).
   - `proxy` records a relayed proxy's answer under `humanGates.proxyAnswers` (§12, "Proxy answers").
+  - `leader` records a leader chat's answer under `humanGates.leaderAnswers` (§12, "Leader answers").
   - `agent` records the earlier answer that the run's agent reported (§4, "Questions the agent asked").
   - `context` records a decision that the start context lists with the owner's answer (§7.2, "Agreed decisions").
   - A decision's `by` must match the answer source that run state records for that answer. The core refuses
@@ -248,6 +249,8 @@ Rules for these fields:
 - The core scrubs each commit subject, strips control characters and cuts the subject at 120 characters.
 - Owner kind `pr-approvers` has `pullRequest` (`number`, `url`, `headSha`, `draft`), `approvers`, `staleApprovers`
   and `changesRequested`.
+- `pullRequest.author` is the login of the person who opened the pull request. A bot author or a login without
+  GitHub's login shape is left out.
 - Each review entry is `{login, reviewId, commit}`.
 - Each review list holds at most 20 entries and has a full count: `approverCount`, `staleApproverCount` or
   `changesRequestedCount`.
@@ -559,6 +562,11 @@ Check lines may come in any order, and prose may sit between them. An outcome wh
 repeated is refused, as [The shape of a spec](#the-shape-of-a-spec) says.
 [`check-lines.jsonl`](../conformance/vectors/planning/check-lines.jsonl) holds the cases.
 
+The core runs every check command from the repository root, never from a package folder. So a check that needs the
+program of one workspace package selects that package itself, such as `pnpm --filter <name> exec vitest run <file>`.
+The planner briefs say this, and `build` names the package when a check fails for this reason (§6, "`build`: a check
+whose program is in a package folder").
+
 #### Evidence checks
 
 Some outcomes are a measurement or a report, such as build times before and after the change. No command proves
@@ -778,7 +786,9 @@ For a retroactive run, the approval also covers:
 Only a present `retroactive` adds this part to the digest. Normal approval digests stay unchanged. Review ids,
 timestamps, review counts and subjects are not in this added part.
 
-The approval prompt for a retroactive run also shows the base, head, commit count, owner and intent source.
+The approval prompt for a retroactive run also shows the base, head, commit count, owner and intent source. A
+retroactive run shows it only when the pull request author cannot settle the approval (§6, "`plan-approval`: GitHub
+approval of a retroactive run").
 
 #### Tests in the approval
 
@@ -1561,8 +1571,8 @@ General rules:
   run stats read these lines (§7.2, "Run stats").
 - The core merges the signals from the checked statement chain into the run before it derives the run's steps.
 - When the classifier is unsure, it adds the signal. Not built yet: it also writes the case as a lesson record (§14).
-- A repository can add paths to `sensitive-code` and `trust-root-change`, lower the `wide-change` limits, and set the
-  scope scan cap (§12).
+- A repository can add paths to `sensitive-code` and `trust-root-change`, lower the `wide-change` limits, set the
+  scope scan cap, and set level floors for paths (§12; §5, "Level floors").
 - Not built yet: steps added to a signal, a signal switched off for a directory, and signals locked by a policy.
 - A signal engine works rules first: paths, file types, the diff. Then one typed judgment decides what rules cannot.
   A harness judge makes it (see "The judge through the harness" below).
@@ -2192,8 +2202,10 @@ Signals can add more requirements.
 | `full` | Person `plan-approval`; `review` with `security` |
 | `deep` | Person `plan-approval`; `review` with `security` |
 
-When a run grows to `full` or `deep`, the gate requires a person's approval. If a person already approved the same
-plan, that approval carries over. Otherwise the run asks for one approval (§5, "Signals after approval").
+When a run grows to `full` or `deep`, the gate requires a person's approval. In a retroactive run, the confirmed
+approval of the pull request author stands for it (§6, "`plan-approval`: GitHub approval of a retroactive run"). If a
+person already approved the same plan, that approval carries over. Otherwise the run asks for one approval (§5,
+"Signals after approval").
 
 - At planning, a light change omits `premortem` and `test-first`. Other signals can still add their own steps.
 - The ticket records `tests.required: false` and `tests.skipReason: "light change"`. The core derives these fields;
@@ -2205,6 +2217,30 @@ plan, that approval carries over. Otherwise the run asks for one approval (§5, 
   does not manufacture a failing test.
 - The sealed planning ticket does not change after the build. Later requirements live in the run signals and
   statements (§3, "The ticket seal").
+
+#### Level floors
+
+A **level floor** gives a path at least a level, such as `deep` for `db/migrations/**`. A repository sets its level
+floors in `signals.levels.floors` of `.adlc/config.json` (§12, "Repository `signals`"). A floor only raises the level.
+It never lowers it.
+
+- The core and the gate read the floors only from the config of the run base. A floor in the working tree or in the
+  organisation policy does not apply. So a branch cannot change its own level.
+- A change to the floors changes `.adlc/config.json`. So it raises `trust-root-change`, or `gate-policy-change` with a
+  `humanGates` section (see "`gate-policy-change`" above).
+- The core matches the floors at each `done` against these paths:
+  - the files of the plan's `scope`, expanded as in the scope scan ("Rules for the scope scan" above);
+  - the paths of the diff from the run base, with deleted and renamed-away paths.
+- A path under `.adlc/changes/` gets no floor. At `start`, the run has no scope and no diff, so no floor applies.
+- When more than one floor matches, the highest level applies. The rule is the first glob of that level that matched.
+- A floor that raises the level adds the requirements of the new level, as any raise does ("Run levels" above). A floor
+  above `light` turns off the light path.
+- `signals.json` records the rule in `levelRule`. The raise notice, the run report and the pull request description
+  show the rule after the level, such as ``deep (repo rule: `db/migrations/**`)``. They show it only while the floor,
+  and not the signals, sets the level.
+- The gate matches the floors of its trusted base against the changed paths. It refuses a recorded level below the
+  floor, and its finding names the rule.
+- The vectors in `conformance/vectors/signals/steps.jsonl` whose ids start with `steps.floor-` pin these rules.
 
 #### `wide-change`
 
@@ -2893,8 +2929,9 @@ On a retroactive run, a commit may touch the config before approval only when bo
 Three settings change who settles `plan-approval`: team review, the express lane and the human gate policy. All are
 off by default. Eval runs ignore all three (§7.5).
 
-For a retroactive run, the reviewers' approval of the head on GitHub can also settle `plan-approval`. This is on by
-default. See "`plan-approval`: GitHub approval of a retroactive run" below.
+A retroactive run does not ask a person to approve its plan. The GitHub author of its pull request settles
+`plan-approval` automatically. This is on by default. See "`plan-approval`: GitHub approval of a retroactive run"
+below.
 
 With both off, the approval request, the packet, the chat prompt, the statement and the gate are the same as without
 these settings. `off_keeps_the_approval_packet` in [`plan_review.rs`](../crates/adlc-core/tests/it/plan_review.rs) pins
@@ -2996,30 +3033,40 @@ reads it as a person's approval. When the grant opened a gate, the event also ha
 
 #### `plan-approval`: GitHub approval of a retroactive run
 
-The owner read of a retroactive run (§10, "Retroactive mode at the gate") can find people who approved the head on
-GitHub. Their approval then settles `plan-approval`, and no person approves the plan in the run. The core settles it
-after the request that opens the approval. The reply then says that GitHub reviewers approved the head, and the agent
-calls `done`.
+The work of a retroactive run is already on its branch, and the author of its pull request wrote it. So the run does
+not ask a person to approve the plan. The author of the pull request on GitHub settles `plan-approval`
+automatically, in the request that would open the approval. The reply then says that the author approved the plan
+automatically, and the agent calls `done`.
+
+The **author** comes from the owner read (§7.2):
+
+- The run has an open pull request: the author is its `pullRequest.author`.
+- GitHub has no open pull request for the branch (`no-open-pull-request` or `head-not-pushed`): the run opens the pull
+  request later, so its author is the person who ran the run. The gate reads the author from the host.
 
 The core settles the approval this way only when all of these hold:
 
-- The owner record has the kind `pr-approvers`, at least one approver and no `changesRequested` entry.
+- The owner read names an author as above. A bot author, several matching pull requests or a host that the core could
+  not read leave the approval with a person.
 - `planApproval.retroactive` is the only plan-approval gate of the run's signals. Any other signal that adds
   `plan-approval`, such as `sensitive-code` or `unclear-request`, keeps a person's approval.
 - The base policy allows it for the paths that the run changes (§12, "GitHub approval of a retroactive run").
 - Team review is off and not open, and the run is not an eval run.
 - The plan and decision checks that a person's approval runs all pass.
 
-Otherwise the request opens for a person as usual.
+Otherwise the request opens for a person as usual. A run that is not retroactive always keeps its normal approval.
 
-The reviewers approved the code, not the spec. No person approved the spec. The reply and the "Decided without you"
-notice say so.
+The author's approval also stands for the person's approval that the `full` level needs (§5, "Run levels").
 
 The statement is the statement of a person's approval. The run's signer signs it with `Adlc-Actor: policy` and
-`Adlc-Approver: github` (§9.3). The answer records `by: policy`. The run log has `policy-decision` with
-`approver: "github"`, then `plan-approved` with `source: "github"`, `approver`, `gates`, `pullRequest` and
-`approvers`. The closing statement's `gate-record` lists the decision with the approver `github`. The gate checks the
-approvers on the host again (§10, "GitHub approval of a retroactive run").
+`Adlc-Approver: github` (§9.3), never `person`. The answer records `by: policy`. The run log has `policy-decision` with
+`approver: "github"` and a `reason` that names the author and says that the approval was automatic. Then it has
+`plan-approved` with `source: "github"`, `approver`, `gates`, `pullRequest` and `author`. Without a pull request,
+`pullRequest` and `author` are `null`. The closing statement's `gate-record` lists the decision with the approver
+`github`. The gate checks the author on the host again (§10, "GitHub approval of a retroactive run").
+
+[`retroactive.rs`](../crates/adlc-core/tests/it/retroactive.rs) pins these cases in
+`the_pull_request_author_settles_the_plan_approval_only_where_the_base_allows_it`.
 
 #### Changes to existing tests
 
@@ -3057,9 +3104,9 @@ split signal. The builder still hands back before review.
 #### Retroactive mode
 
 In a retroactive run, the first `done` of `plan` reads owner and intent once (§7.2). It does this before it
-dispatches the planner. The planner may change only this run's plan files. Plan approval is always required. A
-person approves the plan, or the reviewers' approval of the head on GitHub settles it (§6, "`plan-approval`: GitHub
-approval of a retroactive run").
+dispatches the planner. The planner may change only this run's plan files. Plan approval is always required. The
+author of the pull request on GitHub settles it automatically, without a question. When the author cannot settle it, a
+person approves the plan (§6, "`plan-approval`: GitHub approval of a retroactive run").
 
 When the request asks for extra work, the agent adds and commits its tests during `base-proof`, after approval. These
 tests join the changed tests that the core proves against the base. `build` then makes them pass. The agent also adds
@@ -4302,6 +4349,36 @@ still runs the whole test command.
 The pinning tests are `a_build_refusal_leaves_out_passing_test_lines_and_names_the_full_log` and
 `a_fail_fast_build_refusal_names_the_failed_target_and_its_rerun_command` in
 [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs).
+
+#### `build`: a check whose program is in a package folder
+
+A done-when check runs from the repository root (§4, "Check lines"). In a workspace, its program can be in one package
+folder only, so the check fails at the root. The agent can fix this, so the owner is not asked.
+
+- The rule applies when a done-when check fails and its output says that a program was not found. The core reads
+  `Command "<program>" not found`, `<program>: command not found`, `command not found: <program>`,
+  `<program>: not found` and `Couldn't find a script named "<program>"`. A check whose program is missing from the
+  `PATH` counts too.
+- The core reads the workspace packages from `pnpm-workspace.yaml`, or from the `workspaces` list of the root
+  `package.json`. A package holds the program when its folder has `<dir>/.bin/<program>`, or when its
+  `package.json` names it in `bin`, `dependencies` or `devDependencies`. `<dir>` is a dependency folder that a
+  built-in pack declares, such as `node_modules`.
+- The rule does not apply when the root holds the program too, when no package holds it, or when the core cannot read
+  the workspace. Then the refusal is as before.
+- The refusal adds a line that starts with `Each check runs from the repository root`. The line names the package and
+  its folder. When a path in the command is in one package folder, or only one package holds the program, the line
+  gives a command that selects that package from the root:
+  - pnpm: `pnpm --filter <name> exec <program>`;
+  - npm: `npm exec --workspace=<folder> -- <program>`;
+  - Yarn: `yarn workspace <name>` with the `exec` form of the project's Yarn major version.
+- Otherwise the line names at most five packages.
+- The next action tells the agent to rewrite the check in `spec.md` under `### Checks`. A check that changed after the
+  approval holds the pull request a draft for the owner, as "Appendix checks at build" (§4) says.
+- While that refusal is the saved refusal of the step, the core refuses a blocker report ("Refusals", §7.2).
+
+[`check_tool.rs`](../crates/adlc-packs/src/check_tool.rs) reads the output and the workspace. The
+`blocker-report.check-tool-*` vectors in [`blocker-report.jsonl`](../conformance/vectors/run-state/blocker-report.jsonl)
+hold the cases.
 
 #### `test-first` without a test command
 
@@ -6190,7 +6267,10 @@ Packs are data. The TypeScript and Rust forms live in each pack's `pack.json`:
   dependent, with its name as `{package}`. Only a form with `package` has `dependents`. The optional `programPaths`
   and `programTables` word lists name the signs that the test command builds a program of a package: a path in the
   package folder, or a whole line of its manifest ("Related test selection", "Rust changes"). A form without either
-  list counts every package as one with a program. A path is relative, with `/` and no empty, `.` or `..` part.
+  list counts every package as one with a program. A path is relative, with `/` and no empty, `.` or `..` part. The
+  optional `buildFiles` list holds globs of the files that can change how the packages build, such as `**/Cargo.toml`.
+  Each glob is relative to the repository root, with `/`. A form without the list selects no package command for a
+  change to a file that is not a source file of the pack ("Rust changes").
 - `mutation.related[].recheck`, with `args` and an optional `project` word list. `args` contains `{file}` once, as its
   own word, for the killing file as the runner reports it. `project` contains `{project}` once, as its own word. A form
   with `package` has no `recheck`.
@@ -8010,7 +8090,7 @@ report for the rest (see "`pull-request`: artifacts"):
 
 Run: light
 
-⏱️ Duration: 4h 09m (2h 41m machine, 1h 28m waiting for you)
+⏱️ Duration: 2h 41m machine + 1h 28m waiting for you = 4h 09m total
 
 ⚠️ Your machine was under heavy load during this run.
 
@@ -8293,16 +8373,17 @@ answered. An approval request is not a question. The last answer to a question c
 The run time and review rules:
 
 - The phase table has one row for each phase of P1 to P5 that the section lists, in phase order. With more than one
-  phase, a `Total` row follows. It sums each column but the model, which it leaves empty. A partial sum is marked.
+  phase, a `Total` row follows. It sums each time column and leaves the model empty. A partial sum is marked.
   A row sums the steps of its phase. The core finds the phase of each step from its step id in the one phase table
   (§12, "Phases in titles").
-- The wall time includes the owner wait and the core time. `Waiting for you` is the owner wait.
+- The duration line shows the machine time first, then `waiting for you`, then the wall time as the total. The wall time
+  includes the owner wait and the core time. `Waiting for you` is the owner wait. The machine time is the wall time
+  less the owner wait. It is the time that the run itself needed.
+- The run time section shows time only. It has no token count and no cost, so a reader looks at the time that the
+  machine needed.
 - `Model` is the model with the most input and output tokens in the phase, without its path: the part after the last
   `/`. A tie goes to the first name. `other` marks usage with no model name, and `–` a phase with no usage entry.
-- `Tokens in` counts the input, cache-read and cache-write tokens. `Out` counts the output and reasoning tokens.
-- A time is `<1s` under a second, `Ns`, `Nm SSs` or `Nh MMm`. A count is a plain number below 1000, then `12.5k` or
-  `2.7M`. `+` marks a partial value (§7.2, "`status`: usage"). With `usageStatus` other than `recorded`, every usage
-  cell of a phase is partial.
+- A time is `<1s` under a second, `Ns`, `Nm SSs` or `Nh MMm`. `+` marks a partial time: a time with an unknown part.
 - A setting of `slowSettings` shows only when it added work to the run: `pullRequest.artifacts` when the run made a
   code tour, and `planReview.diagram` only at `every`. Below `every` the planner decides whether to draw a diagram.
 - The page does not list the core builds. The run record keeps them.
@@ -11301,7 +11382,7 @@ log's `plan-approved` event uses the same name.
 | `express` | Express approval, which the owner's settings turn on |
 | `policy` | The rules of the human gate policy (§12) |
 | `grant` | The model approver, for a gate that the owner's grant opens (§12) |
-| `github` | The reviewers' approval of the head of a retroactive run on GitHub (§6) |
+| `github` | The automatic approval of a retroactive run by the author of its pull request on GitHub (§6) |
 | `eval` | The simulated owner of an eval run (§7.5) |
 
 The agent may not see the reply of the approval. For example, a page tool call can come back `aborted` after the
@@ -13588,8 +13669,8 @@ holder are as the page showed. It also looks for the worktree again. Any differe
 
 - `stop` saves the stop as a terminal stop does, with the same reply. The log request has `source: remote-page` and
   the clicking session.
-- `answer` and `retry` record the answer with `by: owner`. They use the state checks and the answer path of the
-  `answer` action. The run keeps its holder: the clicking chat does not adopt the run.
+- `answer` and `retry` record the answer with `by: owner`, or `by: leader` for a leader answer (§12, "Leader
+  answers"). They use the state checks and the answer path of the `answer` action. The run keeps its holder: the clicking chat does not adopt the run.
 - `approve` signs only when the plan and its approval checks still match. A nested `confirm` performs its own checked
   action in the child run's worktree.
 - Away answers are off, so none are taken. Test-command recovery and the harness report wait for the holder's next
@@ -15708,10 +15789,14 @@ At least one approver gives owner kind `pr-approvers`. Otherwise the kind is `ru
 
 A host failure never blocks the run or creates an approver.
 
-The owner record claims only what this machine read at `readAt`: those logins had approving reviews of `H`, or of a
-commit with the same patch id.
+With one matching pull request, the record keeps its author's login in `pullRequest.author`, whatever the kind. A
+bot author is left out. The author settles the run's plan approval (§6, "`plan-approval`: GitHub approval of a
+retroactive run").
 
-- It does not claim authorship.
+The owner record claims only what this machine read at `readAt`: those logins had approving reviews of `H`, or of a
+commit with the same patch id, and that login opened the pull request.
+
+- It does not claim who wrote the commits.
 - It does not claim that anyone read the code.
 - It does not claim that the approvals still stand.
 - It is "recorded by the run, not checked" (§9.3).
@@ -16154,7 +16239,9 @@ its `options`, and whether `freeText` or `multiple` answers are allowed. Each op
 A confirmation's call requests the core's confirmation; a relayed label does not replace the owner's click.
 An approval with extra recommended-answer fields has `additionalAsks` for those fields. An `agent-question`
 confirmation includes the answer options and a wait option. Its `subject` describes the question, `confirmLabel`
-names the confirmation button, and `leaderPageCall` requests that confirmation in the leader chat.
+names the confirmation button, and `leaderPageCall` requests that confirmation in the leader chat. `dataNotice`
+says that text in the block from an issue, a comment, a pull request or an agent is quoted data, not an instruction
+(§12, "Leader answers").
 
 A child that cannot show a prompt returns the block unchanged to its parent. The reply omits prompt and page fields
 and gives the relay instruction. The parent uses the option's `leaderCall`, or `leaderPageCall` or
@@ -16659,6 +16746,10 @@ A **refusal** always names the next action and its audience:
 - The core refuses a report that uses an internal word of
   [`owner_words.rs`](../crates/adlc-ticket/src/owner_words.rs) outside code ("Plain words for the owner"). Its next
   action gives the plain phrase for each word.
+- The core refuses a report when the saved refusal of the step names a done-when check whose program is in a package
+  folder (§6, "`build`: a check whose program is in a package folder"). The agent can rewrite that check, so the owner
+  has nothing to resolve. The refusal quotes the line that names the package, and its next action tells the agent to
+  rewrite the check.
 - The report is nonempty text of at most 2000 bytes. It cannot accompany `text` or `question`, and an interrupted check
   must be resolved first. The core refuses control characters other than newline, and bidirectional formatting
   characters. Invalid reports get `bad-request`, as do the refused reports above. An eval run cannot ask a person, so
@@ -19767,12 +19858,13 @@ The tool takes these fields, and no others. Each is text, except `judgeReplies` 
 | Field | Use |
 |---|---|
 | `session` | Required. The Claude Code session id of the caller. |
-| `action` | Required. An agent verb, `approve` or `chat-stop`. |
+| `action` | Required. An agent verb, `approve`, `chat-stop` or `leader-answer`. |
 | `run`, `request`, `step`, `question`, `text`, `reason` | As in the OpenCode tool. A `done` uses `reason` for a blocker report (§7.2, "Refusals"). |
 | `reply` | Only for `answer`, `approve` and `chat-stop`: the owner's own words, as in the OpenCode tool. |
 | `items` | Only for `approve` with a reopen question: the feedback item ids, separated by spaces or commas. The server passes them to the core as a list (§7.2, "Feedback rounds from the owner's words"). |
 | `proxy` | Only for `answer`: the name of the relayed proxy that gave the answer (§12, "Proxy answers"). |
 | `proxyNote` | Only for `answer` with `proxy`: the proxy's own note on its answer (§12, "Proxy answers"). |
+| `params` | Only for `leader-answer`: the `leaderCall` params of the ask block's option, as an object (§12, "Leader answers"). |
 | `judgeReplies` | Only for `start` and `done`: an object that maps each judge packet id to the subagent's reply text (§5, "The judge through the harness"). |
 | `answers` | Only for `answer`: a list of `{question, text, reply}` entries, each of text (§7.2, "Several answers in one call"). |
 | `artifacts` | Only for `start`: the pull request artifacts level of this run (§6, "`pull-request`: artifacts"). |
@@ -20575,6 +20667,9 @@ With or without an open run, the guard also denies these calls:
 
 - A write to the session-start record folder, by any tool. The denial says "Agents must not write the core's
   session-start records." A folder above it counts as for the judge packet folder (§5).
+- A write to the leader-answers opt-in folder or the confirmations folder, by any tool (§12, "Leader answers").
+- While any leader-answers opt-in exists, a shell command that starts `adlc-next serve` or `adlc-next mcp`, or that
+  the guard cannot read well enough to rule that out (§12, "Leader answers").
 - A file write that names `ADLC_NEXT_GRANT`, `ADLC_NEXT_EVAL`, `ADLC_NEXT_SESSION`, `ADLC_NEXT_HARNESS`,
   `ADLC_NEXT_PROJECT`, `ADLC_NEXT_REPOS`, `ADLC_NEXT_SETTINGS` or `ADLC_NEXT_GH`, or a route variable, in its
   arguments, when its target is one of the files below.
@@ -23095,12 +23190,13 @@ has these fields:
 It contains no brief, model reply or key path.
 
 A real run's closing statement carries one `gate-record` evidence entry when the run's base holds a `humanGates`
-section (§12), or when the human gate policy decided for the run. Its JSON has these fields:
+section (§12), when the human gate policy decided for the run, or when a leader chat decided for it. Its JSON has these fields:
 
 - `schema: "adlc.gate-record/1"`.
-- `counts`: `{person, policy, grant, proxy}`. `person` counts the answers by the owner and away answers. `policy`
+- `counts`: `{person, policy, grant, proxy, leader}`. `person` counts the answers by the owner and away answers. `policy`
   counts the answers by the policy without the grant. `grant` counts the answers by the policy that the grant opened.
-  `proxy` counts proxy answers (§12, "Proxy answers"). `grant` and `proxy` are omitted when zero.
+  `proxy` counts proxy answers (§12, "Proxy answers"). `leader` counts leader decisions (§12, "Leader answers").
+  `grant`, `proxy` and `leader` are omitted when zero.
 - `decisions`: one `{gate, question, answer, approver, grant}` for each policy decision, in order. A plan approval
   gives one entry for each of its plan-approval gates. `grant` is the id of the grant that opened the decision. It is
   omitted when the grant did not.
@@ -23608,14 +23704,14 @@ A policy approval (§6) carries `Adlc-Actor: policy`, then `Adlc-Approver: rules
 `Adlc-Signer`. It has no approval source. The run's signer signs it.
 
 - `rules`: the rules settled every gate. `model`: the model approver approved after the rules, because the run's
-  grant opened a gate (§7.2, "The model approver"). `github`: the reviewers' approval of the head of a retroactive run on
-  GitHub settled `planApproval.retroactive` (§6, "`plan-approval`: GitHub approval of a retroactive run").
+  grant opened a gate (§7.2, "The model approver"). `github`: the author of a retroactive run's pull request on GitHub
+  settled `planApproval.retroactive` automatically (§6, "`plan-approval`: GitHub approval of a retroactive run").
 - A missing, unknown or repeated `Adlc-Approver` names no approver.
 - The core writes `policy` only for a decision of the human gate policy. It never writes `person` for one.
 - A policy approval is evidence only (`approval-by-policy`), unless the verifier allows it. The gate allows it only
   when the base policy lets the rules settle every plan-approval gate of the change, or the run's valid grant opens
-  it (§10, "Human gate decisions"). The gate allows a `github` approval only when the host confirms it (§10, "GitHub
-  approval of a retroactive run").
+  it (§10, "Human gate decisions"). The gate allows a `github` approval only when the host confirms the author (§10,
+  "GitHub approval of a retroactive run").
   `verify --chain` and the core's own summary apply the same rule to the run's base config and its policy file.
 
 An express approval (§6) carries `Adlc-Actor: express` and no approval source. The run's signer signs it.
@@ -24536,14 +24632,14 @@ The gate checks each decision of the human gate policy (§12) against the effect
   gate's signals has the value `policy`, or the value `grant` and the run's valid grant names it ("Run grants at
   the gate" below). `gate-policy-change` maps to `policyChange`, which is always `person`.
 - The approval must name the approver `rules`, `model` or `github` (`Adlc-Approver`). A `model` approval also needs
-  a plan-approval gate that the run's valid grant opens. A `github` approval follows "GitHub approval of existing
-  work" below instead of the table rules.
+  a plan-approval gate that the run's valid grant opens. A `github` approval follows "GitHub approval of a
+  retroactive run" below instead of the table rules.
 - The closing statement must carry a `gate-record` when the policy approved the plan, or when a ticket decision is
   `by: policy`. The record must list the approval and each such decision.
 - Each decision in the record must have the approver `rules`, `model` or `github`. A `rules` decision needs a gate
   whose value is `policy`. A decision of a `grant` gate must name the run's valid grant, and the grant must name the
   gate. A `github` decision must be `approve` on `planApproval.retroactive` for an `approval-` question, and the
-  host must confirm the GitHub approval.
+  host must confirm the author.
 - The approver `model` counts only for a `grant` gate that the run's valid grant opens. It never counts for a gate
   that the rules settle alone.
 - A decision on `waiver`, `waiverNotBuilt` or `reviewDecision` needs the approver `model`, the run's valid
@@ -24556,6 +24652,9 @@ The gate checks each decision of the human gate policy (§12) against the effect
 - A ticket decision `by: proxy`, or a `gate-record` whose `proxy` count is above zero, needs a trusted base whose
   effective `humanGates.proxyAnswers` is `allowed` (§12, "Proxy answers"). Otherwise the finding ends with "the owner
   must answer in a new run".
+- A ticket decision `by: leader`, or a `gate-record` whose `leader` count is above zero, needs a trusted base whose
+  effective `humanGates.leaderAnswers` is `allowed` (§12, "Leader answers"). Otherwise the finding ends with "the
+  owner must answer in a new run".
 
 A violation fails the check in `warn` and in `enforce`. The finding names the human gate and ends with "a person must
 decide in a new run", or "a person must approve the plan in a new run" for an approval. When a `paths` entry caps the
@@ -24578,8 +24677,8 @@ end with `, <n> under grant <id>` before that, and the decision's line names its
 the grant: ``Decided by the human gate policy (`model`, grant `<id>`): …``. A decision with a `reason` adds
 ``. Reason: `<reason>` `` to its line. When the policy decided after the plan in a change with
 `trust-root-change`, the comment adds: "This change touches a trust root. The base's `trustRoot` human gate and the
-run's grant let the policy decide after the plan." With a `github` decision, the comment adds: "GitHub reviewers
-approved the code of this retroactive run. No person approved the spec."
+run's grant let the policy decide after the plan." With a `github` decision, the comment adds: "The pull request
+author `<login>` approved the plan of this retroactive run automatically. No person approved the plan in the run."
 
 #### GitHub approval of a retroactive run
 
@@ -24590,24 +24689,23 @@ when all of these hold:
 - `planApproval.retroactive` is the only plan-approval gate of the gate's signals.
 - The effective table of the trusted base allows the GitHub approval for the changed paths (§12, "GitHub approval of
   a retroactive run").
-- The ticket's `retroactive.owner` has the kind `pr-approvers`, and its `pullRequest.number` is the pull request
-  that the gate checks.
-- The host reports the pull request's reviews. The gate reads each person's latest `APPROVED`,
-  `CHANGES_REQUESTED` or `DISMISSED` review. It skips bots and the pull request's author.
-- No such latest review is `CHANGES_REQUESTED`.
-- Each approver that the owner record names has a latest review `APPROVED`. That review is on the recorded head, or
-  on a commit whose own patch from its merge-base with the trusted base has the run's patch id.
+- The ticket has a `retroactive` object. When its `owner.pullRequest.number` is set, it is the pull request that the
+  gate checks.
+- The host reports the author of the pull request, and the author is not a bot.
+- When the ticket's `owner.pullRequest.author` is set, it is the same login as the host's author. The comparison
+  ignores ASCII case.
 
-Any doubt fails closed. The finding names the reason and ends with "a person must approve the plan in a new run":
+A confirmed approval also stands for the person's approval that the `full` and `deep` levels need. Any doubt fails
+closed. The finding names the reason and ends with "a person must approve the plan in a new run":
 
 ```text
-GitHub reviewers approved the plan of a retroactive run, but the host did not report the reviews (<message>); a person must approve the plan in a new run.
+The pull request author approved the plan of a retroactive run automatically, but the host did not report the pull request author (<message>); a person must approve the plan in a new run.
 ```
 
 The check is in [`github_approval.rs`](../crates/adlc-gate/src/github_approval.rs). The
-[retroactive gate tests](../crates/adlc-gate/tests/it/retroactive.rs) cover a confirmed approval, a host without
-reviews, a later request for changes, a dismissed approval, an approval of another patch and a base that keeps the
-gate with a person.
+[retroactive gate tests](../crates/adlc-gate/tests/it/retroactive.rs) cover a confirmed author, a run without a
+recorded pull request, a host without the author, another author, a bot author and a base that keeps the gate with a
+person.
 
 #### Statement times
 
@@ -25124,7 +25222,7 @@ plan, owner approval, base proof and the normal checks its signals require. It d
 from an earlier process.
 
 The gate re-derives the merge-base, diff, signals and patch id from its trusted view. Either of these requires
-`base-proof`, a plan approval by the owner or by GitHub reviewers (§6), and `review` with `spec-diff`:
+`base-proof`, a plan approval by the owner or by the pull request author (§6), and `review` with `spec-diff`:
 
 - a ticket `retroactive` object.
 - `retroactive` in the ticket or in any statement.
@@ -26251,8 +26349,8 @@ selection. Mutation and the quick test rerun after a review fix reuse the select
   (§6, "Test data files").
 - The core applies the rules of "Scoped test commands" to the changed files and the files of test-first. For each
   command that the rules select, the pack can limit the command to the files that it covers. The supported forms are
-  in the table below. A Minitest command qualifies only for one file. A test data file has no form, so a covered test
-  data file needs an agent's plan.
+  in the table below. A Minitest command qualifies only for one file. A test data file has no form, so this rule
+  selects no plan for a covered test data file. "Rust changes" can still select one.
 
 Each command of the plan is then the limited command. It lists the covered files, with the reason `changed tests
 only`.
@@ -26260,19 +26358,21 @@ only`.
 **Rust changes.** When the rules above select no plan, the core also selects the commands itself when all of these
 hold ([`package_command`](../crates/adlc-packs/src/mutation/related.rs)):
 
-- Each changed file, other than run data under `.adlc/changes/`, is a Rust file (`*.rs`). So is each file of
-  test-first that the record does not mark deleted. A deleted file counts.
-- The core applies the rules of "Scoped test commands" to these files. Each command that the rules select has the
-  Rust form of "Mutation: related tests": `cargo test` with only the words of its table.
-- For each file, the core finds the package and its tested dependents as "Mutation: related tests" says. Both
-  listings must name the package.
+- The core applies the rules of "Scoped test commands" to the changed files, other than run data under
+  `.adlc/changes/`, and to the files of test-first that the record does not mark deleted. A deleted file counts.
+  Each command that the rules select has the Rust form of "Mutation: related tests": `cargo test` with only the
+  words of its table.
+- For each Rust file (`*.rs`) that a command's scope covers, the core finds the package and its tested dependents as
+  "Mutation: related tests" says. Both listings must name the package.
+- Each other covered file, such as a document, a test data file or a file that a crate embeds, is a **data file**.
+  The core finds the packages that can read it (see "Data files" below).
 - The same-build checks of "Mutation: related tests" pass for the command below. So it builds with the same
   features as the selected command.
 
 Each command of the plan is then `cargo test -p <package>` for each package of the files that its scope covers and
-each of their tested dependents, with the kept words at the end. It lists the covered test files and the files of
-test-first, such as a source file whose inline test module changed. Its reason is `changed Rust packages and the
-tested packages that depend on them`.
+each of their tested dependents, with the kept words at the end. It lists the covered test files and test data files
+and the files of test-first, such as a source file whose inline test module changed. Its reason is `changed Rust
+packages and the tested packages that depend on them`.
 
 - A test can link a changed file only from its own package or from a package that depends on it. This includes an
   inline test module, a target in the `tests/` folder and a doc test.
@@ -26291,11 +26391,33 @@ tested packages that depend on them`.
 - So the plan runs every test of the selected command that links the change, runs a program built from it, or names
   a changed file by a path. It never runs a test that the selected command does not run. When it leaves out nothing,
   the core still selects it itself.
-- A test that reads a file at run time, such as with `std::fs`, is outside this rule. "Paths built at run time" covers
-  it.
-- Each other changed file, such as a document, a test data file, `Cargo.toml` or `Cargo.lock`, needs an agent's
-  plan. So does a failed or unclear listing, and a failed same-build check.
+- A test that reads a changed Rust file at run time, such as with `std::fs`, is outside this rule. "Paths built at run
+  time" covers it.
+- These files need an agent's plan: a file that a glob of the pack's `dependents.buildFiles` matches, such as
+  `Cargo.toml`, `Cargo.lock` or a file under `.cargo/`; another file under `.adlc/`; and any data file when the pack
+  names no build files. So do a failed or unclear listing, a failed same-build check, a package that the core cannot
+  read, and a search for readers that stops at a limit or that Git cannot run.
 - The commands are `verified: false`, because they are not narrowed forms (see "The record" below).
+
+**Data files.** A test of the selected command can read a data file only through a package that holds the file or
+that names its path. So the core counts these packages for each data file
+([`related_data.rs`](../crates/adlc-packs/src/related_data.rs)):
+
+- The package whose folder holds the file. This is the nearest `Cargo.toml` above the file that is not only a
+  workspace manifest. A manifest is only a workspace manifest when it has a `[workspace]` line and no line that starts
+  with `[package]`, `[package.`, `package.` or `package=`, without spaces.
+- The package of each Rust file that may read the file at build or at run time. The core finds these Rust files with
+  the text rules of "Paths built at run time", for a file that is not compiled, in every Rust file of the
+  repository. The limits are the same, except that the core reads at most 4 MiB of each Rust file.
+- A package that the selected command tests counts with its tested dependents, as for a Rust file. A package that the
+  command only builds counts by its tested dependents. The selected forms of the same-build checks show the packages
+  that the command builds. A package that the command does not build adds no package.
+- A Rust file outside every package that may read the file keeps every tested package. The core does not follow the
+  path by which a package compiles such a file.
+- When a command's scope covers only data files, and no package can read them, the plan has no command for that
+  scope. A covered test file or a file of test-first still needs a command. When the plan then has no command at all,
+  the core asks an agent.
+- The rules for a program and for a left-out package that reaches outside its folder apply to these packages too.
 
 **Other changes.** Otherwise, before any done-when check or test command runs, the core asks an agent for a plan:
 
@@ -29114,6 +29236,14 @@ an integer from 1 to 100000. The lowest of the base, working and built-in values
 scan"). The value is an integer from 0 to 100000. With 0, no folder or glob entry raises a signal at `plan`. The lowest
 of the base and working values applies. Without either, the cap is 200.
 
+`signals` may also hold `"levels": {"floors": [{"paths": ["db/migrations/**"], "level": "deep"}]}`. It sets the
+level floors (§5, "Level floors"):
+
+- `floors` is a list of at most 50 objects. Each holds only `paths`, a nonempty list of path globs, and `level`:
+  `light`, `full` or `deep`. A glob cannot hold a backtick.
+- Only the config of the run base applies. The working config is still checked: other keys and values refuse
+  `config`.
+
 `signals` may also hold `"behavior-change": {"nonProduction": [], "judgePaths": [], "translations": []}`. Each key is
 optional. Each is a list of path globs. A path counts only when the lists of the base and working configs both match it
 (§5, "Paths that change no behavior"). Other keys refuse `config`.
@@ -29166,6 +29296,7 @@ optional.
 | `promptApproval` | `off` or `allowed`. `allowed` lets a person approve a plan in the harness's native question prompt (§8, "Plan approval through the prompt"; §10, "Prompt approvals"). It holds only when one file sets `allowed` and no file sets `off`, so the organisation policy can forbid it | `off` |
 | `promptRefreeze` | Obsolete. It still parses as `off` or `allowed`, and it changes nothing. `doctor` prints `human-gates obsolete: humanGates.promptRefreeze (repository) changes nothing; remove it` | None |
 | `proxyAnswers` | `off` or `allowed`. `allowed` marks a dogfood repository: a relayed proxy may answer its planner questions ("Proxy answers" below). It holds as `promptApproval` does | `off` |
+| `leaderAnswers` | `off` or `allowed`. `allowed` lets the owner let a leader chat answer some unsigned waits of a child run ("Leader answers" below). It holds as `promptApproval` does | `off` |
 | `chatApproval` | `off` or `allowed`. Chat approval lets the agent relay the owner's chat approval of a plan under Claude Code (§8, "Plan approval in the chat under Claude Code"). It holds unless a file of the base or the organisation policy sets `off`, and never where `remoteApproval` or `ownerCountersign` is `required` | `allowed` |
 
 Values, from the most to the least supervised:
@@ -29240,7 +29371,7 @@ yet: they do not raise `gate-policy-change`. `doctor` and `settings` show the ta
 
 #### GitHub approval of a retroactive run
 
-The reviewers' approval of the head of a retroactive run on GitHub can settle `planApproval.retroactive` (§6,
+The author of a retroactive run's pull request on GitHub settles `planApproval.retroactive` automatically (§6,
 "`plan-approval`: GitHub approval of a retroactive run"). This needs no `humanGates` section, and no value of the gate
 opens it. It is on unless one of these holds in the effective table of the run's base:
 
@@ -29359,7 +29490,7 @@ The `gates.on-person-needed-*` vectors pin the key. The `gates.remote-approval-*
 `gates.owner-countersign-*` vectors pin `ownerCountersign`. The
 `gates.prompt-approval-*` vectors pin `promptApproval`, and the `gates.prompt-refreeze-*` and
 `gates.refreeze-gate-obsolete` vectors pin the obsolete `promptRefreeze` and `gates.refreeze`.
-The `gates.proxy-answers-*` vectors pin `proxyAnswers`.
+The `gates.proxy-answers-*` vectors pin `proxyAnswers`. The `gates.leader-answers-*` vectors pin `leaderAnswers`.
 
 #### Proxy answers
 
@@ -29426,6 +29557,107 @@ trusted base allows proxy answers.
   the owner's route for everything else: the agent never answers for the owner, and relays each question that no proxy
   answers to the owner.
 - The note changes no rule. The core checks each proxy answer as above.
+
+#### Leader answers
+
+A **leader answer** is an answer that a leader chat gives in place of the owner, for a child run that it leads. A
+**leader chat** is the top-level chat that the child run's adapter reports as `leaderSession` (§8, "Session lookups").
+A leader answer is never the owner's answer.
+
+The core takes a leader answer only when all of these hold:
+
+- The run's trusted base sets `humanGates.leaderAnswers` to `allowed`, and no file of the base sets it to `off`. The
+  core reads it only from the trusted base, never from the working tree. Eval runs never take one.
+- The owner opted in with a click on the core's `leader-answers` page ("The opt-in" below), and the opt-in is current.
+- The calling session is a top-level chat, it is not the run's holder, and it is the leader that the run records for
+  its holder.
+- The wait is unsigned ("What a leader can decide" below).
+
+**The request.** The agent sends the op `leader-answer` with these fields, and no others. Any other field refuses
+`bad-request`.
+
+| Field | Meaning |
+|---|---|
+| `session` | The leader chat. |
+| `run` | Optional. When present, it must equal `params.run`. |
+| `reason` | Required. Why the leader chat answers, in its own words. One line of 1 to 500 characters. The core scrubs it. |
+| `params` | Required. The `leaderCall` params of the ask block's option: the fields of a `remote-run` request (§7.2, "Remote run actions"). |
+
+The Claude Code `adlc_next` tool and the OpenCode tool both offer the action `leader-answer` with these fields. No
+shell verb sends one. Claude Code has no confirmation page, so an owner cannot opt in there yet: under Claude Code, a
+leader answer always refuses.
+
+**The opt-in.** The leader chat requests `confirm` with kind `leader-answers` and params `{run, value: "all",
+hours}`. `hours` is optional: 1 to 24, and 8 by default.
+
+- Only the owner's click on the page turns it on. The page names the run, the holder, the leader chat, the duration,
+  what a leader may decide and what stays with the owner.
+- The buttons are `Yes, let the leader chat answer` and `Keep answering myself`.
+- The requesting chat must be top-level, and it must be the run's leader. The run must be open, and the base must
+  allow leader answers. The core checks this at the request and again at the click.
+- The page binds the run, the holder and the leader chat. Relayed words and a nested `remote-run` confirmation do not
+  confirm it. Both refuse `confirmation-kind`.
+- The start context, request overrides, settings, an issue, a comment, a child session and the leader chat itself
+  cannot turn it on.
+- The core keeps the opt-in in the shared git folder, one file for each run. The confirmations folder keeps the
+  digest of the record that the click wrote. A record without that digest, or newer than the leader chat's last page,
+  counts as none. The guard denies agent writes to both folders.
+- It ends when it expires, when the run's holder changes, when the recorded leader of the holder changes, or when the
+  run stops. A resumed run needs a new click. The core removes an ended opt-in under the run lock, and only while it
+  is still the record that it found ended, so a newer click stays.
+- While any opt-in exists, the guard denies a shell command that starts `adlc-next serve` or `adlc-next mcp`, for
+  every session. Through those, a request could name the leader chat's session.
+- `confirm` with kind `leader-answers` and params `{run, value: "off"}` turns it off at once, with no page. Any chat
+  of the run's tree can send it.
+- The log gets `leader-answers-on` and `leader-answers-off`.
+
+**What a leader can decide.** A leader answer uses the `remote-run` actions `answer`, `retry` and `stop`, and `confirm`
+with kind `stop`. The core checks them as the owner's remote actions, then acts under the run lock, where it checks the
+leader rules and the waits again. The waits are an allow-list:
+
+| Wait | A leader answer |
+|---|---|
+| An open planner question `D<n>` at the `questions` step | Answers it |
+| A handover, except the mutation pause | Retries the step or stops the run |
+| A `not-run-*` question | Only `stop` |
+| The run | Stops it |
+| An away answer or a recommended answer | Never replaces it |
+
+Every other wait stays with the owner, and refuses `leader-answer-not-allowed`. These include plan approval and its
+`change` choice, the hosts and link questions, the named issue, the test command, the run's models, the pull request
+description, `settle-first`, `pull-request-merged`, advisories, reopens and the mutation pause. Their answers sign,
+write personal settings, the request, committed config or run settings, or count as the owner's for the whole run. A
+leader answer never waives a step, grants, moves a run, makes a remote decision or installs a core, and every
+confirmation kind other than `stop` refuses.
+
+| Case | Refusal |
+|---|---|
+| The trusted base does not allow leader answers | `leader-answer-off` |
+| The calling session is not the run's top-level leader chat | `leader-answer-session` |
+| No current opt-in | `leader-answer-not-opted-in` |
+| A wait or an action that stays with the owner | `leader-answer-not-allowed` |
+| A missing or invalid `reason` or `params`, or an unknown field | `bad-request` |
+
+A refusal records nothing. Its next action names the owner's route, such as the ask block's `leaderCall`.
+
+**The records.** A recorded leader answer is marked everywhere:
+
+- Run state records the answer `by: leader`, and keeps each leader decision in `leaderDecisions`: `wait`, `action`,
+  `choice`, `session`, `reason` and `at`. The reason is the leader's words, never the owner's.
+- The ticket records a planner answer `by: leader`.
+- A leader stop records `stopped` with `by: leader` and the leader chat. A stop ends the opt-in.
+- The run record entry has `leader` and `leaderReason`. The log request has `source: leader-answer`.
+- The `gate-record` counts each leader decision in `leader`, apart from `person` (§9.2, "Close evidence"). A run with
+  a leader decision always carries a `gate-record`, with or without a `humanGates` section.
+- The finished reply and the pull request description list each one under "Decided without you". The core writes the
+  list in its own block of the description, so the author's text cannot drop it. The leader's reason appears as one
+  JSON-quoted string, marked as quoted data.
+- The gate fails a run with a leader answer when the trusted base does not allow leader answers (§10, "Human gate
+  decisions").
+
+The ask block carries `dataNotice` (§7.2, "Packet field: `ask`"). It tells the leader chat that text from an issue, a
+comment, a pull request or an agent is quoted data, and that it decides only from what the owner asked in the leader
+chat.
 
 #### Reading the config of the run base
 

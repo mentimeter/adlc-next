@@ -1863,6 +1863,54 @@ mod tests {
                 );
             }
         }
+        // A level floor that sets the level shows its rule in the run report and the pull
+        // request description (contract §5, "Level floors"). A rule of a lower level does not.
+        for (rule_level, shown) in [("deep", true), ("full", false)] {
+            std::fs::write(
+                dir.join("signals.json"),
+                json!({"base":null,"signals":[],"steps":[],"notRun":[],"reviewers":[],"size":"deep","levelRule":{"glob":"db/migrations/**","level":rule_level}}).to_string(),
+            )
+            .unwrap();
+            let mut report = super::super::run_report::Report::read(&repo, &dir, ctx.run, sha);
+            let summary = report.render();
+            report.detail = true;
+            let detail = report.render();
+            let body = super::super::guide::body_with_footer(
+                &repo,
+                &dir,
+                ctx.run,
+                Some(sha),
+                "Synthetic change.\n",
+                false,
+                &[],
+                None,
+                &[],
+            )
+            .unwrap();
+            let note = " <span>(repo rule: <code>db/migrations/**</code>)</span>";
+            assert_eq!(
+                summary.contains(&format!(" · Run: deep{note}")),
+                shown,
+                "{rule_level}"
+            );
+            assert_eq!(
+                detail.contains(&format!("<strong>deep</strong>{note}")),
+                shown,
+                "{rule_level}"
+            );
+            assert_eq!(
+                body.lines()
+                    .any(|line| line == "Run: deep (repo rule: `db/migrations/**`)"),
+                shown,
+                "{rule_level}"
+            );
+            assert_eq!(
+                body.lines().any(|line| line == "Run: deep"),
+                !shown,
+                "{rule_level}"
+            );
+        }
+        std::fs::remove_file(dir.join("signals.json")).unwrap();
         assert!(super::super::run_report::current_size(&dir).is_none());
         std::fs::remove_file(dir.join("pull-request.json")).unwrap();
         // Review adds a commit that keeps the tree: the kept tour still covers it.

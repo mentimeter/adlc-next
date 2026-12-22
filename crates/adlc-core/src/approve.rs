@@ -1768,16 +1768,17 @@ pub(crate) fn policy_approvable(
     Ok(Some((covered, gates)))
 }
 
-/// The covered plan of a retroactive run that a GitHub approval of the head may approve
-/// (contract §6, "Who settles `plan-approval`"). `planApproval.retroactive` must be the
-/// only approval gate, and the plan and decision checks of a person's approval must
-/// pass. The caller checks the owner record and the base policy.
+/// The covered plan of a retroactive run that the GitHub author of its pull request may
+/// approve (contract §6, "Who settles `plan-approval`"). `planApproval.retroactive` must be
+/// the only approval gate, and the plan and decision checks of a person's approval must
+/// pass. The author's approval also settles the person's approval that the run's level
+/// needs. The caller checks the owner record and the base policy.
 pub(crate) fn github_approvable(
     repo: &Repo,
     st: &state::RunState,
     table: &crate::steps::StepTable,
 ) -> Result<Option<Covered>, Refusal> {
-    if st.retroactive.is_none() || size_needs_person(repo, st)? {
+    if st.retroactive.is_none() {
         return Ok(None);
     }
     let Some((covered, gates, _)) = approvable_plan(repo, st, table)? else {

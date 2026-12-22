@@ -24,8 +24,8 @@ pub const OBSOLETE_GATES: &[&str] = &["refreeze"];
 /// The low-risk gates: `standard` and `autonomous` let the rules settle them.
 const LOW_RISK: &[&str] = &["questions", "planApproval.unclear-request", "handover"];
 
-/// The plan-approval gate of a retroactive run. A GitHub approval of the head can also settle
-/// it (see [`github_approval`]).
+/// The plan-approval gate of a retroactive run. The GitHub author of the run's pull request
+/// settles it automatically (see [`github_approval`]).
 pub const RETROACTIVE: &str = "planApproval.retroactive";
 
 /// The risky gates: only `autonomous` lets a run settle them, and only with a person's grant.
@@ -168,6 +168,9 @@ pub struct HumanGates {
     /// `proxyAnswers: "allowed"` or `"off"`: whether a relayed proxy answer may settle a
     /// planner question in this repository's dogfood runs (contract §12, "Proxy answers").
     pub proxy_answers: Option<bool>,
+    /// `leaderAnswers: "allowed"` or `"off"`: whether a leader chat may answer the waits of
+    /// a child run after the owner's own opt-in (contract §12, "Leader answers").
+    pub leader_answers: Option<bool>,
     /// `chatApproval: "allowed"` or `"off"`: whether the agent may relay the owner's chat
     /// approval of a plan under an adapter without its own chat approval, such as Claude
     /// Code (contract §8, "Plan approval in the chat under Claude Code"). Unset means allowed.
@@ -252,7 +255,7 @@ impl HumanGates {
         let fields = section.as_object().ok_or_else(|| {
             fix(
                 "",
-                "an object with level, max, gates, paths, floorPaths, grantKeys, onPersonNeeded, remoteApproval, ownerCountersign, promptApproval, promptRefreeze, proxyAnswers and chatApproval",
+                "an object with level, max, gates, paths, floorPaths, grantKeys, onPersonNeeded, remoteApproval, ownerCountersign, promptApproval, promptRefreeze, proxyAnswers, leaderAnswers and chatApproval",
             )
         })?;
         let names = gate_names();
@@ -353,6 +356,13 @@ impl HumanGates {
                         _ => return Err(fix("proxyAnswers", "off or allowed")),
                     })
                 }
+                "leaderAnswers" => {
+                    gates.leader_answers = Some(match value.as_str() {
+                        Some("off") => false,
+                        Some("allowed") => true,
+                        _ => return Err(fix("leaderAnswers", "off or allowed")),
+                    })
+                }
                 "chatApproval" => {
                     gates.chat_approval = Some(match value.as_str() {
                         Some("off") => false,
@@ -389,7 +399,7 @@ impl HumanGates {
                 other => {
                     return Err(ConfigError {
                         message: format!(
-                            ".adlc/config.json or the policy file: unknown key {KEY}.{other}. Remove it; use only level, max, gates, paths, floorPaths, grantKeys, onPersonNeeded, remoteApproval, ownerCountersign, promptApproval, promptRefreeze, proxyAnswers and chatApproval."
+                            ".adlc/config.json or the policy file: unknown key {KEY}.{other}. Remove it; use only level, max, gates, paths, floorPaths, grantKeys, onPersonNeeded, remoteApproval, ownerCountersign, promptApproval, promptRefreeze, proxyAnswers, leaderAnswers and chatApproval."
                         ),
                     });
                 }
@@ -584,7 +594,7 @@ pub fn approval_gates<'a>(signals: impl IntoIterator<Item = &'a crate::SignalId>
     gates
 }
 
-/// Whether a GitHub approval of the head may settle [`RETROACTIVE`] for a change to
+/// Whether the GitHub author of the pull request may settle [`RETROACTIVE`] for a change to
 /// `changed` (contract §12, "GitHub approval of a retroactive run"). `table` is the base's
 /// effective table, `None` without a `humanGates` section. It is on by default. It is off
 /// when a file names the gate `person`, when `max` keeps the gate at `person` (`strict` or
@@ -636,6 +646,10 @@ pub struct Counts {
     /// when zero, so a record without one keeps its bytes.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub proxy: u64,
+    /// Answers that an opted-in leader chat gave under `leaderAnswers`. Never a person's.
+    /// Omitted when zero, so a record without one keeps its bytes.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub leader: u64,
 }
 
 fn is_zero(count: &u64) -> bool {
@@ -737,6 +751,13 @@ pub struct Effective {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub proxy_answers_allowed: bool,
+    /// Whether an opted-in leader chat may answer the waits of a child run. Like
+    /// `proxy_answers_allowed`: `allowed` in one file and `off` in neither.
+    #[serde(
+        rename = "leaderAnswersAllowed",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub leader_answers_allowed: bool,
     /// Whether the agent may relay the owner's chat approval of a plan under an adapter
     /// without its own chat approval. On unless a file sets `off`.
     #[serde(rename = "chatApprovalAllowed", skip_serializing_if = "is_true")]
@@ -875,6 +896,14 @@ pub fn effective(repository: Option<&HumanGates>, organisation: Option<&HumanGat
                 .into_iter()
                 .chain(organisation)
                 .any(|g| g.proxy_answers == Some(false)),
+        leader_answers_allowed: repository
+            .into_iter()
+            .chain(organisation)
+            .any(|g| g.leader_answers == Some(true))
+            && !repository
+                .into_iter()
+                .chain(organisation)
+                .any(|g| g.leader_answers == Some(false)),
         // Chat approval is on unless a file turns it off.
         chat_approval_allowed: !repository
             .into_iter()
@@ -1109,6 +1138,9 @@ impl Effective {
         }
         if self.proxy_answers_allowed {
             lines.push("human-gates proxyAnswers: allowed".into());
+        }
+        if self.leader_answers_allowed {
+            lines.push("human-gates leaderAnswers: allowed".into());
         }
         if !self.chat_approval_allowed {
             lines.push("human-gates chatApproval: off".into());

@@ -905,6 +905,7 @@ impl Engine {
         }
         if let Some(denial) = crate::signals::harness_judge::guard_denial(repo, tool, args)
             .or_else(|| crate::launch_env::record_write_denial(repo, tool, args))
+            .or_else(|| crate::leader_answer::guard_denial(repo, tool, args))
         {
             let mut reply = denial.to_json();
             // The step-scope or frozen reason comes first; the decision is deny either way.
@@ -2232,7 +2233,25 @@ impl Engine {
         repo: &Repo,
         obj: &Map<String, Value>,
     ) -> Result<Value, Refusal> {
+        self.answer_as(st, repo, obj, None)
+    }
+
+    /// [`Self::answer`]. With `leader`, an opted-in leader chat answers in the owner's place
+    /// (contract §12, "Leader answers"): the answer is recorded as `leader`, never the owner's.
+    /// Only the core sets `leader`, after it checked the leader's authorization.
+    pub(crate) fn answer_as(
+        &self,
+        st: &mut RunState,
+        repo: &Repo,
+        obj: &Map<String, Value>,
+        leader: Option<&crate::leader_answer::LeaderMark>,
+    ) -> Result<Value, Refusal> {
         if let Some(batch) = obj.get("answers") {
+            if leader.is_some() {
+                return Err(crate::leader_answer::not_allowed(
+                    "answer several questions in one call",
+                ));
+            }
             return self.answer_batch(st, repo, obj, batch);
         }
         let (Some(id), Some(text)) = (
@@ -2260,6 +2279,12 @@ impl Engine {
             Some(crate::proxy_answer::SOURCE) => crate::proxy_answer::request("answer", obj)?,
             _ => None,
         };
+        // A leader answer carries no owner's words and names no proxy.
+        if leader.is_some() && (proxy.is_some() || owner_words.is_some()) {
+            return Err(crate::leader_answer::not_allowed(
+                "carry the owner's words or a proxy",
+            ));
+        }
         let proxy_note = match &proxy {
             Some(_) => crate::proxy_answer::note(obj)?,
             None => None,
@@ -2289,6 +2314,16 @@ impl Engine {
             ));
         }
         let frozen = st.recommended_frozen;
+        if leader.is_some()
+            && st
+                .answers
+                .iter()
+                .any(|a| a.question == id && a.by.replaceable(frozen))
+        {
+            return Err(crate::leader_answer::not_allowed(
+                "replace an away or recommended answer",
+            ));
+        }
         if st
             .answers
             .iter()
@@ -2344,6 +2379,8 @@ impl Engine {
         let before = st.clone();
         let by = if proxy.is_some() {
             AnswerBy::Proxy
+        } else if leader.is_some() {
+            AnswerBy::Leader
         } else {
             AnswerBy::Owner
         };
@@ -2357,6 +2394,20 @@ impl Engine {
         let recorded = self.record_answer(st, repo, index, &chosen.text, reply, by);
         if recorded.is_err() {
             Self::restore_after_failed_answer(st, repo, before);
+        } else if let Some(mark) = leader {
+            let at = st
+                .answers
+                .iter()
+                .rev()
+                .find(|a| a.question == id && a.by == AnswerBy::Leader)
+                .map_or_else(now_millis, |a| a.at);
+            let action = if chosen.text.trim().eq_ignore_ascii_case("retry") {
+                "retry"
+            } else {
+                "answer"
+            };
+            st.leader_decisions
+                .push(mark.decision(id, action, &chosen.text, at));
         }
         recorded
     }
@@ -2750,6 +2801,12 @@ impl Engine {
         if let Some(step) = id.strip_prefix(HANDOVER_PREFIX) {
             // The owner's answer to the runaway pause of mutation holds for the whole run.
             if step == "mutation" && matches!(choice.as_str(), "retry" | "continue") {
+                // The budget answer is the owner's for the whole run: a leader never gives it.
+                if by == AnswerBy::Leader {
+                    return Err(crate::leader_answer::not_allowed(
+                        "answer the mutation pause: its answer holds for the whole run as the owner's",
+                    ));
+                }
                 adlc_packs::mutation::record_owner_answer(
                     &state::run_dir(&repo.common_dir, &st.run),
                     &choice,
@@ -2835,8 +2892,14 @@ impl Engine {
                 &state::run_dir(&repo.common_dir, &st.run),
                 st.open,
             ));
+            // A leader's stop is never the owner's (contract §12, "Leader answers").
+            let (stopped_by, decider) = if by == AnswerBy::Leader {
+                ("leader", "The leader chat")
+            } else {
+                ("owner", "The owner")
+            };
             st.stopped = Some(
-                json!({"by":"owner","moment":id,"policy":"stop","question":id,"reason":format!("The owner chose to stop at {id}.")}),
+                json!({"by":stopped_by,"moment":id,"policy":"stop","question":id,"reason":format!("{decider} chose to stop at {id}.")}),
             );
             st.questions.clear();
         }
@@ -2862,8 +2925,9 @@ impl Engine {
         // when its contents match the recorded answer.
         self.packet(st, repo)?;
         // The ticket names who answered. The core's later sync writes `owner` only where
-        // no decision exists yet.
+        // no decision exists yet, so a leader's planner answer is written here.
         if (matches!(by, AnswerBy::Proxy | AnswerBy::Agent)
+            || by == AnswerBy::Leader && crate::answer_choice::is_planner_question(id)
             || matches!(
                 by,
                 AnswerBy::Away | AnswerBy::Eval | AnswerBy::Policy | AnswerBy::Recommended
@@ -3299,9 +3363,9 @@ const POLICY_ANSWERED: &str = "The human gate policy answered the planner questi
 /// The `plan-approval` instruction after the human gate policy approved the plan.
 const POLICY_APPROVED: &str = "The human gate policy approved the plan by rules; no person approved it. Do not ask a person and do not dispatch the planner. Call done.";
 
-/// The `plan-approval` instruction after reviewers' approval of a retroactive run on GitHub
+/// The `plan-approval` instruction after the GitHub author of a retroactive run's pull request
 /// settled the plan approval.
-const GITHUB_APPROVED: &str = "Reviewers approved the head of this retroactive run on GitHub, and their approval settled the plan approval; no person approved the spec. Do not ask a person and do not dispatch the planner. Call done.";
+const GITHUB_APPROVED: &str = "The author of this retroactive run's pull request on GitHub approved the plan automatically; no person approved it in the run. Do not ask a person and do not dispatch the planner. Call done.";
 
 /// Whether open planner questions may go to a harness surface that the adapter
 /// reported as `capability` (contract 7.2). Approval and handover questions never

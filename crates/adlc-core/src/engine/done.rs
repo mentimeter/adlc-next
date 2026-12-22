@@ -755,7 +755,12 @@ impl Engine {
                 })?;
                 st.pending_mutation_skip = Some(Self::pending_mutation_skip(st, repo, &reason)?);
             } else {
-                if let Err((message, next)) = crate::blocker_report::check(report) {
+                let saved = st
+                    .counted_refusal
+                    .as_ref()
+                    .filter(|saved| saved.step == open.id)
+                    .map(|saved| saved.message.as_str());
+                if let Err((message, next)) = crate::blocker_report::check_after(saved, report) {
                     return Err(bad_request(&message, next));
                 }
                 let report = adlc_review::scrub::evidence_text(report.trim());

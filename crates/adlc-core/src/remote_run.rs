@@ -4,6 +4,7 @@
 //! Only the core's confirmation page confirms these actions. The page binds the
 //! requesting chat, the exact action and a snapshot of the run. The click is
 //! checked again under the run lock and acts once through the existing paths.
+use crate::leader_answer::LeaderMark;
 use crate::{
     confirm::state_digest,
     git::Repo,
@@ -822,19 +823,44 @@ pub(crate) fn allowed(repo: &Repo, pending: &Value, answerer: &str) -> bool {
 }
 
 /// The checks that must hold under the run lock, just before the action.
+/// With `leader`, the action is a leader answer: no page was shown, so the leader's
+/// authorization is checked again in place of the page's generation and the away setting.
 fn recheck(
     repo: &Repo,
     pending: &Value,
     answerer: &str,
     st: &RunState,
     target: Option<&Repo>,
+    leader: Option<&LeaderMark>,
 ) -> Result<(), Refusal> {
-    crate::confirm::away_off()?;
+    if leader.is_none() {
+        crate::confirm::away_off()?;
+    }
     if st.eval {
         return Err(crate::approve::eval_refusal());
     }
     if !allowed(repo, pending, answerer) {
         return Err(session_refusal());
+    }
+    if let Some(mark) = leader {
+        if mark.session != answerer
+            || parse(&pending["params"]).is_ok_and(|parsed| parsed.action == Action::Approve)
+        {
+            return Err(stale());
+        }
+        crate::leader_answer::authorize(repo, st, &mark.session, true)?;
+        // The wait rules again, under the lock: the open step may have moved.
+        let params = &pending["params"];
+        let action = parse(params).map_err(|_| stale())?.action;
+        match params["question"].as_str() {
+            Some(question) => {
+                let choice = params["answer"].as_str().unwrap_or(action.as_str());
+                let step = state::step_id(&state::run_dir(&repo.common_dir, &st.run), st.open);
+                crate::leader_answer::check_wait(question, choice, step.as_deref())?;
+            }
+            None if action != Action::Stop => return Err(stale()),
+            None => {}
+        }
     }
     require_open(st)?;
     let parsed = parse(&pending["params"]).map_err(|_| stale())?;
@@ -891,7 +917,10 @@ fn recheck(
     if current.as_ref().map(|w| &w.top) != target.map(|w| &w.top) {
         return Err(stale());
     }
-    crate::confirm::check_generation(repo, pending)
+    match leader {
+        Some(_) => Ok(()),
+        None => crate::confirm::check_generation(repo, pending),
+    }
 }
 
 /// Consent was consumed by `confirm` only after the owner's nonce-bound click.
@@ -924,6 +953,7 @@ impl crate::approve::Confirm for ApprovalConfirm<'_> {
             self.answerer,
             &st,
             Some(self.target),
+            None,
         )
         .is_ok()
             && approval_content(self.target, &st, question)
@@ -941,6 +971,7 @@ impl crate::approve::Confirm for ApprovalConfirm<'_> {
             self.answerer,
             st,
             Some(self.target),
+            None,
         )?;
         let question = target_question(
             self.repo,
@@ -965,12 +996,67 @@ impl crate::approve::Confirm for ApprovalConfirm<'_> {
             self.answerer,
             st,
             Some(self.target),
+            None,
         )
     }
 }
 
 /// Acts on a confirmed page, once. The confirmation record is already removed.
 pub(crate) fn confirmed(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value, Refusal> {
+    confirmed_as(repo, pending, answerer, None)
+}
+
+/// A leader answer (contract §12, "Leader answers"): the same checks as a page request, then
+/// the same action, recorded as the leader's. It never approves a plan. `params` are the
+/// remote run params of the ask block's `leaderCall`.
+pub(crate) fn leader_act(repo: &Repo, params: &Value, mark: &LeaderMark) -> Result<Value, Refusal> {
+    let parsed = parse(params)?;
+    if parsed.reply.is_some() {
+        return Err(bad(
+            "A leader answer takes no params.reply: reply holds only the owner's own words.",
+        ));
+    }
+    if parsed.action == Action::Approve {
+        return Err(crate::leader_answer::not_allowed(
+            "approve a plan: the approval is signed as the owner's",
+        ));
+    }
+    let st = state::load(&repo.common_dir, parsed.run)?;
+    if parsed.action == Action::Answer
+        && let Some(id) = parsed.question
+        && st
+            .answers
+            .iter()
+            .any(|a| a.question == id && a.by == state::AnswerBy::Recommended)
+    {
+        return Err(crate::leader_answer::not_allowed(
+            "change a recommended answer of the plan",
+        ));
+    }
+    let prepared = request(repo, params, &mark.reason, &mark.session)?;
+    if let Some(question) = prepared.params["question"].as_str() {
+        let choice = prepared.params["answer"]
+            .as_str()
+            .unwrap_or(parsed.action.as_str());
+        let step = state::step_id(&state::run_dir(&repo.common_dir, &st.run), st.open);
+        crate::leader_answer::check_wait(question, choice, step.as_deref())?;
+    }
+    let pending = json!({
+        "session": mark.session,
+        "run": prepared.run,
+        "snapshot": prepared.snapshot,
+        "binding": prepared.binding,
+        "params": prepared.params,
+    });
+    confirmed_as(repo, &pending, &mark.session, Some(mark))
+}
+
+fn confirmed_as(
+    repo: &Repo,
+    pending: &Value,
+    answerer: &str,
+    leader: Option<&LeaderMark>,
+) -> Result<Value, Refusal> {
     // The serving process refuses confirm in eval mode; check here too, so the
     // action does not depend on how the page answer arrived.
     if crate::eval::process_env().is_some() {
@@ -983,6 +1069,10 @@ pub(crate) fn confirmed(repo: &Repo, pending: &Value, answerer: &str) -> Result<
     // The snapshot binds the holder, so the logged holder is the one the action keeps.
     let request = |op: &str| {
         let mut request = json!({"op":op,"session":answerer,"holder":st.session,"run":parsed.run,"source":"remote-page","kind":KIND});
+        if let Some(mark) = leader {
+            request["source"] = json!(crate::leader_answer::OP);
+            request["reason"] = json!(mark.reason);
+        }
         if let Some(question) = parsed.question {
             request["question"] = json!(question);
         }
@@ -993,7 +1083,8 @@ pub(crate) fn confirmed(repo: &Repo, pending: &Value, answerer: &str) -> Result<
     };
     let mut reply = match parsed.action {
         Action::Stop => {
-            let mut check = |st: &RunState| recheck(repo, pending, answerer, st, target.as_ref());
+            let mut check =
+                |st: &RunState| recheck(repo, pending, answerer, st, target.as_ref(), leader);
             crate::stop::stop_confirmed(
                 repo,
                 &dir,
@@ -1002,6 +1093,7 @@ pub(crate) fn confirmed(repo: &Repo, pending: &Value, answerer: &str) -> Result<
                 crate::stop::StopSource::Remote {
                     session: answerer,
                     check: &mut check,
+                    leader,
                 },
             )?
         }
@@ -1012,7 +1104,7 @@ pub(crate) fn confirmed(repo: &Repo, pending: &Value, answerer: &str) -> Result<
             // publication path after another actor closed this question.
             let lock = crate::approve::lock_for_approval(&dir)?;
             let current = state::load(&repo.common_dir, parsed.run)?;
-            recheck(repo, pending, answerer, &current, Some(target))?;
+            recheck(repo, pending, answerer, &current, Some(target), None)?;
             let mut confirm = ApprovalConfirm {
                 repo,
                 target,
@@ -1059,14 +1151,16 @@ pub(crate) fn confirmed(repo: &Repo, pending: &Value, answerer: &str) -> Result<
                 _ => "retry",
             };
             let engine = crate::cli::engine_for(target.top.clone())?;
-            let mut check = |st: &RunState| recheck(repo, pending, answerer, st, Some(&target));
-            let mut reply = engine.remote_answer(
+            let mut check =
+                |st: &RunState| recheck(repo, pending, answerer, st, Some(&target), leader);
+            let mut reply = engine.remote_answer_by(
                 &target,
                 parsed.run,
                 question,
                 text,
                 &mut check,
                 &request("answer"),
+                leader,
             )?;
             reply["action"] = json!(parsed.action.as_str());
             reply
@@ -1074,18 +1168,27 @@ pub(crate) fn confirmed(repo: &Repo, pending: &Value, answerer: &str) -> Result<
     };
     let holder = &st.session;
     let scheduled = reply["holder"]["scheduledWake"] == true;
+    let decider = if leader.is_some() {
+        "leader chat"
+    } else {
+        "owner"
+    };
     reply["text"] = json!(match parsed.action {
+        Action::Stop if leader.is_some() => format!(
+            "The leader chat stopped run {} in the owner's place; the run records the stop as the leader's, not the owner's. An agent that is already running in the holder chat is not ended; its next call refuses run-stopped.",
+            parsed.run
+        ),
         Action::Stop => format!(
             "The owner stopped run {}. An agent that is already running in the holder chat is not ended; its next call refuses run-stopped.",
             parsed.run
         ),
         _ if scheduled => format!(
-            "The owner's {} is recorded in run {}. A wake is scheduled for the holder chat {holder}; it may continue then. To continue now, send `continue` to that chat. Do not call next for this run here: it would move the run to this chat.",
+            "The {decider}'s {} is recorded in run {}. A wake is scheduled for the holder chat {holder}; it may continue then. To continue now, send `continue` to that chat. Do not call next for this run here: it would move the run to this chat.",
             parsed.action.as_str(),
             parsed.run
         ),
         _ => format!(
-            "The owner's {} is recorded in run {}. The core cannot wake the holder chat {holder} from here. To continue, send `continue` to that chat. Do not call next for this run here: it would move the run to this chat.",
+            "The {decider}'s {} is recorded in run {}. The core cannot wake the holder chat {holder} from here. To continue, send `continue` to that chat. Do not call next for this run here: it would move the run to this chat.",
             parsed.action.as_str(),
             parsed.run
         ),

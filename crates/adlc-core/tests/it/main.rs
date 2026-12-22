@@ -6,6 +6,8 @@
 mod existing_steps;
 #[path = "../../../adlc-evidence/tests/support/repo.rs"]
 mod fixture;
+#[path = "../support/gate_server.rs"]
+mod gate_server;
 #[path = "../support/planning_hygiene_vectors.rs"]
 mod planning_hygiene_vectors;
 #[path = "../support/pull_server.rs"]

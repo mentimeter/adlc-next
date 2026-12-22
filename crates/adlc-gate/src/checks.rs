@@ -878,8 +878,25 @@ pub(crate) fn check(
             Some(false) => {}
             None => violations.push("Cannot verify the run's earlier diff sizes; restore the statement commits and retry verify.".into()),
         }
+        // A repository floor of the trusted base config can raise the level, never lower it
+        // (contract §5, "Level floors").
+        let renamed = diff
+            .files
+            .iter()
+            .filter_map(|file| file.status.renamed_from());
+        let mut label = floor.clone();
+        if let Some(rule) = policy
+            .rules
+            .level_floor(changed.iter().map(String::as_str).chain(renamed))
+            .filter(|rule| {
+                adlc_signals::steps::size_rank(&rule.level) > adlc_signals::steps::size_rank(&floor)
+            })
+        {
+            label = rule.label();
+            floor = rule.level;
+        }
         if adlc_signals::steps::size_rank(size) < adlc_signals::steps::size_rank(&floor) {
-            violations.push(format!("The recorded run size is below the required {floor} size; finish the required steps and publish a new certificate."));
+            violations.push(format!("The recorded run size is below the required {label} size; finish the required steps and publish a new certificate."));
         }
     }
     // A grant opens its `grant` gates only when it holds (contract §10, "Run grants").
@@ -965,8 +982,8 @@ pub(crate) fn check(
         );
     }
     let scope = grant.as_ref().map(|(_, grant)| grant);
-    // The approver of each policy plan approval: reviewers on GitHub for a retroactive run, or
-    // the rules and the model approver of the human gate policy.
+    // The approver of each policy plan approval: the GitHub author of a retroactive run's pull
+    // request, or the rules and the model approver of the human gate policy.
     let mut policy_approvers = Vec::new();
     for (statement, (sha, _)) in statements.iter().zip(&entries) {
         if statement.predicate.step == "plan-approval"
@@ -983,8 +1000,6 @@ pub(crate) fn check(
     // A GitHub approval counts only when the host confirms it (contract §10).
     let github = (by_github && !eval).then(|| {
         crate::github_approval::check(
-            top,
-            adlc_evidence::Change { base, run: id },
             ticket,
             policy.human_gates.as_ref(),
             &approval_gates,
@@ -1082,7 +1097,7 @@ pub(crate) fn check(
         .any(|actor| actor == "policy");
     if let Some(Err(reason)) = &github {
         violations.push(format!(
-            "GitHub reviewers approved the plan of a retroactive run, but {}; a person must approve the plan in a new run.",
+            "The pull request author approved the plan of a retroactive run automatically, but {}; a person must approve the plan in a new run.",
             report_name(reason)
         ));
     }
@@ -1238,8 +1253,14 @@ pub(crate) fn check(
                         .commits
                         .get(index)
                         .is_some_and(|entry| entry.outcome == adlc_evidence::Outcome::Certified)
-                    && adlc_evidence::actor(top, &entries[index].0)
+                    && (adlc_evidence::actor(top, &entries[index].0)
                         .is_ok_and(|actor| actor == "person")
+                        // The GitHub author of a retroactive run's pull request stands for the
+                        // person, once the host confirms the author.
+                        || (github_confirmed
+                            && adlc_evidence::approver(top, &entries[index].0).is_ok_and(
+                                |approver| approver == Some(adlc_evidence::Approver::Github),
+                            )))
                     && (ticket["size"]
                         .as_str()
                         .and_then(adlc_ticket::canonical_size)
@@ -2687,6 +2708,24 @@ fn human_gate_record(
     {
         violations.push("A proxy answered a decision of this run, but the trusted base does not allow proxy answers (humanGates.proxyAnswers); the owner must answer in a new run.".into());
     }
+    // A leader answer counts only where the trusted base allows it (contract §12, "Leader
+    // answers"). It is never a person's answer.
+    let by_leader = ticket["decisions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|decision| decision["by"] == "leader");
+    if (by_leader
+        || record
+            .as_ref()
+            .is_some_and(|record| record.counts.leader > 0))
+        && !policy
+            .human_gates
+            .as_ref()
+            .is_some_and(|table| table.leader_answers_allowed)
+    {
+        violations.push("A leader chat answered a decision of this run, but the trusted base does not allow leader answers (humanGates.leaderAnswers); the owner must answer in a new run.".into());
+    }
     let Some(record) = record else {
         if policy_approved || !by_policy.is_empty() {
             violations.push("The human gate policy decided for this run, but its closing statement has no gate-record; a person must decide in a new run.".into());
@@ -2742,8 +2781,8 @@ fn human_gate_record(
             ));
             continue;
         }
-        // A GitHub approval settles only the plan approval of a retroactive run, and only
-        // when the host confirms it.
+        // The GitHub author settles only the plan approval of a retroactive run, and only
+        // when the host confirms the author.
         if decision.approver == adlc_evidence::Approver::Github.as_str() {
             if !(github_confirmed
                 && decision.gate == adlc_signals::gates::RETROACTIVE
@@ -2751,7 +2790,7 @@ fn human_gate_record(
                 && decision.answer == "approve")
             {
                 violations.push(format!(
-                    "The gate-record decides {} for {} with a GitHub approval, but a GitHub approval settles only the plan approval of a retroactive run that the host confirms; a person must decide in a new run.",
+                    "The gate-record decides {} for {} with a GitHub approval, but the GitHub author settles only the plan approval of a retroactive run that the host confirms; a person must decide in a new run.",
                     report_name(&decision.gate),
                     report_name(&decision.question)
                 ));

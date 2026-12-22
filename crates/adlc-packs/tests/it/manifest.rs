@@ -241,7 +241,8 @@ fn mutation_package_form_uses_its_own_placeholder_and_same_build_checks() {
         ],
         "dependents":{
             "roots":["roots"],"args":["users","{package}"],"each":["--unit","{package}"],
-            "programPaths":["main.src","tools/bin"],"programTables":["[[tool]]"]
+            "programPaths":["main.src","tools/bin"],"programTables":["[[tool]]"],
+            "buildFiles":["**/unit.conf"]
         }
     }]});
     assert!(parse("rust", &value.to_string()).is_ok());
@@ -259,6 +260,14 @@ fn mutation_package_form_uses_its_own_placeholder_and_same_build_checks() {
             json!(["tools//bin"]),
         ),
         ("/mutation/related/0/dependents/programTables", json!([])),
+        (
+            "/mutation/related/0/dependents/buildFiles",
+            json!(["/unit.conf"]),
+        ),
+        (
+            "/mutation/related/0/dependents/buildFiles",
+            json!(["a\\unit.conf"]),
+        ),
         ("/mutation/related/0/package/unknown", json!(true)),
         ("/mutation/related/0/package/manifest", json!("a/unit.conf")),
         ("/mutation/related/0/package/manifest", json!("..")),

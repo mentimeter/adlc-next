@@ -35,9 +35,9 @@ impl Comments for NoComments {
     }
 }
 
-/// The host's reviews of the pull request. `None` is a host that cannot report them.
-struct ReviewHost(Option<Vec<github_approval::Review>>);
-impl Comments for ReviewHost {
+/// The host's author of the pull request. `None` is a host that cannot report it.
+struct AuthorHost(Option<bots::Account>);
+impl Comments for AuthorHost {
     fn author(&self) -> Result<Option<String>, Error> {
         Ok(Some("synthetic-bot".into()))
     }
@@ -51,29 +51,15 @@ impl Comments for ReviewHost {
         Ok(())
     }
     fn pull_request(&self, _: u64) -> Result<bots::PullRequest, Error> {
+        let author = self.0.clone().ok_or_else(|| Error {
+            message: "Synthetic host without the author.".into(),
+            next: "Synthetic.".into(),
+        })?;
         Ok(bots::PullRequest {
-            author: bots::Account {
-                login: "writer".into(),
-                bot: false,
-            },
+            author,
             head: String::new(),
             commits: vec![],
         })
-    }
-    fn reviews(&self, _: u64) -> Result<Vec<github_approval::Review>, Error> {
-        self.0.clone().ok_or_else(|| Error {
-            message: "Synthetic host without reviews.".into(),
-            next: "Synthetic.".into(),
-        })
-    }
-}
-
-fn review(login: &str, state: &str, commit: &str) -> github_approval::Review {
-    github_approval::Review {
-        login: login.into(),
-        bot: false,
-        state: state.into(),
-        commit: commit.into(),
     }
 }
 
@@ -875,42 +861,55 @@ fn rebased_retroactive_with_pruned_head_requires_base_branch_ancestry() {
 }
 
 #[test]
-fn a_github_approval_of_retroactive_counts_only_when_the_host_confirms_it() {
+fn the_author_approval_of_retroactive_counts_only_when_the_host_confirms_the_author() {
     const KEPT: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":{"gates":{"planApproval.retroactive":"person"}}}"#;
-    // (config, the host's reviews of the recorded approver, the expected finding)
+    // (config, the author that the run recorded, the host's author and whether it is a bot,
+    // the expected finding). No recorded author is a run that started before its pull request.
     type Row<'a> = (
         Option<&'a str>,
-        Option<Vec<(&'a str, &'a str)>>,
+        Option<&'a str>,
+        Option<(&'a str, bool)>,
         Option<&'a str>,
     );
     let rows: [Row; 6] = [
-        (None, Some(vec![("APPROVED", "head")]), None),
-        (None, None, Some("the host did not report the reviews")),
+        (None, Some("writer"), Some(("writer", false)), None),
+        (None, None, Some(("writer", false)), None),
         (
             None,
-            Some(vec![("APPROVED", "head"), ("CHANGES_REQUESTED", "head")]),
-            Some("reader requested changes"),
+            Some("writer"),
+            None,
+            Some("the host did not report the pull request author"),
         ),
         (
             None,
-            Some(vec![("APPROVED", "head"), ("DISMISSED", "head")]),
-            Some("the latest review of reader is not an approval"),
+            Some("writer"),
+            Some(("other", false)),
+            Some("the run recorded the author writer, but other opened the pull request"),
         ),
         (
             None,
-            Some(vec![("APPROVED", "base")]),
-            Some("reader approved a commit with another patch than the run's"),
+            None,
+            Some(("helper[bot]", true)),
+            Some("the pull request author helper[bot] is a bot"),
         ),
         (
             Some(KEPT),
-            Some(vec![("APPROVED", "head")]),
+            Some("writer"),
+            Some(("writer", false)),
             Some("the trusted base keeps planApproval.retroactive with a person"),
         ),
     ];
-    for (config, reviews, finding) in rows {
+    for (config, recorded, host, finding) in rows {
         let mut f = config.map_or_else(Fixture::new, Fixture::with_config);
         f.approver = Some(Approver::Github);
-        f.ticket["retroactive"]["owner"] = json!({"kind":"pr-approvers","head":f.recorded,"readAt":"2026-11-12T00:00:00Z","pullRequest":{"number":7,"url":"https://github.com/example/project/pull/7","headSha":f.recorded,"draft":false},"approvers":[{"login":"reader","reviewId":1,"commit":f.recorded}],"approverCount":1,"staleApprovers":[],"staleApproverCount":0,"changesRequested":[],"changesRequestedCount":0});
+        f.ticket["retroactive"]["owner"] = match recorded {
+            Some(login) => {
+                json!({"kind":"runner","reason":"no-approval-of-head","head":f.recorded,"readAt":"2026-11-12T00:00:00Z","pullRequest":{"number":7,"url":"https://github.com/example/project/pull/7","headSha":f.recorded,"draft":true,"author":login},"approverCount":0,"staleApprovers":[],"staleApproverCount":0,"changesRequested":[],"changesRequestedCount":0})
+            }
+            None => {
+                json!({"kind":"runner","reason":"head-not-pushed","head":f.recorded,"readAt":"2026-11-12T00:00:00Z"})
+            }
+        };
         f.save();
         let record = json!({"schema":"adlc.gate-record/1","counts":{"person":0,"policy":1},"decisions":[{"gate":"planApproval.retroactive","question":"approval-0123456789ab","answer":"approve","approver":"github"}]});
         let mut entry = put_evidence(
@@ -921,29 +920,53 @@ fn a_github_approval_of_retroactive_counts_only_when_the_host_confirms_it() {
         )
         .unwrap();
         entry.name = "gate-record".into();
+        // A retroactive run is `full`, which needs a person's approval unless its author's
+        // approval stands for it.
+        let mut size = put_evidence(
+            &f.repo.0,
+            ID,
+            EvidenceKind::TestOutput,
+            json!({"schema":"adlc.run-size/1","size":"full"})
+                .to_string()
+                .as_bytes(),
+        )
+        .unwrap();
+        size.name = "run-size".into();
         f.chain(STEPS, |st| {
             if st.predicate.step == "certificate" {
                 st.predicate.evidence.push(entry.clone());
+                st.predicate.evidence.push(size.clone());
+            }
+            if st.predicate.step == "review" {
+                let mut security = st.predicate.reviewers[0].clone();
+                security.id = "security".into();
+                st.predicate.reviewers.push(security);
             }
         });
-        let reviews = reviews.map(|reviews| {
-            reviews
-                .into_iter()
-                .map(|(state, at)| {
-                    review(
-                        "reader",
-                        state,
-                        if at == "head" { &f.recorded } else { &f.base },
-                    )
-                })
-                .collect()
+        let host = host.map(|(login, bot)| bots::Account {
+            login: login.into(),
+            bot,
         });
-        let report = f.report_with(&ReviewHost(reviews));
+        let report = f.report_with(&AuthorHost(host));
         match finding {
-            None => assert_eq!(report.verdict, Verdict::Pass, "{}", report.text),
+            None => {
+                assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+                assert!(
+                    report.text.contains("The pull request author `writer` approved the plan of this retroactive run automatically."),
+                    "{}",
+                    report.text
+                );
+            }
             Some(finding) => {
                 assert_ne!(report.verdict, Verdict::Pass, "{finding}: {}", report.text);
                 assert!(report.text.contains(finding), "{finding}: {}", report.text);
+                assert!(
+                    report
+                        .text
+                        .contains("This size needs a person to approve the plan"),
+                    "{finding}: {}",
+                    report.text
+                );
             }
         }
     }

@@ -2154,6 +2154,10 @@ fn late_signal_report(
 
 const STANDARD: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"}}"#;
 const SENSITIVE: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"signals":{"sensitive-code":{"paths":["secure/**"]}}}"#;
+/// A base config whose floor gives `src.rs` at least `deep`.
+const FLOOR: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"signals":{"levels":{"floors":[{"paths":["src.rs"],"level":"deep"}]}}}"#;
+/// A base config whose floor gives `src.rs` at least `light`.
+const LIGHT_FLOOR: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"signals":{"levels":{"floors":[{"paths":["src.rs"],"level":"light"}]}}}"#;
 const WORKFLOW: &str = ".github/workflows/check.yml";
 /// The start of the finding that the gate no longer gives: an approval of the same plan
 /// covers each signal raised after it.
@@ -2311,7 +2315,7 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
 
     // Each row is a signed review record. The sealed ticket keeps its planning size;
     // the closing statement records the level reached after review.
-    for (name, ticket_size, tag, closing_size, approval, omit, invalid, finding) in [
+    for (name, ticket_size, tag, closing_size, approval, omit, invalid, finding, config) in [
         (
             "light with new approval",
             "light",
@@ -2321,6 +2325,7 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             "",
             "",
             None,
+            STANDARD,
         ),
         (
             "light with prior approval",
@@ -2331,6 +2336,7 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             "",
             "",
             None,
+            STANDARD,
         ),
         (
             "full with prior approval",
@@ -2341,6 +2347,7 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             "",
             "",
             None,
+            STANDARD,
         ),
         (
             "earlier review raises",
@@ -2351,6 +2358,7 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             "",
             "earlier",
             None,
+            STANDARD,
         ),
         (
             "contract tag",
@@ -2361,6 +2369,7 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             "",
             "",
             None,
+            STANDARD,
         ),
         (
             "hard to undo tag",
@@ -2371,6 +2380,7 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             "",
             "",
             None,
+            STANDARD,
         ),
         (
             "no tagged finding",
@@ -2381,6 +2391,7 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             "second-opinion",
             "",
             None,
+            STANDARD,
         ),
         (
             "untagged light remains light",
@@ -2391,6 +2402,7 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             "second-opinion",
             "",
             None,
+            STANDARD,
         ),
         (
             "legacy without tags",
@@ -2401,6 +2413,7 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             "second-opinion",
             "",
             None,
+            STANDARD,
         ),
         (
             "missing approval",
@@ -2411,6 +2424,7 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             "",
             "",
             Some("Missing passing `plan-approval`"),
+            STANDARD,
         ),
         (
             "missing second opinion",
@@ -2421,6 +2435,7 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             "second-opinion",
             "",
             Some("Missing passing `second-opinion`"),
+            STANDARD,
         ),
         (
             "missing test first",
@@ -2431,6 +2446,7 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             "test-first",
             "",
             Some("Missing passing `test-first`"),
+            STANDARD,
         ),
         (
             "understated level",
@@ -2441,6 +2457,7 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             "",
             "",
             Some("recorded run size is below the required deep size"),
+            STANDARD,
         ),
         (
             "malformed tags",
@@ -2451,6 +2468,7 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             "",
             "",
             Some("review-tags evidence is malformed or unreadable"),
+            STANDARD,
         ),
         (
             "missing evidence",
@@ -2461,6 +2479,7 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             "",
             "digest",
             Some("review-tags evidence is malformed or unreadable"),
+            STANDARD,
         ),
         (
             "evidence bytes do not match digest",
@@ -2471,6 +2490,7 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             "",
             "mismatch",
             Some("review-tags evidence is malformed or unreadable"),
+            STANDARD,
         ),
         (
             "duplicate evidence",
@@ -2481,6 +2501,7 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             "",
             "duplicate",
             Some("review-tags evidence is malformed or unreadable"),
+            STANDARD,
         ),
         (
             "wrong statement",
@@ -2491,9 +2512,44 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             "",
             "step",
             Some("review-tags evidence is malformed or unreadable"),
+            STANDARD,
+        ),
+        // A floor of the base config raises the level that the gate requires.
+        (
+            "floor raises the level",
+            "full",
+            None,
+            "full",
+            "before",
+            "second-opinion",
+            "",
+            Some("recorded run size is below the required deep (repo rule: `src.rs`) size"),
+            FLOOR,
+        ),
+        (
+            "floor level recorded",
+            "full",
+            None,
+            "deep",
+            "before",
+            "second-opinion",
+            "",
+            None,
+            FLOOR,
+        ),
+        (
+            "floor below the level",
+            "full",
+            None,
+            "full",
+            "before",
+            "second-opinion",
+            "",
+            None,
+            LIGHT_FLOOR,
         ),
     ] {
-        let mut f = Fixture::standard();
+        let mut f = Fixture::new(config);
         let path = format!(".adlc/changes/{ID}/ticket.json");
         let original = std::fs::read(f.repo.0.join(&path)).unwrap();
         let mut ticket: serde_json::Value = serde_json::from_slice(&original).unwrap();
@@ -5579,33 +5635,52 @@ fn a_person_approval_with_a_gate_record_shows_counts() {
     );
 }
 
-/// Section 12, "Proxy answers": a proxy answer counts only where the trusted base allows
-/// it, the report names it apart from a person's, and it never stands for a person.
+/// Section 12, "Proxy answers" and "Leader answers": a proxy or leader answer counts only
+/// where the trusted base allows it, the report names it apart from a person's, and it never
+/// stands for a person.
 #[test]
 fn a_proxy_answer_counts_only_where_the_base_allows_it_contract() {
-    let record = json!({"schema":"adlc.gate-record/1","counts":{"person":1,"policy":0,"proxy":1},"decisions":[]});
-    let allowed = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":{"level":"standard","proxyAnswers":"allowed"}}"#;
-    let report = policy_report(allowed, "person", Some(record.clone()), Mode::Enforce);
-    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
-    assert!(
-        report.text.contains(
-            "Human gates: 1 decided by a person, 0 by the policy, 1 answered by a proxy, not a person.\n"
+    // (count field, base key, report words, violation)
+    for (field, key, words, violation) in [
+        (
+            "proxy",
+            "proxyAnswers",
+            "answered by a proxy",
+            "- A proxy answered a decision of this run, but the trusted base does not allow proxy answers (humanGates.proxyAnswers); the owner must answer in a new run.\n",
         ),
-        "{}",
-        report.text
-    );
-    let off = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":{"level":"standard","proxyAnswers":"off"}}"#;
-    for config in [POLICY_SIGNED, off] {
-        for mode in [Mode::Warn, Mode::Enforce] {
-            let report = policy_report(config, "person", Some(record.clone()), mode);
-            assert_eq!(report.verdict, Verdict::Fail, "{mode:?}: {}", report.text);
-            assert!(
-                report.text.contains("- A proxy answered a decision of this run, but the trusted base does not allow proxy answers (humanGates.proxyAnswers); the owner must answer in a new run.\n"),
-                "{}",
-                report.text
-            );
+        (
+            "leader",
+            "leaderAnswers",
+            "answered by a leader chat",
+            "- A leader chat answered a decision of this run, but the trusted base does not allow leader answers (humanGates.leaderAnswers); the owner must answer in a new run.\n",
+        ),
+    ] {
+        let record = json!({"schema":"adlc.gate-record/1","counts":{"person":1,"policy":0,field:1},"decisions":[]});
+        let allowed = format!(
+            r#"{{"signing":{{"mode":"git","emailDomain":"example.org"}},"humanGates":{{"level":"standard","{key}":"allowed"}}}}"#
+        );
+        let report = policy_report(&allowed, "person", Some(record.clone()), Mode::Enforce);
+        // The messages name the row only: CodeQL reads the report text as possibly sensitive.
+        assert_eq!(report.verdict, Verdict::Pass, "{field}");
+        assert!(
+            report.text.contains(&format!(
+                "Human gates: 1 decided by a person, 0 by the policy, 1 {words}, not a person.\n"
+            )),
+            "{field}"
+        );
+        let off = format!(
+            r#"{{"signing":{{"mode":"git","emailDomain":"example.org"}},"humanGates":{{"level":"standard","{key}":"off"}}}}"#
+        );
+        // A base with no humanGates section allows neither.
+        for config in [POLICY_SIGNED, STANDARD, off.as_str()] {
+            for mode in [Mode::Warn, Mode::Enforce] {
+                let report = policy_report(config, "person", Some(record.clone()), mode);
+                assert_eq!(report.verdict, Verdict::Fail, "{field} {mode:?}");
+                assert!(report.text.contains(violation), "{field} {mode:?}");
+            }
         }
     }
+    let allowed = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":{"level":"standard","proxyAnswers":"allowed"}}"#;
     // A record without a proxy answer keeps its report line.
     let report = policy_report(
         allowed,

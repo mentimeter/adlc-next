@@ -54,6 +54,10 @@ pub fn decide(host: &Value, head: &str, branch: &str, read_at: &str) -> Value {
     }
     let pr = matching[0];
     result["pullRequest"] = json!({"number":pr["number"],"url":pr["url"],"headSha":pr.get("headSha").unwrap_or(&json!(head)),"draft":pr["draft"]});
+    // The pull request author settles the plan approval of a retroactive run (contract §6).
+    if let Some(author) = pr["author"].as_str().filter(|login| login_valid(login)) {
+        result["pullRequest"]["author"] = json!(author);
+    }
     if host["reviewPages"]
         .as_array()
         .is_some_and(|pages| pages.len() >= 3 && pages[2] == 100)

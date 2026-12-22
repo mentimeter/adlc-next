@@ -337,6 +337,8 @@ mod tests {
         EditCode,
         EditOther,
         EditDoc,
+        /// The manifest of `crates/other` gains a comment line.
+        EditManifest,
         RemoveTest,
         OtherBase,
         OtherBinary,
@@ -571,6 +573,14 @@ mod tests {
                 After::EditDoc,
                 "./cargo test -p example",
                 true,
+                Ok("selected again"),
+            ),
+            (
+                "core: a changed package manifest at a review rerun",
+                Layout::Virtual,
+                After::EditManifest,
+                "./cargo test -p example",
+                true,
                 Ok("carried"),
             ),
         ];
@@ -747,6 +757,11 @@ mod tests {
                     "pub fn one() -> u8 { 3 }\n",
                 ),
                 After::EditDoc => put(&top, "README.md", "An example.\n"),
+                After::EditManifest => put(
+                    &top,
+                    "crates/other/Cargo.toml",
+                    "[package]\nname = \"other\"\nversion = \"0.1.0\"\n# A note.\n",
+                ),
                 After::RemoveTest => std::fs::remove_file(top.join(&test)).unwrap(),
                 _ => {}
             }
@@ -755,11 +770,12 @@ mod tests {
             match (expected, &got) {
                 (Ok(how), Ok(reuse)) => {
                     assert_eq!(reuse.how(), *how, "{name}");
-                    // A selection made again runs the packages of the change now.
-                    let first = if reuse.selected_again {
-                        "./cargo test -p example -p other"
-                    } else {
-                        command
+                    // A selection made again runs the packages of the change now. No Rust file
+                    // reads the changed document.
+                    let first = match (reuse.selected_again, after) {
+                        (true, After::EditDoc) => "./cargo test -p example",
+                        (true, _) => "./cargo test -p example -p other",
+                        (false, _) => command,
                     };
                     assert_eq!(reuse.commands[0].command, first, "{name}");
                     assert_eq!(reuse.source, source, "{name}");
@@ -811,11 +827,15 @@ mod tests {
                     "{name}"
                 );
             }
-            if let (After::EditCode | After::EditOther | After::EditDoc, Ok(reuse)) = (after, &got)
+            if let (
+                After::EditCode | After::EditOther | After::EditDoc | After::EditManifest,
+                Ok(reuse),
+            ) = (after, &got)
             {
                 let changed = match after {
                     After::EditCode => "src/lib.rs",
                     After::EditOther => "crates/other/src/lib.rs",
+                    After::EditManifest => "crates/other/Cargo.toml",
                     _ => "README.md",
                 };
                 let carried: &[&str] = if reuse.selected_again {

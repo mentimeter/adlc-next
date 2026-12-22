@@ -1133,6 +1133,26 @@ pub(crate) fn plain_root(root: &Path) -> String {
 /// Denies a tool call that writes the folder of session-start records, with or without an
 /// open run. Otherwise an agent could record its own grant.
 pub(crate) fn record_write_denial(repo: &Repo, tool: &str, args: &Value) -> Option<Decision> {
+    core_folder_denial(
+        repo,
+        FOLDER,
+        "the core's session-start records",
+        "Leave the folder to the session-start hook. A launch grant or eval mode is set only by the person who starts the harness.",
+        tool,
+        args,
+    )
+}
+
+/// Denies a tool call that writes `<common>/adlc-next/<name>`, with or without an open run.
+/// `what` names the folder for the reason; `next` is the action for a call that names it.
+pub(crate) fn core_folder_denial(
+    repo: &Repo,
+    name: &str,
+    what: &str,
+    next: &str,
+    tool: &str,
+    args: &Value,
+) -> Option<Decision> {
     let common = repo
         .common_dir
         .canonicalize()
@@ -1149,14 +1169,10 @@ pub(crate) fn record_write_denial(repo: &Repo, tool: &str, args: &Value) -> Opti
             .join("adlc-next")
             .to_string_lossy()
             .replace('\\', "/");
-        let folder = format!("{parent}/{FOLDER}");
+        let folder = format!("{parent}/{name}");
         if let Some(write) = writes_guarded_folder(&plain_root(&root), &parent, &folder, tool, args)
         {
-            return Some(guarded_denial(
-                write,
-                "the core's session-start records",
-                "Leave the folder to the session-start hook. A launch grant or eval mode is set only by the person who starts the harness.",
-            ));
+            return Some(guarded_denial(write, what, next));
         }
     }
     None

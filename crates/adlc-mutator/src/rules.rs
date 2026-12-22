@@ -4,7 +4,10 @@ use crate::{
     substitute::{Compiled, Substitute},
 };
 use serde::Deserialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 use tree_sitter::Query;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -80,7 +83,7 @@ pub(crate) struct LoadedRule {
     pub name: String,
     pub replacement: Option<String>,
     pub substitute: Option<Compiled>,
-    pub queries: Vec<Option<Query>>,
+    pub queries: Vec<Option<Arc<Query>>>,
     /// The parsed switch template, when the rule has one.
     pub switch: Option<Template>,
 }
@@ -183,10 +186,10 @@ fn text_predicates_only(source: &str) -> bool {
 /// The rules and, per grammar, the compiled `code` query.
 pub(crate) struct LoadedRules {
     pub rules: Vec<LoadedRule>,
-    pub code: Vec<Option<Query>>,
+    pub code: Vec<Option<Arc<Query>>>,
     pub select: Option<Selection>,
 }
-fn code_queries(text: &str, grammars: &[Loaded]) -> Result<Vec<Option<Query>>, MutatorError> {
+fn code_queries(text: &str, grammars: &[Loaded]) -> Result<Vec<Option<Arc<Query>>>, MutatorError> {
     let error = |message: String| MutatorError::new(format!("The code query: {message}"));
     if !text_predicates_only(text) {
         return Err(error(
@@ -196,7 +199,7 @@ fn code_queries(text: &str, grammars: &[Loaded]) -> Result<Vec<Option<Query>>, M
     grammars
         .iter()
         .map(|grammar| {
-            let query = Query::new(&grammar.grammar.language, text).map_err(|e| {
+            let query = grammar.grammar.query(text).map_err(|e| {
                 error(format!(
                     "it does not compile on {}: {e}",
                     grammar.grammar.name
@@ -292,7 +295,7 @@ pub(crate) fn load(text: &str, grammars: &[Loaded]) -> Result<LoadedRules, Mutat
                 queries.push(None);
                 continue;
             }
-            let query = Query::new(&grammar.grammar.language, &rule.query).map_err(|e| {
+            let query = grammar.grammar.query(&rule.query).map_err(|e| {
                 error(format!(
                     "query does not compile on {}: {e}",
                     grammar.grammar.name

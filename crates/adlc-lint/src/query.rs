@@ -7,20 +7,21 @@ use crate::{
 use std::{
     collections::BTreeMap,
     ops::ControlFlow,
+    sync::Arc,
     time::{Duration, Instant},
 };
 use tree_sitter::{Node, Query, QueryCursor, QueryCursorOptions, StreamingIterator, Tree};
 
 pub(crate) struct Compiled {
-    main: Query,
+    main: Arc<Query>,
     requires: Vec<Context>,
     unless: Vec<Context>,
 }
 
 /// A relation's context query and the queries of its nested exceptions.
 struct Context {
-    query: Query,
-    unless: Vec<Query>,
+    query: Arc<Query>,
+    unless: Vec<Arc<Query>>,
 }
 
 /// The matches of one relation's context query and of its nested exceptions.

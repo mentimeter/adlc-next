@@ -263,6 +263,7 @@ pub const SPECS: &[Spec] = &[
                         opt("confirmLabel", Ty::NonEmptyStr),
                         opt("leaderPageCall", Ty::Obj),
                         opt("subject", Ty::Obj),
+                        req("dataNotice", Ty::NonEmptyStr),
                     ],
                     "expect",
                 )?;
@@ -325,6 +326,7 @@ pub const SPECS: &[Spec] = &[
                     req("multiple", Ty::Bool),
                     req("reason", Ty::NonEmptyStrOrNull),
                     req("options", Ty::List),
+                    req("dataNotice", Ty::NonEmptyStr),
                 ],
                 "expect",
             )?;
@@ -715,9 +717,27 @@ pub const SPECS: &[Spec] = &[
         fields: &[
             // The blocker report that the agent sends in `reason` with `done`.
             req("reason", Ty::NonEmptyStr),
+            // A done-when check that failed at the open step before the report.
+            opt("failedCheck", Ty::Obj),
             req("expect", Ty::Obj),
         ],
         check: |v| {
+            if !v["failedCheck"].is_null() {
+                check_fields(
+                    &v["failedCheck"],
+                    &[
+                        // The repository files, by path from the repository root, and their text.
+                        req("files", Ty::Obj),
+                        // The check command, run from the repository root.
+                        req("command", Ty::NonEmptyStr),
+                        // The output of the failed check.
+                        req("output", Ty::NonEmptyStr),
+                        // Whether the failure names the package that holds the program.
+                        req("namesPackage", Ty::Bool),
+                    ],
+                    "failedCheck",
+                )?;
+            }
             check_fields(
                 &v["expect"],
                 &[
@@ -3787,6 +3807,7 @@ pub const SPECS: &[Spec] = &[
                     opt("remoteApprovalRequired", Ty::Bool),
                     opt("ownerCountersignRequired", Ty::Bool),
                     opt("chatApprovalAllowed", Ty::Bool),
+                    opt("leaderAnswersAllowed", Ty::Bool),
                     opt("githubApproval", Ty::Bool),
                     opt("error", Ty::OneOf(&["config-invalid"])),
                 ],
@@ -4461,9 +4482,14 @@ pub const SPECS: &[Spec] = &[
                     req("size", Ty::OneOf(&["quick", "light", "full", "deep"])),
                     opt("reviewers", Ty::StrList),
                     opt("diffCounts", Ty::Obj),
+                    // The level with the repository floor that raised it, or null.
+                    opt("levelRule", Ty::NonEmptyStrOrNull),
                 ],
                 "expect",
             )?;
+            if v["expect"].get("levelRule").is_some() && v.get("diffFacts").is_none() {
+                return Err("expect.levelRule needs diffFacts".into());
+            }
             if let Some(counts) = v["expect"].get("diffCounts") {
                 if v.get("diffFacts").is_none() {
                     return Err("expect.diffCounts needs diffFacts".into());

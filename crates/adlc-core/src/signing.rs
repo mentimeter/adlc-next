@@ -137,8 +137,8 @@ pub fn chain_report_entries(
                                     .map(|f| f.path)
                                     .collect::<Vec<String>>()
                             });
-                        // A GitHub approval of a retroactive run holds only as the plan's one
-                        // approval gate. The gate also checks the approvers on the host.
+                        // The GitHub author's approval of a retroactive run holds only as the
+                        // plan's one approval gate. The gate also checks the author on the host.
                         if by_github && let Some(changed) = &changed {
                             allow_policy = adlc_signals::gates::approval_gates(&signals)
                                 == [adlc_signals::gates::RETROACTIVE]

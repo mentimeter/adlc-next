@@ -590,15 +590,16 @@ fn logged_approvers(event: &Value) -> Vec<&'static str> {
 }
 
 /// The `gate-record` of a run's closing statement (contract §9.2). `None` when the run
-/// base has no `humanGates` section and the policy decided nothing, so such a run keeps
-/// its bytes.
+/// base has no `humanGates` section, and neither the policy nor a leader chat decided
+/// anything, so such a run keeps its bytes.
 pub(crate) fn record(repo: &Repo, st: &RunState) -> Option<adlc_signals::gates::Record> {
     use adlc_signals::gates::{Counts, Decision, RECORD_SCHEMA, Record};
     let decided = st
         .answers
         .iter()
         .any(|answer| answer.by == AnswerBy::Policy);
-    if st.eval || !(decided || base_has_section(repo, st)) {
+    // A leader decision always writes the record, so the gate sees it on any base.
+    if st.eval || !(decided || !st.leader_decisions.is_empty() || base_has_section(repo, st)) {
         return None;
     }
     let count = |by: &[AnswerBy]| st.answers.iter().filter(|a| by.contains(&a.by)).count() as u64;
@@ -621,6 +622,8 @@ pub(crate) fn record(repo: &Repo, st: &RunState) -> Option<adlc_signals::gates::
             policy: count(&[AnswerBy::Policy]) - granted,
             grant: granted,
             proxy: count(&[AnswerBy::Proxy]),
+            // Each decision of a leader chat, a stop included. Never a person's.
+            leader: st.leader_decisions.len() as u64,
         },
         decisions: decisions
             .into_iter()
@@ -644,9 +647,20 @@ fn base_has_section(repo: &Repo, st: &RunState) -> bool {
         .is_some_and(|policy| policy.human_gates.is_some())
 }
 
-/// How a reply names a plan approval that reviewers gave on GitHub. No person approved
-/// the spec.
-const GITHUB_WORDS: &str = "GitHub reviewers approved the code; no person approved the spec";
+/// How a reply names the plan approval of a retroactive run that the GitHub author of its
+/// pull request settled automatically. No person approved the plan in the run.
+fn github_words(st: &RunState) -> String {
+    let author = st
+        .retroactive
+        .as_ref()
+        .and_then(|work| work["owner"]["pullRequest"]["author"].as_str());
+    match author {
+        Some(login) => format!(
+            "approved automatically as the pull request author {login}; no person approved the plan in the run"
+        ),
+        None => "approved automatically as the author of the run's pull request; no person approved the plan in the run".to_string(),
+    }
+}
 
 fn by_github(decision: &Value) -> bool {
     decision["approver"] == crate::retroactive::github_approval::APPROVER
@@ -663,7 +677,7 @@ pub(crate) fn summary(repo: &Repo, st: &RunState) -> Option<String> {
                 decision["gate"].as_str().unwrap_or("unknown gate"),
                 match decision["grant"].as_str() {
                     Some(grant) => format!(", grant {grant}"),
-                    None if by_github(decision) => format!(", {GITHUB_WORDS}"),
+                    None if by_github(decision) => format!(", {}", github_words(st)),
                     None => String::new(),
                 },
                 decision["answer"].as_str().unwrap_or_default()
@@ -674,14 +688,16 @@ pub(crate) fn summary(repo: &Repo, st: &RunState) -> Option<String> {
 }
 
 /// The "Decided without you" list of the finished reply: each policy decision, then each
-/// away answer marked `person (away)`, in answer order. Away answers count as a person's.
-/// `None` when the policy decided nothing, so a run without it keeps its reply.
+/// away answer marked `person (away)`, in answer order, then each decision of a leader chat.
+/// Away answers count as a person's; a leader's never do. `None` when neither the policy nor
+/// a leader chat decided anything, so a run without them keeps its reply.
 pub(crate) fn without_you(repo: &Repo, st: &RunState) -> Option<String> {
     let policy = decisions(repo, st);
-    if policy.is_empty() {
+    let leader = crate::leader_answer::without_you(st);
+    if policy.is_empty() && leader.is_empty() {
         return None;
     }
-    let items: Vec<String> = st
+    let mut items: Vec<String> = st
         .answers
         .iter()
         .flat_map(|answer| match answer.by {
@@ -695,14 +711,14 @@ pub(crate) fn without_you(repo: &Repo, st: &RunState) -> Option<String> {
                         decision["gate"].as_str().unwrap_or("unknown gate"),
                         match decision["grant"].as_str() {
                             Some(grant) => format!("grant {grant}"),
-                            None if by_github(decision) => GITHUB_WORDS.to_string(),
+                            None if by_github(decision) => github_words(st),
                             None => "policy".to_string(),
                         },
                         answer.text
                     )
                 })
                 .collect(),
-            AnswerBy::Away => vec![format!(
+            AnswerBy::Away if !policy.is_empty() => vec![format!(
                 "{} ({}, person (away)): {}",
                 answer.question,
                 gate(&answer.question).unwrap_or("unknown gate"),
@@ -711,6 +727,7 @@ pub(crate) fn without_you(repo: &Repo, st: &RunState) -> Option<String> {
             _ => vec![],
         })
         .collect();
+    items.extend(leader);
     (!items.is_empty()).then(|| items.join("; "))
 }
 
@@ -1185,7 +1202,7 @@ impl Engine {
         if st.questions.is_empty() {
             return Ok(agent);
         }
-        // The reviewers' approval of a retroactive run on GitHub settles its plan approval,
+        // The GitHub author of a retroactive run's pull request settles its plan approval,
         // with or without a `humanGates` section (contract §6).
         if crate::retroactive::github_approval::settle(self, repo, st)? {
             return Ok(true);
@@ -1853,22 +1870,99 @@ mod tests {
 
     #[test]
     fn a_proxy_answer_counts_apart_and_never_as_a_person() {
-        let (_top, repo, mut st) = run(
-            "gate-record-proxy",
-            json!({"signing":{"mode":"unsigned"},"humanGates":{"proxyAnswers":"allowed"}}),
-        );
-        st.answers = vec![
-            answer("D1", "CSV", AnswerBy::Proxy, 10),
-            answer("D2", "Keep", AnswerBy::Owner, 20),
-        ];
-        let record = record(&repo, &st).unwrap();
-        assert_eq!(record.counts.person, 1);
-        assert_eq!(record.counts.proxy, 1);
-        assert_eq!(
-            serde_json::to_value(record.counts).unwrap(),
-            json!({"person":1,"policy":0,"proxy":1})
-        );
-        assert!(without_you(&repo, &st).is_none());
+        // (label, base humanGates, the first answer's decider, counts, "Decided without you")
+        for (label, gates, by, counts, without) in [
+            (
+                "gate-record-proxy",
+                json!({"proxyAnswers":"allowed"}),
+                AnswerBy::Proxy,
+                json!({"person":1,"policy":0,"proxy":1}),
+                None,
+            ),
+            (
+                "gate-record-leader",
+                json!({"leaderAnswers":"allowed"}),
+                AnswerBy::Leader,
+                json!({"person":1,"policy":0,"leader":1}),
+                Some(
+                    "D1 (answer, leader chat lead-1): CSV; the leader's reason, in its own words: \"The owner wants CSV.\"",
+                ),
+            ),
+            // No humanGates section: a leader decision still writes the record, so the gate
+            // sees it.
+            (
+                "gate-record-leader-no-section",
+                Value::Null,
+                AnswerBy::Leader,
+                json!({"person":1,"policy":0,"leader":1}),
+                Some(
+                    "D1 (answer, leader chat lead-1): CSV; the leader's reason, in its own words: \"The owner wants CSV.\"",
+                ),
+            ),
+        ] {
+            let mut config = json!({"signing":{"mode":"unsigned"}});
+            if !gates.is_null() {
+                config["humanGates"] = gates;
+            }
+            let (top, repo, mut st) = run(label, config);
+            st.answers = vec![
+                answer("D1", "CSV", by, 10),
+                answer("D2", "Keep", AnswerBy::Owner, 20),
+            ];
+            if by == AnswerBy::Leader {
+                st.leader_decisions = vec![crate::state::LeaderDecision {
+                    wait: "D1".into(),
+                    action: "answer".into(),
+                    choice: "CSV".into(),
+                    session: "lead-1".into(),
+                    reason: "The owner wants CSV.".into(),
+                    at: 10,
+                }];
+            }
+            let record = record(&repo, &st).unwrap();
+            assert_eq!(record.counts.person, 1, "{label}");
+            assert_eq!(
+                serde_json::to_value(record.counts).unwrap(),
+                counts,
+                "{label}"
+            );
+            assert_eq!(without_you(&repo, &st).as_deref(), without, "{label}");
+            // The pull request description lists each leader answer in the core's block.
+            let dir = top.join("pr-body");
+            std::fs::create_dir_all(&dir).unwrap();
+            crate::state::save_atomic(&dir, &st).unwrap();
+            let body = crate::pull_request_step::guide::body_with_footer(
+                &top,
+                &dir,
+                &st.run,
+                None,
+                "## Why\n\nSynthetic change.\n",
+                false,
+                &[],
+                None,
+                &[],
+            )
+            .unwrap();
+            let listed = without.map(|item| {
+                format!(
+                    "{}\n- {}",
+                    crate::pull_request_step::guide::LEADER_DECIDED,
+                    crate::pull_request_step::follow_ups::plain(item)
+                )
+            });
+            assert_eq!(
+                listed
+                    .as_ref()
+                    .is_some_and(|line| body.contains(line.as_str())),
+                without.is_some(),
+                "{label}: {body}"
+            );
+            assert_eq!(
+                body.contains(crate::pull_request_step::guide::LEADER_DECIDED),
+                without.is_some(),
+                "{label}: {body}"
+            );
+        }
     }
 
     /// A grant key made at run time, outside the repository: its private key path and

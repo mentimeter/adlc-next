@@ -36,9 +36,9 @@ pub use rules::{Removed, RemovedName, code_file, definitions, removed, test_like
 pub use rules::{
     ScopeFacts, WideCounts, config_unavailable, dependency_only, diff_rules, done_when_list,
     ignored, in_scope_text, legacy_wide_change, manifest_dirs, paths_raising, plan_rules,
-    planner_signals, request_paths, request_rules, request_scan_paths, scope_path_signals,
-    scope_paths, spec_path_signals, spec_scan_paths, wide_change, wide_counts, wide_signals,
-    without_judge,
+    planner_signals, request_paths, request_rules, request_scan_paths, scope_files,
+    scope_path_signals, scope_paths, spec_path_signals, spec_scan_paths, wide_change, wide_counts,
+    wide_signals, without_judge,
 };
 use serde::{Deserialize, Serialize};
 
@@ -297,6 +297,81 @@ pub struct RepoRules {
     /// it as production code. A config never holds this list. The core reads it from the packs
     /// of the run base, so a branch can narrow the proof files of its base but never widen them.
     pub verification: Vec<Vec<String>>,
+    /// The `signals.levels.floors` entries: a path that one of them matches gets at least its
+    /// level (contract §5, "Level floors"). A floor only raises a level. The core and the gate
+    /// read them only from the config of the run base.
+    pub floors: Vec<LevelFloor>,
+}
+/// The most `signals.levels.floors` entries that a config may hold.
+const FLOORS_MAX: usize = 50;
+/// One `signals.levels.floors` entry: the globs and the least level of a path that they match.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LevelFloor {
+    pub paths: Vec<String>,
+    pub level: String,
+}
+/// The repository rule that raised a run's level: the glob that matched and its level.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LevelRule {
+    pub glob: String,
+    pub level: String,
+}
+impl LevelRule {
+    /// The level with the rule that set it, such as ``deep (repo rule: `db/migrations/**`)``.
+    pub fn label(&self) -> String {
+        format!("{} (repo rule: `{}`)", self.level, self.glob)
+    }
+}
+fn level_floors(value: Option<&serde_json::Value>) -> Result<Vec<LevelFloor>, ConfigError> {
+    let message = "Use only floors in signals.levels in .adlc/config.json. Make floors a list of at most 50 objects, each with only paths (a nonempty list of path globs without a backtick) and level (light, full or deep).";
+    let invalid = || ConfigError {
+        message: message.into(),
+    };
+    let Some(levels) = value.and_then(|value| value.get("signals")?.get("levels")) else {
+        return Ok(vec![]);
+    };
+    let levels = levels.as_object().ok_or_else(invalid)?;
+    if levels.keys().any(|key| key != "floors") {
+        return Err(invalid());
+    }
+    let Some(floors) = levels.get("floors") else {
+        return Ok(vec![]);
+    };
+    let floors = floors.as_array().ok_or_else(invalid)?;
+    if floors.len() > FLOORS_MAX {
+        return Err(invalid());
+    }
+    floors
+        .iter()
+        .map(|floor| {
+            let object = floor.as_object().ok_or_else(invalid)?;
+            if object.keys().any(|key| key != "paths" && key != "level") {
+                return Err(invalid());
+            }
+            let level = object
+                .get("level")
+                .and_then(serde_json::Value::as_str)
+                .filter(|level| matches!(*level, "light" | "full" | "deep"))
+                .ok_or_else(invalid)?;
+            let paths = object
+                .get("paths")
+                .and_then(serde_json::Value::as_array)
+                .filter(|paths| !paths.is_empty())
+                .ok_or_else(invalid)?
+                .iter()
+                .map(|path| {
+                    let path = path.as_str().filter(|path| !path.contains('`'));
+                    let path = path.ok_or_else(invalid)?;
+                    adlc_paths::config::relative_pattern(path)?;
+                    Ok(path.to_owned())
+                })
+                .collect::<Result<Vec<_>, ConfigError>>()?;
+            Ok(LevelFloor {
+                paths,
+                level: level.into(),
+            })
+        })
+        .collect()
 }
 impl RepoRules {
     pub fn from_config_json(text: Option<&str>) -> Result<Self, ConfigError> {
@@ -341,6 +416,9 @@ impl RepoRules {
                         }
                         continue;
                     }
+                    if id == "levels" {
+                        continue;
+                    }
                     if id == "behavior-change" {
                         let valid = rule.as_object().is_some_and(|o| {
                             o.keys().all(|k| {
@@ -360,7 +438,7 @@ impl RepoRules {
                             .as_object()
                             .is_some_and(|o| o.keys().all(|k| k == "paths"))
                     {
-                        let message = "Use only paths for sensitive-code and trust-root-change, lines, files and modules for wide-change, and files for scope-scan, in .adlc/config.json.";
+                        let message = "Use only paths for sensitive-code and trust-root-change, lines, files and modules for wide-change, files for scope-scan, and floors for levels, in .adlc/config.json.";
                         return Err(ConfigError {
                             message: message.into(),
                         });
@@ -384,6 +462,7 @@ impl RepoRules {
             .filter(|path| adlc_paths::config::relative_pattern(path).is_ok())
             .map(String::from);
         Ok(Self {
+            floors: level_floors(value.as_ref())?,
             non_production: vec![adlc_paths::config::patterns_at(
                 text,
                 &["signals", "behavior-change", "nonProduction"],
@@ -438,7 +517,43 @@ impl RepoRules {
         self.judge_paths.extend(other.judge_paths);
         self.translations.extend(other.translations);
         self.verification.extend(other.verification);
+        self.floors.extend(other.floors);
         self
+    }
+    /// The rules without the `signals.levels` floors. The core and the gate read the floors only
+    /// from the run base's `.adlc/config.json`, so a branch or an organisation policy adds none.
+    pub fn without_level_floors(mut self) -> Self {
+        self.floors.clear();
+        self
+    }
+    /// The highest floor that one of `paths` gets, with the first glob that matched it. A path
+    /// under `.adlc/changes/` is run data and gets none (contract §5, "Level floors").
+    pub fn level_floor<'a>(&self, paths: impl IntoIterator<Item = &'a str>) -> Option<LevelRule> {
+        let paths: Vec<&str> = paths
+            .into_iter()
+            .map(|path| path.trim_start_matches("./"))
+            .filter(|path| !rules::under_run_folder(path))
+            .collect();
+        let mut best: Option<LevelRule> = None;
+        for floor in &self.floors {
+            if best
+                .as_ref()
+                .is_some_and(|best| steps::size_rank(&best.level) >= steps::size_rank(&floor.level))
+            {
+                continue;
+            }
+            if let Some(glob) = floor.paths.iter().find(|glob| {
+                paths
+                    .iter()
+                    .any(|path| adlc_paths::glob::matches(glob, path))
+            }) {
+                best = Some(LevelRule {
+                    glob: glob.clone(),
+                    level: floor.level.clone(),
+                });
+            }
+        }
+        best
     }
     /// The rules without the `signals.behavior-change` globs. The gate reads them only from the
     /// repository's config, as a run does, so an organisation policy neither adds nor removes one.

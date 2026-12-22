@@ -397,7 +397,7 @@ pub fn spec_scan_paths(spec: &str) -> Vec<String> {
 }
 
 /// Whether `path` is the run folder or under it. The spec and scope scans leave it out.
-fn under_run_folder(path: &str) -> bool {
+pub(crate) fn under_run_folder(path: &str) -> bool {
     const RUN_DATA: &str = ".adlc/changes/";
     let path = path.trim_start_matches("./");
     path.eq_ignore_ascii_case(".adlc/changes")
@@ -431,9 +431,8 @@ pub fn scope_path_signals(
     tracked: &[String],
     repo: &RepoRules,
 ) -> Vec<(String, Signal)> {
-    let cap = usize::try_from(repo.scope_files_cap()).unwrap_or(usize::MAX);
     let mut out: Vec<(String, Signal)> = vec![];
-    for path in scope_paths(entries, tracked, cap) {
+    for path in scope_files(entries, tracked, repo) {
         for signal in path_rules(&path, repo, true, false) {
             if !out.iter().any(|(p, s)| *p == path && s.id == signal.id) {
                 out.push((path.clone(), signal));
@@ -443,7 +442,16 @@ pub fn scope_path_signals(
     out
 }
 
-/// The paths that a plan's `scope` names, expanded as [`scope_path_signals`] expands them.
+/// The files that the scope scan reads for the entries of the plan's `scope`: each file entry as
+/// written, and the files of `tracked` under each folder or glob entry within the cap (contract
+/// §5, "Rules for the scope scan").
+pub fn scope_files(entries: &[String], tracked: &[String], repo: &RepoRules) -> Vec<String> {
+    let cap = usize::try_from(repo.scope_files_cap()).unwrap_or(usize::MAX);
+    scope_paths(entries, tracked, cap)
+}
+
+/// The paths that a plan's `scope` names, expanded as [`scope_path_signals`] expands them, with
+/// an explicit cap.
 pub fn scope_paths(entries: &[String], tracked: &[String], cap: usize) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     let mut add = |path: &str| {

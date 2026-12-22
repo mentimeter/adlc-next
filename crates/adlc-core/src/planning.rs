@@ -261,7 +261,7 @@ Fill <placeholders>; keep steps/size/tests; append-only signals add steps (unsur
     settled_choice!(),
     build_route!(),
     r#"
-Above ---: plain words, paths only where asked; others/code/commands below. Roles: config names (`verifier`)/glossary. Intent: outcome+issue link. {textLimits} Links: line+status; Changes: files+mechanism+`Check N`/`No check: <why>`, no code; Test plan skips Changed tests. Done-when line N: one Check N runnable here, distinct+self-contained. Core runs test command; checks add filters. Absence-only? Test retained behavior. Don't test docs. Behavior unchanged? Behavior choices: `- No new test: <reason>`. Checks: tracked tests/scripts/files, not run-folder fixtures; quotes allowed; pipes/redirects/`;`/`&&`/`$`: scripts. Skip empty sections.
+Above ---: plain words, paths only where asked; others/code/commands below. Roles: config names (`verifier`)/glossary. Intent: outcome+issue-link. {textLimits} Links: line+status; Changes: files+mechanism+`Check N`/`No check: <why>`, no code; Test plan skips Changed tests. Done-when line N: one Check N runnable at repo-root, distinct+self-contained. Core runs test command; checks add filters. Absence-only? Test retained behavior. Don't test docs. Behavior unchanged? Behavior choices: `- No new test: <reason>`. Checks: tracked tests/scripts/files, not run-folder fixtures; quotes allowed; pipes/redirects/`;`/`&&`/`$`: scripts. Skip empty sections.
 "#,
     spec_order!(),
     r#"
@@ -292,7 +292,7 @@ Update .adlc/changes/{folder}/ticket.json and spec.md to apply that change. Pres
     build_route!(),
     r#"
 Under ### Test plan, name the CI step that installs each outside tool. Skip the test when the tool is missing outside CI and fail if missing in CI. Name edge values filters must reject, such as bare `--`.
-Keep one distinct Check N under ### Checks per Done-when line. Absence-only? Test retained behavior. Don't test docs. Each ### Changes file names `Check N` or `No check: <why>`. Name roles by config name (`verifier`) or glossary. Checks use existing tests, scripts or tracked files, not run-folder fixtures, and may quote an argument (`--name="two words"`); put pipes/redirects/`;`/`&&`/`$` in a repo script. Keep commands, other paths and code below ---. {textLimits}
+Keep one distinct Check N, runnable from repo root, under ### Checks per Done-when line. Absence-only? Test retained behavior. Don't test docs. Each ### Changes file names `Check N` or `No check: <why>`. Name roles by config name (`verifier`) or glossary. Checks use existing tests, scripts or tracked files, not run-folder fixtures, and may quote an argument (`--name="two words"`); put pipes/redirects/`;`/`&&`/`$` in a repo script. Keep commands, other paths and code below ---. {textLimits}
 "#,
     spec_order!(),
     r#"
@@ -309,7 +309,7 @@ Update .adlc/changes/{folder}/ticket.json and spec.md. Preserve every decision a
     request_check_plan!(),
     r#"
 ### Test plan: name the CI step that installs each outside tool; its test skips without it outside CI and fails in CI. Name edge values filters must reject, such as bare `--`.
-One distinct, runnable Check N per Done-when line under ### Checks; other paths, commands and code below ---. Absence-only? Test retained behavior. Don't test docs. Each ### Changes file names `Check N` or `No check: <why>`. Name roles by config name (`verifier`) or glossary. Checks use existing tests, scripts or tracked files, not run-folder fixtures, and may quote an argument; put pipes/redirects/`;`/`&&`/`$` in a repo script. {textLimits}
+One distinct Check N, runnable from repo root, per Done-when line under ### Checks; other paths, commands and code below ---. Absence-only? Test retained behavior. Don't test docs. Each ### Changes file names `Check N` or `No check: <why>`. Name roles by config name (`verifier`) or glossary. Checks use existing tests, scripts or tracked files, not run-folder fixtures, and may quote an argument; put pipes/redirects/`;`/`&&`/`$` in a repo script. {textLimits}
 "#,
     spec_order!(),
     r#"

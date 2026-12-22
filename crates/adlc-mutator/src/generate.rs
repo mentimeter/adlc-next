@@ -118,11 +118,11 @@ impl Mutator {
                 code_lines(
                     &tree,
                     &input.bytes,
-                    self.code[index].as_ref(),
+                    self.code[index].as_deref(),
                     input.lines.as_ref(),
                 ),
             );
-            let code = code_ranges(&tree, &input.bytes, self.code[index].as_ref());
+            let code = code_ranges(&tree, &input.bytes, self.code[index].as_deref());
             let mut edits = Vec::new();
             let mut seen = BTreeSet::new();
             for (rule_index, rule) in self.rules.iter().enumerate() {

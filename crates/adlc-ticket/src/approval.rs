@@ -309,7 +309,7 @@ pub enum Origin {
     Policy,
     /// The model approver, for a gate that the owner's grant opens.
     Grant,
-    /// The reviewers' approval of the head of a retroactive run on GitHub.
+    /// The GitHub author of a retroactive run's pull request, settled automatically.
     Github,
     /// The simulated owner of an eval run.
     Eval,
