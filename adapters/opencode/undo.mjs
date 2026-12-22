@@ -730,7 +730,7 @@ function agentTool(ctx, { ask, checking, cancelled, look, calls, undo, titles, t
           description: "Only for start and next: each setting that the owner's own words ask to change for this run, as a list of {key, value, quote}, "
             + "with quote their exact words. Do not ask the owner to confirm; post the settingsChanged lines of the reply. "
             + "Settings: pullRequest.hold (true, false); pullRequest.draft (true, false); pullRequest.issueComment (true, false); "
-            + "pullRequest.description (ask, update, keep); pullRequest.artifacts (off, complex, most, every); "
+            + "pullRequest.description (update, keep); pullRequest.artifacts (off, complex, most, every); "
             + "questions.level (default, close-calls, every-choice); planReview.diagram (off, complex, most, every); "
             + "planReview.team (true); review.autofix (high, medium, low); mutation.mode (off); notify.waiting (true, false). "
             + "Value normal returns a setting to the value without the run's change. "
