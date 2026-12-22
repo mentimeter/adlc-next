@@ -17213,9 +17213,14 @@ One function decides each stop: [`stop_point.rs`](../crates/adlc-core/src/stop_p
 | --- | --- | --- |
 | Automatic rounds for one cause | `rounds.perCause` | 2 |
 | Automatic rounds in one run | `rounds.perRun` | 8 |
+| The run's cost in US dollars | `rounds.maxCostUsd` | None |
 
 - A cause is the step and the refusal's trace cause. A refusal with no cause counts as the cause `tries`.
-- Each limit is an integer from 1 to 50 in the run base's `.adlc/config.json`. The run-wide limit is checked first.
+- Each round limit is an integer from 1 to 50 in the run base's `.adlc/config.json`. The dollar limit is a number
+  above 0 and at most 1000000. The core checks the dollar limit first, then the run-wide limit, then the cause limit.
+- The core enforces the dollar limit only when the harness reported the whole cost of the run (`usage.costUsd` with
+  `complete: true` in `status`). A partial cost is a lower bound, so the core does not check it. Then the end report
+  says that the cost was not known and that the core did not check the limit.
 - The rule applies only to the handover that a counted refusal opens at the try limit.
 - A round clears the try count and gives the agent 3 more tries, as the owner's `retry` does. It opens no question
   and keeps the run with the agent.
@@ -17229,6 +17234,10 @@ One function decides each stop: [`stop_point.rs`](../crates/adlc-core/src/stop_p
   core ends the run ("Rules for `done`: an unresolved end").
 - A run saved before `rounds` lists the steps that it retried once in `auto_retried`. Such a step's rounds count as
   spent, so that run ends at the step as it did when it was saved. Each such step counts as one round of the run.
+- A run saved before handovers named a `need` can wait on a try handover with none. On `next`, that handover goes
+  through the same decision. With a round to give, the core closes the question, gives the agent new tries and logs
+  `auto-retry` with `from`: the question id. Otherwise the question stays open and gets its need. The core writes no
+  answer in either case.
 - A feedback round clears the rounds of each step that it queues again (§6, "`pull-request`: a feedback round"). A
   move onto a newer base and a resume clear all of them, together with the try counts. So each new round of a step
   gets new automatic rounds.
@@ -17293,8 +17302,8 @@ recognized blocker (§6, "Mutation: continue after a blocker").
 
 The report is for the owner. It holds, in this order:
 
-1. The step, the cause and the tries, the reached round limit with its config key and value, and that the run asks
-   nothing.
+1. The step, the cause and the tries, the reached limit with its config key and value, a sentence when a dollar
+   limit was set and the cost was not known, and that the run asks nothing.
 2. The failure as the handover text shows it ("the handover text" above): the failed tests, the excerpt and the logs,
    or the problems of the message. It has no choices.
 3. The steps that did not run.

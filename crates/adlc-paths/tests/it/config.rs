@@ -241,7 +241,13 @@ fn feedback_rounds_default_to_five_and_take_one_to_twenty() {
 fn round_limits_default_to_two_per_cause_and_eight_per_run() {
     use adlc_paths::config::{RoundLimits, round_limits};
     use serde_json::json;
-    let limits = |per_cause, per_run| Ok(RoundLimits { per_cause, per_run });
+    let limits = |per_cause, per_run| {
+        Ok(RoundLimits {
+            per_cause,
+            per_run,
+            max_cost_usd: None,
+        })
+    };
     for (name, config, expected) in [
         ("absent", json!({}), limits(2, 8)),
         ("empty", json!({"rounds":{}}), limits(2, 8)),
@@ -251,6 +257,14 @@ fn round_limits_default_to_two_per_cause_and_eight_per_run() {
             limits(1, 50),
         ),
         ("one", json!({"rounds":{"perRun":3}}), limits(2, 3)),
+        (
+            "cost",
+            json!({"rounds":{"maxCostUsd":12.5}}),
+            Ok(RoundLimits {
+                max_cost_usd: Some(12.5),
+                ..RoundLimits::default()
+            }),
+        ),
     ] {
         assert_eq!(round_limits(&config), expected, "{name}");
     }
@@ -260,6 +274,8 @@ fn round_limits_default_to_two_per_cause_and_eight_per_run() {
         (json!({"rounds":{"perRun":"8"}}), "rounds.perRun"),
         (json!({"rounds":{"perStep":2}}), "rounds.perStep"),
         (json!({"rounds":3}), "rounds"),
+        (json!({"rounds":{"maxCostUsd":0}}), "rounds.maxCostUsd"),
+        (json!({"rounds":{"maxCostUsd":"5"}}), "rounds.maxCostUsd"),
     ] {
         let error = round_limits(&bad).unwrap_err();
         assert!(error.message.contains(key), "{}", error.message);

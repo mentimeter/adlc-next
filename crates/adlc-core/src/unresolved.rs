@@ -4,7 +4,7 @@
 use crate::engine::{FLAIL_LIMIT, handover, now_millis};
 use crate::git::Repo;
 use crate::state::{self, RefusalFacts, RunState, RunStatus};
-use crate::stop_point::Limit;
+use crate::stop_point::Ending;
 use serde_json::json;
 
 /// The `policy` of the `stopped` value of a run that the core ended at an unresolved failure.
@@ -33,14 +33,20 @@ fn report(
     step: &str,
     message: &str,
     facts: &RefusalFacts,
-    limit: Option<Limit>,
+    ending: &Ending,
 ) -> String {
+    let limit = ending.limit;
     let rounds = limit.map_or_else(
         || format!("The core had already given the agent {FLAIL_LIMIT} more tries at this step."),
         crate::stop_point::limit_sentence,
     );
+    let cost = ending
+        .cost_note
+        .as_ref()
+        .map(|note| format!(" {note}"))
+        .unwrap_or_default();
     let intro = format!(
-        "The run ended at step `{step}`. {} {rounds} So it ended the run, and it asks you nothing.",
+        "The run ended at step `{step}`. {} {rounds}{cost} So it ended the run, and it asks you nothing.",
         handover::tries_sentence(step, facts.cause.as_deref(), FLAIL_LIMIT)
     );
     let mut text = handover::report(&intro, message, facts);
@@ -81,10 +87,10 @@ pub(crate) fn end(
     code: &str,
     message: &str,
     facts: &RefusalFacts,
-    limit: Option<Limit>,
+    ending: &Ending,
 ) -> std::io::Result<String> {
-    let report = report(repo, st, step, message, facts, limit);
-    let limit_key = limit.map(|limit| limit.key);
+    let report = report(repo, st, step, message, facts, ending);
+    let limit_key = ending.limit.map(|limit| limit.key);
     let dir = state::run_dir(&repo.common_dir, &st.run);
     state::append_log(
         &dir,

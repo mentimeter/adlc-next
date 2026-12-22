@@ -7,7 +7,7 @@ use crate::state::{Need, RunState};
 use adlc_paths::config::RoundLimits;
 
 /// What the core does at a stop.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Outcome {
     /// The agent gets a new round for the cause: new tries and new reminders.
     Round,
@@ -17,38 +17,94 @@ pub(crate) enum Outcome {
     Limit(Limit),
 }
 
-/// The round limit that a stop reached.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The limit that a stop reached.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Limit {
-    /// The config key: `rounds.perCause` or `rounds.perRun`.
+    /// The config key: `rounds.perCause`, `rounds.perRun` or `rounds.maxCostUsd`.
     pub key: &'static str,
-    pub value: u32,
+    /// Rounds, or US dollars for `rounds.maxCostUsd`.
+    pub value: f64,
+}
+
+/// Why the core ended a run at a stop: the reached limit, and the owner's sentence when a
+/// dollar limit was set and the cost was not known.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Ending {
+    pub limit: Option<Limit>,
+    pub cost_note: Option<String>,
+}
+
+/// The run's cost so far in US dollars, and whether the harness reported all of it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Cost {
+    pub value: f64,
+    pub complete: bool,
 }
 
 /// The decision at a stop. `need` is set only when the owner alone can act on the cause.
-/// `cause_rounds` and `run_rounds` are the rounds that the core already gave.
+/// `cause_rounds` and `run_rounds` are the rounds that the core already gave. A dollar limit
+/// counts only for a complete cost: a partial cost is a lower bound, never enforced.
 pub(crate) fn decide(
     need: Option<Need>,
     cause_rounds: u32,
     run_rounds: u32,
     limits: RoundLimits,
+    cost: Option<Cost>,
 ) -> Outcome {
     if let Some(need) = need {
         return Outcome::Ask(need);
     }
+    if let (Some(max), Some(cost)) = (limits.max_cost_usd, cost)
+        && cost.complete
+        && cost.value >= max
+    {
+        return Outcome::Limit(Limit {
+            key: "rounds.maxCostUsd",
+            value: max,
+        });
+    }
     if run_rounds >= limits.per_run {
         return Outcome::Limit(Limit {
             key: "rounds.perRun",
-            value: limits.per_run,
+            value: f64::from(limits.per_run),
         });
     }
     if cause_rounds >= limits.per_cause {
         return Outcome::Limit(Limit {
             key: "rounds.perCause",
-            value: limits.per_cause,
+            value: f64::from(limits.per_cause),
         });
     }
     Outcome::Round
+}
+
+/// The owner's sentence when a dollar limit is set and the cost is not known in full: the core
+/// did not check the limit.
+pub(crate) fn unchecked_cost_sentence(limits: RoundLimits, cost: Option<Cost>) -> Option<String> {
+    let max = limits.max_cost_usd?;
+    if cost.is_some_and(|cost| cost.complete) {
+        return None;
+    }
+    let max = crate::lower_bound::usd(max, true)?;
+    Some(format!(
+        "The cost of the run was not known: the harness did not report all of it. So the core did not check the {max} limit of `rounds.maxCostUsd`."
+    ))
+}
+
+/// The run's cost from its log and usage records, as `status` shows it. None when unknown.
+pub(crate) fn cost(repo: &Repo, st: &RunState) -> Option<Cost> {
+    let dir = crate::state::run_dir(&repo.common_dir, &st.run);
+    let log = std::fs::read_to_string(dir.join("log.jsonl")).ok()?;
+    let entries: Vec<serde_json::Value> = log
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    let usage = crate::run_usage::summary(&dir, &entries, st, crate::engine::now_millis());
+    let cost = &usage["costUsd"];
+    Some(Cost {
+        value: cost["value"].as_f64()?,
+        complete: cost["complete"] == true,
+    })
 }
 
 /// The need of a handover after the tries at a step: an owner fix when the refusal names one,
@@ -114,6 +170,10 @@ pub(crate) fn limits(repo: &Repo, st: &RunState) -> RoundLimits {
 /// The owner's sentence for a reached limit.
 pub(crate) fn limit_sentence(limit: Limit) -> String {
     match limit.key {
+        "rounds.maxCostUsd" => format!(
+            "The run cost reached {}, the limit of `rounds.maxCostUsd` in .adlc/config.json, so the core gave no more rounds.",
+            crate::lower_bound::usd(limit.value, true).unwrap_or_default()
+        ),
         "rounds.perRun" => format!(
             "The run used its {} automatic rounds, the limit of `rounds.perRun` in .adlc/config.json.",
             limit.value
@@ -141,6 +201,18 @@ mod tests {
         expect: String,
         #[serde(default)]
         limit: Option<String>,
+        #[serde(default)]
+        max_cost_usd: Option<f64>,
+        #[serde(default)]
+        cost: Option<VectorCost>,
+        #[serde(default)]
+        cost_unchecked: bool,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct VectorCost {
+        value: f64,
+        complete: bool,
     }
 
     #[test]
@@ -149,13 +221,25 @@ mod tests {
         let mut count = 0;
         for line in vectors.lines().filter(|line| !line.trim().is_empty()) {
             let line: Line = serde_json::from_str(line).unwrap();
-            let limits = line
+            let mut limits = line
                 .limits
                 .map_or_else(RoundLimits::default, |(c, r)| RoundLimits {
                     per_cause: c,
                     per_run: r,
+                    max_cost_usd: None,
                 });
-            let got = decide(line.need, line.cause_rounds, line.run_rounds, limits);
+            limits.max_cost_usd = line.max_cost_usd;
+            let cost = line.cost.as_ref().map(|cost| Cost {
+                value: cost.value,
+                complete: cost.complete,
+            });
+            assert_eq!(
+                unchecked_cost_sentence(limits, cost).is_some(),
+                line.cost_unchecked,
+                "{}",
+                line.id
+            );
+            let got = decide(line.need, line.cause_rounds, line.run_rounds, limits, cost);
             let (kind, limit) = match got {
                 Outcome::Round => ("round", None),
                 Outcome::Ask(need) => {
