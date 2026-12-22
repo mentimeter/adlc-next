@@ -1320,15 +1320,23 @@ pub(crate) fn approval_route_line(
 }
 
 /// Whether `public` is in the grantKeys of the config at `commit`.
-fn listed_at(top: &Path, commit: &str, public: &str) -> Result<bool, String> {
+/// Whether `public` is in `humanGates.grantKeys` at `commit`, and whether the base needs a
+/// listed owner key: it requires remote approval or the owner's countersignature, or it
+/// allows neither chat approval nor prompt approval.
+fn listed_at(top: &Path, commit: &str, public: &str) -> Result<(bool, bool), String> {
     let policy = adlc_gate::policy::BasePolicy::read(top, commit, None)
         .map_err(|error| format!("{} {}", error.message, error.next))?;
-    Ok(policy.human_gates.is_some_and(|table| {
-        table
-            .grant_key_values
-            .iter()
-            .any(|key| key.split_whitespace().take(2).collect::<Vec<_>>().join(" ") == public)
-    }))
+    let Some(table) = policy.human_gates else {
+        return Ok((false, false));
+    };
+    let listed = table
+        .grant_key_values
+        .iter()
+        .any(|key| key.split_whitespace().take(2).collect::<Vec<_>>().join(" ") == public);
+    let needed = table.remote_approval_required
+        || table.owner_countersign_required
+        || (!table.chat_approval_allowed && !table.prompt_approval_allowed);
+    Ok((listed, needed))
 }
 
 fn now_seconds() -> u64 {
@@ -1927,8 +1935,9 @@ pub(crate) fn sign(prepared: Prepared) -> Result<Value, Refusal> {
         },
     });
     let listed = match &origin_default {
-        Ok((default, tip)) => public_key(&key)
-            .map(|public| listed_at(top, tip, &public).map(|listed| (listed, default.as_str()))),
+        Ok((default, tip)) => public_key(&key).map(|public| {
+            listed_at(top, tip, &public).map(|(listed, _)| (listed, default.as_str()))
+        }),
         Err(error) => Some(Err(format!("{} {}", error.message, error.next))),
     };
     match listed {
@@ -2013,7 +2022,7 @@ impl Prepared {
             .origin_default
             .as_ref()
             .map_err(|error| format!("{} {}", error.message, error.next))?;
-        if listed_at(&self.top, tip, &public)? {
+        if listed_at(&self.top, tip, &public)?.0 {
             Ok(public)
         } else {
             Err(format!(
@@ -2058,12 +2067,18 @@ pub(crate) fn doctor_line(top: &Path) -> Option<String> {
     .trim()
     .to_string();
     Some(match listed_at(top, &commit, &public) {
-        Ok(true) => format!(
+        Ok((true, _)) => format!(
             "remote-key: ok ({} is in humanGates.grantKeys on {reference})",
             key.display()
         ),
-        Ok(false) => format!(
-            "remote-key: warning: {} is not in humanGates.grantKeys on {reference}; runs refuse decisions that it signs. Add its public key there, or pass --key with a listed key.",
+        Ok((false, true)) => format!(
+            "remote-key: warning: {} is not in humanGates.grantKeys on {reference}, and this repository needs a listed owner key; runs refuse --remote decisions and grants that it signs. Add its public key there, or pass --key with a listed key.",
+            key.display()
+        ),
+        // Only `--remote` decisions and grants read the list, so an unlisted key is not a
+        // problem for local or chat approval.
+        Ok((false, false)) => format!(
+            "remote-key: note: {} is not in humanGates.grantKeys on {reference}. Only --remote decisions and grants check that list; local and chat approval do not use it. For --remote, add its public key there, or pass --key with a listed key.",
             key.display()
         ),
         Err(reason) => format!("remote-key: warning: {reason}"),

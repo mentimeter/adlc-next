@@ -200,6 +200,7 @@ fn missing_checks_name_fixes_and_default_gpg_format_is_supported() {
     let lines = prerequisite_checks(|_| None, |_, _| None, &GitHubAccess::NoGh);
     for (name, fix) in [
         ("git-signing", "user.signingkey"),
+        ("git-signing", "on GitHub as a signing key"),
         ("gh-auth", "gh auth login"),
     ] {
         let line = lines

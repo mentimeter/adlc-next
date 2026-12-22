@@ -697,7 +697,9 @@ pub fn prerequisite_checks(
     let mut lines = vec![if signing {
         "git-signing: ok".to_string()
     } else {
-        "git-signing: missing: no supported git signing key. Fix: git config user.signingkey <key>; git config gpg.format openpgp (or ssh)".to_string()
+        // GitHub shows commits as verified only when it knows the public key as a signing key.
+        // commit.gpgsign stays out: adlc-next asks for signatures itself.
+        "git-signing: missing: no supported git signing key. Fix: 1. git config user.signingkey <key>; git config gpg.format openpgp (or ssh). 2. Add the public key on GitHub as a signing key (Settings, SSH and GPG keys). For a key that needs a touch, see docs/signing-keys.md.".to_string()
     }];
     lines.push(github_line(&env, github));
     if let Some(value) = command("git", &["config", "--get", "commit.gpgsign"]) {
