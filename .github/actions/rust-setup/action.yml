@@ -1,7 +1,7 @@
 name: Rust setup
 description: >-
   Install the pinned toolchain, restore the cargo cache, and install cargo-nextest
-  and the TypeScript fixture tools that the tests need.
+  and the TypeScript and Python fixture tools that the tests need.
 
 inputs:
   tests:
@@ -88,3 +88,13 @@ runs:
       shell: bash
       working-directory: conformance/packs/typescript/test-repo
       run: npm ci --ignore-scripts --no-audit --no-fund
+
+    # The Python pack tests run pytest, Ruff and mypy. CI fails a test that skips for a missing
+    # program, so the setup installs them. The Python pack tests run on Linux and macOS only.
+    # The assignment keeps the exit status of the script.
+    - name: Install Python fixture tools
+      if: inputs.tests == 'true' && runner.os != 'Windows'
+      shell: bash
+      run: |
+        bin=$(bash scripts/python-tools.sh "$RUNNER_TEMP/python-tools")
+        echo "$bin" >> "$GITHUB_PATH"

@@ -39,6 +39,10 @@ pub fn read(format: &str, text: &str) -> Result<Vec<Case>, String> {
             .into_iter()
             .flat_map(|file| file.cases)
             .collect()),
+        JUNIT_FILE => Ok(read_junit_file(text)?
+            .into_iter()
+            .flat_map(|file| file.cases)
+            .collect()),
         other => Err(format!("The core cannot read `{other}` test results.")),
     }
 }
@@ -54,6 +58,12 @@ pub const FORMATS: [&str; 3] = ["junit", "tap", "libtest-json"];
 /// The format of the JSON reporters of vitest and jest. Only a runner form of a pack names
 /// it (contract §11.1, "Runner results at `build`").
 pub const JEST_JSON: &str = "jest-json";
+
+/// JUnit XML in which each test case names its test file in a `file` attribute, as pytest
+/// writes it with `junit_family=xunit1`. A relative path counts from the folder where the
+/// command runs, the repository top. Only a runner form of a pack names it (contract §11.1,
+/// "Runner results at `build`").
+pub const JUNIT_FILE: &str = "junit-file";
 
 /// Check that every frozen test file has at least one case, and that each of its
 /// cases passed. Returns one line for each problem, in frozen path order.
@@ -258,7 +268,10 @@ fn runner_files(
         .map_err(|error| format!("the core cannot read the results file of the runner. {error}"))?;
     files
         .into_iter()
-        .map(|file| match inside(tops, &file.file) {
+        .map(|file| match inside(tops, &file.file).or_else(|| {
+            // A `junit-file` path can count from the repository top, where the command runs.
+            (run.format == JUNIT_FILE).then(|| relative(&file.file)).flatten()
+        }) {
             Some(path) => Ok((path, file)),
             None => Err(format!(
                 "the results name the test file `{}`, which is not a path inside the repository. So the results are not the results of this run.",
@@ -394,10 +407,24 @@ pub fn prove_runner(
     .with_cause("test-failed"))
 }
 
+/// The path from the repository top of the relative path `name`, after `\` becomes `/` and
+/// leading `./` parts are removed. A path that starts at a root or a drive, or that has an
+/// empty, `.` or `..` part, is not a path from the top.
+fn relative(name: &str) -> Option<String> {
+    let mut name = slashes(name);
+    while let Some(rest) = name.strip_prefix("./") {
+        name = rest.to_string();
+    }
+    let rooted = name.starts_with('/') || name.as_bytes().get(1) == Some(&b':');
+    (!rooted && !name.is_empty() && name.split('/').all(|part| !matches!(part, "" | "." | "..")))
+        .then_some(name)
+}
+
 /// Read runner results in the named format, one entry for each test file.
 fn read_runner(format: &str, text: &str) -> Result<Vec<FileResult>, String> {
     match format {
         JEST_JSON => read_jest_json(text),
+        JUNIT_FILE => read_junit_file(text),
         other => Err(format!("The core cannot read `{other}` runner results.")),
     }
 }
@@ -547,6 +574,12 @@ fn same(top: &str, frozen: &str, file: &str) -> bool {
 /// Read JUnit XML: `testsuite` and `testcase` elements, with `skipped`,
 /// `failure` and `error` children.
 pub fn read_junit(text: &str) -> Result<Vec<Case>, String> {
+    read_junit_with(text, &["file", "filepath", "classname"], true)
+}
+
+/// Read JUnit XML. The paths of a case are its attributes `keys`, in that order, and, with
+/// `suites`, the paths of each enclosing `testsuite`, inner suite first.
+fn read_junit_with(text: &str, keys: &[&str], suites_count: bool) -> Result<Vec<Case>, String> {
     let mut cases = Vec::new();
     let mut open: Vec<String> = Vec::new();
     let mut suites: Vec<Vec<String>> = Vec::new();
@@ -627,12 +660,11 @@ pub fn read_junit(text: &str) -> Result<Vec<Case>, String> {
                     if case.is_some() {
                         return Err("The results put a `testcase` inside another.".into());
                     }
-                    let mut files: Vec<String> = [get("file"), get("filepath"), get("classname")]
-                        .into_iter()
-                        .flatten()
-                        .collect();
-                    for suite in suites.iter().rev() {
-                        files.extend(suite.iter().cloned());
+                    let mut files: Vec<String> = keys.iter().filter_map(|key| get(key)).collect();
+                    if suites_count {
+                        for suite in suites.iter().rev() {
+                            files.extend(suite.iter().cloned());
+                        }
                     }
                     let found = Case {
                         name: get("name").unwrap_or_default(),
@@ -983,6 +1015,44 @@ pub fn read_jest_json(text: &str) -> Result<Vec<FileResult>, String> {
             })
         })
         .collect()
+}
+
+/// Read JUnit XML in which each test case names its file in a `file` attribute, one entry
+/// for each file, in the order of their first case. pytest writes it with
+/// `junit_family=xunit1`. A case with a `failure` or `error` child did not pass, and a case
+/// with a `skipped` child was skipped: pytest reports an expected failure (`xfail`) so. A
+/// collection or import error of a test file is a case of that file with an `error`. The core
+/// refuses a case with no `file` attribute, because it cannot tell which file ran it.
+pub fn read_junit_file(text: &str) -> Result<Vec<FileResult>, String> {
+    let mut files: Vec<FileResult> = Vec::new();
+    for case in read_junit_with(text, &["file"], false)? {
+        let Some(file) = case.files.first().cloned() else {
+            return Err(format!(
+                "The results have the test case `{}` with no `file` attribute, so the core cannot tell which test file ran it.",
+                case.name
+            ));
+        };
+        let status = match case.status {
+            Status::Passed => "passed",
+            Status::Skipped => "skipped",
+            Status::Failed => "failed",
+        };
+        let at = match files.iter().position(|entry| entry.file == file) {
+            Some(at) => at,
+            None => {
+                files.push(FileResult {
+                    file,
+                    failed: false,
+                    cases: Vec::new(),
+                    statuses: Vec::new(),
+                });
+                files.len() - 1
+            }
+        };
+        files[at].cases.push(case);
+        files[at].statuses.push(status.to_owned());
+    }
+    Ok(files)
 }
 
 fn after<'a>(text: &'a str, end: &str) -> Result<&'a str, String> {
