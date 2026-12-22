@@ -31,3 +31,7 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.tree-sitter]
 opt-level = 2
+# The core hashes files, trees and packets with SHA-256. Without optimization the hash runs about
+# twenty times slower, and debug test runs spend seconds in it.
+[profile.dev.package.sha2]
+opt-level = 3

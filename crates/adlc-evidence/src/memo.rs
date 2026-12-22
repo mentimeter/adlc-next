@@ -642,6 +642,20 @@ fn output_key(repo: &Path, args: &[&str]) -> Option<Key> {
         !path.is_empty()
             && (literal || !path.starts_with(':') && !path.contains(['*', '?', '[', '\\']))
     };
+    // The object format and the object folder of the repository: no request changes them.
+    if let ["rev-parse", "--show-object-format"]
+    | [
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-path",
+        "objects",
+    ] = read
+    {
+        return Some((
+            repo.to_path_buf(),
+            args.iter().map(|s| s.to_string()).collect(),
+        ));
+    }
     let oids: Vec<String> = match read {
         ["cat-file", "commit" | "blob" | "-t", spec] | ["show", spec] => vec![named(spec)],
         ["ls-tree", options @ .., oid] if listing(options) => vec![(*oid).into()],
@@ -675,8 +689,11 @@ fn output_key(repo: &Path, args: &[&str]) -> Option<Key> {
 }
 
 /// Whether `options` of `ls-tree` only choose which entries of the tree it lists and how
-/// it prints them.
+/// it prints them. A last `--end-of-options` only marks the object id as no option.
 fn listing(options: &[&str]) -> bool {
+    let options = options
+        .strip_suffix(&["--end-of-options"])
+        .unwrap_or(options);
     options.contains(&"-z")
         && options
             .iter()
@@ -706,6 +723,18 @@ fn width_of(format: &[u8]) -> Option<usize> {
     match format {
         b"sha1" => Some(40),
         b"sha256" => Some(64),
+        _ => None,
+    }
+}
+
+/// The id of the empty tree in `repo`'s object format: what `git hash-object -t tree
+/// --stdin` prints for no input. The id depends only on the object format, which
+/// [`full_width`] reads once per request. `None` when git names no format that this tool
+/// knows; the caller then asks git.
+pub fn empty_tree_id(repo: &Path) -> Option<&'static str> {
+    match full_width(repo)? {
+        40 => Some("4b825dc642cb6eb9a060e54bf8d69288fbee4904"),
+        64 => Some("6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"),
         _ => None,
     }
 }
@@ -749,7 +778,8 @@ pub fn reuse_layout<E>(top: &Path, read: impl FnOnce() -> Result<String, E>) -> 
 
 /// Runs a git read once per request scope when its output depends only on
 /// objects that it names by full id: a blob, commit or tree listing, a tree or
-/// commit id peeled from a full id, and the raw diff of two full ids. Other
+/// commit id peeled from a full id, and the raw diff of two full ids. The
+/// repository's object format and object folder are kept the same way. Other
 /// reads, and reads outside a scope, always run. Git reads these without
 /// replace objects, so, like the batch's object bytes, the output stays for the
 /// whole request, across check boundaries and program starts. A failed read is
@@ -1065,7 +1095,7 @@ mod tests {
         let repo = crate::git::fixtures::Repo::empty();
         let oid = "a".repeat(40);
         let spec = format!("{oid}:.adlc/config.json");
-        let rows: [(&str, &[&str], bool); 10] = [
+        let rows: [(&str, &[&str], bool); 15] = [
             ("blob at a path", &["cat-file", "blob", &spec], true),
             ("show of a path", &["show", &spec], true),
             (
@@ -1104,11 +1134,78 @@ mod tests {
                 &["cat-file", "blob", "HEAD:.adlc/config.json"],
                 false,
             ),
+            (
+                "listing after the end of options",
+                &[
+                    "ls-tree",
+                    "-r",
+                    "-z",
+                    "--name-only",
+                    "--end-of-options",
+                    &oid,
+                ],
+                true,
+            ),
+            (
+                "end of options before an option",
+                &["ls-tree", "--end-of-options", "-z", &oid],
+                false,
+            ),
+            (
+                "object format",
+                &["rev-parse", "--show-object-format"],
+                true,
+            ),
+            (
+                "object folder",
+                &[
+                    "rev-parse",
+                    "--path-format=absolute",
+                    "--git-path",
+                    "objects",
+                ],
+                true,
+            ),
+            (
+                "index path",
+                &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+                false,
+            ),
         ];
         for (name, args, kept) in rows {
             reuse_object_reads(|| {
                 assert!(ran(&repo.0, args), "{name}: the first read runs");
                 assert_eq!(!ran(&repo.0, args), kept, "{name}");
+            });
+        }
+    }
+
+    /// The empty tree id needs no git start in a request, and it is the id that git
+    /// computes in each object format.
+    #[test]
+    fn the_empty_tree_id_is_the_one_that_git_computes() {
+        let owner = crate::git::fixtures::Repo::empty();
+        for format in ["sha1", "sha256"] {
+            let repo = crate::git::fixtures::Repo(owner.0.join(format));
+            std::fs::create_dir(&repo.0).unwrap();
+            crate::git::fixtures::git(
+                &repo.0,
+                &["init", "--quiet", &format!("--object-format={format}")],
+            );
+            let mut command = crate::git_read_command(&repo.0).unwrap();
+            let out =
+                crate::git_output(command.args(["hash-object", "-t", "tree", "--stdin"]), &[])
+                    .unwrap();
+            assert!(out.status.success(), "{format}");
+            let expected = String::from_utf8(out.stdout).unwrap();
+            assert_eq!(empty_tree_id(&repo.0), Some(expected.trim()), "{format}");
+            reuse_object_reads(|| {
+                assert_eq!(empty_tree_id(&repo.0), Some(expected.trim()), "{format}");
+                // The request keeps the object format, so a second read starts no git.
+                assert!(
+                    MEMO.with_borrow(|memo| memo.widths.contains_key(&repo.0)),
+                    "{format}"
+                );
             });
         }
     }

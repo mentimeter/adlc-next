@@ -455,6 +455,12 @@ impl View {
                 "Check temporary-directory permissions and free space, then retry verify.",
             )
         })?;
+        // The view reads the repository's object store, so the base and head that git
+        // resolved there are commits in the view too. Later reads of the view, such as
+        // merge bases, are then kept for the request instead of starting git each time.
+        for commit in [&view.base, &view.head] {
+            adlc_evidence::reuse_commit(&view.path, commit, || Ok::<_, Error>(commit.clone()))?;
+        }
         Ok(view)
     }
 }
