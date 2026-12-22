@@ -618,8 +618,8 @@ pub(crate) const REPORT_LINK: &str = "ADLC run report";
 /// holds one list: the follow-ups and the not-fixed findings that are not design changes (see
 /// [`follow_up_entries`]).
 ///
-/// - With the published run report at `report`: one line that links it, such as
-///   `🟠 [ADLC follow-ups (2 medium, 6 low)](url)`, or `📋 [ADLC run report](url)` without
+/// - With the published run report at `report`: one list item that links it, such as
+///   `- 🟠 [ADLC follow-ups (2 medium, 6 low)](url)`, or `- 📋 [ADLC run report](url)` without
 ///   follow-ups.
 /// - Without it: the list folded under its title, with the hint for its first id. `compact`
 ///   drops the nested line of low entries and uses the shortened texts.
@@ -641,9 +641,9 @@ pub(crate) fn follow_ups_part(
                 .iter()
                 .map(|(_, count, name)| format!("{count} {name}"))
                 .collect();
-            return format!("{emoji} [{title} ({})]({url})", plain_counts.join(", "));
+            return format!("- {emoji} [{title} ({})]({url})", plain_counts.join(", "));
         }
-        (Some(url), None) => return format!("📋 [{REPORT_LINK}]({url})"),
+        (Some(url), None) => return format!("- 📋 [{REPORT_LINK}]({url})"),
         (None, None) => return String::new(),
         (None, Some(_)) => {}
     }
@@ -1013,7 +1013,7 @@ mod tests {
             (None, part.clone()),
             (
                 Some(report),
-                format!("🔴 [ADLC follow-ups (1 high, 1 medium, 4 low)]({report})"),
+                format!("- 🔴 [ADLC follow-ups (1 high, 1 medium, 4 low)]({report})"),
             ),
         ] {
             assert_eq!(
@@ -1024,7 +1024,7 @@ mod tests {
         // Without follow-ups, only a published report gets a line.
         for (url, expected) in [
             (None, String::new()),
-            (Some(report), format!("📋 [ADLC run report]({report})")),
+            (Some(report), format!("- 📋 [ADLC run report]({report})")),
         ] {
             assert_eq!(
                 follow_ups_part(top, &[], Some(&certified), None, url),

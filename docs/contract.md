@@ -1628,8 +1628,8 @@ from anything else.
 - The core logs one `signal-after-approval` line for each late signal that the latest passing approval does not
   record, with `signal` and a short `reason`: the changed paths that raised it, at most three and a count of the rest,
   or the signal's own reason. The run stats list each signal once (§7.2, "Run stats").
-- The description's ADLC block and the run report list each late signal under "Added after approval", one line for
-  each, with its id and short reason (§6, "`pull-request`: the ADLC block" and "`pull-request`: artifacts").
+- The run report lists each late signal under "Added after approval", one line for each, with its id and short
+  reason (§6, "`pull-request`: artifacts"). The description's ADLC block does not list them.
 - An approval request for a plan change names each late signal and its paths under `Raised after the last
   approval`. Approving records them.
 
@@ -6795,8 +6795,6 @@ With `off`, one line names the preview, such as
 `Mutation testing did not run (off). Preview: 42 mutants on 6 files, would have paused: no.` It reads the counts from
 the `mutation-off` evidence and `wouldPause` from the preview of the same tree. The line appears:
 
-- in the ADLC block of the pull request, after a 🧬, in place of a not-run caveat (§6, "`pull-request`: the ADLC
-  block");
 - in the gate comment, as `Mutation testing was off for this run. No mutant tested the tests.`;
 - in the instruction of a finished run.
 
@@ -8247,9 +8245,9 @@ report for the rest (see "`pull-request`: artifacts"):
 ```markdown
 ## 🧭 ADLC
 
-🟡 [ADLC follow-ups (5 low)](https://github.com/example/project/pull/7/artifacts/2)
+- 🟡 [ADLC follow-ups (5 low)](https://github.com/example/project/pull/7/artifacts/2)
 
-Run: light
+- 🏁 **Run**: light ●●○○
 
 ⏱️ Duration: 2h 41m machine + 1h 28m waiting for you = 4h 09m total
 
@@ -8259,10 +8257,6 @@ Run: light
 ```
 
 - The heading is `ADLC`. It starts with 🧭 when no follow-up section comes before it.
-- After the heavy load line comes the "Added after approval" part, when the `stats` section has `addedAfterApproval`
-  (§5, "Signals after approval"). Its first line is `➕ Added after approval (the plan approval carries over, these
-  signals only added steps):`. Then one line for each signal: ``- `<signal>`: <reason>``, or ``- `<signal>` `` without
-  a reason. The reason is escaped as plain text.
 - The core reads the run record at `HEAD` for the `stats` section (§7.2, "Run stats").
 - Each line shows only when it has a source. A block with no line is left out.
 
@@ -8296,16 +8290,13 @@ When the latest mutation has valid tool-error evidence (§9.2) or an ordinary `n
 else the first line, says `⚠️ Mutation did not complete:` and its reason. The core keeps this line visible when it
 compacts the footer. A later mutation result or a base move removes the line. The author's text stays unchanged.
 
-When the latest mutation has valid mutation-off evidence, the next line is `🧬` and the preview's line (§6, "Mutation:
-preview"). A later mutation result or a base move removes it.
-
 The next line is the follow-ups part: the follow-ups list of "`pull-request`: the follow-up sections". Its form
 depends on whether the run report is published for the certified commit:
 
 | Run report | Follow-ups | The line |
 |---|---|---|
-| Published | Yes | The emoji of the highest severity, then a link to the report: `[ADLC follow-ups (2 medium, 6 low)](<url>)`. The counts hold the follow-ups and the other not-fixed findings. |
-| Published | No | `📋 [ADLC run report](<url>)`. |
+| Published | Yes | A list item: `- `, the emoji of the highest severity, then a link to the report: `- 🟠 [ADLC follow-ups (2 medium, 6 low)](<url>)`. The counts hold the follow-ups and the other not-fixed findings. |
+| Published | No | The list item `- 📋 [ADLC run report](<url>)`. |
 | Not published | Yes | A folded block. Its summary is `ADLC follow-ups (🟠 2 medium, 🟡 6 low)`. It holds the hint, then the follow-ups list of "`pull-request`: the follow-up sections". |
 | Not published | No | No line. |
 
@@ -8313,7 +8304,10 @@ The duration line sums the wall time and the owner wait of every step of the sec
 Machine time is the wall time less the owner wait. The times have the form of §7.2, "Run stats", and `+` marks a
 partial value.
 
-The block also shows the current size as one short line, such as `Run: light`, without a reason.
+The block also shows the current size as one list item, such as `- 🏁 **Run**: light ●●○○`. The size has a meter of
+four dots: `quick ●○○○`, `light ●●○○`, `full ●●●○` and `deep ●●●●`. A size that a repository floor set ends with
+``(repo rule: `<glob>`)`` (§5, "Level floors"). The run report and the architecture tour show the same meter after
+`Run:`.
 
 The heavy load line comes right after the duration line, and only when the block has that line. It reads
 `⚠️ Your machine was under heavy load during this run.` The line shows under the same rule as the note on the run
@@ -8513,7 +8507,7 @@ ADLC block of the description links (see "`pull-request`: the ADLC block"):
 
 | Summary part | Source |
 |---|---|
-| Run level | The core's current run level |
+| Run level, with its meter of four dots, such as `full ●●●○` | The core's current run level |
 | Follow-ups (n): the hint, then the follow-ups list, as nested lists | The review records, as the follow-ups list of the description shows it (see "`pull-request`: the follow-up sections") |
 | Disputed (n): each disputed finding as the follow-ups list shows it, with `Verifier reason:` and the reason | The review records |
 | Questions (n): each answered question, folded under its id and text | Run state. See the rules below |

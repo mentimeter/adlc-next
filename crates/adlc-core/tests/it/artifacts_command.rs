@@ -141,7 +141,7 @@ fn the_command_writes_the_pages_and_publishes_them_only_on_request() {
                 let written = bodies[1]["body"].as_str().unwrap();
                 assert!(written.starts_with(author), "{written}");
                 assert!(
-                    written.contains(&format!("📋 [ADLC run report]({url})")),
+                    written.contains(&format!("- 📋 [ADLC run report]({url})")),
                     "{written}"
                 );
             } else {

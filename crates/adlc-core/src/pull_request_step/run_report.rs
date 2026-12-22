@@ -247,11 +247,31 @@ pub(crate) fn current_rule(dir: &Path) -> Option<adlc_signals::LevelRule> {
     run.level_rule.filter(|rule| rule.level == size)
 }
 
-/// The size with the rule that set it, such as ``deep (repo rule: `db/migrations/**`)``, for
-/// Markdown. Only the size when no rule set it.
+/// The run sizes from the lightest to the heaviest.
+const SIZES: [&str; 4] = ["quick", "light", "full", "deep"];
+
+/// The size and a meter of four dots, one more filled for each step up, such as `full ●●●○`.
+/// The page, the tour and the description show the size this way. A name that is not a size
+/// has no meter.
+pub(crate) fn size_meter(size: &str) -> String {
+    match SIZES.iter().position(|known| *known == size) {
+        Some(index) => format!(
+            "{size} {}{}",
+            "●".repeat(index + 1),
+            "○".repeat(SIZES.len() - index - 1)
+        ),
+        None => size.to_owned(),
+    }
+}
+
+/// The size meter with the rule that set it, such as ``deep ●●●● (repo rule: `db/migrations/**`)``,
+/// for Markdown. Only the meter when no rule set the size.
 pub(crate) fn current_level(dir: &Path) -> Option<String> {
-    let size = current_size(dir)?;
-    Some(current_rule(dir).map_or_else(|| size.to_owned(), |rule| rule.label()))
+    let meter = size_meter(current_size(dir)?);
+    Some(current_rule(dir).map_or_else(
+        || meter.clone(),
+        |rule| format!("{meter} (repo rule: `{}`)", rule.glob),
+    ))
 }
 
 fn git(top: &Path, args: &[&str]) -> Option<Vec<u8>> {
@@ -598,7 +618,12 @@ impl Report {
             let _ = write!(out, " · <a href=\"{}\">spec</a>", e(url));
         }
         if let Some(size) = self.size {
-            let _ = write!(out, " · Run: {}{}", e(size), self.rule_note(&e));
+            let _ = write!(
+                out,
+                " · Run: {}{}",
+                e(&size_meter(size)),
+                self.rule_note(&e)
+            );
         }
         out.push_str("</p></header>");
 
@@ -719,7 +744,7 @@ impl Report {
             let _ = write!(
                 out,
                 "<div class=\"stat \"><span>Run:</span><strong>{}</strong>{}</div>",
-                e(size),
+                e(&size_meter(size)),
                 self.rule_note(e)
             );
         }
@@ -1091,6 +1116,19 @@ tfoot td{font-weight:600;border-bottom:0}tr.unplanned td{background:var(--warnbg
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_size_shows_a_meter_of_four_dots() {
+        for (size, expected) in [
+            ("quick", "quick ●○○○"),
+            ("light", "light ●●○○"),
+            ("full", "full ●●●○"),
+            ("deep", "deep ●●●●"),
+            ("unknown", "unknown"),
+        ] {
+            assert_eq!(size_meter(size), expected, "{size}");
+        }
+    }
 
     #[test]
     fn a_file_is_planned_by_a_path_a_folder_a_glob_or_the_run_folder() {
