@@ -38,6 +38,8 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ("*", BLOCKER_JUDGE, "Sort blocker"),
     // The judge of whether a run in a long chat starts in a fresh session.
     ("*", LONG_CHAT_JUDGE, "Choose session"),
+    // The cheap fallback of the long-chat judge.
+    ("*", LONG_CHAT_FALLBACK, "Choose cheap session"),
     ("*", "approver", "Approve for you"),
     ("*", "eval-owner", "Eval answer"),
 ];
@@ -67,6 +69,9 @@ pub(crate) const BLOCKER_JUDGE: &str = "blocker-judge";
 /// The title key of the judge of a long chat at `start` (§7.2, "A long chat at `start`"). Its
 /// dispatch role is `judge`.
 pub(crate) const LONG_CHAT_JUDGE: &str = "long-chat-judge";
+
+/// The title key of the cheap fallback judge of a long chat at `start`.
+pub(crate) const LONG_CHAT_FALLBACK: &str = "long-chat-fallback";
 
 /// The phase of every reviewer dispatch, also of a pre-review that starts at `mutation`.
 const REVIEW_PHASE: &str = "P5 Review";

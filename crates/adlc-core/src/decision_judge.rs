@@ -69,22 +69,31 @@ pub(crate) fn blocker_packet(step: &str, refusal: Option<&str>, report: &str) ->
 }
 
 /// The packet that asks whether a run in a long chat starts in a fresh session.
-pub(crate) fn long_chat_packet(tokens: u64, request: Option<&str>, has_context: bool) -> String {
-    let request = request.unwrap_or("(no request: check the branch's commits)");
+pub(crate) fn long_chat_packet(request: Option<&str>, has_context: bool, fallback: bool) -> String {
+    let request = match request {
+        Some(request) => format!("The request:\n\n<<<request\n{request}\nrequest>>>"),
+        None => "No request was given: check the branch's commits.".to_string(),
+    };
     let context = if has_context {
         "The agent passed context from this chat."
     } else {
         "The agent passed no context from this chat."
     };
+    let fallback = if fallback {
+        " A previous judge gave no usable answer. This is the cheap fallback."
+    } else {
+        ""
+    };
+    let threshold = crate::long_chat::LONG_CHAT_TOKENS;
     format!(
-        "You choose where an adlc-next run starts. The chat already holds about {tokens} tokens, and each later call of the run rereads them. \
+        "You choose where an adlc-next run starts. The chat holds at least {threshold} tokens, and each later call of the run rereads them.{fallback} \
          The harness can open a fresh session and send it the request without the owner. Do not run commands and do not change files.\n\n\
          Return only one JSON object: {{\"verdict\": \"...\", \"reason\": \"...\"}}. The reason is one or two plain sentences.\n\n\
          Verdicts:\n\
          - `fresh`: start in a fresh session. The agent writes a short summary of what this chat agreed, and the fresh session starts from the request and that summary.\n\
          - `here`: start in this chat. Choose it when the run needs details of this chat that a short summary cannot carry.\n\n\
          {context}\n\n\
-         The request:\n\n<<<request\n{request}\nrequest>>>\n"
+         {request}\n"
     )
 }
 

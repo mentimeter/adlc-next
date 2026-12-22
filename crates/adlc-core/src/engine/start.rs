@@ -493,6 +493,7 @@ impl Engine {
             obj.get(crate::signals::harness_judge::REPLIES_FIELD),
         )?;
         // An answer that resumes start cannot carry judge replies, so it keeps the conservative path.
+        let fallback_replies = judge_replies.clone();
         let harness_judge = approved_work
             .is_none()
             .then(|| {
@@ -507,6 +508,18 @@ impl Engine {
                 )
             })
             .flatten();
+        let long_chat_fallback = if harness_judge.is_some() {
+            crate::signals::harness_judge::for_long_chat_fallback(
+                session,
+                &repo.common_dir,
+                &repo.top,
+                &capabilities,
+                harness.clone(),
+                fallback_replies,
+            )
+        } else {
+            None
+        };
         let harness = harness.map(|report| report.to_value());
         let request = match obj.get("request") {
             None | Some(Value::Null) => None,
@@ -789,8 +802,12 @@ impl Engine {
                 context
                     .as_deref()
                     .is_some_and(|context| !context.trim().is_empty()),
-                harness_judge.as_ref(),
-                crate::worktree::Host::detect() == crate::worktree::Host::OpenChamber,
+                crate::long_chat::Judges {
+                    primary: harness_judge.as_ref(),
+                    fallback: long_chat_fallback.as_ref(),
+                    fresh_route: crate::worktree::Host::detect()
+                        == crate::worktree::Host::OpenChamber,
+                },
             )?;
         }
         // Eval runs skip issue reads, so they never compare the issue's repository.

@@ -43,94 +43,181 @@ fn marker(common_dir: &Path, session: &str) -> PathBuf {
 pub(crate) struct StartsHere {
     pub(crate) tokens: u64,
     pub(crate) reason: String,
+    pub(crate) fallback: Option<bool>,
 }
 
 impl StartsHere {
     /// The run-log event of the choice.
     pub(crate) fn event(&self) -> Value {
-        serde_json::json!({
+        let mut event = serde_json::json!({
             "ts": crate::engine::now_millis(),
             "event": "long-chat",
             "outcome": "here",
             "tokens": self.tokens,
             "reason": self.reason,
-        })
+        });
+        if let Some(ok) = self.fallback {
+            event["fallback"] = serde_json::json!(ok);
+        }
+        event
     }
 }
 
-/// Chooses where the first `start` of a long chat in `session` runs. `judge` is the harness
-/// judge, and `fresh_route` says whether the harness opens a fresh session without the owner.
-/// A `fresh` verdict refuses with the hand-off steps for the agent. `Ok(Some(_))` starts the
-/// run here and says why. Every other case passes with `Ok(None)`. A marker that cannot be
-/// written starts the run here, so the choice never repeats without end.
+/// The judges and route of a long-chat choice at `start`.
+pub(crate) struct Judges<'a> {
+    pub(crate) primary: Option<&'a HarnessJudge>,
+    pub(crate) fallback: Option<&'a HarnessJudge>,
+    pub(crate) fresh_route: bool,
+}
+
+/// Chooses where the first `start` of a long chat in `session` runs. A `fresh` verdict refuses
+/// with the hand-off steps for the agent. `Ok(Some(_))` starts the run here and says why. Every
+/// other case passes with `Ok(None)`. A marker that cannot be written starts the run here, so
+/// the choice never repeats without end.
 pub(crate) fn check(
     common_dir: &Path,
     session: &str,
     value: Option<&Value>,
     request: Option<&str>,
     has_context: bool,
-    judge: Option<&HarnessJudge>,
-    fresh_route: bool,
+    judges: Judges<'_>,
 ) -> Result<Option<StartsHere>, Refusal> {
+    let Judges {
+        primary: judge,
+        fallback: fallback_judge,
+        fresh_route,
+    } = judges;
     let Some(tokens) = tokens(value).filter(|tokens| *tokens >= LONG_CHAT_TOKENS) else {
         return Ok(None);
     };
     let path = marker(common_dir, session);
     if path.exists() {
-        return Ok(None);
+        return Ok(recorded_here(&path));
     }
-    let here = |reason: &str| {
-        Ok(Some(StartsHere {
-            tokens,
-            reason: reason.to_owned(),
-        }))
+    let here = |reason: String, fallback: Option<bool>| StartsHere {
+        tokens,
+        reason,
+        fallback,
     };
-    let verdict = match judge.filter(|_| fresh_route) {
-        None => {
-            mark(&path, request, "here");
-            return here("No route opens a fresh session without the owner.");
+    let Some(judge) = judge.filter(|_| fresh_route) else {
+        let starts = here(
+            "No route opens a fresh session without the owner.".into(),
+            None,
+        );
+        mark(&path, request, "here", &starts);
+        return Ok(Some(starts));
+    };
+    let verdict = match judge.ask(
+        &crate::decision_judge::long_chat_packet(request, has_context, false),
+        crate::session_title::LONG_CHAT_JUDGE,
+        "The long-chat choice",
+        "the run then starts in this chat.",
+    )? {
+        Asked::Reply(reply) => {
+            crate::decision_judge::parse(&reply, crate::decision_judge::LONG_CHAT_VERDICTS)
         }
-        Some(judge) => match judge.ask(
-            &crate::decision_judge::long_chat_packet(tokens, request, has_context),
-            crate::session_title::LONG_CHAT_JUDGE,
-            "The long-chat choice",
-            "the run then starts in this chat.",
-        )? {
-            Asked::Reply(reply) => {
-                crate::decision_judge::parse(&reply, crate::decision_judge::LONG_CHAT_VERDICTS)
+        Asked::Missing => None,
+    };
+    let (verdict, fallback) = match verdict {
+        Some(verdict) => (Some(verdict), None),
+        None => match fallback_judge {
+            Some(fallback) => {
+                let verdict = match fallback.ask(
+                    &crate::decision_judge::long_chat_packet(request, has_context, true),
+                    crate::session_title::LONG_CHAT_FALLBACK,
+                    "The cheap fallback long-chat choice",
+                    "the run then starts in this chat.",
+                )? {
+                    Asked::Reply(reply) => crate::decision_judge::parse(
+                        &reply,
+                        crate::decision_judge::LONG_CHAT_VERDICTS,
+                    ),
+                    Asked::Missing => None,
+                };
+                let ok = verdict.is_some();
+                (verdict, Some(ok))
             }
-            Asked::Missing => None,
+            None => (None, None),
         },
     };
     let fresh = verdict
         .as_ref()
         .is_some_and(|verdict| verdict.verdict == "fresh");
-    let saved = mark(&path, request, if fresh { "fresh" } else { "here" });
-    match verdict {
-        Some(verdict) if verdict.verdict == "fresh" && saved => Err(Refusal::new(
+    let (reason, fallback) = match &verdict {
+        Some(verdict) if fresh => (verdict.reason.clone(), fallback),
+        Some(verdict) if fallback == Some(true) => (
+            format!(
+                "The first judge gave no usable answer. The cheap fallback judge chose this chat: {}",
+                verdict.reason
+            ),
+            Some(true),
+        ),
+        Some(verdict) => (verdict.reason.clone(), None),
+        None if fallback == Some(false) => (
+            "Both the judge and the cheap fallback judge gave no usable answer, so the run starts in this chat.".into(),
+            Some(false),
+        ),
+        None => (
+            "The judge gave no usable answer, so the run starts in this chat.".into(),
+            None,
+        ),
+    };
+    let starts = here(reason, fallback);
+    let saved = mark(
+        &path,
+        request,
+        if fresh { "fresh" } else { "here" },
+        &starts,
+    );
+    if fresh && saved {
+        return Err(Refusal::new(
             CODE,
             format!(
-                "This chat already holds about {tokens} tokens. The judge chose a fresh session: {}",
-                verdict.reason
+                "This chat already holds about {tokens} tokens. {} chose a fresh session: {}",
+                if fallback == Some(true) {
+                    "The cheap fallback judge"
+                } else {
+                    "The judge"
+                },
+                starts.reason
             ),
             "Do not ask the owner. Write a short summary of what this chat agreed. Then call start again with the same request, the summary as `context`, and `longChat` set to `fresh-session`. \
              adlc-next saves them for the fresh session and opens no run here. Follow its reply.",
-        )),
-        Some(verdict) => here(&verdict.reason),
-        None => here("The judge gave no usable answer, so the run starts in this chat."),
+        ));
     }
+    Ok(Some(starts))
+}
+
+/// The saved outcome when the judge chose this chat, so a later successful `start` records
+/// the event after a refused start discarded its first run folder.
+fn recorded_here(path: &Path) -> Option<StartsHere> {
+    let value: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    if value["verdict"] != "here" {
+        return None;
+    }
+    Some(StartsHere {
+        tokens: value["tokens"].as_u64()?,
+        reason: value["reason"].as_str()?.to_owned(),
+        fallback: value["fallback"].as_bool(),
+    })
 }
 
 /// Saves the marker of a choice with the request of `start` and the verdict. Returns whether
 /// it was saved.
-fn mark(path: &Path, request: Option<&str>, verdict: &str) -> bool {
+fn mark(path: &Path, request: Option<&str>, verdict: &str, starts: &StartsHere) -> bool {
     path.parent()
         .is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
         && adlc_evidence::write_atomic(
             path,
-            serde_json::json!({"request": request, "verdict": verdict})
-                .to_string()
-                .as_bytes(),
+            serde_json::json!({
+                "request": request,
+                "verdict": verdict,
+                "tokens": starts.tokens,
+                "reason": starts.reason,
+                "fallback": starts.fallback,
+            })
+            .to_string()
+            .as_bytes(),
         )
         .is_ok()
 }

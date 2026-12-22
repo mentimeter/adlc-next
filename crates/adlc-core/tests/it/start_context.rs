@@ -71,6 +71,8 @@ fn check_packet(reply: &Value, expect: &Value, at: &str) {
 
 #[test]
 fn start_context_vectors() {
+    long_chat_retries();
+    long_chat_fallback_cases();
     let cases = adlc_conformance::vectors::load(FILE).unwrap();
     assert!(!cases.is_empty());
     for case in &cases {
@@ -248,6 +250,120 @@ fn start_context_vectors() {
                 judge.packets
             );
         }
+    }
+}
+
+fn packet_id(reply: &Value) -> &str {
+    assert_eq!(reply["refusal"]["code"], "judge-dispatch", "{reply}");
+    let brief = reply["refusal"]["dispatch"]["brief"].as_str().unwrap();
+    let path = brief
+        .split_once("Read the file ")
+        .unwrap()
+        .1
+        .split_once(" and follow it.")
+        .unwrap()
+        .0;
+    Path::new(path).file_stem().unwrap().to_str().unwrap()
+}
+
+fn open_chamber_serve(repo: &Path) -> Serve {
+    Serve::start_with_env(
+        Path::new(support::BIN),
+        repo,
+        &[
+            ("ADLC_NEXT_STEP_TABLE", "builtin"),
+            ("OPENCHAMBER_RUNTIME", "1"),
+        ],
+    )
+    .unwrap()
+}
+
+fn long_chat_retries() {
+    let repo = repo("long-chat-growing-context");
+    let mut serve = open_chamber_serve(&repo);
+    let mut start = json!({"id":"start","op":"start","session":"long-chat-retry",
+        "request":"Add a note","contextTokens":60000,"capabilities":{"judgeDispatch":true}});
+    let first = serve.ask(&start.to_string(), REPLY).unwrap();
+    let id = packet_id(&first).to_string();
+    start["contextTokens"] = json!(61000);
+    start["judgeReplies"] =
+        json!({id: json!({"verdict":"fresh","reason":"A summary is enough."}).to_string()});
+    let retry = serve.ask(&start.to_string(), REPLY).unwrap();
+    assert_eq!(retry["refusal"]["code"], "long-chat", "{retry}");
+}
+
+fn models_repo(label: &str) -> adlc_conformance::fixture::Scratch {
+    let repo = repo(label);
+    std::fs::write(
+        repo.join(".adlc/config.json"),
+        r#"{"models":{"strengths":{"cheap":"synthetic/cheap","mid":"synthetic/mid","frontier":"synthetic/frontier"},"roles":{"judge":"synthetic/judge"}},"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
+    )
+    .unwrap();
+    support::git(&repo, &["add", "."]);
+    support::git(&repo, &["commit", "-m", "Synthetic models"]);
+    repo
+}
+
+fn long_chat_fallback_cases() {
+    for (label, first_reply, cheap_reply, fallback) in [
+        (
+            "long-chat-cheap-ok",
+            "not a verdict",
+            json!({"verdict":"here","reason":"The chat has the design."}).to_string(),
+            true,
+        ),
+        (
+            "long-chat-cheap-fails",
+            "",
+            "still not a verdict".to_string(),
+            false,
+        ),
+    ] {
+        let repo = models_repo(label);
+        let mut serve = open_chamber_serve(&repo);
+        let capabilities = json!({"judgeDispatch":true,"modelPerDispatch":true});
+        let harness =
+            json!({"modelNaming":"gateway","agents":["general"],"defaultAgent":"general"});
+        let mut start = json!({"id":"start","op":"start","session":label,
+            "request":"Add a note","contextTokens":60000,
+            "capabilities":capabilities,"harness":harness});
+        let first = serve.ask(&start.to_string(), REPLY).unwrap();
+        assert_eq!(
+            first["refusal"]["dispatch"]["model"], "synthetic/judge",
+            "{first}"
+        );
+        let primary = packet_id(&first).to_string();
+        start["judgeReplies"][primary.as_str()] = json!(first_reply);
+        start["contextTokens"] = json!(61500);
+        let fallback_dispatch = serve.ask(&start.to_string(), REPLY).unwrap();
+        assert_eq!(
+            fallback_dispatch["refusal"]["dispatch"]["model"], "synthetic/cheap",
+            "{fallback_dispatch}"
+        );
+        let cheap = packet_id(&fallback_dispatch).to_string();
+        assert_ne!(primary, cheap, "{fallback_dispatch}");
+        start["judgeReplies"][cheap.as_str()] = json!(cheap_reply);
+        start["contextTokens"] = json!(62000);
+        let mut done = serve.ask(&start.to_string(), REPLY).unwrap();
+        for _ in 0..8 {
+            if done["refusal"]["code"] != "judge-dispatch" {
+                break;
+            }
+            let id = packet_id(&done).to_string();
+            start["judgeReplies"][id.as_str()] = json!("");
+            done = serve.ask(&start.to_string(), REPLY).unwrap();
+        }
+        assert_eq!(done["ok"], true, "{done}");
+        let run = done["run"].as_str().unwrap();
+        let log =
+            std::fs::read_to_string(repo.join(format!(".git/adlc-next/runs/{run}/log.jsonl")))
+                .unwrap();
+        let event = log
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find(|event| event["event"] == "long-chat")
+            .unwrap_or_else(|| panic!("{label}: no long-chat event in {log}"));
+        assert_eq!(event["fallback"], fallback, "{label}: {event}");
     }
 }
 
