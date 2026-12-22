@@ -52,6 +52,17 @@ pub struct Measured {
     pub overlay: Vec<String>,
     /// Every result file that a command wrote, valid or not.
     pub files: Vec<ResultFile>,
+    /// The end of the output of a command that did not exit with code 0. Data from the
+    /// repository's command, not scrubbed.
+    pub failed_output: Option<FailedOutput>,
+}
+
+/// The end of the output of a measurement command that did not exit with code 0.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedOutput {
+    pub side: &'static str,
+    /// The last bytes of stdout and stderr, in the order that the command wrote them.
+    pub tail: String,
 }
 
 /// The result of [`measure`].
@@ -603,6 +614,7 @@ fn measure_inner(
     let mut trials: Vec<Trial> = Vec::new();
     let mut written: Vec<ResultFile> = Vec::new();
     let mut verdict = None;
+    let mut failed_output = None;
     'trials: for number in 1..=most {
         let mut sides: Vec<(&'static str, PathBuf)> = Vec::new();
         if let Some(export) = &export {
@@ -644,10 +656,16 @@ fn measure_inner(
                     "The measurement command did not start on the {side} side: {}",
                     failed.message
                 )),
-                Ok(ran) if !ran.passed() => Err(format!(
-                    "The measurement command {} on the {side} side",
-                    exit_text(ran.exit, timeout)
-                )),
+                Ok(ran) if !ran.passed() => {
+                    failed_output = Some(FailedOutput {
+                        side,
+                        tail: ran.tail,
+                    });
+                    Err(format!(
+                        "The measurement command {} on the {side} side",
+                        exit_text(ran.exit, timeout)
+                    ))
+                }
                 Ok(_) => {
                     let tree_moved = if side == "head" {
                         match &before {
@@ -714,5 +732,6 @@ fn measure_inner(
         targets,
         overlay,
         files: written,
+        failed_output,
     })))
 }

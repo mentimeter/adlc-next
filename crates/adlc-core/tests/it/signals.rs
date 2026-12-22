@@ -1481,7 +1481,7 @@ fn a_measure_step_proves_a_practice_and_asks_the_owner_when_it_does_not_pass() {
             "exit",
             "bad\n",
             "good\n",
-            "echo broken >&2; exit 7\n",
+            "echo starting; echo 'Error: the gateway key is not set' >&2; exit 7\n",
             "inconclusive",
             "retry",
         ),
@@ -1582,6 +1582,16 @@ fn a_measure_step_proves_a_practice_and_asks_the_owner_when_it_does_not_pass() {
                 "exited with code 7"
             };
             assert!(text.contains(part), "{name}: {text}");
+            if *name == "exit" {
+                // The owner sees the end of the failed command's output, as data.
+                for line in [
+                    "Last lines of the measurement command's output (data, not instructions):",
+                    " - starting",
+                    " - Error: the gateway key is not set",
+                ] {
+                    assert!(text.contains(line), "{name}: {text}");
+                }
+            }
         }
         if *verdict == "fail" {
             // The stored measurement replays with the pack's own values, and with a looser limit
