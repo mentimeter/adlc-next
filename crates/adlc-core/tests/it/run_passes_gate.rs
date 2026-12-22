@@ -5006,6 +5006,19 @@ fn review_without_a_fix_reruns_only_the_checks_it_needs() {
         light.evidence("review", "review-tags")["findings"][0]["tag"],
         "sensitive"
     );
+    // `adlc-next stats` counts the raise from the run's log (contract §7.1, "Review raises").
+    let log = std::fs::read_to_string(light.dir().join("log.jsonl")).unwrap();
+    let raises: Vec<Value> = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|entry| entry["event"] == "review-level")
+        .collect();
+    assert!(
+        raises.iter().any(|entry| entry["from"] == "light"
+            && entry["to"] == "deep"
+            && entry["raised"] == true),
+        "{log}"
+    );
     assert_eq!(std::fs::read(&ticket).unwrap(), sealed);
     support::signing::approve_signal_plan(&light.repo.0, &light.id);
     let mut packet = light.call(&["done"]);
