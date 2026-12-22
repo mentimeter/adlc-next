@@ -31,6 +31,7 @@ const RESULT_NAME: &str = "inventory.json";
 pub struct Record {
     pub id: String,
     pub action: String,
+    /// Empty when the record names only a path.
     pub target: String,
     pub path: Option<String>,
 }
@@ -238,7 +239,8 @@ fn file_kind_for(action: &str) -> Option<Kind> {
 /// - Every `create`, `update` and `delete` record has its file added, changed or deleted.
 /// - With inventories, every item that differs between the two is covered by a record that
 ///   names its id or its path, or by a path under `files.registries` on either side. Each
-///   record agrees with the items as the contract's table says, also for a registry item.
+///   record with a target agrees with the items as the contract's table says, also for a registry
+///   item. A path-only record takes no part in the inventory comparison.
 pub fn reconcile(
     files: &Files,
     records: &[Record],
@@ -316,11 +318,12 @@ fn inventory_problems(
             .any(|item| under(&files.registries, &item.path));
         let covered = in_registry
             || records.iter().any(|record| {
-                record.target == id
-                    || record.path.as_deref().is_some_and(|path| {
-                        before.is_some_and(|item| item.path == path)
-                            || after.is_some_and(|item| item.path == path)
-                    })
+                !record.target.is_empty()
+                    && (record.target == id
+                        || record.path.as_deref().is_some_and(|path| {
+                            before.is_some_and(|item| item.path == path)
+                                || after.is_some_and(|item| item.path == path)
+                        }))
             });
         if !covered {
             let path = after.or(before).map_or("", |item| item.path.as_str());
@@ -330,6 +333,9 @@ fn inventory_problems(
         }
     }
     for record in records {
+        if record.target.is_empty() {
+            continue;
+        }
         let (before, after) = (base.get(&record.target), head.get(&record.target));
         let target = &record.target;
         let id = &record.id;
@@ -398,9 +404,9 @@ pub struct Flagged<'a> {
     pub named: bool,
 }
 
-/// The invalid items of both sides, base first. A record names an item when its `target` is
-/// the item's `id`, or its `path` is the item's `path`. A named item stops the check with
-/// [`named_fault`]. Any other gives a [`warning`] and does not stop it.
+/// The invalid items of both sides, base first. A record with a target names an item when its
+/// `target` is the item's `id`, or its `path` is the item's `path`. A named item stops the check
+/// with [`named_fault`]. Any other gives a [`warning`] and does not stop it.
 pub fn invalid_items<'a>(
     records: &[Record],
     base: &'a Inventory,
@@ -413,8 +419,9 @@ pub fn invalid_items<'a>(
                 side,
                 item,
                 named: records.iter().any(|record| {
-                    item.id.as_deref() == Some(record.target.as_str())
-                        || (item.path.is_some() && item.path == record.path)
+                    !record.target.is_empty()
+                        && (item.id.as_deref() == Some(record.target.as_str())
+                            || (item.path.is_some() && item.path == record.path))
                 }),
             })
         })
