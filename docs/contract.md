@@ -9459,8 +9459,11 @@ project's test suite, so doctor says so before it starts:
 
 - A stopped line names how far the command got:
   `` The last test target that started was `<target>`. <finished> of <started> started test targets finished, and <failure>. ``
-  `<target>` is the rest of the last Cargo `Running` or `Doc-tests` line. `<finished>` counts the `test result:`
-  lines. `<failure>` is `a test failed before the stop` when a failed test, a failed result or a failed target line
+  `<target>` is the rest of the last Cargo `Running` or `Doc-tests` line. `<finished>` counts each started target
+  once, and is never more than `<started>`. A target finishes when its own `test result:` line comes, or when the
+  next `Running` or `Doc-tests` line comes. A test that starts the test binary again as a child process prints its own
+  `running N tests` and `test result:` lines inside the target's output. Each `running` line opens a level and each
+  `test result:` line closes one, so only the result line that closes the last level finishes the target. `<failure>` is `a test failed before the stop` when a failed test, a failed result or a failed target line
   appeared, and `no failed test was seen before the stop` otherwise. When the output names no started target, the
   line says that the core cannot say how far the tests got.
 - `--scope` needs `--run-base-tests`.
@@ -12909,7 +12912,8 @@ adapter"). Otherwise it reports an operation busy with an uncertain check state.
   time, and the time left until that limit.
 - `earlier` is `{ms, exit}` of the last run of the same command text in this run, or null.
 - `progress` appears for a Cargo command. It holds `lastStarted`, the last test target that the command's log named
-  as started, and the counts `started` and `finished`, and `failed`.
+  as started, and the counts `started` and `finished`, and `failed`. The counts follow the rules of the stopped
+  `base-tests` line (§7.1, "Check the setup"): each started target finishes at most once.
 - `waiting` appears while the command waits for a heavy-check slot (§7.2, "Heavy checks: slots"). It holds `since`,
   when the wait began, `waitedMs`, and `slots`, the number of slots, which are all held. The command has not started,
   so `startedAt` is the time of the `status`, `elapsedMs` is 0, and `leftMs` is the whole time limit.
