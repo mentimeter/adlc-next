@@ -7754,7 +7754,7 @@ report for the rest (see "`pull-request`: artifacts"):
 
 Run: light
 
-⏱️ Duration: 4h 09m (2h 41m machine, 1h 28m waiting for you)
+⏱️ Duration: 2h 41m machine + 1h 28m waiting for you = 4h 09m total
 
 ⚠️ Your machine was under heavy load during this run.
 
@@ -8037,16 +8037,17 @@ answered. An approval request is not a question. The last answer to a question c
 The run time and review rules:
 
 - The phase table has one row for each phase of P1 to P5 that the section lists, in phase order. With more than one
-  phase, a `Total` row follows. It sums each column but the model, which it leaves empty. A partial sum is marked.
+  phase, a `Total` row follows. It sums each time column and leaves the model empty. A partial sum is marked.
   A row sums the steps of its phase. The core finds the phase of each step from its step id in the one phase table
   (§12, "Phases in titles").
-- The wall time includes the owner wait and the core time. `Waiting for you` is the owner wait.
+- The duration line shows the machine time first, then `waiting for you`, then the wall time as the total. The wall time
+  includes the owner wait and the core time. `Waiting for you` is the owner wait. The machine time is the wall time
+  less the owner wait. It is the time that the run itself needed.
+- The run time section shows time only. It has no token count and no cost, so a reader looks at the time that the
+  machine needed.
 - `Model` is the model with the most input and output tokens in the phase, without its path: the part after the last
   `/`. A tie goes to the first name. `other` marks usage with no model name, and `–` a phase with no usage entry.
-- `Tokens in` counts the input, cache-read and cache-write tokens. `Out` counts the output and reasoning tokens.
-- A time is `<1s` under a second, `Ns`, `Nm SSs` or `Nh MMm`. A count is a plain number below 1000, then `12.5k` or
-  `2.7M`. `+` marks a partial value (§7.2, "`status`: usage"). With `usageStatus` other than `recorded`, every usage
-  cell of a phase is partial.
+- A time is `<1s` under a second, `Ns`, `Nm SSs` or `Nh MMm`. `+` marks a partial time: a time with an unknown part.
 - A setting of `slowSettings` shows only when it added work to the run: `pullRequest.artifacts` when the run made a
   code tour, and `planReview.diagram` only at `every`. Below `every` the planner decides whether to draw a diagram.
 - The page does not list the core builds. The run record keeps them.
