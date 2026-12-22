@@ -3339,6 +3339,58 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
+/// A turn end spends no reminder when, since the last reminder, the core refused one of the
+/// agent's calls or one of them missed the adapter's reply limit. A refused `done` keeps its own
+/// try count, so it spends reminders as before.
+#[test]
+fn a_blocked_turn_spends_no_reminder() {
+    let limit = adlc_core::engine::adapter::NUDGE_LIMIT;
+    // (row, the call that the agent made before each turn end, reminders spent)
+    let rows = [
+        (
+            "next-missed-limit",
+            json!({"op":"next","ms":15_000,"ok":true}),
+            0,
+        ),
+        (
+            "next-refused",
+            json!({"op":"next","ms":40,"ok":false,"cause":"run-busy"}),
+            0,
+        ),
+        ("quick-next", json!({"op":"next","ms":40,"ok":true}), limit),
+        (
+            "done-refused",
+            json!({"op":"done","ms":40,"ok":false,"cause":"not-ready"}),
+            limit,
+        ),
+    ];
+    for (row, call, spent) in rows {
+        let (repo, e) = engine();
+        let run = started(&e);
+        for n in 0..limit {
+            let mut line = json!({"ts":now_ms(),"request":{"op":call["op"],"session":"s-1"},
+                "reply":{"ok":call["ok"]},"ms":call["ms"]});
+            if let Some(cause) = call.get("cause") {
+                line["cause"] = cause.clone();
+            }
+            append_log(&repo, &run, line);
+            let reply = turn(&e, "s-1");
+            assert!(
+                reply["nudge"]
+                    .as_str()
+                    .is_some_and(|n| n.contains("`plan`")),
+                "{row} {n}: {reply}"
+            );
+        }
+        let (_, state) = nudge_state(&repo, &run);
+        assert_eq!(
+            state.nudges.get("plan").copied().unwrap_or_default(),
+            spent,
+            "{row}"
+        );
+    }
+}
+
 /// While the owner has a decision open, a turn end spends no reminder: a pending confirmation,
 /// a refusal that waits for the owner, or a `done` of this session that a cancel ended. The
 /// hold lasts `DECISION_HOLD_MS`: its wake is the turn end, and the normal reminder follows.

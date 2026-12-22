@@ -14807,6 +14807,9 @@ words (§7.1):
 - Handovers, `not-run-*`, `pull-request-merged` and the plan approval change flow accept only an option's text through
   `answer`. The core ignores surrounding whitespace and case, and records the text as sent.
   - A number never retries, stops or approves.
+  - A handover answer may give a reason after its option word, such as `retry — the base is fixed`. The option word
+    comes first. A separator follows it before the reason: a dash, colon, comma, semicolon, period or opening bracket.
+    A reply that names a second option after it picks none. The core records the option, and keeps the owner's words beside it.
   - A reply that only agrees or disagrees, such as `yes`, `ok`, `no`, `sure` or `both`, refuses `unclear-answer`.
     Its next action lists the options, numbered, and tells the agent not to choose for the owner.
   - Any other reply refuses `not-an-answer`.
@@ -19224,6 +19227,10 @@ lists an idle event but never emits it.
   holds when the lock is busy for a run on another branch than the current checkout.
 - A nudge goes only to the session that owns the run. It goes at most three times per try at a step. Then the
   handover of §7.2 follows.
+- A turn end spends no reminder when the agent was blocked since the last nudge to its session. It still gets the
+  nudge. The agent was blocked when the core refused one of its verbs other than `done`, or when such a verb took
+  longer than 10 s (§8, "Reply limits"). A refused `done` keeps its own try count, and an owner decision has its own
+  hold, below.
 - A builder subagent that holds the run gets no nudge while its packet says to return to the main agent. The step's
   instruction is for the main agent, which takes the run back with `next`.
 - While the run waits for the owner, `turn-ended` is silent, with one exception: an open question that the
