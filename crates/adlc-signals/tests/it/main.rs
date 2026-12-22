@@ -11,6 +11,7 @@ mod git_env;
 mod no_judge_scope;
 mod ownership_contract;
 mod phases;
+mod practice_reason;
 mod remote_signature;
 mod retroactive;
 mod review;

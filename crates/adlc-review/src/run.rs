@@ -1,5 +1,6 @@
 use crate::{
     Result,
+    external::PracticeReviewer,
     findings::{self, Finding},
     packet::Packet,
     reviewers,
@@ -120,22 +121,23 @@ pub(crate) fn system_bytes(
     answer: &dyn Fn(&str) -> String,
     tests_data: reviewers::TestsData,
     lint_ignores: bool,
+    practice: &[PracticeReviewer],
 ) -> Result<usize> {
     let mut largest = 0;
     for id in ids {
         let (role, prompt) = if id == "second-opinion" {
             (Role::SecondOpinion, SECOND_OPINION_PROMPT.to_string())
         } else {
-            let spec = reviewers::all()
-                .iter()
-                .find(|spec| &spec.id == id)
-                .ok_or_else(|| {
-                    "Unknown reviewer. Restore the run reviewer list and retry done.".to_string()
-                })?;
-            (
-                Role::Reviewer(id.clone()),
-                reviewers::instructions_for(spec, tests_data, lint_ignores),
-            )
+            let found = reviewers::find(id, practice).ok_or_else(|| {
+                "Unknown reviewer. Restore the run reviewer list and retry done.".to_string()
+            })?;
+            let prompt = match found {
+                reviewers::Found::Builtin(spec) => {
+                    reviewers::instructions_for(spec, tests_data, lint_ignores)
+                }
+                reviewers::Found::Practice(reviewer) => reviewers::practice_instructions(reviewer),
+            };
+            (Role::Reviewer(id.clone()), prompt)
         };
         let resolution = adlc_models::resolve(config, &role);
         let request = adlc_models::call::role_request(&resolution, "", findings::schema());
@@ -172,16 +174,13 @@ pub(crate) fn harness_packet_with(
             SECOND_OPINION_PROMPT.to_string(),
         )
     } else {
-        let spec = reviewers::all()
-            .iter()
-            .find(|spec| spec.id == id)
-            .ok_or_else(|| {
-                "Unknown reviewer. Restore the run reviewer list and retry done.".to_string()
-            })?;
+        let found = reviewers::find(id, &packet.practice_reviewers).ok_or_else(|| {
+            "Unknown reviewer. Restore the run reviewer list and retry done.".to_string()
+        })?;
         let builder = adlc_models::resolve(config, &Role::Builder);
         (
             adlc_models::resolve_reviewer(config, &Role::Reviewer(id.into()), &builder),
-            packet_instructions(spec, packet),
+            packet_instructions(found, packet),
         )
     };
     let data = packet.render_for(id)?;
@@ -203,7 +202,11 @@ pub(crate) fn harness_packet_with(
     ))
 }
 
-fn packet_instructions(spec: &reviewers::ReviewerSpec, packet: &Packet) -> String {
+fn packet_instructions(found: reviewers::Found<'_>, packet: &Packet) -> String {
+    let spec = match found {
+        reviewers::Found::Builtin(spec) => spec,
+        reviewers::Found::Practice(reviewer) => return reviewers::practice_instructions(reviewer),
+    };
     let mut text =
         reviewers::instructions_for(spec, packet.tests_data(), packet.has_lint_ignores());
     if let Some(pack) = &spec.rule_pack
@@ -329,22 +332,17 @@ pub(crate) fn run_packet_variants(
     run_dir: &std::path::Path,
 ) -> Result<Vec<ReviewResult>> {
     reviewers::validate()?;
-    if ids
-        .iter()
-        .any(|id| !reviewers::all().iter().any(|spec| &spec.id == id))
-    {
+    let practice = &packets.common.practice_reviewers;
+    if ids.iter().any(|id| reviewers::find(id, practice).is_none()) {
         return Err("Unknown reviewer. Restore the run reviewer list and retry done.".into());
     }
     let builder = adlc_models::resolve(config, &Role::Builder);
     // Validate every complete request before spawning any reviewer. A long
     // prompt must not allow other reviewers to run on an oversized packet.
     for id in ids {
-        let spec = reviewers::all()
-            .iter()
-            .find(|spec| &spec.id == id)
-            .ok_or_else(|| {
-                "Unknown reviewer. Restore the reviewer list and call done.".to_string()
-            })?;
+        let found = reviewers::find(id, practice).ok_or_else(|| {
+            "Unknown reviewer. Restore the reviewer list and call done.".to_string()
+        })?;
         let resolution =
             adlc_models::resolve_reviewer(config, &Role::Reviewer(id.clone()), &builder);
         let packet = packets.for_reviewer(id);
@@ -352,7 +350,7 @@ pub(crate) fn run_packet_variants(
         let request = adlc_models::call::role_request(&resolution, &data, findings::schema());
         prepare_request(
             &request,
-            &packet_instructions(spec, packet),
+            &packet_instructions(found, packet),
             !packet.earlier.is_empty(),
         )
         .map_err(|e| scrub(&e.to_string()))?;
@@ -360,12 +358,9 @@ pub(crate) fn run_packet_variants(
     std::thread::scope(|scope| {
         let mut jobs = vec![];
         for id in ids {
-            let spec = reviewers::all()
-                .iter()
-                .find(|spec| &spec.id == id)
-                .ok_or_else(|| {
-                    "Unknown reviewer. Restore the run reviewer list and retry done.".to_string()
-                })?;
+            let found = reviewers::find(id, practice).ok_or_else(|| {
+                "Unknown reviewer. Restore the run reviewer list and retry done.".to_string()
+            })?;
             let role = Role::Reviewer(id.clone());
             let resolution = adlc_models::resolve_reviewer(config, &role, &builder);
             let model = resolution.model.as_str().to_string();
@@ -373,7 +368,7 @@ pub(crate) fn run_packet_variants(
             let packet = packets.for_reviewer(id);
             let handle = scope.spawn(move || -> Result<Vec<Finding>> {
                 let data = packet.render_for(id)?;
-                let instructions = packet_instructions(spec, packet);
+                let instructions = packet_instructions(found, packet);
                 let provider = PromptProvider {
                     provider,
                     prompt: &instructions,

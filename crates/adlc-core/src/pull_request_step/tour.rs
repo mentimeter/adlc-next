@@ -1827,6 +1827,7 @@ mod tests {
                 false,
                 &[],
                 None,
+                &[],
             )
             .unwrap();
             assert!(!summary.contains(" · Size:"), "{saved:?}");
@@ -1883,6 +1884,7 @@ mod tests {
                 false,
                 &[],
                 None,
+                &[],
             )
             .unwrap();
             let note = " <span>(repo rule: <code>db/migrations/**</code>)</span>";

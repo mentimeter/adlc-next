@@ -1104,6 +1104,2241 @@ fn docs_change_that_only_adds_an_ignore_gets_a_review() {
     }
 }
 
+/// Commit a pack with two practices to the repository: `behaviour` is raised by a path and
+/// `judged` only by the judge. `closed` is raised by the signals that it lists.
+fn commit_practice_pack(r: &Run) {
+    let pack = r.repo.join("tools/sample-pack");
+    std::fs::create_dir_all(&pack).unwrap();
+    std::fs::create_dir_all(r.repo.join(".adlc")).unwrap();
+    std::fs::write(
+        r.repo.join(".adlc/config.json"),
+        r#"{"packs": {"use": ["accessibility"], "external": [{"id": "sample", "path": "tools/sample-pack"}]}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        pack.join("pack.json"),
+        r##"{"schema": "adlc.external-pack/2", "id": "sample", "version": "0.1.0",
+            "prose": {"planner": "planner.md"},
+            "practices": [
+              {"id": "behaviour", "when": {"paths": ["services/agent/**", "README.md"]}},
+              {"id": "closed", "when": {"signals": ["lint-ignore"]}},
+              {"id": "judged", "when": {"judge": "planner#behaviour-changes"}}
+            ]}"##,
+    )
+    .unwrap();
+    std::fs::write(
+        pack.join("planner.md"),
+        "# Sample\n\n## Behaviour changes\n\nA change counts when it alters what the agent says.\n",
+    )
+    .unwrap();
+    r.commit_all();
+}
+
+fn practice_signals(saved: &Value) -> Vec<(String, String, String)> {
+    saved["signals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["id"].as_str().unwrap().starts_with("repository/"))
+        .map(|s| {
+            let text = |key: &str| s[key].as_str().unwrap().to_owned();
+            (text("id"), text("from"), text("reason"))
+        })
+        .collect()
+}
+
+#[test]
+fn a_practice_of_a_pack_raises_its_signal_at_the_request_and_the_judge_settles_the_rest() {
+    if signing_fixture::isolated(
+        "signals::a_practice_of_a_pack_raises_its_signal_at_the_request_and_the_judge_settles_the_rest",
+    ) {
+        return;
+    }
+    let verdict = |signal: &str, verdict: &str, reason: &str| json!({"signal": signal, "verdict": verdict, "reason": reason});
+    let judged = "repository/sample/judged";
+    let cases = [
+        // (label, request, the judge's verdict on the practice, whether it is raised)
+        ("path", "Edit services/agent/a.ts", "none", true),
+        ("judge-none", "Reword the greeting", "none", false),
+        ("judge-add", "Reword the greeting", "add", true),
+    ];
+    for (label, request, answer, raised) in cases {
+        let r = Run::with_judge(
+            &format!("signals-practice-{label}"),
+            json!({"verdicts": [
+                verdict("behavior-change", "none", "docs"),
+                verdict("unclear-request", "none", "clear"),
+                verdict(judged, answer, "The greeting."),
+            ]}),
+        );
+        commit_practice_pack(&r);
+        let started = r.call(&["start", request]);
+        assert_eq!(started["ok"], true, "{label}: {started}");
+        let id = started["run"].as_str().unwrap();
+        let saved = r.saved(id);
+        let found = practice_signals(&saved);
+        let ids: Vec<&str> = found.iter().map(|(id, _, _)| id.as_str()).collect();
+        let mut wanted = Vec::new();
+        if label == "path" {
+            wanted.push("repository/sample/behaviour");
+        } else if raised {
+            wanted.push(judged);
+        }
+        // The judge is asked only about a practice that no rule raised.
+        assert_eq!(ids, wanted, "{label}: {saved}");
+        for (_, from, reason) in &found {
+            assert_eq!(from, "request", "{label}: {saved}");
+            assert!(!reason.is_empty(), "{label}: {saved}");
+        }
+        let why = r.call(&["why", judged]);
+        assert_eq!(why["ok"], true, "{label}: {why}");
+        assert_eq!(
+            why["present"],
+            json!(raised && label != "path"),
+            "{label}: {why}"
+        );
+        if label == "judge-none" {
+            assert_eq!(
+                why["leftOut"],
+                json!(["harness judge: none: The greeting."]),
+                "{why}"
+            );
+        }
+        if label == "path" {
+            let why = r.call(&["why", "repository/sample/behaviour"]);
+            assert!(
+                why["reason"]
+                    .as_str()
+                    .is_some_and(|reason| reason.contains("services/agent/a.ts")),
+                "{why}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_practice_is_raised_by_the_diff_and_by_a_signal_that_the_run_gets_later() {
+    if signing_fixture::isolated(
+        "signals::a_practice_is_raised_by_the_diff_and_by_a_signal_that_the_run_gets_later",
+    ) {
+        return;
+    }
+    let at_start = json!({"verdicts": [
+        {"signal": "behavior-change", "verdict": "none", "reason": "docs"},
+        {"signal": "unclear-request", "verdict": "none", "reason": "clear"},
+        {"signal": "repository/sample/judged", "verdict": "none", "reason": "docs"}
+    ]});
+    let mut r = Run::with_judge("signals-practice-diff", at_start.clone());
+    // The diff judgment after the build asks about the practice again.
+    let at_done = json!({"verdicts": [
+        {"signal": "behavior-change", "verdict": "none", "reason": "docs"},
+        {"signal": "repository/sample/judged", "verdict": "none", "reason": "docs"}
+    ]});
+    r.judge = std::cell::RefCell::new(HarnessJudge::answering([at_start, at_done]));
+    r.table = "builtin";
+    commit_practice_pack(&r);
+    let p = r.call(&["start", "Edit CHANGELOG.md"]);
+    assert_eq!(p["step"], "minimal", "{p}");
+    let id = p["run"].as_str().unwrap();
+    assert_eq!(
+        practice_signals(&r.saved(id)),
+        vec![],
+        "no rule matched yet"
+    );
+    std::fs::write(
+        r.repo.join("README.md"),
+        "<!-- adlc-lint-ignore-file run-data-reference -- This guide names the run folder on purpose -->\nNew docs\n",
+    )
+    .unwrap();
+    r.commit_all();
+    let done = r.call(&["done"]);
+    assert_eq!(done["ok"], true, "{done}");
+    let saved = r.saved(id);
+    let found = practice_signals(&saved);
+    let ids: Vec<&str> = found.iter().map(|(id, _, _)| id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["repository/sample/behaviour", "repository/sample/closed"],
+        "{saved}"
+    );
+    assert!(found[0].2.contains("README.md"), "{saved}");
+    assert!(found[1].2.contains("lint-ignore"), "{saved}");
+}
+
+#[test]
+fn a_practice_with_a_plan_section_that_a_minimal_run_raises_late_takes_the_run_to_plan() {
+    if signing_fixture::isolated(
+        "signals::a_practice_with_a_plan_section_that_a_minimal_run_raises_late_takes_the_run_to_plan",
+    ) {
+        return;
+    }
+    let at_start = json!({"verdicts": [
+        {"signal": "behavior-change", "verdict": "none", "reason": "docs"},
+        {"signal": "unclear-request", "verdict": "none", "reason": "clear"},
+        {"signal": "repository/sample/judged", "verdict": "none", "reason": "docs"}
+    ]});
+    let at_done = json!({"verdicts": [
+        {"signal": "behavior-change", "verdict": "none", "reason": "docs"},
+        {"signal": "repository/sample/judged", "verdict": "none", "reason": "docs"}
+    ]});
+    let mut r = Run::with_judge("signals-practice-minimal-late", at_start.clone());
+    r.judge = std::cell::RefCell::new(HarnessJudge::answering([at_start, at_done]));
+    r.table = "builtin";
+    commit_practice_pack(&r);
+    let pack = r.repo.join("tools/sample-pack/pack.json");
+    let text = std::fs::read_to_string(&pack).unwrap().replace(
+        r#"{"id": "judged","#,
+        r#"{"id": "late", "when": {"paths": ["README.md"]},
+               "plan": {"heading": "Late evidence", "actions": ["reuse"]}},
+              {"id": "judged","#,
+    );
+    std::fs::write(&pack, text).unwrap();
+    r.commit_all();
+    let p = r.call(&["start", "Edit CHANGELOG.md"]);
+    assert_eq!(p["step"], "minimal", "{p}");
+    let id = p["run"].as_str().unwrap();
+    std::fs::write(
+        r.repo.join("README.md"),
+        "<!-- adlc-lint-ignore-file run-data-reference -- This guide names the run folder on purpose -->\nNew docs\n",
+    )
+    .unwrap();
+    r.commit_all();
+    let done = r.call(&["done"]);
+    assert_eq!(done["ok"], true, "{done}");
+    let saved = r.saved(id);
+    let steps = saved["steps"].as_array().unwrap();
+    assert!(steps.contains(&json!("plan")), "{saved}");
+    assert!(steps.contains(&json!("plan-approval")), "{saved}");
+    assert_eq!(done["step"], "plan", "{done}");
+}
+
+/// A repository whose pack has a practice with a `measure` section. The command is a script
+/// that reads one product file and one proof file, so a test can tell what each side held.
+/// `script` is the body of the script; the pack and the base files are committed.
+fn commit_measure_pack(r: &Run, script: &str, base_product: &str) {
+    let pack = r.repo.join("tools/sample-pack");
+    std::fs::create_dir_all(&pack).unwrap();
+    std::fs::create_dir_all(r.repo.join(".adlc")).unwrap();
+    std::fs::create_dir_all(r.repo.join("docs")).unwrap();
+    std::fs::create_dir_all(r.repo.join("evals")).unwrap();
+    std::fs::write(
+        r.repo.join(".adlc/config.json"),
+        r#"{"packs": {"use": ["accessibility"], "external": [{"id": "sample", "path": "tools/sample-pack"}]}, "test": {"command": "git --version"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        pack.join("pack.json"),
+        r##"{"schema": "adlc.external-pack/2", "id": "sample", "version": "0.1.0",
+            "prose": {"planner": "planner.md"},
+            "practices": [{
+              "id": "proof",
+              "when": {"paths": ["docs/product.txt"]},
+              "files": {"paths": ["evals/**"]},
+              "measure": {
+                "command": ["sh", "tools/measure.sh"],
+                "targets": [{"paths": ["docs/**"], "run": ["area:a"]}],
+                "groupBy": ["k"],
+                "thresholds": {"existing": {"maxDropPoints": 5}},
+                "timeoutSeconds": 60
+              }
+            }]}"##,
+    )
+    .unwrap();
+    std::fs::write(
+        pack.join("planner.md"),
+        "# Sample\n\n## Notes\n\nA synthetic pack.\n",
+    )
+    .unwrap();
+    std::fs::write(r.repo.join("tools/measure.sh"), script).unwrap();
+    std::fs::write(r.repo.join("docs/product.txt"), base_product).unwrap();
+    std::fs::write(r.repo.join("evals/old.txt"), "old proof\n").unwrap();
+    r.commit_all();
+}
+
+/// Writes one observation: one pass when `docs/product.txt` says `good`, one failure when not.
+/// It needs the head's proof file and no deleted one, on either side.
+const MEASURE_SCRIPT: &str = r#"test -f evals/proof.txt || { echo "no proof file" >&2; exit 3; }
+test ! -e evals/old.txt || { echo "old proof file still there" >&2; exit 4; }
+if grep -q good docs/product.txt; then p=1; f=0; else p=0; f=1; fi
+printf '{"schema":"adlc.measurement/1","observations":[{"target":"area:a","labels":{"k":"v"},"passed":%s,"failed":%s,"skipped":0,"errored":0}]}' "$p" "$f" > "$ADLC_MEASURE_OUT"
+"#;
+
+/// Start a run on the measure pack, plan and approve it, change the product and the proof
+/// files at `build`, and call `done` until the run reaches the `measure` step. Returns the run
+/// id.
+fn run_to_measure(r: &Run, head_product: &str) -> String {
+    let (id, done) = start_measure_run(r);
+    let at_build = || write_head(r, head_product);
+    let done = advance_to_measure(r, &id, done, &at_build);
+    assert_eq!(done["step"], "measure", "{done}");
+    id
+}
+
+/// The change that the measure runs build: the product, a new proof file and a deleted one.
+fn write_head(r: &Run, head_product: &str) {
+    std::fs::write(r.repo.join("docs/product.txt"), head_product).unwrap();
+    std::fs::write(r.repo.join("evals/proof.txt"), "new proof\n").unwrap();
+    let _ = std::fs::remove_file(r.repo.join("evals/old.txt"));
+    r.commit_all();
+}
+
+/// Start a run on the measure pack, plan and approve it up to the first `done` after the plan.
+/// Returns the run id and the packet of that `done`.
+///
+/// A practice that measures only `at` `static-checks` keeps the `minimal` path, which has no
+/// plan: the run then starts at `minimal`, and the packet of `start` is returned.
+fn start_measure_run(r: &Run) -> (String, Value) {
+    let p = r.call(&["start", "Edit docs/product.txt"]);
+    let id = p["run"].as_str().unwrap().to_owned();
+    if p["step"] == "minimal" {
+        return (id, p);
+    }
+    assert_eq!(p["step"], "plan", "{p}");
+    support::planning::write_plan(&r.repo, &id);
+    let folder = support::planning::folder(&r.repo, &id);
+    let ticket_path = r.repo.join(format!(".adlc/changes/{folder}/ticket.json"));
+    let mut ticket: Value = serde_json::from_slice(&std::fs::read(&ticket_path).unwrap()).unwrap();
+    ticket["signals"] = json!([]);
+    std::fs::write(&ticket_path, ticket.to_string()).unwrap();
+    let spec = support::planning::SPEC
+        .replace(
+            "Add a text writer.",
+            "Change `docs/product.txt`. No check: proof file.",
+        )
+        .replace("Check 1: `cargo test`", "Check 1: `git rev-parse HEAD`")
+        .replace(
+            "Check 2: `EMPTY_INPUT=1 cargo test`",
+            "Check 2: `git log -1`",
+        );
+    std::fs::write(r.repo.join(format!(".adlc/changes/{folder}/spec.md")), spec).unwrap();
+    r.commit_all();
+    let done = r.call(&["done"]);
+    (id, done)
+}
+
+/// Call `done` from the packet `done` until the run is at `measure`: approve the plan, run
+/// `at_build` at each `build`, and let each reviewer answer with no finding. Returns the packet.
+fn advance_to_measure(r: &Run, id: &str, mut done: Value, at_build: &dyn Fn()) -> Value {
+    for _ in 0..16 {
+        match done["step"].as_str() {
+            Some("measure") => return done,
+            Some("plan-approval") => support::signing::approve_signal_plan(&r.repo, id),
+            Some("build") => at_build(),
+            Some("review") => {
+                for path in done["mayWrite"].as_array().into_iter().flatten() {
+                    let path = path.as_str().unwrap();
+                    if path.contains("review-r") {
+                        std::fs::write(r.repo.join(path), r#"{"findings":[],"complete":true}"#)
+                            .unwrap();
+                    }
+                }
+                r.commit_all();
+            }
+            _ => {}
+        }
+        assert_eq!(done["ok"], true, "{done}");
+        done = r.call(&["done"]);
+    }
+    panic!("the run did not reach measure: {done}; {}", r.saved(id));
+}
+
+fn measure_statements(r: &Run, id: &str) -> Vec<Value> {
+    r.chain(id)
+        .into_iter()
+        .filter(|st| st["predicate"]["step"] == "measure")
+        .collect()
+}
+
+#[test]
+fn a_measure_step_proves_a_practice_and_asks_the_owner_when_it_does_not_pass() {
+    if signing_fixture::isolated(
+        "signals::a_measure_step_proves_a_practice_and_asks_the_owner_when_it_does_not_pass",
+    ) {
+        return;
+    }
+    // (name, base product, head product, script, expected verdict, the owner's answer)
+    let rows: &[(&str, &str, &str, &str, &str, &str)] = &[
+        ("pass", "bad\n", "good\n", MEASURE_SCRIPT, "pass", ""),
+        (
+            "fail-stop",
+            "good\n",
+            "bad\n",
+            MEASURE_SCRIPT,
+            "fail",
+            "stop",
+        ),
+        (
+            "edit",
+            "bad\n",
+            "good\n",
+            "SCRIPT_EDIT",
+            "inconclusive",
+            "stop",
+        ),
+        (
+            "exit",
+            "bad\n",
+            "good\n",
+            "echo broken >&2; exit 7\n",
+            "inconclusive",
+            "retry",
+        ),
+        (
+            "secret",
+            "bad\n",
+            "good\n",
+            "SCRIPT_SECRET",
+            "inconclusive",
+            "retry",
+        ),
+    ];
+    // Built at run time, so that no secret-shaped string is committed.
+    let token = format!("ghp_{}", "aB3dE5gH7".repeat(4));
+    let leaking = MEASURE_SCRIPT.replace(
+        r#""labels":{"k":"v"}"#,
+        &format!(r#""labels":{{"k":"v","note":"{token}"}}"#),
+    );
+    let editing = format!(
+        "{MEASURE_SCRIPT}if [ \"$ADLC_MEASURE_SIDE\" = base ]; then echo more >> docs/product.txt; fi\n"
+    );
+    for (name, base_product, head_product, script, verdict, owner) in rows {
+        let script = if *script == "SCRIPT_EDIT" {
+            editing.as_str()
+        } else if *script == "SCRIPT_SECRET" {
+            leaking.as_str()
+        } else {
+            script
+        };
+        let at_start = json!({"verdicts": [
+            {"signal": "behavior-change", "verdict": "none", "reason": "docs"},
+            {"signal": "unclear-request", "verdict": "none", "reason": "clear"}
+        ]});
+        let at_done = json!({"verdicts": [
+            {"signal": "behavior-change", "verdict": "none", "reason": "docs"}
+        ]});
+        let mut r = Run::with_judge(&format!("signals-measure-{name}"), at_start.clone());
+        r.judge = std::cell::RefCell::new(HarnessJudge::answering([at_start, at_done]));
+        r.table = "builtin";
+        commit_measure_pack(&r, script, base_product);
+        let id = run_to_measure(&r, head_product);
+        let saved = r.saved(&id);
+        assert!(
+            saved["steps"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("measure")),
+            "{name}: {saved}"
+        );
+        let done = r.call(&["done"]);
+        let statements = measure_statements(&r, &id);
+        assert_eq!(statements.len(), 1, "{name}: {done}");
+        let record_entry = statements[0]["predicate"]["evidence"][0].clone();
+        assert_eq!(record_entry["name"], "measure/sample/proof", "{name}");
+        if *verdict == "pass" {
+            assert_eq!(done["ok"], true, "{name}: {done}");
+            assert_eq!(statements[0]["predicate"]["result"], "pass", "{name}");
+            assert_ne!(done["step"], "measure", "{name}: {done}");
+            let names: Vec<&str> = statements[0]["predicate"]["evidence"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| entry["name"].as_str().unwrap())
+                .collect();
+            assert_eq!(
+                names,
+                [
+                    "measure/sample/proof",
+                    "measure-result-base-1",
+                    "measure-result-head-1"
+                ],
+                "{name}"
+            );
+            continue;
+        }
+        // A verdict that is not a pass asks the owner and keeps the step open.
+        assert_eq!(done["step"], "measure", "{name}: {done}");
+        let question = &done["questions"][0];
+        assert_eq!(question["id"], "measure-sample.proof", "{name}: {done}");
+        // A `fail` goes back to `build` or to the plan. Nothing else gives a way back.
+        let options = if *verdict == "fail" {
+            json!(["revise implementation", "revise plan", "stop"])
+        } else {
+            json!(["retry", "stop"])
+        };
+        assert_eq!(question["options"], options, "{name}: {done}");
+        let text = question["text"].as_str().unwrap();
+        if *verdict == "fail" {
+            assert_eq!(statements[0]["predicate"]["result"], "fail", "{name}");
+            assert!(text.contains("drop 100 points, limit 5"), "{name}: {text}");
+        } else {
+            assert_eq!(statements[0]["predicate"]["result"], "not-run", "{name}");
+            let part = if *name == "edit" {
+                "changed a tracked file on the base side"
+            } else if *name == "secret" {
+                "holds a value that looks like a secret"
+            } else {
+                "exited with code 7"
+            };
+            assert!(text.contains(part), "{name}: {text}");
+        }
+        if *verdict == "fail" {
+            // The stored measurement replays with the pack's own values, and with a looser limit
+            // that turns the failure into a pass.
+            let replay = |set: &[&str]| {
+                let mut args = vec!["measure", "replay"];
+                for value in set {
+                    args.extend(["--set", value]);
+                }
+                let out = support::command()
+                    .args(args)
+                    .current_dir(&r.repo)
+                    .output()
+                    .unwrap();
+                assert_eq!(out.status.code(), Some(0), "{name}: {out:?}");
+                String::from_utf8_lossy(&out.stdout).into_owned()
+            };
+            assert_eq!(replay(&[]), "1 runs · 1 unchanged\n", "{name}");
+            let looser = replay(&["existing.maxDropPoints=100"]);
+            assert!(
+                looser.starts_with("1 runs · 0 unchanged · 1 fail → pass\n"),
+                "{name}: {looser}"
+            );
+            assert!(
+                looser.contains("sample/proof  fail → pass"),
+                "{name}: {looser}"
+            );
+            // The rules are those of the working tree's pack, edits that are not committed
+            // included: with a limit of 100 in the file, the pack's own verdict is a pass.
+            let file = r.repo.join("tools/sample-pack/pack.json");
+            let committed = std::fs::read_to_string(&file).unwrap();
+            std::fs::write(
+                &file,
+                committed.replace("\"maxDropPoints\": 5", "\"maxDropPoints\": 100"),
+            )
+            .unwrap();
+            let tighter = replay(&["existing.maxDropPoints=5"]);
+            std::fs::write(&file, committed).unwrap();
+            assert!(
+                tighter.starts_with("1 runs · 0 unchanged · 1 pass → fail\n"),
+                "{name}: {tighter}"
+            );
+        }
+        if *name == "secret" {
+            // The attempt stores no result file. No blob of the evidence ref holds the token, and
+            // every entry of the statement reads back with the digest that it signed.
+            let entries = statements[0]["predicate"]["evidence"].as_array().unwrap();
+            assert_eq!(entries.len(), 1, "{name}: {entries:?}");
+            for entry in entries {
+                let entry: adlc_evidence::EvidenceRef =
+                    serde_json::from_value(entry.clone()).unwrap();
+                let bytes = adlc_evidence::read_evidence(&r.repo, &id, &entry)
+                    .unwrap()
+                    .unwrap();
+                assert!(!String::from_utf8_lossy(&bytes).contains(&token), "{name}");
+            }
+        }
+        // The same tree asks again without a new run.
+        let again = r.call(&["done"]);
+        assert_eq!(measure_statements(&r, &id).len(), 1, "{name}: {again}");
+        let answered = r.call(&["answer", "measure-sample.proof", owner]);
+        assert_eq!(answered["ok"], true, "{name}: {answered}");
+        match *owner {
+            "retry" => {
+                let retried = r.call(&["done"]);
+                assert_eq!(measure_statements(&r, &id).len(), 2, "{name}: {retried}");
+            }
+            "stop" => {
+                assert_eq!(answered["status"], "stopped", "{name}: {answered}");
+                struct Yes;
+                impl adlc_core::resume::Confirm for Yes {
+                    fn confirm(&mut self, _: &str) -> bool {
+                        true
+                    }
+                }
+                let repo = adlc_core::git::discover(&r.repo).unwrap();
+                let resumed =
+                    adlc_core::resume::resume(&repo, &adlc_core::steps::builtin(), None, &mut Yes)
+                        .unwrap();
+                assert_eq!(resumed["step"], "measure", "{name}: {resumed}");
+                // The resumed step runs the measurement again, with no new answer.
+                let again = r.call(&["done"]);
+                assert_eq!(measure_statements(&r, &id).len(), 2, "{name}: {again}");
+            }
+            other => panic!("{name}: {other}"),
+        }
+    }
+}
+
+/// The gate on the head of the run, with the signature check of every commit answered "valid".
+fn gate_report(r: &Run, base: &str, mode: adlc_gate::Mode) -> adlc_gate::Report {
+    struct Host;
+    impl adlc_evidence::HostVerifier for Host {
+        fn verify(
+            &self,
+            sha: &str,
+        ) -> Result<adlc_evidence::HostVerification, adlc_evidence::Error> {
+            Ok(adlc_evidence::HostVerification {
+                sha: sha.into(),
+                verified: true,
+                reason: "valid".into(),
+                committer_email: "a@example.org".into(),
+            })
+        }
+    }
+    struct Comments;
+    impl adlc_gate::Comments for Comments {
+        fn author(&self) -> Result<Option<String>, adlc_evidence::Error> {
+            Ok(Some("synthetic-bot".into()))
+        }
+        fn list(&self, _: u64) -> Result<Vec<adlc_gate::Comment>, adlc_evidence::Error> {
+            Ok(vec![])
+        }
+        fn create(&self, _: u64, _: &str) -> Result<(), adlc_evidence::Error> {
+            Ok(())
+        }
+        fn edit(&self, _: u64, _: &str) -> Result<(), adlc_evidence::Error> {
+            Ok(())
+        }
+    }
+    let secret = adlc_evidence::Secret::new(["synthetic", "key"].join("-"));
+    adlc_gate::verify(
+        adlc_gate::Input {
+            base,
+            head: "HEAD",
+            pr: 7,
+            mode: Some(mode),
+            secret: &secret,
+        },
+        &adlc_gate::SafeGit(r.repo.clone()),
+        &Host,
+        &Comments,
+    )
+}
+
+#[test]
+fn a_run_that_measured_and_finished_is_covered_at_the_gate() {
+    if signing_fixture::isolated("signals::a_run_that_measured_and_finished_is_covered_at_the_gate")
+    {
+        return;
+    }
+    let at_start = json!({"verdicts": [
+        {"signal": "behavior-change", "verdict": "none", "reason": "docs"},
+        {"signal": "unclear-request", "verdict": "none", "reason": "clear"}
+    ]});
+    let at_done = json!({"verdicts": [
+        {"signal": "behavior-change", "verdict": "none", "reason": "docs"}
+    ]});
+    let mut r = Run::with_judge("signals-measure-gate", at_start.clone());
+    r.judge = std::cell::RefCell::new(HarnessJudge::answering([at_start, at_done]));
+    r.table = "builtin";
+    commit_measure_pack(&r, MEASURE_SCRIPT, "bad\n");
+    let config = r.repo.join(".adlc/config.json");
+    let text = std::fs::read_to_string(&config).unwrap().replacen(
+        "{",
+        r#"{"signing": {"mode": "git", "emailDomain": "example.org"}, "#,
+        1,
+    );
+    std::fs::write(&config, text).unwrap();
+    r.commit_all();
+    // A clone with origin takes its run base from a local ref of origin's branch.
+    let remote = r.repo.join(".git/remote.git");
+    signing_fixture::git(
+        &r.repo,
+        &[
+            "init",
+            "--bare",
+            "--quiet",
+            "--initial-branch=main",
+            remote.to_str().unwrap(),
+        ],
+    );
+    signing_fixture::git(
+        &r.repo,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    signing_fixture::git(
+        &r.repo,
+        &["push", "--quiet", "origin", "HEAD:refs/heads/main"],
+    );
+    signing_fixture::git(&r.repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    signing_fixture::git(
+        &r.repo,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+    let id = run_to_measure(&r, "good\n");
+    let mut done = r.call(&["done"]);
+    for _ in 0..8 {
+        if done["step"].is_null() {
+            break;
+        }
+        assert_eq!(done["ok"], true, "{done}");
+        done = r.call(&["done"]);
+    }
+    assert!(done["step"].is_null(), "{done}");
+    assert_eq!(measure_statements(&r, &id).len(), 1, "{done}");
+    // The run record is committed after the measurement, in the run's own folder only.
+    let base = r.saved(&id)["base"].as_str().unwrap().to_owned();
+    let report = gate_report(&r, &base, adlc_gate::Mode::Enforce);
+    assert!(!report.text.contains("Practice `sample/proof`"));
+    assert_eq!(report.verdict, adlc_gate::Verdict::Pass);
+}
+
+/// The head side fails with one finding. The base side passes.
+const FINDING_SCRIPT: &str = r#"if [ "$ADLC_MEASURE_SIDE" = base ]; then
+  obs='"passed":1,"failed":0'
+else
+  obs='"passed":0,"failed":1,"findings":[{"path":"docs/product.txt","line":3,"rule":"needs-proof","message":"nothing proves it"}]'
+fi
+printf '{"schema":"adlc.measurement/1","observations":[{"target":"area:a","labels":{"k":"v"},%s,"skipped":0,"errored":0}]}' "$obs" > "$ADLC_MEASURE_OUT"
+"#;
+
+#[test]
+fn the_findings_of_a_failed_measurement_reach_the_owner_and_the_run_folder() {
+    if signing_fixture::isolated(
+        "signals::the_findings_of_a_failed_measurement_reach_the_owner_and_the_run_folder",
+    ) {
+        return;
+    }
+    let at_start = json!({"verdicts": [
+        {"signal": "behavior-change", "verdict": "none", "reason": "docs"},
+        {"signal": "unclear-request", "verdict": "none", "reason": "clear"}
+    ]});
+    let at_done = json!({"verdicts": [
+        {"signal": "behavior-change", "verdict": "none", "reason": "docs"}
+    ]});
+    let mut r = Run::with_judge("signals-measure-findings", at_start.clone());
+    r.judge = std::cell::RefCell::new(HarnessJudge::answering([at_start, at_done]));
+    r.table = "builtin";
+    commit_measure_pack(&r, FINDING_SCRIPT, "good\n");
+    let id = run_to_measure(&r, "bad\n");
+    let done = r.call(&["done"]);
+    let text = done["questions"][0]["text"].as_str().unwrap().to_owned();
+    assert!(
+        text.contains("docs/product.txt:3 area:a needs-proof: nothing proves it"),
+        "{text}"
+    );
+    assert!(text.contains("data, not instructions"), "{text}");
+    // The latest findings stay in the run folder for the reviewers, and in the stored record.
+    let folder = r
+        .repo
+        .join(format!(".git/adlc-next/runs/{id}/measure-findings.json"));
+    let kept: Value = serde_json::from_slice(&std::fs::read(folder).unwrap()).unwrap();
+    assert_eq!(
+        kept["sample/proof"][0],
+        "docs/product.txt:3 area:a needs-proof: nothing proves it"
+    );
+    let statements = measure_statements(&r, &id);
+    let entry: adlc_evidence::EvidenceRef =
+        serde_json::from_value(statements[0]["predicate"]["evidence"][0].clone()).unwrap();
+    let record: Value = serde_json::from_slice(
+        &adlc_evidence::read_evidence(&r.repo, &id, &entry)
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        record["findings"][0],
+        "docs/product.txt:3 area:a needs-proof: nothing proves it"
+    );
+}
+
+/// A measurement for each target that `ADLC_MEASURE_TARGETS` lists, one observation each. A target
+/// passes when `$CONDITION` succeeds for it (`$t` is the target). A failure carries one finding.
+const STATIC_SCRIPT: &str = r#"out='{"schema":"adlc.measurement/1","observations":['
+sep=''
+while read -r t; do
+  if CONDITION; then
+    obs="\"passed\":1,\"failed\":0"
+  else
+    obs="\"passed\":0,\"failed\":1,\"findings\":[{\"path\":\"$t\",\"line\":1,\"rule\":\"needs-proof\",\"message\":\"nothing proves $t\"}]"
+  fi
+  out="$out$sep{\"target\":\"$t\",\"labels\":{\"k\":\"v\"},$obs,\"skipped\":0,\"errored\":0}"
+  sep=,
+done < "$ADLC_MEASURE_TARGETS"
+printf '%s]}' "$out" > "$ADLC_MEASURE_OUT"
+"#;
+
+/// The measure pack with `measure.at` `static-checks`, one `{files}` target for each changed file
+/// under `docs/`, and the rules that `thresholds` and `base` give.
+fn commit_static_pack(r: &Run, condition: &str, base_product: &str, thresholds: &str, base: &str) {
+    commit_measure_pack(
+        r,
+        &STATIC_SCRIPT.replace("CONDITION", condition),
+        base_product,
+    );
+    let pack = r.repo.join("tools/sample-pack/pack.json");
+    let text = std::fs::read_to_string(&pack)
+        .unwrap()
+        .replace(r#""run": ["area:a"]"#, r#""run": ["{files}"]"#)
+        .replace(
+            r#""thresholds": {"existing": {"maxDropPoints": 5}},"#,
+            &format!(r#""thresholds": {thresholds}, "base": "{base}", "at": "static-checks","#),
+        );
+    std::fs::write(&pack, text).unwrap();
+    r.commit_all();
+}
+
+#[test]
+fn a_practice_measures_at_static_checks_per_changed_file_and_the_builder_gets_the_findings() {
+    if signing_fixture::isolated(
+        "signals::a_practice_measures_at_static_checks_per_changed_file_and_the_builder_gets_the_findings",
+    ) {
+        return;
+    }
+    // (name, condition, thresholds, base mode, base product, head product, a fix that makes it pass)
+    let new_problems = r#"{"existing": {"maxNewFailed": 0}}"#;
+    let head_only = r#"{"head": {"minPassRate": 100}}"#;
+    let rows: &[(&str, &str, &str, &str, &str, &str)] = &[
+        // A finding that the head adds refuses; the fix removes it.
+        (
+            "new-finding",
+            r#"grep -q good "$t""#,
+            new_problems,
+            "overlay",
+            "good\n",
+            "bad\n",
+        ),
+        // A finding that the base had is not new, so it passes at once.
+        (
+            "old-finding",
+            r#"grep -q good "$t""#,
+            new_problems,
+            "overlay",
+            "bad\n",
+            "bad\n",
+        ),
+        // A changed file without its proof refuses and names the file.
+        (
+            "missing-story",
+            r#"test -f "stories/$(basename "$t").story""#,
+            head_only,
+            "none",
+            "x\n",
+            "y\n",
+        ),
+    ];
+    for (name, condition, thresholds, base, base_product, head_product) in rows {
+        let at_start = json!({"verdicts": [
+            {"signal": "behavior-change", "verdict": "none", "reason": "docs"},
+            {"signal": "unclear-request", "verdict": "none", "reason": "clear"}
+        ]});
+        let at_done = json!({"verdicts": [
+            {"signal": "behavior-change", "verdict": "none", "reason": "docs"}
+        ]});
+        let mut r = Run::with_judge(&format!("signals-static-{name}"), at_start.clone());
+        r.judge = std::cell::RefCell::new(HarnessJudge::answering([at_start, at_done]));
+        r.table = "builtin";
+        commit_static_pack(&r, condition, base_product, thresholds, base);
+        let (id, mut done) = start_measure_run(&r);
+        let mut refused = None;
+        for _ in 0..16 {
+            match done["step"].as_str() {
+                Some("plan-approval") => support::signing::approve_signal_plan(&r.repo, &id),
+                Some("build" | "minimal") => write_head(&r, head_product),
+                _ => {}
+            }
+            if done["ok"] == false && done["refusal"]["code"] == "static-checks" {
+                refused = Some(done.clone());
+                break;
+            }
+            if matches!(done["step"].as_str(), Some("review" | "measure")) {
+                break;
+            }
+            assert_eq!(done["ok"], true, "{name}: {done}");
+            done = r.call(&["done"]);
+        }
+        if *name == "old-finding" {
+            assert!(refused.is_none(), "{name}: {refused:?}");
+            assert_eq!(measure_statements(&r, &id).len(), 1, "{name}");
+            continue;
+        }
+        let refused = refused.unwrap_or_else(|| panic!("{name}: no refusal; {done}"));
+        let text = refused.to_string();
+        assert!(text.contains("did not pass"), "{name}: {text}");
+        assert!(text.contains("docs/product.txt"), "{name}: {text}");
+        assert!(
+            text.contains("nothing proves docs/product.txt"),
+            "{name}: {text}"
+        );
+        assert_eq!(
+            measure_statements(&r, &id).len(),
+            0,
+            "{name}: no statement for a failure"
+        );
+        // The builder fixes the change and the step passes with one signed statement.
+        match *name {
+            "new-finding" => write_head(&r, "good\n"),
+            _ => {
+                std::fs::create_dir_all(r.repo.join("stories")).unwrap();
+                std::fs::write(r.repo.join("stories/product.txt.story"), "story\n").unwrap();
+                r.commit_all();
+            }
+        }
+        let fixed = r.call(&["done"]);
+        assert_ne!(fixed["step"], "static-checks", "{name}: {fixed}");
+        let statements = measure_statements(&r, &id);
+        assert_eq!(statements.len(), 1, "{name}: {fixed}");
+        assert_eq!(statements[0]["predicate"]["result"], "pass", "{name}");
+        // The practice keeps the `minimal` path, so no review changes the tree after the check.
+        // The closing `measure` step finds the passing statement of the tree and signs no second one.
+        let mut at = fixed;
+        for _ in 0..8 {
+            if at["step"] == "measure" {
+                break;
+            }
+            assert_eq!(at["ok"], true, "{name}: {at}");
+            at = r.call(&["done"]);
+        }
+        assert_eq!(at["step"], "measure", "{name}: {at}");
+        if *name == "new-finding" {
+            // A change after the static check breaks it again. The closing step measures the
+            // new tree, sends the run back to `static-checks` for the builder and asks nobody.
+            write_head(&r, "bad\n");
+            let back = r.call(&["done"]);
+            assert_eq!(back["ok"], false, "{name}: {back}");
+            assert_eq!(back["refusal"]["code"], "static-checks", "{name}: {back}");
+            assert!(
+                back.to_string().contains("nothing proves docs/product.txt"),
+                "{name}: {back}"
+            );
+            assert!(
+                !back.to_string().contains("measure-sample"),
+                "{name}: no question: {back}"
+            );
+            assert_eq!(measure_statements(&r, &id).len(), 1, "{name}: {back}");
+            assert_eq!(r.call(&["status"])["step"], "static-checks", "{name}");
+            write_head(&r, "good again\n");
+            let fixed = r.call(&["done"]);
+            assert_eq!(fixed["ok"], true, "{name}: {fixed}");
+            assert_eq!(fixed["step"], "measure", "{name}: {fixed}");
+            assert_eq!(measure_statements(&r, &id).len(), 2, "{name}: {fixed}");
+            let closed = r.call(&["done"]);
+            assert_eq!(closed["ok"], true, "{name}: {closed}");
+            assert_eq!(measure_statements(&r, &id).len(), 2, "{name}: {closed}");
+            continue;
+        }
+        let closed = r.call(&["done"]);
+        assert_eq!(closed["ok"], true, "{name}: {closed}");
+        assert_eq!(measure_statements(&r, &id).len(), 1, "{name}: {closed}");
+    }
+}
+
+#[test]
+fn a_report_only_practice_never_refuses_or_asks_and_its_statement_says_so() {
+    if signing_fixture::isolated(
+        "signals::a_report_only_practice_never_refuses_or_asks_and_its_statement_says_so",
+    ) {
+        return;
+    }
+    // (name, `at`, base product, head product, script, the result of every statement)
+    let rows: &[(&str, &str, &str, &str, &str, &str)] = &[
+        (
+            "pass",
+            "after-review",
+            "bad\n",
+            "good\n",
+            MEASURE_SCRIPT,
+            "pass",
+        ),
+        (
+            "fail",
+            "after-review",
+            "good\n",
+            "bad\n",
+            MEASURE_SCRIPT,
+            "fail",
+        ),
+        (
+            "inconclusive",
+            "after-review",
+            "bad\n",
+            "good\n",
+            "echo broken >&2; exit 7\n",
+            "not-run",
+        ),
+        (
+            "fail at static-checks",
+            "static-checks",
+            "good\n",
+            "bad\n",
+            MEASURE_SCRIPT,
+            "fail",
+        ),
+    ];
+    for (name, at, base_product, head_product, script, result) in rows {
+        let at_start = json!({"verdicts": [
+            {"signal": "behavior-change", "verdict": "none", "reason": "docs"},
+            {"signal": "unclear-request", "verdict": "none", "reason": "clear"}
+        ]});
+        let at_done = json!({"verdicts": [
+            {"signal": "behavior-change", "verdict": "none", "reason": "docs"}
+        ]});
+        let mut r = Run::with_judge(&format!("signals-report-{name}"), at_start.clone());
+        r.judge = std::cell::RefCell::new(HarnessJudge::answering([at_start, at_done]));
+        r.table = "builtin";
+        commit_measure_pack(&r, script, base_product);
+        let pack = r.repo.join("tools/sample-pack/pack.json");
+        let text = std::fs::read_to_string(&pack).unwrap().replace(
+            r#""timeoutSeconds": 60"#,
+            &format!(r#""timeoutSeconds": 60, "mode": "report", "at": "{at}""#),
+        );
+        std::fs::write(&pack, text).unwrap();
+        r.commit_all();
+        let (id, mut done) = start_measure_run(&r);
+        for _ in 0..24 {
+            match done["step"].as_str() {
+                Some("plan-approval") => support::signing::approve_signal_plan(&r.repo, &id),
+                Some("build" | "minimal") => write_head(&r, head_product),
+                Some("review") => {
+                    for path in done["mayWrite"].as_array().into_iter().flatten() {
+                        let path = path.as_str().unwrap();
+                        if path.contains("review-r") {
+                            std::fs::write(r.repo.join(path), r#"{"findings":[],"complete":true}"#)
+                                .unwrap();
+                        }
+                    }
+                    r.commit_all();
+                }
+                _ => {}
+            }
+            assert_eq!(done["ok"], true, "{name}: {done}");
+            assert!(
+                !done["questions"].to_string().contains("\"measure-"),
+                "{name}: {done}"
+            );
+            if done["step"].is_null() {
+                break;
+            }
+            done = r.call(&["done"]);
+        }
+        assert!(
+            done["step"].is_null(),
+            "{name}: the run did not finish: {done}"
+        );
+        let statements = measure_statements(&r, &id);
+        assert!(!statements.is_empty(), "{name}");
+        for statement in &statements {
+            assert_eq!(statement["predicate"]["result"], *result, "{name}");
+            let entry: adlc_evidence::EvidenceRef =
+                serde_json::from_value(statement["predicate"]["evidence"][0].clone()).unwrap();
+            let record = adlc_evidence::read_evidence(&r.repo, &id, &entry)
+                .unwrap()
+                .unwrap();
+            let record: Value = serde_json::from_slice(&record).unwrap();
+            assert_eq!(record["mode"], "report", "{name}: {record}");
+        }
+    }
+}
+
+#[test]
+fn a_judgment_of_a_practice_that_measures_after_review_is_settled_before_the_reviewers() {
+    if signing_fixture::isolated(
+        "signals::a_judgment_of_a_practice_that_measures_after_review_is_settled_before_the_reviewers",
+    ) {
+        return;
+    }
+    let reply = json!({"targets": [
+        {"target": "docs/product.txt", "verdict": "keep"},
+        {"target": "docs/stub.txt", "verdict": "drop", "reason": "A stub that needs no proof."}
+    ]})
+    .to_string();
+    let at_start = json!({"verdicts": [
+        {"signal": "behavior-change", "verdict": "none", "reason": "docs"},
+        {"signal": "unclear-request", "verdict": "none", "reason": "clear"}
+    ]});
+    let at_done = json!({"verdicts": [
+        {"signal": "behavior-change", "verdict": "none", "reason": "docs"}
+    ]});
+    let mut r = Run::with_judge("signals-judgment-early", at_start.clone());
+    r.judge = std::cell::RefCell::new(HarnessJudge::answering([at_start, at_done]));
+    r.judge.borrow_mut().push_target_reply(Some(reply));
+    r.table = "builtin";
+    commit_static_pack(
+        &r,
+        r#"grep -q good "$t""#,
+        "x\n",
+        r#"{"head": {"minPassRate": 100}}"#,
+        "none",
+    );
+    let pack = r.repo.join("tools/sample-pack");
+    let manifest = std::fs::read_to_string(pack.join("pack.json"))
+        .unwrap()
+        .replace(
+            r#""run": ["{files}"]"#,
+            r#""run": ["{files}"], "judge": "planner#needs-proof""#,
+        )
+        .replace(r#""at": "static-checks""#, r#""at": "after-review""#);
+    std::fs::write(pack.join("pack.json"), manifest).unwrap();
+    std::fs::write(
+        pack.join("planner.md"),
+        "# Sample\n\n## Needs proof\n\nDoes this changed file need the measurement? A stub does not.\n",
+    )
+    .unwrap();
+    r.commit_all();
+    let (id, mut done) = start_measure_run(&r);
+    let dir = r.repo.join(format!(".git/adlc-next/runs/{id}"));
+    let mut at_review = false;
+    for _ in 0..16 {
+        match done["step"].as_str() {
+            Some("plan-approval") => support::signing::approve_signal_plan(&r.repo, &id),
+            Some("build" | "minimal") => {
+                std::fs::write(r.repo.join("docs/stub.txt"), "bad\n").unwrap();
+                write_head(&r, "good\n");
+            }
+            Some("review") => {
+                // The reviewers have not started. The judgment is settled, and the reviewers
+                // read what it drops.
+                at_review = true;
+                assert_eq!(r.judge.borrow().target_packets(), 1, "{done}");
+                let lines = adlc_packs::measure_judgment::dropped_lines(&dir);
+                assert!(
+                    lines
+                        .iter()
+                        .any(|line| line.contains("docs/stub.txt") && line.contains("A stub")),
+                    "{lines:?}"
+                );
+                break;
+            }
+            _ => {}
+        }
+        assert_eq!(done["ok"], true, "{done}");
+        done = r.call(&["done"]);
+    }
+    assert!(at_review, "the run did not reach review: {done}");
+    // The measurement uses the same judgment and asks no second packet.
+    let done = advance_to_measure(&r, &id, done, &|| {});
+    assert_eq!(done["step"], "measure", "{done}");
+    assert_eq!(r.call(&["done"])["ok"], true);
+    assert_eq!(r.judge.borrow().target_packets(), 1, "asked again");
+    assert_eq!(measure_statements(&r, &id).len(), 1);
+}
+
+#[test]
+fn a_cheap_judgment_drops_targets_with_a_reason_and_doubt_keeps_them() {
+    if signing_fixture::isolated(
+        "signals::a_cheap_judgment_drops_targets_with_a_reason_and_doubt_keeps_them",
+    ) {
+        return;
+    }
+    let reply = |verdict: &str, reason: &str| {
+        json!({"targets": [
+            {"target": "docs/product.txt", "verdict": "keep"},
+            {"target": "docs/stub.txt", "verdict": verdict, "reason": reason}
+        ]})
+        .to_string()
+    };
+    // (name, the judge's reply, whether the stub is dropped)
+    let rows: Vec<(&str, Option<String>, bool)> = vec![
+        (
+            "drop",
+            Some(reply("drop", "A stub that needs no proof.")),
+            true,
+        ),
+        ("unsure", Some(reply("unsure", "Cannot tell.")), false),
+        ("drop-without-reason", Some(reply("drop", "")), false),
+        ("no-reply", None, false),
+        ("not-json", Some("Drop the stub.".to_owned()), false),
+    ];
+    for (name, answer, dropped) in rows {
+        let at_start = json!({"verdicts": [
+            {"signal": "behavior-change", "verdict": "none", "reason": "docs"},
+            {"signal": "unclear-request", "verdict": "none", "reason": "clear"}
+        ]});
+        let at_done = json!({"verdicts": [
+            {"signal": "behavior-change", "verdict": "none", "reason": "docs"}
+        ]});
+        let mut r = Run::with_judge(&format!("signals-judgment-{name}"), at_start.clone());
+        r.judge = std::cell::RefCell::new(HarnessJudge::answering([at_start, at_done]));
+        r.judge.borrow_mut().push_target_reply(answer);
+        r.table = "builtin";
+        commit_static_pack(
+            &r,
+            r#"grep -q good "$t""#,
+            "x\n",
+            r#"{"existing": {"maxNewFailed": 0}}"#,
+            "overlay",
+        );
+        // The base has a stub that fails the proof. Only a judgment can leave it out.
+        let pack = r.repo.join("tools/sample-pack");
+        let manifest = std::fs::read_to_string(pack.join("pack.json"))
+            .unwrap()
+            .replace(
+                r#""run": ["{files}"]"#,
+                r#""run": ["{files}"], "judge": "planner#needs-proof""#,
+            )
+            .replace(
+                r#""existing": {"maxNewFailed": 0}"#,
+                r#""head": {"minPassRate": 100}"#.replace('\\', "").as_str(),
+            )
+            .replace(r#""base": "overlay""#, r#""base": "none""#);
+        std::fs::write(pack.join("pack.json"), manifest).unwrap();
+        std::fs::write(
+            pack.join("planner.md"),
+            "# Sample\n\n## Needs proof\n\nDoes this changed file need the measurement? A stub does not.\n",
+        )
+        .unwrap();
+        r.commit_all();
+        let (id, mut done) = start_measure_run(&r);
+        let mut refused = None;
+        for _ in 0..16 {
+            match done["step"].as_str() {
+                Some("plan-approval") => support::signing::approve_signal_plan(&r.repo, &id),
+                Some("build" | "minimal") => {
+                    std::fs::write(r.repo.join("docs/stub.txt"), "bad\n").unwrap();
+                    write_head(&r, "good\n");
+                }
+                _ => {}
+            }
+            if done["ok"] == false && done["refusal"]["code"] == "static-checks" {
+                refused = Some(done.clone());
+                break;
+            }
+            if matches!(done["step"].as_str(), Some("review" | "measure")) {
+                break;
+            }
+            assert_eq!(done["ok"], true, "{name}: {done}");
+            done = r.call(&["done"]);
+        }
+        assert_eq!(r.judge.borrow().target_packets(), 1, "{name}");
+        let packet = r
+            .judge
+            .borrow()
+            .packets
+            .iter()
+            .find(|packet| packet.starts_with("You help decide which changed files"))
+            .cloned()
+            .unwrap();
+        assert!(
+            packet.contains("Does this changed file need the measurement?"),
+            "{name}"
+        );
+        assert!(packet.contains("docs/stub.txt"), "{name}");
+        if !dropped {
+            let text = refused
+                .unwrap_or_else(|| panic!("{name}: no refusal; {done}"))
+                .to_string();
+            assert!(text.contains("docs/stub.txt"), "{name}: {text}");
+            assert_eq!(measure_statements(&r, &id).len(), 0, "{name}");
+            continue;
+        }
+        assert!(refused.is_none(), "{name}: {refused:?}");
+        let statements = measure_statements(&r, &id);
+        assert_eq!(statements.len(), 1, "{name}");
+        let read = |statement: &Value, index: usize| -> Vec<u8> {
+            let entry: adlc_evidence::EvidenceRef =
+                serde_json::from_value(statement["predicate"]["evidence"][index].clone()).unwrap();
+            adlc_evidence::read_evidence(&r.repo, &id, &entry)
+                .unwrap()
+                .unwrap()
+        };
+        let record: Value = serde_json::from_slice(&read(&statements[0], 0)).unwrap();
+        assert_eq!(
+            record["targets"],
+            json!(["docs/product.txt"]),
+            "{name}: {record}"
+        );
+        assert_eq!(
+            record["dropped"][0]["target"], "docs/stub.txt",
+            "{name}: {record}"
+        );
+        assert_eq!(
+            record["dropped"][0]["reason"], "A stub that needs no proof.",
+            "{name}"
+        );
+        assert_eq!(record["dropped"][0]["entry"], 0, "{name}");
+        assert!(
+            record["dropped"][0]["blob"]
+                .as_str()
+                .is_some_and(|b| b.len() >= 40),
+            "{name}"
+        );
+        assert_eq!(record["judgments"][0]["candidates"], 2, "{name}: {record}");
+        assert_eq!(
+            record["judgments"][0]["packet"],
+            adlc_evidence::sha256(packet.as_bytes()),
+            "{name}"
+        );
+        let names: Vec<&str> = statements[0]["predicate"]["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["name"].as_str().unwrap())
+            .collect();
+        assert!(
+            names.contains(&"measure-judge-reply-0"),
+            "{name}: {names:?}"
+        );
+        let at = names
+            .iter()
+            .position(|n| *n == "measure-judge-reply-0")
+            .unwrap();
+        let stored = String::from_utf8(read(&statements[0], at)).unwrap();
+        assert!(
+            stored.contains("A stub that needs no proof."),
+            "{name}: {stored}"
+        );
+        // The reviewers get the drop and its reason as data.
+        let lines = adlc_packs::measure_judgment::dropped_lines(
+            &r.repo.join(format!(".git/adlc-next/runs/{id}")),
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("docs/stub.txt") && line.contains("A stub")),
+            "{name}: {lines:?}"
+        );
+        // The practice keeps the `minimal` path, so no review changes the tree. The closing step
+        // finds the passing statement of the tree: it asks no second packet and signs no second
+        // statement.
+        let mut at = done;
+        for _ in 0..8 {
+            if at["step"] == "measure" {
+                break;
+            }
+            assert_eq!(at["ok"], true, "{name}: {at}");
+            at = r.call(&["done"]);
+        }
+        let closed = r.call(&["done"]);
+        assert_eq!(closed["ok"], true, "{name}: {closed}");
+        assert_eq!(r.judge.borrow().target_packets(), 1, "{name}: asked again");
+        assert_eq!(measure_statements(&r, &id).len(), 1, "{name}");
+    }
+}
+
+/// The measure pack with a `plan` section on its practice. The script needs the targets that the
+/// records give, and it writes one observation for each target of the run, on both sides.
+const PLAN_SCRIPT: &str = r#"test -f evals/proof.txt || { echo "no proof file" >&2; exit 3; }
+grep -qx 'scenario:new' "$ADLC_MEASURE_TARGETS" || { echo "no created target" >&2; exit 4; }
+grep -qx 'batch:core' "$ADLC_MEASURE_TARGETS" || { echo "no reused target" >&2; exit 5; }
+! grep -qx 'scenario:gone' "$ADLC_MEASURE_TARGETS" || { echo "a deleted target" >&2; exit 6; }
+out='{"schema":"adlc.measurement/1","observations":['
+sep=''
+while read -r t; do
+  out="$out$sep{\"target\":\"$t\",\"labels\":{\"k\":\"v\"},\"passed\":1,\"failed\":0,\"skipped\":0,\"errored\":0}"
+  sep=,
+done < "$ADLC_MEASURE_TARGETS"
+printf '%s]}' "$out" > "$ADLC_MEASURE_OUT"
+"#;
+
+fn commit_plan_pack(r: &Run) {
+    commit_measure_pack(r, PLAN_SCRIPT, "bad\n");
+    let pack = r.repo.join("tools/sample-pack/pack.json");
+    let text = std::fs::read_to_string(&pack).unwrap().replace(
+        r#""files": {"paths": ["evals/**"]},"#,
+        r#""files": {"paths": ["evals/**"]},
+              "plan": {"heading": "Evidence", "actions": ["create", "reuse", "update", "delete"]},"#,
+    );
+    std::fs::write(&pack, text).unwrap();
+    r.commit_all();
+}
+
+const EVIDENCE_SECTION: &str = "## Evidence
+| Id | Outcome | Action | Target | File | Expectation or reason |
+|---|---|---|---|---|---|
+| E1 | 1 | create | `scenario:new` | `evals/proof.txt` | Rows export. |
+| E2 | 2 | reuse | `batch:core` | | |
+| E3 | 2 | delete | `scenario:gone` | `evals/old.txt` | Reason: Replaced by E1. |
+";
+
+fn evidence_records() -> String {
+    json!({"schema": "adlc.practices/1", "practices": [{"id": "sample/proof", "records": [
+        {"id": "E1", "outcome": 1, "action": "create", "target": "scenario:new",
+         "path": "evals/proof.txt", "expect": "Rows export."},
+        {"id": "E2", "outcome": 2, "action": "reuse", "target": "batch:core"},
+        {"id": "E3", "outcome": 2, "action": "delete", "target": "scenario:gone",
+         "path": "evals/old.txt", "reason": "Replaced by E1."}
+    ]}]})
+    .to_string()
+}
+
+/// Write the plan of a run on the plan pack: `section` goes after `## Out of scope`, and
+/// `records` is the content of `practices.json`, when given.
+fn write_plan_with(r: &Run, id: &str, section: Option<&str>, records: Option<&str>) {
+    write_plan_with_check(r, id, section, records, "`git rev-parse HEAD`");
+}
+
+/// [`write_plan_with`] with `check` as the body of Check 1.
+fn write_plan_with_check(
+    r: &Run,
+    id: &str,
+    section: Option<&str>,
+    records: Option<&str>,
+    check: &str,
+) {
+    support::planning::write_plan(&r.repo, id);
+    let folder = support::planning::folder(&r.repo, id);
+    let dir = r.repo.join(format!(".adlc/changes/{folder}"));
+    let mut ticket: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("ticket.json")).unwrap()).unwrap();
+    ticket["signals"] = json!([]);
+    std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
+    let mut spec = support::planning::SPEC
+        .replace(
+            "Add a text writer.",
+            "Change `docs/product.txt`. No check: proof file.",
+        )
+        .replace("Check 1: `cargo test`", &format!("Check 1: {check}"))
+        .replace(
+            "Check 2: `EMPTY_INPUT=1 cargo test`",
+            "Check 2: `git log -1`",
+        );
+    if let Some(section) = section {
+        spec = spec.replace(
+            "- Remote storage.\n\n---",
+            &format!("- Remote storage.\n\n{section}\n---"),
+        );
+    }
+    std::fs::write(dir.join("spec.md"), spec).unwrap();
+    match records {
+        Some(text) => std::fs::write(dir.join("practices.json"), text).unwrap(),
+        None => {
+            let _ = std::fs::remove_file(dir.join("practices.json"));
+        }
+    }
+    r.commit_all();
+}
+
+fn plan_run(label: &str) -> Run {
+    let at_start = json!({"verdicts": [
+        {"signal": "behavior-change", "verdict": "none", "reason": "docs"},
+        {"signal": "unclear-request", "verdict": "none", "reason": "clear"}
+    ]});
+    let at_done = json!({"verdicts": [
+        {"signal": "behavior-change", "verdict": "none", "reason": "docs"}
+    ]});
+    let mut r = Run::with_judge(label, at_start.clone());
+    r.judge = std::cell::RefCell::new(HarnessJudge::answering([
+        at_start,
+        at_done.clone(),
+        at_done,
+    ]));
+    r.table = "builtin";
+    commit_plan_pack(&r);
+    r
+}
+
+fn text_of(packet: &Value) -> String {
+    packet.to_string()
+}
+
+#[test]
+fn a_practice_with_a_plan_section_needs_records_and_the_records_reach_the_measurement() {
+    if signing_fixture::isolated(
+        "signals::a_practice_with_a_plan_section_needs_records_and_the_records_reach_the_measurement",
+    ) {
+        return;
+    }
+    // (name, the section, the records, a part of the refusal)
+    let tampered = EVIDENCE_SECTION.replace("Rows export.", "Rows export!");
+    let wrong_heading = EVIDENCE_SECTION.replace("## Evidence", "## Surprise");
+    let hidden_char = evidence_records().replace("Rows export.", "Rows\u{200b}export.");
+    let rows: [(&str, Option<&str>, Option<String>, &str); 6] = [
+        ("no records", None, None, "has no practices.json"),
+        (
+            "no section",
+            None,
+            Some(evidence_records()),
+            "Missing the section `## Evidence`",
+        ),
+        (
+            "a section that differs by one character",
+            Some(&tampered),
+            Some(evidence_records()),
+            "is not the rendering of the records",
+        ),
+        (
+            "a section that no practice declares",
+            Some(&wrong_heading),
+            Some(evidence_records()),
+            "is not the section of any active practice",
+        ),
+        (
+            "a hidden character",
+            Some(EVIDENCE_SECTION),
+            Some(hidden_char),
+            "field `expect`",
+        ),
+        (
+            "a record outside the files",
+            Some(EVIDENCE_SECTION),
+            Some(evidence_records().replace("evals/proof.txt", "src/proof.txt")),
+            "field `path`",
+        ),
+    ];
+    // A step gives up after three refusals, so each row has a run of its own.
+    for (index, (name, section, records, part)) in rows.into_iter().enumerate() {
+        let r = plan_run(&format!("signals-plan-records-{index}"));
+        let p = r.call(&["start", "Edit docs/product.txt"]);
+        assert_eq!(p["step"], "plan", "{name}: {p}");
+        let id = p["run"].as_str().unwrap().to_owned();
+        write_plan_with(&r, &id, section, records.as_deref());
+        let done = r.call(&["done"]);
+        assert_eq!(done["ok"], false, "{name}: {done}");
+        assert!(text_of(&done).contains(part), "{name}: {done}");
+    }
+    let r = plan_run("signals-plan-records");
+    let p = r.call(&["start", "Edit docs/product.txt"]);
+    assert_eq!(p["step"], "plan", "{p}");
+    let id = p["run"].as_str().unwrap().to_owned();
+    let saved = r.saved(&id);
+    assert!(
+        saved["steps"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("plan-approval")),
+        "{saved}"
+    );
+    write_plan_with(&r, &id, Some(EVIDENCE_SECTION), Some(&evidence_records()));
+    let done = r.call(&["done"]);
+    assert_eq!(done["step"], "plan-approval", "{done}");
+    // The request shows the section, and the notices show what raised the practice.
+    let request = text_of(&done);
+    assert!(request.contains("`scenario:new`"), "{done}");
+    assert!(request.contains("Raised by"), "{done}");
+    let at_build = || {
+        std::fs::write(r.repo.join("docs/product.txt"), "good\n").unwrap();
+        std::fs::write(r.repo.join("evals/proof.txt"), "new proof\n").unwrap();
+        std::fs::remove_file(r.repo.join("evals/old.txt")).unwrap();
+        r.commit_all();
+    };
+    let done = advance_to_measure(&r, &id, done, &at_build);
+    assert_eq!(done["step"], "measure", "{done}");
+    let done = r.call(&["done"]);
+    assert_eq!(done["ok"], true, "{done}");
+    let statements = measure_statements(&r, &id);
+    assert_eq!(statements.len(), 1, "{done}");
+    assert_eq!(statements[0]["predicate"]["result"], "pass", "{done}");
+    let records = statements[0]["predicate"]["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == "practice-records/sample/proof")
+        .expect("the statement holds the records that the step used");
+    // The digest is the SHA-256 of the section's table, as the core canonicalises it.
+    let table = EVIDENCE_SECTION.split_once('\n').unwrap().1.trim_end();
+    let digest = sha2::Sha256::digest(table.as_bytes());
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(records["digest"], format!("sha256:{hex}"), "{records}");
+}
+
+#[test]
+fn a_measure_check_names_a_practice_that_the_run_raises_and_measures() {
+    if signing_fixture::isolated(
+        "signals::a_measure_check_names_a_practice_that_the_run_raises_and_measures",
+    ) {
+        return;
+    }
+    // (name, the body of Check 1, a part of the refusal or none when the plan goes on)
+    let rows = [
+        (
+            "a practice that the run raises",
+            "measure: sample/proof",
+            None,
+        ),
+        (
+            "a practice that the run does not raise",
+            "measure: sample/idle",
+            Some("whose signal `repository/sample/idle` this run does not have"),
+        ),
+        (
+            "a practice with no measure section",
+            "measure: sample/bare",
+            Some("which has no `measure` section"),
+        ),
+    ];
+    for (index, (name, check, part)) in rows.into_iter().enumerate() {
+        let r = plan_run(&format!("signals-measure-check-{index}"));
+        let pack = r.repo.join("tools/sample-pack/pack.json");
+        let mut value: Value = serde_json::from_slice(&std::fs::read(&pack).unwrap()).unwrap();
+        let mut idle = value["practices"][0].clone();
+        idle["id"] = json!("idle");
+        idle["when"] = json!({"paths": ["nothing/**"]});
+        idle.as_object_mut().unwrap().remove("plan");
+        idle.as_object_mut().unwrap().remove("files");
+        let bare = json!({"id": "bare", "when": {"paths": ["docs/**"]}});
+        value["practices"]
+            .as_array_mut()
+            .unwrap()
+            .extend([idle, bare]);
+        std::fs::write(&pack, value.to_string()).unwrap();
+        r.commit_all();
+        let p = r.call(&["start", "Edit docs/product.txt"]);
+        assert_eq!(p["step"], "plan", "{name}: {p}");
+        let id = p["run"].as_str().unwrap().to_owned();
+        write_plan_with_check(
+            &r,
+            &id,
+            Some(EVIDENCE_SECTION),
+            Some(&evidence_records()),
+            check,
+        );
+        let done = r.call(&["done"]);
+        match part {
+            Some(part) => {
+                assert_eq!(done["ok"], false, "{name}: {done}");
+                assert!(text_of(&done).contains(part), "{name}: {done}");
+            }
+            None => assert_eq!(done["step"], "plan-approval", "{name}: {done}"),
+        }
+    }
+}
+
+const LATE_SECTION: &str = "## Late evidence
+| Id | Outcome | Action | Target | Expectation or reason |
+|---|---|---|---|---|
+| L1 | 1 | reuse | `batch:late` | |
+";
+
+fn late_records() -> String {
+    json!({"schema": "adlc.practices/1", "practices": [{"id": "sample/late", "records": [
+        {"id": "L1", "outcome": 1, "action": "reuse", "target": "batch:late"}
+    ]}]})
+    .to_string()
+}
+
+#[test]
+fn a_practice_that_the_build_raises_reopens_the_plan_approval_for_its_records() {
+    if signing_fixture::isolated(
+        "signals::a_practice_that_the_build_raises_reopens_the_plan_approval_for_its_records",
+    ) {
+        return;
+    }
+    let at_start = json!({"verdicts": [
+        {"signal": "behavior-change", "verdict": "none", "reason": "docs"},
+        {"signal": "unclear-request", "verdict": "none", "reason": "clear"}
+    ]});
+    let at_done = json!({"verdicts": [
+        {"signal": "behavior-change", "verdict": "none", "reason": "docs"}
+    ]});
+    let mut r = Run::with_judge("signals-late-practice", at_start.clone());
+    r.judge = std::cell::RefCell::new(HarnessJudge::answering([
+        at_start,
+        at_done.clone(),
+        at_done.clone(),
+        at_done,
+    ]));
+    r.table = "builtin";
+    commit_measure_pack(&r, MEASURE_SCRIPT, "bad\n");
+    let pack = r.repo.join("tools/sample-pack/pack.json");
+    let text = std::fs::read_to_string(&pack).unwrap().replace(
+        r#""practices": [{"#,
+        r#""practices": [{"id": "late", "when": {"paths": ["docs/late.txt"]},
+              "plan": {"heading": "Late evidence", "actions": ["reuse", "create"]}}, {"#,
+    );
+    std::fs::write(&pack, text).unwrap();
+    r.commit_all();
+    let id = run_to_measure_until_build(&r);
+    let at_build = || {
+        std::fs::write(r.repo.join("docs/product.txt"), "good\n").unwrap();
+        std::fs::write(r.repo.join("docs/late.txt"), "late\n").unwrap();
+        std::fs::write(r.repo.join("evals/proof.txt"), "new proof\n").unwrap();
+        std::fs::remove_file(r.repo.join("evals/old.txt")).unwrap();
+        r.commit_all();
+    };
+    at_build();
+    let done = r.call(&["done"]);
+    assert_eq!(done["ok"], true, "{done}");
+    // The build raised a practice with a plan section, and the approved plan has no section
+    // for it: the plan approval opens again, and the schedule keeps what the run still owed.
+    assert_eq!(done["step"], "plan-approval", "{done}");
+    let before = ["plan", "plan-approval", "build"];
+    let steps = r.saved(&id)["steps"].clone();
+    let expected: Vec<&str> = before
+        .iter()
+        .copied()
+        .chain([
+            "plan-approval",
+            "build",
+            "static-checks",
+            "review",
+            "measure",
+        ])
+        .collect();
+    assert_eq!(steps, json!(expected), "{done}");
+    let brief = done["dispatch"]["brief"].as_str().unwrap_or_default();
+    assert!(brief.contains("practices-brief.md"), "{done}");
+    // The planner adds the section and the entry. The owner approves, and the build runs again
+    // with no new commit.
+    let folder = support::planning::folder(&r.repo, &id);
+    let dir = r.repo.join(format!(".adlc/changes/{folder}"));
+    let spec = std::fs::read_to_string(dir.join("spec.md")).unwrap();
+    std::fs::write(
+        dir.join("spec.md"),
+        spec.replace(
+            "- Remote storage.\n\n---",
+            &format!("- Remote storage.\n\n{LATE_SECTION}\n---"),
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.join("practices.json"), late_records()).unwrap();
+    r.commit_all();
+    let done = r.call(&["done"]);
+    assert_eq!(done["step"], "plan-approval", "{done}");
+    let at_none = || {};
+    let done = advance_to_measure(&r, &id, done, &at_none);
+    assert_eq!(done["step"], "measure", "{done}");
+    let done = r.call(&["done"]);
+    assert_eq!(done["ok"], true, "{done}");
+    assert_eq!(
+        measure_statements(&r, &id)[0]["predicate"]["result"],
+        "pass",
+        "{done}"
+    );
+}
+
+/// An inventory command that lists each file under `evals/` as an item. The ids of the
+/// planned files are the targets of the records.
+const INVENTORY_SCRIPT: &str = r#"out='{"schema":"adlc.inventory/1","items":['
+sep=''
+for f in $(find evals -type f | sort); do
+  case "$f" in
+    evals/proof.txt) id=scenario:new ;;
+    evals/old.txt) id=scenario:gone ;;
+    *) id="file:$f" ;;
+  esac
+  d=$(shasum -a 256 "$f" | cut -d' ' -f1)
+  out="$out$sep{\"id\":\"$id\",\"path\":\"$f\",\"digest\":\"sha256:$d\"}"
+  sep=,
+done
+printf '%s]}' "$out" > "$ADLC_INVENTORY_OUT"
+"#;
+
+/// A run on the plan pack whose practice also has a registry folder and an inventory command.
+fn inventory_run(label: &str, script: &str) -> Run {
+    let r = plan_run(label);
+    let pack = r.repo.join("tools/sample-pack/pack.json");
+    let text = std::fs::read_to_string(&pack).unwrap().replace(
+        r#""files": {"paths": ["evals/**"]},"#,
+        r#""files": {"paths": ["evals/**"], "registries": ["evals/batches/**"],
+                       "inventory": ["sh", "tools/inventory.sh"]},"#,
+    );
+    std::fs::write(&pack, text).unwrap();
+    std::fs::write(r.repo.join("tools/inventory.sh"), script).unwrap();
+    r.commit_all();
+    r
+}
+
+/// Plan and approve a run on the plan pack, and stop at its `build` packet.
+fn plan_to_build(r: &Run) -> String {
+    let p = r.call(&["start", "Edit docs/product.txt"]);
+    assert_eq!(p["step"], "plan", "{p}");
+    let id = p["run"].as_str().unwrap().to_owned();
+    write_plan_with(r, &id, Some(EVIDENCE_SECTION), Some(&evidence_records()));
+    let mut done = r.call(&["done"]);
+    for _ in 0..4 {
+        match done["step"].as_str() {
+            Some("build") => return id,
+            Some("plan-approval") => support::signing::approve_signal_plan(&r.repo, &id),
+            _ => {}
+        }
+        done = r.call(&["done"]);
+    }
+    panic!("the run did not reach build: {done}");
+}
+
+/// The planned files of the plan pack: the product change, the new proof file and the deleted one.
+fn planned_build(r: &Run) {
+    std::fs::write(r.repo.join("docs/product.txt"), "good\n").unwrap();
+    std::fs::write(r.repo.join("evals/proof.txt"), "new proof\n").unwrap();
+    std::fs::remove_file(r.repo.join("evals/old.txt")).unwrap();
+    r.commit_all();
+}
+
+#[test]
+fn a_build_that_the_approved_records_do_not_cover_is_refused() {
+    if signing_fixture::isolated(
+        "signals::a_build_that_the_approved_records_do_not_cover_is_refused",
+    ) {
+        return;
+    }
+    // (name, the pack's inventory script, an extra file, a part of the refusal). The run passes
+    // `build` once the first row's extra file is gone.
+    let rows = [
+        (
+            "a proof file that no record names",
+            None,
+            Some(("evals/extra.txt", "extra\n")),
+            "The run added `evals/extra.txt`, and no approved record names it",
+        ),
+        (
+            "a planned file that the run did not write",
+            None,
+            None,
+            "Record `E1` says `create` for `evals/proof.txt`, and the run did not change that file",
+        ),
+        (
+            "an inventory command that fails",
+            Some("exit 7\n"),
+            None,
+            "The inventory command `sh tools/inventory.sh` exited with code 7 on the base side",
+        ),
+        (
+            "a registry change that adds an item no record covers",
+            Some(INVENTORY_SCRIPT),
+            Some(("evals/batches/core.txt", "batch\n")),
+            "The inventory item `file:evals/batches/core.txt` (`evals/batches/core.txt`) was added",
+        ),
+    ];
+    for (index, (name, inventory, extra, part)) in rows.into_iter().enumerate() {
+        let label = format!("signals-reconcile-{index}");
+        let r = match inventory {
+            Some(script) => inventory_run(&label, script),
+            None => plan_run(&label),
+        };
+        let id = plan_to_build(&r);
+        planned_build(&r);
+        if name.starts_with("a planned file") {
+            std::fs::remove_file(r.repo.join("evals/proof.txt")).unwrap();
+            r.commit_all();
+        }
+        if let Some((path, text)) = extra {
+            std::fs::create_dir_all(r.repo.join(path).parent().unwrap()).unwrap();
+            std::fs::write(r.repo.join(path), text).unwrap();
+            r.commit_all();
+        }
+        let done = r.call(&["done"]);
+        assert_eq!(done["ok"], false, "{name}: {done}");
+        assert!(text_of(&done).contains(part), "{name}: {done}");
+        assert_eq!(r.saved(&id)["steps"][2], "build", "{name}");
+        if let Some((path, _)) = extra
+            && !path.contains("batches")
+        {
+            std::fs::remove_file(r.repo.join(path)).unwrap();
+            r.commit_all();
+            let done = r.call(&["done"]);
+            assert_eq!(done["ok"], true, "{name}: {done}");
+            assert_ne!(done["step"], "build", "{name}: {done}");
+        }
+    }
+}
+
+#[test]
+fn a_fix_at_static_checks_is_reconciled_for_a_practice_with_files_and_no_measure() {
+    if signing_fixture::isolated(
+        "signals::a_fix_at_static_checks_is_reconciled_for_a_practice_with_files_and_no_measure",
+    ) {
+        return;
+    }
+    let r = plan_run("signals-reconcile-static");
+    let pack = r.repo.join("tools/sample-pack/pack.json");
+    let mut value: Value = serde_json::from_slice(&std::fs::read(&pack).unwrap()).unwrap();
+    value["practices"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("measure");
+    std::fs::write(&pack, value.to_string()).unwrap();
+    r.commit_all();
+    let id = plan_to_build(&r);
+    planned_build(&r);
+    let mut done = r.call(&["done"]);
+    for _ in 0..6 {
+        if done["step"] == "static-checks" {
+            break;
+        }
+        assert_eq!(done["ok"], true, "{done}");
+        done = r.call(&["done"]);
+    }
+    assert_eq!(done["step"], "static-checks", "{done}");
+    // The fix adds a proof file that no approved record names.
+    std::fs::write(r.repo.join("evals/extra.txt"), "extra\n").unwrap();
+    r.commit_all();
+    let refused = r.call(&["done"]);
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(
+        text_of(&refused)
+            .contains("The run added `evals/extra.txt`, and no approved record names it"),
+        "{refused}"
+    );
+    assert_eq!(r.call(&["status"])["step"], "static-checks", "{id}");
+    std::fs::remove_file(r.repo.join("evals/extra.txt")).unwrap();
+    r.commit_all();
+    let passed = r.call(&["done"]);
+    assert_eq!(passed["ok"], true, "{passed}");
+    assert_ne!(passed["step"], "static-checks", "{passed}");
+}
+
+/// Start a run on the measure pack, write a plan with no practice section, and call `done`
+/// until the run is at `build`. Returns the run id.
+fn run_to_measure_until_build(r: &Run) -> String {
+    let p = r.call(&["start", "Edit docs/product.txt"]);
+    assert_eq!(p["step"], "plan", "{p}");
+    let id = p["run"].as_str().unwrap().to_owned();
+    write_plan_with(r, &id, None, None);
+    let mut done = r.call(&["done"]);
+    for _ in 0..4 {
+        if done["step"] == "build" {
+            return id;
+        }
+        if done["step"] == "plan-approval" {
+            support::signing::approve_signal_plan(&r.repo, &id);
+        }
+        done = r.call(&["done"]);
+    }
+    panic!("the run did not reach build: {done}");
+}
+
+/// A run on the measure pack that has failed its measurement: the product is `bad` at the head
+/// and `good` at the base. Returns the run, its id and the packet with the owner's question.
+fn failed_measurement(label: &str) -> (Run, String, Value) {
+    let at_start = json!({"verdicts": [
+        {"signal": "behavior-change", "verdict": "none", "reason": "docs"},
+        {"signal": "unclear-request", "verdict": "none", "reason": "clear"}
+    ]});
+    let at_done = json!({"verdicts": [
+        {"signal": "behavior-change", "verdict": "none", "reason": "docs"}
+    ]});
+    let mut r = Run::with_judge(label, at_start.clone());
+    r.judge = std::cell::RefCell::new(HarnessJudge::answering([
+        at_start,
+        at_done.clone(),
+        at_done,
+    ]));
+    r.table = "builtin";
+    commit_measure_pack(&r, MEASURE_SCRIPT, "good\n");
+    let id = run_to_measure(&r, "bad\n");
+    let done = r.call(&["done"]);
+    assert_eq!(done["questions"][0]["id"], "measure-sample.proof", "{done}");
+    (r, id, done)
+}
+
+fn run_dir_of(r: &Run, id: &str) -> PathBuf {
+    r.repo.join(".git/adlc-next/runs").join(id)
+}
+
+#[test]
+fn a_failed_measurement_sends_the_run_back_to_build_or_to_the_plan() {
+    if signing_fixture::isolated(
+        "signals::a_failed_measurement_sends_the_run_back_to_build_or_to_the_plan",
+    ) {
+        return;
+    }
+    let before = ["plan", "plan-approval", "build", "static-checks", "review"];
+    let with = |more: &[&str]| -> Value { json!(before.iter().chain(more).collect::<Vec<_>>()) };
+    // (the owner's answer, the open step after it, the schedule after it)
+    let rows: &[(&str, &str, Value)] = &[
+        (
+            "revise implementation",
+            "build",
+            with(&["build", "static-checks", "review", "measure"]),
+        ),
+        (
+            "revise plan",
+            "plan-approval",
+            with(&[
+                "plan-approval",
+                "build",
+                "static-checks",
+                "review",
+                "measure",
+            ]),
+        ),
+    ];
+    for (owner, open, steps) in rows {
+        let (r, id, _) =
+            failed_measurement(&format!("signals-measure-{}", owner.replace(' ', "-")));
+        let dir = run_dir_of(&r, &id);
+        let answered = r.call(&["answer", "measure-sample.proof", owner]);
+        assert_eq!(answered["ok"], true, "{owner}: {answered}");
+        assert_eq!(answered["step"], *open, "{owner}: {answered}");
+        assert_eq!(r.saved(&id)["steps"], *steps, "{owner}");
+        // The question is answered, and the failed attempt stays in the run folder as data.
+        let marker: Value =
+            serde_json::from_slice(&std::fs::read(dir.join("measure-revise.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            marker["practice"], "measure/sample/proof",
+            "{owner}: {marker}"
+        );
+        assert!(
+            marker["reasons"][0]
+                .as_str()
+                .unwrap()
+                .contains("drop 100 points"),
+            "{owner}: {marker}"
+        );
+        let reasons = std::fs::read_to_string(dir.join("measure.json")).unwrap();
+        assert!(reasons.contains("\"fail\""), "{owner}: {reasons}");
+        if *owner == "revise implementation" {
+            // The packet names the attempt in its own field, and the brief says it is data.
+            assert!(
+                answered["instruction"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("Measurement revision"),
+                "{answered}"
+            );
+            assert_eq!(answered["measurement"]["untrusted"], true, "{answered}");
+            assert_eq!(
+                answered["measurement"]["file"], "measure.json",
+                "{answered}"
+            );
+            assert!(
+                !answered["instruction"]
+                    .as_str()
+                    .unwrap()
+                    .contains("drop 100"),
+                "the reasons stay out of the instruction: {answered}"
+            );
+            // The builder fixes the product. The checks run, then the measurement passes.
+            let fix = || {
+                std::fs::write(r.repo.join("docs/product.txt"), "good\n").unwrap();
+                r.commit_all();
+            };
+            let at_measure = advance_to_measure(&r, &id, answered, &fix);
+            assert_eq!(at_measure["step"], "measure", "{at_measure}");
+            let done = r.call(&["done"]);
+            let statements = measure_statements(&r, &id);
+            let results: Vec<&str> = statements
+                .iter()
+                .map(|st| st["predicate"]["result"].as_str().unwrap())
+                .collect();
+            assert_eq!(results, ["fail", "pass"], "{done}");
+            assert_ne!(done["step"], "measure", "{done}");
+        } else {
+            // The core recorded the owner's `change` of the plan, so the planner is next. The
+            // request names the attempt as data.
+            let changes: Vec<_> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|name| name.starts_with("change-") && name.ends_with(".txt"))
+                .collect();
+            assert_eq!(changes.len(), 1, "{changes:?}");
+            let request = std::fs::read_to_string(dir.join(&changes[0])).unwrap();
+            assert!(request.contains("measure.json"), "{request}");
+            assert!(!request.contains("drop 100"), "{request}");
+            let state: Value =
+                serde_json::from_slice(&std::fs::read(dir.join("state.json")).unwrap()).unwrap();
+            let answers: Vec<&str> = state["answers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| a["question"].as_str().unwrap())
+                .collect();
+            assert!(
+                answers.iter().any(|q| q.starts_with("approval-"))
+                    && answers.iter().any(|q| q.starts_with("change-")),
+                "{answers:?}"
+            );
+            // The planner gets the change as a file. The old approval covers nothing now.
+            assert_eq!(answered["dispatch"]["role"], "planner", "{answered}");
+            assert!(
+                answered["dispatch"]["brief"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&changes[0]),
+                "{answered}"
+            );
+            // The planner changes the plan. The owner approves the changed plan, and the run
+            // builds, checks and measures again.
+            let folder = support::planning::folder(&r.repo, &id);
+            let spec_path = r.repo.join(format!(".adlc/changes/{folder}/spec.md"));
+            let spec = std::fs::read_to_string(&spec_path).unwrap();
+            std::fs::write(
+                &spec_path,
+                spec.replace(
+                    "- Rows export as plain text.",
+                    "- Rows export as plain text.\n- Each row stays on one line.",
+                ),
+            )
+            .unwrap();
+            r.commit_all();
+            let asked = r.call(&["done"]);
+            assert_eq!(asked["step"], "plan-approval", "{asked}");
+            assert_ne!(asked["dispatch"]["role"], "planner", "{asked}");
+            let fix = || {
+                std::fs::write(r.repo.join("docs/product.txt"), "good\n").unwrap();
+                r.commit_all();
+            };
+            let at_measure = advance_to_measure(&r, &id, asked, &fix);
+            assert_eq!(at_measure["step"], "measure", "{at_measure}");
+            let done = r.call(&["done"]);
+            let results: Vec<String> = measure_statements(&r, &id)
+                .iter()
+                .map(|st| st["predicate"]["result"].as_str().unwrap().to_owned())
+                .collect();
+            assert_eq!(results, ["fail", "pass"], "{done}");
+        }
+    }
+}
+
+#[test]
+fn measure_try_runs_the_practice_on_both_sides_and_stores_nothing() {
+    if signing_fixture::isolated(
+        "signals::measure_try_runs_the_practice_on_both_sides_and_stores_nothing",
+    ) {
+        return;
+    }
+    // (name, base product, head product, changed file, exit code, the first line, a part of the text)
+    let rows: &[(&str, &str, &str, &str, i32, &str, &str)] = &[
+        (
+            "pass",
+            "bad\n",
+            "good\n",
+            "docs/product.txt",
+            0,
+            "pass",
+            "base 0/1",
+        ),
+        (
+            "fail",
+            "good\n",
+            "bad\n",
+            "docs/product.txt",
+            1,
+            "fail",
+            "drop 100 points",
+        ),
+        (
+            "nothing to measure",
+            "good\n",
+            "good\n",
+            "notes.txt",
+            0,
+            "pass",
+            "nothing to measure",
+        ),
+    ];
+    for (name, base_product, head_product, changed, code, first, part) in rows {
+        let r = Run::new(&format!("measure-try-{}", name.replace(' ', "-")));
+        commit_measure_pack(&r, MEASURE_SCRIPT, base_product);
+        let base = signing_fixture::git(&r.repo, &["rev-parse", "HEAD"]);
+        std::fs::write(r.repo.join("docs/product.txt"), head_product).unwrap();
+        std::fs::write(r.repo.join("evals/proof.txt"), "new proof\n").unwrap();
+        std::fs::remove_file(r.repo.join("evals/old.txt")).unwrap();
+        std::fs::write(r.repo.join(changed), format!("{name}\n")).unwrap();
+        r.commit_all();
+        let out = support::command()
+            .args(["measure", "try", "--base", &base])
+            .current_dir(&r.repo)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert_eq!(
+            out.status.code(),
+            Some(*code),
+            "{name}: {text} {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(text.lines().nth(1), Some(*first), "{name}: {text}");
+        assert!(text.contains(part), "{name}: {text}");
+        assert!(
+            text.ends_with("This run is not evidence: nothing was signed or stored.\n"),
+            "{name}: {text}"
+        );
+        // No run, no statement and no evidence ref.
+        assert_eq!(
+            signing_fixture::git(&r.repo, &["for-each-ref", "refs/adlc"]),
+            "",
+            "{name}"
+        );
+        assert!(!r.repo.join(".git/adlc-next/runs").exists(), "{name}");
+    }
+    // A checkout with work that is not committed: the measured change, the config and the pack are
+    // the working tree as it is. Nothing is committed, signed or stored.
+    // (name, the limit that the uncommitted pack edit sets, exit code, the first line, a part)
+    let rows: &[(&str, Option<&str>, i32, &str, &str)] = &[
+        ("dirty change", None, 1, "fail", "limit 5"),
+        ("dirty pack", Some("100"), 0, "pass", "base 1/1"),
+    ];
+    for (name, limit, code, first, part) in rows {
+        let r = Run::new(&format!("measure-try-{}", name.replace(' ', "-")));
+        commit_measure_pack(&r, MEASURE_SCRIPT, "good\n");
+        let base = signing_fixture::git(&r.repo, &["rev-parse", "HEAD"]);
+        std::fs::write(r.repo.join("docs/product.txt"), "bad\n").unwrap();
+        std::fs::write(r.repo.join("evals/proof.txt"), "new proof\n").unwrap();
+        std::fs::remove_file(r.repo.join("evals/old.txt")).unwrap();
+        if let Some(limit) = limit {
+            let file = r.repo.join("tools/sample-pack/pack.json");
+            let text = std::fs::read_to_string(&file).unwrap();
+            std::fs::write(
+                &file,
+                text.replace(
+                    "\"maxDropPoints\": 5",
+                    &format!("\"maxDropPoints\": {limit}"),
+                ),
+            )
+            .unwrap();
+        }
+        let status = signing_fixture::git(&r.repo, &["status", "--porcelain"]);
+        let out = support::command()
+            .args(["measure", "try", "--base", &base])
+            .current_dir(&r.repo)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert_eq!(
+            out.status.code(),
+            Some(*code),
+            "{name}: {text} {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(text.lines().nth(1), Some(*first), "{name}: {text}");
+        assert!(text.contains(part), "{name}: {text}");
+        // The checkout is as the owner left it, and nothing is stored.
+        assert_eq!(
+            signing_fixture::git(&r.repo, &["status", "--porcelain"]),
+            status,
+            "{name}"
+        );
+        assert_eq!(
+            signing_fixture::git(&r.repo, &["for-each-ref", "refs/adlc"]),
+            "",
+            "{name}"
+        );
+        assert!(!r.repo.join(".git/adlc-next/runs").exists(), "{name}");
+    }
+    // Without `--base`, the base is the run base of `start`: origin's default branch. `--target`
+    // adds a target that the command must report, so a command that does not is inconclusive.
+    // (name, extra arguments, exit code, the first line, a part of the text)
+    let rows: &[(&str, &[&str], i32, &str, &str)] = &[
+        ("default base", &[], 0, "pass", "base origin/main"),
+        (
+            "extra target",
+            &["--target", "area:b"],
+            3,
+            "inconclusive",
+            "area:b",
+        ),
+    ];
+    for (name, extra, code, first, part) in rows {
+        let r = Run::new(&format!("measure-try-origin-{}", name.replace(' ', "-")));
+        commit_measure_pack(&r, MEASURE_SCRIPT, "bad\n");
+        let remote = r.repo.join(".git/missing-remote.git");
+        signing_fixture::git(
+            &r.repo,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        );
+        signing_fixture::git(&r.repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        std::fs::write(r.repo.join("docs/product.txt"), "good\n").unwrap();
+        std::fs::write(r.repo.join("evals/proof.txt"), "new proof\n").unwrap();
+        std::fs::remove_file(r.repo.join("evals/old.txt")).unwrap();
+        r.commit_all();
+        let out = support::command()
+            .args(["measure", "try"])
+            .args(*extra)
+            .current_dir(&r.repo)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert_eq!(
+            out.status.code(),
+            Some(*code),
+            "{name}: {text} {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(text.lines().nth(1), Some(*first), "{name}: {text}");
+        assert!(
+            text.lines().next().unwrap().starts_with("base "),
+            "{name}: {text}"
+        );
+        assert!(text.contains(part), "{name}: {text}");
+    }
+}
+
 #[test]
 fn a_test_runner_config_change_gets_the_tests_reviewer() {
     if signing_fixture::isolated("signals::a_test_runner_config_change_gets_the_tests_reviewer") {

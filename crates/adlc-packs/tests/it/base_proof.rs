@@ -77,6 +77,7 @@ impl Scenario {
             frozen_base: Some(self.base.clone()),
             built_tree: None,
             retroactive: None,
+            verification: Vec::new(),
         }
     }
     fn change(&self) {

@@ -159,6 +159,41 @@ pub fn tree_in(top: &Path, run_dir: Option<&Path>) -> Result<String> {
     .map_err(|_| "Cannot read review tree. Check git and retry done.".to_string())?;
     Ok(tree.trim().into())
 }
+/// A commit of the working tree as it is now, tracked and untracked files that git does not
+/// ignore, edits that are not committed included. Its parent is `HEAD`, when there is one. A
+/// local command uses it to read a config and a pack, or to name the tree that it measures. The
+/// commit has no ref: git collects it when nothing names it.
+pub fn working_commit(top: &Path) -> Result<String> {
+    let tree = tree(top)?;
+    let mut command = write_command(top)?;
+    command.args([
+        "-c",
+        "commit.gpgsign=false",
+        "commit-tree",
+        &tree,
+        "-m",
+        "Working tree",
+    ]);
+    let head = command_head(top)?;
+    if let Some(head) = &head {
+        command.args(["-p", head]);
+    }
+    let commit = String::from_utf8(output(&mut command)?)
+        .map_err(|_| "Cannot read the working tree commit. Check git and retry.".to_string())?;
+    Ok(commit.trim().to_owned())
+}
+
+fn command_head(top: &Path) -> Result<Option<String>> {
+    let found = command(top)?
+        .args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+        .output()
+        .map_err(|_| "Cannot inspect HEAD. Check git and retry.".to_string())?;
+    Ok(found
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&found.stdout).trim().to_owned()))
+}
+
 /// A bare scratch repository that shares the clone's object store. A diff that runs in it
 /// reads no `.gitattributes` file of the working tree or the index, and no `info/attributes`
 /// file. So an attribute never changes what a reviewer sees.

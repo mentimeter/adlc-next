@@ -253,6 +253,24 @@ pub struct Packet {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub changed_checks: Vec<String>,
+    /// The targets that a practice's cheap judgment left out of its measurement, each with the
+    /// judge's reason (contract §11.2, "A judgment per target"). The text is data. A reviewer
+    /// can raise a finding that a target was dropped wrongly.
+    #[serde(
+        default,
+        rename = "droppedTargets",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub dropped_targets: Vec<String>,
+    /// The findings that a practice's measurement command passed on, each with its practice
+    /// (contract §11.2, "Measurement results and verdict"). The text is data from a command. A
+    /// finding never changed a verdict.
+    #[serde(
+        default,
+        rename = "measurementFindings",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub measurement_findings: Vec<String>,
     /// The advisory note on large source files that the reviewed diff makes longer
     /// (contract §6, "Review: large files that grow"). It never blocks.
     #[serde(
@@ -289,6 +307,10 @@ pub struct Packet {
     /// not in the instructions. The packet data does not hold it.
     #[serde(skip)]
     pub(crate) inactive_packs: BTreeSet<String>,
+    /// The reviewers that the practices of the run base's external packs add. Their guides are
+    /// in the instructions, so the packet data does not hold them.
+    #[serde(skip)]
+    pub(crate) practice_reviewers: Vec<crate::external::PracticeReviewer>,
 }
 
 /// One design change of `review` in a `second-opinion` packet (contract §6, "Review: design
@@ -1046,6 +1068,8 @@ impl Packet {
             unproven_tests: vec![],
             visual_changes: visual_changes(top, run),
             changed_checks: vec![],
+            dropped_targets: vec![],
+            measurement_findings: vec![],
             large_files: crate::large_files::advisory(top, base, from, to),
             spec,
             ticket,
@@ -1057,6 +1081,7 @@ impl Packet {
             owner_decisions: vec![],
             lint,
             inactive_packs,
+            practice_reviewers: crate::external::practice_reviewers(&choice.external),
         })
     }
     pub fn render(&self) -> Result<String> {

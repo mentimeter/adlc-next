@@ -3619,6 +3619,99 @@ fn plan_with_check(label: &str, check: &str) -> Value {
     model.one(Call::send("done"))
 }
 
+/// The practices of the sample pack: `behaviour` measures, `plain` has no `measure` section.
+/// Both apply to the paths under `services/agent/`.
+const PACK_PRACTICES: &str = r#"[
+  {"id":"behaviour","when":{"paths":["services/agent/**"]},
+   "measure":{"command":["sh","measure.sh"],"targets":[{"paths":["services/**"],"run":["area:a"]}],
+     "groupBy":["k"],"thresholds":{"existing":{"maxDropPoints":5}},"timeoutSeconds":60}},
+  {"id":"plain","when":{"paths":["services/agent/**"]}}
+]"#;
+
+/// A plan whose Check 1 is `check`, on a run base that holds an external pack with the practices
+/// `sample/behaviour` and `sample/plain`. The request names `services/agent/run.ts`, which raises
+/// both signals.
+fn plan_with_pack_and_check(label: &str, check: &str) -> Value {
+    plan_with_pack_request_and_check(label, "Export rows as text in services/agent/run.ts", check)
+}
+
+fn plan_with_pack_request_and_check(label: &str, request: &str, check: &str) -> Value {
+    let mut model = Model::asking_first(label);
+    let pack = model.repo.join("tools/sample-pack");
+    std::fs::create_dir_all(&pack).unwrap();
+    std::fs::write(
+        model.repo.join(".adlc/config.json"),
+        r#"{"signing":{"mode":"unsigned"},"test":{"command":"cargo test --offline"},"packs":{"use":["accessibility"],"external":[{"id":"sample","path":"tools/sample-pack"}]}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        pack.join("pack.json"),
+        format!(
+            r#"{{"schema":"adlc.external-pack/2","id":"sample","version":"0.1.0","prose":{{"planner":"planner.md"}},"practices":{PACK_PRACTICES}}}"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(pack.join("planner.md"), "# Sample\n\nPlan with care.\n").unwrap();
+    support::planning::commit(&model.repo, ".adlc/config.json");
+    support::planning::commit(&model.repo, "tools");
+    let reply = model.one(Call::send_with("start", json!({"request": request})));
+    let run = reply["run"].as_str().unwrap().to_owned();
+    valid_files(&mut model, &run);
+    write(
+        &mut model,
+        &run,
+        "spec.md",
+        &SPEC.replace("Check 1: `cargo test`", check).replace(
+            "Check 2: `EMPTY_INPUT=1 cargo test`",
+            "Check 2: `cargo fmt --check`",
+        ),
+    );
+    model.one(Call::send("done"))
+}
+
+#[test]
+fn plan_checks_a_measure_check_against_the_practices_of_the_run_base() {
+    let reply = plan_with_pack_and_check(
+        "planning-measure-known",
+        "Check 1: measure: sample/behaviour",
+    );
+    assert_packet(&reply, "questions", [2, 7]);
+    let raised = "Export rows as text in services/agent/run.ts";
+    // (name, the request, the check, a part of the refusal)
+    for (label, request, check, part) in [
+        (
+            "planning-measure-practice",
+            raised,
+            "Check 1: measure: sample/other",
+            "names the practice `sample/other`, which no active external pack of the run base declares. The run base's packs declare: sample/behaviour, sample/plain.",
+        ),
+        (
+            "planning-measure-pack",
+            raised,
+            "Check 1: measure: nosuch/behaviour",
+            "names the practice `nosuch/behaviour`, which no active external pack of the run base declares.",
+        ),
+        (
+            "planning-measure-without-section",
+            raised,
+            "Check 1: measure: sample/plain",
+            "which has no `measure` section",
+        ),
+    ] {
+        let reply = plan_with_pack_request_and_check(label, request, check);
+        assert_refusal(&reply, "not-ready");
+        let message = reply["refusal"]["message"].as_str().unwrap();
+        assert!(message.contains(part), "{label}: {reply}");
+        assert!(
+            reply["refusal"]["next"]
+                .as_str()
+                .unwrap()
+                .contains("Check 1: measure:"),
+            "{label}: {reply}"
+        );
+    }
+}
+
 #[test]
 fn plan_refuses_a_check_that_repeats_a_scoped_test_command() {
     let reply = plan_with_check("planning-repeated-scoped-test", "cargo test -p x");

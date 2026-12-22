@@ -220,9 +220,8 @@ impl BasePolicy {
                 signing = signing_settings(&org.to_string())?;
                 delegated.push(signing.delegated_signers);
             }
-            // A run reads the floor of humanGates, the storybook stories, the behavior-change
-            // globs and the level floors and limits only from .adlc/config.json; so does the
-            // gate.
+            // A run reads the floor of humanGates, the behavior-change globs and the level
+            // floors and limits only from .adlc/config.json; so does the gate.
             rules = rules.union(
                 RepoRules::from_config_json(Some(&org.to_string()))
                     .map_err(|e| {
@@ -232,12 +231,21 @@ impl BasePolicy {
                         )
                     })?
                     .without_human_gates()
-                    .without_stories()
                     .without_behavior_paths()
                     .without_level_floors()
                     .without_level_limits(),
             );
         }
+        // The proof files of the base pack's practices are verification files, as they are in a
+        // run (contract §5, "Paths that change no behavior"). A pack that cannot be read gives
+        // none, so the proof files stay code.
+        rules.verification.push(
+            adlc_packs::base_packs::base_choice(top, base)
+                .ok()
+                .and_then(Result::ok)
+                .map(|choice| adlc_packs::practice_rules::proof_globs(&choice.external))
+                .unwrap_or_default(),
+        );
         Ok(Self {
             allow_eval: eval,
             allow_express: express,
