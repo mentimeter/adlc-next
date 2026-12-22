@@ -21,6 +21,8 @@ pub const MAX_QUESTIONS: usize = 4;
 pub const MIN_OPTIONS: usize = 2;
 pub const MAX_OPTIONS: usize = 4;
 pub const MAX_HEADER: usize = 12;
+/// The header of a measurement question.
+pub const MEASURE_HEADER: &str = "Measurement";
 /// The header of a handover whose id is longer than [`MAX_HEADER`].
 pub const HANDOVER_HEADER: &str = "Handover";
 /// The header of the plan approval notice. Never `Plan approval`.
@@ -37,12 +39,16 @@ pub fn reported(st: &RunState) -> bool {
 }
 
 /// Whether the prompt asks `q` at the open step `step`, and its hook answers it.
-/// Planner questions qualify at `questions` while away answers are off. Handovers
-/// qualify at any step, except the review handovers, whose decisions need the
-/// owner's confirmation page.
+/// Planner questions qualify at `questions` while away answers are off, and
+/// measurement questions at `measure` and `static-checks` while away answers are off.
+/// Handovers qualify at any step, except the review handovers, whose decisions need
+/// the owner's confirmation page.
 pub fn answerable(q: &Question, step: &str, away_off: &dyn Fn() -> bool) -> bool {
     if crate::answer_choice::is_planner_question(&q.id) {
         return !q.asked_by_agent && step == "questions" && away_off();
+    }
+    if q.id.starts_with(crate::measure_step::QUESTION_PREFIX) {
+        return matches!(step, "measure" | "static-checks") && away_off();
     }
     q.id.strip_prefix(crate::engine::HANDOVER_PREFIX)
         .is_some_and(|step| !step.is_empty() && !crate::second_opinion_step::review_like(step))
@@ -64,6 +70,15 @@ pub fn entry(q: &Question) -> Option<Value> {
         || q.text.trim().is_empty()
     {
         return None;
+    }
+    if q.id.starts_with(crate::measure_step::QUESTION_PREFIX) {
+        // The headline names the practice; the agent posts the tables in chat first.
+        return Some(json!({
+            "question": crate::measure_step::headline(q),
+            "header": MEASURE_HEADER,
+            "options": marked_options(q),
+            "multiSelect": false,
+        }));
     }
     let handover = q.id.starts_with(crate::engine::HANDOVER_PREFIX);
     let header = if q.id.chars().count() <= MAX_HEADER {
@@ -91,20 +106,28 @@ pub fn entry(q: &Question) -> Option<Value> {
     } else {
         first.to_string()
     };
-    let options: Vec<Value> = q
-        .options
-        .iter()
-        .enumerate()
-        .map(|(i, label)| {
-            json!({"label": label, "description": format!("Option {}{QUESTION_MARK}{}", i + 1, q.id)})
-        })
-        .collect();
     Some(json!({
         "question": question,
         "header": header,
-        "options": options,
+        "options": marked_options(q),
         "multiSelect": false,
     }))
+}
+
+/// The options of a handover or a measurement question: each description is the option's
+/// number, its effect when it has one, and the question id.
+fn marked_options(q: &Question) -> Vec<Value> {
+    q.options
+        .iter()
+        .enumerate()
+        .map(|(i, label)| {
+            let effect = q
+                .effects
+                .get(i)
+                .map_or_else(String::new, |effect| format!(": {effect}"));
+            json!({"label": label, "description": format!("Option {}{effect}{QUESTION_MARK}{}", i + 1, q.id)})
+        })
+        .collect()
 }
 
 /// Joins a handover option's number and the question id in its description.
@@ -456,6 +479,14 @@ fn mismatch(st: &RunState, open: &[(&Question, Value)], asked: &Value) -> String
     let core_id = named.len() <= 64
         && (crate::answer_choice::is_planner_question(named)
             || named
+                .strip_prefix(crate::measure_step::QUESTION_PREFIX)
+                .is_some_and(|rest| {
+                    !rest.is_empty()
+                        && rest.bytes().all(|b| {
+                            b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.'
+                        })
+                })
+            || named
                 .strip_prefix(crate::engine::HANDOVER_PREFIX)
                 .is_some_and(|step| {
                     !step.is_empty()
@@ -550,6 +581,23 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(paused["question"], "Paused. Retry or continue?");
+        // A measurement question shows its headline, a short header and each option's effect.
+        let measured = Question {
+            effects: vec!["Back to build.".into(), "Ends here.".into()],
+            ..question(
+                "measure-sample.proof",
+                "Did not pass. Lead.\n\n| a | b |\n\nChange or stop?",
+                &["revise implementation", "stop"],
+            )
+        };
+        let measured = super::entry(&measured).unwrap();
+        assert_eq!(measured["header"], MEASURE_HEADER);
+        assert_eq!(measured["question"], "Did not pass. Lead. Change or stop?");
+        assert_eq!(
+            measured["options"][0]["description"],
+            "Option 1: Back to build. · question measure-sample.proof"
+        );
+        assert!(MEASURE_HEADER.chars().count() <= MAX_HEADER);
     }
 
     #[test]
@@ -585,6 +633,12 @@ mod tests {
             "mutation",
             &on
         ));
+        // A measurement question at the steps that ask it, while away answers are off.
+        let measure = question("measure-sample.proof", "?", &["retry", "stop"]);
+        assert!(answerable(&measure, "measure", &on));
+        assert!(answerable(&measure, "static-checks", &on));
+        assert!(!answerable(&measure, "measure", &|| false));
+        assert!(!answerable(&measure, "build", &on));
     }
 
     #[test]

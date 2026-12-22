@@ -3526,6 +3526,142 @@ fn run_dir_of(r: &Run, id: &str) -> PathBuf {
     r.repo.join(".git/adlc-next/runs").join(id)
 }
 
+/// The forms that carry the owner question of a failed measurement, for each capability of the
+/// adapter: the packet of `next` with the capabilities in the run state and the away setting of
+/// each row.
+fn measurement_surfaces(r: &Run, id: &str, done: &Value) {
+    let question = &done["questions"][0];
+    let text = question["text"].as_str().unwrap();
+    // One plain lead line, then the table, then the ask.
+    assert!(
+        text.starts_with(
+            "The measurement of practice `sample/proof` did not pass. Existing checks dropped on the branch.\n\n| k | Base | Branch | Reason |"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("| `v` | 1/1 | 0/1 | drop 100 points, limit 5 |"),
+        "{text}"
+    );
+    assert!(!text.contains("more reasons"), "{text}");
+    assert_eq!(question["need"], "decision", "{question}");
+    let effects = question["effects"].as_array().unwrap();
+    assert_eq!(effects.len(), 3, "{question}");
+    let headline = "The measurement of practice `sample/proof` did not pass. Existing checks dropped on the branch. Change the implementation, change the plan, or stop the run?";
+    let dir = run_dir_of(r, id);
+    let state_path = dir.join("state.json");
+    let saved = std::fs::read(&state_path).unwrap();
+    let scratch = adlc_conformance::fixture::Scratch::temp("measure-away");
+    let away = scratch.path.join("settings.json");
+    std::fs::write(&away, r#"{"owner":{"away":"5m"}}"#).unwrap();
+    let repo = adlc_core::git::discover(&r.repo).unwrap();
+    let session: Value = serde_json::from_slice(&saved).unwrap();
+    adlc_core::state::record_attended(&repo.common_dir, session["session"].as_str().unwrap(), true)
+        .unwrap();
+    // (name, capabilities, away on, the packet fields that must be present). Eval mode needs
+    // an eval process; the unit tests of the engine cover it.
+    let rows: &[(&str, Value, bool, &[&str])] = &[
+        ("no capability", json!({}), false, &[]),
+        (
+            "form",
+            json!({"questions": true}),
+            false,
+            &["questionPrompt"],
+        ),
+        (
+            "page",
+            json!({"approvalPage": true}),
+            false,
+            &["questionPage"],
+        ),
+        (
+            "native",
+            json!({"nativeQuestion": true}),
+            false,
+            &["nativeQuestion"],
+        ),
+        (
+            "away",
+            json!({"questions": true, "approvalPage": true, "nativeQuestion": true}),
+            true,
+            &[],
+        ),
+    ];
+    for (name, capabilities, away_on, present) in rows {
+        let mut state: Value = serde_json::from_slice(&saved).unwrap();
+        state["capabilities"] = capabilities.clone();
+        std::fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
+        let mut command = support::command();
+        if *away_on {
+            command.env("ADLC_NEXT_SETTINGS", &away);
+        }
+        let out = command
+            .args(["next"])
+            .current_dir(&r.repo)
+            .env("ADLC_NEXT_STEP_TABLE", r.table)
+            .output()
+            .unwrap();
+        let packet: Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|_| panic!("{name}: {}", String::from_utf8_lossy(&out.stderr)));
+        assert_eq!(packet["step"], "measure", "{name}: {packet}");
+        for field in ["questionPrompt", "questionPage", "nativeQuestion"] {
+            assert_eq!(
+                packet.get(field).is_some(),
+                present.contains(&field),
+                "{name}: {field}: {packet}"
+            );
+        }
+        let instruction = packet["instruction"].as_str().unwrap();
+        if let Some(prompt) = packet.get("questionPrompt") {
+            let entry = &prompt["args"]["questions"][0];
+            assert_eq!(prompt["tool"], "question", "{name}");
+            assert_eq!(
+                prompt["questionIds"],
+                json!(["measure-sample.proof"]),
+                "{name}"
+            );
+            assert_eq!(entry["header"], "Measurement", "{name}");
+            assert_eq!(entry["question"], headline, "{name}");
+            assert_eq!(
+                entry["options"][0]["description"],
+                format!("Option 1: {}", effects[0].as_str().unwrap()),
+                "{name}"
+            );
+            assert!(
+                instruction.contains("questionPrompt.questionIds"),
+                "{name}: {instruction}"
+            );
+        }
+        if let Some(page) = packet.get("questionPage") {
+            let ui = page["parameters"]["ui"].as_str().unwrap();
+            assert_eq!(page["parameters"]["title"], "Measurement", "{name}");
+            assert!(
+                ui.contains("Choice(\"measure-sample.proof\""),
+                "{name}: {ui}"
+            );
+            assert!(ui.contains("Button(\"Send answer\""), "{name}: {ui}");
+        }
+        if let Some(native) = packet.get("nativeQuestion") {
+            let entry = &native["args"]["questions"][0];
+            assert_eq!(
+                native["questionIds"],
+                json!(["measure-sample.proof"]),
+                "{name}"
+            );
+            assert_eq!(entry["header"], "Measurement", "{name}");
+            assert_eq!(entry["question"], headline, "{name}");
+            assert!(
+                entry["options"][0]["description"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with(" · question measure-sample.proof"),
+                "{name}: {entry}"
+            );
+        }
+    }
+    std::fs::write(&state_path, &saved).unwrap();
+}
+
 #[test]
 fn a_failed_measurement_sends_the_run_back_to_build_or_to_the_plan() {
     if signing_fixture::isolated(
@@ -3555,9 +3691,10 @@ fn a_failed_measurement_sends_the_run_back_to_build_or_to_the_plan() {
         ),
     ];
     for (owner, open, steps) in rows {
-        let (r, id, _) =
+        let (r, id, done) =
             failed_measurement(&format!("signals-measure-{}", owner.replace(' ', "-")));
         let dir = run_dir_of(&r, &id);
+        measurement_surfaces(&r, &id, &done);
         let answered = r.call(&["answer", "measure-sample.proof", owner]);
         assert_eq!(answered["ok"], true, "{owner}: {answered}");
         assert_eq!(answered["step"], *open, "{owner}: {answered}");

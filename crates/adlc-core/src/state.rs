@@ -39,7 +39,7 @@ pub struct Question {
     pub text: String,
     pub options: Vec<String>,
     /// What each option does for the user, in option order (contract §7.2, "Packet field:
-    /// `questions`"). Only planner questions have them.
+    /// `questions`"). Planner and measurement questions have them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effects: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -278,11 +278,22 @@ pub struct ExistingLimits {
     pub min_decided: Option<u64>,
 }
 
+/// The label sets of an added target that `added.minGainPoints` applies to.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum GainScope {
+    /// Every label set must gain.
+    #[default]
+    All,
+    /// At least one label set must gain. The others must not drop.
+    Any,
+}
+
 /// The limits on added targets.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AddedLimits {
     pub min_pass_rate: Option<u64>,
     pub min_gain_points: Option<u64>,
+    pub gain_scope: GainScope,
 }
 
 /// The paired trials of one measurement.
@@ -420,7 +431,19 @@ impl Rules {
             "existing",
             &["maxDropPoints", "maxNewFailed", "minDecided"],
         )?;
-        let added = section(thresholds, "added", &["minPassRate", "minGainPoints"])?;
+        let added = section(
+            thresholds,
+            "added",
+            &["minPassRate", "minGainPoints", "gainScope"],
+        )?;
+        let gain_scope = match added.and_then(|added| added.get("gainScope")) {
+            None => GainScope::All,
+            Some(value) => match value.as_str() {
+                Some("all") => GainScope::All,
+                Some("any") => GainScope::Any,
+                _ => return Err(rules_error("`added.gainScope` must be `all` or `any`")),
+            },
+        };
         let head = section(thresholds, "head", &["minPassRate"])?;
         let read = |object: Option<&Map<String, Value>>, key, max, what| {
             object
@@ -439,6 +462,7 @@ impl Rules {
             added: AddedLimits {
                 min_pass_rate: read(added, "minPassRate", 100, "added")?,
                 min_gain_points: read(added, "minGainPoints", 100, "added")?,
+                gain_scope,
             },
             head_min_pass_rate: read(head, "minPassRate", 100, "head")?,
             max_skipped_rate: limit(thresholds, "maxSkippedRate", 100, "thresholds")?.unwrap_or(0),
@@ -478,6 +502,11 @@ impl Rules {
         {
             return Err(rules_error(
                 "has `base` set to `none`, so no base side exists to compare. Remove `existing` and `added.minGainPoints`, or set `base` to `overlay`",
+            ));
+        }
+        if self.added.gain_scope == GainScope::Any && self.added.min_gain_points.is_none() {
+            return Err(rules_error(
+                "has `added.gainScope` set to `any` without `added.minGainPoints`. The scope applies to the gain rule only. Add `added.minGainPoints`, or remove `added.gainScope`",
             ));
         }
         if self.existing.min_decided.is_some() && self.existing.max_drop_points.is_none() {
