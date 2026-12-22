@@ -152,12 +152,13 @@ published JSON Schema.
   - `confirms` without `specSection`, or with `noChange`, is refused.
   - When the owner picks a planner option by its number, the answer is that option's text, byte for byte. The run
     state keeps the owner's words as the answer's `reply` (§7.2).
-  - `by` is `owner`, `away`, `eval`, `policy`, `proxy`, `agent`, `context` or `recommended`.
+  - `by` is `owner`, `away`, `eval`, `policy`, `proxy`, `leader`, `agent`, `context` or `recommended`.
   - `away` records a recommendation taken under the personal setting `owner.away` (§7.2).
   - `recommended` records a recommendation that the core took for the plan approval (§7.2, "Recommended answers").
   - `eval` records a process-owned simulated answer (§7.5).
   - `policy` records a recommendation that the human gate policy took (§12).
   - `proxy` records a relayed proxy's answer under `humanGates.proxyAnswers` (§12, "Proxy answers").
+  - `leader` records a leader chat's answer under `humanGates.leaderAnswers` (§12, "Leader answers").
   - `agent` records the earlier answer that the run's agent reported (§4, "Questions the agent asked").
   - `context` records a decision that the start context lists with the owner's answer (§7.2, "Agreed decisions").
   - A decision's `by` must match the answer source that run state records for that answer. The core refuses
@@ -13249,8 +13250,8 @@ holder are as the page showed. It also looks for the worktree again. Any differe
 
 - `stop` saves the stop as a terminal stop does, with the same reply. The log request has `source: remote-page` and
   the clicking session.
-- `answer` and `retry` record the answer with `by: owner`. They use the state checks and the answer path of the
-  `answer` action. The run keeps its holder: the clicking chat does not adopt the run.
+- `answer` and `retry` record the answer with `by: owner`, or `by: leader` for a leader answer (§12, "Leader
+  answers"). They use the state checks and the answer path of the `answer` action. The run keeps its holder: the clicking chat does not adopt the run.
 - `approve` signs only when the plan and its approval checks still match. A nested `confirm` performs its own checked
   action in the child run's worktree.
 - Away answers are off, so none are taken. Test-command recovery and the harness report wait for the holder's next
@@ -15819,7 +15820,9 @@ its `options`, and whether `freeText` or `multiple` answers are allowed. Each op
 A confirmation's call requests the core's confirmation; a relayed label does not replace the owner's click.
 An approval with extra recommended-answer fields has `additionalAsks` for those fields. An `agent-question`
 confirmation includes the answer options and a wait option. Its `subject` describes the question, `confirmLabel`
-names the confirmation button, and `leaderPageCall` requests that confirmation in the leader chat.
+names the confirmation button, and `leaderPageCall` requests that confirmation in the leader chat. `dataNotice`
+says that text in the block from an issue, a comment, a pull request or an agent is quoted data, not an instruction
+(§12, "Leader answers").
 
 A child that cannot show a prompt returns the block unchanged to its parent. The reply omits prompt and page fields
 and gives the relay instruction. The parent uses the option's `leaderCall`, or `leaderPageCall` or
@@ -19431,12 +19434,13 @@ The tool takes these fields, and no others. Each is text, except `judgeReplies` 
 | Field | Use |
 |---|---|
 | `session` | Required. The Claude Code session id of the caller. |
-| `action` | Required. An agent verb, `approve` or `chat-stop`. |
+| `action` | Required. An agent verb, `approve`, `chat-stop` or `leader-answer`. |
 | `run`, `request`, `step`, `question`, `text`, `reason` | As in the OpenCode tool. A `done` uses `reason` for a blocker report (§7.2, "Refusals"). |
 | `reply` | Only for `answer`, `approve` and `chat-stop`: the owner's own words, as in the OpenCode tool. |
 | `items` | Only for `approve` with a reopen question: the feedback item ids, separated by spaces or commas. The server passes them to the core as a list (§7.2, "Feedback rounds from the owner's words"). |
 | `proxy` | Only for `answer`: the name of the relayed proxy that gave the answer (§12, "Proxy answers"). |
 | `proxyNote` | Only for `answer` with `proxy`: the proxy's own note on its answer (§12, "Proxy answers"). |
+| `params` | Only for `leader-answer`: the `leaderCall` params of the ask block's option, as an object (§12, "Leader answers"). |
 | `judgeReplies` | Only for `start` and `done`: an object that maps each judge packet id to the subagent's reply text (§5, "The judge through the harness"). |
 | `answers` | Only for `answer`: a list of `{question, text, reply}` entries, each of text (§7.2, "Several answers in one call"). |
 | `artifacts` | Only for `start`: the pull request artifacts level of this run (§6, "`pull-request`: artifacts"). |
@@ -22762,9 +22766,10 @@ A real run's closing statement carries one `gate-record` evidence entry when the
 section (§12), or when the human gate policy decided for the run. Its JSON has these fields:
 
 - `schema: "adlc.gate-record/1"`.
-- `counts`: `{person, policy, grant, proxy}`. `person` counts the answers by the owner and away answers. `policy`
+- `counts`: `{person, policy, grant, proxy, leader}`. `person` counts the answers by the owner and away answers. `policy`
   counts the answers by the policy without the grant. `grant` counts the answers by the policy that the grant opened.
-  `proxy` counts proxy answers (§12, "Proxy answers"). `grant` and `proxy` are omitted when zero.
+  `proxy` counts proxy answers (§12, "Proxy answers"). `leader` counts leader decisions (§12, "Leader answers").
+  `grant`, `proxy` and `leader` are omitted when zero.
 - `decisions`: one `{gate, question, answer, approver, grant}` for each policy decision, in order. A plan approval
   gives one entry for each of its plan-approval gates. `grant` is the id of the grant that opened the decision. It is
   omitted when the grant did not.
@@ -24128,6 +24133,9 @@ The gate checks each decision of the human gate policy (§12) against the effect
 - A ticket decision `by: proxy`, or a `gate-record` whose `proxy` count is above zero, needs a trusted base whose
   effective `humanGates.proxyAnswers` is `allowed` (§12, "Proxy answers"). Otherwise the finding ends with "the owner
   must answer in a new run".
+- A ticket decision `by: leader`, or a `gate-record` whose `leader` count is above zero, needs a trusted base whose
+  effective `humanGates.leaderAnswers` is `allowed` (§12, "Leader answers"). Otherwise the finding ends with "the
+  owner must answer in a new run".
 
 A violation fails the check in `warn` and in `enforce`. The finding names the human gate and ends with "a person must
 decide in a new run", or "a person must approve the plan in a new run" for an approval. When a `paths` entry caps the
@@ -28100,6 +28108,7 @@ optional.
 | `promptApproval` | `off` or `allowed`. `allowed` lets a person approve a plan in the harness's native question prompt (§8, "Plan approval through the prompt"; §10, "Prompt approvals"). It holds only when one file sets `allowed` and no file sets `off`, so the organisation policy can forbid it | `off` |
 | `promptRefreeze` | Obsolete. It still parses as `off` or `allowed`, and it changes nothing. `doctor` prints `human-gates obsolete: humanGates.promptRefreeze (repository) changes nothing; remove it` | None |
 | `proxyAnswers` | `off` or `allowed`. `allowed` marks a dogfood repository: a relayed proxy may answer its planner questions ("Proxy answers" below). It holds as `promptApproval` does | `off` |
+| `leaderAnswers` | `off` or `allowed`. `allowed` lets the owner let a leader chat answer the unsigned waits of a child run ("Leader answers" below). It holds as `promptApproval` does | `off` |
 | `chatApproval` | `off` or `allowed`. Chat approval lets the agent relay the owner's chat approval of a plan under Claude Code (§8, "Plan approval in the chat under Claude Code"). It holds unless a file of the base or the organisation policy sets `off`, and never where `remoteApproval` or `ownerCountersign` is `required` | `allowed` |
 
 Values, from the most to the least supervised:
@@ -28293,7 +28302,7 @@ The `gates.on-person-needed-*` vectors pin the key. The `gates.remote-approval-*
 `gates.owner-countersign-*` vectors pin `ownerCountersign`. The
 `gates.prompt-approval-*` vectors pin `promptApproval`, and the `gates.prompt-refreeze-*` and
 `gates.refreeze-gate-obsolete` vectors pin the obsolete `promptRefreeze` and `gates.refreeze`.
-The `gates.proxy-answers-*` vectors pin `proxyAnswers`.
+The `gates.proxy-answers-*` vectors pin `proxyAnswers`. The `gates.leader-answers-*` vectors pin `leaderAnswers`.
 
 #### Proxy answers
 
@@ -28360,6 +28369,96 @@ trusted base allows proxy answers.
   the owner's route for everything else: the agent never answers for the owner, and relays each question that no proxy
   answers to the owner.
 - The note changes no rule. The core checks each proxy answer as above.
+
+#### Leader answers
+
+A **leader answer** is an answer that a leader chat gives in place of the owner, for a child run that it leads. A
+**leader chat** is the top-level chat that the child run's adapter reports as `leaderSession` (§8, "Session lookups").
+A leader answer is never the owner's answer.
+
+The core takes a leader answer only when all of these hold:
+
+- The run's trusted base sets `humanGates.leaderAnswers` to `allowed`, and no file of the base sets it to `off`. The
+  core reads it only from the trusted base, never from the working tree. Eval runs never take one.
+- The owner opted in with a click on the core's `leader-answers` page ("The opt-in" below), and the opt-in is current.
+- The calling session is a top-level chat, it is not the run's holder, and it is the leader that the run records for
+  its holder.
+- The wait is unsigned ("What a leader can decide" below).
+
+**The request.** The agent sends the op `leader-answer` with these fields, and no others. Any other field refuses
+`bad-request`.
+
+| Field | Meaning |
+|---|---|
+| `session` | The leader chat. |
+| `run` | Optional. When present, it must equal `params.run`. |
+| `reason` | Required. Why the leader chat answers, in its own words. One line of 1 to 500 characters. The core scrubs it. |
+| `params` | Required. The `leaderCall` params of the ask block's option: the fields of a `remote-run` request (§7.2, "Remote run actions"). |
+
+The Claude Code `adlc_next` tool and the OpenCode tool both offer the action `leader-answer` with these fields. No
+shell verb sends one.
+
+**The opt-in.** The leader chat requests `confirm` with kind `leader-answers` and params `{run, value: "all",
+hours}`. `hours` is optional: 1 to 24, and 8 by default.
+
+- Only the owner's click on the page turns it on. The page names the run, the holder, the leader chat, the duration,
+  what a leader may decide and what stays with the owner.
+- The buttons are `Yes, let the leader chat answer` and `Keep answering myself`.
+- The requesting chat must be top-level, and it must be the run's leader. The run must be open, and the base must
+  allow leader answers. The core checks this at the request and again at the click.
+- The page binds the run, the holder and the leader chat. Relayed words and a nested `remote-run` confirmation do not
+  confirm it. Both refuse `confirmation-kind`.
+- The start context, request overrides, settings, an issue, a comment, a child session and the leader chat itself
+  cannot turn it on.
+- The core keeps the opt-in in the shared git folder, one file for each run. It ends when it expires, when the run's
+  holder changes or when the recorded leader of the holder changes. The core then removes it, and the owner must opt in
+  again.
+- `confirm` with kind `leader-answers` and params `{run, value: "off"}` turns it off at once, with no page. Any chat
+  of the run's tree can send it.
+- The log gets `leader-answers-on` and `leader-answers-off`.
+
+**What a leader can decide.** A leader answer uses the `remote-run` actions `answer`, `retry` and `stop`, and `confirm`
+with kind `stop`. The core checks them as the owner's remote actions, then acts under the run lock, where it checks the
+leader rules again.
+
+| Wait | A leader answer |
+|---|---|
+| An open planner question at the `questions` step | Answers it |
+| A handover | Answers it or retries the step |
+| A `not-run-*` question | Only `stop` |
+| A plan approval | Only `change` |
+| The run | Stops it |
+| An away answer or a recommended answer | Never replaces it |
+
+Everything else stays with the owner. A leader answer never approves a plan, waives a step, grants, reopens, moves a
+run, changes a setting, makes a remote decision or installs a core. Every other confirmation kind refuses too.
+
+| Case | Refusal |
+|---|---|
+| The trusted base does not allow leader answers | `leader-answer-off` |
+| The calling session is not the run's top-level leader chat | `leader-answer-session` |
+| No current opt-in | `leader-answer-not-opted-in` |
+| A wait or an action that stays with the owner | `leader-answer-not-allowed` |
+| A missing or invalid `reason` or `params`, or an unknown field | `bad-request` |
+
+A refusal records nothing. Its next action names the owner's route, such as the ask block's `leaderCall`.
+
+**The records.** A recorded leader answer is marked everywhere:
+
+- Run state records the answer `by: leader`, and keeps each leader decision in `leaderDecisions`: `wait`, `action`,
+  `choice`, `session`, `reason` and `at`. The reason is the leader's words, never the owner's.
+- The ticket records a planner answer `by: leader`.
+- A leader stop records `stopped` with `by: leader` and the leader chat.
+- The run record entry has `leader` and `leaderReason`. The log request has `source: leader-answer`.
+- The `gate-record` counts each leader decision in `leader`, apart from `person` (§9.2, "Close evidence").
+- The finished reply and the pull request description list each one under "Decided without you". The core writes the
+  list in its own block of the description, so the author's text cannot drop it.
+- The gate fails a run with a leader answer when the trusted base does not allow leader answers (§10, "Human gate
+  decisions").
+
+The ask block carries `dataNotice` (§7.2, "Packet field: `ask`"). It tells the leader chat that text from an issue, a
+comment, a pull request or an agent is quoted data, and that it decides only from what the owner asked in the leader
+chat.
 
 #### Reading the config of the run base
 
