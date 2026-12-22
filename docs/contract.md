@@ -31146,9 +31146,10 @@ build can select a fixture step table with `ADLC_NEXT_STEP_TABLE`. A release bui
 | The same `name`, `steps` and `binds` | Accepted |
 | The same `name` and `steps`, and no `binds` | Accepted |
 | The same `name`, other `steps` or `binds`, and the run can move (see below) | Accepted after the move |
+| The same `name`, a changed step that the run used, and the run can go back (see below) | `step-table-went-back` after the move |
 | Missing | `table-unknown` |
 | Unreadable, or not JSON | `state-unreadable` |
-| Another `name`, no `name`, other `steps` or `binds` that cannot move, or an extra field | `table-mismatch` |
+| Another `name`, no `name`, other `steps` or `binds` that cannot move or go back, or an extra field | `table-mismatch` |
 
 #### Moving a run to a newer step table
 
@@ -31179,19 +31180,63 @@ remove steps that the run does not use. It may change what the open step binds.
   or the new one, never a mix. After a crash between the two writes, the next request moves the run again.
 - Anything that the core cannot read or prove refuses with `table-mismatch`. It never guesses a step's meaning.
 
-When the saved table has the binary's `name` and a step up to the open step changed, the refusal message names those
-steps. A changed step is a passed step with another `binds` text or no place in the binary's table, or a step whose
-place up to the open step differs.
+#### Going back to a changed step
 
-- So a binary whose `builtin` steps differ, and that cannot move the run, refuses it. The next action names the
-  binary with the run's original steps, or a stop and an archive of the run.
+A newer binary can change a step that an open run used: what a passed step binds, or the place of a step up to the
+open step. Then the core takes the run back to the first changed step in run order, if it can. The run's commits stay,
+and the owner is asked nothing.
+
+The core takes the run back when all of these are true:
+
+- `step-table.json` has exactly `name`, `steps` and `binds`, and `name` is the binary's step table name.
+- `binds` has one text for each saved step id, and no other entry.
+- `state.json` is readable, and the run is open. A finished or stopped run refuses.
+- The core can read the run's step ids, as for a move.
+- Each step that the run passed or has open is in the saved `steps` and in the binary's step table.
+- `plan-approval` is not the changed step or a step after it, up to the open step. A signed plan approval is the
+  owner's authority, so such a run refuses.
+- For a signal-driven table, `signals.json` has the digest that `state.json` saved, and each step that runs again may
+  occur more than once in a schedule (§5). For other tables, the binary's step table has a step at the changed step's
+  place.
+
+The changed step opens again, and the checks of it and of each later step run again:
+
+- For a signal-driven table, the run's schedule keeps its history. The changed step and each later step of the
+  schedule are queued at the open place, once each, in table order. The first of them is the open step.
+- For other tables, the open step becomes the changed step's place. The step of the binary's table at that place
+  opens.
+- The core clears the records of the steps that run again: their tries, setup refusals, waits, nudges, rounds and
+  plan problems. It clears the open questions, the last counted refusal and the in-flight dispatch of the step that
+  was open. The run waits for the agent. Answers stay.
+
+The core writes the move in this order:
+
+1. It takes the run lock without waiting, then the step-table lock. If the run lock is held, the request refuses
+   `run-busy` and nothing changes. A request that already holds the run lock lends it to this check.
+2. It appends a `step-table-went-back` event to the run log. The event holds `ts`, `from` (the saved table), `to`
+   (the binary's table) and `step` (the step that is open now).
+3. It saves the new schedule, then `state.json`, then the binary's table in `step-table.json`.
+
+- A crash before the last write leaves the old `step-table.json`. The next request then takes the run back to the
+  same step again.
+- If the core cannot write a file, it refuses `table-mismatch` and asks for a writable run folder.
+- After the move, the request refuses `step-table-went-back`. The refusal names the open step, and its next action is
+  `next`. A `next` or `status` request does not refuse: it continues with the run at the open step.
+
+When the saved table has the binary's `name`, a step up to the open step changed, and the run cannot go back, the
+refusal message names those steps. A changed step is a passed step with another `binds` text or no place in the
+binary's table, or a step whose place up to the open step differs.
+
+- So a binary whose `builtin` steps differ, and that cannot move the run or take it back, refuses it. The next action
+  names the binary with the run's original steps, or a stop and an archive of the run.
 - Each `table-mismatch` next action that this check gives ends with the two binaries. It names the build and path of
   the binary in `binary.json`, then the build and path of this binary. A missing path reads `at an unknown path`.
 - `binary.json` is saved run data. A `build` that is not letters, digits and `.-+_`, or a `path` that is not absolute
   or holds a control character or a backtick, counts as missing. When both are missing, the next action says that the
   run does not record the binary.
 - [`step-table.jsonl`](../conformance/vectors/run-state/step-table.jsonl) holds the cases. The `open` field of a case
-  is the run's open step; a case without it has no `state.json`.
+  is the run's open step; a case without it has no `state.json`. The `status` field of a case is the run's status
+  when it is not open. `openAfter`, `stepAfter` and `runStepsAfter` are the run after it went back.
 
 #### Eval runs and stopped runs
 

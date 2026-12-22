@@ -85,41 +85,75 @@ fn run_continues_after_an_upgrade_that_adds_and_changes_later_steps() {
     assert_eq!(status["status"], "finished", "{status}");
 }
 
-#[test]
-fn run_whose_passed_step_changed_meaning_still_refuses() {
-    let (repo, _, dir) = passed_first_step("upgrade-refuses");
-    let binds = current_binds(&dir);
-    let older = json!({
-        "name": "stubs",
-        "steps": ["stub-one", "stub-two"],
-        "binds": {"stub-one": "an older note file", "stub-two": binds["stub-two"]},
-    })
-    .to_string();
-    std::fs::write(dir.join("step-table.json"), &older).unwrap();
-    let state = std::fs::read(dir.join("state.json")).unwrap();
+/// Every ref in the repository and the commit that each names.
+fn refs(repo: &Path) -> String {
+    let out = std::process::Command::new("git")
+        .args(["show-ref", "--head"])
+        .current_dir(repo)
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout).unwrap()
+}
 
-    for op in ["next", "status", "done"] {
+#[test]
+fn run_whose_passed_step_changed_meaning_goes_back_to_it() {
+    // `next` and `status` show the reopened step at once. Another request moves the run and
+    // tells the agent to call `next`.
+    for (op, replied) in [("next", true), ("status", true), ("done", false)] {
+        let (repo, id, dir) = passed_first_step(&format!("upgrade-goes-back-{op}"));
+        let binds = current_binds(&dir);
+        let older = json!({
+            "name": "stubs",
+            "steps": ["stub-one", "stub-two"],
+            "binds": {"stub-one": "an older note file", "stub-two": binds["stub-two"]},
+        });
+        std::fs::write(dir.join("step-table.json"), older.to_string()).unwrap();
+        let commits = refs(&repo);
+
         let (code, reply) = run(&repo, &[op]);
-        assert_eq!(code, 1, "{reply}");
-        assert_eq!(reply["refusal"]["code"], "table-mismatch", "{reply}");
-        assert_eq!(
-            reply["refusal"]["message"],
-            "This run's `stubs` step table differs from the `stubs` step table of this binary. These steps up to the open step changed: `stub-one`.",
-        );
-        assert!(
-            reply["refusal"]["next"]
-                .as_str()
-                .unwrap()
-                .contains("the run's original steps"),
-            "{reply}"
-        );
+        if replied {
+            assert_eq!(code, 0, "{op}: {reply}");
+        } else {
+            assert_eq!(code, 1, "{op}: {reply}");
+            assert_eq!(reply["refusal"]["code"], "step-table-went-back", "{reply}");
+            assert!(
+                reply["refusal"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("went back to step `stub-one`"),
+                "{reply}"
+            );
+        }
+        // The run is bound to the new table, with `stub-one` open, and no owner question.
+        let table: Value =
+            serde_json::from_slice(&std::fs::read(dir.join("step-table.json")).unwrap()).unwrap();
+        assert_eq!(table["binds"], binds, "{op}");
+        let state: Value =
+            serde_json::from_slice(&std::fs::read(dir.join("state.json")).unwrap()).unwrap();
+        assert_eq!(state["open"], 0, "{op}: {state}");
+        assert_eq!(state["waiting_for"], "agent", "{op}: {state}");
+        assert_eq!(state["questions"], json!([]), "{op}: {state}");
+        let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
+        let moves: Vec<Value> = log
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|line| line["event"] == "step-table-went-back")
+            .collect();
+        assert_eq!(moves.len(), 1, "{op}: {log}");
+        assert_eq!(moves[0]["from"], older, "{op}");
+        assert_eq!(moves[0]["step"], "stub-one", "{op}");
+        // The run's commits stay.
+        assert_eq!(refs(&repo), commits, "{op}");
+
+        let (code, next) = run(&repo, &["next"]);
+        assert_eq!(code, 0, "{op}: {next}");
+        assert_eq!(next["step"], "stub-one", "{op}: {next}");
+        for step in ["stub-one", "stub-two", "stub-three"] {
+            note(&repo, &id, step);
+            let (code, done) = run(&repo, &["done", "--step", step]);
+            assert_eq!(code, 0, "{op}: {done}");
+        }
+        let (_, status) = run(&repo, &["status"]);
+        assert_eq!(status["status"], "finished", "{op}: {status}");
     }
-    // A refused move leaves the run's files as they were and logs no move.
-    assert_eq!(
-        std::fs::read_to_string(dir.join("step-table.json")).unwrap(),
-        older
-    );
-    assert_eq!(std::fs::read(dir.join("state.json")).unwrap(), state);
-    let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
-    assert!(!log.contains("step-table-carried"), "{log}");
 }

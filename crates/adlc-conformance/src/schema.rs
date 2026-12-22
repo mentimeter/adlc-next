@@ -1555,6 +1555,8 @@ pub const SPECS: &[Spec] = &[
             opt("boundBy", STEP_TABLE),
             // The run's open step index in state.json. Without it the run has no state.json.
             opt("open", Ty::Count),
+            // The run's status in state.json, when it is not open.
+            opt("status", Ty::OneOf(&["finished", "stopped"])),
             // Remove a step from the table that bound the run.
             opt("without", Ty::NonEmptyStr),
             // Give one saved step a different binding.
@@ -1569,11 +1571,17 @@ pub const SPECS: &[Spec] = &[
                 "expect",
                 Ty::OneOf(&[
                     "accept",
+                    "step-table-went-back",
                     "table-mismatch",
                     "table-unknown",
                     "state-unreadable",
                 ]),
             ),
+            // After `step-table-went-back`: the open step index and its step id in the run.
+            opt("openAfter", Ty::Count),
+            opt("stepAfter", Ty::NonEmptyStr),
+            // After `step-table-went-back` in a signal-driven run: the run's steps.
+            opt("runStepsAfter", Ty::StrList),
             // The exact refusal message.
             opt("message", Ty::NonEmptyStr),
             // The exact next action. `<build>` and `<binary>` stand for the build and the
@@ -1586,6 +1594,16 @@ pub const SPECS: &[Spec] = &[
             }
             if v["expect"] == "accept" && (v.get("message").is_some() || v.get("next").is_some()) {
                 return Err("an acceptance has no message and no next action".into());
+            }
+            let back = v["expect"] == "step-table-went-back";
+            if back != (v.get("openAfter").is_some() && v.get("stepAfter").is_some()) {
+                return Err(
+                    "give openAfter and stepAfter exactly when expect is step-table-went-back"
+                        .into(),
+                );
+            }
+            if !back && v.get("runStepsAfter").is_some() {
+                return Err("runStepsAfter needs expect step-table-went-back".into());
             }
             Ok(())
         },
