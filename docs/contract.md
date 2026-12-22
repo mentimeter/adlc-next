@@ -9464,6 +9464,10 @@ command follows:
 | `(.adlc/config.json staticChecks)` | The repository configuration |
 | `(pack default)` | The pack |
 
+A check whose markers are not at `HEAD` prints `static-check <pack>/<id>: not run: HEAD has no <markers>. Fix:
+configure the tool there, or set staticChecks <pack>/<id> in .adlc/config.json` (§11.1, "Checks that the repository
+configures"). The `pack-tools` line does not look for the program of such a check, and the dry run does not run it.
+
 - Doctor uses the resolution rule in §11.1, with `HEAD` in place of the run base.
 - When the package manager settings changed, the default line says so.
 - Doctor reads the script definition. It never runs the script without `--run-static-checks`.
@@ -27198,6 +27202,34 @@ The pinning tests are `review_fix_reruns_the_checks_on_the_final_head` in
 - Repository `.adlc/config.json` `staticChecks` maps `pack/check-id` to replacement commands. The core refuses
   unknown keys. The run reads this config at the run base (§6, "The run's config").
 - A repository adds checks of its own with `repositoryChecks`. See "Repository checks".
+- A command check may set `configuredBy`. See "Checks that the repository configures".
+
+#### Checks that the repository configures
+
+Some tools are not in every project of a language, and their default rules would refuse code that never used them. A
+command check marks such a tool with `configuredBy`: a nonempty list of markers. The shipped command runs only when one
+marker is at the repository root at the run base.
+
+| Marker field | Meaning |
+| --- | --- |
+| `file` | Required. A file name at the repository root, with no `/`. Without `table`, the file is the marker. |
+| `table` | Optional. A TOML table or INI section, such as `tool.ruff`, as dotted plain names. A subtable, such as `[tool.ruff.lint]`, also counts. An array table (`[[…]]`) does not. |
+| `key` | Optional; needs `table`. The table itself must set this key, with `=` or `:`. A subtable does not count. |
+
+- The core reads the markers at the run base, as it reads `.adlc/config.json` (§6, "The run's config"). So a change
+  cannot turn a check on or off for its own run. A base that the core cannot read counts as configured, and the
+  check runs.
+- A `.adlc/config.json` `staticChecks` override always runs. It is configuration of its own.
+- A check without a marker runs nowhere: not at `test-first`, not beside build's tests, not at `static-checks` and
+  not in mutation. The instruction sentence of "Package scripts" names it: `<pack>/<id> does not run (the run base has
+  no <markers>; set staticChecks <pack>/<id> in .adlc/config.json to run it)`.
+- A lint check cannot set `configuredBy`.
+- The Python pack sets `configuredBy` on all three of its checks: Ruff format, Ruff check and mypy.
+
+The test `python_static_checks_run_only_when_the_run_base_configures_their_tool` in
+[`python_step.rs`](../crates/adlc-packs/tests/support/python_step.rs) pins these rules on the Python workspace.
+`configured_by_names_root_files_tables_and_keys_of_a_command_check` in
+[`manifest.rs`](../crates/adlc-packs/tests/it/manifest.rs) pins the markers that the loader takes.
 
 #### Repository checks
 
@@ -27396,7 +27428,8 @@ The first root lockfile **at the run's base**, in this order, picks the manager:
 | None of these | npm |
 
 On `test-first`, `build` and `static-checks`, the core appends one sentence to the packet's `instruction`. The
-sentence names each selected script, config override or script fallback, with its reason.
+sentence names each selected script, config override or script fallback, with its reason. It also names each check
+that does not run because its tool has no marker at the run base (see "Checks that the repository configures").
 
 - The sentence covers only checks from built-in packs that own a changed file that still exists.
 - When every such check uses its default without a script fallback, the core leaves the instruction unchanged.
@@ -29187,6 +29220,18 @@ refuses these without changing them:
   that the core starts no service, database or container for the tests. `init` and `doctor` install nothing.
 - The test `a_ruby_or_python_manifest_names_a_test_command_only_when_it_shows_the_runner` in
   [`init.rs`](../crates/adlc-core/tests/it/init.rs) pins the Ruby and Python rules.
+- For the Python pack, `init` also looks at the static checks of the pack (§11.1, "Checks that the repository
+  configures"). It reads the markers in the working tree. When `.adlc/config.json` already has `staticChecks`, it
+  prints `static checks: kept` and adds nothing. Otherwise:
+  - For each check without a marker, it prints a `static checks: note:` line that names the files that turn the
+    check on.
+  - When the root lock file names an environment manager, as in the table above, it adds a `staticChecks` entry for
+    each check with a marker: the manager's prefix, such as `uv run --locked`, and the pack's command. It prints
+    `static checks: added (<keys>, through `<prefix>`)` and a note that says what the prefix does.
+  - Without such a lock file, it adds nothing, and a note says that the checks run the tools from PATH.
+
+  The test `a_python_project_gets_the_static_checks_that_its_files_configure` in
+  [`init.rs`](../crates/adlc-core/tests/it/init.rs) pins these rules.
 - When the package `test` script is one plain Vitest or Jest call, the package suggestion is the direct runner
   (`npx vitest run` or `npx jest`). Mutation selects related tests only for a direct runner.
 - `init` also scans the folders below the root that hold a package file (the scan of §11.1, Tool setup). A package

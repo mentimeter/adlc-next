@@ -169,35 +169,97 @@ fn uses_pytest(top: &Path) -> bool {
         || section(&read("tox.ini"), "pytest")
 }
 
+/// The command prefix of the environment manager that the root lock file names, and what it
+/// does beside the command, or `None` when no lock file names one.
+fn python_manager(top: &Path) -> Option<(&'static str, &'static str)> {
+    [
+        (
+            "uv.lock",
+            "uv run --locked",
+            "uv run first syncs the project environment from uv.lock, so it can download and install packages",
+        ),
+        (
+            "poetry.lock",
+            "poetry run",
+            "poetry run uses the environment of the project and installs nothing",
+        ),
+        (
+            "pdm.lock",
+            "pdm run",
+            "pdm run uses the environment of the project",
+        ),
+    ]
+    .into_iter()
+    .find(|(lock, _, _)| top.join(lock).is_file())
+    .map(|(_, prefix, effect)| (prefix, effect))
+}
+
 /// The pytest command for the environment manager that the root lock file names, and what
 /// it does beside the tests.
 fn pytest_command(top: &Path) -> (String, String) {
     let tests = "pytest runs the tests and each conftest.py as they are; the core starts no service, database or container for them";
-    if top.join("uv.lock").is_file() {
-        (
-            "uv run --locked pytest".into(),
-            format!(
-                "uv run first syncs the project environment from uv.lock, so it can download and install packages; {tests}"
-            ),
-        )
-    } else if top.join("poetry.lock").is_file() {
-        (
-            "poetry run pytest".into(),
-            format!("poetry run uses the environment of the project and installs nothing; {tests}"),
-        )
-    } else if top.join("pdm.lock").is_file() {
-        (
-            "pdm run pytest".into(),
-            format!("pdm run uses the environment of the project; {tests}"),
-        )
-    } else {
-        (
+    match python_manager(top) {
+        Some((prefix, effect)) => (format!("{prefix} pytest"), format!("{effect}; {tests}")),
+        None => (
             "python3 -m pytest".into(),
             format!(
                 "it runs the python3 that is first on PATH, so activate the project's virtual environment first or set test.command; {tests}"
             ),
-        )
+        ),
     }
+}
+
+/// The `staticChecks` that init adds for the Python checks that the working tree configures,
+/// and its lines. The checks run through the environment manager of the root lock file. Without
+/// one, the pack's commands run the tools on PATH, and init adds nothing.
+fn python_static_checks(top: &Path) -> (serde_json::Map<String, Value>, Vec<String>) {
+    let mut overrides = serde_json::Map::new();
+    let mut lines = Vec::new();
+    let Some(pack) = adlc_packs::manifest::builtin()
+        .ok()
+        .and_then(|packs| packs.iter().find(|pack| pack.id == "python"))
+    else {
+        return (overrides, lines);
+    };
+    let manager = python_manager(top);
+    let mut on_path = Vec::new();
+    for check in &pack.static_checks {
+        let key = format!("python/{}", check.id);
+        let configured = adlc_packs::static_commands::configured_with(check, |file| {
+            let path = top.join(file);
+            path.is_file().then(|| fs::read(path).unwrap_or_default())
+        });
+        if !configured {
+            lines.push(format!(
+                "static checks: note: {key} does not run until the repository has {}, or staticChecks sets {key}.",
+                adlc_packs::static_commands::describe_markers(check)
+            ));
+        } else if let Some((prefix, _)) = manager {
+            overrides.insert(key, json!(format!("{prefix} {}", check.command)));
+        } else {
+            on_path.push(key);
+        }
+    }
+    if let Some((prefix, effect)) = manager.filter(|_| !overrides.is_empty()) {
+        let keys: Vec<&str> = overrides.keys().map(String::as_str).collect();
+        lines.insert(
+            0,
+            format!(
+                "static checks: added ({}, through `{prefix}`)",
+                keys.join(", ")
+            ),
+        );
+        lines.insert(1, format!("static checks: note: {effect}."));
+    } else if !on_path.is_empty() {
+        lines.insert(
+            0,
+            format!(
+                "static checks: note: the tools of {} run from PATH; activate the project's virtual environment, or set staticChecks in .adlc/config.json.",
+                on_path.join(", ")
+            ),
+        );
+    }
+    (overrides, lines)
 }
 
 /// The test script of a package that `init` can name as a command, or `None`.
@@ -709,6 +771,20 @@ fn initialize(
         lines.push(
             "test: skipped (no test command found; set test.command in .adlc/config.json)".into(),
         );
+    }
+    if detected_pack_ids(&repo.top, Path::is_file)
+        .iter()
+        .any(|id| id == "python")
+    {
+        if object.contains_key("staticChecks") {
+            lines.push("static checks: kept".into());
+        } else {
+            let (overrides, python_lines) = python_static_checks(&repo.top);
+            if !overrides.is_empty() {
+                additions.push(("staticChecks", Value::Object(overrides)));
+            }
+            lines.extend(python_lines);
+        }
     }
     if object.contains_key("signing") {
         lines.push("signing: kept".into());
