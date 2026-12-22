@@ -13,6 +13,7 @@ pub mod learned_lint;
 pub mod manifest;
 mod module_paths;
 pub mod related_cargo;
+mod related_data;
 pub mod related_plan;
 pub mod related_preflight;
 pub mod related_reach;

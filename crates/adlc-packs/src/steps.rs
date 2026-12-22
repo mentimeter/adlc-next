@@ -4985,14 +4985,23 @@ fn package_test_commands(
             &crate::module_paths::package_reaches_outside,
         )
         .map_err(|_| related_tests_needed())?;
-        let tests = covered
+        let tests: Vec<_> = covered
             .into_iter()
             .filter(|path| {
                 ctx.top.join(path).is_file()
                     && (required.contains(path)
                         || crate::test_data::is_test_or_data(packs, data, path))
             })
-            .map(|path| crate::related_plan::PlannedTest { path, name: None });
+            .map(|path| crate::related_plan::PlannedTest { path, name: None })
+            .collect();
+        // No test of this command can reach the files, such as a document that no test reads.
+        // A test file that it covers still needs a command.
+        let Some(command) = command else {
+            if tests.is_empty() {
+                continue;
+            }
+            return Err(related_tests_needed());
+        };
         match commands.iter_mut().find(|kept| kept.command == command) {
             Some(kept) => {
                 for test in tests {
@@ -5004,9 +5013,12 @@ fn package_test_commands(
             None => commands.push(crate::related_plan::PlannedCommand {
                 command,
                 reason: PACKAGE_REASON.into(),
-                tests: tests.collect(),
+                tests,
             }),
         }
+    }
+    if commands.is_empty() {
+        return Err(related_tests_needed());
     }
     Ok(commands)
 }

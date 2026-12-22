@@ -1374,7 +1374,16 @@ fn package_form_runs_the_selected_command_when_the_dependents_are_unclear_or_bui
 /// `build` selects for them, or a part of the reason that the core asks an agent.
 #[test]
 fn build_selects_the_packages_of_rust_changes_or_asks_an_agent() {
-    type Row<'a> = (&'a str, fn(&Path), &'a [&'a str], Result<&'a str, &'a str>);
+    type Row<'a> = (
+        &'a str,
+        fn(&Path),
+        &'a [&'a str],
+        Result<Option<&'a str>, &'a str>,
+    );
+    // The search for readers runs Git in the fixture.
+    fn git_repo(top: &Path) {
+        adlc_conformance::test_env::init_repo(top);
+    }
     fn append(top: &Path, file: &str, text: &str) {
         let path = top.join(file);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1408,7 +1417,7 @@ fn build_selects_the_packages_of_rust_changes_or_asks_an_agent() {
             "a library with no tested dependent",
             |top| roots(top),
             &["crates/core/src/lib.rs", "crates/core/src/deep/mod.rs"],
-            Ok("./cargo test -p core --offline"),
+            Ok(Some("./cargo test -p core --offline")),
         ),
         (
             "a tested dependent",
@@ -1421,7 +1430,7 @@ fn build_selects_the_packages_of_rust_changes_or_asks_an_agent() {
                 .unwrap();
             },
             &["crates/core/src/lib.rs"],
-            Ok("./cargo test -p core -p cli --offline"),
+            Ok(Some("./cargo test -p core -p cli --offline")),
         ),
         (
             "a program of the package keeps every tested package",
@@ -1430,7 +1439,7 @@ fn build_selects_the_packages_of_rust_changes_or_asks_an_agent() {
                 fs::write(top.join("crates/core/src/main.rs"), "fn main() {}\n").unwrap();
             },
             &["crates/core/src/lib.rs"],
-            Ok("./cargo test -p core -p cli -p web --offline"),
+            Ok(Some("./cargo test -p core -p cli -p web --offline")),
         ),
         (
             "an example of the package keeps every tested package",
@@ -1441,7 +1450,7 @@ fn build_selects_the_packages_of_rust_changes_or_asks_an_agent() {
                 fs::write(manifest, format!("{text}\n[[example]]\nname = \"demo\"\n")).unwrap();
             },
             &["crates/core/src/lib.rs"],
-            Ok("./cargo test -p core -p cli -p web --offline"),
+            Ok(Some("./cargo test -p core -p cli -p web --offline")),
         ),
         (
             "a bin table with a comment and spaces keeps every tested package",
@@ -1454,7 +1463,7 @@ fn build_selects_the_packages_of_rust_changes_or_asks_an_agent() {
                 );
             },
             &["crates/core/src/lib.rs"],
-            Ok("./cargo test -p core -p cli -p web --offline"),
+            Ok(Some("./cargo test -p core -p cli -p web --offline")),
         ),
         (
             "an inline bin key before the first table keeps every tested package",
@@ -1465,7 +1474,7 @@ fn build_selects_the_packages_of_rust_changes_or_asks_an_agent() {
                 fs::write(manifest, format!("bin = [{{ name = \"tool\" }}]\n{text}")).unwrap();
             },
             &["crates/core/src/lib.rs"],
-            Ok("./cargo test -p core -p cli -p web --offline"),
+            Ok(Some("./cargo test -p core -p cli -p web --offline")),
         ),
         (
             "a left-out package that includes a file of another package keeps every tested package",
@@ -1478,7 +1487,7 @@ fn build_selects_the_packages_of_rust_changes_or_asks_an_agent() {
                 );
             },
             &["crates/core/src/lib.rs"],
-            Ok("./cargo test -p core -p cli -p web --offline"),
+            Ok(Some("./cargo test -p core -p cli -p web --offline")),
         ),
         (
             "a left-out package with a module path into another package keeps every tested package",
@@ -1491,7 +1500,7 @@ fn build_selects_the_packages_of_rust_changes_or_asks_an_agent() {
                 );
             },
             &["crates/core/src/deep/mod.rs"],
-            Ok("./cargo test -p core -p cli -p web --offline"),
+            Ok(Some("./cargo test -p core -p cli -p web --offline")),
         ),
         (
             "a left-out package with a target path into another package keeps every tested package",
@@ -1504,7 +1513,7 @@ fn build_selects_the_packages_of_rust_changes_or_asks_an_agent() {
                 );
             },
             &["crates/core/src/lib.rs"],
-            Ok("./cargo test -p core -p cli -p web --offline"),
+            Ok(Some("./cargo test -p core -p cli -p web --offline")),
         ),
         (
             "a left-out package with a dependency path and an include of its own stays out",
@@ -1518,7 +1527,7 @@ fn build_selects_the_packages_of_rust_changes_or_asks_an_agent() {
                 append(top, "crates/web/src/lib.rs", "include!(\"inner.rs\");\n");
             },
             &["crates/core/src/lib.rs"],
-            Ok("./cargo test -p core --offline"),
+            Ok(Some("./cargo test -p core --offline")),
         ),
         (
             "a package folder outside the repository keeps every tested package",
@@ -1530,7 +1539,7 @@ fn build_selects_the_packages_of_rust_changes_or_asks_an_agent() {
                 .unwrap()
             },
             &["crates/core/src/lib.rs"],
-            Ok("./cargo test -p core -p cli -p web --offline"),
+            Ok(Some("./cargo test -p core -p cli -p web --offline")),
         ),
         (
             "a related build with other features",
@@ -1554,11 +1563,171 @@ fn build_selects_the_packages_of_rust_changes_or_asks_an_agent() {
             &["crates/core/src/lib.rs"],
             Err("package listings"),
         ),
+        // A file that is no Rust file counts for the package whose folder holds it, and for
+        // the package of each Rust file that may read it by its path.
         (
-            "a file of no pack",
-            |top| roots(top),
+            "a file in a package folder that no Rust file reads",
+            |top| {
+                roots(top);
+                git_repo(top);
+            },
             &["crates/core/src/lib.rs", "crates/core/README.md"],
-            Err("no pack owns the file"),
+            Ok(Some("./cargo test -p core --offline")),
+        ),
+        (
+            "a source file of another pack counts as a file of the package that holds it",
+            |top| {
+                roots(top);
+                git_repo(top);
+            },
+            &["crates/core/assets/hook.mjs"],
+            Ok(Some("./cargo test -p core --offline")),
+        ),
+        (
+            "a document outside every package that no Rust file reads",
+            |top| {
+                roots(top);
+                git_repo(top);
+            },
+            &["crates/core/src/lib.rs", "docs/guide.md"],
+            Ok(Some("./cargo test -p core --offline")),
+        ),
+        (
+            "only a document that no Rust file reads",
+            |top| {
+                roots(top);
+                git_repo(top);
+            },
+            &["docs/guide.md"],
+            Ok(None),
+        ),
+        (
+            "a document that a Rust file of another package reads at run time",
+            |top| {
+                roots(top);
+                append(
+                    top,
+                    "crates/web/src/lib.rs",
+                    "pub fn guide() -> String { std::fs::read_to_string(\"docs/guide.md\").unwrap() }\n",
+                );
+                fs::write(top.join("dependents"), "web v0.1.0 (/w/crates/web) \n").unwrap();
+                git_repo(top);
+            },
+            &["docs/guide.md"],
+            Ok(Some("./cargo test -p web --offline")),
+        ),
+        (
+            "a document that a Rust file outside every package reads keeps every tested package",
+            |top| {
+                roots(top);
+                append(
+                    top,
+                    "tools/guide.rs",
+                    "fn main() { std::fs::read_to_string(\"docs/guide.md\").unwrap(); }\n",
+                );
+                git_repo(top);
+            },
+            &["docs/guide.md"],
+            Ok(Some("./cargo test -p cli -p core -p web --offline")),
+        ),
+        (
+            "a reader that the selected command does not build adds no package",
+            |top| {
+                roots(top);
+                append(
+                    top,
+                    "crates/tool/Cargo.toml",
+                    "[package]\nname = \"tool\"\n",
+                );
+                append(
+                    top,
+                    "crates/tool/src/lib.rs",
+                    "pub fn guide() -> String { std::fs::read_to_string(\"docs/guide.md\").unwrap() }\n",
+                );
+                git_repo(top);
+            },
+            &["crates/core/src/lib.rs", "docs/guide.md"],
+            Ok(Some("./cargo test -p core --offline")),
+        ),
+        (
+            "a reader that the selected command builds but does not test adds its tested dependents",
+            |top| {
+                roots(top);
+                append(
+                    top,
+                    "crates/tool/Cargo.toml",
+                    "[package]\nname = \"tool\"\n",
+                );
+                append(
+                    top,
+                    "crates/tool/src/lib.rs",
+                    "pub fn guide() -> String { std::fs::read_to_string(\"docs/guide.md\").unwrap() }\n",
+                );
+                append(top, "tree-selected", "tool v0.1.0 (/w/crates/tool) \n");
+                fs::write(
+                    top.join("dependents"),
+                    "tool v0.1.0 (/w/crates/tool) \ncli v0.1.0 (/w/crates/cli) \n",
+                )
+                .unwrap();
+                git_repo(top);
+            },
+            &["docs/guide.md"],
+            Ok(Some("./cargo test -p cli --offline")),
+        ),
+        (
+            "a package manifest asks an agent",
+            |top| {
+                roots(top);
+                git_repo(top);
+            },
+            &["crates/core/src/lib.rs", "crates/core/Cargo.toml"],
+            Err("change how the packages build"),
+        ),
+        (
+            "a lock file asks an agent",
+            |top| {
+                roots(top);
+                git_repo(top);
+            },
+            &["crates/core/src/lib.rs", "Cargo.lock"],
+            Err("change how the packages build"),
+        ),
+        (
+            "a toolchain file asks an agent",
+            |top| {
+                roots(top);
+                git_repo(top);
+            },
+            &["crates/core/src/lib.rs", "rust-toolchain.toml"],
+            Err("change how the packages build"),
+        ),
+        (
+            "a file in the .adlc folder asks an agent",
+            |top| {
+                roots(top);
+                git_repo(top);
+            },
+            &["crates/core/src/lib.rs", ".adlc/config.json"],
+            Err(".adlc folder"),
+        ),
+        (
+            "a search for readers that cannot run asks an agent",
+            |top| {
+                roots(top);
+                fs::write(top.join(".git"), "gitdir: missing\n").unwrap();
+            },
+            &["crates/core/src/lib.rs", "docs/guide.md"],
+            Err("every source file"),
+        ),
+        (
+            "a manifest with a package table above a document asks an agent when it names none",
+            |top| {
+                roots(top);
+                append(top, "docs/Cargo.toml", "[package]\nversion = \"0.1.0\"\n");
+                git_repo(top);
+            },
+            &["docs/guide.md"],
+            Err("cannot read the package"),
         ),
     ];
     for (index, (name, setup, files, expected)) in rows.iter().enumerate() {
@@ -1575,7 +1744,7 @@ fn build_selects_the_packages_of_rust_changes_or_asks_an_agent() {
             &crate::module_paths::package_reaches_outside,
         );
         match (expected, &got) {
-            (Ok(command), Ok(got)) => assert_eq!(got, command, "{name}"),
+            (Ok(command), Ok(got)) => assert_eq!(got.as_deref(), *command, "{name}"),
             (Err(part), Err(why)) => assert!(why.contains(part), "{name}: {why}"),
             _ => panic!("{name}: {got:?}"),
         }
@@ -1585,7 +1754,7 @@ fn build_selects_the_packages_of_rust_changes_or_asks_an_agent() {
             "{name}"
         );
         // A selected command passes the check of a later step.
-        if let Ok(command) = &got {
+        if let Ok(Some(command)) = &got {
             assert!(
                 crate::mutation::related::package_subset(
                     top,

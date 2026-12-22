@@ -217,6 +217,10 @@ pub(crate) struct Dependents {
     pub program_paths: Vec<String>,
     /// Lines of the package manifest that show the same.
     pub program_tables: Vec<String>,
+    /// Globs of the files that can change how the packages build, such as the manifest. Empty
+    /// when the pack names none: then the core selects no package command for a change to a
+    /// file that is not a source file of the pack.
+    pub build_files: Vec<String>,
 }
 /// The arguments that run one earlier killing file alone, after the same words as the related form.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -654,12 +658,22 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                             "/mutation/{field}/programPaths: each path is relative to the package folder, with / and no empty, . or .. part."
                         )));
                     }
+                    let build_files = optional("buildFiles")?;
+                    if build_files
+                        .iter()
+                        .any(|glob| glob.starts_with('/') || glob.contains('\\'))
+                    {
+                        return Err(error(format!(
+                            "/mutation/{field}/buildFiles: each glob is relative to the repository root, with /."
+                        )));
+                    }
                     Ok(Dependents {
                         roots,
                         args,
                         each,
                         program_paths,
                         program_tables,
+                        build_files,
                     })
                 })
                 .transpose()?;
