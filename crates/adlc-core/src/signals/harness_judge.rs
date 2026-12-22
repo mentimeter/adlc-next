@@ -395,6 +395,42 @@ pub(crate) fn for_point(
     ))
 }
 
+/// The cheap fallback judge of a long chat at `start`. It exists only when the harness can
+/// choose the model for a dispatch.
+pub(crate) fn for_long_chat_fallback(
+    session: &str,
+    common_dir: &Path,
+    top: &Path,
+    capabilities: &BTreeMap<String, bool>,
+    harness: Option<adlc_models::Harness>,
+    replies: BTreeMap<String, String>,
+) -> Option<HarnessJudge> {
+    if capabilities.get("judgeDispatch") != Some(&true)
+        || capabilities.get("modelPerDispatch") != Some(&true)
+    {
+        return None;
+    }
+    let config = crate::models::load(top).ok()?;
+    let dispatch = move |brief: &str, key: &str, marks: Marks| {
+        let mut dispatch = adlc_models::resolve_strength(
+            &config,
+            &adlc_models::Role::Judge,
+            adlc_models::Strength::Cheap,
+        )
+        .dispatch(brief, harness.as_ref());
+        dispatch["title"] =
+            serde_json::json!(crate::session_title::dispatch_title("plan", key, marks));
+        dispatch
+    };
+    Some(HarnessJudge::new(
+        common_dir,
+        session,
+        "start",
+        replies,
+        Box::new(dispatch),
+    ))
+}
+
 /// Deny a tool call that writes to the judge packet folder, also when no run is open. No agent
 /// writes there: replies reach the core through `start`, never through a file.
 pub(crate) fn guard_denial(

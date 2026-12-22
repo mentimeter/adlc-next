@@ -15730,17 +15730,25 @@ later call. The adapter sends the chat size at `start` in `contextTokens` (§8, 
   the core chooses where the run starts. It never asks the owner.
 - The judge chooses only when the harness can open a fresh session without the owner: `OPENCHAMBER_RUNTIME` is set
   and the adapter reports `judgeDispatch`. The judge (see the [glossary](glossary.md)) answers through the harness
-  (§5, "The judge through the harness"). Its packet holds the chat size, the request and whether the agent passed
-  context.
+  (§5, "The judge through the harness"). Its packet holds that the chat is at or above the threshold, the request
+  and whether the agent passed context. The packet does not hold the exact size, so a reply still matches when the
+  size changes between calls.
 - The reply is one JSON object, `{"verdict": "fresh" | "here", "reason": "..."}`. The parser is in
   [`decision_judge.rs`](../crates/adlc-core/src/decision_judge.rs). Any other reply counts as no answer.
+- When the judge gives no usable answer and the adapter also reports `modelPerDispatch`, the core asks a cheap
+  fallback judge once. The fallback uses the first model of the configured `cheap` strength, not the `judge` role.
+  Its packet has its own id and starts with the same question. A usable fallback verdict takes the place of the
+  judge's verdict. The run log records the fallback with `fallback: true` when the fallback answers `here` and
+  `fallback: false` when neither judge gives a usable answer and the run starts in this chat.
 - A `fresh` verdict refuses `long-chat`, and no run starts. The refusal is for the agent. Its next action tells the
   agent to write a short summary of what the chat agreed and call `start` again with the same request, the summary as
   `context`, and `longChat` set to `fresh-session`. See "The hand-off to a fresh session" below.
 - A `here` verdict, no answer, and a harness without that route start the run in this chat. The run log records a
   `long-chat` event with the outcome `here`, the size and the reason.
 - The choice marks the session in `adlc-next/long-chat/` in the shared git folder, with the verdict. A later `start` in
-  that session does not choose again. When the core cannot write the mark, the run starts here.
+  that session does not choose again. The mark also keeps the size, reason and fallback flag of a `here` choice. If a
+  refused `start` discards its run folder, a later successful `start` records the `long-chat` event from the mark.
+  When the core cannot write the mark, the run starts here.
 - `start` checks the size after the checks for an open run on the branch. A `start` that resumes from an owner answer,
   an eval run, and a size that is absent or not a non-negative integer skip the check. `start` then works as without
   the field.

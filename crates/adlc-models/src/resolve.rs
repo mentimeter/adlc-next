@@ -53,6 +53,22 @@ pub fn resolve(cfg: &ModelsConfig, role: &Role) -> Resolution {
     }
 }
 
+/// Resolve a role at a specific strength, without its configured role override.
+pub fn resolve_strength(cfg: &ModelsConfig, role: &Role, strength: Strength) -> Resolution {
+    let model = cfg.strengths[&strength][0].clone();
+    Resolution {
+        role: role.clone(),
+        family: cfg.family(&model),
+        model,
+        strength: Some(strength),
+        effort: cfg.effort.get(&strength).cloned(),
+        timeout: strength.timeout(),
+        same_family: false,
+        note: None,
+        fallback: crate::config::RoleFallback::Off,
+    }
+}
+
 /// The work roles whose model the owner can set for one run (contract §7.2, "Models for one
 /// run"). Reviewer, verifier, second-opinion, approver and judge models stay with the run base.
 pub const WORK_ROLES: [&str; 3] = ["planner", "builder", "fixer"];
