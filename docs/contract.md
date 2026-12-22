@@ -10850,7 +10850,13 @@ sorted by id.
 ##### Review raises
 
 `stats` also counts how often review raises a `light` run (§5, "Run levels"). The count helps a repository tune its
-level rules (§12, "Repository `signals`").
+level rules (§12, "Repository `signals`"). Each mode reads its own source:
+
+| Mode | Reads | Counts |
+|---|---|---|
+| `stats` | The `review-level` lines in `log.jsonl` of each run folder in this clone | The runs of this clone |
+| `stats --records` | The `reviewLevel` of the newest committed run record of each run (§7.2, "Review level in the record") | The runs of every clone whose records reached the history |
+
 
 - When a check of `review` or `second-opinion` passes in a run whose level was `light`, the core writes a
   `review-level` line to `log.jsonl`: `{ts, event: "review-level", step, from: "light", to, raised}`. `to` is the level
@@ -10858,13 +10864,17 @@ level rules (§12, "Repository `signals`").
   the level") and the level grew.
 - A light run is a run with at least one such line. A raised run is a light run with a line whose `raised` is true. A
   run counts once. A line with another `from`, or without a boolean `raised`, counts as no line.
+- `stats --records` counts the same way from `reviewLevel`. A run whose newest record has no `reviewLevel`, such as a
+  record from an older core, counts as no run.
 - `stats` prints `review raises: <raised> of <light runs> light runs (<percent>%)`, with the percent rounded down.
   Without a light run, it prints `review raises: no light run has passed review`.
 - With at least 20 light runs, `stats` proposes a rule. It proposes `tighter` when review raised at least 1 in 5 of
   them, and `looser` when it raised none. The text names what to change. It changes no config.
-- `--json` adds `reviewRaises`: `{lightRuns, raised, proposal}`. `proposal` is `tighter`, `looser` or `null`.
+- `--json` adds `reviewRaises`: `{lightRuns, raised, proposal}`. `proposal` is `tighter`, `looser` or `null`. The
+  `stats --records` reply has the same key, and its text form has the same lines after the table.
 - The [stats vectors](../conformance/vectors/run-state/stats.jsonl) whose ids start with `stats.review-raises` pin the
-  count and the proposal.
+  count and the proposal from the logs. Those whose ids start with `stats.records-review-raises` pin them from the
+  records.
 
 Refusals exit 1:
 
@@ -10906,11 +10916,13 @@ Each row has these fields:
 | `tokensComplete` | False when an entry has an unknown count |
 | `costUsd`, `costComplete` | The sum of the known costs, and whether every cost is known |
 
-- The reply is `ok`, `by`, `records` (the runs that have a record), `runs` (the runs with `stats`), `rows` and
-  `totals`.
+- The reply is `ok`, `by`, `records` (the runs that have a record), `runs` (the runs with `stats`), `rows`,
+  `totals` and `reviewRaises` (see "Review raises"). `reviewRaises` reads the newest record of each run, with or
+  without `stats`.
 - The text form is a table with the columns `runs`, `rounds`, `wall`, `owner_wait`, `core`, `refused`, `tokens_in`,
-  `tokens_out` and `cost_usd`. A `+` marks a sum that has an unknown part. The last line gives `runs` and `records`.
-  Without a record that holds `stats`, it prints `no record has stats`.
+  `tokens_out` and `cost_usd`. A `+` marks a sum that has an unknown part. The review raises lines come next, and the
+  last line gives `runs` and `records`. Without a record that holds `stats`, it prints `no record has stats` and the
+  review raises lines.
 
 `totals` sums the parts of the sections beside `steps` (§7.2, "Run stats") over the same runs. `--by` does not change
 it. A part that no section holds has `runs: 0`.
@@ -14646,7 +14658,7 @@ words (§7.1):
 #### The run record
 
 The **run record** is `.adlc/changes/<run>/run-record.json`. It holds what a clone without the run folder needs to
-know about a run. Only the core writes it, from run state and the run folder. It has five parts:
+know about a run. Only the core writes it, from run state and the run folder. It has six parts:
 
 | Key | Holds |
 |---|---|
@@ -14655,6 +14667,7 @@ know about a run. Only the core writes it, from run state and the run folder. It
 | `relatedTests` | The related-test plans that the run's checks ran (§11.1, "Related test selection"), and the step-tests records of the later steps that reused a plan (§11.1, "One selection per tree") |
 | `runFiles` | The run files that a record commit folded in |
 | `stats` | The run's measurements, once the run has finished |
+| `reviewLevel` | The level of a `light` run after its review checks, for `stats --records` |
 
 - `questions.json` stays the planner's list of questions until plan approval. The record keeps a copy once a
   record commit folds it (see "Folded run files").
@@ -14663,7 +14676,8 @@ know about a run. Only the core writes it, from run state and the run folder. It
 The record is a JSON object `{"schema":"adlc.run-record/1","run":"<run>","decisions":[…]}`, with `followUps` when
 the run has findings that it does not fix (see "Follow-ups in the record"), `relatedTests` when a check ran a
 related-test plan (see "Related tests in the record"), `runFiles` once a record commit folds run
-files (see "Folded run files"), and `stats` once the run has finished (see "Run stats"). It has one entry for each recorded answer,
+files (see "Folded run files"), `stats` once the run has finished (see "Run stats"), and `reviewLevel` once a review
+check passed while the run was `light` (see "Review level in the record"). It has one entry for each recorded answer,
 in the order the core recorded them. A replaced away answer keeps both entries. A move onto a newer base comes before the first
 answer recorded after it, and so does an owner re-pin of the routes. A stopped run ends with one stop entry. A
 resumption adds the stop that it ended and a `resume` entry, before the first answer recorded after it. Each entry
@@ -14728,6 +14742,20 @@ Related tests in the record:
   `run-record.related-tests-keep-each-check-in-position-order` and `run-record.empty-related-tests-are-omitted` pin
   the order and the absence. `run_record_vectors_pass` in
   [`run_record_vectors.rs`](../crates/adlc-core/tests/it/run_record_vectors.rs) runs them.
+
+Review level in the record:
+
+- When a check of `review` or `second-opinion` passes while the run is `light`, the core keeps
+  `reviewLevel: {from: "light", to, raised}` in run state. It writes it from the same point as the `review-level` log
+  line (§7.1, "Review raises"). `to` is the level after the latest such check.
+- `raised` is true when a review check raised the run, and it stays true. A run that review raised is no longer
+  `light`, so a later check does not change the key.
+- The record holds `reviewLevel` as run state keeps it. The key is absent for a run that was not `light` at a review
+  check. It is an optional key of version 2, as `stats` is. An older reader skips it, and a record without it still
+  parses.
+- `reviewLevel` is not an entry. A run with only `reviewLevel` gets no record.
+- The [run-record vectors](../conformance/vectors/run-state/run-record.jsonl) whose ids start with
+  `run-record.review-level` pin the key and its place.
 
 Folded run files:
 

@@ -1293,6 +1293,7 @@ impl Engine {
                 follow_ups: Vec::new(),
                 related_tests: BTreeMap::new(),
                 stats: None,
+                review_level: None,
                 run_files: Default::default(),
                 team_review_skip: None,
                 rebases: Vec::new(),

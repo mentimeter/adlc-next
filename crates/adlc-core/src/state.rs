@@ -733,6 +733,15 @@ pub struct RunState {
     /// The core takes them once, when the run first finishes (contract 7.2, "Run stats").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stats: Option<Value>,
+    /// The level of a `light` run after its review checks, as the run record keeps it in
+    /// `reviewLevel`: `from`, `to` and whether a review raised it (contract 7.2, "Review
+    /// level in the record"). Absent for a run that was not `light` at a review check.
+    #[serde(
+        default,
+        rename = "reviewLevel",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub review_level: Option<Value>,
     /// The run files that a finish folded into the run record, by file name, as the
     /// record keeps them in `runFiles` (contract 7.2, "Folded run files").
     #[serde(
@@ -2354,6 +2363,7 @@ pub(crate) mod tests {
             follow_ups: Vec::new(),
             related_tests: BTreeMap::new(),
             stats: None,
+            review_level: None,
             team_review_skip: None,
             rebases: Vec::new(),
             base_move: None,
