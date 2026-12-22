@@ -67,7 +67,7 @@ const KEYS: &[Key] = &[
     },
     Key {
         key: "pullRequest.description",
-        values: &["ask", "update", "keep"],
+        values: &["update", "keep"],
         until: Until::PullRequest,
     },
     Key {
@@ -294,9 +294,8 @@ fn effective(repo: &Repo, st: &RunState, key: &str) -> Result<String, Refusal> {
         "pullRequest.issueComment" => bool_text(settings.pull_request_issue_comment),
         "notify.waiting" => bool_text(settings.notify_waiting),
         "pullRequest.description" => match settings.pull_request_description {
-            None => "ask",
             Some(DescriptionChoice::Update) => "update",
-            Some(DescriptionChoice::Keep) => "keep",
+            Some(DescriptionChoice::Keep) | None => "keep",
         }
         .into(),
         "questions.level" => match settings.questions_level {

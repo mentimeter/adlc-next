@@ -414,13 +414,8 @@ fn definitions() -> Vec<Definition> {
             key: "pullRequest.description",
             title: "📄 Existing PR description",
             meaning: "When the branch already has a pull request, what should the run do with its description? The run always adds its own footer block.",
-            default: json!("ask"),
+            default: json!("keep"),
             options: vec![
-                option(
-                    json!("ask"),
-                    "Ask",
-                    "Ask me with the planning questions, in each run that finds one.",
-                ),
                 option(
                     json!("update"),
                     "Update",
@@ -648,7 +643,7 @@ fn invalid(path: &Path, key: &str) -> Refusal {
         "settings-invalid",
         format!("Cannot read settings at {} ({key}).", path.display()),
         format!(
-            "Fix {} as a JSON object; use booleans for pullRequest.hold, pullRequest.draft, pullRequest.issueComment, planReview.team, approval.express and notify.waiting, reuse, new, ask or off for worktree.mode, off, complex, most or every for pullRequest.artifacts and planReview.diagram, ask, update or keep for pullRequest.description, off, 5m, 10m, 30m or 1h for owner.away, high, medium or low for review.autofix, inherit, off or on for mutation.mode, default, close-calls or every-choice for questions.level, and off, strict, standard or autonomous for humanGates.level. Rules take one line of at most 200 characters with no control characters; the session title rule accepts only {{label}}, {{request}}, {{repo}} and {{run}} placeholders. Check {key}, then retry.",
+            "Fix {} as a JSON object; use booleans for pullRequest.hold, pullRequest.draft, pullRequest.issueComment, planReview.team, approval.express and notify.waiting, reuse, new, ask or off for worktree.mode, off, complex, most or every for pullRequest.artifacts and planReview.diagram, update or keep for pullRequest.description, off, 5m, 10m, 30m or 1h for owner.away, high, medium or low for review.autofix, inherit, off or on for mutation.mode, default, close-calls or every-choice for questions.level, and off, strict, standard or autonomous for humanGates.level. Rules take one line of at most 200 characters with no control characters; the session title rule accepts only {{label}}, {{request}}, {{repo}} and {{run}} placeholders. Check {key}, then retry.",
             path.display()
         ),
     )
@@ -983,9 +978,15 @@ impl Settings {
                         selected(&value, definition, path)?
                             .and_then(|value| value.as_str().and_then(ArtifactsLevel::parse))
                     },
-                    pull_request_description: DescriptionChoice::parse(&text(
-                        "pullRequest.description",
-                    )?),
+                    // Unset stays `None`, so an answer that a run already holds still decides.
+                    pull_request_description: {
+                        let definition = definitions
+                            .iter()
+                            .find(|d| d.key == "pullRequest.description")
+                            .expect("known setting");
+                        selected(&value, definition, path)?
+                            .and_then(|value| value.as_str().and_then(DescriptionChoice::parse))
+                    },
                     pull_request_title_rule: text("pullRequest.titleRule")?,
                     pull_request_description_rule: text("pullRequest.descriptionRule")?,
                     commit_subject_rule: text("commit.subjectRule")?,

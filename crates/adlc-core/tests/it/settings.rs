@@ -350,9 +350,9 @@ fn new_personal_settings_round_trip_and_refuse_invalid_values() {
         ),
         (
             "pullRequest.description",
-            json!("ask"),
-            "keep",
             json!("keep"),
+            "update",
+            json!("update"),
             "rewrite",
         ),
         (
