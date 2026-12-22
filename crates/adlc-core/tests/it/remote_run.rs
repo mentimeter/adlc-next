@@ -2108,19 +2108,13 @@ fn a_leader_answer_needs_the_base_the_owners_click_and_the_leader_link() {
 /// change. The approval is signed `Adlc-Actor: leader`, never as a person's, and a base that
 /// requires a signed person refuses it.
 fn leader_approval_cases() {
-<<<<<<< HEAD
     // (label, humanGates, answer, refusal code or None, D1 asked by the agent)
     for (label, gates, answer, code, asked) in [
-=======
-    // (label, humanGates, answer, refusal code or None)
-    for (label, gates, answer, code) in [
->>>>>>> origin/main
         (
             "leader-approve",
             json!({"leaderAnswers":"allowed"}),
             "approve",
             None,
-<<<<<<< HEAD
             false,
         ),
         (
@@ -2129,35 +2123,26 @@ fn leader_approval_cases() {
             "approve",
             None,
             true,
-=======
->>>>>>> origin/main
         ),
         (
             "leader-change",
             json!({"leaderAnswers":"allowed"}),
             "change",
             None,
-<<<<<<< HEAD
             false,
-=======
->>>>>>> origin/main
         ),
         (
             "leader-approve-remote-required",
             json!({"leaderAnswers":"allowed","remoteApproval":"required"}),
             "approve",
             Some("person-remote-required"),
-<<<<<<< HEAD
             false,
-=======
->>>>>>> origin/main
         ),
         (
             "leader-approve-countersign-required",
             json!({"leaderAnswers":"allowed","ownerCountersign":"required"}),
             "approve",
             Some("person-remote-required"),
-<<<<<<< HEAD
             false,
         ),
     ] {
@@ -2167,11 +2152,6 @@ fn leader_approval_cases() {
             asked,
             "{label}"
         );
-=======
-        ),
-    ] {
-        let (mut model, run) = leader_model(label, Some(gates), None);
->>>>>>> origin/main
         let page = opt_in(&mut model, "remote", &run);
         let on = click(&model, "remote", &page, "Yes, let the leader chat answer");
         assert_eq!(on["ok"], true, "{label}: {on}");
@@ -2181,7 +2161,6 @@ fn leader_approval_cases() {
             json!({"run":run,"action":"answer","question":"D1","answer":"CSV"}),
         );
         assert_eq!(d1["ok"], true, "{label}: {d1}");
-<<<<<<< HEAD
         let by = state(&model.repo, &run)["answers"]
             .as_array()
             .unwrap()
@@ -2189,8 +2168,6 @@ fn leader_approval_cases() {
             .find(|answer| answer["question"] == "D1")
             .map(|answer| answer["by"].clone());
         assert_eq!(by, Some(json!("leader")), "{label}");
-=======
->>>>>>> origin/main
         let ticket = model.repo.join(format!(
             ".adlc/changes/{}/ticket.json",
             support::planning::folder(&model.repo, &run)

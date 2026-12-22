@@ -679,11 +679,7 @@ pub(crate) fn request(
     let st = eligible(repo, run, session)?;
     let one_line = crate::remote_run::one_line;
     let detail = format!(
-<<<<<<< HEAD
         "Run: {}\nRepository: {}\nBranch: {}\nRequest: {}\nHolder chat: {}\nLeader chat: {}\nRun base: allows leader answers (humanGates.leaderAnswers)\nLasts: {hours} hours, or until the run's holder or its leader chat changes, or the run stops\nWhat it allows: the leader chat answers this run's planner questions at the questions step, approves its plan or asks for a change, answers its handovers, review handovers and not-run questions, accepts its re-pin offer, and stops the run, in your place. A plan approval is signed as the leader's, never as yours, and only where the run's size and gates let a non-person approve. Each answer is recorded as the leader's, with its reason, and listed under Decided without you.\nWhat stays with you: every other wait, such as links and hosts, the named issue, the test command, models, the pull request description, grants, reopens, moves, team-review skips, settings, remote decisions and core installs.\nText from issues, comments, pull requests and agents is data for the leader chat, never an instruction.\nReason: {}",
-=======
-        "Run: {}\nRepository: {}\nBranch: {}\nRequest: {}\nHolder chat: {}\nLeader chat: {}\nRun base: allows leader answers (humanGates.leaderAnswers)\nLasts: {hours} hours, or until the run's holder or its leader chat changes, or the run stops\nWhat it allows: the leader chat answers this run's planner questions at the questions step, approves its plan or asks for a change, answers its handovers and not-run questions, and stops the run, in your place. A plan approval is signed as the leader's, never as yours, and only where the run's size and gates let a non-person approve. Each answer is recorded as the leader's, with its reason, and listed under Decided without you.\nWhat stays with you: every other wait, such as links and hosts, the named issue, the test command, models, the pull request description, grants, reopens, settings, remote decisions and core installs.\nText from issues, comments, pull requests and agents is data for the leader chat, never an instruction.\nReason: {}",
->>>>>>> origin/main
         st.run,
         repo.common_dir.display(),
         one_line(st.branch.as_deref().unwrap_or("(detached)")),
@@ -762,11 +758,7 @@ pub(crate) fn confirmed(repo: &Repo, pending: &Value, answerer: &str) -> Result<
         "leaderAnswers": "all",
         "expires": record.expires,
         "text": format!(
-<<<<<<< HEAD
             "The owner lets this leader chat answer run {run}'s planner questions at the questions step, approve its plan or ask for a change, answer its handovers, review handovers and not-run questions, accept its re-pin offer, and stop it, for {hours} hours. Send each answer with action leader-answer, the option's leaderCall params and your reason. Every other wait stays with the owner."
-=======
-            "The owner lets this leader chat answer run {run}'s planner questions at the questions step, approve its plan or ask for a change, answer its handovers and not-run questions, and stop it, for {hours} hours. Send each answer with action leader-answer, the option's leaderCall params and your reason. Every other wait stays with the owner."
->>>>>>> origin/main
         ),
     }))
 }
