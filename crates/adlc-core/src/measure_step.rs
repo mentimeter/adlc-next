@@ -219,7 +219,7 @@ fn outside_targets(
 
 /// What the owner chose for the extra targets of a practice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TargetsChoice {
+enum OwnerChoice {
     Skip,
     Run,
     Ask,
@@ -228,7 +228,7 @@ enum TargetsChoice {
 /// The owner's answer to the targets question `id` about exactly the targets of `outside`. A
 /// question that asked about other targets, or no answer yet, asks again, and the mark of the
 /// question moves to these targets.
-fn targets_choice(ctx: &CheckCtx, id: &str, outside: &[Outside]) -> Result<TargetsChoice, Refusal> {
+fn targets_choice(ctx: &CheckCtx, id: &str, outside: &[Outside]) -> Result<OwnerChoice, Refusal> {
     let names: Vec<&str> = outside.iter().map(|(target, _)| target.as_str()).collect();
     let path = ctx.state_dir.join(TARGETS_ASKED_FILE);
     let mut all: Map<String, Value> = std::fs::read(&path)
@@ -253,7 +253,7 @@ fn targets_choice(ctx: &CheckCtx, id: &str, outside: &[Outside]) -> Result<Targe
                 "Make the run folder writable, then call done.",
             )
         })?;
-        return Ok(TargetsChoice::Ask);
+        return Ok(OwnerChoice::Ask);
     };
     let last = ctx
         .answers
@@ -262,9 +262,9 @@ fn targets_choice(ctx: &CheckCtx, id: &str, outside: &[Outside]) -> Result<Targe
         .rfind(|answer| answer.question == id)
         .map(|answer| answer.text.trim().to_lowercase());
     Ok(match last.as_deref() {
-        Some(SKIP_TARGETS) => TargetsChoice::Skip,
-        Some(RUN_TARGETS) => TargetsChoice::Run,
-        _ => TargetsChoice::Ask,
+        Some(SKIP_TARGETS) => OwnerChoice::Skip,
+        Some(RUN_TARGETS) => OwnerChoice::Run,
+        _ => OwnerChoice::Ask,
     })
 }
 
@@ -987,9 +987,9 @@ fn run(ctx: &CheckCtx, phase: Phase) -> Result<Outcome, Refusal> {
         {
             let targets_id = targets_question_id(practice);
             match targets_choice(ctx, &targets_id, &outside)? {
-                TargetsChoice::Skip => skipped = outside,
-                TargetsChoice::Run => {}
-                TargetsChoice::Ask => {
+                OwnerChoice::Skip => skipped = outside,
+                OwnerChoice::Run => {}
+                OwnerChoice::Ask => {
                     asks.push(targets_question(practice, &targets_id, &outside));
                     continue;
                 }
