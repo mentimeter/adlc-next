@@ -240,6 +240,12 @@ pub fn reports_test_failure(output: &str) -> bool {
     test_report::reports_failed_test(output)
 }
 
+/// Whether a mutant test run reports that its tests did not load, such as pytest's collection
+/// errors. Such a run proves no kill.
+pub fn reports_load_failure(output: &str) -> bool {
+    test_report::reports_load_failure(output)
+}
+
 #[cfg(test)]
 thread_local! {
     static TEST_COMMAND_BUDGET: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
@@ -889,6 +895,8 @@ impl CommandRunner<'_> {
         if left.is_zero() {
             return Ok(RunResult::TimedOut);
         }
+        // A run whose tests did not load proves no kill, even when the source compiles.
+        let load_failure = test_report::reports_load_failure(&ran.tail);
         let ran = run_syntax(
             self.top,
             pack,
@@ -914,6 +922,7 @@ impl CommandRunner<'_> {
             Exit::Signal => None,
         };
         match ran.exit {
+            Exit::Code(0) if load_failure => Ok(RunResult::Unviable),
             Exit::Code(0) => Ok(RunResult::Failed),
             Exit::Code(_) => Ok(RunResult::Unviable),
             Exit::TimedOut => Ok(RunResult::TimedOut),

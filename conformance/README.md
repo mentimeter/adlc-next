@@ -95,9 +95,10 @@ Without them, the TypeScript mutation vectors print `skipped: … is missing in 
 - **Ruby.** Install Ruby 3.2 or newer. The Ruby fixture needs no gems, because its tests use Minitest, which ships
   with Ruby. Without Ruby, the Ruby mutation vectors and the Ruby syntax-check test print `skipped: …` locally. They
   fail when `CI` is set.
-- **Python.** Install Python 3 with pytest. [`scripts/python-tools.sh`](../scripts/python-tools.sh) installs the
-  versions that CI uses into a new virtual environment; put its `bin` folder first on `PATH`. Without pytest, the
-  Python pack scenarios print `skipped: …` locally. They fail when `CI` is set.
+- **Python.** Install Python 3 with pytest, Ruff and mypy. [`scripts/python-tools.sh`](../scripts/python-tools.sh)
+  installs the versions that CI uses into a new virtual environment; put its `bin` folder first on `PATH`. Without
+  them, the Python pack scenarios and the Python mutation vectors print `skipped: …` locally. They fail when `CI` is
+  set.
 
 ## What is here
 
@@ -120,7 +121,7 @@ Without them, the TypeScript mutation vectors print `skipped: … is missing in 
 | [`packs/rust/test-repo/`](packs/rust/test-repo) | The Rust pack's failing, passing, hollow and strong tests | 11.1 |
 | [`packs/typescript/test-repo/`](packs/typescript/test-repo) | The TypeScript pack's failing, passing, hollow and strong tests | 11.1 |
 | [`packs/ruby/test-repo/`](packs/ruby/test-repo) | The Ruby pack's failing, passing, hollow and strong tests | 11.1 |
-| [`packs/python/`](packs/python) | The Python pack's `uv` workspace, single project and mixed-language repository | 6, 11.1 |
+| [`packs/python/`](packs/python) | The Python pack's `uv` workspace, single project and mixed-language repository, and its test repository with failing, passing, hollow and strong tests | 6, 11.1 |
 | [`live-run.md`](live-run.md) | The end-to-end check with real models | 15 |
 
 Test-repository packs are listed in [`test-repo-packs.txt`](../crates/adlc-conformance/test-repo-packs.txt). The

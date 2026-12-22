@@ -4724,7 +4724,11 @@ pub const SPECS: &[Spec] = &[
             req("report", Ty::StrList),
             // `killed`: the output is a reported test failure, so no syntaxCheck runs.
             // `no-report`: the outcome falls back to syntaxCheck.
-            req("expect", Ty::OneOf(&["killed", "no-report"])),
+            // `load-failure`: the tests did not load, so the run proves no kill.
+            req(
+                "expect",
+                Ty::OneOf(&["killed", "no-report", "load-failure"]),
+            ),
         ],
         check: |_| Ok(()),
     },
@@ -5649,6 +5653,7 @@ fn check_test_repo(v: &Value) -> Result<(), String> {
                     opt("unviableMin", Ty::Count),
                     opt("syntaxCheckRecorded", Ty::Bool),
                     opt("killedMin", Ty::Count),
+                    opt("killedMax", Ty::Count),
                     opt("invalidBelowPercent", Ty::Count),
                     opt("linesWithinChanged", Ty::Bool),
                 ],

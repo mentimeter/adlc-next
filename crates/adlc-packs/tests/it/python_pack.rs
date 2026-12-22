@@ -37,7 +37,7 @@ fn files(dir: &Path, prefix: &str, found: &mut Vec<String>) {
 fn the_pack_reads_the_files_of_the_synthetic_repositories_by_their_class() {
     let python = pack("python");
     let typescript = pack("typescript");
-    // Each file of the three synthetic repositories, by the pack that owns it and its class.
+    // Each file of the four synthetic repositories, by the pack that owns it and its class.
     // A test is a file that `test-first` may write. Test support is code that only tests run,
     // such as `conftest.py`: `test-first` may not write it, and mutation does not mutate it. A
     // helper in a test folder stays code.
@@ -102,6 +102,16 @@ fn the_pack_reads_the_files_of_the_synthetic_repositories_by_their_class() {
         ("mixed/api/tests/test_store.py", Some("python"), "test"),
         ("mixed/web/title.ts", Some("typescript"), "code"),
         ("mixed/web/title.test.ts", Some("typescript"), "test"),
+        ("test-repo/.gitignore", None, "other"),
+        ("test-repo/pyproject.toml", None, "other"),
+        ("test-repo/src/shipping/__init__.py", Some("python"), "code"),
+        ("test-repo/src/shipping/fees.py", Some("python"), "code"),
+        ("test-repo/src/shipping/zones.py", Some("python"), "code"),
+        ("test-repo/tests/test_failing.py", Some("python"), "test"),
+        ("test-repo/tests/test_hollow.py", Some("python"), "test"),
+        ("test-repo/tests/test_passing.py", Some("python"), "test"),
+        ("test-repo/tests/test_strong.py", Some("python"), "test"),
+        ("test-repo/tests/test_zones.py", Some("python"), "test"),
     ];
     let mut found = Vec::new();
     files(&root(), "", &mut found);
@@ -245,5 +255,230 @@ fn a_member_scope_runs_only_for_changes_inside_the_member() {
             .chain(selected.more.iter().map(|scope| scope.command.as_str()))
             .collect();
         assert_eq!(commands, expected, "{files:?}");
+    }
+}
+
+#[test]
+fn the_syntax_check_compiles_each_file_without_bytecode_or_project_code() {
+    if adlc_conformance::test_env::skip_without_program(
+        "python_pack::the_syntax_check_compiles_each_file_without_bytecode_or_project_code",
+        "python3",
+        &["--version"],
+        "Install Python 3 and put it first on PATH.",
+    ) {
+        return;
+    }
+    let scratch = adlc_conformance::target_scratch!("python-syntax-check");
+    for (name, text) in [
+        (
+            "good.py",
+            "def good(a: int) -> int:\n    return 1 if a > 1 else 2\n",
+        ),
+        // Compiling runs no code: the import and the call would fail if they ran.
+        ("other.py", "import no_such_module\n\nraise SystemExit(3)\n"),
+        ("bad.py", "def bad(a):\n    return a >\n"),
+        ("outside.py", "return 1\n"),
+        // A local module named like the standard library is not imported.
+        ("ast.py", "raise SystemExit(4)\n"),
+    ] {
+        std::fs::write(scratch.path.join(name), text).unwrap();
+    }
+    let command = pack("python")
+        .syntax_check
+        .expect("the pack names a syntax check");
+    for (files, passes) in [
+        (vec!["good.py"], true),
+        (vec!["good.py", "other.py"], true),
+        (vec!["bad.py"], false),
+        (vec!["outside.py"], false),
+        (vec!["good.py", "bad.py"], false),
+        (vec!["bad.py", "good.py"], false),
+    ] {
+        let mut words = adlc_packs::command::words(&command);
+        let at = words.iter().position(|word| word == "{files}").unwrap();
+        words.splice(at..=at, files.iter().map(|file| file.to_string()));
+        assert_eq!(words[0], "python3", "the syntax check runs python3");
+        let output = std::process::Command::new("python3")
+            .args(&words[1..])
+            .current_dir(&scratch.path)
+            .env_remove("PYTHONDONTWRITEBYTECODE")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.success(), passes, "{files:?}: {output:?}");
+        if !passes {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.starts_with("SyntaxError "), "{files:?}: {stderr}");
+        }
+    }
+    assert!(
+        !scratch.path.join("__pycache__").exists(),
+        "the check wrote bytecode"
+    );
+}
+
+#[test]
+fn mutation_rules_cover_python_forms_and_skip_what_they_must() {
+    let mut engine = adlc_packs::mutation::builtin("python").unwrap();
+    let wrap = |body: &str| {
+        let body: String = body.lines().map(|line| format!("    {line}\n")).collect();
+        format!("def probe(a, b, c, d, ready, items):\n{body}")
+    };
+    for (body, expect, none_of) in [
+        (
+            "return a < b and c != d\n",
+            &[
+                "lt-to-lte",
+                "lt-to-gt",
+                "lt-to-gte",
+                "ne-to-eq",
+                "and-to-or",
+                "return-none",
+            ][..],
+            &["negate-condition"][..],
+        ),
+        ("return a or b\n", &["or-to-and"], &["and-to-or"]),
+        ("return a is None\n", &["is-to-is-not"], &[]),
+        (
+            "x = a + b * c // d\n",
+            &[
+                "add-to-subtract",
+                "multiply-to-add",
+                "floor-divide-to-multiply",
+            ],
+            &[],
+        ),
+        ("a += 1\n", &["add-assign-to-subtract"], &[]),
+        // Only decimal integers move. Floats, hexadecimal and underscores stay.
+        ("x = 12\n", &["integer-plus-one", "integer-minus-one"], &[]),
+        (
+            "x = 1.5 + 0xff + 1_000\n",
+            &["add-to-subtract"],
+            &["integer-plus-one", "integer-minus-one"],
+        ),
+        ("x = not ready\n", &["remove-not"], &[]),
+        (
+            "x = True\ny = False\n",
+            &["true-to-false", "false-to-true"],
+            &[],
+        ),
+        (
+            "if ready:\n    pass\nelif a:\n    pass\nwhile b:\n    break\nx = 1 if c else 2\n",
+            &["negate-condition"],
+            &[],
+        ),
+        (
+            "if ready:\n    return\nreturn a\n",
+            &["remove-early-return", "return-none"],
+            &[],
+        ),
+        // Text that only looks like code is no target.
+        (
+            "x = \"a < b and 12 True\"\n# a < b and 12\n",
+            &[],
+            &[
+                "lt-to-lte",
+                "and-to-or",
+                "integer-plus-one",
+                "true-to-false",
+            ],
+        ),
+    ] {
+        let source = wrap(body);
+        let out = engine
+            .generate(vec![adlc_mutator::Input {
+                file: "probe.py".into(),
+                bytes: source.as_bytes().to_vec(),
+                lines: None,
+            }])
+            .unwrap();
+        assert!(
+            out.skipped.is_empty() && out.unmatched.is_empty(),
+            "{source:?}"
+        );
+        let rules: Vec<_> = out.mutants.iter().map(|m| m.rule.as_str()).collect();
+        for rule in expect {
+            assert!(rules.contains(rule), "{source:?} needs {rule}: {rules:?}");
+        }
+        for rule in none_of {
+            assert!(
+                !rules.contains(rule),
+                "{source:?} must not have {rule}: {rules:?}"
+            );
+        }
+        assert!(
+            out.mutants.iter().all(|m| m.outcome == "pending"),
+            "{source:?}"
+        );
+    }
+}
+
+#[test]
+fn recorded_grammar_checksum_and_sandbox_imports() {
+    use sha2::{Digest, Sha256};
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/python");
+    let recorded = std::fs::read_to_string(dir.join("grammars.sha256")).unwrap();
+    assert_eq!(recorded.lines().count(), 1);
+    for line in recorded.lines() {
+        let words: Vec<_> = line.split_whitespace().collect();
+        assert_eq!(words.len(), 2);
+        let bytes = std::fs::read(dir.join(words[1])).unwrap();
+        assert_eq!(adlc_evidence::lower_hex(&Sha256::digest(&bytes)), words[0]);
+        assert_eq!(
+            adlc_mutator::wasm::inspect(&bytes).unwrap(),
+            words[1].trim_end_matches(".wasm")
+        );
+    }
+}
+
+#[test]
+fn only_statements_in_function_bodies_are_code() {
+    let source = "\"\"\"Fees.\"\"\"\nimport math\n\nRATE = 2\n\n\nclass Fee:\n    rate: int = 3\n\n    def total(self, weight: int) -> int:\n        base = weight * self.rate\n        if base < 1:\n            return 0\n        return base\n\n\n@decorate\nasync def fetch() -> None:\n    await go()\n\n\nitems = [x + 1 for x in range(3)]\n";
+    let out = adlc_packs::mutation::builtin("python")
+        .unwrap()
+        .generate(vec![adlc_mutator::Input {
+            file: "fee.py".into(),
+            bytes: source.as_bytes().to_vec(),
+            lines: None,
+        }])
+        .unwrap();
+    // The docstring, imports, module constants, the class body, the signatures and the
+    // module-level comprehension are no code.
+    assert_eq!(
+        out.code_lines["fee.py"].iter().copied().collect::<Vec<_>>(),
+        [11, 12, 13, 14, 19]
+    );
+}
+
+#[test]
+fn only_a_mutant_run_keeps_python_from_writing_bytecode() {
+    use adlc_packs::command::{Kind, Limits, run_test};
+    if adlc_conformance::test_env::skip_without_program(
+        "python_pack::only_a_mutant_run_keeps_python_from_writing_bytecode",
+        "python3",
+        &["--version"],
+        "Install Python 3 and put it first on PATH.",
+    ) {
+        return;
+    }
+    let scratch = adlc_conformance::target_scratch!("python-mutant-env");
+    std::fs::write(scratch.path.join("fees.py"), "RATE = 2\n").unwrap();
+    // The run imports the module, so Python writes its bytecode unless the setting says no.
+    let command = "python3 -c \"import sys; sys.path.insert(0, '.'); import fees\"";
+    let cache = scratch.path.join("__pycache__");
+    for (kind, writes) in [
+        (Kind::Mutant, false),
+        (Kind::Baseline, true),
+        (Kind::Test, true),
+    ] {
+        let _ = std::fs::remove_dir_all(&cache);
+        let limits = Limits {
+            kind,
+            ..Limits::default()
+        };
+        assert!(
+            run_test(&scratch.path, command, &limits).unwrap().passed(),
+            "{kind:?}"
+        );
+        assert_eq!(cache.exists(), writes, "{kind:?}");
     }
 }
