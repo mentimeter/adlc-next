@@ -235,6 +235,16 @@ impl BasePolicy {
                     .without_behavior_paths(),
             );
         }
+        // The proof files of the base pack's practices are verification files, as they are in a
+        // run (contract §5, "Paths that change no behavior"). A pack that cannot be read gives
+        // none, so the proof files stay code.
+        rules.verification.push(
+            adlc_packs::base_packs::base_choice(top, base)
+                .ok()
+                .and_then(Result::ok)
+                .map(|choice| adlc_packs::practice_rules::proof_globs(&choice.external))
+                .unwrap_or_default(),
+        );
         Ok(Self {
             allow_eval: eval,
             allow_express: express,

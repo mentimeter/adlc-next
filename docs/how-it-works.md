@@ -381,6 +381,9 @@ A **pack** is a folder of data. It holds no program code. It names the commands 
   A practice with a `measure` section also adds the step `measure`. The core runs the repository's measurement command
   on the run base and on the change, compares the counts with the pack's thresholds and signs the result. A failed or
   unfinished measurement asks the owner. See [the contract](contract.md#the-measure-step).
+  The pull request gate reads the practices of the base pack too. It computes the verdict again from the stored result
+  files. With `measure.gate` set to `require`, it fails a pull request that no passing measurement covers. With
+  `advisory`, the default, it only says so. See [the contract](contract.md#practices-at-the-gate).
 
 ## Settings
 

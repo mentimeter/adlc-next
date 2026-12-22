@@ -11,6 +11,7 @@ mod config_only;
 mod duplicate_keys;
 mod exempt_paths;
 mod gate;
+mod practices;
 mod publication;
 mod readme;
 mod retroactive;

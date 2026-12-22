@@ -159,6 +159,19 @@ pub struct Measure {
     pub timeout_seconds: u64,
     /// The pull request artifact and description section for the report, when the pack names one.
     pub report: Option<Report>,
+    /// What the pull request gate does when the practice applies and no passing measurement
+    /// covers the certified commit.
+    pub gate: Gate,
+}
+
+/// `measure.gate`: how the pull request gate treats a practice with no covering measurement.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Gate {
+    /// The gate's comment says so. The gate does not fail.
+    #[default]
+    Advisory,
+    /// The gate fails, in `enforce` mode, with the missing statement named.
+    Require,
 }
 
 /// `measure.report`: where the core publishes the measurement report.
@@ -591,7 +604,7 @@ fn parse_measure(id: &str, value: &Value) -> Result<Measure, String> {
     let object = value
         .as_object()
         .ok_or_else(|| format!("Practice `{id}` measure must be an object."))?;
-    for key in ["gate", "mode", "plan"] {
+    for key in ["mode", "plan"] {
         if object.contains_key(key) {
             return Err(later(id, &format!("measure.{key}")));
         }
@@ -608,6 +621,7 @@ fn parse_measure(id: &str, value: &Value) -> Result<Measure, String> {
             "trials",
             "timeoutSeconds",
             "report",
+            "gate",
         ],
         &format!("practices[{id}].measure."),
     )?;
@@ -692,12 +706,23 @@ fn parse_measure(id: &str, value: &Value) -> Result<Measure, String> {
         .get("report")
         .map(|value| parse_report(id, value))
         .transpose()?;
+    let gate = match object.get("gate").map(Value::as_str) {
+        None => Gate::Advisory,
+        Some(Some("advisory")) => Gate::Advisory,
+        Some(Some("require")) => Gate::Require,
+        Some(_) => {
+            return Err(format!(
+                "Practice `{id}` measure.gate must be `advisory` or `require`."
+            ));
+        }
+    };
     Ok(Measure {
         command,
         rules,
         targets,
         timeout_seconds,
         report,
+        gate,
     })
 }
 
@@ -915,6 +940,19 @@ fn parse_practices(
             .get("plan")
             .map(|value| parse_plan(id, value))
             .transpose()?;
+        if let Some(report) = measure.as_ref().and_then(|measure| measure.report.as_ref())
+            && let Some(other) = practices.iter().find(|done| {
+                done.measure
+                    .as_ref()
+                    .and_then(|measure| measure.report.as_ref())
+                    .is_some_and(|done| done.artifact == report.artifact)
+            })
+        {
+            return Err(format!(
+                "Practice `{id}` has the report artifact `{}`, which practice `{}` already uses. Choose another artifact name.",
+                report.artifact, other.id
+            ));
+        }
         if files.is_some() && measure.is_none() && plan.is_none() {
             return Err(format!(
                 "Practice `{id}` has `files` and neither `measure` nor `plan`. Add one of them, or remove files."

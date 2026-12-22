@@ -73,17 +73,7 @@ pub(crate) fn active(
         .collect())
 }
 
-/// One planned item of a practice.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Record {
-    pub id: String,
-    pub outcome: usize,
-    pub action: String,
-    pub target: String,
-    pub path: Option<String>,
-    pub expect: Option<String>,
-    pub reason: Option<String>,
-}
+pub(crate) use adlc_packs::practice_plan::Record;
 
 /// The records of one practice, as the file names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -428,53 +418,16 @@ fn records_of(
     out
 }
 
-fn cell(text: &str) -> String {
-    text.replace('\\', "\\\\").replace('|', "\\|")
-}
-
 /// The section of a practice: the table of its records, ending with a line break.
 pub(crate) fn render(practice: &Planned, records: &[Record]) -> String {
-    let files = practice.files.is_some();
-    let mut out = String::from("| Id | Outcome | Action | Target |");
-    if files {
-        out.push_str(" File |");
-    }
-    out.push_str(" Expectation or reason |\n|---|---|---|---|");
-    if files {
-        out.push_str("---|");
-    }
-    out.push_str("---|\n");
-    for record in records {
-        out.push_str(&format!(
-            "| {} | {} | {} | `{}` |",
-            record.id, record.outcome, record.action, record.target
-        ));
-        if files {
-            match &record.path {
-                Some(path) => out.push_str(&format!(" `{path}` |")),
-                None => out.push_str(" |"),
-            }
-        }
-        let last = match (&record.expect, &record.reason) {
-            (Some(expect), Some(reason)) => format!("{expect} Reason: {reason}"),
-            (Some(expect), None) => expect.clone(),
-            (None, Some(reason)) => format!("Reason: {reason}"),
-            (None, None) => String::new(),
-        };
-        if last.is_empty() {
-            out.push_str(" |\n");
-        } else {
-            out.push_str(&format!(" {} |\n", cell(&last)));
-        }
-    }
-    out
+    adlc_packs::practice_plan::render(practice.files.is_some(), records)
 }
 
 /// The canonical records of a practice: its rendered section, after the same clean-up as the
 /// covered text. The rendering shows every field of every record. A step that uses the records
 /// stores this text as evidence, so the SHA-256 of the records is in its statement.
 pub(crate) fn canonical_text(practice: &Planned, records: &[Record]) -> String {
-    adlc_ticket::approval::canonical(&render(practice, records))
+    adlc_packs::practice_plan::canonical_text(practice.files.is_some(), records)
 }
 
 /// The records of one active practice, after every check.
@@ -744,25 +697,7 @@ pub(crate) fn problems(top: &Path, folder: &str, state_dir: &Path, need: Need) -
         .unwrap_or_default()
 }
 
-/// The targets that the records give a measurement, as (added, extra). The targets of `create`
-/// records are the added targets. Those of `reuse` and `update` records are extra targets. A
-/// `delete` record and a record with another action add none.
-pub(crate) fn targets(records: &[Record]) -> (BTreeSet<String>, BTreeSet<String>) {
-    let mut added = BTreeSet::new();
-    let mut extra = BTreeSet::new();
-    for record in records {
-        match record.action.as_str() {
-            "create" => {
-                added.insert(record.target.clone());
-            }
-            "reuse" | "update" => {
-                extra.insert(record.target.clone());
-            }
-            _ => {}
-        }
-    }
-    (added, extra)
-}
+pub(crate) use adlc_packs::practice_plan::targets;
 
 /// The file in the state folder that tells the planner how to write the records.
 const BRIEF_FILE: &str = "practices-brief.md";

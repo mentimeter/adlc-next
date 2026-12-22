@@ -20,20 +20,7 @@ pub(crate) fn proof_globs(top: &Path, base: Option<&str>) -> Vec<String> {
     let Ok(choice) = super::rule_packs_at(top, base) else {
         return Vec::new();
     };
-    let mut globs: Vec<String> = choice
-        .external
-        .iter()
-        .filter_map(|external| match &external.state {
-            Loaded::Active(pack) => Some(pack),
-            _ => None,
-        })
-        .flat_map(|pack| &pack.practices)
-        .filter_map(|practice| practice.files.as_ref())
-        .flat_map(|files| files.paths.iter().chain(&files.registries).cloned())
-        .collect();
-    globs.sort();
-    globs.dedup();
-    globs
+    adlc_packs::practice_rules::proof_globs(&choice.external)
 }
 
 /// `<pack id>/<practice id>` of every practice of an active external pack at `base`, sorted.
@@ -87,30 +74,7 @@ pub(crate) fn measured(
 }
 
 fn rules_of(packs: &[adlc_packs::external::External]) -> Vec<practice::Rule> {
-    let mut rules = Vec::new();
-    for external in packs {
-        let Loaded::Active(pack) = &external.state else {
-            continue;
-        };
-        for item in &pack.practices {
-            rules.push(practice::Rule {
-                id: item.signal_id(&pack.id),
-                scope: external.config.paths.clone(),
-                paths: item.when.paths.clone(),
-                exclude: item.when.exclude.clone(),
-                changed_lines: item.when.changed_lines.clone(),
-                signals: item.when.signals.clone(),
-                measure: item.measure.is_some(),
-                plan: item.plan.is_some(),
-                criterion: item
-                    .when
-                    .judge_text
-                    .as_deref()
-                    .map(adlc_review::scrub::scrub),
-            });
-        }
-    }
-    rules
+    adlc_packs::practice_rules::rules_of(packs, adlc_review::scrub::scrub)
 }
 
 /// Raise the practices whose `when.signals` name a signal that the run has. Call it after every

@@ -79,7 +79,7 @@ pub(crate) fn exit_text(exit: command::Exit, timeout: Duration) -> String {
 }
 
 /// The paths that differ between `base` and `head`, deletions included, sorted.
-fn changed_between(top: &Path, base: &str, head: &str) -> Result<Vec<String>, PackError> {
+pub fn changed_between(top: &Path, base: &str, head: &str) -> Result<Vec<String>, PackError> {
     let out = changes::git(
         top,
         &[
@@ -124,6 +124,21 @@ pub fn targets_of(measure: &Measure, changed: &[String], added: &BTreeSet<String
         }
     }
     targets.into_iter().collect()
+}
+
+/// The targets that a measurement gets: [`targets_of`] and the `extra` targets that records add,
+/// sorted and without repeats. The core and the gate both take the targets from here.
+pub fn run_targets(
+    measure: &Measure,
+    changed: &[String],
+    added: &BTreeSet<String>,
+    extra: &BTreeSet<String>,
+) -> Vec<String> {
+    let mut targets = targets_of(measure, changed, added);
+    targets.extend(extra.iter().cloned());
+    targets.sort();
+    targets.dedup();
+    targets
 }
 
 /// The changed paths under `files.paths` and `files.registries`.
@@ -204,10 +219,7 @@ pub fn measure_with(
     let base = resolve_commit(top, base)?;
     let head = resolve_commit(top, "HEAD")?;
     let changed = changed_between(top, &base, &head)?;
-    let mut targets = targets_of(measure, &changed, added);
-    targets.extend(extra.iter().cloned());
-    targets.sort();
-    targets.dedup();
+    let targets = run_targets(measure, &changed, added, extra);
     if targets.is_empty() {
         return Ok(Ran::NothingToMeasure);
     }

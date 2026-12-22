@@ -757,6 +757,7 @@ mod tests {
                 targets: vec![],
                 timeout_seconds: 60,
                 report: None,
+                gate: adlc_packs::external::Gate::Advisory,
             },
         };
         let one = super::question_id(&measured("a-b", "c"));

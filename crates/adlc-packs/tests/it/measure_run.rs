@@ -29,6 +29,7 @@ fn measure(rules: Value, timeout_seconds: u64, paths: &[&str]) -> Measure {
         }],
         timeout_seconds,
         report: None,
+        gate: adlc_packs::external::Gate::Advisory,
     }
 }
 

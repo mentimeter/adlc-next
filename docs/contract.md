@@ -1684,7 +1684,7 @@ the pack from the run base only:
   adds `plan` and `plan-approval` when its practice has a `plan` section (§11.2, "The `plan` section"), and a required
   section of the spec (§4, "Practice sections"). It adds no other step. It is in `signals.json`, in the ticket's signals
   and in the statements, and `why repository/<pack id>/<practice id>` shows its source and reason. `signals.json` marks a signal that adds the
-  step with `"measure": true`. The gate does not see the mark: it derives no `measure` step and never requires one.
+  step with `"measure": true`. The gate does not see the mark: it derives no `measure` step and never requires one. It reads the practice from the base pack instead (§10, "Practices at the gate").
 - An id of this shape that the run base's packs do not declare stays in the run as a recorded id. It switches on
   nothing.
 
@@ -2372,7 +2372,7 @@ Verification files:
   reads match it. So a branch can narrow the proof files, but never add one. A pack that the core cannot read gives
   none, so the files stay code.
 - A deleted verification file still raises `removal`, as any deleted code file does.
-- The gate does not read the packs of the run base, so it counts these files as code (§10).
+- The gate reads the packs of the pull request's base and counts the same files as verification files (§10, "Practices at the gate").
 - The vectors are the `proofGlobs` lines of [`rules.jsonl`](../conformance/vectors/signals/rules.jsonl).
 
 Test support files:
@@ -24100,6 +24100,8 @@ steps:
    - When the last certificate leaves the broad tests to CI, each CI check of the trusted base passed on the certified
      commit (see "Broad tests in CI at the gate" below).
    - The latest plan approval records the Appendix checks (see "Approved checks" below).
+   - Each practice of the base pack's external packs that applies is covered by a measurement that holds up, and its
+     plan records render to the approved spec section (see "Practices at the gate" below).
    - The head `spec.md` holds no hidden character above the `---` line (§4, "Hidden characters above the line").
    - The latest plan approval covers the current plan. A signal raised after it needs no new approval (see "Signals
      after approval at the gate" below).
@@ -24401,6 +24403,77 @@ The exempt path rule (gate.exemptPaths) did not apply: <reason>. The normal rule
 The rule is in [`exempt.rs`](../crates/adlc-gate/src/exempt.rs). The
 [exempt path tests](../crates/adlc-gate/tests/it/exempt_paths.rs) cover a passing pull request, a path outside the
 globs, a trust root, adlc-next data, a living spec, a list in the pull request's config and an invalid list.
+
+#### Practices at the gate
+
+The gate reads the external packs from the pull request's base commit, with the same trusted git reads as a run
+(§11.2, "External rule packs"). A pack that it cannot read gives no practice, and the files of its practices stay code.
+The gate runs no command and calls no model. An exempt pull request and a bot account's pull request skip this check, as they
+skip the chain checks.
+
+**Which practices apply.** A practice **applies to a pull request** when the last certificate records its signal
+`repository/<pack id>/<practice id>`, or when the pull request's diff matches `when.paths` or `when.changedLines` of
+the base pack. The gate does not repeat `when.signals` or `when.judge`: a run that they raised has the signal in its
+certificate.
+
+**Proof files.** A path that a `files.paths` or `files.registries` glob of the base pack matches is a verification file
+for the gate's own signals too (§5, "Paths that change no behavior"). The gate reads these globs only from the base.
+
+**The measurement.** For each applying practice that has a `measure` section, the gate looks at the latest `measure`
+statement of the practice after the last `base-move`. It names the record `measure/<pack id>/<practice id>`. The gate
+sorts what it finds into these cases:
+
+| Case | Name |
+|---|---|
+| The chain has no such statement | not covered |
+| The statement does not pass | not covered |
+| The statement passes, and its tree is not the tree of the last certificate, and the two trees differ in a path outside the run's own folder `.adlc/changes/<run>/` | not covered: it is of an older tree |
+| The record or a result file is missing from the evidence ref, or is larger than its limit | not covered: unreadable |
+| A blob does not match the digest in the statement, or the statement does not hold up (below) | integrity problem |
+| Else | covered |
+
+The core writes the run record after the last measurement, so the certified tree can differ from the measured tree in
+the run's own folder. A measured tree stands for the certified tree when the paths that differ between the two trees
+are all under `.adlc/changes/<run>/`. Any other path in the difference makes the statement of an older tree.
+
+The statement holds up when all of these are true. The gate takes each input from the base pack and the plan, never
+from the pull request's pack:
+
+- The record has the schema `adlc.measure/1`, names the practice, and names the statement's tree.
+- The targets of the record are the targets that `measure.targets` of the base pack and the records of the plan give for
+  the change between the record's base and its tree. The core and the gate take them from the same function.
+- The records that the measurement used are the records of the plan (see "Plan records" below). The statement's
+  `practice-records/<pack id>/<practice id>` entry and the record's `recordsDigest` are the SHA-256 of their canonical
+  rendering.
+- Each result file that the record names is in the statement with the same digest, and the evidence ref holds it.
+- The verdict that the result files give, with the rules of the base pack, is the verdict of the record (§11.2,
+  "Measurement results and verdict"). The gate computes it with the same function as the core.
+
+**Plan records.** When `practices.json` exists in the run folder at the certified commit, or `spec.md` there has the
+section of a practice of the base pack that has a `plan` section, the gate renders each practice's records again. The
+rendering must be the section of `spec.md` at that commit, as the approval covered it (§4, "Practice sections"). The
+certified commit is the commit of the last certificate when the clone has it and the head holds it. Else it is the head.
+A file that cannot be read, a practice that the base pack lacks, a missing section, missing records and a rendering
+that differs are all integrity problems.
+
+**What the gate does.**
+
+| Problem | `measure.gate` `advisory` | `measure.gate` `require` |
+|---|---|---|
+| Not covered | A line in the status comment. The gate does not fail. | A finding. |
+| Integrity problem | A finding. | A finding. |
+
+A finding fails the check in `enforce` and warns in `warn`, as every finding of the gate does. The integrity problems
+and the plan records do not depend on `measure.gate`: a statement that does not match its own files fails in both
+modes. The status comment names the practice, the case and, for an integrity problem, what differs.
+
+The rule is in [`practices.rs`](../crates/adlc-gate/src/practices.rs). The table of the two modes is in the
+[practice gate vectors](../conformance/vectors/gate/practices.jsonl). The recomputation is
+[`measure_check.rs`](../crates/adlc-packs/src/measure_check.rs), with the
+[measure check vectors](../conformance/vectors/packs/measure-check.jsonl). The
+[gate practice tests](../crates/adlc-gate/tests/it/gate_practices.rs) cover a missing statement in both modes, a
+statement that holds up, a verdict that the result files do not give, an older tree, a tree that differs from the measured one only in the run's folder, a statement that does not pass, a
+pull request that no rule matches, records that do not render to the approved section, and an exempt pull request.
 
 #### Human gate decisions
 
@@ -27775,8 +27848,9 @@ verdict").
 | `timeoutSeconds` | The time limit of one command run, from 60 to 3600. The default is 600. |
 | `report` | `{artifact, heading}`. The pull request artifact and the description section of the measurement report (see "The measurement report"). `artifact` is 1 to 60 characters: lowercase letters, digits and `-`, starting with a letter. It is not `adlc-run-report`, `adlc-visual-diff` or `adlc-code-tour`, and no other active practice of the run base uses it: a practice of the same pack, or of a later pack, with a taken name refuses its pack. `heading` is 1 to 80 characters on one line. It does not start with `#` or `ADLC`. Both keys are required. |
 | `at` | Only `after-review`, which is the default. |
+| `gate` | `advisory` (default) or `require`. What the pull request gate does when the practice applies and no passing measurement covers the certified commit (§10, "Practices at the gate"). Any other value refuses the pack. |
 
-An unknown key, and `gate` and `mode`, refuse the pack. A `targets` entry with `judge` refuses it too.
+An unknown key, and `mode`, refuse the pack. A `targets` entry with `judge` refuses it too.
 
 #### Proof files and the inventory
 
@@ -27942,7 +28016,7 @@ A `fail` never offers `retry`: the run always has a `build` and a `plan-approval
 
 The step passes only when every practice of the run has a `pass` statement for the tree at `HEAD`. A statement of
 another tree never counts: a rebuild, a review fix or a feedback round queues the step again, as it queues the other
-checks after `build`. The gate accepts the `measure` statement and never requires it.
+checks after `build`. The gate reads the statement for a practice that applies (§10, "Practices at the gate"). It requires it only for a practice whose `measure.gate` is `require`.
 
 The cases of the pack keys are in [`external-packs.jsonl`](../conformance/vectors/packs/external-packs.jsonl). The
 `a_measure_step_proves_a_practice_and_asks_the_owner_when_it_does_not_pass` rows of

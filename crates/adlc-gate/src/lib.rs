@@ -13,6 +13,7 @@ pub mod git;
 pub mod github_approval;
 mod mode;
 pub mod policy;
+pub mod practices;
 mod report;
 mod retroactive;
 mod review_eval;
@@ -210,6 +211,7 @@ fn verify_scoped(
         flaky,
         unproven,
         reviews,
+        practices,
         checks_not_frozen,
         waived,
         visual_not_run,
@@ -412,6 +414,7 @@ fn verify_scoped(
         .iter()
         .chain(&unproven)
         .chain(&reviews)
+        .chain(&practices)
         .chain(&broad_tests)
     {
         text.push_str(line);

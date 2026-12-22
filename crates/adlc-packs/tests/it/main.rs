@@ -22,6 +22,7 @@ mod filters;
 mod forged_state;
 mod lint_core_vectors;
 mod manifest;
+mod measure_check_vectors;
 mod measure_run;
 mod measure_verdict_vectors;
 mod mixed_packs;

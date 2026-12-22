@@ -2060,6 +2060,30 @@ pub const SPECS: &[Spec] = &[
         check: base_move,
     },
     Spec {
+        file: "gate/practices.jsonl",
+        id_prefix: "gate-practices.",
+        fields: &[
+            req("gate", Ty::OneOf(&["advisory", "require"])),
+            // Whether the certificate records the practice's signal or the diff matches its
+            // `when` rules.
+            req("applies", Ty::Bool),
+            // What the gate found about the measurement of the practice.
+            req(
+                "coverage",
+                Ty::OneOf(&[
+                    "covered",
+                    "no-statement",
+                    "not-passed",
+                    "older-tree",
+                    "unreadable",
+                    "integrity",
+                ]),
+            ),
+            req("expect", Ty::OneOf(&["nothing", "notice", "finding"])),
+        ],
+        check: |_| Ok(()),
+    },
+    Spec {
         file: "gate/test-growth.jsonl",
         id_prefix: "growth.",
         fields: &[
@@ -4269,6 +4293,37 @@ pub const SPECS: &[Spec] = &[
             req("expect", Ty::Obj),
         ],
         check: check_measure_verdict_vector,
+    },
+    Spec {
+        file: "packs/measure-check.jsonl",
+        id_prefix: "measure-check.",
+        fields: &[
+            // The `measure` object of the base pack's practice. Only its rule keys are read.
+            req("rules", Ty::Obj),
+            // The `measure.targets` entries: `{paths, run}`.
+            opt("entries", Ty::List),
+            // The paths that differ between the record's base and head.
+            opt("changed", Ty::StrList),
+            // The targets of `create` records, and of `reuse` and `update` records.
+            opt("added", Ty::StrList),
+            opt("extra", Ty::StrList),
+            // The record `adlc.measure/1`: only `targets` and `verdict` are read.
+            req("record", Ty::Obj),
+            // The result files by `<side>-<trial>`: a list of observations.
+            req("results", Ty::Obj),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[opt("ok", Ty::Bool), opt("mismatch", Ty::NonEmptyStr)],
+                "expect",
+            )?;
+            if v["expect"].as_object().unwrap().len() != 1 {
+                return Err("expect has `ok` or `mismatch`".into());
+            }
+            Ok(())
+        },
     },
     Spec {
         file: "signals/approval.jsonl",

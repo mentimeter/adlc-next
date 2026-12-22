@@ -1578,6 +1578,128 @@ fn a_measure_step_proves_a_practice_and_asks_the_owner_when_it_does_not_pass() {
     }
 }
 
+/// The gate on the head of the run, with the signature check of every commit answered "valid".
+fn gate_report(r: &Run, base: &str, mode: adlc_gate::Mode) -> adlc_gate::Report {
+    struct Host;
+    impl adlc_evidence::HostVerifier for Host {
+        fn verify(
+            &self,
+            sha: &str,
+        ) -> Result<adlc_evidence::HostVerification, adlc_evidence::Error> {
+            Ok(adlc_evidence::HostVerification {
+                sha: sha.into(),
+                verified: true,
+                reason: "valid".into(),
+                committer_email: "a@example.org".into(),
+            })
+        }
+    }
+    struct Comments;
+    impl adlc_gate::Comments for Comments {
+        fn author(&self) -> Result<Option<String>, adlc_evidence::Error> {
+            Ok(Some("synthetic-bot".into()))
+        }
+        fn list(&self, _: u64) -> Result<Vec<adlc_gate::Comment>, adlc_evidence::Error> {
+            Ok(vec![])
+        }
+        fn create(&self, _: u64, _: &str) -> Result<(), adlc_evidence::Error> {
+            Ok(())
+        }
+        fn edit(&self, _: u64, _: &str) -> Result<(), adlc_evidence::Error> {
+            Ok(())
+        }
+    }
+    let secret = adlc_evidence::Secret::new(["synthetic", "key"].join("-"));
+    adlc_gate::verify(
+        adlc_gate::Input {
+            base,
+            head: "HEAD",
+            pr: 7,
+            mode: Some(mode),
+            secret: &secret,
+        },
+        &adlc_gate::SafeGit(r.repo.clone()),
+        &Host,
+        &Comments,
+    )
+}
+
+#[test]
+fn a_run_that_measured_and_finished_is_covered_at_the_gate() {
+    if signing_fixture::isolated("signals::a_run_that_measured_and_finished_is_covered_at_the_gate")
+    {
+        return;
+    }
+    let at_start = json!({"verdicts": [
+        {"signal": "behavior-change", "verdict": "none", "reason": "docs"},
+        {"signal": "unclear-request", "verdict": "none", "reason": "clear"}
+    ]});
+    let at_done = json!({"verdicts": [
+        {"signal": "behavior-change", "verdict": "none", "reason": "docs"}
+    ]});
+    let mut r = Run::with_judge("signals-measure-gate", at_start.clone());
+    r.judge = std::cell::RefCell::new(HarnessJudge::answering([at_start, at_done]));
+    r.table = "builtin";
+    commit_measure_pack(&r, MEASURE_SCRIPT, "bad\n");
+    let config = r.repo.join(".adlc/config.json");
+    let text = std::fs::read_to_string(&config).unwrap().replacen(
+        "{",
+        r#"{"signing": {"mode": "git", "emailDomain": "example.org"}, "#,
+        1,
+    );
+    std::fs::write(&config, text).unwrap();
+    r.commit_all();
+    // A clone with origin takes its run base from a local ref of origin's branch.
+    let remote = r.repo.join(".git/remote.git");
+    signing_fixture::git(
+        &r.repo,
+        &[
+            "init",
+            "--bare",
+            "--quiet",
+            "--initial-branch=main",
+            remote.to_str().unwrap(),
+        ],
+    );
+    signing_fixture::git(
+        &r.repo,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    signing_fixture::git(
+        &r.repo,
+        &["push", "--quiet", "origin", "HEAD:refs/heads/main"],
+    );
+    signing_fixture::git(&r.repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    signing_fixture::git(
+        &r.repo,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+    let id = run_to_measure(&r, "good\n");
+    let mut done = r.call(&["done"]);
+    for _ in 0..8 {
+        if done["step"].is_null() {
+            break;
+        }
+        assert_eq!(done["ok"], true, "{done}");
+        done = r.call(&["done"]);
+    }
+    assert!(done["step"].is_null(), "{done}");
+    assert_eq!(measure_statements(&r, &id).len(), 1, "{done}");
+    // The run record is committed after the measurement, in the run's own folder only.
+    let base = r.saved(&id)["base"].as_str().unwrap().to_owned();
+    let report = gate_report(&r, &base, adlc_gate::Mode::Enforce);
+    assert!(
+        !report.text.contains("Practice `sample/proof`"),
+        "{}",
+        report.text
+    );
+    assert_eq!(report.verdict, adlc_gate::Verdict::Pass, "{}", report.text);
+}
+
 /// The measure pack with a `plan` section on its practice. The script needs the targets that the
 /// records give, and it writes one observation for each target of the run, on both sides.
 const PLAN_SCRIPT: &str = r#"test -f evals/proof.txt || { echo "no proof file" >&2; exit 3; }
