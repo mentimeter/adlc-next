@@ -2158,6 +2158,14 @@ const STANDARD: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"}}
 const SENSITIVE: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"signals":{"sensitive-code":{"paths":["secure/**"]}}}"#;
 /// A base config whose floor gives `src.rs` at least `deep`.
 const FLOOR: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"signals":{"levels":{"floors":[{"paths":["src.rs"],"level":"deep"}]}}}"#;
+/// A base config whose `light` line limit is 150, its bound.
+const LIGHT_LIMIT: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"signals":{"levels":{"limits":{"light":{"lines":150}}}}}"#;
+/// A base config with the same limit, and an organisation policy at `.adlc/policy.json`.
+const CAPPED_LIMIT: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"policy":".adlc/policy.json","signals":{"levels":{"limits":{"light":{"lines":150}}}}}"#;
+/// An organisation policy whose cap lets no repository raise the `light` line limit above 80.
+const ORG_CAP: &str = r#"{"signals":{"levels":{"cap":{"light":{"lines":80}}}}}"#;
+/// A base config whose ceiling keeps `src.rs` and the tests at most `light`.
+const CEILING: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"signals":{"levels":{"ceilings":[{"paths":["src.rs","tests/**"],"level":"light"}]}}}"#;
 /// A base config whose floor gives `src.rs` at least `light`.
 const LIGHT_FLOOR: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"signals":{"levels":{"floors":[{"paths":["src.rs"],"level":"light"}]}}}"#;
 const WORKFLOW: &str = ".github/workflows/check.yml";
@@ -2550,8 +2558,87 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             None,
             LIGHT_FLOOR,
         ),
+        // A `light` line limit of the base config keeps a 100-line change light (contract §5,
+        // "Level limits"). Rows named `light lines` change 100 lines of `src.rs`.
+        (
+            "light lines within the base limit",
+            "light",
+            None,
+            "light",
+            "none",
+            "second-opinion",
+            "",
+            None,
+            LIGHT_LIMIT,
+        ),
+        (
+            "light lines over the built-in limit",
+            "light",
+            None,
+            "light",
+            "none",
+            "second-opinion",
+            "",
+            Some("recorded run size is below the required full size"),
+            STANDARD,
+        ),
+        // The organisation cap cuts the base limit to 80 lines, so the change is not light
+        // (contract §12, "Organisation cap").
+        (
+            "light lines over the organisation cap",
+            "light",
+            None,
+            "light",
+            "none",
+            "second-opinion",
+            "",
+            Some("recorded run size is below the required full size"),
+            CAPPED_LIMIT,
+        ),
+        // A ceiling of the base config keeps the same change light (contract §5, "Level
+        // ceilings").
+        (
+            "light lines under a ceiling",
+            "light",
+            None,
+            "light",
+            "none",
+            "second-opinion",
+            "",
+            None,
+            CEILING,
+        ),
+        // A confirmed review tag is a gated signal, so the ceiling does not apply.
+        (
+            "light lines ceiling with a review tag",
+            "light",
+            Some("sensitive"),
+            "light",
+            "none",
+            "",
+            "",
+            Some("Missing passing `plan-approval`"),
+            CEILING,
+        ),
     ] {
         let mut f = Fixture::new(config);
+        if name.contains("organisation cap") {
+            // The policy that the base config names is on the base.
+            git(
+                &f.repo.0,
+                &["checkout", "--quiet", "-b", "synthetic-base", &f.base],
+            );
+            let base = f.repo.commit(".adlc/policy.json", ORG_CAP);
+            git(&f.repo.0, &["checkout", "--quiet", "main"]);
+            git(&f.repo.0, &["rebase", "--quiet", "--onto", &base, &f.base]);
+            f.first = git(&f.repo.0, &["rev-parse", "HEAD^"]);
+            f.base = base;
+        }
+        if name.starts_with("light lines") {
+            // An added file counts at half weight: 200 lines count as 100.
+            let text: String = (0..200).map(|n| format!("const C{n}: u8 = 0;\n")).collect();
+            f.repo.commit("src.rs", &text);
+        }
         let path = format!(".adlc/changes/{ID}/ticket.json");
         let original = std::fs::read(f.repo.0.join(&path)).unwrap();
         let mut ticket: serde_json::Value = serde_json::from_slice(&original).unwrap();

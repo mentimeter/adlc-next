@@ -2274,8 +2274,14 @@ fn hook_stdio(
                 })
         }
     };
+    // The leader chat that started this Claude Code session, if any.
+    let leader = std::env::var(crate::claude_code::LEADER_ENV).ok();
     let mut handle = |request: &Value| match &engine {
-        Ok(engine) => engine.handle(request),
+        Ok(engine) => {
+            let mut request = request.clone();
+            crate::claude_code::leader_link(&mut request, leader.as_deref());
+            engine.handle(&request)
+        }
         Err(error) => error.to_json(),
     };
     if event == "session-start" {

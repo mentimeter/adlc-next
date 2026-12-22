@@ -1114,10 +1114,10 @@ fn ask_typed(
     };
     let judge = typed_judge(repo, &current, Default::default());
     let packet = typed_packet(cleaned);
-    let mut asked = judge.ask(&packet, TYPED_WHAT, TYPED_OTHERWISE);
+    let mut asked = judge.ask(&packet, "judge", TYPED_WHAT, TYPED_OTHERWISE);
     if matches!(asked, Ok(crate::signals::harness_judge::Asked::Missing)) {
         // The same words were judged before, and that try is spent. This answer gets its own.
-        asked = judge.ask(&packet, TYPED_WHAT, TYPED_OTHERWISE);
+        asked = judge.ask(&packet, "judge", TYPED_WHAT, TYPED_OTHERWISE);
     }
     match asked {
         Err(Refusal {
@@ -1227,43 +1227,47 @@ pub(crate) fn settle_typed(
     }
     let quoted = chat_quote(&words);
     let packet = typed_packet(&words);
-    let reason =
-        match typed_judge(repo, st, replies.clone()).ask(&packet, TYPED_WHAT, TYPED_OTHERWISE) {
-            // The packet was lost, so the core wrote it again: the answer still waits.
-            Err(refusal) => return Some(Err(refusal)),
-            Ok(crate::signals::harness_judge::Asked::Missing) => "the judge gave no reply",
-            Ok(crate::signals::harness_judge::Asked::Reply(reply)) => match typed_verdict(&reply) {
-                Err(reason) => reason,
-                Ok(note) => {
-                    let known = adlc_evidence::known_from_env();
-                    let known: Vec<_> = known.iter().map(|value| value.trim()).collect();
-                    let note = note
-                        .map(|note| {
-                            clean_chat_text(&adlc_evidence::scrub_wrapped(&note, &known), &known)
-                        })
-                        .filter(|note| !note.is_empty() && words.contains(note.as_str()))
-                        .map(|note| chat_quote(&note));
-                    let mut confirm = TypedConfirm {
-                        repo,
-                        question,
-                        digest,
-                        hash,
-                        session,
-                    };
-                    let result = approve_signed(
-                        repo,
-                        &st.run,
-                        Source::ChatTyped {
-                            words: &quoted,
-                            judge: Some(HARNESS_JUDGE),
-                        },
-                        &mut confirm,
-                    );
-                    let _ = std::fs::remove_file(&path);
-                    return Some(Ok(signed_reply(result, true, note)));
-                }
-            },
-        };
+    let reason = match typed_judge(repo, st, replies.clone()).ask(
+        &packet,
+        "judge",
+        TYPED_WHAT,
+        TYPED_OTHERWISE,
+    ) {
+        // The packet was lost, so the core wrote it again: the answer still waits.
+        Err(refusal) => return Some(Err(refusal)),
+        Ok(crate::signals::harness_judge::Asked::Missing) => "the judge gave no reply",
+        Ok(crate::signals::harness_judge::Asked::Reply(reply)) => match typed_verdict(&reply) {
+            Err(reason) => reason,
+            Ok(note) => {
+                let known = adlc_evidence::known_from_env();
+                let known: Vec<_> = known.iter().map(|value| value.trim()).collect();
+                let note = note
+                    .map(|note| {
+                        clean_chat_text(&adlc_evidence::scrub_wrapped(&note, &known), &known)
+                    })
+                    .filter(|note| !note.is_empty() && words.contains(note.as_str()))
+                    .map(|note| chat_quote(&note));
+                let mut confirm = TypedConfirm {
+                    repo,
+                    question,
+                    digest,
+                    hash,
+                    session,
+                };
+                let result = approve_signed(
+                    repo,
+                    &st.run,
+                    Source::ChatTyped {
+                        words: &quoted,
+                        judge: Some(HARNESS_JUDGE),
+                    },
+                    &mut confirm,
+                );
+                let _ = std::fs::remove_file(&path);
+                return Some(Ok(signed_reply(result, true, note)));
+            }
+        },
+    };
     let _ = std::fs::remove_file(&path);
     Some(Ok(typed_not_signed(&quoted, reason, &question)))
 }

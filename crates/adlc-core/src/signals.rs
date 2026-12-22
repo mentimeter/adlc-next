@@ -253,6 +253,31 @@ fn bounded_diff(
     ))
 }
 
+/// The repository limit above its built-in value that keeps the diff from `base` at the run's
+/// level, such as `levels.limits.light.lines: 100` (contract §5, "Level limits"). `None` when
+/// the base config loosens no limit, or the built-in limits give the same result.
+fn loosened_limit(
+    top: &Path,
+    dir: &Path,
+    base: Option<&str>,
+    rules: &RepoRules,
+    light: bool,
+) -> Result<Option<String>, Refusal> {
+    let Some(base) = base else {
+        return Ok(None);
+    };
+    if rules.limits == adlc_signals::LevelLimits::default() {
+        return Ok(None);
+    }
+    let mut diff = adlc_signals::read_diff(top, Some(base)).map_err(diff_failure)?;
+    crate::ignore_baseline::drop_exempt(top, dir, &mut diff)?;
+    adlc_signals::mark_generated(top, base, &mut diff);
+    let manifests = adlc_signals::manifests(top, base, &diff);
+    let is_test = test_path_matcher()?;
+    let counts = adlc_signals::wide_counts(&diff, rules, &is_test, manifests.as_ref());
+    Ok(rules.loosened_limit(&counts, light))
+}
+
 fn test_packs() -> Result<&'static [adlc_packs::manifest::Pack], Refusal> {
     adlc_packs::manifest::builtin().map_err(|e| Refusal::new("not-ready", e.message, e.next))
 }
@@ -1398,8 +1423,28 @@ fn base_rules(top: &Path, base: Option<&str>) -> Result<RepoRules, Refusal> {
     let mut rules =
         RepoRules::from_config_json(config.as_deref().map(String::from_utf8_lossy).as_deref())
             .map_err(config_error)?;
+    if let Some(base) = base {
+        let cap = organisation_cap(top, base, &rules.policy);
+        rules = rules.capped(cap);
+    }
     rules.verification.push(practices::proof_globs(top, base));
     Ok(rules)
+}
+
+/// The `signals.levels.cap` of the organisation policy that the base config names, read at
+/// `base` (contract §12, "Organisation cap"). Without a policy there is no cap. A policy that
+/// is missing, unreadable or has invalid signal rules gives the closed cap, so the run loosens
+/// nothing; the gate refuses such a policy.
+fn organisation_cap(top: &Path, base: &str, policy: &[String]) -> adlc_signals::LevelCap {
+    let Some(path) = policy.first() else {
+        return adlc_signals::LevelCap::default();
+    };
+    match adlc_packs::team_rules::base_text(top, base, path) {
+        Ok(Some(text)) => RepoRules::from_config_json(Some(&text))
+            .map(|org| org.cap)
+            .unwrap_or_else(|_| adlc_signals::LevelCap::closed()),
+        _ => adlc_signals::LevelCap::closed(),
+    }
 }
 
 fn repository_rules(text: Option<&str>, eval: bool) -> Result<RepoRules, Refusal> {
@@ -2936,6 +2981,35 @@ pub(crate) fn reopen_after_measure(
     Ok(build)
 }
 
+/// The owner answered a build handover for proof files that do not match the approved records
+/// with `revise plan` (contract §11.2, "Proof files and the inventory"). The run queues
+/// `plan-approval` before the open `build`, and the approval becomes the open step. The steps
+/// after it stay as they are.
+pub(crate) fn reopen_plan_before_build(
+    repo: &Repo,
+    st: &mut RunState,
+    table: &StepTable,
+) -> Result<(), Refusal> {
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    if table.index_of("plan-approval").is_none() {
+        return Err(failure("the step table has no `plan-approval` step"));
+    }
+    let mut run = if table.signal_driven() {
+        verified(&repo.top, &dir, st, &table.ids())?
+    } else {
+        load_for_table(&dir, table)?.ok_or_else(|| failure("the run has no signals state"))?
+    };
+    if run.derived.steps.get(st.open).map(String::as_str) != Some("build") {
+        return Err(failure("the open step is not `build`"));
+    }
+    run.derived.steps.insert(st.open, "plan-approval".into());
+    save(&dir, &run, st)?;
+    crate::dispatch_state::clear_at_open(&dir, st.open).map_err(failure)?;
+    st.questions.clear();
+    st.waiting_for = state::WaitingFor::Agent;
+    Ok(())
+}
+
 /// A practice that measures at `static-checks` fails at the closing `measure` step. The `measure`
 /// step leaves the open place, and `static-checks` takes it, then `measure` and the steps after
 /// it. The builder fixes the change at `static-checks`; no question goes to the owner (contract
@@ -3260,12 +3334,30 @@ fn log_reopened_approval(dir: &Path) {
 /// `adlc-next stats` (§7.1, "Review raises"). `raised` is true when a confirmed review tag
 /// added `sensitive-code` and the level grew. A log that cannot be written changes nothing else.
 fn log_review_level(dir: &Path, step: &str, to: &str, review_signal_added: bool) {
-    let raised = review_signal_added
-        && adlc_signals::steps::size_rank(to) > adlc_signals::steps::size_rank("light");
+    let raised = review_raised(to, review_signal_added);
     let _ = state::append_log(
         dir,
         &json!({"ts": crate::engine::now_millis(), "event": "review-level", "step": step, "from": "light", "to": to, "raised": raised}),
     );
+}
+
+/// Keeps the level of a `light` run after a review check in run state, for the run record's
+/// `reviewLevel` (§7.2, "Review level in the record"). `raised` stays true once a review
+/// raised the run, as the log count does.
+fn record_review_level(st: &mut RunState, to: &str, review_signal_added: bool) {
+    let raised = review_raised(to, review_signal_added)
+        || st
+            .review_level
+            .as_ref()
+            .is_some_and(|level| level["raised"] == true);
+    st.review_level = Some(json!({"from": "light", "to": to, "raised": raised}));
+}
+
+/// Whether a review check raised a `light` run: a confirmed review tag added
+/// `sensitive-code` and the level grew.
+fn review_raised(to: &str, review_signal_added: bool) -> bool {
+    review_signal_added
+        && adlc_signals::steps::size_rank(to) > adlc_signals::steps::size_rank("light")
 }
 
 /// The most paths that the reason of a signal added after approval names.
@@ -3781,15 +3873,51 @@ fn level_floor(
     if rules.floors.is_empty() {
         return Ok(None);
     }
+    let paths = level_paths(repo, dir, base, planned, &rules)?;
+    Ok(rules.level_floor(paths.iter().map(String::as_str)))
+}
+
+/// The level ceiling that the run's paths get, the same paths as for a floor. Only the config
+/// of the run base counts, so a branch cannot lower its own level (contract §5, "Level
+/// ceilings"). `None` when a path is outside every ceiling or is protected, or with no path.
+fn level_ceiling(
+    repo: &Repo,
+    dir: &Path,
+    base: Option<&str>,
+    planned: &[String],
+) -> Result<Option<adlc_signals::LevelRule>, Refusal> {
+    let Some(base) = base else {
+        return Ok(None);
+    };
+    let rules = base_rules(&repo.top, Some(base))?;
+    if rules.ceilings.is_empty() {
+        return Ok(None);
+    }
+    let paths = level_paths(repo, dir, base, planned, &rules)?;
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    Ok(rules.level_ceiling(paths.iter().map(String::as_str)))
+}
+
+/// The paths that a level rule reads: the files of the plan's `scope`, expanded as in the scope
+/// scan, and the paths of the diff from `base`, with deleted and renamed-away paths.
+fn level_paths(
+    repo: &Repo,
+    dir: &Path,
+    base: &str,
+    planned: &[String],
+    rules: &RepoRules,
+) -> Result<Vec<String>, Refusal> {
     let tracked = base_files(&repo.top, base)?;
-    let mut paths = adlc_signals::scope_files(&scope_entries(&repo.top, planned), &tracked, &rules);
+    let mut paths = adlc_signals::scope_files(&scope_entries(&repo.top, planned), &tracked, rules);
     let mut diff = adlc_signals::read_diff(&repo.top, Some(base)).map_err(diff_failure)?;
     crate::ignore_baseline::drop_exempt(&repo.top, dir, &mut diff)?;
     for file in &diff.files {
         paths.push(file.path.clone());
         paths.extend(file.status.renamed_from().map(str::to_owned));
     }
-    Ok(rules.level_floor(paths.iter().map(String::as_str)))
+    Ok(paths)
 }
 
 /// The paths of the files in the tree of the commit `base`.
@@ -4165,8 +4293,29 @@ pub(crate) fn after_with_eval(
             None => false,
         };
     }
+    // A ceiling of the run base keeps a large change light when every path matches it and no
+    // gated signal fired (contract §5, "Level ceilings").
+    let floor_at_most_light = floor.as_ref().is_none_or(|floor| {
+        adlc_signals::steps::size_rank(&floor.level) <= adlc_signals::steps::size_rank("light")
+    });
+    let ceiling = if !bounded
+        && candidate
+        && plan_ungated
+        && floor_at_most_light
+        && adlc_signals::steps::ceiling_signals(&run.signals)
+    {
+        level_ceiling(repo, &dir, base, &planned)?
+    } else {
+        None
+    };
+    let bounded = bounded || ceiling.is_some();
     let selected_bounded = step == "plan" && run.bounded_pending && bounded;
-    if bounded {
+    if ceiling.is_some() {
+        derived = adlc_signals::steps::derive_ceiling(
+            &run.signals,
+            &available(table, mode, &st.overrides)?,
+        );
+    } else if bounded {
         derived = adlc_signals::steps::derive_bounded(
             &run.signals,
             &available(table, mode, &st.overrides)?,
@@ -4303,6 +4452,21 @@ pub(crate) fn after_with_eval(
         >= adlc_signals::steps::size_rank(&run.derived.size)
     {
         run.level_rule = None;
+        // A ceiling or a limit of the base config above its built-in value that keeps this
+        // level is named too, so every loosening shows (contract §5, "Level limits" and "Level
+        // ceilings").
+        if let Some(rule) = ceiling.filter(|_| run.derived.size == "light") {
+            run.level_rule = Some(rule);
+        } else if let Some(rules) = &rules
+            && let Some(glob) =
+                loosened_limit(&repo.top, &dir, base, rules, run.derived.size == "light")?
+        {
+            run.level_rule = Some(adlc_signals::LevelRule {
+                glob,
+                level: run.derived.size.clone(),
+                kind: adlc_signals::RuleKind::Limit,
+            });
+        }
     }
     // The gate recomputes signals and unions them with statement signals. Ticket
     // fields describe planning; live requirements stay in signals.json after it.
@@ -4515,6 +4679,7 @@ pub(crate) fn after_with_eval(
     save(&dir, &run, st)?;
     if matches!(step, "review" | "second-opinion") && size_before == "light" {
         log_review_level(&dir, step, &run.derived.size, review_signal_added);
+        record_review_level(st, &run.derived.size, review_signal_added);
     }
     if amendment.is_some() {
         crate::dispatch_state::clear_at_open(&dir, st.open + 1).map_err(failure)?;
@@ -6043,6 +6208,45 @@ mod planted_tests {
         let rules = base_rules(&repo.0, Some("HEAD")).unwrap();
         assert!(rules.sensitive.is_empty());
         assert!(rules.trust_root.is_empty());
+    }
+
+    #[test]
+    fn base_rules_apply_the_organisation_cap_of_the_base() {
+        // (policy file at the base, the light line limit and whether the ceiling stays)
+        let rows: [(Option<&str>, u64, bool); 5] = [
+            (Some(r#"{"gate":{"mode":"warn"}}"#), 150, true),
+            (
+                Some(r#"{"signals":{"levels":{"cap":{"light":{"lines":80}}}}}"#),
+                80,
+                true,
+            ),
+            (
+                Some(r#"{"signals":{"levels":{"cap":{"ceilings":false}}}}"#),
+                150,
+                false,
+            ),
+            // A policy with invalid signal rules, or none, loosens nothing.
+            (
+                Some(r#"{"signals":{"levels":{"cap":{"light":{"lines":0}}}}}"#),
+                50,
+                false,
+            ),
+            (None, 50, false),
+        ];
+        for (policy, lines, ceiling) in rows {
+            let repo = fixture::Repo::new();
+            std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
+            if let Some(policy) = policy {
+                repo.commit(".adlc/policy.json", policy);
+            }
+            let base = repo.commit(
+                ".adlc/config.json",
+                r#"{"policy":".adlc/policy.json","signals":{"levels":{"limits":{"light":{"lines":150}},"ceilings":[{"paths":["web/**"],"level":"light"}]}}}"#,
+            );
+            let rules = base_rules(&repo.0, Some(&base)).unwrap();
+            assert_eq!(rules.light_lines(), lines, "{policy:?}");
+            assert_eq!(!rules.ceilings.is_empty(), ceiling, "{policy:?}");
+        }
     }
 
     fn refuses_non_commit(expression: &str, kind: &str) {

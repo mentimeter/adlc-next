@@ -44,6 +44,18 @@
         "addedTestNames": { "$ref": "#/$defs/globs" },
         "addedTestForbiddenDirs": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "styleOnly": { "type": "boolean" },
+        "env": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "value"],
+            "properties": {
+              "name": { "type": "string", "pattern": "^[A-Z_][A-Z0-9_]*$" },
+              "value": { "type": "string" }
+            }
+          }
+        },
         "relatedPrefixes": { "type": "array", "items": { "$ref": "#/$defs/words" } },
         "parallel": {
           "type": "object",
@@ -298,6 +310,20 @@
           "kind": { "enum": ["format"] },
           "besideTests": { "const": true },
           "coversSyntaxCheck": { "const": true },
+          "configuredBy": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["file"],
+              "properties": {
+                "file": { "type": "string", "minLength": 1 },
+                "table": { "type": "string", "minLength": 1 },
+                "key": { "type": "string", "minLength": 1 }
+              }
+            }
+          },
           "lint": { "type": "string", "minLength": 1 },
           "nearest": {
             "type": "object",

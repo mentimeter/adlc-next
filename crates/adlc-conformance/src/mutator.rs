@@ -53,6 +53,7 @@ pub fn run_test_repo_vectors(bin: &Path, pack: &str, op: &str, scratch: &Path) {
     };
     if (uses("node ") && !needs_node("mutator vectors"))
         || (uses("ruby ") && !needs_ruby("mutator vectors"))
+        || (uses("python3 ") && !needs_pytest("mutator vectors"))
     {
         return;
     }
@@ -150,6 +151,17 @@ pub fn needs_node(name: &str) -> bool {
         name,
     )
 }
+/// Whether `python3 -m pytest` runs. When it does not, the test skips locally and fails in CI.
+pub fn needs_pytest(name: &str) -> bool {
+    let mut command = std::process::Command::new("python3");
+    command.args(["-m", "pytest"]);
+    needs_program(
+        command,
+        "python3 -m pytest",
+        "Install Python 3 with pytest, for example with `bash scripts/python-tools.sh <folder>`, and put its bin folder first on PATH.",
+        name,
+    )
+}
 pub fn needs_ruby(name: &str) -> bool {
     needs_program(
         std::process::Command::new("ruby"),
@@ -195,7 +207,8 @@ fn missing_tools_skip(name: &str, repo: &str, missing: &[String], ci: bool) -> O
     Some(message)
 }
 /// Every mutant that ran records its syntaxCheck outcome. A survivor never ran the check. An
-/// unviable mutant failed it with a reason. A killed mutant either skipped it or passed it.
+/// unviable mutant failed it with a reason, or passed it when the tests reported a load
+/// failure, such as pytest's collection errors. A killed mutant either skipped it or passed it.
 fn check_syntax_check(mutants: &[Value]) -> Option<String> {
     for m in mutants {
         let id = m["id"].as_str().unwrap_or("?");
@@ -205,7 +218,11 @@ fn check_syntax_check(mutants: &[Value]) -> Option<String> {
         let bad = match m["outcome"].as_str() {
             Some("invalid") => !check.is_null(),
             Some("survived") => status != Some("not-run") || !reason.is_empty(),
-            Some("unviable") => status != Some("fail") || reason.is_empty(),
+            Some("unviable") => match status {
+                Some("fail") => reason.is_empty(),
+                Some("pass") => !reason.is_empty(),
+                _ => true,
+            },
             Some("killed") => !matches!(status, Some("not-run" | "pass")) || !reason.is_empty(),
             _ => true,
         };
@@ -249,6 +266,11 @@ fn check_mutation(case: &Case, reply: &Value) -> Option<String> {
         && killed < min
     {
         return Some(format!("{killed} killed mutants; at least {min} expected"));
+    }
+    if let Some(max) = count("killedMax")
+        && killed > max
+    {
+        return Some(format!("{killed} killed mutants; at most {max} expected"));
     }
     if expect["syntaxCheckRecorded"] == Value::Bool(true)
         && let Some(message) = check_syntax_check(mutants)

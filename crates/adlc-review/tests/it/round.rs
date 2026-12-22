@@ -1960,6 +1960,59 @@ const STATED_REVIEWERS: &[(&str, &[&str])] = &[
     ("steps.floor-highest-wins", &["correctness", "tests"]),
     ("steps.floor-deleted-path", &["correctness", "tests"]),
     ("steps.floor-run-folder-ignored", &[]),
+    (
+        "steps.limit-light-lines-loosened",
+        &["correctness", "tests"],
+    ),
+    (
+        "steps.limit-light-lines-working-ignored",
+        &["correctness", "tests"],
+    ),
+    ("steps.limit-light-lines-unused", &["correctness", "tests"]),
+    (
+        "steps.limit-light-lines-tightened",
+        &["correctness", "tests"],
+    ),
+    ("steps.limit-wide-files-loosened", &["correctness", "tests"]),
+    (
+        "steps.ceiling-keeps-light",
+        &["correctness", "spec-diff", "tests"],
+    ),
+    (
+        "steps.ceiling-path-outside",
+        &["correctness", "spec-diff", "tests"],
+    ),
+    ("steps.ceiling-gated-signal", &["correctness", "tests"]),
+    (
+        "steps.ceiling-working-config-ignored",
+        &["correctness", "tests"],
+    ),
+    (
+        "steps.ceiling-not-on-a-trust-root",
+        &["correctness", "tests"],
+    ),
+    ("steps.ceiling-floor-wins", &["correctness", "tests"]),
+    ("steps.ceiling-previous-full", &["correctness", "tests"]),
+    (
+        "steps.cap-clamps-the-light-limit",
+        &["correctness", "tests"],
+    ),
+    (
+        "steps.cap-above-the-limit-keeps-it",
+        &["correctness", "tests"],
+    ),
+    (
+        "steps.cap-invalid-policy-loosens-nothing",
+        &["correctness", "tests"],
+    ),
+    (
+        "steps.cap-below-built-in-keeps-built-in",
+        &["correctness", "tests"],
+    ),
+    (
+        "steps.cap-turns-ceilings-off",
+        &["correctness", "spec-diff", "tests"],
+    ),
 ];
 
 #[test]

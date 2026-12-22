@@ -1,5 +1,8 @@
 //! Choose static check commands without running them or saving the choice.
-use crate::{changes::BaseFiles, manifest::StaticCheck};
+use crate::{
+    changes::BaseFiles,
+    manifest::{ConfigMarker, StaticCheck},
+};
 use serde_json::Value;
 use std::{borrow::Cow, cell::OnceCell, collections::BTreeMap, fs, io, path::Path};
 
@@ -171,6 +174,9 @@ pub enum Source<'a> {
     Config,
     Script(&'a str),
     Pack,
+    /// The check has `configuredBy`, no override, and none of its markers is at the run
+    /// base. The check does not run.
+    Unconfigured,
 }
 
 pub struct Resolved<'a> {
@@ -225,6 +231,13 @@ impl<'a> Resolver<'a> {
                 fallback: None,
             };
         }
+        if !configured(self.top, self.base, check) {
+            return Resolved {
+                command: check.command.as_str().into(),
+                source: Source::Unconfigured,
+                fallback: None,
+            };
+        }
         let mut fallback = None;
         if !check.scripts.is_empty()
             && let Some(packages) = self
@@ -256,6 +269,143 @@ impl<'a> Resolver<'a> {
             command: check.command.as_str().into(),
             source: Source::Pack,
             fallback,
+        }
+    }
+}
+
+/// Whether the repository configures the tool of `check` at `base`: the check names no
+/// `configuredBy`, or one of its markers is at the repository root at `base`. A base that
+/// cannot be read counts as configured, so the check runs and its result stays visible.
+pub fn configured(top: &Path, base: &str, check: &StaticCheck) -> bool {
+    if check.configured_by.is_empty() {
+        return true;
+    }
+    let paths: Vec<&str> = check
+        .configured_by
+        .iter()
+        .map(|marker| marker.file.as_str())
+        .collect();
+    let Ok(files) = BaseFiles::read(top, base, &paths) else {
+        return true;
+    };
+    configured_with(check, |file| {
+        files
+            .is_file(file)
+            .then(|| files.bytes(file).ok().flatten().unwrap_or_default())
+    })
+}
+
+/// Whether `check` names no `configuredBy`, or one of its markers is in the files that `read`
+/// gives: the bytes of a root file that is a regular file, or `None`.
+pub fn configured_with(check: &StaticCheck, read: impl Fn(&str) -> Option<Vec<u8>>) -> bool {
+    check.configured_by.is_empty()
+        || check.configured_by.iter().any(|marker| {
+            read(&marker.file).is_some_and(|bytes| marks(&String::from_utf8_lossy(&bytes), marker))
+        })
+}
+
+/// Whether the text of a TOML or INI file has the table of `marker`, or one of its subtables,
+/// and, when `marker` names a key, whether the table itself sets that key.
+fn marks(text: &str, marker: &ConfigMarker) -> bool {
+    let Some(table) = marker.table.as_deref() else {
+        return true;
+    };
+    let mut inside = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if let Some(header) = line
+            .strip_prefix('[')
+            .and_then(|rest| rest.split(']').next())
+            .filter(|_| !line.starts_with("[["))
+        {
+            let header: String = header.chars().filter(|c| !c.is_whitespace()).collect();
+            inside = header == table;
+            let sub = header
+                .strip_prefix(table)
+                .is_some_and(|rest| rest.starts_with('.'));
+            if marker.key.is_none() && (inside || sub) {
+                return true;
+            }
+            continue;
+        }
+        if inside
+            && let Some(key) = &marker.key
+            && line
+                .split(['=', ':'])
+                .next()
+                .is_some_and(|name| name.trim() == key && line.len() > name.len())
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// The markers of `check` in words, such as "ruff.toml or a [tool.ruff] table in
+/// pyproject.toml".
+pub fn describe_markers(check: &StaticCheck) -> String {
+    let words: Vec<String> = check
+        .configured_by
+        .iter()
+        .map(|marker| match (&marker.table, &marker.key) {
+            (None, _) => marker.file.clone(),
+            (Some(table), None) => format!("a [{table}] table in {}", marker.file),
+            (Some(table), Some(key)) => {
+                format!("`{key}` in the [{table}] table of {}", marker.file)
+            }
+        })
+        .collect();
+    match words.split_last() {
+        None => String::new(),
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+    }
+}
+
+#[cfg(test)]
+mod marker_tests {
+    use super::*;
+
+    fn marker(table: Option<&str>, key: Option<&str>) -> ConfigMarker {
+        ConfigMarker {
+            file: "pyproject.toml".into(),
+            table: table.map(String::from),
+            key: key.map(String::from),
+        }
+    }
+
+    #[test]
+    fn a_marker_reads_tables_subtables_and_keys() {
+        let ruff = marker(Some("tool.ruff"), None);
+        let files = marker(Some("tool.mypy"), Some("files"));
+        let ini = marker(Some("mypy"), Some("files"));
+        for (text, marker, want) in [
+            ("[tool.ruff]\nline-length = 88\n", &ruff, true),
+            ("[tool.ruff.lint]\nselect = [\"E\"]\n", &ruff, true),
+            ("[ tool.ruff ] # lint\n", &ruff, true),
+            ("[tool.ruffle]\n", &ruff, false),
+            ("# [tool.ruff]\n", &ruff, false),
+            ("[[tool.ruff]]\n", &ruff, false),
+            ("[tool]\nruff = 1\n", &ruff, false),
+            (
+                "[tool.mypy]\nstrict = true\nfiles = [\"src\"]\n",
+                &files,
+                true,
+            ),
+            ("[tool.mypy]\nstrict = true\n", &files, false),
+            (
+                "[tool.mypy]\n[tool.other]\nfiles = [\"src\"]\n",
+                &files,
+                false,
+            ),
+            ("[tool.mypy.overrides]\nfiles = 1\n", &files, false),
+            ("[tool.mypy]\nfiles_extra = 1\n", &files, false),
+            ("[mypy]\nfiles: src\n", &ini, true),
+            ("[mypy-tests.*]\nfiles = src\n", &ini, false),
+        ] {
+            assert_eq!(marks(text, marker), want, "{text}");
         }
     }
 }

@@ -143,6 +143,19 @@ pub(crate) fn increase(old: &str, new: &str, adds: &str, why: &str, approved: bo
     )
 }
 
+/// The notice for a level that a repository limit or ceiling keeps, such as
+/// ``light (repo rule: `levels.limits.light.lines: 100`)``.
+pub(crate) fn loosened_notice(label: &str, kind: adlc_signals::RuleKind) -> String {
+    let why = if kind == adlc_signals::RuleKind::Ceiling {
+        "The repository caps the level of these paths, and no gated signal fired"
+    } else {
+        "The repository set a looser level limit"
+    };
+    format!(
+        "🚦 **This run is {label}.** {why}, so the run does not need more checks. The gate reads the same rule."
+    )
+}
+
 /// Count only a passing person approval in the checked chain, not an answer, eval, or policy.
 fn person_approved(top: &Path, st: &RunState) -> bool {
     if st.eval {
@@ -210,7 +223,11 @@ fn raise(top: &Path, run: &crate::signals::RunSignals, st: &RunState) -> Option<
         adds.join(", ")
     };
     // A repository floor that sets the new size names its rule (contract §5, "Level floors").
-    let (label, why) = match run.level_rule.as_ref().filter(|rule| rule.level == size) {
+    let (label, why) = match run
+        .level_rule
+        .as_ref()
+        .filter(|rule| rule.level == size && rule.kind == adlc_signals::RuleKind::Floor)
+    {
         Some(rule) => (
             rule.label(),
             format!(
@@ -262,6 +279,19 @@ pub(crate) fn update(
             st.observed_size = Some(size.to_string());
             st.pending_sizes.push(initial(size).to_string());
         }
+        // A repository limit that keeps the level shows once, when it starts to (contract §5,
+        // "Level limits").
+        let loosened = run
+            .level_rule
+            .as_ref()
+            .filter(|rule| rule.kind != adlc_signals::RuleKind::Floor && rule.level == size);
+        let label = loosened.map(adlc_signals::LevelRule::label);
+        if let (Some(rule), Some(label)) = (loosened, &label)
+            && st.observed_level_rule.as_ref() != Some(label)
+        {
+            st.pending_sizes.push(loosened_notice(label, rule.kind));
+        }
+        st.observed_level_rule = label;
         // Keep the last observed schedule, even when another signal did not raise the size.
         st.observed_size_steps = run.derived.steps;
         st.observed_size_reviewers = run.derived.reviewers;

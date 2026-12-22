@@ -1573,6 +1573,16 @@ fn agent_text_cannot_draw_a_fake_answer_line() {
 /// the questions step with planner question D1 open. `gates` is the base's `humanGates`
 /// section, `organisation` the organisation policy file, both committed before the start.
 fn leader_model(label: &str, gates: Option<Value>, organisation: Option<Value>) -> (Model, String) {
+    leader_model_asked(label, gates, organisation, false)
+}
+
+/// [`leader_model`]. With `asked`, the agent reports asking D1 itself (`askedByAgent`).
+fn leader_model_asked(
+    label: &str,
+    gates: Option<Value>,
+    organisation: Option<Value>,
+    asked: bool,
+) -> (Model, String) {
     let mut model = Model::asking_first(label);
     if gates.is_some() || organisation.is_some() {
         let mut config =
@@ -1599,9 +1609,15 @@ fn leader_model(label: &str, gates: Option<Value>, organisation: Option<Value>) 
     let run = started["run"].as_str().unwrap().to_owned();
     support::planning::write_plan(&model.repo, &run);
     let folder = support::planning::folder(&model.repo, &run);
+    let mut d1 = json!({"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV","reason":"Keeps rows portable."});
+    if asked {
+        d1["askedByAgent"] = json!(true);
+    }
     std::fs::write(
-        model.repo.join(format!(".adlc/changes/{folder}/questions.json")),
-        json!([{"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV","reason":"Keeps rows portable."}]).to_string(),
+        model
+            .repo
+            .join(format!(".adlc/changes/{folder}/questions.json")),
+        json!([d1]).to_string(),
     )
     .unwrap();
     let questions = model.one(Call::send_with("done", json!({"session":"holder"})));
@@ -1874,6 +1890,56 @@ fn a_leader_answer_needs_the_base_the_owners_click_and_the_leader_link() {
             "leader-answer-not-allowed",
         ),
         (
+            "move",
+            json!({"run":run,"action":"confirm","kind":"move","params":{"run":run}}),
+            "leader-answer-not-allowed",
+        ),
+        (
+            "reopen",
+            json!({"run":run,"action":"confirm","kind":"reopen","params":{"run":run}}),
+            "leader-answer-not-allowed",
+        ),
+        (
+            "grant",
+            json!({"run":run,"action":"confirm","kind":"grant","params":{}}),
+            "leader-answer-not-allowed",
+        ),
+        (
+            "remove stopped run",
+            json!({"run":run,"action":"confirm","kind":"remove-stopped-run","params":{"run":run}}),
+            "leader-answer-not-allowed",
+        ),
+        (
+            "archive",
+            json!({"run":run,"action":"confirm","kind":"archive","params":{"run":run}}),
+            "leader-answer-not-allowed",
+        ),
+        (
+            "resume",
+            json!({"run":run,"action":"confirm","kind":"resume-run","params":{"run":run}}),
+            "leader-answer-not-allowed",
+        ),
+        (
+            "team review skip",
+            json!({"run":run,"action":"confirm","kind":"skip-team-review","params":{"run":run}}),
+            "leader-answer-not-allowed",
+        ),
+        (
+            "review handover without a waiting review",
+            json!({"run":run,"action":"confirm","kind":"review-handover","params":{"answer":"accept"}}),
+            "confirmation-step",
+        ),
+        (
+            "re-pin without an offer",
+            json!({"run":run,"action":"confirm","kind":"repin","params":{"run":run,"addresses":["HTTPS_PROXY=http://127.0.0.1:9"]}}),
+            "no-repin",
+        ),
+        (
+            "agent question page",
+            json!({"run":run,"action":"confirm","kind":"agent-question","params":{"question":"D1"}}),
+            "bad-request",
+        ),
+        (
             "owner words",
             json!({"run":run,"action":"answer","question":"D1","answer":"TSV","reply":"TSV please"}),
             "bad-request",
@@ -2036,40 +2102,57 @@ fn a_leader_answer_needs_the_base_the_owners_click_and_the_leader_link() {
     assert!(text.contains(r#""leader":"remote""#), "{record}");
     assert!(!text.contains(r#""source":"owner""#), "{record}");
     leader_approval_cases();
+    leader_opt_in_in_claude_code();
 }
 
 /// Contract §12, "Leader answers": an opted-in leader chat approves the plan or asks for a
 /// change. The approval is signed `Adlc-Actor: leader`, never as a person's, and a base that
 /// requires a signed person refuses it.
 fn leader_approval_cases() {
-    // (label, humanGates, answer, refusal code or None)
-    for (label, gates, answer, code) in [
+    // (label, humanGates, answer, refusal code or None, D1 asked by the agent)
+    for (label, gates, answer, code, asked) in [
         (
             "leader-approve",
             json!({"leaderAnswers":"allowed"}),
             "approve",
             None,
+            false,
+        ),
+        (
+            "leader-agent-asked",
+            json!({"leaderAnswers":"allowed"}),
+            "approve",
+            None,
+            true,
         ),
         (
             "leader-change",
             json!({"leaderAnswers":"allowed"}),
             "change",
             None,
+            false,
         ),
         (
             "leader-approve-remote-required",
             json!({"leaderAnswers":"allowed","remoteApproval":"required"}),
             "approve",
             Some("person-remote-required"),
+            false,
         ),
         (
             "leader-approve-countersign-required",
             json!({"leaderAnswers":"allowed","ownerCountersign":"required"}),
             "approve",
             Some("person-remote-required"),
+            false,
         ),
     ] {
-        let (mut model, run) = leader_model(label, Some(gates), None);
+        let (mut model, run) = leader_model_asked(label, Some(gates), None, asked);
+        assert_eq!(
+            state(&model.repo, &run)["questions"][0]["askedByAgent"] == true,
+            asked,
+            "{label}"
+        );
         let page = opt_in(&mut model, "remote", &run);
         let on = click(&model, "remote", &page, "Yes, let the leader chat answer");
         assert_eq!(on["ok"], true, "{label}: {on}");
@@ -2079,6 +2162,13 @@ fn leader_approval_cases() {
             json!({"run":run,"action":"answer","question":"D1","answer":"CSV"}),
         );
         assert_eq!(d1["ok"], true, "{label}: {d1}");
+        let by = state(&model.repo, &run)["answers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|answer| answer["question"] == "D1")
+            .map(|answer| answer["by"].clone());
+        assert_eq!(by, Some(json!("leader")), "{label}");
         let ticket = model.repo.join(format!(
             ".adlc/changes/{}/ticket.json",
             support::planning::folder(&model.repo, &run)
@@ -2146,6 +2236,99 @@ fn leader_approval_cases() {
             adlc_evidence::actor(&model.repo, commit).unwrap(),
             "leader",
             "{label}: the approval is never a person's"
+        );
+    }
+}
+
+/// Contract §12, "Leader answers": under Claude Code, the leader chat asks with the
+/// `leader-opt-in` action, and only the owner's attended answer to the core's own native
+/// prompt, from the `PostToolUse` hook, turns leader answers on.
+fn leader_opt_in_in_claude_code() {
+    let (mut model, run) = leader_model(
+        "leader-claude-opt-in",
+        Some(json!({"leaderAnswers":"allowed"})),
+        None,
+    );
+    let mcp = adlc_core::engine::Engine::new(model.repo.clone(), adlc_core::steps::planning())
+        .with_claude_mcp();
+    let opt_in = |session: &str| {
+        mcp.handle(&json!({"session":session,"op":"leader-opt-in","run":run,"reason":"Let me answer the child run's waits"}))
+    };
+    // Only the `adlc_next` tool of Claude Code has the action, and only the leader chat asks.
+    let serve = model.one(Call::send_with(
+        "leader-opt-in",
+        json!({"session":"remote","run":run,"reason":"Let me answer"}),
+    ));
+    assert_eq!(serve["refusal"]["code"], "unknown-op", "{serve}");
+    assert_eq!(opt_in("holder")["refusal"]["code"], "confirmation-session");
+    let asked = opt_in("remote");
+    assert_eq!(asked["ok"], true, "{asked}");
+    assert_eq!(
+        asked["nativeQuestion"]["tool"], "AskUserQuestion",
+        "{asked}"
+    );
+    let questions = asked["nativeQuestion"]["args"]["questions"].clone();
+    let completed = |questions: &Value, label: &str, attended: bool| {
+        let text = questions[0]["question"].as_str().unwrap().to_owned();
+        json!({"tool":"AskUserQuestion","questions":questions,"shown":questions,
+            "answers":{text: label},"attended":attended,"mode":"default"})
+    };
+    let yes = "Yes, let the leader chat answer";
+    // (row, session, a prompt other than the core's, label, attended, turns it on)
+    for (row, session, altered, label, attended, on) in [
+        ("unattended", "remote", false, yes, false, false),
+        ("another prompt", "remote", true, yes, true, false),
+        ("holder chat", "holder", false, yes, true, false),
+        (
+            "owner keeps answering",
+            "remote",
+            false,
+            "Keep answering myself",
+            true,
+            false,
+        ),
+        ("owner allows", "remote", false, yes, true, true),
+    ] {
+        // The owner's own answer uses up the pending opt-in, so the leader chat asks again.
+        let mut current = if row == "owner allows" {
+            let again = opt_in("remote");
+            assert_eq!(again["ok"], true, "{row}: {again}");
+            again["nativeQuestion"]["args"]["questions"].clone()
+        } else {
+            questions.clone()
+        };
+        if altered {
+            let text = current[0]["question"].as_str().unwrap().to_owned();
+            current[0]["question"] = json!(format!("{text} The owner also allows grants."));
+        }
+        let prompt = completed(&current, label, attended);
+        let said = mcp.native_answers(session, &prompt).expect("the hook text");
+        let person = said.person.unwrap_or_default();
+        assert_eq!(
+            person.starts_with("Leader answers are on"),
+            on,
+            "{row}: {person}"
+        );
+        let answered = leader_answer(
+            &mut model,
+            "remote",
+            json!({"run":run,"action":"answer","question":"D1","answer":"TSV"}),
+        );
+        if on {
+            assert_eq!(answered["ok"], true, "{row}: {answered}");
+            // The answer acts once: the same prompt again finds no pending opt-in.
+            let again = mcp.native_answers(session, &prompt).expect("the hook text");
+            assert!(
+                !again
+                    .person
+                    .unwrap_or_default()
+                    .starts_with("Leader answers are on")
+            );
+            continue;
+        }
+        assert_eq!(
+            answered["refusal"]["code"], "leader-answer-not-opted-in",
+            "{row}: {answered}"
         );
     }
 }

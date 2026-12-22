@@ -997,6 +997,9 @@ pub const SPECS: &[Spec] = &[
             opt("covers", Ty::List),
             // The `log.jsonl` of each run with a log: each is a list of lines, as text.
             opt("logs", Ty::List),
+            // The newest committed run record of each run, as JSON objects, for
+            // `stats --records`.
+            opt("records", Ty::List),
             // `rows` for a tally, or `bad` for a refusal. With `rows`, `steps` and `runTime`
             // for the logs.
             req("expect", Ty::Obj),
@@ -1020,9 +1023,18 @@ pub const SPECS: &[Spec] = &[
             if v["expect"].get("steps").is_some() && v.get("logs").is_none() {
                 return Err("expect.steps needs logs".into());
             }
-            if let Some(raises) = v["expect"].get("reviewRaises") {
-                if v.get("logs").is_none() {
-                    return Err("expect.reviewRaises needs logs".into());
+            if v["records"]
+                .as_array()
+                .is_some_and(|records| !records.iter().all(Value::is_object))
+            {
+                return Err("each record is an object".into());
+            }
+            for (key, source) in [("reviewRaises", "logs"), ("recordReviewRaises", "records")] {
+                let Some(raises) = v["expect"].get(key) else {
+                    continue;
+                };
+                if v.get(source).is_none() {
+                    return Err(format!("expect.{key} needs {source}"));
                 }
                 check_fields(
                     raises,
@@ -1033,13 +1045,13 @@ pub const SPECS: &[Spec] = &[
                         // `tighter`, `looser` or null.
                         req("proposal", Ty::NonEmptyStrOrNull),
                     ],
-                    "expect.reviewRaises",
+                    &format!("expect.{key}"),
                 )?;
                 if !matches!(
                     raises["proposal"].as_str(),
                     None | Some("tighter" | "looser")
                 ) {
-                    return Err("expect.reviewRaises.proposal is tighter, looser or null".into());
+                    return Err(format!("expect.{key}.proposal is tighter, looser or null"));
                 }
             }
             for step in v["expect"]["steps"].as_array().into_iter().flatten() {
@@ -1114,6 +1126,8 @@ pub const SPECS: &[Spec] = &[
                     opt("runTime", Ty::Obj),
                     // How often review raised a light run, from the logs.
                     opt("reviewRaises", Ty::Obj),
+                    // The same count from the records.
+                    opt("recordReviewRaises", Ty::Obj),
                 ],
                 "expect",
             )?;
@@ -1217,6 +1231,9 @@ pub const SPECS: &[Spec] = &[
             // The run's `stats` section, as run state keeps it for the record. The record holds
             // it as it is, and the vector's `sha256` pins the bytes with it.
             opt("stats", Ty::Obj),
+            // The level of a light run after its review checks, as run state keeps it for the
+            // record's `reviewLevel` (§7.2, "Review level in the record").
+            opt("reviewLevel", Ty::Obj),
             // The run files that a finish folded, by file name, as run state keeps them for the
             // record (§7.2, "Folded run files"). The record holds them as `runFiles`.
             opt("runFiles", Ty::Obj),
@@ -4291,13 +4308,21 @@ pub const SPECS: &[Spec] = &[
                 {
                     return Err("an inventoryText case has no other input".into());
                 }
+                // `invalid` is a part of the reason of the one item that the parse sets aside.
                 check_fields(
                     &v["expect"],
-                    &[opt("items", Ty::Count), opt("error", Ty::NonEmptyStr)],
+                    &[
+                        opt("items", Ty::Count),
+                        opt("invalid", Ty::NonEmptyStr),
+                        opt("error", Ty::NonEmptyStr),
+                    ],
                     "expect",
                 )?;
                 if v["expect"].get("items").is_some() == v["expect"].get("error").is_some() {
                     return Err("expect items or error, not both and not neither".into());
+                }
+                if v["expect"].get("invalid").is_some() && v["expect"].get("items").is_none() {
+                    return Err("expect invalid goes with items".into());
                 }
                 return Ok(());
             }
@@ -4306,7 +4331,17 @@ pub const SPECS: &[Spec] = &[
                     return Err(format!("a case without inventoryText needs {key}"));
                 }
             }
-            check_fields(&v["expect"], &[req("problems", Ty::StrList)], "expect")?;
+            // `stops`: the errors of invalid items that a record names. `warnings`: the warnings
+            // of the invalid items that no record names. Both are empty when left out.
+            check_fields(
+                &v["expect"],
+                &[
+                    req("problems", Ty::StrList),
+                    opt("stops", Ty::StrList),
+                    opt("warnings", Ty::StrList),
+                ],
+                "expect",
+            )?;
             check_fields(
                 &v["files"],
                 &[opt("paths", Ty::StrList), opt("registries", Ty::StrList)],
@@ -4331,13 +4366,26 @@ pub const SPECS: &[Spec] = &[
                 }
             }
             if let Some(inventory) = v.get("inventory") {
-                check_fields(
-                    inventory,
-                    &[req("base", Ty::List), req("head", Ty::List)],
-                    "inventory",
-                )?;
+                // A side is a list of items, or the text of an inventory file whose items the
+                // parse reads, invalid ones included.
+                let keys: Vec<&str> = inventory
+                    .as_object()
+                    .map(|object| object.keys().map(String::as_str).collect())
+                    .unwrap_or_default();
+                if keys != ["base", "head"] {
+                    return Err("inventory has exactly the keys base and head".into());
+                }
                 for side in ["base", "head"] {
-                    for item in inventory[side].as_array().unwrap() {
+                    let list = match &inventory[side] {
+                        Value::String(_) => continue,
+                        Value::Array(list) => list,
+                        _ => {
+                            return Err(format!(
+                                "inventory {side} is a list of items or the text of a file"
+                            ));
+                        }
+                    };
+                    for item in list {
                         let ok = item.as_array().is_some_and(|item| {
                             item.len() == 3
                                 && item.iter().all(Value::is_string)
@@ -4514,6 +4562,9 @@ pub const SPECS: &[Spec] = &[
                         opt("basePaths", Ty::StrList),
                         opt("config", Ty::Obj),
                         opt("baseConfig", Ty::Obj),
+                        // The organisation policy that the base config names, for its
+                        // `signals.levels.cap` (§12, "Organisation cap").
+                        opt("policyConfig", Ty::Obj),
                     ],
                     "diffFacts",
                 )?;
@@ -4724,7 +4775,11 @@ pub const SPECS: &[Spec] = &[
             req("report", Ty::StrList),
             // `killed`: the output is a reported test failure, so no syntaxCheck runs.
             // `no-report`: the outcome falls back to syntaxCheck.
-            req("expect", Ty::OneOf(&["killed", "no-report"])),
+            // `load-failure`: the tests did not load, so the run proves no kill.
+            req(
+                "expect",
+                Ty::OneOf(&["killed", "no-report", "load-failure"]),
+            ),
         ],
         check: |_| Ok(()),
     },
@@ -5649,6 +5704,7 @@ fn check_test_repo(v: &Value) -> Result<(), String> {
                     opt("unviableMin", Ty::Count),
                     opt("syntaxCheckRecorded", Ty::Bool),
                     opt("killedMin", Ty::Count),
+                    opt("killedMax", Ty::Count),
                     opt("invalidBelowPercent", Ty::Count),
                     opt("linesWithinChanged", Ty::Bool),
                 ],

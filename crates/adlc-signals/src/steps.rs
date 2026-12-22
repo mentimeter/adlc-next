@@ -388,7 +388,7 @@ pub fn bounded_diff(
 ) -> bool {
     let counts = crate::wide_counts(diff, rules, is_test, manifests);
     counts.modules == Some(1)
-        && counts.lines <= BOUNDED_MAX_LINES
+        && counts.lines <= rules.light_lines()
         && crate::wide_signals(diff, rules, is_test, manifests).is_empty()
 }
 
@@ -403,6 +403,26 @@ pub fn bounded_signals(signals: &SignalSet) -> bool {
                 ["questions", "plan-approval", "second-opinion", "consent"].contains(step)
             })
         })
+}
+
+/// Whether signals let a level ceiling keep the run `light` (contract §5, "Level ceilings"): a
+/// behavior change with no gated signal. `wide-change` does not count; every other signal that
+/// stops the light path does.
+pub fn ceiling_signals(signals: &SignalSet) -> bool {
+    bounded_signals(&signals.without(SignalId::WideChange))
+}
+
+/// The `light` schedule that a level ceiling keeps (contract §5, "Level ceilings"): the steps
+/// and level of the light path without `wide-change`, with the reviewers of every signal.
+pub fn derive_ceiling(signals: &SignalSet, available: &[&str]) -> RunSteps {
+    let mut derived = derive_bounded(&signals.without(SignalId::WideChange), available, true);
+    for reviewer in crate::reviewers::select(signals) {
+        if !derived.reviewers.contains(&reviewer) {
+            derived.reviewers.push(reviewer);
+        }
+    }
+    derived.reviewers.sort();
+    derived
 }
 
 /// Requirements that apply to every run of a size, independently of its signals.

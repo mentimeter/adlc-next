@@ -85,19 +85,32 @@ fn judge_error(kind: &str) -> ProviderError {
         _ => ProviderError::NoKey,
     }
 }
+/// The rules of `baseConfig` in `v`, with the cap of `policyConfig`, the organisation policy
+/// that the base config names (contract §12, "Organisation cap"). A policy with invalid signal
+/// rules gives the closed cap, as in the core.
+fn base_rules(v: &Value) -> Result<RepoRules, ConfigError> {
+    let base = RepoRules::from_config_json(v.get("baseConfig").map(Value::to_string).as_deref())?;
+    Ok(match v.get("policyConfig") {
+        None => base,
+        Some(policy) => base.capped(
+            RepoRules::from_config_json(Some(&policy.to_string()))
+                .map(|org| org.cap)
+                .unwrap_or_else(|_| LevelCap::closed()),
+        ),
+    })
+}
 pub fn rules_reply(v: &Value) -> Value {
     if v["baseConfigUnreadable"] == true {
         return json!({"id":v["id"],"signals":[],"judgeAsked":[],"error":"base-config-unreadable"});
     }
     let config = |key| RepoRules::from_config_json(v.get(key).map(Value::to_string).as_deref());
-    let mut repo = match config("baseConfig")
-        .and_then(|base| config("config").map(|current| base.union(current)))
-    {
-        Ok(r) => r,
-        Err(_) => {
-            return json!({"id":v["id"],"signals":[],"judgeAsked":[],"error":"config-invalid"});
-        }
-    };
+    let mut repo =
+        match base_rules(v).and_then(|base| config("config").map(|current| base.union(current))) {
+            Ok(r) => r,
+            Err(_) => {
+                return json!({"id":v["id"],"signals":[],"judgeAsked":[],"error":"config-invalid"});
+            }
+        };
     // The proof file globs that the packs of each read give (contract §5, "Paths that change no
     // behavior"). A config never holds them.
     repo.verification = v["proofGlobs"]
@@ -492,6 +505,8 @@ pub fn steps_reply(v: &Value) -> Value {
     let refs: Vec<_> = available.iter().map(String::as_str).collect();
     let mut diff_counts = None;
     let mut floor = None;
+    let mut ceiling = None;
+    let mut limits = None;
     let bounded = if let Some(facts) = v.get("diffFacts") {
         // Run the same deterministic diff rules as the signal vectors. In particular, the
         // base paths let the ownership rule prove whether CODEOWNERS affects only new paths.
@@ -533,10 +548,14 @@ pub fn steps_reply(v: &Value) -> Value {
         let config =
             |key| RepoRules::from_config_json(facts.get(key).map(Value::to_string).as_deref());
         // A floor counts only from the config of the run base (contract §5, "Level floors").
-        floor = config("baseConfig")
+        floor = base_rules(facts)
             .ok()
             .and_then(|base| base.level_floor(diff.files.iter().map(|file| file.path.as_str())));
-        match config("baseConfig").and_then(|base| {
+        // So does a ceiling (contract §5, "Level ceilings").
+        ceiling = base_rules(facts)
+            .ok()
+            .and_then(|base| base.level_ceiling(diff.files.iter().map(|file| file.path.as_str())));
+        match base_rules(facts).and_then(|base| {
             config("config").map(|current| base.union(current.without_level_floors()))
         }) {
             Ok(rules) => {
@@ -545,18 +564,49 @@ pub fn steps_reply(v: &Value) -> Value {
                 diff_counts = Some(
                     json!({"lines":counts.lines,"files":counts.files,"modules":counts.modules}),
                 );
-                steps::bounded_diff(&diff, &rules, &is_test, Some(&manifests))
+                let bounded = steps::bounded_diff(&diff, &rules, &is_test, Some(&manifests));
+                limits = Some((rules, counts));
+                bounded
             }
             Err(_) => false,
         }
     } else {
         v["bounded"] == true
     };
-    let mut derived = match v["previousSize"].as_str() {
-        Some(previous) => steps::derive_at_least(&set, &refs, bounded, previous),
-        None => steps::derive_bounded(&set, &refs, bounded),
+    // A ceiling keeps a `light` candidate light when no gated signal fired and no floor is
+    // above `light` (contract §5, "Level ceilings").
+    let ceiling = ceiling.filter(|_| {
+        !bounded
+            && v["previousSize"]
+                .as_str()
+                .is_none_or(|size| size == "light")
+            && steps::ceiling_signals(&set)
+            && floor
+                .as_ref()
+                .is_none_or(|floor| steps::size_rank(&floor.level) <= steps::size_rank("light"))
+    });
+    let mut derived = match (&ceiling, v["previousSize"].as_str()) {
+        (Some(_), _) => steps::derive_ceiling(&set, &refs),
+        (None, Some(previous)) => steps::derive_at_least(&set, &refs, bounded, previous),
+        (None, None) => steps::derive_bounded(&set, &refs, bounded),
     };
-    let rule = steps::raise_to_floor(&mut derived, &set, &refs, floor.as_ref());
+    let mut rule = steps::raise_to_floor(&mut derived, &set, &refs, floor.as_ref());
+    if rule.is_none() && derived.size == "light" {
+        rule = ceiling;
+    }
+    // A limit above its built-in value that kept the level names its rule (contract §5,
+    // "Level limits").
+    if rule.is_none()
+        && let Some((rules, counts)) = &limits
+    {
+        rule = rules
+            .loosened_limit(counts, derived.size == "light")
+            .map(|glob| crate::LevelRule {
+                glob,
+                level: derived.size.clone(),
+                kind: crate::RuleKind::Limit,
+            });
+    }
     let mut reply = json!(derived);
     if v.get("diffFacts").is_some() {
         reply["levelRule"] = json!(rule.map(|rule| rule.label()));

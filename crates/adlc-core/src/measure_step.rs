@@ -648,6 +648,7 @@ pub(crate) fn settle_judgments(
         };
         let asked = judge.ask(
             &entry.packet,
+            crate::session_title::MEASURE_FILES,
             "The measurement's judgment of which changed files it needs",
             "the core then measures every file.",
         );

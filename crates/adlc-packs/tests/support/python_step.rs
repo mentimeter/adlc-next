@@ -219,3 +219,205 @@ fn build_records_a_pytest_command_form_that_the_core_does_not_know() {
         assert!(record.contains(TEST), "{label}: {record}");
     }
 }
+
+/// The run base of a static check row: the workspace as it is, or without its Ruff and mypy
+/// tables.
+#[derive(Clone, Copy, PartialEq)]
+enum Base {
+    Configured,
+    Unconfigured,
+}
+
+/// The workspace `pyproject.toml` without its `[tool.ruff…]` and `[tool.mypy]` tables.
+fn without_tool_tables(text: &str) -> String {
+    let mut kept = String::new();
+    let mut skip = false;
+    for line in text.lines() {
+        if line.starts_with('[') {
+            skip = line.starts_with("[tool.ruff") || line.starts_with("[tool.mypy");
+        }
+        if !skip {
+            kept.push_str(line);
+            kept.push('\n');
+        }
+    }
+    kept
+}
+
+/// A source file of the billing member that Ruff and mypy accept.
+const CLEAN: &str = "def refund(amount: int) -> int:\n    return amount\n";
+
+#[test]
+fn python_static_checks_run_only_when_the_run_base_configures_their_tool() {
+    let test = "python_step::python_static_checks_run_only_when_the_run_base_configures_their_tool";
+    for program in ["ruff", "mypy"] {
+        if adlc_conformance::test_env::skip_without_program(
+            test,
+            program,
+            &["--version"],
+            "Install Ruff and mypy, for example with `bash scripts/python-tools.sh <folder>`, and put its bin folder first on PATH.",
+        ) {
+            return;
+        }
+    }
+    const SOURCE: &str = "packages/billing/src/billing/refund.py";
+    // The label, the run base, a `staticChecks` override, the files of the change, the Python
+    // checks that run, and the check that the refusal names, or `None` for a pass.
+    type Row = (
+        &'static str,
+        Base,
+        Option<(&'static str, &'static str)>,
+        &'static [(&'static str, &'static str)],
+        &'static [&'static str],
+        Option<&'static str>,
+    );
+    let all: &[&str] = &["python-ruff-format", "python-ruff-check", "python-mypy"];
+    let rows: [Row; 7] = [
+        (
+            "py-static-clean",
+            Base::Configured,
+            None,
+            &[(SOURCE, CLEAN)],
+            all,
+            None,
+        ),
+        (
+            "py-static-lint",
+            Base::Configured,
+            None,
+            &[(
+                SOURCE,
+                "import os\n\n\ndef refund(amount: int) -> int:\n    return amount\n",
+            )],
+            all,
+            Some("python/ruff-check"),
+        ),
+        (
+            "py-static-format",
+            Base::Configured,
+            None,
+            &[(
+                SOURCE,
+                "def refund(amount: int) -> int:\n    return amount  \n\n\n\n",
+            )],
+            all,
+            Some("python/ruff-format"),
+        ),
+        (
+            "py-static-type",
+            Base::Configured,
+            None,
+            &[(
+                SOURCE,
+                "def refund(amount: int) -> int:\n    return str(amount)\n",
+            )],
+            all,
+            Some("python/mypy"),
+        ),
+        (
+            "py-static-unconfigured",
+            Base::Unconfigured,
+            None,
+            &[(
+                SOURCE,
+                "import os\ndef refund(amount: int) -> int:\n    return str(amount)\n",
+            )],
+            &[],
+            None,
+        ),
+        (
+            "py-static-config-in-change",
+            Base::Unconfigured,
+            None,
+            &[
+                (
+                    SOURCE,
+                    "import os\ndef refund(amount: int) -> int:\n    return str(amount)\n",
+                ),
+                (
+                    "ruff.toml",
+                    "[lint]\nselect = [\"F\"]\n\n[format]\nquote-style = \"double\"\n",
+                ),
+            ],
+            &[],
+            None,
+        ),
+        (
+            "py-static-override",
+            Base::Unconfigured,
+            Some((
+                "python/mypy",
+                "python3 -c \"raise SystemExit('override ran')\"",
+            )),
+            &[(SOURCE, CLEAN)],
+            &["python-mypy"],
+            Some("python/mypy"),
+        ),
+    ];
+    for (label, base, override_, change, runs, refused) in rows {
+        let s = Scenario::new(label, true, "python3 -m pytest");
+        copy_tree(&workspace(), &s.top);
+        std::fs::write(s.top.join(".gitignore"), "/target\n__pycache__/\n.venv/\n").unwrap();
+        if base == Base::Unconfigured {
+            let path = s.top.join("pyproject.toml");
+            let text = std::fs::read_to_string(&path).unwrap();
+            std::fs::write(&path, without_tool_tables(&text)).unwrap();
+        }
+        if let Some((key, command)) = override_ {
+            let config = serde_json::json!({
+                "test": {"command": "python3 -m pytest"},
+                "staticChecks": {key: command},
+            });
+            std::fs::write(s.top.join(".adlc/config.json"), config.to_string()).unwrap();
+            support::commit_config(&s.top);
+        }
+        support::commit(&s.top);
+        changes::record_base(&s.top, &s.state).unwrap();
+        for (path, text) in change {
+            std::fs::write(s.top.join(path), text).unwrap();
+        }
+        assert_eq!(steps::record_minimal(&s.ctx()), Verdict::Pass, "{label}");
+        let instruction = steps::static_check_instruction(&s.top, &s.state)
+            .unwrap()
+            .unwrap_or_default();
+        let mut ctx = s.ctx();
+        ctx.built_tree = Some(support::git(&s.top, &["rev-parse", "HEAD^{tree}"]));
+        let (verdict, trace) = adlc_packs::trace::recording(|| steps::static_checks(&ctx));
+        let ran: Vec<String> = trace
+            .commands
+            .iter()
+            .filter_map(|command| command["id"].as_str())
+            // A failed check runs again on the run base as `<id>-base`.
+            .filter(|id| id.starts_with("python-") && !id.ends_with("-base"))
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(ran, runs, "{label}: {:?}", trace.commands);
+        // A check that does not run says so, with the files that turn it on.
+        for check in ["ruff-format", "ruff-check", "mypy"] {
+            let silent = format!("python/{check} does not run (the run base has no ");
+            assert_eq!(
+                instruction.contains(&silent),
+                !runs.contains(&format!("python-{check}").as_str()),
+                "{label}: {instruction}"
+            );
+        }
+        match (refused, verdict) {
+            (None, Verdict::Pass) => {}
+            (Some(check), Verdict::NotReady { message, .. }) => {
+                assert!(
+                    message.contains(&format!("Static check `{check}`")),
+                    "{label}: {message}"
+                );
+            }
+            (expected, verdict) => panic!("{label}: expected {expected:?}, got {verdict:?}"),
+        }
+        // The checks change no file of the change.
+        for (path, text) in change {
+            assert_eq!(
+                &std::fs::read_to_string(s.top.join(path)).unwrap(),
+                text,
+                "{label}"
+            );
+        }
+    }
+}

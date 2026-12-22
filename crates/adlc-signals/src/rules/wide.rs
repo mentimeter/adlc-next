@@ -150,20 +150,20 @@ pub fn wide_signals(
     manifests: Option<&BTreeSet<String>>,
 ) -> Vec<Signal> {
     let counts = wide_counts(diff, repo, is_test, manifests);
-    let limit = |set: Option<u64>, default: u64| set.map_or(default, |n| n.min(default));
+    // A repository may set these limits within fixed bounds (contract §5, "Level limits").
+    let (lines, files, modules_limit) = repo.wide_limits();
     let mut over = [
-        ("changed lines", counts.lines, limit(repo.wide_lines, LINES)),
-        ("files", counts.files, limit(repo.wide_files, FILES)),
+        ("changed lines", counts.lines, lines),
+        ("files", counts.files, files),
     ]
     .into_iter()
     .filter(|(_, count, limit)| count > limit)
     .map(|(what, count, limit)| format!("{count} {what} (limit {limit})"))
     .collect::<Vec<_>>();
     match counts.modules {
-        Some(modules) if modules > limit(repo.wide_modules, MODULES) => over.push(format!(
-            "{modules} modules (limit {})",
-            limit(repo.wide_modules, MODULES)
-        )),
+        Some(modules) if modules > modules_limit => {
+            over.push(format!("{modules} modules (limit {modules_limit})"));
+        }
         None => over.push("unknown modules (cannot read package manifests)".into()),
         _ => {}
     }

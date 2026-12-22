@@ -366,3 +366,88 @@ fn doctor_warns_when_a_code_file_is_outside_every_test_scope() {
         assert_eq!(super::mutation_scope_line(&top), expected, "{name}");
     }
 }
+
+#[test]
+fn doctor_names_the_python_checks_that_head_configures_and_their_missing_tools() {
+    let none = "not run: HEAD has no";
+    // The `pyproject.toml` at HEAD, the line of each check, and what pack-tools finds
+    // missing when no program is on PATH.
+    let rows: [(&str, [&str; 3], &str); 3] = [
+        (
+            "[project]\nname = \"shop\"\n",
+            [none, none, none],
+            "pack-tools python: ok",
+        ),
+        (
+            "[tool.ruff.lint]\nselect = [\"E\"]\n\n[tool.mypy]\nstrict = true\n",
+            [none, "ruff check", none],
+            "ruff on PATH",
+        ),
+        (
+            "[tool.ruff]\n[tool.ruff.format]\n[tool.mypy]\nfiles = [\"src\"]\n",
+            ["ruff format", "ruff check", "mypy (pack default)"],
+            "mypy, ruff on PATH",
+        ),
+    ];
+    for (pyproject, checks, tools) in rows {
+        let top = crate::testutil::temp_dir("doctor-python-checks");
+        let git = |args: &[&str]| {
+            let result = adlc_conformance::test_env::git()
+                .args(args)
+                .current_dir(&top)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        };
+        git(&["init", "-q"]);
+        std::fs::write(top.join("pyproject.toml"), pyproject).unwrap();
+        git(&["add", "."]);
+        git(&[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "Add pyproject",
+        ]);
+        let lines = super::static_check_lines(&top, true).unwrap();
+        for (check, want) in ["ruff-format", "ruff-check", "mypy"].iter().zip(checks) {
+            let line = lines
+                .iter()
+                .find(|line| line.starts_with(&format!("static-check python/{check}: ")))
+                .unwrap_or_else(|| panic!("{pyproject}: {lines:?}"));
+            assert!(line.contains(want), "{pyproject}: {line}");
+            if want == none {
+                assert!(
+                    line.contains(&format!("set staticChecks python/{check}")),
+                    "{line}"
+                );
+            }
+        }
+        // The dry run runs no pack default.
+        assert!(
+            lines
+                .iter()
+                .all(|line| !line.starts_with("static-check-run")),
+            "{lines:?}"
+        );
+        let tools_lines = pack_tools(
+            &top,
+            |path| path == top.join("pyproject.toml"),
+            |command| !command.starts_with("ruff") && !command.starts_with("mypy"),
+        )
+        .unwrap();
+        let line = tools_lines
+            .iter()
+            .find(|line| line.starts_with("pack-tools python:"))
+            .unwrap_or_else(|| panic!("{tools_lines:?}"));
+        assert!(line.contains(tools), "{pyproject}: {line}");
+    }
+}
