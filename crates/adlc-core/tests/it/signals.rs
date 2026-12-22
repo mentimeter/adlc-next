@@ -1720,6 +1720,18 @@ fn a_target_outside_the_approved_plan_asks_the_owner_before_the_measurement() {
         std::fs::write(&file, pack).unwrap();
         r.commit_all();
         let (id, done) = start_measure_run(&r);
+        // The approval request lists the targets that the planned files raise, with the files.
+        assert_eq!(done["step"], "plan-approval", "{name}: {done}");
+        let request = done.to_string();
+        assert!(
+            request.contains("Targets of the planned files"),
+            "{name}: {request}"
+        );
+        assert!(
+            request.contains("`area:a`: raised by `docs/product.txt`"),
+            "{name}: {request}"
+        );
+        assert!(!request.contains("`batch:core`"), "{name}: {request}");
         let at_build = || {
             std::fs::write(r.repo.join("docs/product.txt"), "good\n").unwrap();
             std::fs::write(r.repo.join("evals/proof.txt"), "new proof\n").unwrap();

@@ -17,6 +17,7 @@ use adlc_packs::measure_run::{self, Ran};
 use adlc_packs::measure_verdict::{Outcome as Verdict, Verdict as Decided};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 use std::path::Path;
 
 /// The step id, and the `step` of its statements.
@@ -215,6 +216,72 @@ fn outside_targets(
         .map(|(target, files)| (target, files.into_iter().collect()))
         .collect();
     Ok((!outside.is_empty()).then_some(outside))
+}
+
+/// The most files that the approval notice shows for one target.
+const NOTICE_FILES: usize = 20;
+
+/// The approval notice that lists, for each practice of the run with `measure`, the targets that
+/// `measure.targets` gives for the files that the plan plans to change, each with the files that
+/// raise it. The targets of the records show in the practice sections. The notice is not covered
+/// by the approval. Empty when the run has no such practice or no readable plan.
+pub(crate) fn planned_targets_notice(
+    repo: &crate::git::Repo,
+    st: &crate::state::RunState,
+) -> String {
+    let dir = crate::state::run_dir(&repo.common_dir, &st.run);
+    let Ok(base) = crate::signals::recorded_run_base(&repo.top, &dir, st.signal_base.as_ref())
+    else {
+        return String::new();
+    };
+    let Ok(Some(run_signals)) = crate::signals::load(&dir) else {
+        return String::new();
+    };
+    let raised: BTreeSet<&str> = run_signals
+        .signals
+        .practices()
+        .filter(|signal| signal.measure)
+        .map(|signal| signal.id.as_str())
+        .collect();
+    let Ok(measured) = practices::measured(&repo.top, base.as_deref()) else {
+        return String::new();
+    };
+    let due: Vec<&Measured> = measured
+        .iter()
+        .filter(|practice| raised.contains(practice.signal.as_str()))
+        .collect();
+    if due.is_empty() {
+        return String::new();
+    }
+    let Some(planned) = crate::practice_records::planned_files(&repo.top, st.folder()) else {
+        return String::new();
+    };
+    let code = |text: &str| format!("`{}`", text.replace('`', "'"));
+    let mut text = String::from(
+        "\n\n#### Targets of the planned files\nThe targets that `measure.targets` gives for the files that the plan changes. A target that the run's changed files add later needs the owner's choice at `measure`.",
+    );
+    for practice in due {
+        let targets = measure_run::planned_targets(&practice.measure, &planned);
+        let _ = write!(text, "\n- `{}/{}`:", practice.pack, practice.practice);
+        if targets.is_empty() {
+            text.push_str(" no target");
+            continue;
+        }
+        for (target, files) in targets {
+            let shown: Vec<String> = files.iter().take(NOTICE_FILES).map(|f| code(f)).collect();
+            let more = files.len().saturating_sub(NOTICE_FILES);
+            let _ = write!(
+                text,
+                "\n  - {}: raised by {}",
+                code(&target),
+                shown.join(", ")
+            );
+            if more > 0 {
+                let _ = write!(text, " and {more} more");
+            }
+        }
+    }
+    text
 }
 
 /// What the owner chose for the extra targets of a practice.
