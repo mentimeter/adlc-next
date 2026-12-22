@@ -1726,6 +1726,19 @@ impl Engine {
                 .map_or_else(|| notice.clone(), |existing| format!("{existing} {notice}"));
             reply["notice"] = json!(combined);
         }
+        // A run that git signs without a key is never certified. Say so at the start, while
+        // a fix still saves the run (contract §12, "Signing").
+        if self.eval.is_none()
+            && let Ok(reply) = &mut result
+            && let Some(run) = reply["run"].as_str().map(str::to_owned)
+            && let Some(notice) = crate::signing::no_key_notice(repo, &run)
+        {
+            let combined = reply["notice"].as_str().map_or_else(
+                || notice.to_owned(),
+                |existing| format!("{existing} {notice}"),
+            );
+            reply["notice"] = json!(combined);
+        }
         // Name the tool-owned folders that the clean check of start dropped.
         if let Ok(reply) = &mut result
             && let Some(notice) = crate::tool_ignore::take_notice(repo)

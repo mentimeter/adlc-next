@@ -2363,6 +2363,50 @@ fn doctor_remote_key_reads_the_git_signing_key_under_home() {
     std::fs::write(home.join("keys/owner.pub"), public).unwrap();
     let text = run();
     assert!(!text.contains("remote-key:"), "{text}");
+    // With a default branch, an unlisted key is a warning only when the base needs a listed
+    // owner key. Otherwise only `--remote` reads the list, and the line is a note.
+    let listed = serde_json::json!([synthetic_grant_key()]);
+    for (config, start) in [
+        (
+            serde_json::json!({"signing":{"mode":"unsigned"}}),
+            "remote-key: note:",
+        ),
+        (
+            serde_json::json!({"signing":{"mode":"unsigned"},"humanGates":{"level":"strict"}}),
+            "remote-key: note:",
+        ),
+        (
+            serde_json::json!({"signing":{"mode":"unsigned"},"humanGates":{"remoteApproval":"required"}}),
+            "remote-key: warning:",
+        ),
+        (
+            serde_json::json!({"signing":{"mode":"unsigned"},"humanGates":{"ownerCountersign":"required"}}),
+            "remote-key: warning:",
+        ),
+        (
+            serde_json::json!({"signing":{"mode":"unsigned"},"humanGates":{"chatApproval":"off"}}),
+            "remote-key: warning:",
+        ),
+        (
+            serde_json::json!({"signing":{"mode":"unsigned"},"humanGates":{"chatApproval":"off","promptApproval":"allowed"}}),
+            "remote-key: note:",
+        ),
+        (
+            serde_json::json!({"signing":{"mode":"unsigned"},"humanGates":{"remoteApproval":"required","grantKeys":listed}}),
+            "remote-key: ok",
+        ),
+    ] {
+        commit_config(&root, &config.to_string());
+        let text = run();
+        let line = text
+            .lines()
+            .find(|line| line.starts_with("remote-key:"))
+            .unwrap_or_else(|| panic!("{config}: {text}"));
+        assert!(line.starts_with(start), "{config}: {line}");
+        if start == "remote-key: note:" {
+            assert!(line.contains("--remote"), "{config}: {line}");
+        }
+    }
 }
 
 /// A config key that this core does not know, in a checkout that proves the core older, says that the

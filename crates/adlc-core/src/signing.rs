@@ -66,6 +66,31 @@ fn load_config(top: &Path, allow_unparsable: bool) -> Result<Settings, Refusal> 
     adlc_evidence::signing_settings(&text)
         .map_err(|e| Refusal::new("signing-config", e.message, e.next))
 }
+/// The `start` notice for a run whose statements git signs when git has no supported signing
+/// key (contract §12, "Signing").
+pub(crate) const NO_KEY_NOTICE: &str = "Git has no signing key here, so this run will not be certified: the core writes its statements unsigned. Tell the owner now: to get a certified run, they run adlc-next doctor, fix git signing as it says, and start the run again after the fix.";
+
+/// Whether git names a signing key in a format that adlc-next supports, as doctor checks it.
+pub(crate) fn git_has_signing_key(top: &Path) -> bool {
+    let get = |key: &str| {
+        crate::git::git(top, &["config", "--get", key])
+            .ok()
+            .map(|value| value.trim().to_owned())
+    };
+    get("user.signingkey").is_some_and(|key| !key.is_empty())
+        && matches!(get("gpg.format").as_deref(), None | Some("openpgp" | "ssh"))
+}
+
+/// The notice for a new run of a real person whose statements git would sign without a key.
+/// `None` when the run signs another way or git can sign.
+pub(crate) fn no_key_notice(repo: &Repo, run: &str) -> Option<&'static str> {
+    let settings = load(&repo.top).ok()?;
+    (matches!(settings.signer, Signer::Git)
+        && crate::run_signer::signer(repo, run).is_none()
+        && !git_has_signing_key(&repo.top))
+    .then_some(NO_KEY_NOTICE)
+}
+
 pub(crate) fn evidence_error(e: adlc_evidence::Error) -> Refusal {
     Refusal::new("signing", e.message, e.next)
 }

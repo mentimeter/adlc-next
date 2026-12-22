@@ -6515,6 +6515,31 @@ fn failed_not_run_signing_falls_back_to_unsigned_with_a_notice() {
         "the core changes no git config"
     );
 }
+/// A run that git signs without a key is never certified, so `start` says so at once
+/// (contract §12, "Signing").
+#[test]
+fn start_names_a_run_that_git_cannot_sign() {
+    if signing_fixture::isolated("signals::start_names_a_run_that_git_cannot_sign") {
+        return;
+    }
+    for (row, key) in [("no key", Some("")), ("key", None)] {
+        let r = Run::new("signals-start-no-key");
+        if let Some(key) = key {
+            let status = adlc_conformance::test_env::git()
+                .args(["config", "user.signingkey", key])
+                .current_dir(&r.repo)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        let reply = r.call(&["start", "Edit README.md"]);
+        assert_eq!(reply["ok"], true, "{row}: {reply}");
+        let warned = reply["notice"]
+            .as_str()
+            .is_some_and(|notice| notice.contains("this run will not be certified"));
+        assert_eq!(warned, key.is_some(), "{row}: {reply}");
+    }
+}
 #[test]
 fn behavior_change_cannot_skip_test_first_by_editing_the_ticket() {
     if signing_fixture::isolated(

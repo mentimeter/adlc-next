@@ -9379,6 +9379,11 @@ compares `git config user.email` with the domain, as the gate does. A mismatch o
 **Signing problems.** Doctor prints a `git-signing: missing:` line in place of `git-signing: ok` for each signing
 problem that it finds. When git has no supported key, the lines come after the `git-signing: missing:` line of the key.
 
+The fix of the missing-key line has two steps: set `user.signingkey` and `gpg.format`, then add the public key on
+GitHub as a signing key. GitHub shows commits as verified only with the second step. The line links
+[signing keys](signing-keys.md) for a key that needs a touch. It does not ask for `commit.gpgsign`, because adlc-next
+asks for signatures itself.
+
 | Line | When |
 |---|---|
 | `git-signing: missing: user.signingkey names the file <key>, which does not exist, so git cannot sign. Fix: …` | `gpg.format` is `ssh`, and `user.signingkey` names a file that does not exist. A literal key (`key::` or `ssh-`) names no file. |
@@ -12769,6 +12774,13 @@ branch, or the command cannot read the key's public half, `notice` says so.
 
 `doctor` prints a `remote-key` line for the key that `--key` defaults to. It says whether `humanGates.grantKeys` on
 the local default branch ref lists it. Without such a key, doctor prints no line.
+
+- Only `--remote` decisions and grants check `humanGates.grantKeys`. Local approval and chat approval do not.
+- An unlisted key gives a `remote-key: warning:` line only when the base needs a listed owner key:
+  `humanGates.remoteApproval` or `humanGates.ownerCountersign` is `required`, or the base allows neither chat approval
+  nor prompt approval.
+- Otherwise the line is a `remote-key: note:`. It names `--remote` and grants, and says that local and chat approval
+  do not use the list.
 
 - That key is git's `user.signingkey` when `gpg.format` is `ssh`. A literal `key::` value names no key.
 - Git expands the path, as `git config --type=path` does. So `~` is the `HOME` of the process.
@@ -30801,6 +30813,10 @@ When git cannot sign a statement, the core writes it unsigned, and the run goes 
   `.adlc/config.json`, and to tell the owner that the run will not be certified.
 - The finished instruction tells the owner that the run is not certified, because git could not sign it.
 - To get a certified run, the owner fixes git signing (`adlc-next doctor` checks it) and starts a new run.
+- `start` says so before any statement. When the repository's statements are git-signed, the run has no run key and
+  git names no supported signing key, the `start` reply carries a notice: this run will not be certified, run
+  `adlc-next doctor`, and start the run again after the fix. The check is the one of doctor's `git-signing` line. The
+  run still starts. The code is `no_key_notice` in [`signing.rs`](../crates/adlc-core/src/signing.rs).
 
 Writes that are not statements keep the refusal: a grant, for example. When git cannot sign one, the core refuses
 `evidence`. The next action tells the agent not to change git config or `.adlc/config.json`, and to ask the owner to
