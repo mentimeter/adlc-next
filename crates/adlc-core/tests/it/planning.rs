@@ -4935,6 +4935,63 @@ fn change_answer_keeps_approval_open() {
     assert_eq!(model.one(Call::send("done"))["waitingFor"], "owner");
 }
 
+#[test]
+fn an_approval_of_the_same_plan_withdraws_a_pending_change() {
+    struct Yes;
+    impl adlc_core::approve::Confirm for Yes {
+        fn confirm(&mut self, _text: &str, _: &str) -> bool {
+            true
+        }
+    }
+    // (name, the agent relays the owner's approval in chat)
+    for (name, relay) in [("terminal", false), ("relayed", true)] {
+        let mut model = Model::asking_first(&format!("planning-withdraw-{name}"));
+        let started = model.one(Call::send_with(
+            "start",
+            json!({"request":"Export rows as text", "capabilities":{"approvalPrompt":true}}),
+        ));
+        let run = started["run"].as_str().unwrap().to_owned();
+        let reply = approval(&mut model, &run);
+        let id = reply["questions"][0]["id"].as_str().unwrap().to_owned();
+        let follow = answer(&mut model, &id, "change");
+        let change = follow["questions"][0]["id"].as_str().unwrap().to_owned();
+        answer(&mut model, &change, "Save the rows.");
+        let repo = adlc_core::git::discover(&model.repo).unwrap();
+        if relay {
+            let reply = model.one(Call::send_with(
+                "approve",
+                json!({"question": id, "reply": "Approve, the plan is fine as it is."}),
+            ));
+            assert_eq!(reply["ok"], true, "{name}: {reply}");
+        } else {
+            adlc_core::approve::approve(&repo, &run, &mut Yes)
+                .unwrap_or_else(|refusal| panic!("{name}: {}", refusal.to_json()));
+        }
+        let log = std::fs::read_to_string(
+            model
+                .repo
+                .join(format!(".git/adlc-next/runs/{run}"))
+                .join("log.jsonl"),
+        )
+        .unwrap();
+        assert!(log.contains("\"change-withdrawn\""), "{name}: {log}");
+        assert_ne!(
+            model.one(Call::send("next"))["step"],
+            "plan-approval",
+            "{name}"
+        );
+        // No planner dispatch for the withdrawn change remains.
+        assert!(
+            !model
+                .repo
+                .join(format!(".git/adlc-next/runs/{run}"))
+                .join(format!("{change}.txt"))
+                .exists(),
+            "{name}"
+        );
+    }
+}
+
 /// `done` with a spec that lacks the section `heading`.
 fn spec_without(model: &mut Model, run: &str, heading: &str) -> Value {
     let start = SPEC.find(heading).unwrap();

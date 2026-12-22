@@ -350,6 +350,73 @@ pub(crate) fn already_signed(repo: &Repo, st: &state::RunState) -> bool {
         && planning::has_approval_for(&repo.top, &st.run, None).unwrap_or(false)
 }
 
+/// The owner approves a plan whose change they asked for, while the plan is still the same
+/// text: the approval withdraws the change request (contract §7.1, "A change request withdrawn
+/// by an approval"). The core drops the `change` answer and its follow-up, opens the approval
+/// question of the same plan again, and logs `change-withdrawn`. Returns the reopened state, or
+/// `None` when no change request of this plan is pending.
+fn withdraw_change(
+    repo: &Repo,
+    dir: &Path,
+    st: &state::RunState,
+    covered: &adlc_ticket::approval::Covered,
+    id: &str,
+) -> Result<Option<state::RunState>, Refusal> {
+    let asked = |st: &state::RunState| {
+        st.status == RunStatus::Open
+            && !st.questions.iter().any(|q| q.id == id)
+            && st
+                .answers
+                .iter()
+                .rev()
+                .find(|a| a.question == id)
+                .is_some_and(|a| a.text.trim().eq_ignore_ascii_case("change"))
+    };
+    if !asked(st) {
+        return Ok(None);
+    }
+    let _lock = lock_for_approval(dir)?;
+    let mut st = state::load(&repo.common_dir, &st.run)?;
+    if !asked(&st) {
+        return Ok(None);
+    }
+    let io = |_| {
+        Refusal::new(
+            "state-io",
+            "The core cannot withdraw the pending change request.",
+            "Make the run folder writable, then retry the approval.",
+        )
+    };
+    let change = adlc_ticket::approval::change_id(covered);
+    st.answers
+        .retain(|a| a.question != id && a.question != change);
+    st.questions.retain(|q| q.id != change);
+    match std::fs::remove_file(dir.join(format!("{change}.txt"))) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(e)),
+        _ => {}
+    }
+    let answers: Vec<_> = st
+        .answers
+        .iter()
+        .map(|a| (a.question.as_str(), a.text.as_str()))
+        .collect();
+    let adlc_ticket::approval::State::Ask { id: asked_id, text } =
+        adlc_ticket::approval::decide(dir, covered, &answers).map_err(io)?
+    else {
+        return Ok(None);
+    };
+    st.questions.push(state::Question {
+        id: asked_id,
+        text,
+        options: vec!["approve".into(), "change".into()],
+        ..state::Question::default()
+    });
+    st.waiting_for = state::WaitingFor::Owner;
+    state::save_atomic(dir, &st).map_err(io)?;
+    let _ = state::append_log(dir, &json!({"event": "change-withdrawn", "question": id}));
+    Ok(Some(st))
+}
+
 fn no_open_approval(source: Source<'_>) -> Refusal {
     Refusal::new(
         "no-open-approval",
@@ -522,7 +589,7 @@ fn approve_person(
             format!("Use the run id returned by start, then {}.", again(source)),
         ));
     }
-    let st = state::load(&repo.common_dir, run)?;
+    let mut st = state::load(&repo.common_dir, run)?;
     if st.eval {
         return Err(eval_refusal());
     }
@@ -530,6 +597,9 @@ fn approve_person(
     let covered = planning::covered_plan(&repo.top, run)?;
     let id = format!("approval-{}", &covered.hash()[7..19]);
     check_relay(repo, &st, &id, source)?;
+    if let Some(reopened) = withdraw_change(repo, &dir, &st, &covered, &id)? {
+        st = reopened;
+    }
     if st.status != RunStatus::Open || !st.questions.iter().any(|q| q.id == id) {
         if let Some(signed) = publish_signed(repo, run, &dir, &id, &covered.hash())? {
             return Ok(signed);

@@ -40,13 +40,17 @@ function gone(code, signal) {
 const LOST = "OpenCode did not return the session within 5 s, so adlc-next did not check or run this call. Retry it; if this repeats, "
   + "restart OpenCode.";
 
-// The error of a call that missed its time limit. A late start or answer may still take effect.
+// The error of a call that missed its time limit. For an agent action it names the next safe call. A late start,
+// answer, done, approve or confirm may still take effect, so the error says to check before repeating it.
 function missed(p, pending) {
   const { op } = p;
-  const advice = /^(start|answer)$/.test(op)
+  const check = /^(start|answer)$/.test(op) ? "status" : /^(done|approve|confirm)$/.test(op) ? "next" : null;
+  const advice = check
     ? `adlc-next missed the ${op} time limit and is still running, so the ${op} may still take effect. Do not repeat it: call adlc_next `
-      + "with action status to check it."
-    : `adlc-next is still running but missed the ${op} time limit. Retry; if this repeats, run adlc-next doctor or restart OpenCode.`;
+      + `with action ${check} to check it.`
+    : /^(next|status|why|rebase)$/.test(op)
+      ? `adlc-next is still running but missed the ${op} time limit. Call adlc_next with action status, then call ${op} again.`
+      : `adlc-next is still running but missed the ${op} time limit. Retry; if this repeats, run adlc-next doctor or restart OpenCode.`;
   return advice + timeoutDetail(p, pending);
 }
 
