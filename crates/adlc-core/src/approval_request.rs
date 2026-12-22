@@ -408,7 +408,6 @@ const LISTED_PLANNED: usize = 3;
 /// What a path that raises `id` is, in plain words: the singular and the plural.
 fn plain_kind(id: SignalId) -> (&'static str, &'static str) {
     match id {
-        SignalId::TrustRootChange => ("a trust-root path", "trust-root paths"),
         SignalId::InstructionChange => ("an instruction document", "instruction documents"),
         SignalId::OwnershipChange => ("a CODEOWNERS file", "CODEOWNERS files"),
         SignalId::SensitiveCode => ("a sensitive-code path", "sensitive-code paths"),
@@ -422,10 +421,13 @@ fn plain_kind(id: SignalId) -> (&'static str, &'static str) {
 
 /// One line for the first approval: the planned files that raise a signal which the approval
 /// records. `None` when no planned file does. Approving records those signals, so the build
-/// can edit the files without a second approval.
+/// can edit the files without a second approval. Trust-root hits are left out of the line.
 fn planned_signals_line(hits: &[(String, SignalId)]) -> Option<String> {
     let mut groups: Vec<(SignalId, Vec<&str>)> = vec![];
     for (path, id) in hits {
+        if *id == SignalId::TrustRootChange {
+            continue;
+        }
         match groups.iter_mut().find(|(seen, _)| seen == id) {
             Some((_, paths)) if !paths.contains(&path.as_str()) => paths.push(path),
             Some(_) => {}
