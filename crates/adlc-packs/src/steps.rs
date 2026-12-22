@@ -1587,7 +1587,7 @@ fn unowned_test_file(path: &str) -> bool {
 
 /// The dependency folder names declared by built-in packs (`setup.dependencies` and
 /// `mutation.parallel.shared.dir`), such as installed package dependencies.
-fn dependency_dir_names() -> Vec<String> {
+pub(crate) fn dependency_dir_names() -> Vec<String> {
     let Ok(packs) = manifest::builtin() else {
         return Vec::new();
     };
@@ -2487,6 +2487,8 @@ fn run_checks_with(
     // The test commands that failed, with their failed tests and the end of their output
     // (contract §6, "The failed tests of a step").
     let mut failed_tests: Vec<crate::failed_tests::Failed> = Vec::new();
+    // Whether a done-when check failed because its program is in a package folder only.
+    let mut tool_in_package = false;
     for check in checks {
         let index = if matches!(check.source, CheckSource::Test { .. }) {
             let index = test_index;
@@ -2713,6 +2715,19 @@ fn run_checks_with(
                     "{label} (`{command}`) failed with {exit}.\n{}",
                     shown_output(ctx, step, &check, &ran)
                 );
+                if appendix
+                    && let Some(hint) = crate::check_tool::missing_tool(&ran.tail)
+                        .or_else(|| {
+                            ran.stderr
+                                .as_deref()
+                                .and_then(crate::check_tool::missing_tool)
+                        })
+                        .and_then(|tool| crate::check_tool::hint(ctx.top, command, &tool))
+                {
+                    failure.push('\n');
+                    failure.push_str(&hint);
+                    tool_in_package = true;
+                }
                 if let Some(rerun) = rerun {
                     failure.push('\n');
                     failure.push_str(&rerun);
@@ -2808,7 +2823,19 @@ fn run_checks_with(
                         check_results.push(format!("{label} (`{command}`) could not run."));
                     }
                 }
-                failures.push(format!("{label} (`{command}`): {e}"));
+                let mut failure = format!("{label} (`{command}`): {e}");
+                if appendix
+                    && e.cause == Some("program-unavailable")
+                    && let Some(hint) = command
+                        .split_whitespace()
+                        .find(|word| !word.contains('='))
+                        .and_then(|tool| crate::check_tool::hint(ctx.top, command, tool))
+                {
+                    failure.push('\n');
+                    failure.push_str(&hint);
+                    tool_in_package = true;
+                }
+                failures.push(failure);
             }
         }
     }
@@ -2938,6 +2965,9 @@ fn run_checks_with(
         }
         if !unclassified.is_empty() {
             next.push_str(UNCLASSIFIED_NEXT);
+        }
+        if tool_in_package {
+            next.push_str(crate::check_tool::NEXT);
         }
         if let Some(setup) = setup_error {
             failures.push(setup.message);

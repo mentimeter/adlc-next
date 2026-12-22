@@ -556,6 +556,11 @@ Check lines may come in any order, and prose may sit between them. An outcome wh
 repeated is refused, as [The shape of a spec](#the-shape-of-a-spec) says.
 [`check-lines.jsonl`](../conformance/vectors/planning/check-lines.jsonl) holds the cases.
 
+The core runs every check command from the repository root, never from a package folder. So a check that needs the
+program of one workspace package selects that package itself, such as `pnpm --filter <name> exec vitest run <file>`.
+The planner briefs say this, and `build` names the package when a check fails for this reason (§6, "`build`: a check
+whose program is in a package folder").
+
 #### Evidence checks
 
 Some outcomes are a measurement or a report, such as build times before and after the change. No command proves
@@ -4056,6 +4061,36 @@ still runs the whole test command.
 The pinning tests are `a_build_refusal_leaves_out_passing_test_lines_and_names_the_full_log` and
 `a_fail_fast_build_refusal_names_the_failed_target_and_its_rerun_command` in
 [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs).
+
+#### `build`: a check whose program is in a package folder
+
+A done-when check runs from the repository root (§4, "Check lines"). In a workspace, its program can be in one package
+folder only, so the check fails at the root. The agent can fix this, so the owner is not asked.
+
+- The rule applies when a done-when check fails and its output says that a program was not found. The core reads
+  `Command "<program>" not found`, `<program>: command not found`, `command not found: <program>`,
+  `<program>: not found` and `Couldn't find a script named "<program>"`. A check whose program is missing from the
+  `PATH` counts too.
+- The core reads the workspace packages from `pnpm-workspace.yaml`, or from the `workspaces` list of the root
+  `package.json`. A package holds the program when its folder has `<dir>/.bin/<program>`, or when its
+  `package.json` names it in `bin`, `dependencies` or `devDependencies`. `<dir>` is a dependency folder that a
+  built-in pack declares, such as `node_modules`.
+- The rule does not apply when the root holds the program too, when no package holds it, or when the core cannot read
+  the workspace. Then the refusal is as before.
+- The refusal adds a line that starts with `Each check runs from the repository root`. The line names the package and
+  its folder. When a path in the command is in one package folder, or only one package holds the program, the line
+  gives a command that selects that package from the root:
+  - pnpm: `pnpm --filter <name> exec <program>`;
+  - npm: `npm exec --workspace=<folder> -- <program>`;
+  - Yarn: `yarn workspace <name>` with the `exec` form of the project's Yarn major version.
+- Otherwise the line names at most five packages.
+- The next action tells the agent to rewrite the check in `spec.md` under `### Checks`. A check that changed after the
+  approval holds the pull request a draft for the owner, as "Appendix checks at build" (§4) says.
+- While that refusal is the saved refusal of the step, the core refuses a blocker report ("Refusals", §7.2).
+
+[`check_tool.rs`](../crates/adlc-packs/src/check_tool.rs) reads the output and the workspace. The
+`blocker-report.check-tool-*` vectors in [`blocker-report.jsonl`](../conformance/vectors/run-state/blocker-report.jsonl)
+hold the cases.
 
 #### `test-first` without a test command
 
@@ -16325,6 +16360,10 @@ A **refusal** always names the next action and its audience:
 - The core refuses a report that uses an internal word of
   [`owner_words.rs`](../crates/adlc-ticket/src/owner_words.rs) outside code ("Plain words for the owner"). Its next
   action gives the plain phrase for each word.
+- The core refuses a report when the saved refusal of the step names a done-when check whose program is in a package
+  folder (§6, "`build`: a check whose program is in a package folder"). The agent can rewrite that check, so the owner
+  has nothing to resolve. The refusal quotes the line that names the package, and its next action tells the agent to
+  rewrite the check.
 - The report is nonempty text of at most 2000 bytes. It cannot accompany `text` or `question`, and an interrupted check
   must be resolved first. The core refuses control characters other than newline, and bidirectional formatting
   characters. Invalid reports get `bad-request`, as do the refused reports above. An eval run cannot ask a person, so

@@ -677,9 +677,27 @@ pub const SPECS: &[Spec] = &[
         fields: &[
             // The blocker report that the agent sends in `reason` with `done`.
             req("reason", Ty::NonEmptyStr),
+            // A done-when check that failed at the open step before the report.
+            opt("failedCheck", Ty::Obj),
             req("expect", Ty::Obj),
         ],
         check: |v| {
+            if !v["failedCheck"].is_null() {
+                check_fields(
+                    &v["failedCheck"],
+                    &[
+                        // The repository files, by path from the repository root, and their text.
+                        req("files", Ty::Obj),
+                        // The check command, run from the repository root.
+                        req("command", Ty::NonEmptyStr),
+                        // The output of the failed check.
+                        req("output", Ty::NonEmptyStr),
+                        // Whether the failure names the package that holds the program.
+                        req("namesPackage", Ty::Bool),
+                    ],
+                    "failedCheck",
+                )?;
+            }
             check_fields(
                 &v["expect"],
                 &[
