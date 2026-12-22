@@ -2683,6 +2683,24 @@ fn human_gate_record(
     {
         violations.push("A proxy answered a decision of this run, but the trusted base does not allow proxy answers (humanGates.proxyAnswers); the owner must answer in a new run.".into());
     }
+    // A leader answer counts only where the trusted base allows it (contract §12, "Leader
+    // answers"). It is never a person's answer.
+    let by_leader = ticket["decisions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|decision| decision["by"] == "leader");
+    if (by_leader
+        || record
+            .as_ref()
+            .is_some_and(|record| record.counts.leader > 0))
+        && !policy
+            .human_gates
+            .as_ref()
+            .is_some_and(|table| table.leader_answers_allowed)
+    {
+        violations.push("A leader chat answered a decision of this run, but the trusted base does not allow leader answers (humanGates.leaderAnswers); the owner must answer in a new run.".into());
+    }
     let Some(record) = record else {
         if policy_approved || !by_policy.is_empty() {
             violations.push("The human gate policy decided for this run, but its closing statement has no gate-record; a person must decide in a new run.".into());

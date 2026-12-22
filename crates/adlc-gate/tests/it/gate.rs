@@ -5566,33 +5566,56 @@ fn a_person_approval_with_a_gate_record_shows_counts() {
     );
 }
 
-/// Section 12, "Proxy answers": a proxy answer counts only where the trusted base allows
-/// it, the report names it apart from a person's, and it never stands for a person.
+/// Section 12, "Proxy answers" and "Leader answers": a proxy or leader answer counts only
+/// where the trusted base allows it, the report names it apart from a person's, and it never
+/// stands for a person.
 #[test]
 fn a_proxy_answer_counts_only_where_the_base_allows_it_contract() {
-    let record = json!({"schema":"adlc.gate-record/1","counts":{"person":1,"policy":0,"proxy":1},"decisions":[]});
-    let allowed = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":{"level":"standard","proxyAnswers":"allowed"}}"#;
-    let report = policy_report(allowed, "person", Some(record.clone()), Mode::Enforce);
-    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
-    assert!(
-        report.text.contains(
-            "Human gates: 1 decided by a person, 0 by the policy, 1 answered by a proxy, not a person.\n"
+    // (count field, base key, report words, violation)
+    for (field, key, words, violation) in [
+        (
+            "proxy",
+            "proxyAnswers",
+            "answered by a proxy",
+            "- A proxy answered a decision of this run, but the trusted base does not allow proxy answers (humanGates.proxyAnswers); the owner must answer in a new run.\n",
         ),
-        "{}",
-        report.text
-    );
-    let off = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":{"level":"standard","proxyAnswers":"off"}}"#;
-    for config in [POLICY_SIGNED, off] {
-        for mode in [Mode::Warn, Mode::Enforce] {
-            let report = policy_report(config, "person", Some(record.clone()), mode);
-            assert_eq!(report.verdict, Verdict::Fail, "{mode:?}: {}", report.text);
-            assert!(
-                report.text.contains("- A proxy answered a decision of this run, but the trusted base does not allow proxy answers (humanGates.proxyAnswers); the owner must answer in a new run.\n"),
-                "{}",
-                report.text
-            );
+        (
+            "leader",
+            "leaderAnswers",
+            "answered by a leader chat",
+            "- A leader chat answered a decision of this run, but the trusted base does not allow leader answers (humanGates.leaderAnswers); the owner must answer in a new run.\n",
+        ),
+    ] {
+        let record = json!({"schema":"adlc.gate-record/1","counts":{"person":1,"policy":0,field:1},"decisions":[]});
+        let allowed = format!(
+            r#"{{"signing":{{"mode":"git","emailDomain":"example.org"}},"humanGates":{{"level":"standard","{key}":"allowed"}}}}"#
+        );
+        let report = policy_report(&allowed, "person", Some(record.clone()), Mode::Enforce);
+        assert_eq!(report.verdict, Verdict::Pass, "{field}: {}", report.text);
+        assert!(
+            report.text.contains(&format!(
+                "Human gates: 1 decided by a person, 0 by the policy, 1 {words}, not a person.\n"
+            )),
+            "{field}: {}",
+            report.text
+        );
+        let off = format!(
+            r#"{{"signing":{{"mode":"git","emailDomain":"example.org"}},"humanGates":{{"level":"standard","{key}":"off"}}}}"#
+        );
+        for config in [POLICY_SIGNED, off.as_str()] {
+            for mode in [Mode::Warn, Mode::Enforce] {
+                let report = policy_report(config, "person", Some(record.clone()), mode);
+                assert_eq!(
+                    report.verdict,
+                    Verdict::Fail,
+                    "{field} {mode:?}: {}",
+                    report.text
+                );
+                assert!(report.text.contains(violation), "{field}: {}", report.text);
+            }
         }
     }
+    let allowed = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":{"level":"standard","proxyAnswers":"allowed"}}"#;
     // A record without a proxy answer keeps its report line.
     let report = policy_report(
         allowed,
