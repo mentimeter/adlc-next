@@ -125,9 +125,9 @@ pub use identity::*;
 pub use memo::request_resource_counts;
 /// Reuses successful immutable object reads within this thread's request scope.
 pub use memo::{
-    check_boundary, note_object_format, once_per_request, reset_request_reads, reuse_ancestry,
-    reuse_blob_bytes, reuse_commit, reuse_layout, reuse_merge_base, reuse_object_output,
-    reuse_object_reads, reuse_remotes,
+    check_boundary, empty_tree_id, note_object_format, once_per_request, reset_request_reads,
+    reuse_ancestry, reuse_blob_bytes, reuse_commit, reuse_layout, reuse_merge_base,
+    reuse_object_output, reuse_object_reads, reuse_remotes,
 };
 pub use program::{
     CheckoutSettings, GitReader, gh_auth_command, gh_read_command, git_checkout_command,
