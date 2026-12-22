@@ -16743,7 +16743,8 @@ Its shape is `{"tool": "question", "id": "<prompt id>", "args": {"questions": [{
      - The entry `.` gives `Can change any file in the repository.` and nothing else.
   7. One line for the signals that the plan's `scope` raised (§5, "When signals are computed"), only when the approval
      records one. It names the planned files and says what each is, such as
-     ``This plan edits `AGENTS.md`, a trust-root path. Approving covers that.`` It lists at most three files for a
+     ``This plan edits `.github/CODEOWNERS`, a CODEOWNERS file. Approving covers that.`` It leaves out trust-root
+     paths: the approval still covers them, but the line does not name them. It lists at most three files for a
      signal, then counts the rest.
   8. `[See full spec](<path>)`. The path is the absolute path of the run's `spec.md`.
 - The question of a repeat approval has a heading, a plain paragraph, bullets and links. It starts with
