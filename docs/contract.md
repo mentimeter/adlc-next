@@ -17631,7 +17631,7 @@ The next action names one command for the changed paths that the refusal lists: 
 "chore(plan): update plan files" -- <paths>`. It names each path in full, also when the message shortens the list. The
 commit message follows Conventional Commits. The agent runs the command from the repository root, then calls `done`
 again. When the ticket is locked at approval, the next action instead says "The ticket is locked" and asks the owner to
-commit only `spec.md` and restore any other changed files.
+commit only changed `spec.md` and `practices.json` files and restore any other changed files.
 
 The `plan` packet names the same command for the run folder up front:
 `git add -- .adlc/changes/<run> && git commit -m "chore(plan): update plan files" -- .adlc/changes/<run>`. The agent
@@ -31329,7 +31329,8 @@ ticket is locked.
 - A later check of the same approved plan keeps `source` and `told`.
 
 - Its change phase lets the dispatched planner write the draft. This lasts until the next approval request or a
-  person's approval, and only while the ticket is not locked.
+  person's approval. When the ticket is locked, the planner may edit only this run's `spec.md` and `practices.json`;
+  `ticket.json` stays locked. The planner scopes both Git commands to the changed files, not the run folder.
 - Ordinary approval waiting does not let the planner write the draft.
 
 #### Signal digests

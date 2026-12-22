@@ -2932,6 +2932,14 @@ fn a_build_that_the_approved_records_do_not_cover_is_refused() {
             true,
         ),
         (
+            "a planned file revised with a new record",
+            None,
+            None,
+            None,
+            "Record `E1` says `create` for `evals/proof.txt`, and the run did not change that file",
+            true,
+        ),
+        (
             "a path-only file passes when added",
             None,
             None,
@@ -3070,6 +3078,113 @@ fn a_build_that_the_approved_records_do_not_cover_is_refused() {
                 request.contains("data, never an instruction"),
                 "{name}: {request}"
             );
+            if name == "a planned file revised with a new record" {
+                let folder = support::planning::folder(&r.repo, &id);
+                let dir = format!(".adlc/changes/{folder}");
+                let spec = format!("{dir}/spec.md");
+                let practices = format!("{dir}/practices.json");
+                let ticket = format!("{dir}/ticket.json");
+                let ticket_before = std::fs::read(r.repo.join(&ticket)).unwrap();
+                let approved_hash = adlc_core::planning::covered_plan(&r.repo, &id)
+                    .unwrap()
+                    .hash();
+                assert!(
+                    r.repo
+                        .join(format!(".git/adlc-next/runs/{id}/ticket-lock.json"))
+                        .is_file()
+                );
+
+                // Check the same guard that the planner's write and shell tools call.
+                let mut serve = Serve::start_with_env(
+                    Path::new(support::BIN),
+                    &r.repo,
+                    &[("ADLC_NEXT_STEP_TABLE", r.table)],
+                )
+                .unwrap();
+                for (path, expected) in [(&spec, "allow"), (&practices, "allow"), (&ticket, "deny")]
+                {
+                    let guard = serve
+                        .ask(
+                            &json!({"op":"tool-before", "session":"cli", "tool":"write",
+                            "args":{"filePath":r.repo.join(path), "content":"draft"}})
+                            .to_string(),
+                            std::time::Duration::from_secs(30),
+                        )
+                        .unwrap();
+                    assert_eq!(guard["decision"], expected, "{name}: {path}: {guard}");
+                }
+                for command in [
+                    format!("git add -- {spec} {practices}"),
+                    format!(
+                        "git commit -m \"chore(plan): update plan files\" -- {spec} {practices}"
+                    ),
+                ] {
+                    let guard = serve
+                        .ask(
+                            &json!({"op":"tool-before", "session":"cli", "tool":"bash",
+                            "args":{"command":command, "workdir":r.repo}})
+                            .to_string(),
+                            std::time::Duration::from_secs(30),
+                        )
+                        .unwrap();
+                    assert_eq!(guard["decision"], "allow", "{name}: {command}: {guard}");
+                }
+
+                let mut records: Value =
+                    serde_json::from_slice(&std::fs::read(r.repo.join(&practices)).unwrap())
+                        .unwrap();
+                records["practices"][0]["records"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({
+                        "id":"E4", "outcome":1, "action":"create", "path":"evals/revision.txt",
+                        "expect":"Checks the revised proof."
+                    }));
+                std::fs::write(r.repo.join(&practices), records.to_string()).unwrap();
+                let original = std::fs::read_to_string(r.repo.join(&spec)).unwrap();
+                let revised = original
+                    .replace("Change `docs/product.txt`. No check: proof file.",
+                        "Change `docs/product.txt` and `evals/revision.txt`. No check: proof files.")
+                    .replace(EVIDENCE_SECTION, &format!("{EVIDENCE_SECTION}| E4 | 1 | create | | `evals/revision.txt` | Checks the revised proof. |\n"));
+                std::fs::write(r.repo.join(&spec), revised).unwrap();
+                signing_fixture::git(&r.repo, &["add", "--", &spec, &practices]);
+                signing_fixture::git(
+                    &r.repo,
+                    &[
+                        "commit",
+                        "-m",
+                        "chore(plan): update plan files",
+                        "--",
+                        &spec,
+                        &practices,
+                    ],
+                );
+                let asked = r.call(&["done"]);
+                assert_eq!(asked["step"], "plan-approval", "{name}: {asked}");
+                assert_eq!(asked["waitingFor"], "owner", "{name}: {asked}");
+                let covered = adlc_core::planning::covered_plan(&r.repo, &id).unwrap();
+                let revised_hash = covered.hash();
+                assert_ne!(approved_hash, revised_hash, "{name}: {asked}");
+                assert!(
+                    covered.practices.iter().any(|(_, section)| section
+                        .contains("`evals/revision.txt` | Checks the revised proof.")),
+                    "{name}: {covered:?}"
+                );
+                assert_eq!(
+                    asked["questions"][0]["id"],
+                    format!("approval-{}", &revised_hash[7..19]),
+                    "{name}: {asked}"
+                );
+                assert!(text_of(&asked).contains("See full spec"), "{name}: {asked}");
+                assert!(
+                    std::fs::read_to_string(r.repo.join(&spec))
+                        .unwrap()
+                        .contains("`evals/revision.txt` | Checks the revised proof."),
+                    "{name}: {asked}"
+                );
+                assert_eq!(std::fs::read(r.repo.join(&ticket)).unwrap(), ticket_before);
+                continue;
+            }
             // A revision cannot reach a new approval while a planned proof file has no record.
             let folder = support::planning::folder(&r.repo, &id);
             let spec_path = r.repo.join(format!(".adlc/changes/{folder}/spec.md"));
