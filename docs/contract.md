@@ -30587,8 +30587,8 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
   that origin-dependent default. `start --artifacts` wins over it for one run.
 - `pullRequest.description`: what a run does with the description of a pull request that the branch had before the
   run (§6, "`pull-request`: an earlier description"). `keep`, the default, keeps the
-  authors' text. `update` lets the run rewrite it. The core never asks the owner. The footer block is written in every
-  case.
+  authors' text. `update` lets the run rewrite it. The core never asks the owner. A stored `ask` reads as unset. The
+  footer block is written in every case.
 - `pullRequest.titleRule`: the `pull-request` instruction ends with `Title rule: <text>`, on its own line that is never
   cut. The repository's `pullRequest.titleRule` wins over it. The rule applies to the pull request title only. It never reaches a planner or builder brief, the `minimal`
   instruction or a commit subject (§6, "`pull-request`: the title and commit subjects").

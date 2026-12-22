@@ -698,6 +698,11 @@ fn selected(value: &Value, definition: &Definition, path: &Path) -> Result<Optio
     let Some(section) = value.get(section) else {
         return Ok(None);
     };
+    // A personal file from before the core stopped asking may hold `ask`. It reads as unset,
+    // so the run keeps the description (contract §12).
+    if definition.key == "pullRequest.description" && section.get(field) == Some(&json!("ask")) {
+        return Ok(None);
+    }
     if !section.is_object() {
         return Err(invalid(path, definition.key));
     }
