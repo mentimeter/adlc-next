@@ -1020,6 +1020,28 @@ pub const SPECS: &[Spec] = &[
             if v["expect"].get("steps").is_some() && v.get("logs").is_none() {
                 return Err("expect.steps needs logs".into());
             }
+            if let Some(raises) = v["expect"].get("reviewRaises") {
+                if v.get("logs").is_none() {
+                    return Err("expect.reviewRaises needs logs".into());
+                }
+                check_fields(
+                    raises,
+                    &[
+                        // Light runs with a review-level line, and those that review raised.
+                        req("lightRuns", Ty::Count),
+                        req("raised", Ty::Count),
+                        // `tighter`, `looser` or null.
+                        req("proposal", Ty::NonEmptyStrOrNull),
+                    ],
+                    "expect.reviewRaises",
+                )?;
+                if !matches!(
+                    raises["proposal"].as_str(),
+                    None | Some("tighter" | "looser")
+                ) {
+                    return Err("expect.reviewRaises.proposal is tighter, looser or null".into());
+                }
+            }
             for step in v["expect"]["steps"].as_array().into_iter().flatten() {
                 check_fields(
                     step,
@@ -1090,6 +1112,8 @@ pub const SPECS: &[Spec] = &[
                     opt("bad", Ty::Obj),
                     opt("steps", Ty::List),
                     opt("runTime", Ty::Obj),
+                    // How often review raised a light run, from the logs.
+                    opt("reviewRaises", Ty::Obj),
                 ],
                 "expect",
             )?;

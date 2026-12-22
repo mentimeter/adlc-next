@@ -431,6 +431,27 @@ fn stats_vectors_pass() {
                 .collect();
             assert_eq!(json!(rows), v["expect"]["rows"], "{}", case.at());
         }
+        // The review raises are checked where the vector states them.
+        if let Some(want) = v["expect"].get("reviewRaises") {
+            let logs: Vec<Vec<Value>> = v["logs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|lines| {
+                    let text: String = lines
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|line| format!("{}\n", line.as_str().unwrap()))
+                        .collect();
+                    adlc_core::stats::log_entries(&text)
+                })
+                .collect();
+            let raises = adlc_core::stats::review_raises(&logs);
+            let got = json!({"lightRuns": raises.light_runs, "raised": raises.raised,
+                "proposal": raises.proposal()});
+            assert_eq!(got, *want, "{}", case.at());
+        }
         // The step table and the run line are checked where the vector states them.
         if let Some(want) = v["expect"].get("steps") {
             let logs: Vec<Vec<Value>> = v["logs"]
@@ -569,6 +590,8 @@ fn stats_sums_runs_and_archive_and_only_reads() {
     let log: String = [
         json!({"ts":0,"request":{"op":"start"},"reply":{"ok":true,"step":"build"},"ms":1000}),
         json!({"ts":4000,"request":{"op":"done"},"reply":{"ok":true,"step":"review"},"ms":1000}),
+        // The run was light, and a confirmed review tag raised it.
+        json!({"ts":6000,"event":"review-level","step":"review","from":"light","to":"deep","raised":true}),
         json!({"ts":6000,"request":{"op":"done"},"reply":{"ok":true,"step":"build"},"ms":1000}),
         json!({"ts":12000,"request":{"op":"done"},"reply":{"ok":true,"step":null,"finished":true},"ms":1000}),
     ]
@@ -614,6 +637,11 @@ fn stats_sums_runs_and_archive_and_only_reads() {
         ),
         "{out}"
     );
+    assert!(
+        out.contains("review raises: 1 of 1 light runs (100%)\n"),
+        "{out}"
+    );
+    assert!(!out.contains("proposal:"), "{out}");
 
     let (code, out, _) = stats(dir, &["--json"]);
     assert_eq!(code, 0);
@@ -635,6 +663,10 @@ fn stats_sums_runs_and_archive_and_only_reads() {
         reply["runTime"],
         json!({"runs":1,"finished":1,"stopped":0,"open":0,"p50Ms":12000,"p90Ms":12000,"unknown":0,
             "startCoreMs":1000,"startCoreComplete":true})
+    );
+    assert_eq!(
+        reply["reviewRaises"],
+        json!({"lightRuns":1,"raised":1,"proposal":null})
     );
     // Read-only: no file under the git folder changed.
     assert_eq!(tree(&dir.join(".git")), before);
