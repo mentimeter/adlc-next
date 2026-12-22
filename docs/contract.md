@@ -11689,6 +11689,24 @@ planner changes it. The approval id names the plan text, so the plan is still th
 
 A chat prompt answer does not withdraw a change request: its nonce belongs to a prompt that the change replaced.
 
+**The owner check of a relayed answer.** An agent relays the owner's answer to the plan approval: an `approve` action,
+or an `answer` to an `approval-<id>` or `change-<id>` question. The core checks the relayed words against the owner's
+own messages ([`owner_check.rs`](../crates/adlc-core/src/owner_check.rs)):
+
+| Harness | The core |
+| --- | --- |
+| Claude Code, with a transcript that the core can read (§8, "The session model under Claude Code") | Reads the text of each main-thread `user` entry of the chat that holds the run. A tool result and an entry with `isMeta: true` are not the owner's words. It refuses `relay-not-owner` when the relayed words are in none of these texts, and records nothing. |
+| Any other harness, or a transcript that the core cannot read | Accepts the answer as before, and records it as not verified. |
+
+- The relayed words are `reply`, else `text`. The check ignores letter case, extra spaces, and punctuation at either
+  end. A part of a message counts.
+- An `approve` without words is not verified.
+- The log adds `ownerCheck` to `plan-approved`, and an `owner-check` event for a relayed `answer`.
+- An approval that is not verified has `ownerCheck: not-verified` in `current-approval.json` (§13). The pull request
+  guide then names a caveat.
+- The agent can write the transcript. So the check stops a relay of words that the owner did not write in error. It is
+  not a proof of authority.
+
 **After the approval is signed.** The owner's signed approval of the current plan is all that `plan-approval` needs.
 The agent may never read the reply that says so, for example when the harness restarts while a form waits. So the core
 moves on without it:
@@ -31512,7 +31530,9 @@ ticket is locked.
 
 - An `approved` record also has `source` and `told`. `source` names where the approval came from (§8, "Approval
   source"). `told` turns true once a reply named the approval to the agent.
-- A later check of the same approved plan keeps `source` and `told`.
+- An `agent-relayed` record has `ownerCheck: not-verified` when the core could not check the relayed words against
+  the owner's own messages (§7.1, "The owner check of a relayed answer").
+- A later check of the same approved plan keeps `source`, `told` and `ownerCheck`.
 
 - Its change phase lets the dispatched planner write the draft. This lasts until the next approval request or a
   person's approval. When the ticket is locked, the planner may edit only this run's `spec.md` and `practices.json`;

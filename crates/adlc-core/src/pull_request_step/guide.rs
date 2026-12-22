@@ -275,6 +275,9 @@ pub(crate) fn caveats(top: &Path, dir: &Path, run: &str, without_you: Option<&st
     if let Some(caveat) = super::early_draft::caveat(dir) {
         lines.push(caveat);
     }
+    if adlc_ticket::approval::not_verified(dir) {
+        lines.push(NOT_VERIFIED.into());
+    }
     if let Some(items) = without_you {
         lines.push(format!(
             "Decided without the owner, by the human gate policy, an away answer or a leader chat: {items}."
@@ -282,6 +285,10 @@ pub(crate) fn caveats(top: &Path, dir: &Path, run: &str, without_you: Option<&st
     }
     lines
 }
+
+/// The caveat of a plan approval that the agent relayed and the core could not check against
+/// the owner's own messages (contract §7.1, "The owner check of a relayed answer").
+pub(crate) const NOT_VERIFIED: &str = "The agent relayed the owner's plan approval, and the core could not check it against the owner's own messages.";
 
 /// Keep a recorded reason on one line and outside Markdown markup.
 fn plain_reason(reason: &str) -> String {
@@ -1426,8 +1433,15 @@ mod tests {
         );
         // A screenshot request without a recorded base: no tool takes it.
         std::fs::write(dir.join("request.txt"), "Attach a screenshot.").unwrap();
+        // A relayed approval that the core could not check against the owner's messages.
+        std::fs::write(
+            dir.join("current-approval.json"),
+            r#"{"schema":"adlc.approval-current/1","id":"approval-0","status":"approved","source":"agent-relayed","told":true,"ownerCheck":"not-verified"}"#,
+        )
+        .unwrap();
         let caveats = caveats(&repo, &dir, "T-1", Some("D1: CSV, by the policy"));
         for wanted in [
+            NOT_VERIFIED,
             "ran no mutants",
             "checked no package",
             "Decided without the owner, by the human gate policy, an away answer or a leader chat: D1: CSV, by the policy.",

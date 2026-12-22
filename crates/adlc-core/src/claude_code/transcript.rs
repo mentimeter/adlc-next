@@ -130,6 +130,39 @@ pub fn read(path: &Path, session: &str) -> Result<Vec<u8>, String> {
 fn main_thread(
     bytes: &[u8],
     session: &str,
+    each: impl FnMut(usize, &Value) -> Result<(), String>,
+) -> Result<(), String> {
+    entries_of(bytes, session, "assistant", each)
+}
+
+/// The texts that the person typed in the main thread of a transcript's bytes, in order: the
+/// text of each main-thread `user` entry by the rules of [`main_thread`]. A tool result and an
+/// entry with `isMeta: true` are not the person's words, so they give no text.
+pub fn owner_texts_in(bytes: &[u8], session: &str) -> Result<Vec<String>, String> {
+    let mut texts = Vec::new();
+    entries_of(bytes, session, "user", |_, entry| {
+        if entry["isMeta"] == true {
+            return Ok(());
+        }
+        match &entry["message"]["content"] {
+            Value::String(text) => texts.push(text.clone()),
+            Value::Array(parts) => texts.extend(
+                parts
+                    .iter()
+                    .filter(|part| part["type"] == "text")
+                    .filter_map(|part| part["text"].as_str().map(str::to_owned)),
+            ),
+            _ => {}
+        }
+        Ok(())
+    })?;
+    Ok(texts)
+}
+
+fn entries_of(
+    bytes: &[u8],
+    session: &str,
+    want: &str,
     mut each: impl FnMut(usize, &Value) -> Result<(), String>,
 ) -> Result<(), String> {
     let text = std::str::from_utf8(bytes).map_err(|_| "the transcript is not UTF-8 text")?;
@@ -167,7 +200,7 @@ fn main_thread(
                 ));
             }
         };
-        if kind != Some("assistant")
+        if kind != Some(want)
             || sidechain
             || entry["message"]["model"].as_str() == Some(SYNTHETIC_MODEL)
         {

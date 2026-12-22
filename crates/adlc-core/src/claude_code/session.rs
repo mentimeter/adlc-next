@@ -65,6 +65,12 @@ pub fn recorded_context_tokens(common_dir: Option<&Path>, session: &str) -> Opti
     super::transcript::context_tokens_in(&recorded_transcript(common_dir, session).ok()?, session)
 }
 
+/// The texts that the person typed in the main chat of `session`, from the same transcript
+/// ([`super::transcript::owner_texts_in`]). `Err` says why the core cannot read them.
+pub fn recorded_owner_texts(common_dir: &Path, session: &str) -> Result<Vec<String>, String> {
+    super::transcript::owner_texts_in(&recorded_transcript(Some(common_dir), session)?, session)
+}
+
 /// The bytes of the transcript that the session-start record of `session` names.
 fn recorded_transcript(common_dir: Option<&Path>, session: &str) -> Result<Vec<u8>, String> {
     let common_dir = common_dir.ok_or_else(|| {

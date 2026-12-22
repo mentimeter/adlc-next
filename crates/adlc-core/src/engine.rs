@@ -2292,6 +2292,22 @@ impl Engine {
         if proxy.is_some() {
             self.check_proxy_answer(st, repo, id, text)?;
         }
+        // An agent relays the owner's answer to the plan approval and its change follow-up.
+        // Under Claude Code the owner's own messages must hold the relayed words (contract
+        // §7.1, "The owner check of a relayed answer").
+        if leader.is_none()
+            && proxy.is_none()
+            && (id.starts_with("approval-") || id.starts_with("change-"))
+            && !text.trim().eq_ignore_ascii_case("approve")
+            && st.questions.iter().any(|q| q.id == id)
+        {
+            let check = crate::owner_check::check(repo, st, owner_words.unwrap_or(text))?;
+            let dir = state::run_dir(&repo.common_dir, &st.run);
+            let _ = state::append_log(
+                &dir,
+                &json!({"event": "owner-check", "question": id, "ownerCheck": check.as_str()}),
+            );
+        }
         if id.starts_with("approval-") && text.trim().eq_ignore_ascii_case("approve") {
             return Err(Refusal::new(
                 "person-approval-required",

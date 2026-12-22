@@ -887,6 +887,9 @@ pub const SPECS: &[Spec] = &[
         fields: &[
             // The approval's source, as the core passes it.
             req("source", Ty::NonEmptyStr),
+            // `not-verified`: the core could not check relayed words against the owner's
+            // own messages.
+            opt("ownerCheck", Ty::OneOf(&["not-verified"])),
             // `record`: `current-approval.json` without its `id`. `unknown`: not a source.
             req("expect", Ty::Obj),
         ],
@@ -905,6 +908,7 @@ pub const SPECS: &[Spec] = &[
                         req("status", Ty::OneOf(&["approved"])),
                         req("source", Ty::NonEmptyStr),
                         req("told", Ty::Bool),
+                        opt("ownerCheck", Ty::OneOf(&["not-verified"])),
                     ],
                     "expect.record",
                 ),
