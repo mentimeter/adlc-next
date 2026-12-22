@@ -1798,7 +1798,13 @@ impl Engine {
                         return Ok(titled_open(st, silent));
                     }
                     let text = away_failure_text(step.id, &error.message, &error.next);
-                    let (id, _) = Self::open_handover(st, step.id, text);
+                    let (id, _) = Self::open_handover_with(
+                        st,
+                        step.id,
+                        text,
+                        Self::retry_stop(),
+                        crate::state::Need::OwnerFix,
+                    );
                     let mut reply = titled_open(
                         st,
                         json!({"ok":true,"nudge":format!("Call adlc_next with action next to see the owner question `{id}`.")}),
@@ -2103,7 +2109,13 @@ impl Engine {
                         ),
                     },
                 };
-                let (id, _) = Self::open_handover(st, step.id, text);
+                let (id, _) = Self::open_handover_with(
+                    st,
+                    step.id,
+                    text,
+                    Self::retry_stop(),
+                    crate::state::Need::Decision,
+                );
                 let mut reply = titled_open(
                     st,
                     json!({"ok":true,"nudge":format!("Call adlc_next with action next to see the owner question `{id}`.")}),

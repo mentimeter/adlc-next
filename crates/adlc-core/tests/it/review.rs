@@ -1743,9 +1743,13 @@ fn an_empty_fix_ends_the_run_after_the_automatic_retry() {
             assert!(next["questions"].is_null(), "{next}");
         }
     };
-    // The first set of tries ends in the automatic retry, with no owner question.
-    empty_fix(3);
-    assert_eq!(crate::support::auto_retries(&repo.top, &run, "review"), 1);
+    // The first sets of tries end in the automatic rounds, with no owner question.
+    let rounds = adlc_paths::config::ROUNDS_PER_CAUSE_DEFAULT as usize;
+    empty_fix(3 * rounds);
+    assert_eq!(
+        crate::support::auto_retries(&repo.top, &run, "review"),
+        rounds
+    );
     empty_fix(2);
     let third = ask(&engine, "done");
     assert_eq!(third["refusal"]["code"], "not-ready", "{third}");

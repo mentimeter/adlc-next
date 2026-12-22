@@ -4,6 +4,7 @@
 use crate::engine::{FLAIL_LIMIT, handover, now_millis};
 use crate::git::Repo;
 use crate::state::{self, RefusalFacts, RunState, RunStatus};
+use crate::stop_point::Limit;
 use serde_json::json;
 
 /// The `policy` of the `stopped` value of a run that the core ended at an unresolved failure.
@@ -26,9 +27,20 @@ fn later_steps(repo: &Repo, st: &RunState) -> Vec<String> {
 
 /// The owner's report of the end at `step`. `message` and `facts` are the step's last counted
 /// refusal. It names no reply, because the run asks none.
-fn report(repo: &Repo, st: &RunState, step: &str, message: &str, facts: &RefusalFacts) -> String {
+fn report(
+    repo: &Repo,
+    st: &RunState,
+    step: &str,
+    message: &str,
+    facts: &RefusalFacts,
+    limit: Option<Limit>,
+) -> String {
+    let rounds = limit.map_or_else(
+        || format!("The core had already given the agent {FLAIL_LIMIT} more tries at this step."),
+        crate::stop_point::limit_sentence,
+    );
     let intro = format!(
-        "The run ended at step `{step}`. {} The core had already given the agent {FLAIL_LIMIT} more tries at this step once. So it ended the run, and it asks you nothing.",
+        "The run ended at step `{step}`. {} {rounds} So it ended the run, and it asks you nothing.",
         handover::tries_sentence(step, facts.cause.as_deref(), FLAIL_LIMIT)
     );
     let mut text = handover::report(&intro, message, facts);
@@ -51,7 +63,7 @@ fn report(repo: &Repo, st: &RunState, step: &str, message: &str, facts: &Refusal
         ));
     }
     text.push_str(&format!(
-        "\n\n{}\n\nTo give the agent new tries at step `{step}`, run `adlc-next resume --run {run}` in a terminal. To fix the failure yourself, commit the fix and start a new run: a resumed run refuses a branch that changed after the end.",
+        "\n\n{}\n\nTo give the agent new tries at step `{step}`, run `adlc-next resume --run {run}` in a terminal. A resumed run gets new automatic rounds. To fix the failure yourself, commit the fix and start a new run: a resumed run refuses a branch that changed after the end.",
         crate::restart::stop_notice(repo, &st.run),
         run = st.run
     ));
@@ -69,12 +81,14 @@ pub(crate) fn end(
     code: &str,
     message: &str,
     facts: &RefusalFacts,
+    limit: Option<Limit>,
 ) -> std::io::Result<String> {
-    let report = report(repo, st, step, message, facts);
+    let report = report(repo, st, step, message, facts, limit);
+    let limit_key = limit.map(|limit| limit.key);
     let dir = state::run_dir(&repo.common_dir, &st.run);
     state::append_log(
         &dir,
-        &json!({"ts":now_millis(),"event":"unresolved","by":"core","step":step,"code":code,"cause":facts.cause,"tests":facts.tests,"notRun":later_steps(repo, st)}),
+        &json!({"ts":now_millis(),"event":"unresolved","by":"core","step":step,"code":code,"cause":facts.cause,"tests":facts.tests,"notRun":later_steps(repo, st),"limit":limit_key}),
     )?;
     st.status = RunStatus::Stopped;
     st.mark_stopped(Some(step.to_owned()));
@@ -83,7 +97,8 @@ pub(crate) fn end(
         "moment": step,
         "policy": POLICY,
         "question": null,
-        "reason": format!("The agent could not fix a failure at step `{step}` after the automatic retry."),
+        "limit": limit_key,
+        "reason": format!("The agent could not fix a failure at step `{step}` after its automatic rounds."),
         "report": report,
     }));
     st.questions.clear();

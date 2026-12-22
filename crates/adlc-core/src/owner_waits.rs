@@ -222,6 +222,13 @@ pub(crate) fn check(dir: &Path, st: &RunState, questions: &[Question]) {
 /// save checks the question again with the run's whole step list.
 pub(crate) fn check_handover(step: &str, st: &RunState, question: &Question) {
     if cfg!(debug_assertions) && after_planning(step) {
+        // Every new handover names what the owner is needed for (contract §7.2, "Rules for
+        // `done`: the automatic retry"). A saved one from before the field may have none.
+        assert!(
+            question.need.is_some(),
+            "The core opened `{}` after planning with no need. Open it through Engine::open_handover_with with the need that only the owner can meet, or give the agent a new round.",
+            question.id
+        );
         let steps = [step.to_string()];
         let at = At {
             open: Some(step),

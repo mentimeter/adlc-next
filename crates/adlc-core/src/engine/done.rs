@@ -896,7 +896,13 @@ impl Engine {
                         open.id
                     );
                     let blocker_builder = Self::is_builder_session(st).then(|| st.session.clone());
-                    let (id, _) = Self::open_handover_with(st, open.id, text, options);
+                    let (id, _) = Self::open_handover_with(
+                        st,
+                        open.id,
+                        text,
+                        options,
+                        crate::state::Need::Blocker,
+                    );
                     if let Some(question) =
                         st.questions.iter_mut().find(|question| question.id == id)
                     {

@@ -927,6 +927,8 @@ pub(crate) fn finish(
         st.flail.remove(step);
         st.setup_refusals.remove(step);
         st.auto_retried.remove(step);
+        st.rounds
+            .retain(|key, _| !key.starts_with(&format!("{step}:")));
         st.waits.remove(step);
     }
     state::save_atomic(&dir, st).map_err(|error| {

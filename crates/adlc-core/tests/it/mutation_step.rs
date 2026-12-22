@@ -203,11 +203,15 @@ fn invalid_notes_end_the_run_with_the_problem_after_the_automatic_retry() {
         json!({"survivors":[{"location":"x","reason":"y"}]}).to_string(),
     )
     .unwrap();
-    // The first set of tries ends in the automatic retry, with no owner question.
-    for _ in 0..FLAIL_LIMIT {
+    // The first sets of tries end in the automatic rounds, with no owner question.
+    let rounds = adlc_paths::config::ROUNDS_PER_CAUSE_DEFAULT;
+    for _ in 0..FLAIL_LIMIT * rounds {
         assert_refusal(&s.done(), "not-ready");
     }
-    assert_eq!(crate::support::auto_retries(&s.top, &s.run, "mutation"), 1);
+    assert_eq!(
+        crate::support::auto_retries(&s.top, &s.run, "mutation"),
+        rounds as usize
+    );
     let packet = s.ask("next", json!({}));
     assert_eq!(packet["waitingFor"], "agent", "{packet}");
     assert_eq!(s.ask("status", json!({}))["flail"]["count"], 0);

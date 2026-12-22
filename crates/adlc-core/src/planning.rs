@@ -1022,6 +1022,7 @@ fn check_with_ticket_write(
                     in_chat: q.in_chat,
                     owner_required: false,
                     blocker_builder: None,
+                    need: None,
                 })
                 .chain(link_questions)
                 .collect(),

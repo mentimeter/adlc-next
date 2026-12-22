@@ -9,7 +9,7 @@ use crate::ids;
 use crate::lookup::StoreLookup;
 use crate::refusal::Refusal;
 use crate::settings::Settings;
-use crate::state::{self, Answer, AnswerBy, Question, RunState, RunStatus, WaitingFor};
+use crate::state::{self, Answer, AnswerBy, Need, Question, RunState, RunStatus, WaitingFor};
 use crate::steps::{CheckCtx, Outcome, Step, StepTable};
 use crate::timing;
 use adlc_paths::decide::{Decision, decide_for_session, eval_question_denial};
@@ -1274,7 +1274,8 @@ impl Engine {
         {
             // The owner decides at once, and the refusal adds no try.
             st.nudges.remove(step);
-            let (id, text) = Self::open_handover(st, step, text);
+            let (id, text) =
+                Self::open_handover_with(st, step, text, Self::retry_stop(), Need::Decision);
             if let Some(open) = st.questions.iter_mut().find(|q| q.id == id) {
                 open.options = vec![crate::tool_ignore::ACCEPT.into(), "stop".into()];
             }
@@ -1348,9 +1349,10 @@ impl Engine {
                     decorated.text,
                     decorated.options,
                     decorated.recommended,
+                    Need::OwnerFix,
                 )
             } else {
-                Self::open_handover_with(st, step, text, options)
+                Self::open_handover_with(st, step, text, options, Need::OwnerFix)
             };
             return Refusal::new(code, message, Self::handover_next(st, &id, &text));
         }
@@ -1405,17 +1407,31 @@ impl Engine {
         // instead of ending without a choice (contract §6, "Build failure: fix or continue").
         let can_continue_build = step == "build"
             && crate::test_report::can_continue_build(repo, st, self.table.signal_driven());
+        // The one stop decision: a new round for the cause while the round limits allow it,
+        // then the end (contract §7.2, "Rules for `done`: the automatic retry").
+        let round_key = crate::stop_point::cause_key(step, cause.as_deref());
+        let decision = crate::stop_point::decide(
+            None,
+            crate::stop_point::cause_rounds(st, &round_key),
+            crate::stop_point::run_rounds(st),
+            crate::stop_point::limits(repo, st),
+        );
+        let limit = match decision {
+            crate::stop_point::Outcome::Limit(limit) => Some(limit),
+            _ => None,
+        };
         let ends = auto
             && !free
             && !can_continue_build
-            && st.auto_retried.contains(step)
+            && limit.is_some()
             && !st.eval
             && !crate::human_gates::retries_handover(repo, st, &format!("{HANDOVER_PREFIX}{step}"));
+        let round = (auto && decision == crate::stop_point::Outcome::Round).then_some(round_key);
         let facts = failure.facts.clone().unwrap_or_default();
         // The state before this try, so a retry or an end that the log does not record is not
         // saved.
         let before = auto.then(|| st.clone());
-        let counted = Self::count_refusal_unless(st, failure, free, auto, ends, || {
+        let counted = Self::count_refusal_unless(st, failure, free, round, ends, || {
             adlc_packs::changes::checkout_fingerprint_in(&repo.top, Some(&run_dir))
         });
         let next = match counted {
@@ -1480,6 +1496,7 @@ impl Engine {
                             decorated.text,
                             decorated.options,
                             decorated.recommended,
+                            crate::stop_point::need_of(&facts),
                         );
                         Self::handover_next(st, &id, &text)
                     }
@@ -1499,7 +1516,7 @@ impl Engine {
                     Ok(true) if st.waiting_for == WaitingFor::Agent => "Mutation could not complete. Call done to run its safety and preflight checks. If those checks pass, the run records mutation as not run; the gate remains red until waived.".into(),
                     Ok(true) => "Call next to see the remaining owner questions. After they are resolved, call done for the mutation safety and preflight checks.".into(),
                     Err(refusal) => return refusal,
-                    Ok(false) => match crate::unresolved::end(repo, st, step, code, &message, &facts) {
+                    Ok(false) => match crate::unresolved::end(repo, st, step, code, &message, &facts, limit) {
                         Ok(report) => Self::unresolved_next(st, &report),
                         Err(error) => {
                             if let Some(before) = before {
@@ -1636,7 +1653,7 @@ impl Engine {
     /// What the agent reads after the core retried the step itself.
     fn auto_retry_note(step: &str) -> String {
         format!(
-            "The core gave you {FLAIL_LIMIT} more tries at step `{step}`. It did not ask the owner. If these tries also fail, the core asks the owner."
+            "The core gave you {FLAIL_LIMIT} more tries at step `{step}`. It did not ask the owner. If these tries also fail, the core gives you another round while its round limits allow, and then ends the run."
         )
     }
 
@@ -1701,7 +1718,8 @@ impl Engine {
                     &action,
                     &format!("give the agent {FLAIL_LIMIT} more tries."),
                 );
-                let (id, text) = Self::open_handover(st, step, text);
+                let (id, text) =
+                    Self::open_handover_with(st, step, text, Self::retry_stop(), Need::OwnerFix);
                 Refusal::new(code, message, Self::handover_next(st, &id, &text))
             }
         }
@@ -1825,9 +1843,10 @@ impl Engine {
                 decorated.text,
                 decorated.options,
                 decorated.recommended,
+                Need::Decision,
             )
         } else {
-            Self::open_handover(st, step, text)
+            Self::open_handover_with(st, step, text, Self::retry_stop(), Need::Decision)
         };
         Some(Refusal::new(
             "not-ready",
@@ -1892,9 +1911,10 @@ impl Engine {
                 decorated.text,
                 decorated.options,
                 decorated.recommended,
+                Need::Decision,
             )
         } else {
-            Self::open_handover(st, step, text)
+            Self::open_handover_with(st, step, text, Self::retry_stop(), Need::Decision)
         };
         Some(Refusal::new(
             code,
@@ -1942,7 +1962,7 @@ impl Engine {
         st: &mut RunState,
         mut failure: state::CountedRefusal,
         free: bool,
-        auto: bool,
+        round: Option<String>,
         ends: bool,
         fingerprint: impl FnOnce() -> Option<String>,
     ) -> Counted {
@@ -1973,7 +1993,8 @@ impl Engine {
             st.counted_refusal = Some(failure);
             return Counted::Saved;
         }
-        if auto && st.auto_retried.insert(step.clone()) {
+        if let Some(key) = round {
+            crate::stop_point::take_round(st, &key);
             // The same reset as the owner's `retry`. The refusal stays saved, so a `done` on an
             // unchanged checkout still hands over at once.
             st.flail.remove(step);
@@ -2017,7 +2038,8 @@ impl Engine {
         if step == "test-first" && crate::test_command::missing(message) {
             st.test_command_recovery = true;
         }
-        let (id, text) = Self::open_handover(st, step, text);
+        let need = crate::stop_point::need_of(&failure.facts.clone().unwrap_or_default());
+        let (id, text) = Self::open_handover_with(st, step, text, Self::retry_stop(), need);
         Counted::Handover(id, text)
     }
 
@@ -2033,6 +2055,7 @@ impl Engine {
             question.text,
             question.options,
             question.recommended,
+            Need::Decision,
         );
         self.packet(st, repo)
     }
@@ -2049,7 +2072,8 @@ impl Engine {
                 &next,
                 "try again after you fix the setup.",
             );
-            let (id, text) = Self::open_handover(st, step, text);
+            let (id, text) =
+                Self::open_handover_with(st, step, text, Self::retry_stop(), Need::Setup);
             Self::handover_next(st, &id, &text)
         };
         Refusal::new("setup", message, next.clone()).with_owner_fix(next)
@@ -2144,8 +2168,23 @@ impl Engine {
         if let Some(waits) = raised(&st.waits, &counted.waits) {
             st.waits.insert(step.to_string(), waits);
         }
-        // An automatic retry in the request stays: the run log already records it.
-        if counted.auto_retried.contains(step) && st.auto_retried.insert(step.to_string()) {
+        // An automatic round in the request stays: the run log already records it.
+        let prefix = format!("{step}:");
+        let step_rounds = |s: &RunState| {
+            s.rounds
+                .iter()
+                .filter(|(key, _)| key.starts_with(&prefix))
+                .map(|(_, n)| *n)
+                .sum::<u32>()
+        };
+        if step_rounds(&counted) > step_rounds(st) {
+            for (key, n) in counted
+                .rounds
+                .iter()
+                .filter(|(key, _)| key.starts_with(&prefix))
+            {
+                st.rounds.insert(key.clone(), *n);
+            }
             st.flail.remove(step);
             st.waits.remove(step);
             st.plan_problems.remove(step);
@@ -2188,8 +2227,9 @@ impl Engine {
         text: String,
         options: Vec<String>,
         recommended: Option<(String, String)>,
+        need: Need,
     ) -> (String, String) {
-        let (id, text) = Self::open_handover_with(st, step, text, options);
+        let (id, text) = Self::open_handover_with(st, step, text, options, need);
         if let Some((answer, reason)) = recommended
             && let Some(open) = st.questions.iter_mut().find(|q| q.id == id)
         {
@@ -2199,16 +2239,19 @@ impl Engine {
         (id, text)
     }
 
-    fn open_handover(st: &mut RunState, step: &str, text: String) -> (String, String) {
-        Self::open_handover_with(st, step, text, vec!["retry".into(), "stop".into()])
+    /// The options of a handover that asks whether the agent tries again.
+    pub(crate) fn retry_stop() -> Vec<String> {
+        vec!["retry".into(), "stop".into()]
     }
 
-    /// [`Self::open_handover`] with other options than `retry` and `stop`.
-    fn open_handover_with(
+    /// Opens `handover-<step>` for the owner. Every handover names its [`Need`]: what the owner
+    /// is needed for (contract §7.2, "Rules for `done`: the automatic retry").
+    pub(crate) fn open_handover_with(
         st: &mut RunState,
         step: &str,
         text: String,
         options: Vec<String>,
+        need: Need,
     ) -> (String, String) {
         let id = format!("{HANDOVER_PREFIX}{step}");
         st.waiting_for = WaitingFor::Owner;
@@ -2219,6 +2262,7 @@ impl Engine {
             options,
             recommended: None,
             reason: None,
+            need: Some(need),
             ..Default::default()
         };
         // The save checks the question again against the run's whole step list.
@@ -4573,15 +4617,18 @@ mod tests {
     /// Uses up the open step's tries once, so the core gives the automatic retry. The next
     /// tries that run out open the handover (contract §7.2, "Rules for `done`: the automatic
     /// retry").
+    /// Spends the automatic rounds of the open step's cause: each round gives new tries.
     fn spend_the_automatic_retry(engine: &Engine) {
-        for _ in 0..FLAIL_LIMIT {
-            let reply = ask(engine, "done", json!({}));
-            assert_eq!(reply["ok"], false, "{reply}");
+        for _ in 0..adlc_paths::config::ROUNDS_PER_CAUSE_DEFAULT {
+            for _ in 0..FLAIL_LIMIT {
+                let reply = ask(engine, "done", json!({}));
+                assert_eq!(reply["ok"], false, "{reply}");
+            }
+            let packet = ask(engine, "next", json!({}));
+            assert_eq!(packet["waitingFor"], "agent", "{packet}");
+            assert!(packet["questions"].is_null(), "{packet}");
+            assert_eq!(ask(engine, "status", json!({}))["flail"]["count"], 0);
         }
-        let packet = ask(engine, "next", json!({}));
-        assert_eq!(packet["waitingFor"], "agent", "{packet}");
-        assert!(packet["questions"].is_null(), "{packet}");
-        assert_eq!(ask(engine, "status", json!({}))["flail"]["count"], 0);
     }
 
     fn passes_any(_: &CheckCtx) -> Outcome {
@@ -4631,47 +4678,40 @@ mod tests {
     /// and the replies in order. `d` is a `done` that leaves the run with the agent, `H` a
     /// `done` that opens the handover, `U` a `done` that ends the run with no question, `B` a
     /// `done` with a blocker report that asks for a design decision and opens the handover, `t`
-    /// and `T` the same as `d` and `H` for a turn end, and `r` the owner's `retry`. Only the first
-    /// handover that the tries open at a step after planning is retried by the core, with or
-    /// without `plan-approval`. The tries that run out after that retry end the run.
+    /// and `T` the same as `d` and `H` for a turn end, and `r` the owner's `retry`. The core gives
+    /// the agent two automatic rounds for a cause after planning, with or without
+    /// `plan-approval`. The tries that run out after those rounds end the run.
     #[test]
-    fn the_core_retries_only_the_first_try_handover_after_planning() {
+    fn each_cause_after_planning_gets_its_rounds_then_ends_the_run() {
         type Row = (
             &'static str,
             &'static str,
             bool,
             fn(&CheckCtx) -> Outcome,
             &'static str,
-            bool,
+            u32,
         );
-        // (name, step, plan-approval, check, replies, retried by the core)
+        // (name, step, plan-approval, check, replies, rounds that the core gave)
         let rows: [Row; 10] = [
-            ("tries-twice", "custom", true, fails, "dddddU", true),
-            ("no-approval", "custom", false, fails, "dddddU", true),
-            ("design-decision", "custom", true, fails, "dddddBrddU", true),
-            ("spent-reminders", "custom", true, fails, "tttTrtttT", false),
+            ("tries-twice", "custom", true, fails, "ddddddddU", 2),
+            ("no-approval", "custom", false, fails, "ddddddddU", 2),
+            ("design-decision", "custom", true, fails, "dddddBrdddddU", 2),
+            ("spent-reminders", "custom", true, fails, "tttTrtttT", 0),
             (
                 "unchanged-repeat",
                 "build",
                 true,
                 build_fails_and_counts,
                 "dHrH",
-                false,
+                0,
             ),
-            ("setup", "custom", true, needs_setup, "ddHrddH", false),
-            ("owner-fix", "custom", true, push_fails, "ddHrddH", false),
-            ("immediate", "build", true, build_times_out, "HrH", false),
-            ("budget", "custom", true, budget_runs_out, "dHrH", false),
-            (
-                "test-timeout",
-                "custom",
-                true,
-                tests_time_out,
-                "ddHrddH",
-                false,
-            ),
+            ("setup", "custom", true, needs_setup, "ddHrddH", 0),
+            ("owner-fix", "custom", true, push_fails, "ddHrddH", 0),
+            ("immediate", "build", true, build_times_out, "HrH", 0),
+            ("budget", "custom", true, budget_runs_out, "dHrH", 0),
+            ("test-timeout", "custom", true, tests_time_out, "ddHrddH", 0),
         ];
-        for (name, id, approval, check, replies, retried) in rows {
+        for (name, id, approval, check, replies, rounds) in rows {
             let repo = temp_repo(&format!("auto-retry-{name}"));
             let (engine, run) = after_plan(&repo, approval, id, check);
             let common = git::discover(&repo).unwrap().common_dir;
@@ -4715,7 +4755,7 @@ mod tests {
                 }
             }
             let st = state::load(&common, &run).unwrap();
-            assert_eq!(st.auto_retried.contains(id), retried, "{name}");
+            assert_eq!(crate::stop_point::run_rounds(&st), rounds, "{name}");
             let log =
                 std::fs::read_to_string(state::run_dir(&common, &run).join("log.jsonl")).unwrap();
             let logged: Vec<Value> = log
@@ -4723,7 +4763,7 @@ mod tests {
                 .filter_map(|line| serde_json::from_str::<Value>(line).ok())
                 .filter(|event| event["event"] == "auto-retry")
                 .collect();
-            assert_eq!(logged.len(), usize::from(retried), "{name}: {log}");
+            assert_eq!(logged.len(), rounds as usize, "{name}: {log}");
             if let Some(event) = logged.first() {
                 assert_eq!(event["by"], "core", "{name}: {event}");
                 assert_eq!(event["step"], id, "{name}: {event}");
@@ -5187,7 +5227,13 @@ mod tests {
         passed.waits.clear();
         passed.nudges.clear();
         passed.counted_refusal = Some(later.clone());
-        Engine::open_handover(&mut passed, "later", "Synthetic handover.".into());
+        Engine::open_handover_with(
+            &mut passed,
+            "later",
+            "Synthetic handover.".into(),
+            Engine::retry_stop(),
+            Need::Decision,
+        );
         let mut st = original.clone();
         Engine::keep_counted_tries(&mut st, passed, Some("custom"));
         assert_eq!(st.flail, original.flail);
@@ -5272,7 +5318,11 @@ mod tests {
         ] {
             let mut current = original.clone();
             current.flail.insert("mutation".into(), FLAIL_LIMIT - 1);
-            current.auto_retried.insert("mutation".into());
+            // The run's automatic rounds are spent.
+            current.rounds.insert(
+                "mutation:earlier".into(),
+                adlc_paths::config::ROUNDS_PER_RUN_DEFAULT,
+            );
             let refuse = if from_check {
                 Engine::flail_from_check
             } else {

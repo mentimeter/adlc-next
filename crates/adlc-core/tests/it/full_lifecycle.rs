@@ -350,12 +350,19 @@ fn scenario_with_usage(
             ask(&mut serve, &mut judge, "done")["refusal"]["code"],
             "not-ready"
         );
-        // After planning, the core retries the first handover at a step itself (contract §7.2,
-        // "Rules for `done`: the automatic retry"). The eval policy answers the second one.
+        // After planning, the core gives the agent automatic rounds in place of the handover
+        // (contract §7.2, "Rules for `done`: the automatic retry"). The eval policy answers the
+        // handover after the rounds.
         let auto = ask(&mut serve, &mut judge, "done");
         assert_eq!(auto["refusal"]["code"], "not-ready", "{auto}");
         assert!(auto["questions"].is_null(), "{auto}");
         assert_eq!(support::auto_retries(&repo.0, run, "test-first"), 1);
+        for _ in 0..adlc_core::engine::FLAIL_LIMIT {
+            let round = ask(&mut serve, &mut judge, "done");
+            assert_eq!(round["refusal"]["code"], "not-ready", "{round}");
+            assert!(round["questions"].is_null(), "{round}");
+        }
+        assert_eq!(support::auto_retries(&repo.0, run, "test-first"), 2);
         for _ in 0..2 {
             assert_eq!(
                 ask(&mut serve, &mut judge, "done")["refusal"]["code"],
