@@ -590,15 +590,16 @@ fn logged_approvers(event: &Value) -> Vec<&'static str> {
 }
 
 /// The `gate-record` of a run's closing statement (contract §9.2). `None` when the run
-/// base has no `humanGates` section and the policy decided nothing, so such a run keeps
-/// its bytes.
+/// base has no `humanGates` section, and neither the policy nor a leader chat decided
+/// anything, so such a run keeps its bytes.
 pub(crate) fn record(repo: &Repo, st: &RunState) -> Option<adlc_signals::gates::Record> {
     use adlc_signals::gates::{Counts, Decision, RECORD_SCHEMA, Record};
     let decided = st
         .answers
         .iter()
         .any(|answer| answer.by == AnswerBy::Policy);
-    if st.eval || !(decided || base_has_section(repo, st)) {
+    // A leader decision always writes the record, so the gate sees it on any base.
+    if st.eval || !(decided || !st.leader_decisions.is_empty() || base_has_section(repo, st)) {
         return None;
     }
     let count = |by: &[AnswerBy]| st.answers.iter().filter(|a| by.contains(&a.by)).count() as u64;
@@ -1887,11 +1888,23 @@ mod tests {
                     "D1 (answer, leader chat lead-1): CSV; the leader's reason, in its own words: \"The owner wants CSV.\"",
                 ),
             ),
+            // No humanGates section: a leader decision still writes the record, so the gate
+            // sees it.
+            (
+                "gate-record-leader-no-section",
+                Value::Null,
+                AnswerBy::Leader,
+                json!({"person":1,"policy":0,"leader":1}),
+                Some(
+                    "D1 (answer, leader chat lead-1): CSV; the leader's reason, in its own words: \"The owner wants CSV.\"",
+                ),
+            ),
         ] {
-            let (top, repo, mut st) = run(
-                label,
-                json!({"signing":{"mode":"unsigned"},"humanGates":gates}),
-            );
+            let mut config = json!({"signing":{"mode":"unsigned"}});
+            if !gates.is_null() {
+                config["humanGates"] = gates;
+            }
+            let (top, repo, mut st) = run(label, config);
             st.answers = vec![
                 answer("D1", "CSV", by, 10),
                 answer("D2", "Keep", AnswerBy::Owner, 20),

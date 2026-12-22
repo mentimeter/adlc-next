@@ -5602,7 +5602,8 @@ fn a_proxy_answer_counts_only_where_the_base_allows_it_contract() {
         let off = format!(
             r#"{{"signing":{{"mode":"git","emailDomain":"example.org"}},"humanGates":{{"level":"standard","{key}":"off"}}}}"#
         );
-        for config in [POLICY_SIGNED, off.as_str()] {
+        // A base with no humanGates section allows neither.
+        for config in [POLICY_SIGNED, STANDARD, off.as_str()] {
             for mode in [Mode::Warn, Mode::Enforce] {
                 let report = policy_report(config, "person", Some(record.clone()), mode);
                 assert_eq!(

@@ -354,6 +354,9 @@ fn stop_locked(
     }
     st.status = RunStatus::Stopped;
     st.mark_stopped(step.clone());
+    // A stop ends the owner's leader-answers opt-in; a resumed run needs a new click
+    // (contract §12, "Leader answers").
+    crate::leader_answer::clear_locked(repo, run);
     st.stopped = Some(match &leader {
         Some(mark) => {
             st.leader_decisions.push(mark.decision(

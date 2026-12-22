@@ -218,6 +218,42 @@ fn generation_name(session: &str) -> String {
     format!("{}.generation", name(session))
 }
 
+/// The file that keeps the digest of a run's leader-answers opt-in, as the owner's click
+/// wrote it (contract §12, "Leader answers").
+fn leader_answers_mark_name(run: &str) -> String {
+    format!("leader-answers-{run}.mark")
+}
+
+/// Keeps the digest of the opt-in record that a consumed `leader-answers` page wrote.
+pub(crate) fn save_leader_answers_mark(
+    repo: &Repo,
+    run: &str,
+    digest: &str,
+) -> Result<(), Refusal> {
+    let dir = folder(repo)?;
+    save_confirmation(&dir, &leader_answers_mark_name(run), &digest)
+}
+
+/// The digest that the owner's click kept for the opt-in of `run`, or `None`.
+pub(crate) fn leader_answers_mark(repo: &Repo, run: &str) -> Option<String> {
+    let dir = repo.common_dir.join("adlc-next/confirmations");
+    let bytes = read_regular(&dir.join(leader_answers_mark_name(run))).ok()??;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// Removes the kept digest of the opt-in of `run`. A missing mark is no error.
+pub(crate) fn remove_leader_answers_mark(repo: &Repo, run: &str) {
+    let dir = repo.common_dir.join("adlc-next/confirmations");
+    let _ = std::fs::remove_file(dir.join(leader_answers_mark_name(run)));
+}
+
+/// The confirmation generation that `session` last requested, or `None`.
+pub(crate) fn session_generation(repo: &Repo, session: &str) -> Option<u64> {
+    read_generation(&repo.common_dir.join("adlc-next/confirmations"), session)
+        .ok()
+        .flatten()
+}
+
 fn regular_file(path: &Path) -> Result<Option<std::fs::Metadata>, Refusal> {
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_file() => Ok(Some(meta)),

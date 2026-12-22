@@ -20243,6 +20243,9 @@ With or without an open run, the guard also denies these calls:
 
 - A write to the session-start record folder, by any tool. The denial says "Agents must not write the core's
   session-start records." A folder above it counts as for the judge packet folder (§5).
+- A write to the leader-answers opt-in folder or the confirmations folder, by any tool (§12, "Leader answers").
+- While any leader-answers opt-in exists, a shell command that starts `adlc-next serve` or `adlc-next mcp`, or that
+  the guard cannot read well enough to rule that out (§12, "Leader answers").
 - A file write that names `ADLC_NEXT_GRANT`, `ADLC_NEXT_EVAL`, `ADLC_NEXT_SESSION`, `ADLC_NEXT_HARNESS`,
   `ADLC_NEXT_PROJECT`, `ADLC_NEXT_REPOS`, `ADLC_NEXT_SETTINGS` or `ADLC_NEXT_GH`, or a route variable, in its
   arguments, when its target is one of the files below.
@@ -22763,7 +22766,7 @@ has these fields:
 It contains no brief, model reply or key path.
 
 A real run's closing statement carries one `gate-record` evidence entry when the run's base holds a `humanGates`
-section (§12), or when the human gate policy decided for the run. Its JSON has these fields:
+section (§12), when the human gate policy decided for the run, or when a leader chat decided for it. Its JSON has these fields:
 
 - `schema: "adlc.gate-record/1"`.
 - `counts`: `{person, policy, grant, proxy, leader}`. `person` counts the answers by the owner and away answers. `policy`
@@ -28108,7 +28111,7 @@ optional.
 | `promptApproval` | `off` or `allowed`. `allowed` lets a person approve a plan in the harness's native question prompt (§8, "Plan approval through the prompt"; §10, "Prompt approvals"). It holds only when one file sets `allowed` and no file sets `off`, so the organisation policy can forbid it | `off` |
 | `promptRefreeze` | Obsolete. It still parses as `off` or `allowed`, and it changes nothing. `doctor` prints `human-gates obsolete: humanGates.promptRefreeze (repository) changes nothing; remove it` | None |
 | `proxyAnswers` | `off` or `allowed`. `allowed` marks a dogfood repository: a relayed proxy may answer its planner questions ("Proxy answers" below). It holds as `promptApproval` does | `off` |
-| `leaderAnswers` | `off` or `allowed`. `allowed` lets the owner let a leader chat answer the unsigned waits of a child run ("Leader answers" below). It holds as `promptApproval` does | `off` |
+| `leaderAnswers` | `off` or `allowed`. `allowed` lets the owner let a leader chat answer some unsigned waits of a child run ("Leader answers" below). It holds as `promptApproval` does | `off` |
 | `chatApproval` | `off` or `allowed`. Chat approval lets the agent relay the owner's chat approval of a plan under Claude Code (§8, "Plan approval in the chat under Claude Code"). It holds unless a file of the base or the organisation policy sets `off`, and never where `remoteApproval` or `ownerCountersign` is `required` | `allowed` |
 
 Values, from the most to the least supervised:
@@ -28396,7 +28399,8 @@ The core takes a leader answer only when all of these hold:
 | `params` | Required. The `leaderCall` params of the ask block's option: the fields of a `remote-run` request (§7.2, "Remote run actions"). |
 
 The Claude Code `adlc_next` tool and the OpenCode tool both offer the action `leader-answer` with these fields. No
-shell verb sends one.
+shell verb sends one. Claude Code has no confirmation page, so an owner cannot opt in there yet: under Claude Code, a
+leader answer always refuses.
 
 **The opt-in.** The leader chat requests `confirm` with kind `leader-answers` and params `{run, value: "all",
 hours}`. `hours` is optional: 1 to 24, and 8 by default.
@@ -28410,28 +28414,36 @@ hours}`. `hours` is optional: 1 to 24, and 8 by default.
   confirm it. Both refuse `confirmation-kind`.
 - The start context, request overrides, settings, an issue, a comment, a child session and the leader chat itself
   cannot turn it on.
-- The core keeps the opt-in in the shared git folder, one file for each run. It ends when it expires, when the run's
-  holder changes or when the recorded leader of the holder changes. The core then removes it, and the owner must opt in
-  again.
+- The core keeps the opt-in in the shared git folder, one file for each run. The confirmations folder keeps the
+  digest of the record that the click wrote. A record without that digest, or newer than the leader chat's last page,
+  counts as none. The guard denies agent writes to both folders.
+- It ends when it expires, when the run's holder changes, when the recorded leader of the holder changes, or when the
+  run stops. A resumed run needs a new click. The core removes an ended opt-in under the run lock, and only while it
+  is still the record that it found ended, so a newer click stays.
+- While any opt-in exists, the guard denies a shell command that starts `adlc-next serve` or `adlc-next mcp`, for
+  every session. Through those, a request could name the leader chat's session.
 - `confirm` with kind `leader-answers` and params `{run, value: "off"}` turns it off at once, with no page. Any chat
   of the run's tree can send it.
 - The log gets `leader-answers-on` and `leader-answers-off`.
 
 **What a leader can decide.** A leader answer uses the `remote-run` actions `answer`, `retry` and `stop`, and `confirm`
 with kind `stop`. The core checks them as the owner's remote actions, then acts under the run lock, where it checks the
-leader rules again.
+leader rules and the waits again. The waits are an allow-list:
 
 | Wait | A leader answer |
 |---|---|
-| An open planner question at the `questions` step | Answers it |
-| A handover | Answers it or retries the step |
+| An open planner question `D<n>` at the `questions` step | Answers it |
+| A handover, except the mutation pause | Retries the step or stops the run |
 | A `not-run-*` question | Only `stop` |
-| A plan approval | Only `change` |
 | The run | Stops it |
 | An away answer or a recommended answer | Never replaces it |
 
-Everything else stays with the owner. A leader answer never approves a plan, waives a step, grants, reopens, moves a
-run, changes a setting, makes a remote decision or installs a core. Every other confirmation kind refuses too.
+Every other wait stays with the owner, and refuses `leader-answer-not-allowed`. These include plan approval and its
+`change` choice, the hosts and link questions, the named issue, the test command, the run's models, the pull request
+description, `settle-first`, `pull-request-merged`, advisories, reopens and the mutation pause. Their answers sign,
+write personal settings, the request, committed config or run settings, or count as the owner's for the whole run. A
+leader answer never waives a step, grants, moves a run, makes a remote decision or installs a core, and every
+confirmation kind other than `stop` refuses.
 
 | Case | Refusal |
 |---|---|
@@ -28448,11 +28460,13 @@ A refusal records nothing. Its next action names the owner's route, such as the 
 - Run state records the answer `by: leader`, and keeps each leader decision in `leaderDecisions`: `wait`, `action`,
   `choice`, `session`, `reason` and `at`. The reason is the leader's words, never the owner's.
 - The ticket records a planner answer `by: leader`.
-- A leader stop records `stopped` with `by: leader` and the leader chat.
+- A leader stop records `stopped` with `by: leader` and the leader chat. A stop ends the opt-in.
 - The run record entry has `leader` and `leaderReason`. The log request has `source: leader-answer`.
-- The `gate-record` counts each leader decision in `leader`, apart from `person` (§9.2, "Close evidence").
+- The `gate-record` counts each leader decision in `leader`, apart from `person` (§9.2, "Close evidence"). A run with
+  a leader decision always carries a `gate-record`, with or without a `humanGates` section.
 - The finished reply and the pull request description list each one under "Decided without you". The core writes the
-  list in its own block of the description, so the author's text cannot drop it.
+  list in its own block of the description, so the author's text cannot drop it. The leader's reason appears as one
+  JSON-quoted string, marked as quoted data.
 - The gate fails a run with a leader answer when the trusted base does not allow leader answers (§10, "Human gate
   decisions").
 

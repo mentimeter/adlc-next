@@ -1710,22 +1710,16 @@ fn a_leader_answer_needs_the_base_the_owners_click_and_the_leader_link() {
         "leader-answer-not-opted-in",
         "overrides",
     );
-    // A personal setting cannot turn it on either.
-    let set = support::command()
-        .current_dir(&model.repo)
-        .env(
-            "ADLC_NEXT_SETTINGS",
-            model.repo.join(".git/personal/settings.json"),
-        )
-        .args(["settings", "set", "leader.answers", "all"])
-        .output()
-        .unwrap();
-    assert!(!set.status.success(), "{set:?}");
-    refused(
-        &leader_answer(&mut model, "remote", d1(&run, "TSV")),
-        "leader-answer-not-opted-in",
-        "settings set",
-    );
+    // A personal settings file that names an opt-in turns nothing on.
+    let settings_path = model.repo.join(".git/personal/settings.json");
+    let settings = std::fs::read_to_string(&settings_path).unwrap();
+    let mut named: Value = serde_json::from_str(&settings).unwrap();
+    named["leader"] = json!({"answers":"all"});
+    std::fs::write(&settings_path, named.to_string()).unwrap();
+    let personal = leader_answer(&mut model, "remote", d1(&run, "TSV"));
+    assert_ne!(personal["ok"], true, "personal settings: {personal}");
+    std::fs::write(&settings_path, &settings).unwrap();
+    assert!(state(&model.repo, &run).get("leaderDecisions").is_none());
     // A child session, the holder here, cannot ask for the opt-in page.
     refused(
         &opt_in(&mut model, "holder", &run),
@@ -1769,6 +1763,76 @@ fn a_leader_answer_needs_the_base_the_owners_click_and_the_leader_link() {
     let on = click(&model, "remote", &page, "Yes, let the leader chat answer");
     assert_eq!(on["ok"], true, "{on}");
     assert_eq!(on["leaderAnswers"], "all", "{on}");
+    let record = model
+        .repo
+        .join(format!(".git/adlc-next/leader-answers/{run}.json"));
+    assert!(record.is_file(), "the click writes the opt-in");
+
+    // No session the guard sees can write the opt-in or its confirmation mark, or start the
+    // core's request interface while an opt-in exists: not the leader chat, not its subagent
+    // and not another top-level chat.
+    let record_text = record.to_string_lossy().into_owned();
+    let mark = model
+        .repo
+        .join(format!(
+            ".git/adlc-next/confirmations/leader-answers-{run}.mark"
+        ))
+        .to_string_lossy()
+        .into_owned();
+    // (session, its parent, tool, args)
+    for (session, parent, tool, args) in [
+        (
+            "remote",
+            None,
+            "bash",
+            json!({"command":format!("printf '{{}}' > .git/adlc-next/leader-answers/{run}.json")}),
+        ),
+        (
+            "remote",
+            None,
+            "write",
+            json!({"filePath":record_text,"content":"{}"}),
+        ),
+        (
+            "remote",
+            None,
+            "bash",
+            json!({"command":format!("rm -f {mark}")}),
+        ),
+        (
+            "lead-sub",
+            Some("remote"),
+            "bash",
+            json!({"command":format!("cp /dev/null {record_text}")}),
+        ),
+        (
+            "other",
+            None,
+            "write",
+            json!({"filePath":mark,"content":"\"forged\""}),
+        ),
+        (
+            "remote",
+            None,
+            "bash",
+            json!({"command":"echo '{\"op\":\"leader-answer\"}' | adlc-next serve"}),
+        ),
+        (
+            "lead-sub",
+            Some("remote"),
+            "bash",
+            json!({"command":"adlc-next mcp < request.json"}),
+        ),
+    ] {
+        let reply = model.one(Call::send_with(
+            "tool-before",
+            json!({"session":session,"parentSession":parent,"tool":tool,"args":args}),
+        ));
+        assert_eq!(
+            reply["decision"], "deny",
+            "{session} {tool} {args}: {reply}"
+        );
+    }
 
     // Only the reported leader chat answers: not the holder, not another top-level chat.
     root(&mut model, "other");
@@ -1894,9 +1958,40 @@ fn a_leader_answer_needs_the_base_the_owners_click_and_the_leader_link() {
         "leader-answer-not-opted-in",
         "link restored",
     );
+    // A record that the owner's click did not write turns nothing on, even with every field
+    // right.
+    let holder = state(&model.repo, &run)["session"].clone();
+    std::fs::write(
+        &record,
+        json!({"schema":"adlc.leader-answers/1","run":run,"holder":holder,"leader":"remote","value":"all","at":0,"expires":u64::MAX / 2,"generation":1,"resumes":0}).to_string(),
+    )
+    .unwrap();
+    refused(
+        &leader_answer(&mut model, "remote", json!({"run":run,"action":"stop"})),
+        "leader-answer-not-opted-in",
+        "forged record",
+    );
     let page = opt_in(&mut model, "remote", &run);
     let on = click(&model, "remote", &page, "Yes, let the leader chat answer");
     assert_eq!(on["ok"], true, "{on}");
+    // A wait off the allow-list stays with the owner: an "always allow" host answer would
+    // write the owner's personal settings.
+    ask_question(
+        &model.repo,
+        &run,
+        "host-0123abcd",
+        &["read", "always allow example.org", "stop"],
+    );
+    refused(
+        &leader_answer(
+            &mut model,
+            "remote",
+            json!({"run":run,"action":"answer","question":"host-0123abcd","answer":"always allow example.org"}),
+        ),
+        "leader-answer-not-allowed",
+        "always allow a host",
+    );
+    assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), settings);
     // The not-run stop, through its leaderCall, stops the run as the leader.
     let stopped = leader_answer(&mut model, "remote", json!({"run":run,"action":"stop"}));
     assert_eq!(stopped["ok"], true, "{stopped}");
@@ -1904,6 +1999,8 @@ fn a_leader_answer_needs_the_base_the_owners_click_and_the_leader_link() {
     assert_eq!(saved["status"], "stopped", "{saved}");
     assert_eq!(saved["stopped"]["by"], "leader", "{saved}");
     assert_eq!(saved["stopped"]["session"], "remote", "{saved}");
+    // The stop ends the opt-in: a resumed run needs a new click.
+    assert!(!record.exists(), "a stop removes the opt-in");
     let waits: Vec<&str> = saved["leaderDecisions"]
         .as_array()
         .unwrap()

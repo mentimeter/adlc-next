@@ -905,6 +905,7 @@ impl Engine {
         }
         if let Some(denial) = crate::signals::harness_judge::guard_denial(repo, tool, args)
             .or_else(|| crate::launch_env::record_write_denial(repo, tool, args))
+            .or_else(|| crate::leader_answer::guard_denial(repo, tool, args))
         {
             let mut reply = denial.to_json();
             // The step-scope or frozen reason comes first; the decision is deny either way.
@@ -2791,6 +2792,12 @@ impl Engine {
         if let Some(step) = id.strip_prefix(HANDOVER_PREFIX) {
             // The owner's answer to the runaway pause of mutation holds for the whole run.
             if step == "mutation" && matches!(choice.as_str(), "retry" | "continue") {
+                // The budget answer is the owner's for the whole run: a leader never gives it.
+                if by == AnswerBy::Leader {
+                    return Err(crate::leader_answer::not_allowed(
+                        "answer the mutation pause: its answer holds for the whole run as the owner's",
+                    ));
+                }
                 adlc_packs::mutation::record_owner_answer(
                     &state::run_dir(&repo.common_dir, &st.run),
                     &choice,
@@ -2861,8 +2868,14 @@ impl Engine {
                 &state::run_dir(&repo.common_dir, &st.run),
                 st.open,
             ));
+            // A leader's stop is never the owner's (contract §12, "Leader answers").
+            let (stopped_by, decider) = if by == AnswerBy::Leader {
+                ("leader", "The leader chat")
+            } else {
+                ("owner", "The owner")
+            };
             st.stopped = Some(
-                json!({"by":"owner","moment":id,"policy":"stop","question":id,"reason":format!("The owner chose to stop at {id}.")}),
+                json!({"by":stopped_by,"moment":id,"policy":"stop","question":id,"reason":format!("{decider} chose to stop at {id}.")}),
             );
             st.questions.clear();
         }

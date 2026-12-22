@@ -848,7 +848,19 @@ fn recheck(
         {
             return Err(stale());
         }
-        crate::leader_answer::authorize(repo, st, &mark.session)?;
+        crate::leader_answer::authorize(repo, st, &mark.session, true)?;
+        // The wait rules again, under the lock: the open step may have moved.
+        let params = &pending["params"];
+        let action = parse(params).map_err(|_| stale())?.action;
+        match params["question"].as_str() {
+            Some(question) => {
+                let choice = params["answer"].as_str().unwrap_or(action.as_str());
+                let step = state::step_id(&state::run_dir(&repo.common_dir, &st.run), st.open);
+                crate::leader_answer::check_wait(question, choice, step.as_deref())?;
+            }
+            None if action != Action::Stop => return Err(stale()),
+            None => {}
+        }
     }
     require_open(st)?;
     let parsed = parse(&pending["params"]).map_err(|_| stale())?;
