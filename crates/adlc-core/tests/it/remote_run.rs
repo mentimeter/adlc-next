@@ -2102,6 +2102,7 @@ fn a_leader_answer_needs_the_base_the_owners_click_and_the_leader_link() {
     assert!(text.contains(r#""leader":"remote""#), "{record}");
     assert!(!text.contains(r#""source":"owner""#), "{record}");
     leader_approval_cases();
+    leader_opt_in_in_claude_code();
 }
 
 /// Contract §12, "Leader answers": an opted-in leader chat approves the plan or asks for a
@@ -2235,6 +2236,99 @@ fn leader_approval_cases() {
             adlc_evidence::actor(&model.repo, commit).unwrap(),
             "leader",
             "{label}: the approval is never a person's"
+        );
+    }
+}
+
+/// Contract §12, "Leader answers": under Claude Code, the leader chat asks with the
+/// `leader-opt-in` action, and only the owner's attended answer to the core's own native
+/// prompt, from the `PostToolUse` hook, turns leader answers on.
+fn leader_opt_in_in_claude_code() {
+    let (mut model, run) = leader_model(
+        "leader-claude-opt-in",
+        Some(json!({"leaderAnswers":"allowed"})),
+        None,
+    );
+    let mcp = adlc_core::engine::Engine::new(model.repo.clone(), adlc_core::steps::planning())
+        .with_claude_mcp();
+    let opt_in = |session: &str| {
+        mcp.handle(&json!({"session":session,"op":"leader-opt-in","run":run,"reason":"Let me answer the child run's waits"}))
+    };
+    // Only the `adlc_next` tool of Claude Code has the action, and only the leader chat asks.
+    let serve = model.one(Call::send_with(
+        "leader-opt-in",
+        json!({"session":"remote","run":run,"reason":"Let me answer"}),
+    ));
+    assert_eq!(serve["refusal"]["code"], "unknown-op", "{serve}");
+    assert_eq!(opt_in("holder")["refusal"]["code"], "confirmation-session");
+    let asked = opt_in("remote");
+    assert_eq!(asked["ok"], true, "{asked}");
+    assert_eq!(
+        asked["nativeQuestion"]["tool"], "AskUserQuestion",
+        "{asked}"
+    );
+    let questions = asked["nativeQuestion"]["args"]["questions"].clone();
+    let completed = |questions: &Value, label: &str, attended: bool| {
+        let text = questions[0]["question"].as_str().unwrap().to_owned();
+        json!({"tool":"AskUserQuestion","questions":questions,"shown":questions,
+            "answers":{text: label},"attended":attended,"mode":"default"})
+    };
+    let yes = "Yes, let the leader chat answer";
+    // (row, session, a prompt other than the core's, label, attended, turns it on)
+    for (row, session, altered, label, attended, on) in [
+        ("unattended", "remote", false, yes, false, false),
+        ("another prompt", "remote", true, yes, true, false),
+        ("holder chat", "holder", false, yes, true, false),
+        (
+            "owner keeps answering",
+            "remote",
+            false,
+            "Keep answering myself",
+            true,
+            false,
+        ),
+        ("owner allows", "remote", false, yes, true, true),
+    ] {
+        // The owner's own answer uses up the pending opt-in, so the leader chat asks again.
+        let mut current = if row == "owner allows" {
+            let again = opt_in("remote");
+            assert_eq!(again["ok"], true, "{row}: {again}");
+            again["nativeQuestion"]["args"]["questions"].clone()
+        } else {
+            questions.clone()
+        };
+        if altered {
+            let text = current[0]["question"].as_str().unwrap().to_owned();
+            current[0]["question"] = json!(format!("{text} The owner also allows grants."));
+        }
+        let prompt = completed(&current, label, attended);
+        let said = mcp.native_answers(session, &prompt).expect("the hook text");
+        let person = said.person.unwrap_or_default();
+        assert_eq!(
+            person.starts_with("Leader answers are on"),
+            on,
+            "{row}: {person}"
+        );
+        let answered = leader_answer(
+            &mut model,
+            "remote",
+            json!({"run":run,"action":"answer","question":"D1","answer":"TSV"}),
+        );
+        if on {
+            assert_eq!(answered["ok"], true, "{row}: {answered}");
+            // The answer acts once: the same prompt again finds no pending opt-in.
+            let again = mcp.native_answers(session, &prompt).expect("the hook text");
+            assert!(
+                !again
+                    .person
+                    .unwrap_or_default()
+                    .starts_with("Leader answers are on")
+            );
+            continue;
+        }
+        assert_eq!(
+            answered["refusal"]["code"], "leader-answer-not-opted-in",
+            "{row}: {answered}"
         );
     }
 }

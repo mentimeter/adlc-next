@@ -539,3 +539,20 @@ fn session_start(
         "additionalContext":context,
     }}))
 }
+
+/// The environment variable that names the leader chat of a Claude Code session. A leader
+/// chat sets it when it starts a child Claude Code session for a child run (contract §8,
+/// "Session lookups"). Claude Code's hook input has no such field.
+pub const LEADER_ENV: &str = "ADLC_NEXT_LEADER_SESSION";
+
+/// Adds `leaderSession` to a top-level session's `tool-before` request, from the value of
+/// [`LEADER_ENV`]. A subagent belongs to its parent session, which reports the leader, and an
+/// empty value reports nothing. The core checks the id.
+pub fn leader_link(request: &mut Value, leader: Option<&str>) {
+    let Some(leader) = leader.map(str::trim).filter(|leader| !leader.is_empty()) else {
+        return;
+    };
+    if request["op"] == "tool-before" && request["parentSession"].is_null() {
+        request["leaderSession"] = json!(leader);
+    }
+}

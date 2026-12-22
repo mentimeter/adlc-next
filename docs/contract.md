@@ -18657,7 +18657,9 @@ may describe the operation that just ended.
 #### Session lookups
 
 The OpenCode adapter reads the harness session to find its parent and its model. Each lookup waits at most 5 s.
-For an OpenChamber child session, it also forwards the leader as `leaderSession`. This link is separate from
+For an OpenChamber child session, it also forwards the leader as `leaderSession`. The Claude Code hook forwards the
+value of `ADLC_NEXT_LEADER_SESSION` from the session's environment as `leaderSession`, on a top-level session's
+`tool-before` only. A leader chat sets it when it starts a child Claude Code session. This link is separate from
 `parentSession`, which identifies a harness subagent. A child with a leader remains the run holder. The core checks
 the recorded leader as an ancestor for the run's guard and owner actions; an unrelated session does not qualify.
 
@@ -29880,14 +29882,14 @@ The core takes a leader answer only when all of these hold:
 | `params` | Required. The `leaderCall` params of the ask block's option: the fields of a `remote-run` request (§7.2, "Remote run actions"). |
 
 The Claude Code `adlc_next` tool and the OpenCode tool both offer the action `leader-answer` with these fields. No
-shell verb sends one. Claude Code has no confirmation page, so an owner cannot opt in there yet: under Claude Code, a
-leader answer always refuses.
+shell verb sends one.
 
 **The opt-in.** The leader chat requests `confirm` with kind `leader-answers` and params `{run, value: "all",
 hours}`. `hours` is optional: 1 to 24, and 8 by default.
 
-- Only the owner's click on the page turns it on. The page names the run, the holder, the leader chat, the duration,
-  what a leader may decide and what stays with the owner.
+- Only the owner's click on the page turns it on, or under Claude Code their answer to the core's prompt ("The
+  opt-in in Claude Code" below). The page names the run, the holder, the leader chat, the duration, what a leader may
+  decide and what stays with the owner.
 - The buttons are `Yes, let the leader chat answer` and `Keep answering myself`.
 - The requesting chat must be top-level, and it must be the run's leader. The run must be open, and the base must
   allow leader answers. The core checks this at the request and again at the click.
@@ -29906,6 +29908,20 @@ hours}`. `hours` is optional: 1 to 24, and 8 by default.
 - `confirm` with kind `leader-answers` and params `{run, value: "off"}` turns it off at once, with no page. Any chat
   of the run's tree can send it.
 - The log gets `leader-answers-on` and `leader-answers-off`.
+
+**The opt-in in Claude Code.** Claude Code has no confirmation page, so the owner answers in Claude Code's native
+question prompt, `AskUserQuestion`:
+
+- The leader chat calls the `adlc_next` tool with the action `leader-opt-in`, `run` and `reason`, and no other field.
+  Only the Claude Code tool has this action. The core runs every check of the page request and writes the same
+  pending confirmation. The reply holds `nativeQuestion`: the prompt, with the header `Leader chat` and the page's
+  text and buttons.
+- The `PostToolUse` hook of the leader chat gives the completed prompt to the core. The answer acts only when the
+  prompt is the core's prompt for that chat's pending opt-in, the tool's result shows that same prompt, and the
+  session's permission mode waits for a person (§8, "Native owner questions"). Then the core confirms the pending
+  opt-in as a click on its page does. It draws and spends the forward proof in the hook, so no other route can use
+  it.
+- Otherwise the core turns nothing on, and the hook tells the person and the agent why.
 
 **What a leader can decide.** A leader answer uses the `remote-run` actions `answer`, `retry`, `approve` and `stop`,
 and `confirm` with kind `stop`, `review-handover` or `repin`. The core checks them as the owner's remote actions, then

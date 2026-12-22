@@ -46,6 +46,13 @@ impl Engine {
         if let Some(fields) = completed.as_object() {
             ask::note_attended(&repo.common_dir, session, fields);
         }
+        // A leader chat holds no run: its opt-in prompt binds to its pending confirmation.
+        if self.eval.is_none()
+            && let Some(text) =
+                crate::leader_answer::native_opt_in_answer(&repo, session, completed)
+        {
+            return Some(text);
+        }
         let st = state::find_open_run_of(&repo.common_dir, session)?;
         if self.eval.is_some() || !ask::reported(&st) {
             return None;

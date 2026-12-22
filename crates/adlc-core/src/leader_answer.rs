@@ -786,6 +786,108 @@ pub(crate) fn without_you(st: &RunState) -> Vec<String> {
         .collect()
 }
 
+/// The `adlc_next` action of a Claude Code leader chat that asks the owner to turn leader
+/// answers on (contract §12, "The opt-in in Claude Code"). Claude Code has no confirmation
+/// page, so the owner answers in its native question prompt.
+pub const OPT_IN_OP: &str = "leader-opt-in";
+/// The header of the native opt-in prompt. It fits the tool's 12 characters.
+pub const PROMPT_HEADER: &str = "Leader chat";
+
+/// The native question prompt of an opt-in confirmation's question form.
+pub(crate) fn native_args(form: &Value) -> Value {
+    let question = &form["questions"][0];
+    json!({"questions":[{"header":PROMPT_HEADER,"question":question["question"],"multiSelect":false,"options":question["options"]}]})
+}
+
+/// Asks the owner to turn leader answers on, through Claude Code's native question prompt.
+/// The request runs every check of the page request. Only the owner's choice in the prompt,
+/// which the `PostToolUse` hook reads from the tool's result, turns it on.
+pub(crate) fn native_opt_in(
+    repo: &Repo,
+    obj: &Map<String, Value>,
+    session: &str,
+) -> Result<Value, Refusal> {
+    if let Some(key) = obj
+        .keys()
+        .find(|key| !["op", "session", "run", "reason"].contains(&key.as_str()))
+    {
+        return Err(bad(format!(
+            "A leader opt-in has no field `{key}`. Send only the run and your reason."
+        )));
+    }
+    let reason = reason(obj)?;
+    let run = obj
+        .get("run")
+        .and_then(Value::as_str)
+        .filter(|run| crate::ids::is_ticket_id(run))
+        .ok_or_else(|| bad("A leader opt-in needs a valid run id in `run`."))?;
+    let mut request = Map::new();
+    request.insert("kind".into(), json!(KIND));
+    request.insert("params".into(), json!({"run": run, "value": "all"}));
+    request.insert("reason".into(), json!(reason));
+    let reply = crate::confirm::request(repo, &request, session)?;
+    Ok(json!({
+        "ok": true,
+        "run": run,
+        "nativeQuestion": {"tool": crate::native_question::TOOL, "args": native_args(&reply["confirmPrompt"]["args"])},
+        "instruction": format!("Ask the owner: call {} with nativeQuestion.args unchanged. Only the owner's choice in that prompt turns leader answers on. Never answer it yourself, and never relay words for it. Then call adlc_next with action {OP} for each wait.", crate::native_question::TOOL),
+    }))
+}
+
+/// The owner's answer to the native opt-in prompt of `session`, from the `PostToolUse` hook.
+/// `None` when the prompt is not an opt-in prompt. The answer acts only when the prompt is the
+/// core's own prompt for the session's pending opt-in, a person can have answered it, and the
+/// tool's result holds it.
+pub(crate) fn native_opt_in_answer(
+    repo: &Repo,
+    session: &str,
+    completed: &Value,
+) -> Option<crate::native_question::HookText> {
+    let asked = &completed["questions"];
+    if asked[0]["header"] != PROMPT_HEADER {
+        return None;
+    }
+    let nothing = |why: &str| {
+        let text = format!(
+            "adlc-next did not turn leader answers on: {why} Leader answers stay off. Call adlc_next with action {OPT_IN_OP} to ask again."
+        );
+        Some(crate::native_question::HookText {
+            agent: Some(text.clone()),
+            person: Some(text),
+        })
+    };
+    let Some(pending) = crate::confirm::pending_of(repo, session)
+        .filter(|pending| pending["kind"] == KIND && pending["session"] == session)
+    else {
+        return nothing("this chat has no pending leader opt-in.");
+    };
+    if native_args(&pending["question"])["questions"] != *asked || completed["shown"] != *asked {
+        return nothing("the prompt is not the core's current opt-in prompt.");
+    }
+    if let Some(reason) = crate::native_question::unattended_reason(completed) {
+        return nothing(&reason);
+    }
+    let Some(label) = asked[0]["question"]
+        .as_str()
+        .and_then(|question| completed["answers"][question].as_str())
+    else {
+        return nothing("the tool's result holds no answer.");
+    };
+    match crate::confirm::native_confirm(repo, session, &pending, label) {
+        Ok(reply) => {
+            let text = reply["text"].as_str().unwrap_or_default().to_owned();
+            Some(crate::native_question::HookText {
+                agent: Some(text),
+                person: Some(format!(
+                    "Leader answers are on for run {}. The leader chat answers in your place, and the pull request lists each answer under Decided without you.",
+                    pending["run"].as_str().unwrap_or_default()
+                )),
+            })
+        }
+        Err(refusal) => nothing(&refusal.message),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
