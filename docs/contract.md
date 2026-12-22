@@ -29887,8 +29887,9 @@ shell verb sends one.
 **The opt-in.** The leader chat requests `confirm` with kind `leader-answers` and params `{run, value: "all",
 hours}`. `hours` is optional: 1 to 24, and 8 by default.
 
-- Only the owner's click on the page turns it on. The page names the run, the holder, the leader chat, the duration,
-  what a leader may decide and what stays with the owner.
+- Only the owner's click on the page turns it on, or under Claude Code their answer to the core's prompt ("The
+  opt-in in Claude Code" below). The page names the run, the holder, the leader chat, the duration, what a leader may
+  decide and what stays with the owner.
 - The buttons are `Yes, let the leader chat answer` and `Keep answering myself`.
 - The requesting chat must be top-level, and it must be the run's leader. The run must be open, and the base must
   allow leader answers. The core checks this at the request and again at the click.
