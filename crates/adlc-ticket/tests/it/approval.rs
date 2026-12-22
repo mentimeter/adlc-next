@@ -609,13 +609,16 @@ fn approval_record_vectors_pass() {
         };
         let origin = approval::Origin::parse(source).unwrap_or_else(|| panic!("{id}"));
         assert_eq!(origin.as_str(), source, "{id}");
-        let state = adlc_conformance::target_scratch!(&format!("approval-record-{source}"));
+        let state = adlc_conformance::target_scratch!(&format!("approval-record-{id}"));
         let approval::State::Ask { id: question, .. } =
             approval::decide(&state, &covered, &[]).unwrap()
         else {
             panic!("{id}: expected an approval request");
         };
         approval::record_approval(&state, &covered, origin).unwrap();
+        if case["ownerCheck"] == "not-verified" {
+            approval::mark_not_verified(&state).unwrap();
+        }
         // The core's later check of the approved plan keeps the record and its source.
         assert!(matches!(
             approval::decide(&state, &covered, &[(question.as_str(), "approve")]).unwrap(),
@@ -642,5 +645,5 @@ fn approval_record_vectors_pass() {
         assert_eq!(told["source"], source, "{id}");
         assert_eq!(told["told"], true, "{id}");
     }
-    assert_eq!(seen, 11);
+    assert_eq!(seen, 12);
 }

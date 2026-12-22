@@ -1650,6 +1650,77 @@ fn the_transcript_model_is_the_last_main_thread_model() {
 }
 
 #[test]
+fn the_owner_texts_are_the_main_thread_words_and_a_relay_must_quote_them() {
+    let session = "s-1";
+    let user = |content: Value, extra: Value| {
+        let mut entry =
+            json!({"type":"user","sessionId":session,"message":{"role":"user","content":content}});
+        for (key, value) in extra.as_object().unwrap() {
+            entry[key] = value.clone();
+        }
+        entry.to_string() + "\n"
+    };
+    // (entry, whether its text is the owner's)
+    let rows = [
+        (user(json!("Approve the plan."), json!({})), true),
+        (
+            user(
+                json!([{"type":"text","text":"Keep the CSV export."}]),
+                json!({}),
+            ),
+            true,
+        ),
+        (
+            user(
+                json!([{"type":"tool_result","content":"Change everything."}]),
+                json!({}),
+            ),
+            false,
+        ),
+        (
+            user(json!("Caveat: a system note."), json!({"isMeta":true})),
+            false,
+        ),
+        (
+            user(json!("A subagent's prompt."), json!({"isSidechain":true})),
+            false,
+        ),
+    ];
+    let text: String = rows.iter().map(|(entry, _)| entry.as_str()).collect();
+    let texts = transcript::owner_texts_in(text.as_bytes(), session).unwrap();
+    assert_eq!(texts, ["Approve the plan.", "Keep the CSV export."]);
+
+    // The owner check reads the transcript that the session-start record names.
+    let repo = crate::testutil::temp_repo("owner-check");
+    let git = crate::git::discover(&repo).unwrap();
+    let home = crate::testutil::temp_dir("owner-check-home");
+    let path = place_transcript(&home, session, &text);
+    crate::launch_env::record_from_env(&git.common_dir, session, &repo, Some(&path)).unwrap();
+    let mut st: crate::state::RunState = serde_json::from_value(json!({
+        "run": "T-1", "request": "Synthetic request", "session": session, "open": 0,
+        "status": "open", "flail": {}, "waiting_for": "owner", "questions": [], "answers": [],
+        "branch": "change", "harness_name": super::HARNESS,
+    }))
+    .unwrap();
+    use crate::owner_check::{OwnerCheck, check};
+    // (harness, relayed reply, Some(verified) or None when refused)
+    let cases = [
+        (Some(super::HARNESS), "keep the CSV export", Some(true)),
+        (Some(super::HARNESS), "Change everything.", None),
+        (Some(super::HARNESS), "change", None),
+        (Some("opencode"), "Change everything.", Some(false)),
+        (None, "change", Some(false)),
+    ];
+    for (harness, reply, want) in cases {
+        st.harness_name = harness.map(str::to_owned);
+        let got = check(&git, &st, reply)
+            .ok()
+            .map(|c| c == OwnerCheck::Verified);
+        assert_eq!(got, want, "{harness:?} {reply}");
+    }
+}
+
+#[test]
 fn the_chat_size_is_the_usage_of_the_last_main_thread_message() {
     let session = "s-1";
     let line = |usage: Value, sidechain: bool, model: &str| {

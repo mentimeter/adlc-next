@@ -364,6 +364,21 @@ pub fn record_approval(state_dir: &Path, now: &Covered, origin: Origin) -> io::R
     )
 }
 
+/// Marks the recorded approval as relayed words that the core could not check against the
+/// owner's own messages: `ownerCheck` is `not-verified` (contract §13).
+pub fn mark_not_verified(state_dir: &Path) -> io::Result<()> {
+    let mut value =
+        read_current(state_dir).ok_or_else(|| io::Error::other("no approval record"))?;
+    value["ownerCheck"] = json!("not-verified");
+    ticket::write_json(&state_dir.join("current-approval.json"), &value)
+}
+
+/// Whether the recorded approval is relayed words that the core could not check.
+pub fn not_verified(state_dir: &Path) -> bool {
+    read_current(state_dir)
+        .is_some_and(|value| value["status"] == "approved" && value["ownerCheck"] == "not-verified")
+}
+
 /// An approval that `current-approval.json` records and that no reply has named yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Untold {

@@ -37,6 +37,9 @@ pub enum Source<'a> {
         /// relayed `approve` of its own (contract §8, "Plan approval in the chat under
         /// Claude Code").
         opt_in: bool,
+        /// Whether the owner check found the words in the owner's own messages (contract
+        /// §7.1, "The owner check of a relayed answer").
+        verified: bool,
     },
     /// An owner's signed decision from another machine, already checked against the run
     /// base's keys (contract §7.2, "Remote decisions").
@@ -453,6 +456,8 @@ pub(crate) fn approve_relayed(
         }
     }
     let words = relay_words(reply);
+    let st = state::load(&repo.common_dir, run)?;
+    let check = crate::owner_check::check(repo, &st, reply)?;
     approve_from(
         repo,
         run,
@@ -462,6 +467,7 @@ pub(crate) fn approve_relayed(
             session,
             table,
             opt_in,
+            verified: check == crate::owner_check::OwnerCheck::Verified,
         },
         &mut Relay,
     )
@@ -755,8 +761,11 @@ fn approve_person(
                 event["judge"] = json!(model);
             }
         }
-        Source::AgentRelayed { words, .. } => {
+        Source::AgentRelayed {
+            words, verified, ..
+        } => {
             event["words"] = json!(words);
+            event["ownerCheck"] = json!(if verified { "verified" } else { "not-verified" });
         }
         Source::Remote { id, .. } => {
             event["decision"] = json!(id);
@@ -792,6 +801,18 @@ fn approve_person(
             "Make the approval folder writable, then call next.",
         )
     })?;
+    if let Source::AgentRelayed {
+        verified: false, ..
+    } = source
+    {
+        approval::mark_not_verified(&dir).map_err(|_| {
+            Refusal::new(
+                "state-io",
+                "Cannot mark the relayed approval as not verified.",
+                "Make the approval folder writable, then call next.",
+            )
+        })?;
+    }
     Ok(Signed {
         commit,
         unpublished,
