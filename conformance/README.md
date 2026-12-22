@@ -95,6 +95,9 @@ Without them, the TypeScript mutation vectors print `skipped: … is missing in 
 - **Ruby.** Install Ruby 3.2 or newer. The Ruby fixture needs no gems, because its tests use Minitest, which ships
   with Ruby. Without Ruby, the Ruby mutation vectors and the Ruby syntax-check test print `skipped: …` locally. They
   fail when `CI` is set.
+- **Python.** Install Python 3 with pytest. [`scripts/python-tools.sh`](../scripts/python-tools.sh) installs the
+  versions that CI uses into a new virtual environment; put its `bin` folder first on `PATH`. Without pytest, the
+  Python pack scenarios print `skipped: …` locally. They fail when `CI` is set.
 
 ## What is here
 
@@ -113,10 +116,11 @@ Without them, the TypeScript mutation vectors print `skipped: … is missing in 
 | [`vectors/adapter/`](vectors/adapter) | `serve` exchanges, dispatch names and prompts, the shim with no binary, Claude Code hooks | 7.3, 8 |
 | [`vectors/signing/`](vectors/signing) | Host verification, allowed domains, person approval, local signature shape, delegated run signers | 9.3, 10, 12 |
 | [`vectors/evidence/`](vectors/evidence) | Statement shape and chains, run-data patch ids, secret scrub | 6, 9.2, 9.4 |
-| [`vectors/test-first/`](vectors/test-first) | Output lines that say a test fixture did not run | 6 |
+| [`vectors/test-first/`](vectors/test-first) | Output lines that say a test fixture did not run, and what a failed pytest run proves | 6 |
 | [`packs/rust/test-repo/`](packs/rust/test-repo) | The Rust pack's failing, passing, hollow and strong tests | 11.1 |
 | [`packs/typescript/test-repo/`](packs/typescript/test-repo) | The TypeScript pack's failing, passing, hollow and strong tests | 11.1 |
 | [`packs/ruby/test-repo/`](packs/ruby/test-repo) | The Ruby pack's failing, passing, hollow and strong tests | 11.1 |
+| [`packs/python/`](packs/python) | The Python pack's `uv` workspace, single project and mixed-language repository | 6, 11.1 |
 | [`live-run.md`](live-run.md) | The end-to-end check with real models | 15 |
 
 Test-repository packs are listed in [`test-repo-packs.txt`](../crates/adlc-conformance/test-repo-packs.txt). The

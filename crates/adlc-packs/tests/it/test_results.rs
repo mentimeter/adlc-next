@@ -98,16 +98,24 @@ fn frozen_test(path: &str, runs: &[usize], skip_marker: bool) -> test_results::F
     }
 }
 
-/// The skip and focus markers of the TypeScript pack and its runner forms.
-fn typescript_markers() -> Vec<String> {
+/// The skip and focus markers of the pack whose runner forms write `format`, and of its forms:
+/// the TypeScript pack for `jest-json`, the Python pack for `junit-file`.
+fn markers_of(format: &str) -> Vec<String> {
+    let id = if format == "junit-file" {
+        "python"
+    } else {
+        "typescript"
+    };
     let pack = manifest::builtin()
         .unwrap()
         .iter()
-        .find(|pack| pack.id == "typescript")
+        .find(|pack| pack.id == id)
         .unwrap();
     let mut markers = pack.test_focus_skip_markers.clone();
-    // Each runner form of the pack names `.todo` in `skipMarkers`.
-    markers.push(".todo".into());
+    // Each runner form of the TypeScript pack names `.todo` in `skipMarkers`.
+    if id == "typescript" {
+        markers.push(".todo".into());
+    }
     markers
 }
 
@@ -115,7 +123,6 @@ fn typescript_markers() -> Vec<String> {
 fn runner_results_vectors_pass() {
     const FILE: &str = "packs/runner-results.jsonl";
     const ARGS: &str = "--reporter=json --outputFile={results}";
-    let markers = typescript_markers();
     let cases = adlc_conformance::vectors::load(FILE).unwrap();
     assert!(!cases.is_empty(), "add vectors to {FILE}");
     let mut failures = Vec::new();
@@ -123,6 +130,7 @@ fn runner_results_vectors_pass() {
         adlc_conformance::schema::check_vector(FILE, &case.value)
             .unwrap_or_else(|e| panic!("{}: {e}", case.at()));
         let id = case.str("id");
+        let markers = markers_of(case.str("format"));
         let scratch = Scratch::new(id);
         let file = scratch.0.to_path_buf().join("test.results");
         let setup = case.value.get("setup").and_then(|v| v.as_str());

@@ -282,7 +282,14 @@ pub(crate) fn build_continued_failure_record(
     repo: &Repo,
     st: &RunState,
     owner_reply: Option<&str>,
+    by: state::AnswerBy,
 ) -> Result<adlc_evidence::ContinuedFailure, Refusal> {
+    // A leader's `continue` is never the owner's (contract §12, "Leader answers").
+    let decider = if by == state::AnswerBy::Leader {
+        "the leader chat"
+    } else {
+        "the owner"
+    };
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let subject = adlc_evidence::subject(&repo.top, "HEAD", None)
         .map_err(|error| Refusal::new("evidence", error.message, error.next))?;
@@ -311,10 +318,10 @@ pub(crate) fn build_continued_failure_record(
         })
         .unwrap_or_else(|| {
             if scope.tests.is_empty() {
-                "Step `build` failed and the owner chose `continue`.".into()
+                format!("Step `build` failed and {decider} chose `continue`.")
             } else {
                 format!(
-                    "Step `build` failed in {} and the owner chose `continue`.",
+                    "Step `build` failed in {} and {decider} chose `continue`.",
                     backticked(&scope.tests[..scope.tests.len().min(10)])
                 )
             }

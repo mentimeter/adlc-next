@@ -1591,6 +1591,8 @@ The signed `review` or `second-opinion` statement records the confirmed tags as 
 from the checked statement chain and applies the usual signal and level requirements. It makes no model call and does
 not classify the finding again. The sealed planning ticket stays unchanged.
 
+`adlc-next stats` counts how often review raises a `light` run (§7.1, "Review raises").
+
 #### Signals after approval
 
 A person approves the plan of a run once. The approval carries over until the plan changes. A **late signal** is a
@@ -3546,7 +3548,8 @@ The core refuses the step when:
   command or its limit. Thus the refusal adds no try and opens `handover-test-first` at once (§7.2). The refusal
   names the command and how long it ran. For Cargo, it also says how far the command got,
 - a signal stops the test command,
-- the step budget runs out.
+- the step budget runs out,
+- a pytest command fails without a failed test of the run (see "`test-first`: pytest outcomes").
 
 A skipped `test-first` runs none of these checks.
 
@@ -3633,6 +3636,39 @@ The failure is proof when:
 
 The [test-outside-run vectors](../conformance/vectors/test-first/test-outside-run.jsonl) pin which names count. The
 pinning test is `test_first_proof_needs_a_failed_run_test` in [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs).
+
+#### `test-first`: pytest outcomes
+
+pytest can fail for reasons that prove nothing about the missing behaviour: a test file that does not import, a fixture
+that is missing, or no test at all. So, at `test-first` in the working checkout, the core reads the output of a failed
+pytest command. It does so when a runner form of a built-in pack knows the configured command and names
+`"failureSummary": "pytest"` (§11.1, "Runner results at `build`"). The Python pack's `pytest` form names it.
+
+pytest ends a failed run with a short summary. It has one `FAILED <node id> - <message>` line for each failed test and
+one `ERROR <node id> - <message>` line for each collection, import or setup error. The node id starts with the path of
+the test file from the root folder of pytest. A summary line names a **run file** when that path is a changed test file
+of the run, or when a changed test file ends with `/` and that path.
+
+| Output | Result at `test-first` |
+| --- | --- |
+| Exit code 5: pytest collected or selected no test | Cause `test-failed`; no test ran |
+| A `FAILED` line of a run file, other than the two rows below | Proof |
+| A `FAILED` line of a run file whose message starts with `Failed: Timeout` (pytest-timeout) | Cause `test-timed-out` |
+| An `ERROR` line, and no `FAILED` line that is proof | Cause `test-failed`; the refusal names the errors |
+| Only `FAILED` lines of other files | Cause `test-failed-outside-run`; the refusal names the failed tests |
+| Only `FAILED` lines of run files whose message starts with `[XPASS(strict)]` | Cause `test-failed`; an expected failure passed |
+| No summary line | Cause `test-failed`; the core cannot tell what failed |
+
+- The rows apply in this order. Each refusal names at most 20 summary lines and counts as a try.
+- A test that imports code that does not exist yet fails in its own body when the import is inside the test function.
+  An import at the top of the test file stops the collection instead. The refusal for an `ERROR` line says so.
+- A skipped test and an expected failure (`xfail`) pass, so the command passes and `test-first` refuses with
+  `test-passed`.
+- Colour codes in a line do not count. The core reads the whole log, or the output tail when the log is cut.
+- The rule applies only to the test run in the working checkout. Base trees, `build` and mutation do not use it.
+- The [pytest outcome vectors](../conformance/vectors/test-first/pytest-outcome.jsonl) pin each row. The behaviour test
+  `test_first_takes_only_a_failed_pytest_test_of_the_run_as_proof` in
+  [`python_step.rs`](../crates/adlc-packs/tests/support/python_step.rs) runs real pytest.
 
 #### The tests of test-first
 
@@ -6138,10 +6174,11 @@ When the cache key changes, a `killed` outcome from the saved result carries ove
 - At least one test file was added or edited.
 - No test file is a symbolic link or resolves outside the repository.
 - Each added file is named like a test. For a pack with `mutation.addedTestNames`, the name matches those globs, such as
-  the TypeScript pack's `*.test.*` and `*.spec.*`, and the Ruby pack's `*_spec.rb` and `*_test.rb`. For other packs, the
-  pack's `testFiles` match the file.
+  the TypeScript pack's `*.test.*` and `*.spec.*`, the Ruby pack's `*_spec.rb` and `*_test.rb`, and the Python pack's
+  `test_*.py` and `*_test.py`. For other packs, the pack's `testFiles` match the file.
 - No added file sits under a folder that its pack lists in `mutation.addedTestForbiddenDirs`. The TypeScript pack lists
-  `__mocks__`. The Ruby pack lists `support`, `factories`, `fixtures` and `helpers`.
+  `__mocks__`. The Ruby pack lists `support`, `factories`, `fixtures` and `helpers`. The Python pack lists `fixtures`
+  and `helpers`.
 - No added file shares its path without the extension, ignoring ASCII case, with another file. A runner may load it in
   that file's place.
 
@@ -9494,8 +9531,11 @@ project's test suite, so doctor says so before it starts:
 
 - A stopped line names how far the command got:
   `` The last test target that started was `<target>`. <finished> of <started> started test targets finished, and <failure>. ``
-  `<target>` is the rest of the last Cargo `Running` or `Doc-tests` line. `<finished>` counts the `test result:`
-  lines. `<failure>` is `a test failed before the stop` when a failed test, a failed result or a failed target line
+  `<target>` is the rest of the last Cargo `Running` or `Doc-tests` line. `<finished>` counts each started target
+  once, and is never more than `<started>`. A target finishes when its own `test result:` line comes, or when the
+  next `Running` or `Doc-tests` line comes. A test that starts the test binary again as a child process prints its own
+  `running N tests` and `test result:` lines inside the target's output. Each `running` line opens a level and each
+  `test result:` line closes one, so only the result line that closes the last level finishes the target. `<failure>` is `a test failed before the stop` when a failed test, a failed result or a failed target line
   appeared, and `no failed test was seen before the stop` otherwise. When the output names no started target, the
   line says that the core cannot say how far the tests got.
 - `--scope` needs `--run-base-tests`.
@@ -10744,8 +10784,8 @@ A missing flag, a repeated flag or any other argument exits 2.
 #### Check yield: `adlc-next stats`
 
 `adlc-next stats [--json]` shows the cost and the yield of each judgment check, such as `premortem`, in this
-repository's runs. It also shows how long each step takes and how often it repeats. It writes nothing, calls no model
-and sends nothing off the machine.
+repository's runs. It also shows how long each step takes and how often it repeats, and how often review raises a
+`light` run. It writes nothing, calls no model and sends nothing off the machine.
 
 It reads the spend lines (§7.4) in `spend.jsonl` of each run folder under `<git common dir>/adlc-next/runs/` and
 `<git common dir>/adlc-next/archive/`. A line with a `check` field counts for that check. Other lines count in no row.
@@ -10841,6 +10881,25 @@ sorted by id.
 
 - The rate after counts every merged, certified run. It does not ask the host who approved a run, so it is offline.
 - The [learned vectors](../conformance/vectors/learn/learned.jsonl) pin the rates and the target.
+
+##### Review raises
+
+`stats` also counts how often review raises a `light` run (§5, "Run levels"). The count helps a repository tune its
+level rules (§12, "Repository `signals`").
+
+- When a check of `review` or `second-opinion` passes in a run whose level was `light`, the core writes a
+  `review-level` line to `log.jsonl`: `{ts, event: "review-level", step, from: "light", to, raised}`. `to` is the level
+  after the check. `raised` is true when a confirmed review tag added `sensitive-code` (§5, "Review findings that raise
+  the level") and the level grew.
+- A light run is a run with at least one such line. A raised run is a light run with a line whose `raised` is true. A
+  run counts once. A line with another `from`, or without a boolean `raised`, counts as no line.
+- `stats` prints `review raises: <raised> of <light runs> light runs (<percent>%)`, with the percent rounded down.
+  Without a light run, it prints `review raises: no light run has passed review`.
+- With at least 20 light runs, `stats` proposes a rule. It proposes `tighter` when review raised at least 1 in 5 of
+  them, and `looser` when it raised none. The text names what to change. It changes no config.
+- `--json` adds `reviewRaises`: `{lightRuns, raised, proposal}`. `proposal` is `tighter`, `looser` or `null`.
+- The [stats vectors](../conformance/vectors/run-state/stats.jsonl) whose ids start with `stats.review-raises` pin the
+  count and the proposal.
 
 Refusals exit 1:
 
@@ -11810,14 +11869,15 @@ operation holds the run, the stop is refused at once instead of waiting, and the
   like the away answer line. On a failure, the line names the failure.
 - Neither `status` nor the dashboard calls the host.
 
-**Columns.** The columns are a state symbol, `#`, Repo, Branch, Request, Phase, Started at, In step and Cost. Headers are
-capitalised. They are styled only on a capable terminal: bold in table output, dimmed in the live view.
+**Columns.** The columns are a state symbol, `#`, Repo, Branch, Request, Phase, Started at, In step, Run time and Cost.
+Headers are capitalised. They are styled only on a capable terminal: bold in table output, dimmed in the live view.
 
 The Repo header reads `Repository` when the column has ten cells, else `Repo`.
 
 In the live view, the expand mark and a space, or the row's mark, come before the state symbol. Session replaces
-Request and comes after In step, before Cost. Session shows the OpenCode session name. Without a known name, it shows the start of the request. It takes one line and is
-cut at the end with the shortening mark. The width rules for Request apply to Session.
+Request and comes after the time columns (Started at, In step and Run time), before Cost. Session shows the OpenCode
+session name. Without a known name, it shows the start of the request. It takes one line and is cut at the end with
+the shortening mark. The width rules for Request apply to Session.
 
 **Width.**
 
@@ -11825,10 +11885,10 @@ cut at the end with the shortening mark. The width rules for Request apply to Se
   terminal. Else they use 80 cells.
 - The live view reads the terminal size on each redraw, so it follows resizes.
 - The width is capped at 1000 cells. The cap applies to direct renderer calls too.
-- Narrow terminals shorten Request first, then Repo. To keep the four-cell Repo header, they drop Started at, In step, Phase
-  and `#`, in that order, when Repo fits alongside the state symbol and Branch. Otherwise they drop these columns only
-  when the remaining columns do not fit. Space freed by a dropped column goes to Repo, up to 12 cells, and then to
-  Request.
+- Narrow terminals shorten Request first, then Repo. To keep the four-cell Repo header, they drop Run time, Started at,
+  In step, Phase and `#`, in that order, when Repo fits alongside the state symbol and Branch. Otherwise they drop
+  these columns only when the remaining columns do not fit. Space freed by a dropped column goes to Repo, up to 12
+  cells, and then to Request.
 - Cost appears only when Request keeps at least seven cells, the width of its header. Cost gives way before Request
   drops below that width.
 - Repo is cut at the end with `…`. In ASCII mode the mark is `~`.
@@ -11930,7 +11990,8 @@ phase shows `P?`.
 
 - The widest selected cell sets the column width. In the live view, this includes rows selected before screen
   clipping. The header takes at least ten cells.
-- Started at is the first column that narrow terminals drop. It returns only when that full width fits.
+- Narrow terminals drop Started at after Run time and before the other columns. It returns only when that full width
+  fits.
 
 **Branch links.** When the repository's `origin` is on GitHub, the branch has a page at
 `https://github.com/<owner>/<name>/tree/<branch>`. Every byte of the branch other than unreserved characters and `/`
@@ -11978,6 +12039,21 @@ does not guess a link from the branch name. JSON does not carry the page.
 - Open-run time turns yellow at 45 minutes and red at 75 minutes, inclusive.
 - When `session.gone` is true, the cell shows `session gone` instead. It is red only for an open run.
 - Done rows never use the urgent yellow or red.
+
+**The Run time column.** Run time shows the run's age: the time since the run's first event, `started`.
+
+- An open run shows the elapsed time from `started` to now. A done run shows the elapsed time from `started` to
+  `finished`.
+- It uses the same form as In step, such as `45s`, `19m`, `1h 5m` or `2d 3h`.
+- It shows `--` when `started` is unknown, or when a done run has no finish time.
+- The widest selected cell sets the column width. In the live view, this includes rows selected before screen clipping.
+  The header takes at least eight cells.
+- Run time is the first column that narrow terminals drop. It returns only when its full width fits.
+- It has no yellow or red. Only In step marks a slow step.
+- The JSON has no field of its own for it. `times.started` and `times.finished` give it.
+
+A harness can show a timer of its own that counts something else, such as the time since the owner's last message. So
+In step, Run time and a harness timer can all show different values.
 
 **The Cost column.**
 
@@ -12927,7 +13003,8 @@ adapter"). Otherwise it reports an operation busy with an uncertain check state.
   time, and the time left until that limit.
 - `earlier` is `{ms, exit}` of the last run of the same command text in this run, or null.
 - `progress` appears for a Cargo command. It holds `lastStarted`, the last test target that the command's log named
-  as started, and the counts `started` and `finished`, and `failed`.
+  as started, and the counts `started` and `finished`, and `failed`. The counts follow the rules of the stopped
+  `base-tests` line (§7.1, "Check the setup"): each started target finishes at most once.
 - `waiting` appears while the command waits for a heavy-check slot (§7.2, "Heavy checks: slots"). It holds `since`,
   when the wait began, `waitedMs`, and `slots`, the number of slots, which are all held. The command has not started,
   so `startedAt` is the time of the `status`, `elapsedMs` is 0, and `leftMs` is the whole time limit.
@@ -23749,6 +23826,16 @@ A policy approval (§6) carries `Adlc-Actor: policy`, then `Adlc-Approver: rules
   "GitHub approval of a retroactive run").
   `verify --chain` and the core's own summary apply the same rule to the run's base config and its policy file.
 
+A leader approval (§12, "Leader answers") carries `Adlc-Actor: leader` and no approval source. The run's signer
+signs it. It is the approval of an opted-in leader chat, never a person's.
+
+- It is evidence only (`approval-by-leader`), unless the verifier allows it.
+- The gate allows it only when the trusted base allows leader answers, requires no signed person
+  (`remoteApproval` or `ownerCountersign`), and no plan-approval gate keeps the approval with a person (§10, "Human
+  gate decisions"). `verify --chain` and the core's own summary apply the same rule to the run's base config.
+- It never counts as a person's approval. A size that needs a person to approve the plan fails the gate with it.
+- The `signing.identity.leader-*` and `signing.delegated.delegate-leader-*` vectors pin it.
+
 An express approval (§6) carries `Adlc-Actor: express` and no approval source. The run's signer signs it.
 
 - It is evidence only (`approval-by-express`), unless the verifier allows express approvals. Then the verifier judges
@@ -24663,6 +24750,10 @@ pull request that no rule matches, records that do not render to the approved se
 The gate checks each decision of the human gate policy (§12) against the effective table of the trusted base: its
 `.adlc/config.json` and the policy file that it names. The paths of the pull request's diff apply the `paths` caps.
 
+- A plan approval with `Adlc-Actor: leader` passes only when the trusted base sets `humanGates.leaderAnswers` to
+  `allowed`, does not require `remoteApproval` or `ownerCountersign`, and no plan-approval gate of the gate's signals
+  is `policyChange`, `planApproval.instruction-change`, `planApproval.trust-root-change` or `ownershipChange`. It is
+  never a person's approval (§12, "Leader answers").
 - A plan approval with `Adlc-Actor: policy` counts as an owner approval only when every plan-approval gate of the
   gate's signals has the value `policy`, or the value `grant` and the run's valid grant names it ("Run grants at
   the gate" below). `gate-policy-change` maps to `policyChange`, which is always `person`.
@@ -25491,7 +25582,7 @@ A path names a test of test-first only when it is exactly that test's path from 
 no test of test-first counts for none. The [test results vectors](../conformance/vectors/packs/test-results.jsonl) pin
 each format. The reader is in [`test_results.rs`](../crates/adlc-packs/src/test_results.rs).
 
-The shipped Rust, TypeScript and Ruby packs name no format, so they set `test.results` to `null`:
+The shipped Rust, TypeScript, Ruby and Python packs name no format, so they set `test.results` to `null`:
 
 - Stable `cargo test` writes no per-test results file. Its JSON output needs an unstable flag and does not name the
   source file of a test.
@@ -25502,6 +25593,8 @@ The shipped Rust, TypeScript and Ruby packs name no format, so they set `test.re
 - RSpec writes no results file without a gem. A Ruby repository can add the `rspec_junit_formatter` gem and opt in to
   `junit`. That reporter names the spec file in the `file` attribute of each `testcase`. The Ruby pack names no runner
   form, so the core never asks for results itself.
+- A pytest command writes JUnit XML only with `--junitxml`. So the Python pack names a runner form instead, and the
+  core asks pytest for its results itself ([runner results at `build`](#runner-results-at-build)).
 
 With no format, `build` proves the tests of test-first from the test command's exit code and from the checks of [tests
 of test-first without a results file](#tests-of-test-first-without-a-results-file). Beyond those checks, a filter or a
@@ -25606,8 +25699,34 @@ A pack names its runners in `test.runners` of the manifest. The shipped TypeScri
 | `args` | The options that the core appends. `{results}` is the path of the results file. It appears one time. |
 | `refuseArgs` | Option names that the command must not set itself. |
 | `skipMarkers` | Literal markers, besides `testFocusSkipMarkers`, with which a test file leaves its own tests out. |
-| `results` | The format of the results file. The core reads `jest-json`. |
+| `results` | The format of the results file. The core reads `jest-json` and `junit-file`. |
 | `files` | The test files of test-first that the runner must report. |
+| `failureSummary` | Optional. `pytest`: the core reads the failed tests from the output at `test-first` (§6, "`test-first`: pytest outcomes"). |
+
+The shipped Python pack names one form:
+
+```json
+"runners": {
+  "prefixes": [["python", "-m"], ["python3", "-m"], ["uv", "run"], ["uv", "run", "--locked"], …, ["poetry", "run"], ["pdm", "run"]],
+  "forms": [
+    {
+      "words": ["pytest"],
+      "args": ["--junitxml={results}", "--override-ini=junit_family=xunit1"],
+      "refuseArgs": ["--junitxml", "--junit-xml", "--rootdir", "-c", "--config-file"],
+      "results": "junit-file",
+      "failureSummary": "pytest",
+      "files": ["**/test_*.py", "**/*_test.py"]
+    }
+  ]
+}
+```
+
+- The `uv run` prefixes are `uv run`, `uv run --locked`, `uv run --frozen` and each of them with `--all-packages`. So
+  `pytest`, `python3 -m pytest -q`, `.venv/bin/pytest tests` and `uv run --locked pytest packages/billing` are known.
+- `junit_family=xunit1` makes pytest name the test file of each case in a `file` attribute. The option comes last, so
+  it wins over a `junit_family` that the pytest config or an earlier `-o` sets.
+- `--rootdir`, `-c` and `--config-file` change the folder that pytest names the files from, so a command with them is
+  not known.
 
 The core holds no runner name. The prefixes of the TypeScript pack are `node`, `npx`, `npx --no-install`, `bunx`,
 `npm exec --`, `npm exec --no --`, `npm -w <dir> exec --no --`, `pnpm exec`, `pnpm --dir <dir> exec`,
@@ -25666,6 +25785,18 @@ manager with no option between them.
   plain path, because only a plain path also replaces an `outputFile` that the config sets as one path.
 - The core asks only a command that covers a test of test-first that needs runner results. Each other command runs as
   configured.
+
+**`junit-file`.** The core reads `junit-file` as JUnit XML ([per-test results at
+`build`](#per-test-results-at-build)) with these differences:
+
+- The `file` attribute of a `testcase` is its only path. The core refuses the results when a `testcase` has none.
+- The cases of one file form its entry. A case with a `failure` or `error` child did not pass. A case with a `skipped`
+  child was skipped. pytest writes an expected failure (`xfail`) as a skipped case, and a collection or import error
+  as a case of the file with an `error` child.
+- A relative path counts from the repository top, the folder where the command runs, after `\` becomes `/` and a
+  leading `./` is removed. pytest names a file from its root folder. When that folder is below the repository top,
+  such as a member folder with its own `pytest.ini`, no entry names the test of test-first, and `build` refuses.
+- A path with an empty, `.` or `..` part is not inside the repository.
 
 **The results file.** After the test commands pass, the core reads the results file of each command that it asked.
 `build` refuses `not-ready`, and the refusal counts as a try, when one of these holds for a results file:
@@ -27202,7 +27333,7 @@ A pack may set `versionChecks`: tools that doctor checks with `<program> --versi
 | `minimumMajor` | Optional. The lowest first number of the version. |
 
 The Rust pack checks `rustfmt` and `cargo-clippy`. The TypeScript pack checks `node`, with `minimumMajor` 24. The Ruby
-pack checks `ruby` and `bundle`. Only
+pack checks `ruby` and `bundle`. The Python pack checks `python3`. Only
 doctor reads the field; a run never runs these probes.
 
 #### Check outputs
@@ -29035,8 +29166,25 @@ refuses these without changing them:
 - Root Cargo and package test commands are suggestions. When both exist, `init` names both and writes neither.
 - A root `Gemfile` detects the Ruby pack. A `Gemfile` names no test runner, so `init` suggests `bundle exec rspec` only
   when the root holds an `.rspec` file or the `Gemfile` declares a gem whose name starts with `rspec`. Otherwise it
-  suggests no command. The test `a_gemfile_names_a_test_command_only_when_it_shows_rspec` in
-  [`init.rs`](../crates/adlc-core/tests/it/init.rs) pins this.
+  suggests no command.
+- A root `pyproject.toml` or `setup.py` detects the Python pack. Neither file names a test runner or an environment
+  manager, so `init` suggests a pytest command only when the root shows pytest: a `pytest.ini`, `.pytest.ini` or
+  `conftest.py` file, a `[tool.pytest.ini_options]` or `[tool.pytest]` table or a quoted `pytest` requirement in
+  `pyproject.toml`, a `[tool:pytest]` section in `setup.cfg` or a `[pytest]` section in `tox.ini`. The root lock file
+  picks the command:
+
+  | Root lock file | Suggested command |
+  | --- | --- |
+  | `uv.lock` | `uv run --locked pytest` |
+  | `poetry.lock` | `poetry run pytest` |
+  | `pdm.lock` | `pdm run pytest` |
+  | None of these | `python3 -m pytest` |
+
+  After `test: added`, `init` prints one `test: note:` line that says what the command does beside the tests. For
+  example, `uv run` first syncs the project environment, so it can download and install packages. The line also says
+  that the core starts no service, database or container for the tests. `init` and `doctor` install nothing.
+- The test `a_ruby_or_python_manifest_names_a_test_command_only_when_it_shows_the_runner` in
+  [`init.rs`](../crates/adlc-core/tests/it/init.rs) pins the Ruby and Python rules.
 - When the package `test` script is one plain Vitest or Jest call, the package suggestion is the direct runner
   (`npx vitest run` or `npx jest`). Mutation selects related tests only for a direct runner.
 - `init` also scans the folders below the root that hold a package file (the scan of §11.1, Tool setup). A package
@@ -29335,7 +29483,7 @@ optional.
 | `promptApproval` | `off` or `allowed`. `allowed` lets a person approve a plan in the harness's native question prompt (§8, "Plan approval through the prompt"; §10, "Prompt approvals"). It holds only when one file sets `allowed` and no file sets `off`, so the organisation policy can forbid it | `off` |
 | `promptRefreeze` | Obsolete. It still parses as `off` or `allowed`, and it changes nothing. `doctor` prints `human-gates obsolete: humanGates.promptRefreeze (repository) changes nothing; remove it` | None |
 | `proxyAnswers` | `off` or `allowed`. `allowed` marks a dogfood repository: a relayed proxy may answer its planner questions ("Proxy answers" below). It holds as `promptApproval` does | `off` |
-| `leaderAnswers` | `off` or `allowed`. `allowed` lets the owner let a leader chat answer some unsigned waits of a child run ("Leader answers" below). It holds as `promptApproval` does | `off` |
+| `leaderAnswers` | `off` or `allowed`. `allowed` lets the owner let a leader chat answer the planner questions, plan approval, handovers, not-run questions and stop of a child run ("Leader answers" below). A leader approval never counts as a person's. It holds as `promptApproval` does | `off` |
 | `chatApproval` | `off` or `allowed`. Chat approval lets the agent relay the owner's chat approval of a plan under Claude Code (§8, "Plan approval in the chat under Claude Code"). It holds unless a file of the base or the organisation policy sets `off`, and never where `remoteApproval` or `ownerCountersign` is `required` | `allowed` |
 
 Values, from the most to the least supervised:
@@ -29650,24 +29798,36 @@ hours}`. `hours` is optional: 1 to 24, and 8 by default.
   of the run's tree can send it.
 - The log gets `leader-answers-on` and `leader-answers-off`.
 
-**What a leader can decide.** A leader answer uses the `remote-run` actions `answer`, `retry` and `stop`, and `confirm`
-with kind `stop`. The core checks them as the owner's remote actions, then acts under the run lock, where it checks the
-leader rules and the waits again. The waits are an allow-list:
+**What a leader can decide.** A leader answer uses the `remote-run` actions `answer`, `retry`, `approve` and `stop`,
+and `confirm` with kind `stop`. The core checks them as the owner's remote actions, then acts under the run lock, where
+it checks the leader rules and the waits again. The waits are an allow-list:
 
 | Wait | A leader answer |
 |---|---|
 | An open planner question `D<n>` at the `questions` step | Answers it |
-| A handover, except the mutation pause | Retries the step or stops the run |
-| A `not-run-*` question | Only `stop` |
+| The plan approval `approval-<digest>` at the `plan-approval` step | Approves the plan, or answers `change` |
+| A handover, the mutation pause included | Any option that it offers, such as `retry`, `fix`, `continue`, `accept` or `stop` |
+| A `not-run-*` question | Any option that it offers. `continue` signs no waiver |
 | The run | Stops it |
 | An away answer or a recommended answer | Never replaces it |
 
-Every other wait stays with the owner, and refuses `leader-answer-not-allowed`. These include plan approval and its
-`change` choice, the hosts and link questions, the named issue, the test command, the run's models, the pull request
-description, `settle-first`, `pull-request-merged`, advisories, reopens and the mutation pause. Their answers sign,
-write personal settings, the request, committed config or run settings, or count as the owner's for the whole run. A
-leader answer never waives a step, grants, moves a run, makes a remote decision or installs a core, and every
-confirmation kind other than `stop` refuses.
+**A leader's plan approval.** The core signs it with `Adlc-Actor: leader`, never `person` (§9.3), with the run's
+signer. It runs every check of the owner's remote approval, such as team review and the plan checks. It also refuses
+`leader-answer-not-allowed` when the run's size needs a person to approve the plan, or when a plan-approval gate is
+`policyChange`, `planApproval.instruction-change`, `planApproval.trust-root-change` or `ownershipChange`. Through those,
+a leader could approve a plan that lifts its own guards. A base that requires `remoteApproval` or `ownerCountersign`
+refuses it with `person-remote-required`. The gate checks the same rules (§10, "Human gate decisions").
+
+**Other records of a leader's answer.** Where the owner's answer writes a record that names the owner, the leader's
+names the leader: the mutation pause's saved answer has `by: leader`, the log's `build-fix-approved` and
+`build-continued` have `by: leader`, and a continued failure's summary names the leader chat.
+
+Every other wait stays with the owner, and refuses `leader-answer-not-allowed`. These include the hosts and link
+questions, the named issue, the test command, the run's models, the pull request description, `settle-first`,
+`pull-request-merged`, advisories, `change-*` and reopens. Their answers write personal settings, the request,
+committed config or run settings, or count as the owner's for the whole run. The accept or restart of a review-like
+handover needs its own confirmation page. A leader answer never grants, moves a run, makes a remote decision or
+installs a core, and every confirmation kind other than `stop` refuses.
 
 | Case | Refusal |
 |---|---|
@@ -29683,6 +29843,8 @@ A refusal records nothing. Its next action names the owner's route, such as the 
 
 - Run state records the answer `by: leader`, and keeps each leader decision in `leaderDecisions`: `wait`, `action`,
   `choice`, `session`, `reason` and `at`. The reason is the leader's words, never the owner's.
+- A plan approval's log entry `plan-approved` has `source: leader`, `session` and `reason`. Its statement carries
+  `Adlc-Actor: leader`.
 - The ticket records a planner answer `by: leader`.
 - A leader stop records `stopped` with `by: leader` and the leader chat. A stop ends the opt-in.
 - The run record entry has `leader` and `leaderReason`. The log request has `source: leader-answer`.

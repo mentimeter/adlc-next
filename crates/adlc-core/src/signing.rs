@@ -90,6 +90,7 @@ pub fn chain_report_entries(
         let failure = |e: adlc_evidence::Error| Refusal::new("evidence", e.message, e.next);
         let mut allow_express = false;
         let mut allow_policy = false;
+        let mut allow_leader = false;
         let mut signals: Vec<adlc_signals::SignalId> = Vec::new();
         let mut approvals = Vec::new();
         let mut approved_at = None;
@@ -120,7 +121,7 @@ pub fn chain_report_entries(
         }
         if approvals
             .iter()
-            .any(|actor| matches!(actor.as_str(), "express" | "policy"))
+            .any(|actor| matches!(actor.as_str(), "express" | "policy" | "leader"))
         {
             match state::load(&repo.common_dir, run) {
                 Ok(st) => {
@@ -128,6 +129,18 @@ pub fn chain_report_entries(
                         let policy = adlc_gate::policy::BasePolicy::read(&repo.top, &base, None)
                             .map_err(|e| Refusal::new("config", e.message, e.next))?;
                         allow_express = policy.allow_express;
+                        // A leader approval holds where the base allows leader answers and no
+                        // gate keeps the approval with a person (contract §12, "Leader
+                        // answers").
+                        allow_leader = !st.eval
+                            && adlc_signals::gates::leader_may_approve(
+                                &adlc_signals::gates::approval_gates(&signals),
+                            )
+                            && policy.human_gates.as_ref().is_some_and(|table| {
+                                table.leader_answers_allowed
+                                    && !table.remote_approval_required
+                                    && !table.owner_countersign_required
+                            });
                         // Without a readable diff, the `paths` caps are unknown: fail closed.
                         let changed = adlc_signals::diff_between(&repo.top, &base, "HEAD")
                             .ok()
@@ -165,13 +178,17 @@ pub fn chain_report_entries(
                 Err(e) => return Err(e),
             }
         }
-        let mut report = adlc_evidence::check_chain_entries_with_approvals(
+        let mut report = adlc_evidence::check_chain_entries_allowed(
             &repo.top,
             run,
             verify,
             entries,
-            allow_express,
-            allow_policy,
+            adlc_evidence::Allowed {
+                express: allow_express,
+                policy: allow_policy,
+                policy_waiver: false,
+                leader: allow_leader,
+            },
         )
         .map_err(failure)?;
         // A chain without a closing tip may have lost statements (§7.3).

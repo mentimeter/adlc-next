@@ -2669,7 +2669,9 @@ impl Engine {
         if choice == crate::tool_ignore::ACCEPT
             && let Some(step) = id.strip_prefix(HANDOVER_PREFIX)
         {
-            if !matches!(by, AnswerBy::Owner) {
+            // An opted-in leader chat may accept them in the owner's place (contract §12,
+            // "Leader answers"); the run records the answer as the leader's.
+            if !matches!(by, AnswerBy::Owner | AnswerBy::Leader) {
                 return Err(Refusal::new(
                     "person-answer-required",
                     format!("Only the owner can accept ignore files at {step}."),
@@ -2683,7 +2685,7 @@ impl Engine {
         let mut build_answer_notice: Option<String> = None;
         let mut build_continued = false;
         if id == "handover-build" && matches!(choice.as_str(), "fix" | "continue") {
-            if !matches!(by, AnswerBy::Owner | AnswerBy::Eval) {
+            if !matches!(by, AnswerBy::Owner | AnswerBy::Eval | AnswerBy::Leader) {
                 return Err(Refusal::new(
                     "person-answer-required",
                     format!("Only the owner can choose `{choice}` at build."),
@@ -2699,7 +2701,7 @@ impl Engine {
                 );
                 state::append_log(
                     &dir,
-                    &json!({"ts":now_millis(),"event":"build-fix-approved","by":"owner","tests":scope.tests,"files":scope.files,"command":scope.command}),
+                    &json!({"ts":now_millis(),"event":"build-fix-approved","by":by.as_str(),"tests":scope.tests,"files":scope.files,"command":scope.command}),
                 )
                 .map_err(|e| state_io(&dir, &e))?;
                 build_answer_notice = Some(crate::test_report::fix_scope_notice(&scope));
@@ -2721,8 +2723,12 @@ impl Engine {
                 let clean = crate::statements::clean_head(repo, "build")?;
                 adlc_packs::changes::record_built(&repo.top, &dir)
                     .map_err(|e| Refusal::new("state-io", e.message, e.next))?;
-                let record =
-                    crate::test_report::build_continued_failure_record(repo, st, reply.as_deref())?;
+                let record = crate::test_report::build_continued_failure_record(
+                    repo,
+                    st,
+                    reply.as_deref(),
+                    by,
+                )?;
                 let recorded = crate::statements::record_continued_failure(
                     repo,
                     st,
@@ -2735,7 +2741,7 @@ impl Engine {
                 crate::publication::publish(repo, st)?;
                 state::append_log(
                     &dir,
-                    &json!({"ts":now_millis(),"event":"build-continued","by":"owner","step":"build","cause":record.cause,"tests":record.tests}),
+                    &json!({"ts":now_millis(),"event":"build-continued","by":by.as_str(),"step":"build","cause":record.cause,"tests":record.tests}),
                 )
                 .map_err(|e| state_io(&dir, &e))?;
                 build_answer_notice = recorded.notice;
@@ -2800,16 +2806,12 @@ impl Engine {
         });
         if let Some(step) = id.strip_prefix(HANDOVER_PREFIX) {
             // The owner's answer to the runaway pause of mutation holds for the whole run.
+            // The pause's answer names who gave it: a leader's is never the owner's.
             if step == "mutation" && matches!(choice.as_str(), "retry" | "continue") {
-                // The budget answer is the owner's for the whole run: a leader never gives it.
-                if by == AnswerBy::Leader {
-                    return Err(crate::leader_answer::not_allowed(
-                        "answer the mutation pause: its answer holds for the whole run as the owner's",
-                    ));
-                }
-                adlc_packs::mutation::record_owner_answer(
+                adlc_packs::mutation::record_answer_by(
                     &state::run_dir(&repo.common_dir, &st.run),
                     &choice,
+                    by.as_str(),
                 )
                 .map_err(|e| Refusal::new("state-io", e.message, e.next))?;
             }

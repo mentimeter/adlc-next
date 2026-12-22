@@ -117,13 +117,15 @@ pub fn terminal_columns(terminal: bool) -> usize {
 
 #[derive(Debug, Clone)]
 pub struct Widths {
-    /// State, number, repo, branch, request, phase, started, elapsed, cost.
-    pub cells: [usize; 9],
+    /// State, number, repo, branch, request, phase, started, in step, run time, cost.
+    pub cells: [usize; 10],
 }
 
 const REQUEST_MIN: usize = "Request".len();
 /// The Started at header, and so the column's least width.
 const STARTED_MIN: usize = "Started at".len();
+/// The Run time header, and so the column's least width.
+const RUN_TIME_MIN: usize = "Run time".len();
 /// A long request wraps onto at most this many lines of its row.
 pub const REQUEST_LINES: usize = 3;
 
@@ -139,6 +141,7 @@ pub fn layout(cols: usize) -> Widths {
             9,
             STARTED_MIN,
             12,
+            RUN_TIME_MIN,
             4,
         ],
     )
@@ -148,19 +151,20 @@ fn occupied(cells: &[usize]) -> usize {
     cells.iter().sum::<usize>() + cells.iter().filter(|w| **w > 0).count().saturating_sub(1)
 }
 
-fn layout_with(cols: usize, mut base: [usize; 9]) -> Widths {
+fn layout_with(cols: usize, mut base: [usize; 10]) -> Widths {
     let cols = cols.min(MAX_COLUMNS);
     base[1] = base[1].max(3);
     base[3] = base[3].max(6);
     base[5] = base[5].max(5);
     base[6] = base[6].max(STARTED_MIN);
     base[7] = base[7].max(7);
-    base[8] = base[8].max(4);
+    base[8] = base[8].max(RUN_TIME_MIN);
+    base[9] = base[9].max(4);
     let mut cells = fit(base, cols);
     // Cost is optional, so it gives way before Request drops below its header width.
     if cells[4] < REQUEST_MIN {
         let mut without_cost = base;
-        without_cost[8] = 0;
+        without_cost[9] = 0;
         cells = fit(without_cost, cols);
     }
     Widths { cells }
@@ -168,14 +172,15 @@ fn layout_with(cols: usize, mut base: [usize; 9]) -> Widths {
 
 /// Keep the Repo header when it fits alongside state and Branch. State and
 /// Branch are never shortened or dropped.
-fn fit(mut cells: [usize; 9], cols: usize) -> [usize; 9] {
+fn fit(mut cells: [usize; 10], cols: usize) -> [usize; 10] {
     let repo_min = "Repo".len();
     let reserve_repo = if occupied(&[cells[0], repo_min, cells[3]]) <= cols {
         repo_min + 1
     } else {
         0
     };
-    for index in [6, 7, 5, 1] {
+    // Run time goes first, then Started at, In step, Phase and `#`.
+    for index in [8, 6, 7, 5, 1] {
         if occupied(&cells) + reserve_repo > cols {
             cells[index] = 0;
         }
@@ -494,6 +499,20 @@ fn clock_cell(row: &Row, now: u64) -> (String, u64) {
     (clock, age)
 }
 
+/// The run's age: from `started` to now for an open run, and to `finished` for a done run.
+/// `--` when `started` is unknown, or when a done run has no finish time.
+fn run_time_cell(row: &Row, now: u64) -> String {
+    let end = if row.state == State::Done {
+        row.times.finished
+    } else {
+        Some(now)
+    };
+    match end {
+        Some(end) if row.times.started != 0 => elapsed(end.saturating_sub(row.times.started)),
+        _ => "--".into(),
+    }
+}
+
 /// US dollars with thousands separators and cents, such as `$1,200.43`, then `+` when the
 /// amount is a lower bound (see [`crate::lower_bound`]). Unknown, negative, non-finite or
 /// implausibly large amounts show `N/A`.
@@ -592,8 +611,9 @@ pub fn started_in(started: u64, now: u64, zone: &jiff::tz::TimeZone) -> String {
 }
 
 // ANSI is added after cutting/padding, never included in width calculations.
-/// The live view shows Session after In step. Every other index keeps its place.
-const LIVE_ORDER: [usize; 9] = [0, 1, 2, 3, 5, 6, 7, 4, 8];
+/// The live view shows Session after the time columns, before Cost. Every other index
+/// keeps its place.
+const LIVE_ORDER: [usize; 10] = [0, 1, 2, 3, 5, 6, 7, 8, 4, 9];
 
 /// `items` in display order: the live order in the live view, else as given.
 fn ordered<T: Clone>(items: &[T], live: bool) -> Vec<T> {
@@ -791,15 +811,20 @@ fn table_inner(
         })
         .max()
         .unwrap_or(6);
-    let clock = view
-        .runs
-        .iter()
-        .filter(|row| {
+    // Rows of nonempty groups, the rows that the table shows.
+    let selected_rows = || {
+        view.runs.iter().filter(|row| {
             view.groups
                 .iter()
                 .any(|group| group.count > 0 && group.id == row.group)
         })
+    };
+    let clock = selected_rows()
         .map(|row| width::display_width(&clock_cell(row, view.now).0))
+        .max()
+        .unwrap_or(0);
+    let run_time = selected_rows()
+        .map(|row| width::display_width(&run_time_cell(row, view.now)))
         .max()
         .unwrap_or(0);
     let cost = view
@@ -813,7 +838,9 @@ fn table_inner(
     let state = if style.emoji { 2 } else { 1 } + if live { 2 } else { 0 };
     let widths = layout_with(
         cols,
-        [state, number, 0, branch, 0, phase, started, clock, cost],
+        [
+            state, number, 0, branch, 0, phase, started, clock, run_time, cost,
+        ],
     )
     .cells;
     let mut output = String::new();
@@ -854,6 +881,7 @@ fn table_inner(
         "Phase",
         "Started at",
         "In step",
+        "Run time",
     ]
     .iter()
     .map(|s| (*s).into())
@@ -999,12 +1027,13 @@ fn table_inner(
                 phase_cell(row, style, display_digits),
                 started_cell(row.times.started, view.now),
                 clock,
+                run_time_cell(row, view.now),
                 format!(
                     "{:>cost$}",
                     cost_cell(row.session.cost, !row.session.cost_partial)
                 ),
             ];
-            let mut codes = [None; 9];
+            let mut codes = [None; 10];
             if style.color && !done {
                 codes[7] = if gone || (row.times.step_since != 0 && age >= TIME_RED_AFTER) {
                     Some("31")
@@ -1015,7 +1044,7 @@ fn table_inner(
                 };
             }
             let dim = row.state == State::Abandoned && (style.bold || style.color);
-            let mut links = [None; 9];
+            let mut links = [None; 10];
             links[3] = row.branch_url.as_deref();
             let line = fields(
                 &ordered(&values, live),

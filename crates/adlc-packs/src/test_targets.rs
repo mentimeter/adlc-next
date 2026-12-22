@@ -2840,10 +2840,17 @@ pub struct CargoProgress {
     pub last_started: Option<String>,
     /// The test binaries that Cargo started: its `Running` and `Doc-tests` lines.
     pub started: usize,
-    /// The test binaries that ended: their `test result:` lines.
+    /// The started test binaries that ended, each counted once and never more than
+    /// `started`. A binary ends with its own `test result:` line, or when the next one
+    /// starts: Cargo runs one test binary at a time.
     pub finished: usize,
     /// A failed test, a failed result line or a failed target appeared.
     pub failed: bool,
+    /// The open `running N tests` levels of the started binary that has not ended yet,
+    /// or `None` when no binary is open. A test that starts the test binary again as a
+    /// child process prints its own `running` and `test result:` lines inside the
+    /// parent's output, so only the result line that closes the last level ends it.
+    open: Option<usize>,
 }
 
 impl CargoProgress {
@@ -2858,7 +2865,11 @@ impl CargoProgress {
             .strip_prefix("Running ")
             .or_else(|| trimmed.strip_prefix("Doc-tests "));
         if let Some(name) = started.map(str::trim).filter(|name| !name.is_empty()) {
+            if self.open.take().is_some() {
+                self.finished += 1;
+            }
             self.started += 1;
+            self.open = Some(0);
             self.last_started = Some(
                 name.chars()
                     .filter(|ch| !ch.is_control())
@@ -2867,13 +2878,43 @@ impl CargoProgress {
                     .collect(),
             );
         } else if let Some(result) = line.strip_prefix("test result: ") {
-            self.finished += 1;
             self.failed |= result.starts_with("FAILED");
+            match self.open {
+                // The result line that closes the last open level, or the only result
+                // line of a binary that printed no `running` line, ends the binary.
+                Some(depth) if depth <= 1 => {
+                    self.open = None;
+                    self.finished += 1;
+                }
+                Some(depth) => self.open = Some(depth - 1),
+                // A result line before any start line: the output began after the
+                // binary started. It counts as one binary that started and ended.
+                None if self.started == 0 => {
+                    self.started = 1;
+                    self.finished = 1;
+                }
+                None => {}
+            }
+        } else if Self::running_tests(trimmed) {
+            if let Some(depth) = &mut self.open {
+                *depth += 1;
+            }
         } else if (line.starts_with("test ") && line.ends_with(" ... FAILED"))
             || line.starts_with("error: test failed")
         {
             self.failed = true;
         }
+    }
+
+    /// Whether a line is the `running N test(s)` line that opens the tests of a binary.
+    fn running_tests(line: &str) -> bool {
+        line.strip_prefix("running ")
+            .and_then(|rest| rest.split_once(' '))
+            .is_some_and(|(count, unit)| {
+                !count.is_empty()
+                    && count.bytes().all(|byte| byte.is_ascii_digit())
+                    && matches!(unit, "test" | "tests")
+            })
     }
 
     /// The progress of a whole output.
@@ -2917,6 +2958,7 @@ mod progress_tests {
                 started: 2,
                 finished: 1,
                 failed: false,
+                open: Some(1),
             }
         );
         let failed = CargoProgress::of(&format!("{output}test slow ... FAILED\n"));
@@ -2931,6 +2973,107 @@ mod progress_tests {
             ),
             (1, true, Some("demo"))
         );
+
+        // A unit test that starts the test binary again prints the child's own
+        // `running` and `test result:` lines inside the parent target's output.
+        let unit = "     Running unittests src/lib.rs (target/debug/deps/demo_core-0a1b)\n\nrunning 939 tests\n";
+        let child = "running 1 test\ntest marker::tests::lives_as_long_as_its_guard ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 938 filtered out; finished in 0.03s\n\n";
+        let children = child.repeat(5);
+        let own = "test result: ok. 939 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 127.57s\n\n";
+        let next = "     Running tests/it/main.rs (target/debug/deps/it-2c3d)\n\nrunning 3 tests\n";
+        let next_result = "test result: ok. 3 passed; 0 failed\n";
+        let docs =
+            "   Doc-tests demo_core\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed\n";
+        let failed_child = "running 1 test\ntest marker::tests::lives ... FAILED\n\ntest result: FAILED. 0 passed; 1 failed\n";
+        let unit_name = "unittests src/lib.rs (target/debug/deps/demo_core-0a1b)";
+        let next_name = "tests/it/main.rs (target/debug/deps/it-2c3d)";
+        // (case, output, started, finished, failed, last started)
+        let cases: Vec<(&str, String, usize, usize, bool, &str)> = vec![
+            (
+                "child results before the own result",
+                format!("{unit}{children}"),
+                1,
+                0,
+                false,
+                unit_name,
+            ),
+            (
+                "child results and the own result",
+                format!("{unit}{children}{own}"),
+                1,
+                1,
+                false,
+                unit_name,
+            ),
+            (
+                "next target after child results",
+                format!("{unit}{children}{own}{next}"),
+                2,
+                1,
+                false,
+                next_name,
+            ),
+            (
+                "every target with child results",
+                format!("{unit}{children}{own}{next}{next_result}{docs}"),
+                3,
+                3,
+                false,
+                "demo_core",
+            ),
+            (
+                "missing result line, next running line",
+                format!("{unit}{children}{next}"),
+                2,
+                1,
+                false,
+                next_name,
+            ),
+            (
+                "missing result line, next doc-tests line",
+                format!("{unit}test a ... ok\n{docs}"),
+                2,
+                2,
+                false,
+                "demo_core",
+            ),
+            (
+                "failed child result",
+                format!("{unit}{failed_child}"),
+                1,
+                0,
+                true,
+                unit_name,
+            ),
+            (
+                "result lines after the target ended",
+                format!("{unit}{own}{child}{child}"),
+                1,
+                1,
+                false,
+                unit_name,
+            ),
+        ];
+        for (case, output, started, finished, failed, last) in cases {
+            let mut progress = CargoProgress::default();
+            for line in output.lines() {
+                progress.line(line);
+                assert!(
+                    progress.finished <= progress.started,
+                    "{case}: {progress:?} after {line:?}"
+                );
+            }
+            assert_eq!(
+                (
+                    progress.started,
+                    progress.finished,
+                    progress.failed,
+                    progress.last_started.as_deref()
+                ),
+                (started, finished, failed, Some(last)),
+                "{case}"
+            );
+        }
     }
 
     #[test]

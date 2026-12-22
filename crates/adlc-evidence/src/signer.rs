@@ -85,7 +85,8 @@ pub fn judge_delegated(
     if actor == "person" && !remote_decision {
         return Err("delegated-signer-person");
     }
-    let delegated_run = delegation.from.is_some() && matches!(actor, "express" | "policy");
+    let delegated_run =
+        delegation.from.is_some() && matches!(actor, "express" | "policy" | "leader");
     if step == "plan-approval" && actor != "person" && !delegated_run {
         return Err("delegated-signer-approval");
     }
