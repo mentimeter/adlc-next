@@ -5591,13 +5591,13 @@ fn a_proxy_answer_counts_only_where_the_base_allows_it_contract() {
             r#"{{"signing":{{"mode":"git","emailDomain":"example.org"}},"humanGates":{{"level":"standard","{key}":"allowed"}}}}"#
         );
         let report = policy_report(&allowed, "person", Some(record.clone()), Mode::Enforce);
-        assert_eq!(report.verdict, Verdict::Pass, "{field}: {}", report.text);
+        // The messages name the row only: CodeQL reads the report text as possibly sensitive.
+        assert_eq!(report.verdict, Verdict::Pass, "{field}");
         assert!(
             report.text.contains(&format!(
                 "Human gates: 1 decided by a person, 0 by the policy, 1 {words}, not a person.\n"
             )),
-            "{field}: {}",
-            report.text
+            "{field}"
         );
         let off = format!(
             r#"{{"signing":{{"mode":"git","emailDomain":"example.org"}},"humanGates":{{"level":"standard","{key}":"off"}}}}"#
@@ -5606,13 +5606,8 @@ fn a_proxy_answer_counts_only_where_the_base_allows_it_contract() {
         for config in [POLICY_SIGNED, STANDARD, off.as_str()] {
             for mode in [Mode::Warn, Mode::Enforce] {
                 let report = policy_report(config, "person", Some(record.clone()), mode);
-                assert_eq!(
-                    report.verdict,
-                    Verdict::Fail,
-                    "{field} {mode:?}: {}",
-                    report.text
-                );
-                assert!(report.text.contains(violation), "{field}: {}", report.text);
+                assert_eq!(report.verdict, Verdict::Fail, "{field} {mode:?}");
+                assert!(report.text.contains(violation), "{field} {mode:?}");
             }
         }
     }
