@@ -997,6 +997,9 @@ pub const SPECS: &[Spec] = &[
             opt("covers", Ty::List),
             // The `log.jsonl` of each run with a log: each is a list of lines, as text.
             opt("logs", Ty::List),
+            // The newest committed run record of each run, as JSON objects, for
+            // `stats --records`.
+            opt("records", Ty::List),
             // `rows` for a tally, or `bad` for a refusal. With `rows`, `steps` and `runTime`
             // for the logs.
             req("expect", Ty::Obj),
@@ -1020,9 +1023,18 @@ pub const SPECS: &[Spec] = &[
             if v["expect"].get("steps").is_some() && v.get("logs").is_none() {
                 return Err("expect.steps needs logs".into());
             }
-            if let Some(raises) = v["expect"].get("reviewRaises") {
-                if v.get("logs").is_none() {
-                    return Err("expect.reviewRaises needs logs".into());
+            if v["records"]
+                .as_array()
+                .is_some_and(|records| !records.iter().all(Value::is_object))
+            {
+                return Err("each record is an object".into());
+            }
+            for (key, source) in [("reviewRaises", "logs"), ("recordReviewRaises", "records")] {
+                let Some(raises) = v["expect"].get(key) else {
+                    continue;
+                };
+                if v.get(source).is_none() {
+                    return Err(format!("expect.{key} needs {source}"));
                 }
                 check_fields(
                     raises,
@@ -1033,13 +1045,13 @@ pub const SPECS: &[Spec] = &[
                         // `tighter`, `looser` or null.
                         req("proposal", Ty::NonEmptyStrOrNull),
                     ],
-                    "expect.reviewRaises",
+                    &format!("expect.{key}"),
                 )?;
                 if !matches!(
                     raises["proposal"].as_str(),
                     None | Some("tighter" | "looser")
                 ) {
-                    return Err("expect.reviewRaises.proposal is tighter, looser or null".into());
+                    return Err(format!("expect.{key}.proposal is tighter, looser or null"));
                 }
             }
             for step in v["expect"]["steps"].as_array().into_iter().flatten() {
@@ -1114,6 +1126,8 @@ pub const SPECS: &[Spec] = &[
                     opt("runTime", Ty::Obj),
                     // How often review raised a light run, from the logs.
                     opt("reviewRaises", Ty::Obj),
+                    // The same count from the records.
+                    opt("recordReviewRaises", Ty::Obj),
                 ],
                 "expect",
             )?;
@@ -1217,6 +1231,9 @@ pub const SPECS: &[Spec] = &[
             // The run's `stats` section, as run state keeps it for the record. The record holds
             // it as it is, and the vector's `sha256` pins the bytes with it.
             opt("stats", Ty::Obj),
+            // The level of a light run after its review checks, as run state keeps it for the
+            // record's `reviewLevel` (§7.2, "Review level in the record").
+            opt("reviewLevel", Ty::Obj),
             // The run files that a finish folded, by file name, as run state keeps them for the
             // record (§7.2, "Folded run files"). The record holds them as `runFiles`.
             opt("runFiles", Ty::Obj),

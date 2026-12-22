@@ -5019,6 +5019,13 @@ fn review_without_a_fix_reruns_only_the_checks_it_needs() {
             && entry["raised"] == true),
         "{log}"
     );
+    // Run state keeps the same level for the run record's `reviewLevel` (contract §7.2).
+    let state: Value =
+        serde_json::from_slice(&std::fs::read(light.dir().join("state.json")).unwrap()).unwrap();
+    assert_eq!(
+        state["reviewLevel"],
+        json!({"from": "light", "to": "deep", "raised": true})
+    );
     assert_eq!(std::fs::read(&ticket).unwrap(), sealed);
     support::signing::approve_signal_plan(&light.repo.0, &light.id);
     let mut packet = light.call(&["done"]);
