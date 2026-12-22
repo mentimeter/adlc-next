@@ -453,8 +453,17 @@ impl StepTable {
             }
         };
         if self.signal_driven() {
-            let mut previous = None;
+            // A run repeats steps and can go back to an earlier one, so compare tables, not the
+            // run's sequence: the steps that the run used keep their order relative to each other.
+            let mut used: Vec<&str> = Vec::new();
             for id in passed.iter().chain(run_ids.get(open)) {
+                if !used.contains(&id.as_str()) {
+                    used.push(id);
+                }
+            }
+            used.sort_by_key(|id| old.iter().position(|old_id| old_id == id));
+            let mut previous = None;
+            for id in used {
                 match self.index_of(id) {
                     Some(at) => {
                         if previous.is_some_and(|before| at <= before) {
