@@ -2188,7 +2188,8 @@ committed trees and the diff again. A plan that names a CODEOWNERS edit still ne
 new-path exception applies to a CODEOWNERS change first found in the diff.
 
 At `start`, the core prints `🚦 **This run is <level>:** <what it skips or adds>.` It asks no question about the
-level. When the level grows, the main chat shows this message, with the old and new levels, approval status, added checks
+level. A quick run's message says that the run has no plan step, that the agent makes the change, and that the checks
+run. It never says that the run has no build step, because its first step is in P4 Build. When the level grows, the main chat shows this message, with the old and new levels, approval status, added checks
 and reason. The packet holds each message in `sizeNotices`. The order to post them comes first in `instruction`, before
 any question or last line of the turn.
 
@@ -16409,7 +16410,8 @@ A packet has it when all of these hold:
 | Back to P1 at `plan-approval` | `**P1 Plan again:** a new signal needs your approval of the plan.` |
 | Back to P1 at another step | `**P1 Plan again:** checking the plan after a new signal.` |
 | Into P3 | `**P3 Test:** writing the tests that will prove the change, failing for now.` |
-| Into P4 from P1 or P3, or a start in P4 | `**P4 Build:** implementing the plan, then running automated checks.` |
+| Into P4 from P1 or P3, or a start in P4, when the schedule has `plan` | `**P4 Build:** implementing the plan, then running automated checks.` |
+| A start in P4 with no `plan` in the schedule, such as a quick run | `**P4 Build:** making the change, then running automated checks.` |
 | Back to P4 from P5, in a resolution round | `**P4 Build again:** re-checking the merge resolution.` |
 | Back to P4 from P5, any other reason | `**P4 Build again:** fixing the flagged findings, then re-checking.` |
 | Into P5 | `**P5 Review:** reviewers check the diff before the pull request.` |

@@ -31,8 +31,20 @@ fn retroactive_signal_and_base_proof_have_explanations() {
     assert_eq!(started["ok"], true, "{started}");
     assert_eq!(
         started["sizeNotices"],
-        json!(["🚦 **This run is quick:** no plan or build step."]),
+        json!([
+            "🚦 **This run is quick:** no plan step. The agent makes the change, then the checks run."
+        ]),
         "{started}"
+    );
+    // The first packet of a quick run never speaks of the plan while it says there is none.
+    assert_eq!(
+        started["phaseIntro"], "**P4 Build:** making the change, then running automated checks.",
+        "{started}"
+    );
+    let first = format!("{} {}", started["phaseIntro"], started["sizeNotices"]);
+    assert!(
+        !(first.contains("the plan") && first.contains("no plan")),
+        "{first}"
     );
     let next = run.call(&["next"]);
     assert!(next.get("sizeNotices").is_none(), "{next}");
@@ -6566,7 +6578,9 @@ fn minimal_static_checks_escalate_a_later_code_edit_instead_of_finishing() {
     let id = started["run"].as_str().unwrap();
     assert_eq!(
         started["sizeNotices"],
-        json!(["🚦 **This run is quick:** no plan or build step."]),
+        json!([
+            "🚦 **This run is quick:** no plan step. The agent makes the change, then the checks run."
+        ]),
         "{started}"
     );
     std::fs::write(r.repo.join("README.md"), "First change\n").unwrap();

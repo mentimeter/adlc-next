@@ -18,7 +18,7 @@
       "run": "<run>",
       "sessionTitle": "P4 Build · Edit policy/org.json",
       "sizeNotices": [
-        "🚦 **This run is quick:** no plan or build step."
+        "🚦 **This run is quick:** no plan step. The agent makes the change, then the checks run."
       ],
       "step": "minimal",
       "stepPhase": {
