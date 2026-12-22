@@ -6009,11 +6009,21 @@ pub fn test_module_files(top: &Path) -> Vec<String> {
         .map(str::to_owned)
         .collect()
 }
-/// Whether a pack in [`packs_in_use`] has a format check.
+/// Whether a pack in [`packs_in_use`] has a format check that runs: one without
+/// `configuredBy`, one whose marker is at the repository root at `HEAD`, or one that the
+/// working tree's `.adlc/config.json` replaces.
 pub fn formatter_in_use(top: &Path) -> bool {
-    packs_in_use(top)
-        .iter()
-        .any(|pack| pack.static_checks.iter().any(|check| check.format))
+    let overrides = manifest::builtin()
+        .ok()
+        .and_then(|packs| config::static_checks(top, config::At::Worktree, packs).ok())
+        .unwrap_or_default();
+    packs_in_use(top).iter().any(|pack| {
+        pack.static_checks.iter().any(|check| {
+            check.format
+                && (overrides.contains_key(&format!("{}/{}", pack.id, check.id))
+                    || crate::static_commands::configured(top, "HEAD", check))
+        })
+    })
 }
 struct StaticCheckPlan {
     checks: Vec<CheckCommand>,

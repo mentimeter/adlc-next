@@ -81,32 +81,38 @@ fn texts(packet: &Value) -> [&str; 2] {
 }
 
 #[test]
-fn a_typescript_only_repository_gets_only_typescript_test_globs() {
-    let (plan, test_first) = packets(
-        "packs-in-use-typescript",
-        &[
+fn a_typescript_only_repository_gets_only_typescript_test_globs_and_its_configured_formatter() {
+    // A formatter config at the root, if any, and whether the test-first texts ask to format.
+    for (config, format) in [
+        (None, false),
+        (Some("biome.json"), true),
+        (Some(".oxfmtrc.json"), true),
+    ] {
+        let mut files = vec![
             ("package.json", "{\"name\":\"synthetic\"}\n"),
             (
                 "src/sum.ts",
                 "export const sum = (a: number, b: number) => a + b;\n",
             ),
-        ],
-    );
-    let brief = plan["dispatch"]["brief"].as_str().unwrap();
-    assert!(!brief.contains(".rs`"), "{brief}");
-    let may_write: Vec<&str> = test_first["mayWrite"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|glob| glob.as_str().unwrap())
-        .collect();
-    assert!(may_write.contains(&"**/*.test.ts"), "{test_first}");
-    assert!(
-        may_write.iter().all(|glob| !glob.ends_with(".rs")),
-        "{test_first}"
-    );
-    for text in texts(&test_first) {
-        assert!(!text.contains(FORMAT), "{text}");
+        ];
+        files.extend(config.map(|file| (file, "{}\n")));
+        let (plan, test_first) = packets("packs-in-use-typescript", &files);
+        let brief = plan["dispatch"]["brief"].as_str().unwrap();
+        assert!(!brief.contains(".rs`"), "{brief}");
+        let may_write: Vec<&str> = test_first["mayWrite"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|glob| glob.as_str().unwrap())
+            .collect();
+        assert!(may_write.contains(&"**/*.test.ts"), "{test_first}");
+        assert!(
+            may_write.iter().all(|glob| !glob.ends_with(".rs")),
+            "{test_first}"
+        );
+        for text in texts(&test_first) {
+            assert_eq!(text.contains(FORMAT), format, "{config:?}: {text}");
+        }
     }
 }
 

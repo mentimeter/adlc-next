@@ -33,15 +33,30 @@ The security lint needs no Node and no lint tool. It runs inside the core.
 
 | Step | Checks |
 |---|---|
-| `test-first` | The type check and the security lint on changed tests |
-| `static-checks` | The type check and the security lint |
+| `test-first` | The format check, the type check and the security lint on changed tests |
+| `static-checks` | The format check, the type check and the security lint |
 | `mutation` | The type check on the switched copy, the syntax check on the unmutated code, and on each mutant that fails the tests the classic way |
 
+- The format check runs only when the repository root at the run base configures a formatter. The table below
+  names each one. Without such a file, no format check runs, and the test-first brief does not ask to format tests.
 - The default type check is `tsc --noEmit` on the whole project. So it can check relations across files.
 - The syntax check adds `--noCheck`. So a type-only failure in a mutant still counts as killed.
 - The core starts commands without a shell. The package manager can still use a shell to run a script.
 - `{files}` expands to one argument per changed file. The rules are in
   [contract 11.1](../../docs/contract.md#static-checks).
+
+### Format checks
+
+| Check | Runs when the root has | Command |
+|---|---|---|
+| `biome-format` | `biome.json` or `biome.jsonc` | `node_modules/.bin/biome format --no-errors-on-unmatched --files-ignore-unknown=true {files}` |
+| `oxfmt` | `.oxfmtrc.json` or `.oxfmtrc.jsonc` | `node_modules/.bin/oxfmt --check --no-error-on-unmatched-pattern {files}` |
+
+- Install the formatter at the repository root as a development dependency.
+- Each command checks only the changed files. The formatter skips a file that its ignore rules or `.gitignore`
+  exclude.
+- The pack has no Prettier check. To run another formatter, replace `typescript/biome-format` or `typescript/oxfmt`
+  under `staticChecks` in `.adlc/config.json`.
 
 ## Repository settings
 
@@ -62,7 +77,7 @@ The exact rules are in [contract 11.1](../../docs/contract.md#package-scripts).
 
 ### Overrides in `.adlc/config.json`
 
-Set your test command and, if needed, replace either static check:
+Set your test command and, if needed, replace any static check:
 
 ```json
 {

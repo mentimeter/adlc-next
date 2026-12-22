@@ -931,3 +931,102 @@ fn a_repository_turns_on_per_test_results_for_the_typescript_pack() {
         Verdict::Pass
     );
 }
+
+/// Writes a stand-in formatter at `node_modules/.bin/<name>`. It names each file argument that
+/// holds `UNFORMATTED` and then fails, as `biome format` and `oxfmt --check` do.
+#[cfg(unix)]
+fn stub_formatter(top: &std::path::Path, name: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = top.join("node_modules/.bin").join(name);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        "#!/bin/sh\nstatus=0\nfor arg in \"$@\"; do\n  if [ -f \"$arg\" ] && grep -q UNFORMATTED \"$arg\"; then\n    echo \"$arg\"\n    status=1\n  fi\ndone\nexit $status\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn typescript_format_checks_run_only_when_the_run_base_configures_their_formatter() {
+    if !support::needs_node(
+        "typescript_format_checks_run_only_when_the_run_base_configures_their_formatter",
+        false,
+    ) {
+        return;
+    }
+    // The root file at the run base, the TypeScript format checks that run, and the check that
+    // refuses an unformatted file, or `None` for a pass.
+    let rows: [(Option<&str>, &[&str], Option<&str>); 5] = [
+        (
+            Some("biome.json"),
+            &["typescript-biome-format"],
+            Some("typescript/biome-format"),
+        ),
+        (
+            Some("biome.jsonc"),
+            &["typescript-biome-format"],
+            Some("typescript/biome-format"),
+        ),
+        (
+            Some(".oxfmtrc.json"),
+            &["typescript-oxfmt"],
+            Some("typescript/oxfmt"),
+        ),
+        (
+            Some(".oxfmtrc.jsonc"),
+            &["typescript-oxfmt"],
+            Some("typescript/oxfmt"),
+        ),
+        (None, &[], None),
+    ];
+    let format_runs = |trace: &adlc_packs::trace::Trace| -> Vec<String> {
+        trace
+            .commands
+            .iter()
+            .filter_map(|command| command["id"].as_str())
+            .filter(|id| {
+                (id.starts_with("typescript-biome") || id.starts_with("typescript-oxfmt"))
+                    && !id.ends_with("-base")
+            })
+            .map(str::to_owned)
+            .collect()
+    };
+    let refuses = |verdict: Verdict, refused: Option<&str>, label: &str| match refused {
+        Some(check) => {
+            refusal(verdict, &format!("Static check `{check}`"));
+        }
+        None => assert_eq!(verdict, Verdict::Pass, "{label}"),
+    };
+    for (config, runs, refused) in rows {
+        let label = config.unwrap_or("no formatter config");
+        let extra: Vec<(&str, &str)> = config.map(|file| (file, "{}\n")).into_iter().collect();
+        let overrides = json!({"typescript/typecheck": "node --version"});
+        // test-first runs the format checks on the changed test files.
+        let s = Scenario::with_files(
+            "format-test-first",
+            true,
+            "node --test test/failing.test.ts",
+            overrides.clone(),
+            &extra,
+        );
+        stub_formatter(&s.top, "biome");
+        stub_formatter(&s.top, "oxfmt");
+        let test = s.top.join("test/failing.test.ts");
+        let text = std::fs::read_to_string(&test).unwrap();
+        std::fs::write(&test, format!("{text}// UNFORMATTED\n")).unwrap();
+        let (verdict, trace) = adlc_packs::trace::recording(|| steps::test_first(&s.ctx()));
+        assert_eq!(format_runs(&trace), runs, "{label}: test-first");
+        refuses(verdict, refused, label);
+        // static-checks runs them on the changed source files.
+        let s = Scenario::with_files("format-static", false, "node --version", overrides, &extra);
+        stub_formatter(&s.top, "biome");
+        stub_formatter(&s.top, "oxfmt");
+        s.change_source("\n// UNFORMATTED\n");
+        s.built();
+        let (verdict, trace) = adlc_packs::trace::recording(|| steps::static_checks(&s.ctx()));
+        assert_eq!(format_runs(&trace), runs, "{label}: static-checks");
+        refuses(verdict, refused, label);
+    }
+}

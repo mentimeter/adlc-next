@@ -28,17 +28,25 @@ fn javascript_tests_are_test_first_paths_without_typescript_ownership() {
 }
 
 #[test]
-fn only_rust_format_is_a_builtin_format_check() {
+fn builtin_format_checks_are_rust_format_and_the_configured_typescript_formatters() {
+    // Each built-in format check, and whether it runs only where the repository configures it.
+    let expected = [
+        ("rust/format", false),
+        ("typescript/biome-format", true),
+        ("typescript/oxfmt", true),
+    ];
     let mut formats = Vec::new();
     for pack in builtin().unwrap() {
         for check in &pack.static_checks {
+            let key = format!("{}/{}", pack.id, check.id);
             assert_eq!(
                 check.format,
-                pack.id == "rust" && check.id == "format",
-                "{}/{}",
-                pack.id,
-                check.id
+                expected.iter().any(|(name, _)| *name == key),
+                "{key}"
             );
+            if let Some((_, configured)) = expected.iter().find(|(name, _)| *name == key) {
+                assert_eq!(!check.configured_by.is_empty(), *configured, "{key}");
+            }
         }
         let value: Value = serde_json::from_slice(
             adlc_packs::manifest::builtin_file(&pack.id, "pack.json").unwrap(),
@@ -50,7 +58,10 @@ fn only_rust_format_is_a_builtin_format_check() {
             }
         }
     }
-    assert_eq!(formats, ["rust/format"]);
+    assert_eq!(
+        formats,
+        expected.iter().map(|(name, _)| *name).collect::<Vec<_>>()
+    );
     let mut value: Value = serde_json::from_str(RUST).unwrap();
     value["staticChecks"] = json!([{"id":"format","command":"git --version","kind":"format"}]);
     assert!(parse("rust", &value.to_string()).unwrap().static_checks[0].format);

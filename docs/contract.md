@@ -25828,7 +25828,9 @@ The manifest:
   "test": { "command": null, "results": null, "runners": { "prefixes": […], "forms": […] } },
   "staticChecks": [
     { "id": "typecheck", "command": "node node_modules/typescript/bin/tsc --noEmit", "scripts": ["typecheck:affected", "typecheck"], "besideTests": true, "coversSyntaxCheck": true },
-    { "id": "security-lint", "lint": "lint.json", "testFirst": {} }
+    { "id": "security-lint", "lint": "lint.json", "testFirst": {} },
+    { "id": "biome-format", "command": "node_modules/.bin/biome format --no-errors-on-unmatched --files-ignore-unknown=true {files}", "kind": "format", "configuredBy": [{ "file": "biome.json" }, { "file": "biome.jsonc" }] },
+    { "id": "oxfmt", "command": "node_modules/.bin/oxfmt --check --no-error-on-unmatched-pattern {files}", "kind": "format", "configuredBy": [{ "file": ".oxfmtrc.json" }, { "file": ".oxfmtrc.jsonc" }] }
   ],
   "syntaxCheck": "…",
   "grammars": [
@@ -27542,9 +27544,17 @@ marker is at the repository root at the run base.
   no <markers>; set staticChecks <pack>/<id> in .adlc/config.json to run it)`.
 - A lint check cannot set `configuredBy`.
 - The Python pack sets `configuredBy` on all three of its checks: Ruff format, Ruff check and mypy.
+- The TypeScript pack sets `configuredBy` on its two format checks. `biome-format` runs with `biome.json` or
+  `biome.jsonc`. `oxfmt` runs with `.oxfmtrc.json` or `.oxfmtrc.jsonc`. The pack has no Prettier check.
+- The `test-first` brief tells the builder to format the test files only when a format check of a pack in use runs:
+  it has no `configuredBy`, one of its markers is at the repository root at `HEAD`, or `.adlc/config.json` replaces it.
 
 The test `python_static_checks_run_only_when_the_run_base_configures_their_tool` in
 [`python_step.rs`](../crates/adlc-packs/tests/support/python_step.rs) pins these rules on the Python workspace.
+`typescript_format_checks_run_only_when_the_run_base_configures_their_formatter` in
+[`typescript_pack.rs`](../crates/adlc-packs/tests/it/typescript_pack.rs) pins them for the TypeScript formatters, and
+`a_typescript_only_repository_uses_only_typescript_globs_and_a_configured_formatter` in
+[`test_first_may_write.rs`](../crates/adlc-packs/tests/it/test_first_may_write.rs) pins the brief line.
 `configured_by_names_root_files_tables_and_keys_of_a_command_check` in
 [`manifest.rs`](../crates/adlc-packs/tests/it/manifest.rs) pins the markers that the loader takes.
 
