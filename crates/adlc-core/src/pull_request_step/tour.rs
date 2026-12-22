@@ -1192,7 +1192,9 @@ pub(crate) fn render(
     let pull_link = pull.map_or_else(String::new, |(number, url)| {
         format!(" · <a href=\"{}\">Pull request #{number}</a>", e(url))
     });
-    let size = size.map_or_else(String::new, |size| format!(" · Run: {}", e(size)));
+    let size = size.map_or_else(String::new, |size| {
+        format!(" · Run: {}", e(&super::run_report::size_meter(size)))
+    });
     let _ = write!(
         out,
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title}</title><style>{STYLE}{LAYOUT}</style></head><body><main><header><p class=\"kicker\">Architecture tour</p><h1>{title}</h1><p class=\"meta\">Commit {commit_link}{pull_link}{size}</p><p class=\"lead\">{}</p><p class=\"ai\"><strong>Model-written explanation.</strong> The core checked paths and lines and drew the picture. It did not verify the claims. The run report, when published, holds recorded facts.</p></header>",
@@ -1846,13 +1848,15 @@ mod tests {
                 assert!(!detail.contains("<span>Run:</span>"), "{saved:?}");
                 assert!(!tour.contains(" · Run:"), "{saved:?}");
                 assert!(
-                    !body.lines().any(|line| line.starts_with("Run:")),
+                    !body.lines().any(|line| line.starts_with("- 🏁 **Run**:")),
                     "{saved:?}"
                 );
             }
             for level in ["quick", "light", "full", "deep"] {
-                let line = format!("Run: {level}");
-                let stat = format!("<span>Run:</span><strong>{level}</strong>");
+                let meter = super::super::run_report::size_meter(level);
+                let line = format!("Run: {meter}");
+                let item = format!("- 🏁 **Run**: {meter}");
+                let stat = format!("<span>Run:</span><strong>{meter}</strong>");
                 assert_eq!(
                     summary.contains(&line),
                     expected == Some(level),
@@ -1861,7 +1865,7 @@ mod tests {
                 assert_eq!(detail.contains(&stat), expected == Some(level), "{saved:?}");
                 assert_eq!(tour.contains(&line), expected == Some(level), "{saved:?}");
                 assert_eq!(
-                    body.lines().any(|item| item == line),
+                    body.lines().any(|line| line == item),
                     expected == Some(level),
                     "{saved:?}"
                 );
@@ -1893,23 +1897,23 @@ mod tests {
             .unwrap();
             let note = " <span>(repo rule: <code>db/migrations/**</code>)</span>";
             assert_eq!(
-                summary.contains(&format!(" · Run: deep{note}")),
+                summary.contains(&format!(" · Run: deep ●●●●{note}")),
                 shown,
                 "{rule_level}"
             );
             assert_eq!(
-                detail.contains(&format!("<strong>deep</strong>{note}")),
+                detail.contains(&format!("<strong>deep ●●●●</strong>{note}")),
                 shown,
                 "{rule_level}"
             );
             assert_eq!(
                 body.lines()
-                    .any(|line| line == "Run: deep (repo rule: `db/migrations/**`)"),
+                    .any(|line| line == "- 🏁 **Run**: deep ●●●● (repo rule: `db/migrations/**`)"),
                 shown,
                 "{rule_level}"
             );
             assert_eq!(
-                body.lines().any(|line| line == "Run: deep"),
+                body.lines().any(|line| line == "- 🏁 **Run**: deep ●●●●"),
                 !shown,
                 "{rule_level}"
             );
