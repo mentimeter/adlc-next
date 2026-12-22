@@ -152,6 +152,11 @@ pub const MCP_PARAMS: &str = "params";
 /// answers"). The core checks the base limit, the owner's opt-in and the leader link.
 pub const MCP_LEADER_ANSWER: &str = crate::leader_answer::OP;
 
+/// The action of the `adlc_next` MCP tool that asks the owner to let this leader chat answer
+/// for a child run. The core returns a native question prompt; only the owner's choice in it,
+/// which the `PostToolUse` hook reads, turns leader answers on (contract §12, "Leader answers").
+pub const MCP_LEADER_OPT_IN: &str = crate::leader_answer::OPT_IN_OP;
+
 /// The only fields of an [`MCP_LEADER_ANSWER`] call.
 pub const MCP_LEADER_FIELDS: &[&str] = &["session", "action", "run", "reason", MCP_PARAMS];
 
@@ -372,12 +377,17 @@ fn mcp_approve_field_denial(verb: &str, key: &str) -> (String, String) {
 }
 
 /// The actions of the `adlc_next` MCP tool: the agent verbs, [`MCP_APPROVE`],
-/// [`MCP_CHAT_STOP`] and [`MCP_LEADER_ANSWER`].
+/// [`MCP_CHAT_STOP`], [`MCP_LEADER_ANSWER`] and [`MCP_LEADER_OPT_IN`].
 pub fn mcp_actions() -> Vec<&'static str> {
     AGENT_VERBS
         .iter()
         .copied()
-        .chain([MCP_APPROVE, MCP_CHAT_STOP, MCP_LEADER_ANSWER])
+        .chain([
+            MCP_APPROVE,
+            MCP_CHAT_STOP,
+            MCP_LEADER_ANSWER,
+            MCP_LEADER_OPT_IN,
+        ])
         .collect()
 }
 

@@ -3707,3 +3707,34 @@ mod page_tests {
         }
     }
 }
+
+/// The pending confirmation that `session` requested last, if any.
+pub(crate) fn pending_of(repo: &Repo, session: &str) -> Option<Value> {
+    let dir = folder(repo).ok()?;
+    let path = dir.join(name(session));
+    regular_file(&path).ok()??;
+    read_pending(&path).ok().map(|(pending, _)| pending)
+}
+
+/// Confirms `pending` of `session` with the option `label` that the owner picked in the
+/// harness's native question prompt. Only a harness hook calls this, with the answer from the
+/// tool's result. A one-use forward proof is drawn and spent in this call, so no other route
+/// can reuse it.
+pub(crate) fn native_confirm(
+    repo: &Repo,
+    session: &str,
+    pending: &Value,
+    label: &str,
+) -> Result<Value, Refusal> {
+    let (nonce, hash) = crate::forward::create().map_err(io_error)?;
+    issue_forward(
+        repo,
+        session,
+        &json!({"confirmPage": pending["page"], "confirmPrompt": {"args": pending["question"]}}),
+        &hash,
+    )?;
+    prompt_result(
+        repo,
+        &json!({"tool": "question", "session": session, "input": pending["question"], "answers": [[label]], "nonces": [nonce]}),
+    )
+}

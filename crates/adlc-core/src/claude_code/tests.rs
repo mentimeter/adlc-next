@@ -161,6 +161,29 @@ fn a_subagent_call_is_a_child_of_the_session() {
     assert_eq!(sent[0]["session"], "s-1:a-1");
     assert_eq!(sent[0]["parentSession"], "s-1");
     assert_eq!(sent[0]["tool"], "edit");
+    // The leader link from the session's environment goes only on a top-level session's call.
+    // (agent id, ADLC_NEXT_LEADER_SESSION, reported leaderSession)
+    for (agent, leader, expected) in [
+        (None, Some("lead-1"), Some("lead-1")),
+        (None, Some(" lead-1 "), Some("lead-1")),
+        (None, Some(""), None),
+        (None, None, None),
+        (Some("a-1"), Some("lead-1"), None),
+    ] {
+        let mut input =
+            json!({"session_id":"s-1","tool_name":"Read","tool_input":{"file_path":"x"}});
+        if let Some(agent) = agent {
+            input["agent_id"] = json!(agent);
+        }
+        let (_, sent) = run("pre-tool-use", input, json!({"ok":true,"decision":"allow"}));
+        let mut request = sent[0].clone();
+        crate::claude_code::leader_link(&mut request, leader);
+        assert_eq!(
+            request.get("leaderSession").and_then(Value::as_str),
+            expected,
+            "{agent:?} {leader:?}"
+        );
+    }
 }
 
 #[test]
