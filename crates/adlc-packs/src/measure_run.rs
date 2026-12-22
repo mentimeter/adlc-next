@@ -9,7 +9,7 @@ use crate::{
     PackError,
     base_proof::{BaseExport, Temp, resolve_commit},
     changes, command,
-    external::{ADDED_TARGET, FILES_TARGET},
+    external::{ADDED_TARGET, FILES_TARGET, TargetEntry},
     external::{Files, Measure},
     measure_verdict::{self, Trial, Verdict},
 };
@@ -196,6 +196,40 @@ fn matches_any(patterns: &[String], path: &str) -> bool {
     patterns.iter().any(|pattern| glob::matches(pattern, path))
 }
 
+/// The targets that one entry gives for the change: its `run` list, with `{files}` and `{added}`
+/// expanded. Empty when no changed path matches the entry.
+fn entry_targets(entry: &TargetEntry, changed: &Changes) -> BTreeSet<String> {
+    let mut targets = BTreeSet::new();
+    if !changed
+        .paths
+        .iter()
+        .any(|path| matches_any(&entry.paths, path))
+    {
+        return targets;
+    }
+    for run in &entry.run {
+        if run == FILES_TARGET {
+            targets.extend(
+                changed
+                    .alive()
+                    .filter(|path| matches_any(&entry.paths, path))
+                    .cloned(),
+            );
+        } else if run == ADDED_TARGET {
+            targets.extend(
+                changed
+                    .added
+                    .iter()
+                    .filter(|path| matches_any(&entry.paths, path))
+                    .cloned(),
+            );
+        } else {
+            targets.insert(run.clone());
+        }
+    }
+    targets
+}
+
 /// The targets of a run: the `run` list of every entry that a changed path matches, and the
 /// `added` targets, sorted and without repeats. The run entry `{files}` stands for the changed
 /// paths that the entry matches and that the change does not delete, and `{added}` for those that
@@ -203,35 +237,64 @@ fn matches_any(patterns: &[String], path: &str) -> bool {
 pub fn targets_of(measure: &Measure, changed: &Changes, added: &BTreeSet<String>) -> Vec<String> {
     let mut targets: BTreeSet<String> = added.clone();
     for entry in &measure.targets {
-        if !changed
-            .paths
-            .iter()
-            .any(|path| matches_any(&entry.paths, path))
-        {
-            continue;
-        }
-        for run in &entry.run {
-            if run == FILES_TARGET {
-                targets.extend(
-                    changed
-                        .alive()
-                        .filter(|path| matches_any(&entry.paths, path))
-                        .cloned(),
-                );
-            } else if run == ADDED_TARGET {
-                targets.extend(
-                    changed
-                        .added
-                        .iter()
-                        .filter(|path| matches_any(&entry.paths, path))
-                        .cloned(),
-                );
-            } else {
-                targets.insert(run.clone());
-            }
-        }
+        targets.extend(entry_targets(entry, changed));
     }
     targets.into_iter().collect()
+}
+
+/// The targets that one `judge` entry may have judged (contract §11.2, "A judgment per target").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Judged {
+    /// The index of the entry in `measure.targets`.
+    pub entry: usize,
+    /// The changed paths, sorted.
+    pub targets: Vec<String>,
+}
+
+/// The candidates of each `judge` entry that has any. A target is a candidate of an entry only
+/// when it is a changed path that the entry's `{files}` or `{added}` gives, and nothing else
+/// selects it: not an entry without `judge`, not a literal `run` target, not a record, and not
+/// an earlier `judge` entry. Everything else is kept without a judgment.
+pub fn judged_candidates(
+    measure: &Measure,
+    changed: &Changes,
+    added: &BTreeSet<String>,
+    extra: &BTreeSet<String>,
+) -> Vec<Judged> {
+    let mut fixed: BTreeSet<String> = added.union(extra).cloned().collect();
+    for entry in measure.targets.iter().filter(|entry| entry.judge.is_none()) {
+        fixed.extend(entry_targets(entry, changed));
+    }
+    // The literal targets of every `judge` entry, also a later one, are fixed before any
+    // judgment is chosen: a judgment never drops a path that another entry names literally.
+    for entry in measure.targets.iter().filter(|entry| entry.judge.is_some()) {
+        fixed.extend(
+            entry
+                .run
+                .iter()
+                .filter(|run| *run != FILES_TARGET && *run != ADDED_TARGET)
+                .cloned(),
+        );
+    }
+    let mut taken = BTreeSet::new();
+    let mut out = Vec::new();
+    for (index, entry) in measure.targets.iter().enumerate() {
+        if entry.judge.is_none() {
+            continue;
+        }
+        let candidates: Vec<String> = entry_targets(entry, changed)
+            .into_iter()
+            .filter(|target| !fixed.contains(target) && !taken.contains(target))
+            .collect();
+        taken.extend(candidates.iter().cloned());
+        if !candidates.is_empty() {
+            out.push(Judged {
+                entry: index,
+                targets: candidates,
+            });
+        }
+    }
+    out
 }
 
 /// The targets that a measurement gets: [`targets_of`] and the `extra` targets that records add,
@@ -312,11 +375,20 @@ pub fn measure(
     files: Option<&Files>,
     added: &BTreeSet<String>,
 ) -> Result<Ran, PackError> {
-    measure_with(top, base, measure, files, added, &BTreeSet::new())
+    measure_with(
+        top,
+        base,
+        measure,
+        files,
+        added,
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+    )
 }
 
 /// [`measure`] with `extra` targets that the command also gets, as if a changed file had named
-/// them. They are not added targets.
+/// them. They are not added targets. The `dropped` targets, which a judgment left out, are not
+/// measured.
 pub fn measure_with(
     top: &Path,
     base: &str,
@@ -324,11 +396,13 @@ pub fn measure_with(
     files: Option<&Files>,
     added: &BTreeSet<String>,
     extra: &BTreeSet<String>,
+    dropped: &BTreeSet<String>,
 ) -> Result<Ran, PackError> {
     let base = resolve_commit(top, base)?;
     let head = resolve_commit(top, "HEAD")?;
     let changed = changes_between(top, &base, &head)?;
-    let targets = run_targets(measure, &changed, added, extra);
+    let mut targets = run_targets(measure, &changed, added, extra);
+    targets.retain(|target| !dropped.contains(target));
     if targets.is_empty() {
         return Ok(Ran::NothingToMeasure);
     }

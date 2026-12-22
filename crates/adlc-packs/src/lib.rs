@@ -12,6 +12,8 @@ pub mod failed_tests;
 pub mod learned_lint;
 pub mod manifest;
 pub mod measure_check;
+pub mod measure_findings;
+pub mod measure_judgment;
 pub mod measure_run;
 pub mod measure_verdict;
 mod module_paths;

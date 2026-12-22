@@ -2075,6 +2075,7 @@ pub const SPECS: &[Spec] = &[
                     "no-statement",
                     "not-passed",
                     "older-tree",
+                    "stale-pack",
                     "unreadable",
                     "integrity",
                 ]),
@@ -4295,6 +4296,37 @@ pub const SPECS: &[Spec] = &[
         check: check_measure_verdict_vector,
     },
     Spec {
+        file: "packs/measure-judgment.jsonl",
+        id_prefix: "measure-judgment.",
+        fields: &[
+            // `decide`: apply a reply to candidates. `holds`: whether a stored judgment still
+            // answers. `candidates`: which targets of an entry may be judged.
+            req("kind", Ty::NonEmptyStr),
+            opt("candidates", Ty::StrList),
+            opt("reply", Ty::Str),
+            // `holds`: the stored judgment, `{status, candidates, dropped: [{target, blob}],
+            // base, criterion}`, and the run base and the criterion text of now.
+            opt("stored", Ty::Obj),
+            opt("base", Ty::NonEmptyStr),
+            opt("criterion", Ty::NonEmptyStr),
+            opt("blobs", Ty::Obj),
+            // `candidates`: the `measure.targets` entries, and the change.
+            opt("entries", Ty::List),
+            opt("changed", Ty::StrList),
+            opt("deleted", Ty::StrList),
+            opt("addedFiles", Ty::StrList),
+            opt("added", Ty::StrList),
+            opt("extra", Ty::StrList),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            if !matches!(v["kind"].as_str(), Some("decide" | "holds" | "candidates")) {
+                return Err("kind is `decide`, `holds` or `candidates`".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "packs/measure-check.jsonl",
         id_prefix: "measure-check.",
         fields: &[
@@ -4311,6 +4343,10 @@ pub const SPECS: &[Spec] = &[
             // The targets of `create` records, and of `reuse` and `update` records.
             opt("added", Ty::StrList),
             opt("extra", Ty::StrList),
+            // The stored replies of the judgments, by entry index, as text.
+            opt("replies", Ty::Obj),
+            // The Git object id of each path at the record's tree.
+            opt("blobs", Ty::Obj),
             // The record `adlc.measure/1`: only `targets` and `verdict` are read.
             req("record", Ty::Obj),
             // The result files by `<side>-<trial>`: a list of observations.

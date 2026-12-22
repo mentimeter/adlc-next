@@ -24438,14 +24438,18 @@ globs, a trust root, adlc-next data, a living spec, a list in the pull request's
 #### Practices at the gate
 
 The gate reads the external packs from the pull request's base commit, with the same trusted git reads as a run
-(§11.2, "External rule packs"). A pack that it cannot read gives no practice, and the files of its practices stay code.
-The gate runs no command and calls no model. An exempt pull request and a bot account's pull request skip this check, as they
+(§11.2, "External rule packs"). A pack that is refused gives no practice, and the files of its practices stay code.
+A refused pack gives a notice in the status comment when its config entry is not `required`. It gives a finding when
+the entry is `required`, because the gate cannot tell which of its practices apply. A finding also follows when the gate
+cannot read the base or cannot use the base's `packs` config. The gate runs no command and calls no model. An exempt pull request and a bot account's pull request skip this check, as they
 skip the chain checks.
 
-**Which practices apply.** A practice **applies to a pull request** when the last certificate records its signal
+**Which practices apply.** A practice **applies to a pull request** when the statement that closes the chain records its signal
 `repository/<pack id>/<practice id>`, or when the pull request's diff matches `when.paths` or `when.changedLines` of
 the base pack. The gate does not repeat `when.signals` or `when.judge`: a run that they raised has the signal in its
-certificate.
+closing statement. The closing statement is the last `certificate`. A chain with no certificate is closed by
+`minimal`, and the gate uses that statement: the diff rules still apply to it, so a pull request with no certificate does
+not skip the check.
 
 **Proof files.** A path that a `files.paths` or `files.registries` glob of the base pack matches is a verification file
 for the gate's own signals too (§5, "Paths that change no behavior"). The gate reads these globs only from the base.
@@ -24458,6 +24462,7 @@ sorts what it finds into these cases:
 |---|---|
 | The chain has no such statement | not covered |
 | The statement does not pass, and it holds up (below) | not covered |
+| The statement passes, and its record names another pack digest than the base pack has | not covered: it was made with another version of the pack |
 | The statement passes, and its tree is not the tree of the last certificate, and the two trees differ in a path outside the run's own folder `.adlc/changes/<run>/` | not covered: it is of an older tree |
 | The record or a result file is missing from the evidence ref, or is larger than its limit | not covered: unreadable |
 | A blob does not match the digest in the statement, or the statement does not hold up (below) | integrity problem |
@@ -24473,11 +24478,19 @@ from the pull request's pack:
 
 - The record has the schema `adlc.measure/1`, names the practice, and names the statement's tree.
 - The targets of the record are the targets that `measure.targets` of the base pack and the records of the plan give for
-  the change between the record's base and its tree. The core and the gate take them from the same function.
+  the change between the record's base and its tree, less the targets that the record drops. The core and the gate take
+  them from the same function.
+- Each target that the record drops (`dropped`, §11.2, "A judgment per target") is a candidate of a `judge` entry of the
+  base pack, has a reason, and has a `blob` that is the file's blob at the record's tree. The statement's
+  `measure-judge-reply-<entry>` evidence matches its digest, and the rules of the reply give exactly the dropped targets
+  of that entry, each with the reason that the record gives. The gate calls no model: it only applies those rules to
+  the stored reply.
 - The records that the measurement used are the records of the plan (see "Plan records" below). The statement's
   `practice-records/<pack id>/<practice id>` entry and the record's `recordsDigest` are the SHA-256 of their canonical
   rendering.
-- Each result file that the record names is in the statement with the same digest, and the evidence ref holds it.
+- Each result file that the record names is in the statement with the same digest, and the evidence ref holds it. Its
+  trial number is from 1 to `trials.first` plus `trials.onFail` of the base pack, and the record names each side of a
+  trial once. The gate checks the numbers before it reads any file.
 - The verdict that the result files give, with the rules of the base pack, is the verdict of the record (§11.2,
   "Measurement results and verdict"). The gate computes it with the same function as the core.
 
@@ -24486,7 +24499,9 @@ section of a practice of the base pack that has a `plan` section, the gate rende
 rendering must be the section of `spec.md` at that commit, as the approval covered it (§4, "Practice sections"). The
 certified commit is the commit of the last certificate when the clone has it and the head holds it. Else it is the head.
 A file that cannot be read, a practice that the base pack lacks, a missing section, missing records and a rendering
-that differs are all integrity problems.
+that differs are all integrity problems. A practice that applies and has a `plan` section needs its records, its
+section and a passing `plan-approval` statement, whether or not it has a `measure` section. The chain checks compare
+that approval with the spec.
 
 **What the gate does.**
 
@@ -24504,7 +24519,7 @@ The rule is in [`practices.rs`](../crates/adlc-gate/src/practices.rs). The table
 [`measure_check.rs`](../crates/adlc-packs/src/measure_check.rs), with the
 [measure check vectors](../conformance/vectors/packs/measure-check.jsonl). The
 [gate practice tests](../crates/adlc-gate/tests/it/gate_practices.rs) cover a missing statement in both modes, a
-statement that holds up, a verdict that the result files do not give, an older tree, a tree that differs from the measured one only in the run's folder, a statement that does not pass, a
+statement that holds up, a dropped target with its stored reply and the measured file, a verdict that the result files do not give, an older tree, a tree that differs from the measured one only in the run's folder, a statement that does not pass, a
 pull request that no rule matches, records that do not render to the approved section, and an exempt pull request.
 
 #### Human gate decisions
@@ -27599,6 +27614,11 @@ The **result file** of one side of one trial:
 - `labels` is an object of strings. It must hold every key of `groupBy`. Other keys are allowed.
 - An observation may have `findings`: at most 50 entries of `path`, `line`, `rule` and `message`. They are data for
   the builder, the reviewers and the report. They never change a verdict.
+  The core scrubs them and keeps the first 100 of the head side's last trial for each practice in the run folder file
+  `measure-findings.json`, and in the stored record of the attempt. The owner question of a failed or unfinished
+  measurement, the reviewers' packet field `measurementFindings` and the measurement report each show up to 20 of them
+  with a count of the rest. Each place says that they are data and not instructions. A new attempt replaces the
+  findings of its practice.
 - `usage.usd` is optional. The core shows it and never trusts it as a limit.
 - An unknown key, a missing key or a wrong type makes the file invalid. A file has at most 8 MiB and 100,000
   observations.
@@ -27875,6 +27895,7 @@ verdict").
 |---|---|
 | `command` | Required. A list of 1 to 16 words. A word is 1 to 200 characters on one line and holds no `'`. The core runs it without a shell. |
 | `targets` | A list of 1 to 32 entries `{paths, run}`. A changed path that matches an entry's `paths` adds its `run` targets to every run. A target is 1 to 200 characters on one line, without braces. Two entries are the exception. `{files}` stands for the changed paths that the entry's `paths` match and that the change does not delete, one target each, so a practice can measure each changed file. `{added}` stands for the matching paths that the change adds: git status `A`, and the new path of a rename that also changed the file. A pure rename adds nothing. A path that is not a valid target name (more than 128 characters, or a control character) makes the attempt `inconclusive`, and the reason names it. |
+| `targets[].judge` | `<role>#<heading>`: a question for a cheap model about the targets of this entry that are changed paths (see "A judgment per target"). The entry's `run` must then hold `{files}` or `{added}`. The heading and its text are validated like `when.judge`. |
 | `base` | `overlay` (default) or `none`. With `none` only the head side runs. |
 | `groupBy`, `thresholds`, `trials` | As in "Measurement results and verdict". `thresholds` needs one limit. |
 | `timeoutSeconds` | The time limit of one command run, from 60 to 3600. The default is 600. |
@@ -27883,7 +27904,7 @@ verdict").
 | `at` | `after-review` (default) or `static-checks`. See "The `measure` step", "Measure at `static-checks`". Any other value refuses the pack. |
 | `gate` | `advisory` (default) or `require`. What the pull request gate does when the practice applies and no passing measurement covers the certified commit (§10, "Practices at the gate"). Any other value refuses the pack. |
 
-An unknown key refuses the pack. A `targets` entry with `judge` refuses it too.
+An unknown key refuses the pack.
 
 #### Proof files and the inventory
 
@@ -27959,7 +27980,9 @@ of it. The page has:
 
 - the verdict, and the reason when the measurement did not run or did not finish;
 - one row for each group, added target and check of the record: the base counts, the head counts, the difference in
-  points, and the result with its limit. A group that the record marks `tooSmall` reads `reported, not decided`;
+  points, and the result with its limit. A side shows `passed/decided`, and its skipped and errored checks as counts of
+  their own, such as `7/8 (2 skipped, 1 errored)`, because they are not decided. A group that the record marks
+  `tooSmall` reads `reported, not decided`;
 - the trials, the targets, the cost that the command reported (shown, never a limit) and a link to the plan of the run.
 
 The core publishes the page as the pull request artifact `report.artifact` (§6, "`pull-request`: artifacts"), at every
@@ -27968,8 +27991,17 @@ practice publishes nothing.
 
 When the host refuses the artifact, the core writes the section `## <report.heading>` into the footer block of the
 description, before the ADLC block. It holds the verdict line and the same table, cut at 40 rows. The page stays in the
-run folder. A later publish that the host accepts removes the section. The core escapes every value that a command
-wrote, so a cell holds no markup and no Markdown link.
+run folder. A later publish that the host accepts removes the section. The core shows every value that a command wrote
+in the description as a Markdown code span, so a cell holds no emphasis, no link, no automatic link, no `@` mention
+and no issue reference. The page escapes the same values as HTML.
+
+All the sections of the measurement reports and the lists of dropped targets share one budget of 16 KiB in the
+description, so that they never push it past the limit of the host. When they do not fit, the tables of all of them
+lose rows together, and each cut table says how many rows it lost. A text that still does not fit ends with a line that
+says so. The page and the run folder hold the full report.
+
+A report-only practice (see "Report-only practices") that names no `report` still gets one verdict line in the
+description, with its practice, its verdict and its trials and targets.
 
 The tests are in
 [measure_report.rs](../crates/adlc-core/src/pull_request_step/measure_report.rs) and
@@ -28006,16 +28038,6 @@ For one practice the core does this:
    | `ADLC_MEASURE_TARGETS` | A file with one target per line |
    | `ADLC_MEASURE_OUT` | The path of the result file to write |
 
-5. Exit code `0` means that the measurement completed, also when observations failed. Any other exit, a timeout, a
-   missing or invalid result file, a changed tracked file on either side, or a `HEAD` of the checkout that differs from the
-   commit that the core captured before the command ran, gives `inconclusive`. A command that commits leaves a clean
-   tree and a new `HEAD`, so the core checks both after each run.
-6. It applies the verdict of "Measurement results and verdict", with the extra trials after a `fail`.
-7. It stores each result file and one record on the evidence ref, and signs one `measure` statement for the attempt.
-   The statement's evidence holds the record `measure/<pack id>/<practice id>` first, then `measure-result-<side>-<trial>`
-   for each result file. The record has the schema `adlc.measure/1`. It names the base and head commits, the tree, the
-   pack id, practice id and pack digest, the targets, the proof files that the base side got, the verdict and the lines
-   that gave it, with the base and head counts, and the digest of every result file.
    The command gets all of the core's own environment, with these four variables added and with `GIT_DIR`,
    `GIT_WORK_TREE` and `GIT_INDEX_FILE` removed. The core filters nothing else, except that `PATH` is the login shell's `PATH` when only that one finds the program (§4,
    "Programs of checks"). So a variable that the core got, such as
@@ -28024,7 +28046,9 @@ For one practice the core does this:
    folder. A result file has at most 8 MiB. A larger file is not valid, and the verdict is `inconclusive`.
 
 5. Exit code `0` means that the measurement completed, also when observations failed. Any other exit, a timeout, a
-   missing or invalid result file, or a changed tracked file on either side gives `inconclusive`.
+   missing or invalid result file, a changed tracked file on either side, or a `HEAD` of the checkout that differs from the
+   commit that the core captured before the command ran, gives `inconclusive`. A command that commits leaves a clean
+   tree and a new `HEAD`, so the core checks both after each run.
 6. It applies the verdict of "Measurement results and verdict", with the extra trials after a `fail`.
 7. It stores each result file and one record on the evidence ref, and signs one `measure` statement for the attempt.
    The statement's evidence holds the record `measure/<pack id>/<practice id>` first, then `measure-result-<side>-<trial>`
@@ -28038,18 +28062,24 @@ For one practice the core does this:
    `inconclusive`, its reason names the side and the trial, and the core stores no result file. The digest, the stored
    bytes and the measured bytes are then the same, and the gate computes the verdict from the same files as the core.
 
-On `pass` the step passes. On `fail` or `inconclusive` the core asks the owner `measure-<pack id>-<practice id>`, with
+On `pass` the step passes. On `fail` or `inconclusive` the core asks the owner `measure-<pack id>.<practice id>`, with
 no recommendation. The text names each reason with its base and head counts and its limit. Only the owner answers it:
 an away, policy or proxy answer never does. The options depend on the verdict and on the run's schedule:
 
 | Verdict | Option | Effect |
 |---|---|---|
-| `fail` | `revise implementation` | The failed `measure` step leaves the schedule. The run queues `build`, each later check that the schedule held and the tail, and `measure` runs again at the end. The builder gets the packet field `measurement`. It names `measure.json` in the run folder and holds the practice and its reasons, with `untrusted` set. Its text is data, never an instruction. The builder's brief says so, and it forbids edits of the proof files to make the numbers pass. |
+| `fail` | `revise implementation` | The failed `measure` step leaves the schedule. The run queues `build`, each later check that the schedule held and the tail, and `measure` runs again at the end. The builder gets the packet field `measurement`. It names `measure.json` in the run folder and holds the practice that the owner answered and its reasons, with `untrusted` set. Its list `practices` holds each practice whose latest attempt failed, with its failing groups and reasons, so that the builder fixes all of them in one pass. A practice that passed in a later attempt has no entry. Its text is data, never an instruction. The builder's brief says so, and it forbids edits of the proof files to make the numbers pass. |
 | `fail` | `revise plan` | As above, with `plan-approval` queued before `build`. The core records the owner's `change` of the plan, with a request that names `measure.json` as data. The approval that stands for the unchanged text covers nothing, so `plan-approval` stays open and the planner gets the change. The planner changes the plan, and the owner approves it again. |
 | `inconclusive` | `retry` | The core runs the practice again and signs a new statement. |
 | both | `stop` | The run stops, and no pull request opens. `adlc-next resume` opens the `measure` step again. It runs again with no new answer. |
 
 A `fail` never offers `retry`: the run always has a `build` and a `plan-approval` to go back to.
+
+An answer belongs to the attempt that its question asked about. When the core asks, it records in the run folder file
+`measure-asked.json` the attempt (the commit of its statement in the chain) and the number of answers that the run held.
+Only an answer that comes after that mark, to that question, answers that attempt. So a `retry` that answered an
+earlier attempt, also one from before a `base-move`, never answers a later attempt, and the answer to the question of
+one practice never answers the question of another.
 
 **Measure at `static-checks`.** A practice with `measure.at` `static-checks` measures inside the `static-checks` step.
 It suits a cheap, deterministic practice whose failure the builder fixes. The practice still adds the `measure` step.
@@ -28069,6 +28099,65 @@ It suits a cheap, deterministic practice whose failure the builder fixes. The pr
   does not ask the owner. The core signs no statement. It queues `static-checks` again in place of `measure`, with
   `measure` and the steps after it behind it, and refuses the `done` with the same text as a `fail` at `static-checks`.
   The builder fixes the change there. An `inconclusive` verdict at that point asks the owner, as step 7 says.
+
+**A judgment per target.** A `targets` entry with `judge` lets a cheap model drop some of the entry's targets. This is the
+one place where a judgment narrows what a rule selected. Everywhere else a judgment only adds (§5). It suits a practice
+that asks "does this new file need a story?". It stays inside `measure.targets[].judge`: a judgment never drops a signal,
+a step, a plan record, a threshold or a gate rule.
+
+- **The rule comes first.** The entry's `paths` decide where the practice can apply. A team that wants no judgment
+  leaves out `judge`.
+- **What it covers.** The candidates of an entry are the changed paths that its `{files}` or `{added}` run entry gives.
+  A literal `run` target is never a candidate, and the core takes the literal targets of every entry first, also those
+  of a later entry with `judge`. A path that another entry without `judge`, or a plan record, also gives
+  is not a candidate: the core keeps it. An earlier entry with `judge` owns a path that two such entries give. An entry
+  with more than 200 candidates is not judged, and the core keeps every one.
+- **When it runs.** When a measurement of the practice has candidates and no recorded judgment holds for them. A
+  measurement at `static-checks` and the `measure` step both use it. The core also asks as soon as `build` passes, for
+  each practice that the run raised with a `judge` entry, so that the reviewers see the drops. The measurement settles
+  the judgment again when the tree has changed. The judgment runs once for each entry and each set
+  of candidates, with every candidate in one packet. It runs again when the set of candidates changes. It also runs
+  again when the content of a dropped target changes: the record keeps the Git blob id of each dropped file, and a
+  changed file is judged anew. A recorded judgment holds only for the run base and the criterion text that it was asked
+  with: a base move or a new criterion text asks again, and so does a stored packet that no longer has its digest. A
+  change to a kept file asks nothing. The core keeps each judgment in the run folder, in
+  `measure-judgment.json`.
+- **The route.** The judge goes through the harness (§5, "The judge through the harness"), with the `judge` role, which
+  is a cheap model by default. The packet holds the question, which is the pack prose under the entry's `judge`
+  heading, and the candidates, each with its path, whether it is added or changed, and its diff. The diff of one
+  candidate is cut at 6 KiB. The text is scrubbed, and all of it is data. The packet holds the schema of the reply.
+  The core refuses `judge-dispatch` and the agent repeats `done` with `judgeReplies`, as for the signal judge. Each
+  packet gets one try. Without `judgeDispatch` there is no judgment.
+- **The reply.** One JSON object of at most 64 KiB with only `targets`. Each item has only `target`, `verdict`
+  (`keep`, `drop` or `unsure`) and `reason` (one line of at most 300 characters). A target drops only when the reply is
+  valid, the target has exactly one item, the verdict is `drop` and the reason is not empty. Every other case keeps the
+  target: `keep`, `unsure`, no item, more than one item, a `drop` without a reason, an item for a target that is not a
+  candidate, an invalid or missing reply, a spent try, and no judge. A reply with an unknown key or an invalid item
+  drops nothing. So doubt always measures the target.
+- **What is recorded.** The `measure` record has `dropped`: one item for each dropped target, with `target`, `entry`
+  (the index of the `targets` entry), `reason` and `blob` (the Git blob id of the file at the measured tree). Its
+  `targets` list holds the kept targets only. Its `judgments` list has one item for each judged entry: `entry`,
+  `candidates` (their number), `packet` (the digest of the packet) and, when a reply came, `reply` (the evidence name
+  `measure-judge-reply-<entry>`). The statement stores the reply as that evidence. It stores the digest of the packet,
+  and not the packet, because the packet holds diffs.
+- **Who sees a drop.** The packet of each review round has `droppedTargets`: each dropped target with the judge's
+  reason, as data. The pull request description has a list that the core writes, with each dropped target and its
+  reason, and it shows when any target was dropped. When a judgment dropped more than half of an entry's candidates, the
+  report and the description also say so in one line.
+- **What the gate checks.** The gate takes the candidates from the base pack and the diff, as it takes the other
+  targets. It accepts the record only when `targets` and `dropped` together are exactly the targets that the base pack
+  and the records give and no target is in both, and each dropped target is a candidate of a `judge` entry with a
+  non-empty reason and a `blob` that is the file's blob at the record's tree. It also applies the rules of the reply
+  to the stored reply of each entry with a drop. The reply must give exactly the dropped targets of that entry (§10,
+  "Practices at the gate"). So a judgment can drop nothing that a rule did not select, and a record that drops without
+  evidence does not match.
+- **`measure.gate: require`.** A required practice behaves the same. A drop has no cap.
+- **When nothing is left.** When the judgment drops every target, the verdict is `pass` with the reason
+  `nothing to measure`, and the record lists the dropped targets.
+- **`measure try`.** The verb passes no judgment and measures every target.
+
+The rules of the reply and of a held judgment are in [`measure_judgment.rs`](../crates/adlc-packs/src/measure_judgment.rs),
+with the [judgment vectors](../conformance/vectors/packs/measure-judgment.jsonl).
 
 **Report-only practices.** A practice with `measure.mode` `report` runs, stores its evidence and signs its statement as
 an `enforce` practice does. The statement's result is the verdict's. The record has `mode` `report`. Then:

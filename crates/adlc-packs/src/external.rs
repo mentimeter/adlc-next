@@ -147,6 +147,18 @@ pub struct Files {
 pub struct TargetEntry {
     pub paths: Vec<String>,
     pub run: Vec<String>,
+    /// The question for a cheap model about the entry's changed-path targets (contract §11.2,
+    /// "A judgment per target").
+    pub judge: Option<TargetJudge>,
+}
+
+/// `measure.targets[].judge`: where the question is, and its text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetJudge {
+    /// `<role>#<heading slug>`.
+    pub anchor: String,
+    /// The prose under that heading. It is data.
+    pub text: String,
 }
 
 /// The run entry that expands to the changed paths that an entry matches and that still exist.
@@ -628,7 +640,11 @@ fn command_line(id: &str, key: &str, value: Option<&Value>) -> Result<String, St
     Ok(line.join(" "))
 }
 
-fn parse_measure(id: &str, value: &Value) -> Result<Measure, String> {
+fn parse_measure(
+    id: &str,
+    value: &Value,
+    prose: &BTreeMap<String, (String, String)>,
+) -> Result<Measure, String> {
     let object = value
         .as_object()
         .ok_or_else(|| format!("Practice `{id}` measure must be an object."))?;
@@ -685,12 +701,9 @@ fn parse_measure(id: &str, value: &Value) -> Result<Measure, String> {
             let entry = entry.as_object().ok_or_else(|| {
                 format!("Practice `{id}` measure.targets entries must be objects.")
             })?;
-            if entry.contains_key("judge") {
-                return Err(later(id, "measure.targets[].judge"));
-            }
             only_keys(
                 entry,
-                &["paths", "run"],
+                &["paths", "run", "judge"],
                 &format!("practices[{id}].measure.targets[]."),
             )?;
             let paths = glob_list(
@@ -726,7 +739,41 @@ fn parse_measure(id: &str, value: &Value) -> Result<Measure, String> {
                         "Practice `{id}` measure.targets `run` must be a list of 1 to {MAX_MEASURE_ENTRIES} targets, each 1 to 200 characters on one line, without braces. The exceptions are the whole words `{{files}}` and `{{added}}`."
                     )
                 })?;
-            targets.push(TargetEntry { paths, run });
+            let judge = match entry.get("judge") {
+                None => None,
+                Some(value) => {
+                    if !run
+                        .iter()
+                        .any(|item| item == FILES_TARGET || item == ADDED_TARGET)
+                    {
+                        return Err(format!(
+                            "Practice `{id}` measure.targets[].judge needs `{FILES_TARGET}` or `{ADDED_TARGET}` in `run`: only a changed path can be judged."
+                        ));
+                    }
+                    let anchor = value.as_str().unwrap_or_default();
+                    let section = anchor.split_once('#').and_then(|(role, heading)| {
+                        prose
+                            .get(role)
+                            .and_then(|(_, text)| heading_section(text, heading))
+                    });
+                    let Some(section) = section.filter(|text| !text.is_empty()) else {
+                        return Err(format!(
+                            "Practice `{id}` measure.targets[].judge must be `<role>#<heading>` and name a heading of that role's prose, with text under it."
+                        ));
+                    };
+                    if section.len() > MAX_JUDGE_BYTES {
+                        return Err(format!(
+                            "The prose under `{anchor}` holds {} bytes, more than the limit of {MAX_JUDGE_BYTES} bytes for a judge criterion. Shorten it.",
+                            section.len()
+                        ));
+                    }
+                    Some(TargetJudge {
+                        anchor: anchor.to_owned(),
+                        text: section,
+                    })
+                }
+            };
+            targets.push(TargetEntry { paths, run, judge });
         }
     }
     let timeout_seconds = match object.get("timeoutSeconds") {
@@ -981,7 +1028,7 @@ fn parse_practices(
             .transpose()?;
         let measure = fields
             .get("measure")
-            .map(|value| parse_measure(id, value))
+            .map(|value| parse_measure(id, value, prose))
             .transpose()?;
         let plan = fields
             .get("plan")

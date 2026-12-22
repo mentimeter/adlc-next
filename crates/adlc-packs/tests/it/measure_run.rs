@@ -28,6 +28,7 @@ fn measure(rules: Value, timeout_seconds: u64, paths: &[&str]) -> Measure {
         targets: vec![TargetEntry {
             paths: paths.iter().map(|path| (*path).to_owned()).collect(),
             run: vec!["area:a".into()],
+            judge: None,
         }],
         timeout_seconds,
         report: None,

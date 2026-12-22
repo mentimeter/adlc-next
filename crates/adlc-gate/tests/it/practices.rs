@@ -26,6 +26,7 @@ fn practice_gate_vectors_pass() {
             "no-statement" => Coverage::NoStatement,
             "not-passed" => Coverage::NotPassed,
             "older-tree" => Coverage::OlderTree,
+            "stale-pack" => Coverage::StalePack,
             "unreadable" => Coverage::Unreadable("synthetic".into()),
             _ => Coverage::Integrity("synthetic".into()),
         };

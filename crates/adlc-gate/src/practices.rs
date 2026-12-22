@@ -31,6 +31,8 @@ pub enum Coverage {
     NotPassed,
     /// The latest statement passes, and it is not of the certified tree.
     OlderTree,
+    /// The latest statement passes, and the base pack is not the pack that it measured with.
+    StalePack,
     /// The evidence ref, or something in it, cannot be read.
     Unreadable(String),
     /// The statement does not hold up against the base pack and the records.
@@ -65,6 +67,7 @@ pub fn judge(gate: Gate, applies: bool, coverage: &Coverage) -> Action {
 /// The practices of the base pack that have a `measure` section or a `plan` section.
 struct Declared<'a> {
     pack: &'a str,
+    digest: &'a str,
     practice: &'a Practice,
     signal: String,
 }
@@ -92,11 +95,38 @@ pub(crate) fn check(
     findings: &mut Vec<String>,
 ) -> Vec<String> {
     let top = view.path.as_path();
-    let Ok(Ok(choice)) = adlc_packs::base_packs::base_choice(top, &view.base) else {
-        // The proof globs and the records need a readable base pack. The other checks of the
-        // gate do not depend on it.
-        return Vec::new();
+    let mut notices = Vec::new();
+    let choice = match adlc_packs::base_packs::base_choice(top, &view.base) {
+        Ok(Ok(choice)) => choice,
+        Ok(Err(refused)) => {
+            findings.push(format!(
+                "The gate cannot use the packs of the base, so it cannot tell which practices apply: {} {}",
+                quoted(&refused.message, DETAIL),
+                refused.next
+            ));
+            return notices;
+        }
+        Err(why) => {
+            findings.push(format!(
+                "The gate cannot read the packs of the base, so it cannot tell which practices apply: {}. Fetch the base objects, then retry verify.",
+                quoted(&why, DETAIL)
+            ));
+            return notices;
+        }
     };
+    for external in &choice.external {
+        if let Loaded::Refused(reason) = &external.state {
+            if external.config.required {
+                findings.push(format!(
+                    "The required pack `{}` is refused at the base, so the gate cannot tell which of its practices apply: {} Fix the pack on the base branch.",
+                    external.config.id,
+                    quoted(reason, DETAIL)
+                ));
+            } else if let Some(notice) = external.notice() {
+                notices.push(quoted(&notice, 2 * DETAIL));
+            }
+        }
+    }
     let declared: Vec<Declared> = choice
         .external
         .iter()
@@ -107,25 +137,33 @@ pub(crate) fn check(
         .flat_map(|pack| {
             pack.practices.iter().map(|practice| Declared {
                 pack: &pack.id,
+                digest: &pack.digest,
                 practice,
                 signal: practice.signal_id(&pack.id),
             })
         })
         .collect();
     if declared.is_empty() {
-        return Vec::new();
+        return notices;
     }
-    let Some(certificate) = statements
+    // The statement that closes the chain: the certificate, or `minimal` for a run with no
+    // signal. A chain with neither is not closed, and the chain checks say so.
+    let Some(closing) = statements
         .iter()
         .rev()
         .find(|statement| statement.predicate.step == "certificate")
+        .or_else(|| {
+            statements
+                .iter()
+                .rev()
+                .find(|statement| statement.predicate.step == "minimal")
+        })
     else {
-        return Vec::new();
+        return notices;
     };
-    let Some(certified) = certificate.subject.first() else {
-        return Vec::new();
+    let Some(certified) = closing.subject.first() else {
+        return notices;
     };
-    let mut notices = Vec::new();
 
     // The commit whose run folder the gate reads: the certified commit when this clone has it
     // and the head holds it, else the head.
@@ -133,12 +171,11 @@ pub(crate) fn check(
         .ok()
         .filter(|commit| git::is_ancestor(top, commit, &view.head).unwrap_or(false))
         .unwrap_or_else(|| view.head.clone());
-    let records = records_check(top, &commit, folder, &declared, findings);
 
-    // A practice applies when the certificate records its signal, or when the diff matches
-    // its `when.paths` or `when.changedLines`.
+    // A practice applies when the closing statement records its signal, or when the diff
+    // matches its `when.paths` or `when.changedLines`.
     let rules = adlc_packs::practice_rules::rules_of(&choice.external, str::to_owned);
-    let mut applying: BTreeSet<String> = certificate
+    let mut applying: BTreeSet<String> = closing
         .predicate
         .signals
         .iter()
@@ -151,13 +188,26 @@ pub(crate) fn check(
             .into_iter()
             .map(|signal| signal.id),
     );
+    let records = records_check(top, &commit, folder, &declared, &applying, findings);
 
     let start = adlc_evidence::after_base_move(
         statements
             .iter()
             .map(|statement| statement.predicate.step.as_str()),
     );
+    // A practice with a `plan` section needs an approval that covers its records. The chain
+    // checks compare the approval with the spec, so here the approval must exist.
+    let approved = statements[start..].iter().any(|statement| {
+        statement.predicate.step == "plan-approval"
+            && statement.predicate.result == StepResult::Pass
+    });
     for item in &declared {
+        if item.practice.plan.is_some() && applying.contains(&item.signal) && !approved {
+            findings.push(format!(
+                "Practice `{}` applies to this pull request and has a `plan` section, and the chain has no passing `plan-approval` statement. Ask the owner to approve the plan with its records, then publish the chain.",
+                item.practice_id()
+            ));
+        }
         let Some(measure) = &item.practice.measure else {
             continue;
         };
@@ -228,6 +278,10 @@ pub(crate) fn check(
                         "its latest passing `measure` statement is of an older tree than the certified commit"
                             .to_owned()
                     }
+                    Coverage::StalePack => {
+                        "its latest passing `measure` statement was made with another version of the pack than the base has"
+                            .to_owned()
+                    }
                     Coverage::Unreadable(why) => {
                         format!("the measurement cannot be read from the evidence ref: {}", quoted(why, DETAIL))
                     }
@@ -294,6 +348,7 @@ fn records_check(
     commit: &str,
     folder: &str,
     declared: &[Declared],
+    applying: &BTreeSet<String>,
     findings: &mut Vec<String>,
 ) -> BTreeMap<String, Vec<Record>> {
     let mut good = BTreeMap::new();
@@ -317,7 +372,11 @@ fn records_check(
             .map(|section| section.body.clone())
     };
     let bytes = git::file(top, commit, &file).ok().flatten();
-    if bytes.is_none() && planned.iter().all(|item| section(item).is_none()) {
+    if bytes.is_none()
+        && planned
+            .iter()
+            .all(|item| section(item).is_none() && !applying.contains(&item.signal))
+    {
         return good;
     }
     let entries = match &bytes {
@@ -350,6 +409,9 @@ fn records_check(
             .as_ref()
             .map_or("", |plan| plan.heading.as_str());
         match (entry, section(item)) {
+            (None, None) if applying.contains(&item.signal) => findings.push(format!(
+                "Practice `{id}` applies to this pull request and has a `plan` section, and the run folder at the certified commit has neither records for it in `practices.json` nor the section `## {heading}` in `spec.md`. Plan the practice, get the owner's approval, then publish the chain."
+            )),
             (None, None) => {}
             (Some(_), None) => findings.push(format!(
                 "Practice `{id}` has records in `practices.json`, and `spec.md` at the certified commit has no section `## {heading}`. Restore the section the owner approved."
@@ -417,6 +479,7 @@ fn recheck(
         return Ok(());
     };
     let integrity = |why: String| Coverage::Integrity(why);
+    let most = measure.rules.trials.first + measure.rules.trials.on_fail;
     let bytes = blob(reader, top, run, statement, &record_name(item), MAX_RECORD)?;
     let record: Value =
         serde_json::from_slice(&bytes).map_err(|_| integrity("the record is not JSON".into()))?;
@@ -429,6 +492,11 @@ fn recheck(
         return Err(integrity(
             "the record is not of this practice and of the statement's tree".into(),
         ));
+    }
+    // A measurement made with another version of the pack proves nothing about this one. It is
+    // out of date, not wrong.
+    if record["packDigest"].as_str() != Some(item.digest) {
+        return Err(Coverage::StalePack);
     }
     // The records that the owner approved are the ones that the measurement used.
     let (added, extra) = match (&item.practice.plan, records) {
@@ -488,6 +556,16 @@ fn recheck(
                 "a result entry of the record is not valid".into(),
             ));
         };
+        if trial == 0 || trial as u64 > most {
+            return Err(integrity(format!(
+                "a result entry of the record names trial {trial}, and the base pack allows trials 1 to {most}"
+            )));
+        }
+        if results.contains_key(&(side.to_owned(), trial)) {
+            return Err(integrity(format!(
+                "the record names the result file of trial {trial}, side {side}, twice"
+            )));
+        }
         let name = format!("measure-result-{side}-{trial}");
         let listed = statement
             .predicate
@@ -503,6 +581,38 @@ fn recheck(
         let bytes = blob(reader, top, run, statement, &name, MAX_RESULT)?;
         results.insert((side.to_owned(), trial), bytes);
     }
+    // The stored reply of each judged entry that the record names, by the digest that the
+    // statement holds.
+    let mut replies = BTreeMap::new();
+    for item in record["judgments"].as_array().into_iter().flatten() {
+        let (Some(entry), Some(name)) = (
+            item["entry"].as_u64().and_then(|n| usize::try_from(n).ok()),
+            item["reply"].as_str(),
+        ) else {
+            continue;
+        };
+        if name != adlc_packs::measure_judgment::reply_name(entry) {
+            return Err(integrity(format!(
+                "a judgment of the record names the reply `{name}`, which is not the reply of entry {entry}"
+            )));
+        }
+        let bytes = blob(
+            reader,
+            top,
+            run,
+            statement,
+            name,
+            adlc_packs::measure_judgment::MAX_REPLY_BYTES,
+        )?;
+        let text = String::from_utf8(bytes)
+            .map_err(|_| integrity(format!("`{name}` is not UTF-8 text")))?;
+        replies.insert(entry, text);
+    }
+    let at_tree = |path: &str| {
+        adlc_packs::measure_judgment::blobs(top, tree, &[path.to_owned()])
+            .ok()
+            .and_then(|mut found| found.remove(path))
+    };
     measure_check::check(&Facts {
         measure,
         record: &record,
@@ -510,6 +620,8 @@ fn recheck(
         added: &added,
         extra: &extra,
         results: &results,
+        replies: &replies,
+        blob: &at_tree,
     })
     .map_err(integrity)
 }

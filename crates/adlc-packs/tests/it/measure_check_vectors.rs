@@ -1,7 +1,7 @@
 //! The gate's check of a signed measurement, against the conformance vectors (contract §10,
 //! "Practices at the gate").
 use adlc_evidence::measure::Rules;
-use adlc_packs::external::{At, Gate, Measure, Mode, TargetEntry};
+use adlc_packs::external::{At, Gate, Measure, Mode, TargetEntry, TargetJudge};
 use adlc_packs::measure_check::{Facts, check};
 use adlc_packs::measure_run::Changes;
 use serde_json::{Value, json};
@@ -20,6 +20,10 @@ fn run(vector: &Value) -> Result<(), String> {
         .map(|entry| TargetEntry {
             paths: serde_json::from_value(entry["paths"].clone()).unwrap(),
             run: serde_json::from_value(entry["run"].clone()).unwrap(),
+            judge: entry["judge"].as_str().map(|anchor| TargetJudge {
+                anchor: anchor.to_owned(),
+                text: "Does this file need the measurement?".to_owned(),
+            }),
         })
         .collect();
     let measure = Measure {
@@ -41,6 +45,18 @@ fn run(vector: &Value) -> Result<(), String> {
             file.to_string().into_bytes(),
         );
     }
+    let replies: BTreeMap<usize, String> = vector["replies"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(entry, text)| (entry.parse().unwrap(), text.as_str().unwrap().to_owned()))
+        .collect();
+    let blobs: BTreeMap<String, String> = vector["blobs"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(path, id)| (path.clone(), id.as_str().unwrap().to_owned()))
+        .collect();
     let added: BTreeSet<String> = strings(vector, "added").into_iter().collect();
     let extra: BTreeSet<String> = strings(vector, "extra").into_iter().collect();
     check(&Facts {
@@ -54,6 +70,8 @@ fn run(vector: &Value) -> Result<(), String> {
         added: &added,
         extra: &extra,
         results: &results,
+        replies: &replies,
+        blob: &|path| blobs.get(path).cloned(),
     })
 }
 

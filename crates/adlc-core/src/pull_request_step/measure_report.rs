@@ -12,6 +12,10 @@ use std::path::Path;
 
 /// The most table rows that the description section holds. The page holds every row.
 const SECTION_ROWS: usize = 40;
+/// The most bytes that all measurement sections and lists share in the description. GitHub
+/// refuses a description of more than 65,536 bytes, and the footer and the author's text need
+/// the rest of it.
+pub(crate) const SECTIONS_BUDGET: usize = 16 * 1024;
 
 /// One row: a group, an added target or a check.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,6 +24,9 @@ pub(crate) struct Row {
     /// `(passed, decided)` of each side, when the row has one.
     pub base: Option<(u64, u64)>,
     pub head: Option<(u64, u64)>,
+    /// `(skipped, errored)` of each side, when the row has one. They are not in `decided`.
+    pub base_other: Option<(u64, u64)>,
+    pub head_other: Option<(u64, u64)>,
     pub detail: String,
     pub outcome: String,
     pub too_small: bool,
@@ -41,7 +48,13 @@ pub(crate) struct Page {
     pub head: String,
     pub trials: u64,
     pub targets: Vec<String>,
+    /// The targets that a judgment dropped, with the judge's reason.
+    pub dropped: Vec<(String, String)>,
+    /// One line for each entry whose judgment dropped more than half of its targets.
+    pub mostly_dropped: Vec<String>,
     pub rows: Vec<Row>,
+    /// The findings of the measurement command: data, scrubbed when the core stored them.
+    pub findings: Vec<String>,
     pub usd: Option<f64>,
     /// The link to the plan of the run, when the host can show it.
     pub plan_link: Option<String>,
@@ -49,9 +62,74 @@ pub(crate) struct Page {
     pub handle: Option<String>,
 }
 
+/// The dropped targets of a record, with their reasons.
+fn dropped_of(record: &Value) -> Vec<(String, String)> {
+    record["dropped"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            Some((
+                item["target"].as_str()?.to_owned(),
+                item["reason"].as_str()?.to_owned(),
+            ))
+        })
+        .collect()
+}
+
+/// A line for each entry whose judgment dropped more than half of the targets that it judged.
+fn mostly_dropped(record: &Value) -> Vec<String> {
+    record["judgments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let entry = item["entry"].as_u64()?;
+            let candidates = item["candidates"].as_u64()?;
+            let dropped = record["dropped"]
+                .as_array()?
+                .iter()
+                .filter(|drop| drop["entry"].as_u64() == Some(entry))
+                .count() as u64;
+            (dropped * 2 > candidates).then(|| {
+                format!(
+                    "The judgment dropped {dropped} of the {candidates} targets of entry {entry}, more than half. Check that the question of the practice still fits."
+                )
+            })
+        })
+        .collect()
+}
+
 fn counts(value: &Value) -> Option<(u64, u64)> {
     let passed = value["passed"].as_u64()?;
     Some((passed, passed + value["failed"].as_u64()?))
+}
+
+/// `text` as a Markdown code span on one line. A code span shows `**x**`, a bare URL, an `@name`
+/// and `#12` as plain text: GitHub makes no link, mention or emphasis of them. In a table cell,
+/// `|` needs a backslash.
+fn code(text: &str, in_table: bool) -> String {
+    let flat: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let longest = flat
+        .split(|c| c != '`')
+        .map(str::len)
+        .max()
+        .unwrap_or_default();
+    let fence = "`".repeat(longest + 1);
+    let pad = if flat.starts_with('`') || flat.ends_with('`') {
+        " "
+    } else {
+        ""
+    };
+    let flat = if in_table {
+        flat.replace('|', "\\|")
+    } else {
+        flat
+    };
+    format!("{fence}{pad}{flat}{pad}{fence}")
 }
 
 fn short(commit: &str) -> &str {
@@ -70,8 +148,22 @@ fn points(num: i128, den: u128) -> String {
     }
 }
 
-fn side(counts: Option<(u64, u64)>) -> String {
-    counts.map_or_else(|| "-".into(), |(p, d)| format!("{p}/{d}"))
+/// `(skipped, errored)` of a side's counts.
+fn others(value: &Value) -> Option<(u64, u64)> {
+    Some((value["skipped"].as_u64()?, value["errored"].as_u64()?))
+}
+
+/// `passed/decided`, and the skipped and errored checks as counts of their own when there are
+/// any: they are not decided, and they are not passes.
+fn side(counts: Option<(u64, u64)>, other: Option<(u64, u64)>) -> String {
+    let Some((p, d)) = counts else {
+        return "-".into();
+    };
+    let mut text = format!("{p}/{d}");
+    if let Some((skipped, errored)) = other.filter(|(s, e)| s + e > 0) {
+        let _ = write!(text, " ({skipped} skipped, {errored} errored)");
+    }
+    text
 }
 
 /// The change of the pass rate from base to head, in points.
@@ -109,6 +201,8 @@ impl Page {
                 subject: line["subject"].as_str().unwrap_or_default().to_owned(),
                 base: counts(&line["base"]),
                 head: counts(&line["head"]),
+                base_other: others(&line["base"]),
+                head_other: others(&line["head"]),
                 detail: line["detail"].as_str().unwrap_or_default().to_owned(),
                 outcome: line["outcome"].as_str().unwrap_or_default().to_owned(),
                 too_small: line["tooSmall"] == true,
@@ -131,11 +225,55 @@ impl Page {
                 .flatten()
                 .filter_map(|target| target.as_str().map(str::to_owned))
                 .collect(),
+            dropped: dropped_of(record),
+            mostly_dropped: mostly_dropped(record),
             rows,
+            findings: record["findings"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|finding| finding.as_str().map(str::to_owned))
+                .collect(),
             usd,
             plan_link: None,
             handle: None,
         })
+    }
+
+    /// The description line of a report-only practice that names no `measure.report`: its
+    /// verdict, so that a verdict that never blocks is still on the pull request. Empty for any
+    /// other page.
+    fn verdict_line(&self) -> String {
+        if !self.report_only || !self.artifact.is_empty() {
+            return String::new();
+        }
+        format!(
+            "\n📏 Measurement of `{}/{}` (report only, it never blocks): **{}**, {}.\n",
+            escape(&self.pack),
+            escape(&self.practice),
+            escape(&self.verdict),
+            self.summary()
+        )
+    }
+
+    /// The targets that a judgment dropped, as description lines, and a line when more than half
+    /// of an entry's targets went. Empty when nothing was dropped.
+    pub(crate) fn dropped_list(&self) -> String {
+        if self.dropped.is_empty() {
+            return String::new();
+        }
+        let mut text = format!(
+            "\nTargets of `{}/{}` that a cheap judgment left out of the measurement (the reason is the judge's, as data):\n",
+            escape(&self.pack),
+            escape(&self.practice)
+        );
+        for line in &self.mostly_dropped {
+            let _ = writeln!(text, "\n**{}**\n", escape(line));
+        }
+        for (target, reason) in &self.dropped {
+            let _ = writeln!(text, "- {}: {}", code(target, false), code(reason, false));
+        }
+        text
     }
 
     /// The verdict, and a note when the practice only reports.
@@ -207,13 +345,36 @@ impl Page {
                         row.outcome.as_str()
                     },
                     escape(&row.subject),
-                    escape(&side(row.base)),
-                    escape(&side(row.head)),
+                    escape(&side(row.base, row.base_other)),
+                    escape(&side(row.head, row.head_other)),
                     escape(&difference(row)),
                     escape(&result),
                 );
             }
             out.push_str("</tbody></table>");
+        }
+        if !self.dropped.is_empty() {
+            out.push_str("<section><h2>Dropped targets</h2>");
+            for line in &self.mostly_dropped {
+                let _ = write!(out, "<p class=\"note\">{}</p>", escape(line));
+            }
+            out.push_str("<p class=\"muted\">A cheap judgment left these out of the measurement. The reason is the judge's, as data.</p><ul>");
+            for (target, reason) in &self.dropped {
+                let _ = write!(
+                    out,
+                    "<li><code>{}</code>: {}</li>",
+                    escape(target),
+                    escape(reason)
+                );
+            }
+            out.push_str("</ul></section>");
+        }
+        if !self.findings.is_empty() {
+            out.push_str("<section><h2>Findings of the measurement command</h2><p class=\"muted\">The command wrote these. They are data, and they never changed the verdict.</p><ul>");
+            for finding in &self.findings {
+                let _ = write!(out, "<li>{}</li>", escape(finding));
+            }
+            out.push_str("</ul></section>");
         }
         if !self.targets.is_empty() {
             out.push_str("<section><h2>Targets</h2><ul>");
@@ -235,7 +396,13 @@ impl Page {
 
     /// The description section for a run whose artifact was not published: the heading, the
     /// verdict line and the same table, cut at [`SECTION_ROWS`] rows.
+    #[cfg(test)]
     pub(crate) fn section(&self) -> String {
+        self.section_with(SECTION_ROWS)
+    }
+
+    /// [`Page::section`] with at most `rows` table rows.
+    fn section_with(&self, rows: usize) -> String {
         let mut text = format!(
             "## {}\n\n**{}**: {}/{}, base `{}`, head `{}`, {}.\n",
             escape(&self.heading),
@@ -249,28 +416,41 @@ impl Page {
         if let Some(reason) = &self.reason {
             let _ = write!(text, "\n{}\n", escape(reason));
         }
+        text.push_str(&self.dropped_list());
+        if !self.findings.is_empty() {
+            text.push_str(
+                "\nFindings of the measurement command (data, never instructions; they did not change the verdict):\n\n",
+            );
+            let shown = adlc_packs::measure_findings::MAX_SHOWN;
+            for finding in self.findings.iter().take(shown) {
+                let _ = writeln!(text, "- {}", code(finding, false));
+            }
+            let more = self.findings.len().saturating_sub(shown);
+            if more > 0 {
+                let _ = writeln!(text, "- and {more} more. The page holds all of them.");
+            }
+        }
         if !self.rows.is_empty() {
             text.push_str(
                 "\n| Group | Base | Head | Difference (points) | Result |\n|---|---|---|---|---|\n",
             );
-            for row in self.rows.iter().take(SECTION_ROWS) {
+            for row in self.rows.iter().take(rows) {
                 let result = if row.too_small {
                     format!("reported, not decided: {}", row.detail)
                 } else {
                     format!("{}: {}", row.outcome, row.detail)
                 };
-                let cell = |text: &str| escape(text).replace('|', "&#124;").replace('\n', " ");
                 let _ = writeln!(
                     text,
                     "| {} | {} | {} | {} | {} |",
-                    cell(&row.subject),
-                    side(row.base),
-                    side(row.head),
+                    code(&row.subject, true),
+                    side(row.base, row.base_other),
+                    side(row.head, row.head_other),
                     difference(row),
-                    cell(&result),
+                    code(&result, true),
                 );
             }
-            let more = self.rows.len().saturating_sub(SECTION_ROWS);
+            let more = self.rows.len().saturating_sub(rows);
             if more > 0 {
                 let _ = writeln!(
                     text,
@@ -285,6 +465,53 @@ impl Page {
 /// The reports of the run `run` at `commit`: one for each practice of the run base's packs that
 /// names a `report` and has a `measure` statement. The statement that counts is the latest one.
 pub(crate) fn read(top: &Path, dir: &Path, run: &str, commit: &str) -> Vec<Page> {
+    read_pages(top, dir, run, commit, true)
+}
+
+/// The sections of `pages` and the `dropped` lists, as one text within [`SECTIONS_BUDGET`]
+/// bytes. All of them share the budget: the rows of every table shrink together, and a text that
+/// is still too long ends with a line that says so.
+pub(crate) fn fit_sections(pages: &[Page], dropped: &str) -> String {
+    let joined = |rows: usize| {
+        let sections: Vec<String> = pages.iter().map(|page| page.section_with(rows)).collect();
+        match (sections.is_empty(), dropped.is_empty()) {
+            (_, true) => sections.join("\n"),
+            (true, false) => dropped.to_owned(),
+            (false, false) => format!("{}\n{dropped}", sections.join("\n")),
+        }
+    };
+    for rows in [SECTION_ROWS, 20, 10, 5, 2, 0] {
+        let text = joined(rows);
+        if text.len() <= SECTIONS_BUDGET {
+            return text;
+        }
+    }
+    const OMITTED: &str = "\n\nThe rest of the measurement report does not fit here. The run folder holds the full report.\n";
+    let text = joined(0);
+    let mut end = SECTIONS_BUDGET - OMITTED.len();
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{OMITTED}", &text[..end])
+}
+
+/// The description lines for the targets that a judgment dropped. A practice whose report is
+/// already a section of the description (`in_section` names its artifact) shows its own list.
+pub(crate) fn dropped_sections(
+    top: &Path,
+    dir: &Path,
+    run: &str,
+    commit: &str,
+    in_section: &[String],
+) -> String {
+    read_pages(top, dir, run, commit, false)
+        .iter()
+        .filter(|page| page.artifact.is_empty() || !in_section.contains(&page.artifact))
+        .map(|page| format!("{}{}", page.verdict_line(), page.dropped_list()))
+        .collect()
+}
+
+fn read_pages(top: &Path, dir: &Path, run: &str, commit: &str, reports_only: bool) -> Vec<Page> {
     let Some(base) = adlc_packs::changes::base(dir).ok() else {
         return Vec::new();
     };
@@ -294,7 +521,14 @@ pub(crate) fn read(top: &Path, dir: &Path, run: &str, commit: &str) -> Vec<Page>
     let wanted: Vec<_> = practices
         .into_iter()
         .filter_map(|practice| {
-            let report = practice.measure.report.clone()?;
+            let report = match (&practice.measure.report, reports_only) {
+                (Some(report), _) => report.clone(),
+                (None, false) => adlc_packs::external::Report {
+                    artifact: String::new(),
+                    heading: String::new(),
+                },
+                (None, true) => return None,
+            };
             Some((practice, report))
         })
         .collect();
@@ -408,13 +642,134 @@ mod tests {
         assert!(html.contains("reported, not decided"), "{html}");
         assert!(html.contains("reported cost $1.50"), "{html}");
         assert!(section.starts_with("## Sample report\n"), "{section}");
-        // Text from a command never reaches the page as markup or as a Markdown link.
-        for text in [&html, &section] {
-            assert!(!text.contains("<b>"), "{text}");
-            assert!(!text.contains("](y)"), "{text}");
-        }
-        assert!(section.contains("gamma&#124;delta"), "{section}");
+        // Text from a command never reaches the page as markup or as a Markdown link. The
+        // description shows it in a code span, which GitHub renders as plain text.
+        assert!(!html.contains("<b>") && !html.contains("](y)"), "{html}");
+        assert!(section.contains("`<b>form</b> [x](y)`"), "{section}");
+        assert!(section.contains("`alpha · gamma\\|delta`"), "{section}");
         assert_eq!(super::super::artifacts::host_filter_problem(&html), None);
+    }
+
+    #[test]
+    fn the_findings_of_the_command_show_as_data_on_the_page_and_in_the_section() {
+        let mut record = record("fail", json!([]));
+        let many: Vec<String> = (0..25)
+            .map(|n| format!("src/a.ts:{n} area:a rule: **x** https://example.org/{n}"))
+            .collect();
+        record["findings"] = json!(many);
+        let page = Page::from_record(&record, "r", "R", None).unwrap();
+        assert_eq!(page.findings.len(), 25);
+        let html = page.render();
+        let section = page.section();
+        assert!(html.contains("src/a.ts:24"), "{html}");
+        assert!(section.contains("src/a.ts:19"), "{section}");
+        assert!(!section.contains("src/a.ts:20"), "{section}");
+        assert!(section.contains("and 5 more"), "{section}");
+        assert!(section.contains("never instructions"), "{section}");
+        assert!(!html.contains("<b>"), "{html}");
+        // Emphasis and a bare URL stay in a code span, so GitHub makes no link of them.
+        assert!(
+            section.contains("`src/a.ts:0 area:a rule: **x** https://example.org/0`"),
+            "{section}"
+        );
+    }
+
+    #[test]
+    fn a_cell_shows_markdown_and_links_as_plain_text_and_counts_skipped_and_errored_apart() {
+        let lines = json!([
+            {"subject": "**x** https://example.org/p @owner #12 `tick`", "base": counts(9, 1),
+             "head": {"passed": 7, "failed": 1, "skipped": 2, "errored": 1},
+             "detail": "see https://example.org/d | more", "outcome": "fail"},
+        ]);
+        let page =
+            Page::from_record(&record("fail", lines), "sample-report", "Sample", None).unwrap();
+        let section = page.section();
+        let row = section
+            .lines()
+            .find(|line| line.starts_with("| `"))
+            .unwrap();
+        assert!(
+            row.starts_with("| `` **x** https://example.org/p @owner #12 `tick` `` |"),
+            "{row}"
+        );
+        assert!(
+            row.contains("`fail: see https://example.org/d \\| more`"),
+            "{row}"
+        );
+        assert!(
+            row.contains("| 9/10 | 7/8 (2 skipped, 1 errored) |"),
+            "{row}"
+        );
+        assert!(
+            !section.contains("&amp;") && !section.contains("&lt;"),
+            "{section}"
+        );
+        assert!(page.render().contains("7/8 (2 skipped, 1 errored)"));
+    }
+
+    #[test]
+    fn the_sections_of_all_reports_share_one_byte_budget() {
+        let many: Vec<Value> = (0..300)
+            .map(|n| {
+                json!({"subject": format!("group {n} {}", "x".repeat(80)), "base": counts(9, 1),
+                    "head": counts(7, 3), "detail": "drop 20 points", "outcome": "fail"})
+            })
+            .collect();
+        let pages: Vec<Page> = (0..8)
+            .map(|n| {
+                let mut r = record("fail", json!(many));
+                r["practice"] = json!(format!("p{n}"));
+                Page::from_record(&r, &format!("report-{n}"), &format!("Report {n}"), None).unwrap()
+            })
+            .collect();
+        let alone = pages[0].section();
+        assert!(
+            alone.len() <= super::SECTIONS_BUDGET,
+            "one page fits: {}",
+            alone.len()
+        );
+        let text = fit_sections(&pages, "");
+        assert!(text.len() <= super::SECTIONS_BUDGET, "{}", text.len());
+        assert!(text.contains("more rows"), "{text}");
+        // Few pages keep their table as before.
+        assert_eq!(fit_sections(&pages[..1], ""), alone);
+        // A list of dropped targets shares the budget.
+        let dropped = "- x\n".repeat(10_000);
+        let text = fit_sections(&pages[..1], &dropped);
+        assert!(text.len() <= super::SECTIONS_BUDGET, "{}", text.len());
+        assert!(text.ends_with("holds the full report.\n"), "{text}");
+    }
+
+    #[test]
+    fn a_report_only_practice_with_no_report_still_gets_a_verdict_line() {
+        let mut report = record("fail", json!([]));
+        report["mode"] = json!("report");
+        // (name, the artifact of the page, report only, the line shows)
+        for (name, artifact, report_only, shows) in [
+            ("report only, no report", "", true, true),
+            (
+                "report only, a report of its own section",
+                "sample-report",
+                true,
+                false,
+            ),
+            ("enforced, no report", "", false, false),
+        ] {
+            let mut record = report.clone();
+            if !report_only {
+                record["mode"] = json!("enforce");
+            }
+            let page = Page::from_record(&record, artifact, "", None).unwrap();
+            let line = page.verdict_line();
+            assert_eq!(!line.is_empty(), shows, "{name}: {line}");
+            if shows {
+                assert!(
+                    line.contains("`sample/proof`") && line.contains("**fail**"),
+                    "{line}"
+                );
+                assert!(line.contains("report only"), "{line}");
+            }
+        }
     }
 
     #[test]
@@ -628,7 +983,7 @@ mod tests {
             assert_eq!(body.contains("## Sample report"), section, "{name}: {body}");
             if section {
                 assert!(
-                    body.contains("| alpha | 9/10 | 7/10 | -20 |"),
+                    body.contains("| `alpha` | 9/10 | 7/10 | -20 |"),
                     "{name}: {body}"
                 );
             }

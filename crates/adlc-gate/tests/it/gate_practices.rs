@@ -32,6 +32,17 @@ fn observation(passed: u64, failed: u64) -> String {
     .to_string()
 }
 
+/// The digest of the pack folder at the base, as the gate computes it.
+fn pack_digest(f: &Fixture) -> String {
+    let choice = adlc_packs::base_packs::base_choice(&f.repo.0, &f.base)
+        .unwrap()
+        .unwrap();
+    match &choice.external[0].state {
+        adlc_packs::external::Loaded::Active(pack) => pack.digest.clone(),
+        other => panic!("the pack is not active: {other:?}"),
+    }
+}
+
 fn blob(f: &Fixture, name: &str, text: &str) -> EvidenceRef {
     let mut entry = put_evidence(&f.repo.0, ID, EvidenceKind::TestOutput, text.as_bytes()).unwrap();
     entry.name = name.into();
@@ -84,7 +95,7 @@ fn rendered() -> String {
 /// A chain whose `measure` statement stores `base` and `head` result files and a record that
 /// says `said`. `tree` is the commit whose tree the statement covers.
 fn chain(f: &Fixture, said: &str, files: (&str, &str), tree: &str, statement_result: StepResult) {
-    chain_with(f, said, files, tree, statement_result, None);
+    chain_with(f, said, files, tree, statement_result, None, &|_| {});
 }
 
 /// Like [`chain`]. With `used`, the statement stores those records as the ones it measured.
@@ -95,6 +106,7 @@ fn chain_with(
     tree: &str,
     statement_result: StepResult,
     used: Option<&str>,
+    edit: &dyn Fn(&mut serde_json::Value),
 ) {
     let head_tree = git(&f.repo.0, &["rev-parse", &format!("{tree}^{{tree}}")]);
     let base_result = blob(f, "measure-result-base-1", files.0);
@@ -106,7 +118,7 @@ fn chain_with(
         "tree": head_tree,
         "pack": "example",
         "practice": "proof",
-        "packDigest": "sha256:synthetic",
+        "packDigest": pack_digest(f),
         "targets": ["area:a"],
         "verdict": said,
         "results": [
@@ -115,6 +127,7 @@ fn chain_with(
         ],
     });
     let mut record = record;
+    edit(&mut record);
     let mut stored = Vec::new();
     if let Some(text) = used {
         let entry = blob(f, "practice-records/example/proof", text);
@@ -124,8 +137,13 @@ fn chain_with(
     let record = blob(f, "measure/example/proof", &record.to_string());
     let mut steps: Vec<&str> = STEPS.to_vec();
     steps.insert(steps.len() - 1, "measure");
+    let approval = approval(f);
+    if approval.is_some() {
+        steps.insert(0, "plan-approval");
+    }
     let other = subject(&f.repo.0, tree, Some(&f.base)).unwrap();
     f.chain_steps(&steps, true, |_, st| {
+        approve(f, st, &approval);
         if matches!(st.predicate.step.as_str(), "measure" | "certificate") {
             st.predicate.signals = vec!["behavior-change".into(), SIGNAL.into()];
         }
@@ -138,8 +156,31 @@ fn chain_with(
     });
 }
 
+/// The approval of the plan that the run folder at the head holds, when it holds one.
+fn approval(f: &Fixture) -> Option<EvidenceRef> {
+    let spec =
+        std::fs::read_to_string(f.repo.0.join(format!(".adlc/changes/{ID}/spec.md"))).ok()?;
+    Some(EvidenceRef {
+        name: "approved-plan".into(),
+        digest: head_covered(&f.repo.0, &spec).hash(),
+    })
+}
+
+fn approve(f: &Fixture, st: &mut Statement, approval: &Option<EvidenceRef>) {
+    if st.predicate.step == "plan-approval" {
+        st.subject[0].digest = subject(&f.repo.0, &f.base, None).unwrap();
+        st.predicate.evidence = approval.iter().cloned().collect();
+    }
+}
+
 fn without_measure(f: &Fixture) {
-    f.chain_steps(STEPS, true, |_, st| {
+    let approval = approval(f);
+    let mut steps: Vec<&str> = STEPS.to_vec();
+    if approval.is_some() {
+        steps.insert(0, "plan-approval");
+    }
+    f.chain_steps(&steps, true, |_, st| {
+        approve(f, st, &approval);
         if st.predicate.step == "certificate" {
             st.predicate.signals = vec!["behavior-change".into(), SIGNAL.into()];
         }
@@ -332,6 +373,7 @@ fn records_that_do_not_render_to_the_approved_section_fail_in_both_modes() {
             &f.head,
             StepResult::Pass,
             Some(&canonical()),
+            &|_| {},
         );
         let r = f.report(Mode::Enforce);
         assert_eq!(r.verdict, Verdict::Fail, "{gate}: {}", r.text);
@@ -353,6 +395,7 @@ fn a_statement_that_used_the_approved_records_is_covered() {
         &f.head,
         StepResult::Pass,
         Some(&canonical()),
+        &|_| {},
     );
     let r = f.report(Mode::Enforce);
     assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
@@ -369,6 +412,7 @@ fn a_statement_that_used_other_records_does_not_hold_up() {
         &f.head,
         StepResult::Pass,
         Some("| other |\n"),
+        &|_| {},
     );
     let r = f.report(Mode::Enforce);
     assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
@@ -378,6 +422,305 @@ fn a_statement_that_used_other_records_does_not_hold_up() {
         "{}",
         r.text
     );
+}
+
+const JUDGED_PROSE: &str =
+    "# Example pack\n\n## Needs proof\n\nDoes this changed file need the measurement?\n";
+
+fn judged_pack(gate: &str) -> String {
+    format!(
+        r#"{{"schema":"adlc.external-pack/2","id":"example","version":"1.0.0","prose":{{"planner":"planner.md"}},"practices":[{{"id":"proof","when":{{"paths":["src.rs"]}},"measure":{{"command":["sh","tools/measure.sh"],"targets":[{{"paths":["src.rs"],"run":["{{files}}"],"judge":"planner#needs-proof"}}],"groupBy":["k"],"thresholds":{{"existing":{{"maxDropPoints":5}}}},"gate":"{gate}"}}}}]}}"#
+    )
+}
+
+/// A chain whose `measure` statement says that a judgment dropped `src.rs`. `blob` is the
+/// recorded blob (`None` is the true one) and `verdict` is what the stored reply says.
+fn judged_chain(f: &Fixture, blob_id: Option<&str>, verdict: &str) {
+    let head_tree = git(&f.repo.0, &["rev-parse", &format!("{}^{{tree}}", f.head)]);
+    let true_blob = git(&f.repo.0, &["rev-parse", &format!("{}:src.rs", f.head)]);
+    let reply = json!({"targets": [{"target": "src.rs", "verdict": verdict, "reason": "A stub."}]});
+    let record = json!({
+        "schema": "adlc.measure/1",
+        "base": f.base,
+        "head": f.head,
+        "tree": head_tree,
+        "pack": "example",
+        "practice": "proof",
+        "packDigest": pack_digest(f),
+        "targets": [],
+        "dropped": [{"target": "src.rs", "entry": 0, "reason": "A stub.", "blob": blob_id.unwrap_or(&true_blob)}],
+        "judgments": [{"entry": 0, "candidates": 1, "packet": "sha256:synthetic", "reply": "measure-judge-reply-0"}],
+        "verdict": "pass",
+        "results": [],
+    });
+    let reply = blob(f, "measure-judge-reply-0", &reply.to_string());
+    let record = blob(f, "measure/example/proof", &record.to_string());
+    let mut steps: Vec<&str> = STEPS.to_vec();
+    steps.insert(steps.len() - 1, "measure");
+    let other = subject(&f.repo.0, &f.head, Some(&f.base)).unwrap();
+    f.chain_steps(&steps, true, |_, st| {
+        if matches!(st.predicate.step.as_str(), "measure" | "certificate") {
+            st.predicate.signals = vec!["behavior-change".into(), SIGNAL.into()];
+        }
+        if st.predicate.step == "measure" {
+            st.subject[0].digest = other.clone();
+            st.predicate.result = StepResult::Pass;
+            st.predicate.evidence = vec![record.clone(), reply.clone()];
+        }
+    });
+}
+
+fn judged_fixture(gate: &str) -> Fixture {
+    Fixture::build_with(
+        CONFIG,
+        &[
+            ("tools/example-pack/pack.json", &judged_pack(gate)),
+            ("tools/example-pack/planner.md", JUDGED_PROSE),
+        ],
+    )
+}
+
+#[test]
+fn a_dropped_target_holds_up_only_with_its_stored_reply_and_the_measured_file() {
+    // (the recorded blob, the stored verdict, the part of the finding; none when accepted)
+    let rows: [(Option<&str>, &str, &str); 3] = [
+        (None, "drop", ""),
+        (
+            Some("0123456789012345678901234567890123456789"),
+            "drop",
+            "not the file of the measured tree",
+        ),
+        (None, "unsure", "the stored reply of entry 0 drops []"),
+    ];
+    for (blob_id, verdict, problem) in rows {
+        for gate in ["advisory", "require"] {
+            let f = judged_fixture(gate);
+            judged_chain(&f, blob_id, verdict);
+            let r = f.report(Mode::Enforce);
+            if problem.is_empty() {
+                assert_eq!(r.verdict, Verdict::Pass, "{gate}: {}", r.text);
+                assert!(!line(&r), "{gate}: {}", r.text);
+            } else {
+                assert_eq!(
+                    r.verdict,
+                    Verdict::Fail,
+                    "{blob_id:?} {verdict} {gate}: {}",
+                    r.text
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_measurement_made_with_another_pack_is_out_of_date_and_not_wrong() {
+    for (gate, verdict) in [("advisory", Verdict::Pass), ("require", Verdict::Fail)] {
+        let f = fixture(gate, "src.rs");
+        chain_with(
+            &f,
+            "pass",
+            HOLDS,
+            &f.head,
+            StepResult::Pass,
+            None,
+            &|record| {
+                record["packDigest"] = json!("sha256:another");
+            },
+        );
+        let r = f.report(Mode::Enforce);
+        assert_eq!(r.verdict, verdict, "{gate}: {}", r.text);
+        assert!(
+            r.text.contains("another version of the pack"),
+            "{gate}: {}",
+            r.text
+        );
+        assert!(!r.text.contains("does not hold up"), "{gate}: {}", r.text);
+    }
+}
+
+#[test]
+fn the_trial_numbers_of_a_record_are_bounded_and_unique() {
+    // (what the record adds to its result entries, the part of the finding)
+    type Edit = fn(&mut serde_json::Value);
+    let rows: [(Edit, &str); 4] = [
+        (
+            |record| {
+                record["results"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"side": "head", "trial": 2, "digest": "sha256:x"}));
+            },
+            "names trial 2",
+        ),
+        (
+            |record| {
+                record["results"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"side": "head", "trial": 0, "digest": "sha256:x"}));
+            },
+            "names trial 0",
+        ),
+        (
+            |record| {
+                record["results"].as_array_mut().unwrap().push(
+                    json!({"side": "head", "trial": 18446744073709551615u64, "digest": "sha256:x"}),
+                );
+            },
+            "allows trials 1 to 1",
+        ),
+        (
+            |record| {
+                let again = record["results"][1].clone();
+                record["results"].as_array_mut().unwrap().push(again);
+            },
+            "twice",
+        ),
+    ];
+    for (edit, part) in rows {
+        for gate in ["advisory", "require"] {
+            let f = fixture(gate, "src.rs");
+            chain_with(&f, "pass", HOLDS, &f.head, StepResult::Pass, None, &edit);
+            let r = f.report(Mode::Enforce);
+            assert_eq!(r.verdict, Verdict::Fail, "{part} {gate}: {}", r.text);
+            assert!(r.text.contains(part), "{part} {gate}: {}", r.text);
+        }
+    }
+}
+
+fn certified_with_signal(f: &Fixture) {
+    f.chain_steps(STEPS, true, |_, st| {
+        if st.predicate.step == "certificate" {
+            st.predicate.signals = vec!["behavior-change".into(), SIGNAL.into()];
+        }
+    });
+}
+
+#[test]
+fn a_pack_that_the_gate_cannot_use_fails_closed_when_it_is_required() {
+    let external = |required: bool| {
+        format!(
+            r#"{{"signing":{{"mode":"git","emailDomain":"example.org"}},"packs":{{"use":["rust-lint"],"external":[{{"id":"example","path":"tools/example-pack","required":{required}}}]}}}}"#
+        )
+    };
+    // (the config, the pack file, the verdict, the part of the comment)
+    let broken = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"packs":{"use":["rust-lint"],"external":[{"id":"example"}]}}"#;
+    let rows: [(String, &str, Verdict, &str); 3] = [
+        (
+            external(true),
+            "{",
+            Verdict::Fail,
+            "The required pack `example` is refused at the base",
+        ),
+        (
+            external(false),
+            "{",
+            Verdict::Pass,
+            "Refused external rule pack 'example'",
+        ),
+        (
+            broken.to_owned(),
+            "{",
+            Verdict::Fail,
+            "cannot use the packs of the base",
+        ),
+    ];
+    for (config, pack_file, verdict, part) in rows {
+        let f = Fixture::build_with(
+            &config,
+            &[
+                ("tools/example-pack/pack.json", pack_file),
+                ("tools/example-pack/planner.md", PROSE),
+            ],
+        );
+        certified_with_signal(&f);
+        let r = f.report(Mode::Enforce);
+        assert_eq!(r.verdict, verdict, "{part}: {}", r.text);
+        assert!(r.text.contains(part), "{part}: {}", r.text);
+    }
+}
+
+#[test]
+fn a_chain_closed_by_minimal_still_gets_the_practice_check() {
+    for (gate, verdict) in [("advisory", Verdict::Pass), ("require", Verdict::Fail)] {
+        let f = fixture(gate, "src.rs");
+        f.chain_steps(&["minimal"], true, |_, _| {});
+        let r = f.report(Mode::Enforce);
+        assert!(
+            r.text
+                .contains("Practice `example/proof` applies to this pull request"),
+            "{gate}: {}",
+            r.text
+        );
+        if verdict == Verdict::Fail {
+            assert_eq!(r.verdict, verdict, "{gate}: {}", r.text);
+        }
+    }
+}
+
+fn plan_only_pack() -> String {
+    format!(
+        r#"{{"schema":"adlc.external-pack/2","id":"example","version":"1.0.0","prose":{{"planner":"planner.md"}},"practices":[{{"id":"proof","when":{{"paths":["src.rs"]}}{PLAN},"files":{{"paths":["proof/**"]}}}}]}}"#
+    )
+}
+
+fn plan_only(with_plan: bool) -> Fixture {
+    let mut f = Fixture::build_with(
+        CONFIG,
+        &[
+            ("tools/example-pack/pack.json", &plan_only_pack()),
+            ("tools/example-pack/planner.md", PROSE),
+        ],
+    );
+    if with_plan {
+        let spec = format!(
+            "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n## Proof\n{}\n---\n\n## Appendix\n### Checks\nCheck 1: `cargo test`\n",
+            rendered()
+        );
+        f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), &spec);
+        f.head = f
+            .repo
+            .commit(&format!(".adlc/changes/{ID}/practices.json"), PRACTICES);
+    }
+    f
+}
+
+#[test]
+fn a_practice_with_a_plan_and_no_measure_needs_its_records_and_an_approval() {
+    // (records and section in the run folder, a plan approval in the chain, the part of the finding)
+    let rows: [(bool, bool, &str); 3] = [
+        (false, false, "neither records for it"),
+        (true, false, "no passing `plan-approval` statement"),
+        (true, true, ""),
+    ];
+    for (with_plan, approved, part) in rows {
+        let f = plan_only(with_plan);
+        if approved {
+            certified_with_signal_approved(&f);
+        } else {
+            certified_with_signal(&f);
+        }
+        let r = f.report(Mode::Enforce);
+        if part.is_empty() {
+            assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+            assert!(!line(&r), "{}", r.text);
+        } else {
+            assert_eq!(r.verdict, Verdict::Fail, "{part}: {}", r.text);
+            assert!(r.text.contains(part), "{part}: {}", r.text);
+        }
+    }
+}
+
+fn certified_with_signal_approved(f: &Fixture) {
+    let approval = approval(f);
+    let mut steps = vec!["plan-approval"];
+    steps.extend_from_slice(STEPS);
+    f.chain_steps(&steps, true, |_, st| {
+        approve(f, st, &approval);
+        if st.predicate.step == "certificate" {
+            st.predicate.signals = vec!["behavior-change".into(), SIGNAL.into()];
+        }
+    });
 }
 
 #[test]

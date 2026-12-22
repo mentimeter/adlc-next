@@ -616,13 +616,21 @@ pub(crate) fn body_with_footer(
     let mutation_off = crate::statements::mutation_off_line(top, dir, run);
     let heavy_load = crate::run_stats::heavy_load(dir);
     let size = super::run_report::current_size(dir);
-    let measured: String =
-        super::measure_report::read(top, dir, run, certified.unwrap_or_default())
-            .iter()
-            .filter(|page| refused.contains(&page.artifact))
-            .map(super::measure_report::Page::section)
-            .collect::<Vec<_>>()
-            .join("\n");
+    let pages: Vec<_> = super::measure_report::read(top, dir, run, certified.unwrap_or_default())
+        .into_iter()
+        .filter(|page| refused.contains(&page.artifact))
+        .collect();
+    // A list of the targets that a judgment left out, for the practices whose report section is
+    // not already in the description. The owner and the reviewers see what went unmeasured.
+    let dropped = super::measure_report::dropped_sections(
+        top,
+        dir,
+        run,
+        certified.unwrap_or_default(),
+        refused,
+    );
+    // All of them share one byte budget, so that they never push the description past the limit.
+    let measured = super::measure_report::fit_sections(&pages, &dropped);
     let with_footer = |compact: Option<(&str, &BTreeMap<String, footer_summary::Shortened>)>,
                        checks: &[crate::build_steps::HeldCheck]| {
         let sections = follow_ups::sections(top, &groups, checks, certified, compact, report);

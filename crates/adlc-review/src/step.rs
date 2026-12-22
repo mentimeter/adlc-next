@@ -856,6 +856,8 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
     )?;
     state.controls = packet.controls.clone();
     packet.changed_checks = ctx.changed_checks.clone();
+    packet.dropped_targets = adlc_packs::measure_judgment::dropped_lines(ctx.run_dir);
+    packet.measurement_findings = adlc_packs::measure_findings::reviewer_lines(ctx.run_dir);
     let mut approved_packet = if let Some(plan) = ctx.approved_plan {
         let mut variant = packet.clone();
         variant.add_changed_tests(plan);

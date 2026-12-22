@@ -267,6 +267,7 @@ fn try_measure(args: &Args) -> Result<(String, i32), String> {
         practice.files.as_ref(),
         &added,
         &extra,
+        &BTreeSet::new(),
     )
     .map_err(|e| format!("{} {}", e.message, e.next))?;
     let (mut text, code) = match ran {
