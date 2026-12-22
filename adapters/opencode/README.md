@@ -51,7 +51,7 @@ or a signed remote decision. See [owner decisions](../../docs/contract.md#owner-
 - **For session titles**, the plugin sets the title that the core supplies. If you rename the session after that, the
   plugin keeps your title for the rest of the run. When a `done` call runs its checks for longer than 5 seconds, the
   plugin asks for `status` every 10 seconds and shows the check in the title, such as
-  `P4 Build · Mutation 4/14 · Mutant`, when the core can verify the running check. If Windows, unavailable local
+  `P4 Build · Mutation 4/14`, when the core can verify the running check. If Windows, unavailable local
   loopback on macOS, an unavailable socket directory, or missing process metadata (for example, no `/proc` on Linux)
   prevents verification from another process, `status` reports uncertainty and the plugin does not show a checking
   title. Wait for the outstanding reply

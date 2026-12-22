@@ -3642,12 +3642,10 @@ mod done_running_tests {
             let cancel = ask(&engine, json!({"op":"cancel","session":"s-1"}));
             assert_eq!(cancel["ok"], true, "{cancel}");
             assert_eq!(cancel["cancelled"], false, "{cancel}");
-            // The title names the running check after the phase, with no wait mark.
+            // The title names the progress of the running check after the open step, with no
+            // label and no wait mark. The open step of this stub run has no phase.
             let title = reply["sessionTitle"].as_str().unwrap_or_default();
-            assert!(
-                title.contains(" · Build · Test · 0/1 targets finished · "),
-                "{reply}"
-            );
+            assert_eq!(title, "stub-one · 0/1 targets finished", "{reply}");
             assert!(!title.contains("./cargo test"), "{reply}");
             assert!(!title.contains(target), "{reply}");
             assert!(!title.contains('⏳'), "{reply}");
