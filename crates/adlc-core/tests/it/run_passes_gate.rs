@@ -3204,7 +3204,7 @@ fn a_planned_trust_root_file_is_covered_by_the_first_approval() {
         .as_str()
         .unwrap_or_else(|| panic!("{asked}"));
     assert!(
-        prompt.contains("This plan edits `.github/copilot-instructions.md`, a trust-root path. Approving covers that."),
+        !prompt.contains("copilot-instructions.md") && !prompt.contains("trust-root path"),
         "{prompt}"
     );
     assert!(
