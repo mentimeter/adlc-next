@@ -1279,6 +1279,25 @@ fn git_environment_denial() -> Decision {
 
 /// The signing denial of a shell line. An update of the core is not one: the agent may run it
 /// (contract section 8, "The signing check").
+/// The denial of a shell call that starts the core's request interface, `adlc-next serve` or
+/// `adlc-next mcp`, or that the guard cannot read well enough to rule that out. The step guard
+/// denies these for the sessions of a run; this applies the same rule to a session outside a
+/// run, where a request through the interface could name another session.
+pub fn request_interface_denial(tool: &str, args: &Value) -> Option<Decision> {
+    if !matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell") {
+        return None;
+    }
+    let command = args.get("command").and_then(Value::as_str)?;
+    match shell_signing_denial(command)? {
+        denial @ (shell::SigningDenial::ServeVerb
+        | shell::SigningDenial::McpServer
+        | shell::SigningDenial::UnreadProgram
+        | shell::SigningDenial::VariableVerb
+        | shell::SigningDenial::TooDeep) => Some(signing_denial(denial, "")),
+        _ => None,
+    }
+}
+
 fn shell_signing_denial(command: &str) -> Option<shell::SigningDenial> {
     crate::shell::signing_denial(command)
         .filter(|denial| !matches!(denial, shell::SigningDenial::Update))

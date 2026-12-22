@@ -131,9 +131,12 @@ pub(crate) enum StopSource<'a> {
     },
     /// A confirmed remote run action page (contract §7.2, "Remote run actions").
     /// `check` runs under the run lock and refuses a stale page.
+    /// With `leader`, an opted-in leader chat stops the run in the owner's place (contract
+    /// §12, "Leader answers"). The stop is recorded as the leader's.
     Remote {
         session: &'a str,
         check: &'a mut dyn FnMut(&RunState) -> Result<(), Refusal>,
+        leader: Option<&'a crate::leader_answer::LeaderMark>,
     },
     /// An owner's signed remote decision, already checked against the run base's keys
     /// (contract §7.2, "Remote decisions").
@@ -191,9 +194,22 @@ fn admit<'a>(
             check(st)?;
             admitted("prompt", session, None, None)
         }
-        StopSource::Remote { session, check } => {
+        StopSource::Remote {
+            session,
+            check,
+            leader,
+        } => {
             check(st)?;
-            admitted("remote-page", session, None, None)
+            admitted(
+                if leader.is_some() {
+                    crate::leader_answer::OP
+                } else {
+                    "remote-page"
+                },
+                session,
+                None,
+                None,
+            )
         }
         StopSource::ChatRelay {
             session,
@@ -316,6 +332,10 @@ fn stop_locked(
         StopSource::ChatRelay { question, .. } => Some(*question),
         _ => None,
     };
+    let leader = match &source {
+        StopSource::Remote { leader, .. } => leader.cloned(),
+        _ => None,
+    };
     let Admitted {
         source,
         session,
@@ -334,9 +354,23 @@ fn stop_locked(
     }
     st.status = RunStatus::Stopped;
     st.mark_stopped(step.clone());
-    st.stopped = Some(
-        json!({"by":"owner","moment":step,"policy":"stop","question":null,"reason":"The owner stopped this run."}),
-    );
+    // A stop ends the owner's leader-answers opt-in; a resumed run needs a new click
+    // (contract §12, "Leader answers").
+    crate::leader_answer::clear_locked(repo, run);
+    st.stopped = Some(match &leader {
+        Some(mark) => {
+            st.leader_decisions.push(mark.decision(
+                "stop",
+                "stop",
+                "stop",
+                crate::engine::now_millis(),
+            ));
+            json!({"by":"leader","moment":step,"policy":"stop","question":null,"session":mark.session,"reason":format!("The leader chat stopped this run in the owner's place. The leader's reason, in its own words: {}", mark.reason)})
+        }
+        None => {
+            json!({"by":"owner","moment":step,"policy":"stop","question":null,"reason":"The owner stopped this run."})
+        }
+    });
     st.questions.clear();
     let notice = crate::restart::stop_notice(repo, run);
     let mut reply = json!({"ok":true,"run":st.run,"status":"stopped","step":step,"sessions":sessions,"notice":notice});
@@ -353,8 +387,14 @@ fn stop_locked(
     // "Capabilities").
     reply["endChildren"] = json!(children);
     let mut request = json!({"op":"stop","session":session,"run":st.run,"source":source});
-    if matches!(source, "remote-page" | "remote-signed") {
+    if matches!(
+        source,
+        "remote-page" | "remote-signed" | crate::leader_answer::OP
+    ) {
         request["holder"] = json!(st.session);
+    }
+    if let Some(mark) = &leader {
+        request["reason"] = json!(mark.reason);
     }
     if let Some(decision) = decision {
         request["decision"] = json!(decision);
@@ -375,7 +415,11 @@ fn stop_locked(
     }
     if let Err(error) = persist(dir, &st, &request, &reply, None) {
         // A relayed or remote stop must say that the stop is saved even when its log entry is not.
-        if (words.is_some() || matches!(source, "remote-page" | "remote-signed" | "prompt"))
+        if (words.is_some()
+            || matches!(
+                source,
+                "remote-page" | "remote-signed" | "prompt" | crate::leader_answer::OP
+            ))
             && state::load(&repo.common_dir, run)
                 .is_ok_and(|saved| saved.status == RunStatus::Stopped)
         {

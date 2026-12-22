@@ -26,7 +26,23 @@ impl Engine {
         recheck: &mut dyn FnMut(&RunState) -> Result<(), Refusal>,
         request: &Value,
     ) -> Result<Value, Refusal> {
-        self.remote_answer_inner(repo, run, question, text, recheck, request, false)
+        self.remote_answer_inner(repo, run, question, text, recheck, request, false, None)
+    }
+
+    /// [`Self::remote_answer`], recorded as the leader's when `leader` is set (contract §12,
+    /// "Leader answers"). `recheck` then checks the leader's authorization again.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn remote_answer_by(
+        &self,
+        repo: &Repo,
+        run: &str,
+        question: &str,
+        text: &str,
+        recheck: &mut dyn FnMut(&RunState) -> Result<(), Refusal>,
+        request: &Value,
+        leader: Option<&crate::leader_answer::LeaderMark>,
+    ) -> Result<Value, Refusal> {
+        self.remote_answer_inner(repo, run, question, text, recheck, request, false, leader)
     }
 
     /// Records text from the authenticated agent-question page without interpreting it as a
@@ -40,7 +56,7 @@ impl Engine {
         recheck: &mut dyn FnMut(&RunState) -> Result<(), Refusal>,
         request: &Value,
     ) -> Result<Value, Refusal> {
-        self.remote_answer_inner(repo, run, question, text, recheck, request, true)
+        self.remote_answer_inner(repo, run, question, text, recheck, request, true, None)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -53,6 +69,7 @@ impl Engine {
         recheck: &mut dyn FnMut(&RunState) -> Result<(), Refusal>,
         request: &Value,
         exact_page: bool,
+        leader: Option<&crate::leader_answer::LeaderMark>,
     ) -> Result<Value, Refusal> {
         let dir = state::run_dir(&repo.common_dir, run);
         let _lock = state::lock(&dir)?;
@@ -118,7 +135,7 @@ impl Engine {
                 )),
             }
         } else {
-            self.answer(&mut st, repo, &obj)
+            self.answer_as(&mut st, repo, &obj, leader)
         };
         let policy_settled = result.is_ok() && self.settle_policy(repo, &mut st, None)?;
         if st.open != original.open {
@@ -147,6 +164,11 @@ impl Engine {
             Ok(_) => json!({"ok":true}),
             Err(refusal) => refusal.to_json(),
         };
+        let by = if leader.is_some() {
+            state::AnswerBy::Leader
+        } else {
+            state::AnswerBy::Owner
+        };
         let saved_answer = |st: &RunState| {
             let current: Vec<_> = st
                 .answers
@@ -154,10 +176,7 @@ impl Engine {
                 .filter(|answer| answer.question == question)
                 .cloned()
                 .collect();
-            current != answers_before
-                && current
-                    .iter()
-                    .any(|answer| answer.by == state::AnswerBy::Owner)
+            current != answers_before && current.iter().any(|answer| answer.by == by)
         };
         let recorded = result.is_ok() && saved_answer(&st);
         if let Err(error) = notifications.persist(repo, &dir, &mut st, request, &mut reply, None) {

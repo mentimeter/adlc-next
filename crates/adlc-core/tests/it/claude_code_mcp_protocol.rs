@@ -100,10 +100,13 @@ fn the_server_answers_initialize_list_and_call_as_the_spec_says() {
     for required in schema["required"].as_array().unwrap() {
         assert!(properties.contains_key(required.as_str().unwrap()));
     }
-    // Each field is text, except the judge's replies, an object of text, and the answers and
-    // the run's settings, lists of objects of text.
+    // Each field is text, except the judge's replies, an object of text, a leader answer's
+    // params, an object, and the answers and the run's settings, lists of objects of text.
     for (field, property) in properties {
-        if field == "judgeReplies" {
+        if field == "params" {
+            // A leader answer's params: the leaderCall params of the ask block's option.
+            assert_eq!(property["type"], "object", "{field}");
+        } else if field == "judgeReplies" {
             assert_eq!(property["type"], "object", "{field}");
             assert_eq!(
                 property["additionalProperties"],

@@ -356,6 +356,7 @@ mod tests {
                         crate::stop::StopSource::Remote {
                             session: "s-1",
                             check: &mut stale,
+                            leader: None,
                         },
                     )
                     .unwrap_err();
@@ -395,6 +396,7 @@ mod tests {
                         crate::stop::StopSource::Remote {
                             session: "s-1",
                             check: &mut stale_later,
+                            leader: None,
                         },
                     )
                     .unwrap_err();

@@ -263,6 +263,7 @@ pub const SPECS: &[Spec] = &[
                         opt("confirmLabel", Ty::NonEmptyStr),
                         opt("leaderPageCall", Ty::Obj),
                         opt("subject", Ty::Obj),
+                        req("dataNotice", Ty::NonEmptyStr),
                     ],
                     "expect",
                 )?;
@@ -325,6 +326,7 @@ pub const SPECS: &[Spec] = &[
                     req("multiple", Ty::Bool),
                     req("reason", Ty::NonEmptyStrOrNull),
                     req("options", Ty::List),
+                    req("dataNotice", Ty::NonEmptyStr),
                 ],
                 "expect",
             )?;
@@ -3705,6 +3707,7 @@ pub const SPECS: &[Spec] = &[
                     opt("remoteApprovalRequired", Ty::Bool),
                     opt("ownerCountersignRequired", Ty::Bool),
                     opt("chatApprovalAllowed", Ty::Bool),
+                    opt("leaderAnswersAllowed", Ty::Bool),
                     opt("githubApproval", Ty::Bool),
                     opt("error", Ty::OneOf(&["config-invalid"])),
                 ],

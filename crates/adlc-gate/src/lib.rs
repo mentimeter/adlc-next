@@ -302,8 +302,13 @@ fn verify_scoped(
             0 => String::new(),
             count => format!(", {count} answered by a proxy, not a person"),
         };
+        // A leader answer is never a person's either.
+        let leader = match record.counts.leader {
+            0 => String::new(),
+            count => format!(", {count} answered by a leader chat, not a person"),
+        };
         text.push_str(&format!(
-            "Human gates: {} decided by a person, {} by the policy{granted}{proxy}.\n",
+            "Human gates: {} decided by a person, {} by the policy{granted}{proxy}{leader}.\n",
             record.counts.person, record.counts.policy
         ));
         // An older run's decision on a gate that no longer exists shows no line.

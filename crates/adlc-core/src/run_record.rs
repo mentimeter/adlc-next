@@ -93,6 +93,17 @@ fn entry(st: &RunState, answer: &Answer, retries: u32, refused: Vec<Value>) -> V
             entry.insert(crate::proxy_answer::NOTE_FIELD.into(), json!(note));
         }
     }
+    // The leader chat and its own reason, never the owner's words (contract §12, "Leader
+    // answers").
+    if let Some(decision) = st
+        .leader_decisions
+        .iter()
+        .find(|decision| decision.wait == id && decision.at == answer.at)
+        .filter(|_| answer.by == AnswerBy::Leader)
+    {
+        entry.insert("leader".into(), json!(decision.session));
+        entry.insert("leaderReason".into(), json!(decision.reason));
+    }
     if let Some(question) = st.planning_questions.get(id) {
         entry.insert("question".into(), json!(question.text));
         if !question.options.is_empty() {
@@ -155,6 +166,10 @@ fn stop_entry_of(
     entry.insert("id".into(), json!("stop"));
     entry.insert("kind".into(), json!("stop"));
     entry.insert("source".into(), json!(by));
+    // A leader chat's stop names the leader (contract §12, "Leader answers").
+    if let Some(session) = stopped["session"].as_str().filter(|_| by == "leader") {
+        entry.insert("leader".into(), json!(session));
+    }
     if let Some(step) = stopped_step {
         entry.insert("step".into(), json!(step));
     }
