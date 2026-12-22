@@ -201,21 +201,19 @@ fn a_practice_with_no_statement_is_a_notice_under_advisory_and_a_finding_under_r
     let f = fixture("advisory", "src.rs");
     without_measure(&f);
     let r = f.report(Mode::Enforce);
-    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+    assert_eq!(r.verdict, Verdict::Pass);
     assert!(
         r.text
-            .contains("no passing measurement covers the certified commit"),
-        "{}",
-        r.text
+            .contains("no passing measurement covers the certified commit")
     );
 
     let f = fixture("require", "src.rs");
     without_measure(&f);
     let r = f.report(Mode::Enforce);
-    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
-    assert!(r.text.contains("`measure.gate` is `require`"), "{}", r.text);
+    assert_eq!(r.verdict, Verdict::Fail);
+    assert!(r.text.contains("`measure.gate` is `require`"));
     let r = f.report(Mode::Warn);
-    assert_eq!(r.verdict, Verdict::Warn, "{}", r.text);
+    assert_eq!(r.verdict, Verdict::Warn);
 }
 
 #[test]
@@ -224,8 +222,8 @@ fn a_passing_statement_that_holds_up_covers_the_certified_commit() {
         let f = fixture(gate, "src.rs");
         chain(&f, "pass", HOLDS, &f.head, StepResult::Pass);
         let r = f.report(Mode::Enforce);
-        assert_eq!(r.verdict, Verdict::Pass, "{gate}: {}", r.text);
-        assert!(!line(&r), "{gate}: {}", r.text);
+        assert_eq!(r.verdict, Verdict::Pass, "{gate}");
+        assert!(!line(&r), "{gate}");
     }
 }
 
@@ -236,9 +234,9 @@ fn a_statement_whose_verdict_does_not_match_its_result_files_fails_in_both_modes
         let f = fixture(gate, "src.rs");
         chain(&f, "pass", (HOLDS.0, &dropped), &f.head, StepResult::Pass);
         let r = f.report(Mode::Enforce);
-        assert_eq!(r.verdict, Verdict::Fail, "{gate}: {}", r.text);
-        assert!(r.text.contains("does not hold up"), "{gate}: {}", r.text);
-        assert!(r.text.contains("give"), "{gate}: {}", r.text);
+        assert_eq!(r.verdict, Verdict::Fail, "{gate}");
+        assert!(r.text.contains("does not hold up"), "{gate}");
+        assert!(r.text.contains("give"), "{gate}");
     }
 }
 
@@ -247,21 +245,21 @@ fn a_pass_on_an_older_tree_and_a_statement_that_does_not_pass_are_not_covered() 
     let f = fixture("require", "src.rs");
     chain(&f, "pass", HOLDS, &f.first, StepResult::Pass);
     let r = f.report(Mode::Enforce);
-    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
-    assert!(r.text.contains("older tree"), "{}", r.text);
+    assert_eq!(r.verdict, Verdict::Fail);
+    assert!(r.text.contains("older tree"));
 
     let dropped = observation(10, 10);
     let f = fixture("require", "src.rs");
     chain(&f, "fail", (HOLDS.0, &dropped), &f.head, StepResult::Fail);
     let r = f.report(Mode::Enforce);
-    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
-    assert!(r.text.contains("does not pass"), "{}", r.text);
+    assert_eq!(r.verdict, Verdict::Fail);
+    assert!(r.text.contains("does not pass"));
 
     let f = fixture("advisory", "src.rs");
     chain(&f, "pass", HOLDS, &f.first, StepResult::Pass);
     let r = f.report(Mode::Enforce);
-    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
-    assert!(line(&r), "{}", r.text);
+    assert_eq!(r.verdict, Verdict::Pass);
+    assert!(line(&r));
 }
 
 #[test]
@@ -283,11 +281,11 @@ fn a_measurement_stands_when_only_the_run_folder_changed_after_it() {
         chain(&f, "pass", HOLDS, &measured, StepResult::Pass);
         let r = f.report(Mode::Enforce);
         if covered {
-            assert_eq!(r.verdict, Verdict::Pass, "{path}: {}", r.text);
-            assert!(!line(&r), "{path}: {}", r.text);
+            assert_eq!(r.verdict, Verdict::Pass, "{path}");
+            assert!(!line(&r), "{path}");
         } else {
-            assert_eq!(r.verdict, Verdict::Fail, "{path}: {}", r.text);
-            assert!(r.text.contains("older tree"), "{path}: {}", r.text);
+            assert_eq!(r.verdict, Verdict::Fail, "{path}");
+            assert!(r.text.contains("older tree"), "{path}");
         }
     }
 }
@@ -297,8 +295,8 @@ fn a_pull_request_that_no_when_rule_matches_and_that_carries_no_signal_needs_not
     let f = fixture("require", "other/**");
     f.chain_steps(STEPS, true, |_, _| {});
     let r = f.report(Mode::Enforce);
-    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
-    assert!(!line(&r), "{}", r.text);
+    assert_eq!(r.verdict, Verdict::Pass);
+    assert!(!line(&r));
 }
 
 #[test]
@@ -306,8 +304,8 @@ fn the_diff_raises_a_practice_that_the_certificate_does_not_name() {
     let f = fixture("require", "src.rs");
     f.chain_steps(STEPS, true, |_, _| {});
     let r = f.report(Mode::Enforce);
-    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
-    assert!(line(&r), "{}", r.text);
+    assert_eq!(r.verdict, Verdict::Fail);
+    assert!(line(&r));
 }
 
 #[test]
@@ -353,9 +351,9 @@ fn an_exempt_pull_request_skips_the_practices() {
         &Host("author@example.org"),
         &comments,
     );
-    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
-    assert!(r.text.contains("gate.exemptPaths"), "{}", r.text);
-    assert!(!line(&r), "{}", r.text);
+    assert_eq!(r.verdict, Verdict::Pass);
+    assert!(r.text.contains("gate.exemptPaths"));
+    assert!(!line(&r));
 }
 
 fn canonical() -> String {
@@ -376,11 +374,10 @@ fn records_that_do_not_render_to_the_approved_section_fail_in_both_modes() {
             &|_| {},
         );
         let r = f.report(Mode::Enforce);
-        assert_eq!(r.verdict, Verdict::Fail, "{gate}: {}", r.text);
+        assert_eq!(r.verdict, Verdict::Fail, "{gate}");
         assert!(
             r.text.contains("do not render to the section `## Proof`"),
-            "{gate}: {}",
-            r.text
+            "{gate}"
         );
     }
 }
@@ -398,8 +395,8 @@ fn a_statement_that_used_the_approved_records_is_covered() {
         &|_| {},
     );
     let r = f.report(Mode::Enforce);
-    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
-    assert!(!line(&r), "{}", r.text);
+    assert_eq!(r.verdict, Verdict::Pass);
+    assert!(!line(&r));
 }
 
 #[test]
@@ -415,12 +412,10 @@ fn a_statement_that_used_other_records_does_not_hold_up() {
         &|_| {},
     );
     let r = f.report(Mode::Enforce);
-    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
+    assert_eq!(r.verdict, Verdict::Fail);
     assert!(
         r.text
-            .contains("not the records that render to the approved section"),
-        "{}",
-        r.text
+            .contains("not the records that render to the approved section")
     );
 }
 
@@ -498,15 +493,10 @@ fn a_dropped_target_holds_up_only_with_its_stored_reply_and_the_measured_file() 
             judged_chain(&f, blob_id, verdict);
             let r = f.report(Mode::Enforce);
             if problem.is_empty() {
-                assert_eq!(r.verdict, Verdict::Pass, "{gate}: {}", r.text);
-                assert!(!line(&r), "{gate}: {}", r.text);
+                assert_eq!(r.verdict, Verdict::Pass, "{gate}");
+                assert!(!line(&r), "{gate}");
             } else {
-                assert_eq!(
-                    r.verdict,
-                    Verdict::Fail,
-                    "{blob_id:?} {verdict} {gate}: {}",
-                    r.text
-                );
+                assert_eq!(r.verdict, Verdict::Fail, "{blob_id:?} {verdict} {gate}");
             }
         }
     }
@@ -528,13 +518,9 @@ fn a_measurement_made_with_another_pack_is_out_of_date_and_not_wrong() {
             },
         );
         let r = f.report(Mode::Enforce);
-        assert_eq!(r.verdict, verdict, "{gate}: {}", r.text);
-        assert!(
-            r.text.contains("another version of the pack"),
-            "{gate}: {}",
-            r.text
-        );
-        assert!(!r.text.contains("does not hold up"), "{gate}: {}", r.text);
+        assert_eq!(r.verdict, verdict, "{gate}");
+        assert!(r.text.contains("another version of the pack"), "{gate}");
+        assert!(!r.text.contains("does not hold up"), "{gate}");
     }
 }
 
@@ -582,8 +568,8 @@ fn the_trial_numbers_of_a_record_are_bounded_and_unique() {
             let f = fixture(gate, "src.rs");
             chain_with(&f, "pass", HOLDS, &f.head, StepResult::Pass, None, &edit);
             let r = f.report(Mode::Enforce);
-            assert_eq!(r.verdict, Verdict::Fail, "{part} {gate}: {}", r.text);
-            assert!(r.text.contains(part), "{part} {gate}: {}", r.text);
+            assert_eq!(r.verdict, Verdict::Fail, "{part} {gate}");
+            assert!(r.text.contains(part), "{part} {gate}");
         }
     }
 }
@@ -635,8 +621,8 @@ fn a_pack_that_the_gate_cannot_use_fails_closed_when_it_is_required() {
         );
         certified_with_signal(&f);
         let r = f.report(Mode::Enforce);
-        assert_eq!(r.verdict, verdict, "{part}: {}", r.text);
-        assert!(r.text.contains(part), "{part}: {}", r.text);
+        assert_eq!(r.verdict, verdict, "{part}");
+        assert!(r.text.contains(part), "{part}");
     }
 }
 
@@ -649,11 +635,10 @@ fn a_chain_closed_by_minimal_still_gets_the_practice_check() {
         assert!(
             r.text
                 .contains("Practice `example/proof` applies to this pull request"),
-            "{gate}: {}",
-            r.text
+            "{gate}"
         );
         if verdict == Verdict::Fail {
-            assert_eq!(r.verdict, verdict, "{gate}: {}", r.text);
+            assert_eq!(r.verdict, verdict, "{gate}");
         }
     }
 }
@@ -702,11 +687,11 @@ fn a_practice_with_a_plan_and_no_measure_needs_its_records_and_an_approval() {
         }
         let r = f.report(Mode::Enforce);
         if part.is_empty() {
-            assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
-            assert!(!line(&r), "{}", r.text);
+            assert_eq!(r.verdict, Verdict::Pass);
+            assert!(!line(&r));
         } else {
-            assert_eq!(r.verdict, Verdict::Fail, "{part}: {}", r.text);
-            assert!(r.text.contains(part), "{part}: {}", r.text);
+            assert_eq!(r.verdict, Verdict::Fail, "{part}");
+            assert!(r.text.contains(part), "{part}");
         }
     }
 }
@@ -743,11 +728,11 @@ fn a_statement_that_does_not_pass_still_has_to_hold_up() {
             let r = f.report(Mode::Enforce);
             let integrity = part == "does not hold up";
             if integrity || gate == "require" {
-                assert_eq!(r.verdict, Verdict::Fail, "{part} {gate}: {}", r.text);
+                assert_eq!(r.verdict, Verdict::Fail, "{part} {gate}");
             } else {
-                assert_eq!(r.verdict, Verdict::Pass, "{part} {gate}: {}", r.text);
+                assert_eq!(r.verdict, Verdict::Pass, "{part} {gate}");
             }
-            assert!(r.text.contains(part), "{part} {gate}: {}", r.text);
+            assert!(r.text.contains(part), "{part} {gate}");
         }
     }
 }

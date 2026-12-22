@@ -1783,12 +1783,8 @@ fn a_run_that_measured_and_finished_is_covered_at_the_gate() {
     // The run record is committed after the measurement, in the run's own folder only.
     let base = r.saved(&id)["base"].as_str().unwrap().to_owned();
     let report = gate_report(&r, &base, adlc_gate::Mode::Enforce);
-    assert!(
-        !report.text.contains("Practice `sample/proof`"),
-        "{}",
-        report.text
-    );
-    assert_eq!(report.verdict, adlc_gate::Verdict::Pass, "{}", report.text);
+    assert!(!report.text.contains("Practice `sample/proof`"));
+    assert_eq!(report.verdict, adlc_gate::Verdict::Pass);
 }
 
 /// The head side fails with one finding. The base side passes.
