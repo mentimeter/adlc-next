@@ -12829,7 +12829,7 @@ it also says that `confirm` is a tool action, not a CLI verb. Extra arguments do
 | `next` | Return the open step again. Safe to call at any time. |
 | `next --set <key>=<value>` | Change a personal setting for this run, then return the open step (§12, "Settings for one run"). The flag can repeat, once for each key. Over the adapter, the `overrides` field of `next` names the changes. |
 | `rebase` | Move a run with no commits past its base onto the newest commit of origin's default branch. See "Move a run onto a newer base" below. |
-| `done` | Report the open step finished. The core runs the step's check and answers with the next step or a refusal. After planning, a blocker report in `reason` asks the owner instead (§7.2, "Refusals"). At `build`, a `text` report that a test outside the change fails asks the owner instead (§6, "A test outside the change fails"). At `pull-request`, `text` is the description: the core checks it and saves the body file (§6, "`pull-request`: the body file"). A tour answer is the exception (§6, "`pull-request`: architecture tour"). On the command line, `done --description <text>` sends it. `done --judge-reply <id>=<file>` reads one reply of `judgeReplies` from a file, such as a related-test plan (§11.1, "Related test selection"). The flag can repeat for at most 16 different ids. The id is hexadecimal, and the file is UTF-8 text of at most 256 KiB. |
+| `done` | Report the open step finished. The core runs the step's check and answers with the next step or a refusal. After planning, a blocker report in `reason` is sorted first, and only a report that needs the owner asks the owner (§7.2, "Refusals"). At `build`, a `text` report that a test outside the change fails asks the owner instead (§6, "A test outside the change fails"). At `pull-request`, `text` is the description: the core checks it and saves the body file (§6, "`pull-request`: the body file"). A tour answer is the exception (§6, "`pull-request`: architecture tour"). On the command line, `done --description <text>` sends it. `done --judge-reply <id>=<file>` reads one reply of `judgeReplies` from a file, such as a related-test plan (§11.1, "Related test selection"). The flag can repeat for at most 16 different ids. The id is hexadecimal, and the file is UTF-8 text of at most 256 KiB. |
 | `answer <question id> [--reply <words>] [<text>]` | Submit an owner's answer. Over the adapter, `answers` submits several in one call (see "Several answers in one call"). An optional `reply` keeps the owner's own words: the `reply` field over the adapter, or one `--reply` argument right after the question id on the command line. `--reply` takes the owner's exact words only, never an agent's paraphrase. The core keeps that argument byte for byte. If `text` is absent, the core uses `reply` as `text`. |
 | `approve` | Relay the owner's approval of the current plan. Pass its open question id as `question` and the owner's words verbatim as `reply`. |
 | `confirm` | Ask the owner to confirm a stop, setting change, team-review skip, archive, blocked resume, review decision or remote run action. Relay the owner's go-ahead for a pending stop, archive or team-review skip. |
@@ -15701,15 +15701,20 @@ Every call of the main agent rereads the whole chat. So a run that starts in a l
 later call. The adapter sends the chat size at `start` in `contextTokens` (§8, "The chat size at `start`").
 
 - When `contextTokens` is at least 60,000, `LONG_CHAT_TOKENS` in [`long_chat.rs`](../crates/adlc-core/src/long_chat.rs),
-  `start` refuses `long-chat`, and no run starts.
-- The refusal is for the agent. Its next action tells the agent to ask the owner one question: start the run in a fresh
-  session, or continue here.
-- For a fresh session, the agent writes a short summary of what the chat agreed. It calls `start` again with the same
-  request, the summary as `context`, and `longChat` set to `fresh-session`. See "The hand-off to a fresh session"
-  below.
-- To continue here, the agent calls `start` again with the same request and context. The refusal marks the session
-  in `adlc-next/long-chat/` in the shared git folder, so a later `start` in that session does not ask again.
-- When the core cannot write the mark, `start` does not refuse, so the question never repeats.
+  the core chooses where the run starts. It never asks the owner.
+- The judge chooses only when the harness can open a fresh session without the owner: `OPENCHAMBER_RUNTIME` is set
+  and the adapter reports `judgeDispatch`. The judge (see the [glossary](glossary.md)) answers through the harness
+  (§5, "The judge through the harness"). Its packet holds the chat size, the request and whether the agent passed
+  context.
+- The reply is one JSON object, `{"verdict": "fresh" | "here", "reason": "..."}`. The parser is in
+  [`decision_judge.rs`](../crates/adlc-core/src/decision_judge.rs). Any other reply counts as no answer.
+- A `fresh` verdict refuses `long-chat`, and no run starts. The refusal is for the agent. Its next action tells the
+  agent to write a short summary of what the chat agreed and call `start` again with the same request, the summary as
+  `context`, and `longChat` set to `fresh-session`. See "The hand-off to a fresh session" below.
+- A `here` verdict, no answer, and a harness without that route start the run in this chat. The run log records a
+  `long-chat` event with the outcome `here`, the size and the reason.
+- The choice marks the session in `adlc-next/long-chat/` in the shared git folder, with the verdict. A later `start` in
+  that session does not choose again. When the core cannot write the mark, the run starts here.
 - `start` checks the size after the checks for an open run on the branch. A `start` that resumes from an owner answer,
   an eval run, and a size that is absent or not a non-negative integer skip the check. `start` then works as without
   the field.
@@ -15717,7 +15722,7 @@ later call. The adapter sends the chat size at `start` in `contextTokens` (§8, 
 **The hand-off to a fresh session.** A `start` with `longChat: "fresh-session"` opens no run. The code is in
 [`handoff.rs`](../crates/adlc-core/src/handoff.rs).
 
-- It is valid only in a session where `start` refused `long-chat`. Otherwise it refuses `bad-request`.
+- It is valid only in a session where the judge chose `fresh`. Otherwise it refuses `bad-request`.
 - The core saves a one-time record in `adlc-next/handoffs/` in the shared git folder. The record holds the request of
   the refused `start` word for word, the summary as context, the fields `artifacts`, `diagram` and `models`, the
   branch and the checkout. A request that differs from the refused one refuses `bad-request`.
@@ -15738,7 +15743,8 @@ In the fresh session, `start` with `handoff: "<id>"` and no request loads the re
   after 24 hours.
 - A `start` with both `handoff` and a request refuses `bad-request`.
 
-The vectors are in [`serve.jsonl`](../conformance/vectors/adapter/serve.jsonl).
+The vectors are in [`serve.jsonl`](../conformance/vectors/adapter/serve.jsonl) and
+[`decision-judge.jsonl`](../conformance/vectors/run-state/decision-judge.jsonl).
 
 #### Retroactive mode: selecting it
 
@@ -16995,7 +17001,8 @@ A **refusal** always names the next action and its audience:
   unresolved end"). Other causes go to the owner with the handover question ("Rules for `done`: tries and
   handover").
 - When the agent cannot finish a step after planning without an owner decision or action, it calls `done` with a short
-  blocker report in `reason`, instead of asking the owner itself. The builder briefs say this too.
+  blocker report in `reason`, instead of asking the owner itself. The builder briefs say this too. When the work is
+  done, the agent calls `done` without `reason`, and the core runs the checks.
 - Before the agent reports a blocker, it tries each fix that the step allows. A fix to local, untracked tool setup,
   such as installed packages, links or caches, is allowed. A change to a tracked file outside the step's write list is
   not. The builder briefs and the setup refusals say this.
@@ -17019,6 +17026,22 @@ A **refusal** always names the next action and its audience:
   must be resolved first. The core refuses control characters other than newline, and bidirectional formatting
   characters. Invalid reports get `bad-request`, as do the refused reports above. An eval run cannot ask a person, so
   it refuses a blocker report.
+- With no saved refusal and no spent try at the open step, nothing blocks the step. The core then runs the step's
+  checks as for a `done` without `reason`, and logs a `blocker-report` event with the outcome `checked`.
+- Otherwise, when the adapter reports `judgeDispatch`, the judge sorts the report before any owner question. It
+  answers through the harness (§5, "The judge through the harness"). Its packet holds the step, the saved refusal and
+  the report. The reply is one JSON object, `{"verdict": "complete" | "agent-fix" | "owner-needed", "reason": "..."}`,
+  read by [`decision_judge.rs`](../crates/adlc-core/src/decision_judge.rs).
+
+  | Verdict | Result | Logged outcome |
+  | --- | --- | --- |
+  | `complete` | The core runs the step's checks, as for a `done` without `reason`. | `complete` |
+  | `agent-fix` | The core refuses `blocker-agent-fix` with the judge's reason. The refusal counts as a try. | `agent-fix` |
+  | `owner-needed` | The core asks the owner, as below. | None |
+  | No answer | The core runs the step's checks. | `no-verdict` |
+
+- A report at `build` that can offer `revise plan` always goes to the owner, because it can change the approved plan.
+  Without `judgeDispatch`, every report after a saved refusal goes to the owner.
 - The core omits the report from each logged request, even when it refuses the report. It removes known secrets from
   the report that it puts in the question. It opens `handover-<step>` with `retry` and `stop`; no human gate policy
   answers it or stops the run. It runs no step check, advances no step, spends no try, and does not publish the branch
@@ -19020,7 +19043,7 @@ guessing.
 #### The chat size at `start`
 
 At `start`, the adapter may send `contextTokens`, the size of the main chat in tokens. The core uses it only for the
-long-chat question (§7.2, "A long chat at `start`"). Adapters only send the number. When the harness does not give it,
+long-chat choice (§7.2, "A long chat at `start`"). Adapters only send the number. When the harness does not give it,
 they send nothing.
 
 | Harness | Source |

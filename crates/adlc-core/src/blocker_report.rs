@@ -3,7 +3,7 @@
 //! decision and uses plain words.
 
 /// What a blocker report holds, in order. The builder briefs and the refusal both say it.
-pub(crate) const PARTS: &str = "Write the blocker report for the owner in plain words, in this order: what stopped the run, in one sentence; what you tried; one command for the owner in a ```bash block, with the folder to run it in, or a line that starts with `Decide:` and names the choice; what the command changes and how to undo it; and which reply to send next, `retry` or `stop`. Then call done again.";
+pub(crate) const PARTS: &str = "Report a blocker only when the owner must run a command or make a decision; when the work is done, call done without `reason`, and adlc-next runs the checks. Write the blocker report for the owner in plain words, in this order: what stopped the run, in one sentence; what you tried; one command for the owner in a ```bash block, with the folder to run it in, or a line that starts with `Decide:` and names the choice; what the command changes and how to undo it; and which reply to send next, `retry` or `stop`. Then call done again.";
 
 /// Whether a line opens or closes a code fence, and its info string.
 fn fence(line: &str) -> Option<&str> {

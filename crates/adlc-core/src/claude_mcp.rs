@@ -54,7 +54,7 @@ pub fn tool() -> Value {
             "artifacts": text("Only for start, and only when the owner asks for it: the pull request artifacts level for this run, one of off, complex, most or every. It wins over the setting for this run only."),
             "diagram": text("Only for start, and only when the owner asks for it: the plan diagram level for this run, one of off, complex, most or every. It wins over the planReview.diagram setting for this run only."),
             "handoff": text("Only for start, with no request: the hand-off id of `/adlc-next --handoff <id>`. The core restores the owner's request and the summary that an earlier session saved."),
-            "longChat": text("Only for start, after a long-chat refusal: `fresh-session` when the owner chose a fresh session. Pass the same request and your summary as context."),
+            "longChat": text("Only for start, after a long-chat refusal: `fresh-session` when the judge chose a fresh session. Pass the same request and your summary as context."),
         },
         "required": ["session", "action"],
         "additionalProperties": false,

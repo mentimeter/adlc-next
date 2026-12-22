@@ -551,10 +551,13 @@ impl Drop for Serve {
 /// - A measurement judgment packet (a practice's per-target judgment) takes the next queued reply
 ///   of `push_target_reply`, as text. An empty queue, or a `None` entry, sends no reply.
 /// - A relation packet gets `{"relation": <relation>}`, `unclear` unless set.
+/// - A decision packet (a blocker report or a long chat) takes the next queued reply of
+///   `push_decision_reply`, as text. An empty queue, or a `None` entry, sends no reply.
 #[derive(Default)]
 pub struct HarnessJudge {
     answers: std::collections::VecDeque<Option<Value>>,
     target_replies: std::collections::VecDeque<Option<String>>,
+    decision_replies: std::collections::VecDeque<Option<String>>,
     /// The relation reply for a retroactive run.
     pub relation: Option<String>,
     /// The text of each packet that the core dispatched, in order.
@@ -577,6 +580,19 @@ impl HarnessJudge {
         self.target_replies.push_back(reply);
     }
 
+    /// Queue the reply text for the next decision packet. `None` sends no reply.
+    pub fn push_decision_reply(&mut self, reply: Option<String>) {
+        self.decision_replies.push_back(reply);
+    }
+
+    /// The number of decision packets that the core dispatched.
+    pub fn decision_packets(&self) -> usize {
+        self.packets
+            .iter()
+            .filter(|packet| is_decision_packet(packet))
+            .count()
+    }
+
     /// Queue one more answer. `None` sends no reply for that packet.
     pub fn push(&mut self, answer: Option<Value>) {
         self.answers.push_back(answer);
@@ -586,7 +602,11 @@ impl HarnessJudge {
     pub fn signal_packets(&self) -> usize {
         self.packets
             .iter()
-            .filter(|packet| !is_relation_packet(packet) && !is_target_packet(packet))
+            .filter(|packet| {
+                !is_relation_packet(packet)
+                    && !is_target_packet(packet)
+                    && !is_decision_packet(packet)
+            })
             .count()
     }
 
@@ -625,6 +645,8 @@ impl HarnessJudge {
                 .unwrap_or_else(|e| panic!("cannot read the judge packet {}: {e}", path.display()));
             let answer = if is_target_packet(&packet) {
                 self.target_replies.pop_front().flatten()
+            } else if is_decision_packet(&packet) {
+                self.decision_replies.pop_front().flatten()
             } else if is_relation_packet(&packet) {
                 let relation = self.relation.as_deref().unwrap_or("unclear");
                 Some(serde_json::json!({"relation": relation}).to_string())
@@ -653,6 +675,22 @@ pub fn behavior_change_verdict() -> Value {
         {"signal":"behavior-change","verdict":"add","reason":"Synthetic behavior change"},
         {"signal":"unclear-request","verdict":"none","reason":"Synthetic request is clear"}
     ]})
+}
+
+/// The packet id of a `judge-dispatch` refusal: the file stem of the packet that its brief
+/// names.
+fn judge_packet_id(reply: &Value) -> Option<String> {
+    if reply["refusal"]["code"] != "judge-dispatch" {
+        return None;
+    }
+    let brief = reply["refusal"]["dispatch"]["brief"].as_str()?;
+    let (_, rest) = brief.split_once("Read the file ")?;
+    let (path, _) = rest.split_once(" and follow it.")?;
+    Some(Path::new(path).file_stem()?.to_string_lossy().into_owned())
+}
+
+fn is_decision_packet(packet: &str) -> bool {
+    packet.starts_with("You sort a blocker report") || packet.starts_with("You choose where")
 }
 
 fn is_target_packet(packet: &str) -> bool {
@@ -755,6 +793,8 @@ fn run_serve_vectors_matching(bin: &Path, scratch_base: &Path, id: Option<&str>)
                     ("ADLC_CURL", scratch.path.join("no-curl").to_str().unwrap()),
                 ],
             )
+        } else if case.value["openChamber"] == true {
+            Serve::start_with_env(bin, &scratch.path, &[("OPENCHAMBER_RUNTIME", "1")])
         } else {
             Serve::start(bin, &scratch.path)
         }
@@ -779,20 +819,44 @@ fn run_serve_vectors_matching(bin: &Path, scratch_base: &Path, id: Option<&str>)
                 (None, Some(raw)) => raw.as_str().unwrap_or("").to_string(),
                 (None, None) => unreachable!("checked by the schema"),
             };
-            let reply = match serve.ask(&line, REPLY).and_then(|first| {
-                let Some(ms) = step["expect"]["replyTimeoutMs"].as_u64() else {
-                    return Ok(first);
-                };
-                let mut expected =
-                    serde_json::json!({"id":step["send"]["id"], "replyTimeoutMs":ms});
-                if let Some(stage) = step["expect"]["replyStage"].as_str() {
-                    expected["stage"] = stage.into();
-                }
-                if first != expected {
-                    return Err(format!("expected budget {expected}, got {first}"));
-                }
-                serve.read_reply(REPLY)
-            }) {
+            let reply = match serve
+                .ask(&line, REPLY)
+                .and_then(|first| {
+                    let Some(text) = step["judgeReply"].as_str() else {
+                        return Ok(first);
+                    };
+                    // The first dispatch gets `judgeReply`. A later one, such as the signal
+                    // judge, gets empty text: the judge gave no answer.
+                    let mut send = step["send"].clone();
+                    send["judgeReplies"] = serde_json::json!({});
+                    let mut reply = first;
+                    for index in 0..8 {
+                        let Some(id) = judge_packet_id(&reply) else {
+                            if index == 0 {
+                                return Err(format!("expected a judge dispatch, got {reply}"));
+                            }
+                            return Ok(reply);
+                        };
+                        let answer = if index == 0 { text } else { "" };
+                        send["judgeReplies"][id] = Value::String(answer.to_owned());
+                        reply = serve.ask(&send.to_string(), REPLY)?;
+                    }
+                    Err(format!("the core kept refusing judge-dispatch: {reply}"))
+                })
+                .and_then(|first| {
+                    let Some(ms) = step["expect"]["replyTimeoutMs"].as_u64() else {
+                        return Ok(first);
+                    };
+                    let mut expected =
+                        serde_json::json!({"id":step["send"]["id"], "replyTimeoutMs":ms});
+                    if let Some(stage) = step["expect"]["replyStage"].as_str() {
+                        expected["stage"] = stage.into();
+                    }
+                    if first != expected {
+                        return Err(format!("expected budget {expected}, got {first}"));
+                    }
+                    serve.read_reply(REPLY)
+                }) {
                 Ok(reply) => reply,
                 Err(e) => {
                     errors.push(format!("{} step {index}: {e}", case.at()));

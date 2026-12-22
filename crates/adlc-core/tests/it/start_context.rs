@@ -103,6 +103,11 @@ fn start_context_vectors() {
         if let Some(issue) = issue {
             env.push(("ADLC_NEXT_GH", stand_in_gh(&tools.path, issue)));
         }
+        let handoff = case.value.get("route").and_then(Value::as_str) == Some("handoff");
+        if handoff {
+            // OpenChamber can open a fresh session without the owner.
+            env.push(("OPENCHAMBER_RUNTIME", "1".to_string()));
+        }
         if let Some(settings) = case.value.get("settings") {
             let file = tools.path.join("settings.json");
             std::fs::write(&file, settings.to_string()).unwrap();
@@ -130,13 +135,24 @@ fn start_context_vectors() {
             std::fs::remove_file(&file).unwrap();
             serde_json::from_slice(&out.stdout)
                 .unwrap_or_else(|_| panic!("{at}: {}", String::from_utf8_lossy(&out.stderr)))
-        } else if case.value.get("route").and_then(Value::as_str) == Some("handoff") {
-            // A long chat saves the request and the context for a fresh session, which starts
-            // from them with only the hand-off id.
-            let mut ask = |request: Value| serve.ask(&request.to_string(), REPLY).unwrap();
-            let refused = ask(json!({"id":"long","op":"start","session":"long-chat",
-                "request":case.str("request"),"contextTokens":60000}));
+        } else if handoff {
+            // In a long chat, the judge chooses a fresh session. The agent saves the request and
+            // the context for it, and the fresh session starts from them with only the hand-off
+            // id. The owner answers nothing.
+            judge.push_decision_reply(Some(
+                json!({"verdict":"fresh","reason":"A summary carries what the run needs."})
+                    .to_string(),
+            ));
+            let refused = judge.ask(
+                &mut serve,
+                json!({"id":"long","op":"start","session":"long-chat",
+                    "request":case.str("request"),"context":context,"contextTokens":60000}),
+                REPLY,
+            );
             assert_eq!(refused["refusal"]["code"], "long-chat", "{at}: {refused}");
+            assert_eq!(judge.decision_packets(), 1, "{at}");
+            assert!(refused["questions"].is_null(), "{at}: {refused}");
+            let mut ask = |request: Value| serve.ask(&request.to_string(), REPLY).unwrap();
             let saved = ask(json!({"id":"fresh","op":"start","session":"long-chat",
                 "request":case.str("request"),"context":context,"longChat":"fresh-session"}));
             let id = saved["freshSession"]["id"]

@@ -281,6 +281,47 @@ impl Engine {
         Ok(made)
     }
 
+    /// The judge's verdict on a blocker report at `step`, through the harness (contract §7.2,
+    /// "Refusals"). `None` when the adapter reports no `judgeDispatch`. `Some(None)` when the
+    /// judge gave no usable answer. An error is the judge's dispatch refusal.
+    fn sort_blocker(
+        &self,
+        st: &RunState,
+        repo: &Repo,
+        obj: &Map<String, Value>,
+        step: &str,
+        refusal: Option<&str>,
+        report: &str,
+    ) -> Result<Option<Option<crate::decision_judge::Verdict>>, Refusal> {
+        use crate::signals::harness_judge;
+        let replies = harness_judge::replies(obj.get(harness_judge::REPLIES_FIELD))?;
+        let Some(judge) = harness_judge::for_point(
+            harness_judge::Point::Done(step),
+            &st.session,
+            &repo.common_dir,
+            &repo.top,
+            &st.capabilities,
+            adapter::parse_harness(st.harness.as_ref())?,
+            replies,
+        ) else {
+            return Ok(None);
+        };
+        let packet = crate::decision_judge::blocker_packet(step, refusal, report);
+        Ok(Some(
+            match judge.ask(
+                &packet,
+                crate::session_title::BLOCKER_JUDGE,
+                "Sorting the blocker report",
+                "the core then runs the step's checks.",
+            )? {
+                harness_judge::Asked::Reply(reply) => {
+                    crate::decision_judge::parse(&reply, crate::decision_judge::BLOCKER_VERDICTS)
+                }
+                harness_judge::Asked::Missing => None,
+            },
+        ))
+    }
+
     /// Settle the run's footer summary request once, after a `footer-summary-needed` refusal at
     /// `pull-request`. The cheap judge answers through the harness, with this done's judge
     /// replies. `Ok(true)` means the caller repeats its save or check once.
@@ -707,8 +748,13 @@ impl Engine {
                 Some(_) => {}
             }
         }
-        // A blocker report is not a completed step. Do not run a check, dispatch work, or
-        // advance: only the core's handover question reaches the owner.
+        // A blocker report is not a completed step until the core sorts it (contract §7.2,
+        // "Refusals"). With no saved refusal at the open step, nothing blocks it, so the core
+        // runs the step's checks as for a `done` without `reason`. Otherwise the judge sorts
+        // it: `complete` runs the checks, `agent-fix` gives the work back to the agent, and
+        // `owner-needed` opens the handover question. Without a usable answer the checks run;
+        // without a judge route the owner is asked.
+        let mut checked_report: Option<(&str, String)> = None;
         if let Some(value) = obj.get("reason") {
             if matches!(open.id, "plan" | "questions" | "plan-approval")
                 || marker.is_some()
@@ -754,13 +800,24 @@ impl Engine {
                     )
                 })?;
                 st.pending_mutation_skip = Some(Self::pending_mutation_skip(st, repo, &reason)?);
+            } else if st.flail.get(open.id).is_none_or(|tries| *tries == 0)
+                && last_refusal
+                    .as_ref()
+                    .is_none_or(|saved| saved.step != open.id)
+            {
+                checked_report = Some((
+                    "checked",
+                    "No refusal was saved at the step, so the core ran its checks.".into(),
+                ));
             } else {
                 let saved = st
                     .counted_refusal
                     .as_ref()
                     .filter(|saved| saved.step == open.id)
-                    .map(|saved| saved.message.as_str());
-                if let Err((message, next)) = crate::blocker_report::check_after(saved, report) {
+                    .map(|saved| saved.message.clone());
+                if let Err((message, next)) =
+                    crate::blocker_report::check_after(saved.as_deref(), report)
+                {
                     return Err(bad_request(&message, next));
                 }
                 // At `build`, a blocker after proof files that do not match the approved
@@ -773,35 +830,94 @@ impl Engine {
                         && crate::file_reconcile::offers_revise_plan(saved.facts.as_ref())
                 });
                 let revise_plan = mismatch.is_some();
-                if let Some(saved) = mismatch {
-                    st.counted_refusal = Some(saved.clone());
-                }
-                let report = adlc_review::scrub::evidence_text(report.trim());
-                let report = handover::text_block(&report);
-                let (plan_line, options) = if revise_plan {
-                    (
-                        format!("\n{}", crate::file_reconcile::REVISE_PLAN_LINE),
-                        vec![
-                            "retry".into(),
-                            crate::file_reconcile::REVISE_PLAN.into(),
-                            "stop".into(),
-                        ],
-                    )
+                // A report that may change the approved plan always reaches the owner.
+                let sorted = if revise_plan {
+                    None
                 } else {
-                    (String::new(), vec!["retry".into(), "stop".into()])
+                    self.sort_blocker(st, repo, obj, open.id, saved.as_deref(), report)?
                 };
-                let text = format!(
-                    "The agent cannot finish step `{}` without a decision or action. Its report is below.\n\n{report}\n\nReply with one choice:\n\n- `retry`: let the agent continue after you resolve the blocker.{plan_line}\n- `stop`: end the run.",
-                    open.id
-                );
-                let blocker_builder = Self::is_builder_session(st).then(|| st.session.clone());
-                let (id, _) = Self::open_handover_with(st, open.id, text, options);
-                if let Some(question) = st.questions.iter_mut().find(|question| question.id == id) {
-                    question.owner_required = true;
-                    question.blocker_builder = blocker_builder;
+                match sorted {
+                    Some(Some(verdict)) if verdict.verdict == "agent-fix" => {
+                        let _ = state::append_log(
+                            &dir,
+                            &json!({
+                                "ts": super::now_millis(),
+                                "event": "blocker-report",
+                                "step": open.id,
+                                "outcome": "agent-fix",
+                                "reason": verdict.reason,
+                            }),
+                        );
+                        return Err(self.flail(
+                            st,
+                            repo,
+                            open.id,
+                            "blocker-agent-fix",
+                            format!(
+                                "The judge found that the agent can remove this blocker without the owner: {}",
+                                verdict.reason
+                            ),
+                            "Do that work, commit it, then call done without `reason`. Report a blocker again only when the owner must decide or act."
+                                .into(),
+                        ));
+                    }
+                    Some(Some(verdict)) if verdict.verdict == "complete" => {
+                        checked_report = Some(("complete", verdict.reason));
+                    }
+                    Some(None) => {
+                        checked_report = Some((
+                            "no-verdict",
+                            "The judge gave no usable answer, so the core ran the step's checks."
+                                .into(),
+                        ));
+                    }
+                    Some(Some(_)) | None => {}
                 }
-                return self.packet(st, repo);
+                if checked_report.is_none() {
+                    if let Some(saved) = mismatch {
+                        st.counted_refusal = Some(saved.clone());
+                    }
+                    let report = adlc_review::scrub::evidence_text(report.trim());
+                    let report = handover::text_block(&report);
+                    let (plan_line, options) = if revise_plan {
+                        (
+                            format!("\n{}", crate::file_reconcile::REVISE_PLAN_LINE),
+                            vec![
+                                "retry".into(),
+                                crate::file_reconcile::REVISE_PLAN.into(),
+                                "stop".into(),
+                            ],
+                        )
+                    } else {
+                        (String::new(), vec!["retry".into(), "stop".into()])
+                    };
+                    let text = format!(
+                        "The agent cannot finish step `{}` without a decision or action. Its report is below.\n\n{report}\n\nReply with one choice:\n\n- `retry`: let the agent continue after you resolve the blocker.{plan_line}\n- `stop`: end the run.",
+                        open.id
+                    );
+                    let blocker_builder = Self::is_builder_session(st).then(|| st.session.clone());
+                    let (id, _) = Self::open_handover_with(st, open.id, text, options);
+                    if let Some(question) =
+                        st.questions.iter_mut().find(|question| question.id == id)
+                    {
+                        question.owner_required = true;
+                        question.blocker_builder = blocker_builder;
+                    }
+                    return self.packet(st, repo);
+                }
             }
+        }
+        if let Some((outcome, reason)) = checked_report {
+            let _ = state::append_log(
+                &dir,
+                &json!({
+                    "ts": super::now_millis(),
+                    "event": "blocker-report",
+                    "step": open.id,
+                    "outcome": outcome,
+                    "reason": reason,
+                }),
+            );
         }
         // A valid `done` for the open step releases any outstanding fixer packet guard,
         // so harnesses without child turn-end hooks (such as Claude Code) and failed or

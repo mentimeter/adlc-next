@@ -31,6 +31,7 @@ pub mod core_scratch;
 mod core_update;
 pub mod curl;
 pub mod dashboard;
+mod decision_judge;
 mod dispatch_state;
 mod dispatch_wait;
 pub mod doctor;
