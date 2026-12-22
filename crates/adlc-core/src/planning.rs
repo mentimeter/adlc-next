@@ -777,6 +777,17 @@ fn check_with_ticket_write(
             valid.then_some(digest)
         }
         Err(e) if is_approval => {
+            // A malformed practice section also makes covered_plan fail. Still report every
+            // planned file that has no record, before the planner returns to the owner.
+            let (_, missing) =
+                crate::practice_records::plan_problems(ctx.top, ctx.folder, ctx.state_dir);
+            if !missing.is_empty() {
+                let (message, next) = refusal_text(&missing);
+                return Outcome::NotReady {
+                    message: format!("{}\n{message}", e.message),
+                    next: format!("{}\n{next}", e.next),
+                };
+            }
             return Outcome::NotReady {
                 message: e.message,
                 next: e.next,
@@ -836,12 +847,11 @@ fn check_with_ticket_write(
     // A config that cannot be read is refused where the test command runs; this rule only skips it.
     let mut extra_problems = repeated_test_checks(ctx.top, ctx.folder).unwrap_or_default();
     extra_problems.extend(unknown_measure_practices(ctx));
-    extra_problems.extend(crate::practice_records::problems(
-        ctx.top,
-        ctx.folder,
-        ctx.state_dir,
-        crate::practice_records::Need::Whole,
-    ));
+    let (record_problems, missing_records) =
+        crate::practice_records::plan_problems(ctx.top, ctx.folder, ctx.state_dir);
+    let has_record_problems = !record_problems.is_empty() || !missing_records.is_empty();
+    extra_problems.extend(record_problems);
+    extra_problems.extend(missing_records);
     if approved_digest.is_none() {
         extra_problems.extend(crate::issue_done_when::check_plan(
             ctx.top,
@@ -852,6 +862,8 @@ fn check_with_ticket_write(
     }
     let checked = match checked {
         Ok(Progress::Pass) if !extra_problems.is_empty() => Err(extra_problems),
+        // A planner must fix practice records before any owner question is exposed.
+        Ok(Progress::Ask(_)) if has_record_problems => Err(extra_problems),
         Ok(Progress::Ask(ref questions))
             if is_approval
                 && !extra_problems.is_empty()

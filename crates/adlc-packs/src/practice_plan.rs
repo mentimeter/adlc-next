@@ -16,6 +16,7 @@ pub struct Record {
     pub id: String,
     pub outcome: usize,
     pub action: String,
+    /// Empty when the record names only a path.
     pub target: String,
     pub path: Option<String>,
     pub expect: Option<String>,
@@ -40,9 +41,14 @@ pub fn render(files: bool, records: &[Record]) -> String {
     out.push_str("---|\n");
     for record in records {
         out.push_str(&format!(
-            "| {} | {} | {} | `{}` |",
-            record.id, record.outcome, record.action, record.target
+            "| {} | {} | {} |",
+            record.id, record.outcome, record.action
         ));
+        if record.target.is_empty() {
+            out.push_str(" |");
+        } else {
+            out.push_str(&format!(" `{}` |", record.target));
+        }
         if files {
             match &record.path {
                 Some(path) => out.push_str(&format!(" `{path}` |")),
@@ -78,6 +84,9 @@ pub fn targets(records: &[Record]) -> (BTreeSet<String>, BTreeSet<String>) {
     let mut added = BTreeSet::new();
     let mut extra = BTreeSet::new();
     for record in records {
+        if record.target.is_empty() {
+            continue;
+        }
         match record.action.as_str() {
             "create" => {
                 added.insert(record.target.clone());
@@ -123,6 +132,21 @@ pub fn read(bytes: &[u8]) -> Result<Vec<(String, Vec<Record>)>, String> {
             let field = |key: &str| {
                 text(key).ok_or_else(|| format!("a record of practice `{id}` has no `{key}`"))
             };
+            let action = field("action")?;
+            let path = text("path");
+            let target = match record.get("target") {
+                Some(value) => value
+                    .as_str()
+                    .filter(|target| !target.is_empty())
+                    .map(str::to_owned)
+                    .ok_or_else(|| format!("a record of practice `{id}` has no valid `target`"))?,
+                None if matches!(action.as_str(), "create" | "update" | "delete")
+                    && path.as_deref().is_some_and(|path| !path.is_empty()) =>
+                {
+                    String::new()
+                }
+                None => return Err(format!("a record of practice `{id}` has no `target`")),
+            };
             parsed.push(Record {
                 id: field("id")?,
                 outcome: record
@@ -130,9 +154,9 @@ pub fn read(bytes: &[u8]) -> Result<Vec<(String, Vec<Record>)>, String> {
                     .and_then(Value::as_u64)
                     .and_then(|n| usize::try_from(n).ok())
                     .ok_or_else(|| format!("a record of practice `{id}` has no `outcome`"))?,
-                action: field("action")?,
-                target: field("target")?,
-                path: text("path"),
+                action,
+                target,
+                path,
                 expect: text("expect"),
                 reason: text("reason"),
             });

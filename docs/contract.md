@@ -1021,8 +1021,8 @@ both line forms below and the allowed `Test:` paths. This includes briefs for qu
 
 A practice of an external pack can have a `plan` section (§11.2, "The `plan` section"). A run that has the practice's
 signal then needs a plan approval, one section of the spec for the practice, and one list of **records** that the
-planner writes. A record is one planned item of the practice: it creates, reuses, updates or deletes one target. A
-**target** is a name that the repository's measurement command understands. The core treats it as an opaque string.
+planner writes. A record is one planned item of the practice: it can name a target or a file. A **target** is a name
+that the repository's measurement command understands. The core treats it as an opaque string.
 
 **The records file.** The planner writes `.adlc/changes/<folder>/practices.json` next to `spec.md`:
 
@@ -1034,7 +1034,10 @@ planner writes. A record is one planned item of the practice: it creates, reuses
       { "id": "E1", "outcome": 2, "action": "create", "target": "scenario:missing-presentation",
         "path": "evals/agent/scenarios/core/chat/missing-presentation.ts",
         "expect": "Says that the presentation cannot be found. Invents no content." },
-      { "id": "E2", "outcome": 1, "action": "reuse", "target": "batch:core" }
+      { "id": "E2", "outcome": 1, "action": "reuse", "target": "batch:core" },
+      { "id": "E3", "outcome": 2, "action": "create",
+        "path": "evals/agent/scenarios/core/chat/missing-presentation.test.ts",
+        "expect": "Checks the scenario helper." }
     ] }] }
 ```
 
@@ -1055,7 +1058,7 @@ A record has these fields:
 | `id` | Required. 1 to 16 characters of `A-Z`, `a-z`, `0-9` and `-`. Unique in the practice. |
 | `outcome` | Required. A JSON integer from 1 up to the number of outcomes of `## Done when`. The core writes it in decimal. |
 | `action` | Required. One of the practice's `plan.actions`. |
-| `target` | Required. 1 to 512 characters, with no space, no control character, no backtick and no `|`. Unique in the practice. So a target can name every valid inventory item (§11.2, "Proof files and the inventory"). A measurement target has at most 128 characters (§11.2, "Measurement results and verdict"), so a longer target of a `create`, `update` or `reuse` record makes the measurement of its practice `inconclusive`. |
+| `target` | Required unless the action is `create`, `update` or `delete` and the record has a `path`. A `reuse` record always needs a target. When present, it is 1 to 512 characters, with no space, no control character, no backtick and no `|`. Each present target is unique in the practice. So a target can name every valid inventory item (§11.2, "Proof files and the inventory"). A measurement target has at most 128 characters (§11.2, "Measurement results and verdict"), so a longer target of a `create`, `update` or `reuse` record makes the measurement of its practice `inconclusive`. |
 | `path` | Required for `create`, `update` and `delete` when the practice has `files`. It is a path from the repository root, 1 to 200 characters with `/` separators, no `..` part, and the character rules of `target`. It matches a glob of `files.paths`. It is not allowed for another action, or when the practice has no `files`. |
 | `expect` | Required for `create` and `update`. Allowed for an action that is not `reuse` or `delete`. |
 | `reason` | Required for each action in `plan.reasonFor`. Allowed for any action. |
@@ -1077,6 +1080,7 @@ The section is the rendering of the records, and nothing else: one table, with n
 |---|---|---|---|---|---|
 | E1 | 2 | create | `scenario:missing-presentation` | `evals/agent/scenarios/core/chat/missing-presentation.ts` | Says that the presentation cannot be found. Invents no content. |
 | E2 | 1 | reuse | `batch:core` | | |
+| E3 | 2 | create | | `evals/agent/scenarios/core/chat/missing-presentation.test.ts` | Checks the scenario helper. |
 
 - The `File` column is there when the practice has `files`, and only then.
 - The core writes one row for each record, in the order of the file. A cell holds the field as written. `Target` and
@@ -1106,6 +1110,12 @@ The core still refuses hidden characters in it (§4, "Hidden characters above th
 - an outcome has the check `measure: <pack>/<practice>` and no record of that practice names that outcome. A practice
   that has no `plan` section has no records, so this rule does not apply to it.
 
+At `plan`, the core also checks the files that the spec names, including changed tests, the Appendix and other sections
+that name planned paths. For each practice with `files` and `plan` whose signal the run has, a named path that matches
+`files.paths` and not `files.registries` must be the `path` of a record of that practice. Otherwise the step is refused;
+the refusal names the file and the practice and asks the planner to add a record. The same check applies to a `plan` step
+that `revise plan` opens.
+
 **At the moment of use.** The covered text is the section, not the file. So every step that reads the records renders
 them again and compares the rendering with the section of the spec at that moment. A step that reads the approved plan
 refuses a records file that does not parse, an entry that no longer renders to its section and a section that no active
@@ -1129,10 +1139,10 @@ records, and the rendering above. The planner prose of the pack reaches the plan
 pack. The brief line is part of every planner brief of the run: the plan, the questions and the plan revisions.
 
 **The targets of a run.** The measurement of a practice that has `plan` runs the targets that its `measure.targets`
-entries give, and the targets of its records whose action is `create`, `reuse` or `update`. A record cannot remove a
-target that a path gave. A `delete` record and a record with another action add no target. The targets of `create`
-records are the **added targets** of the verdict (§11.2, "Measurement results and verdict"). The targets of the other
-records are not.
+entries give, and the present targets of its records whose action is `create`, `reuse` or `update`. A record cannot remove
+a target that a path gave. A path-only record, a `delete` record and a record with another action add no target. The
+present targets of `create` records are the **added targets** of the verdict (§11.2, "Measurement results and verdict").
+The targets of the other records are not.
 
 The `measure` step stores the canonical text of the records that it used, as evidence named
 `practice-records/<pack id>/<practice id>`. That text is the rendering of the practice's records after the clean-up
@@ -28364,12 +28374,17 @@ The keys of `when` are:
 | Key | Content |
 |---|---|
 | `paths` | Globs of the files that hold the proof. |
-| `registries` | Globs of the files that wire proof files together. |
+| `registries` | Globs of scaffolding files, such as files that wire proof files together. |
 | `inventory` | A command that lists every item of the proof with a digest. A list of 1 to 16 words, as `measure.command`. The core runs it without a shell. It needs a `plan` section. |
 
 `files` needs `paths` or `registries`, and a `measure` or a `plan` section. The base side of a measurement gets the head's version
 of every changed file that matches `paths` or `registries`. The files are verification files, and the core reconciles
 them with the approved records (see "Proof files and the inventory").
+
+For a file that needs plan approval but has no target of its own, the planner can write a record with a `path` and no
+`target`. Use `registries` for scaffolding that can change without a record, such as a file that wires proof files
+together or a unit test of evaluation code. A registry also covers inventory items whose path is in it; do not use it for
+files whose changes need individual approval.
 
 **The `plan` section.** It names the section of the spec that holds the practice's records (§4, "Practice sections").
 
@@ -28468,16 +28483,18 @@ A practice with `files` names the files that hold its proof. They are **verifica
 - A file that matches `files.registries` is a registry, also when `files.paths` matches it. The other files are the
   files of the plan.
 
-A practice that has `files` and a `plan` section has approved records. The core reconciles the changed files with them.
-It reads the records again at the moment of use and refuses a file set that does not match the approved section (§4,
-"Practice sections", "At the moment of use").
+A practice that has `files` and a `plan` section has approved records. At `plan`, the core refuses a planned file under
+`files.paths` that no record names, unless it matches `files.registries` (§4, "Practice sections").
+
+The core also reconciles the changed files with the approved records. It reads the records again at the moment of use
+and refuses a file set that does not match the approved section (§4, "Practice sections", "At the moment of use").
 
 Without `files.inventory`:
 
 - Every file that the run added, changed or deleted under `files.paths` is the `path` of a record. A registry may
   change with no record.
 - A `create` record has its file added, an `update` record has its file changed, and a `delete` record has its file
-  deleted. A record with another action names no file.
+  deleted. This also applies to a record with a path and no target. A record with another action names no file.
 
 With `files.inventory`, both rules above apply, and the core also runs the command on a plain export of the run base,
 without the overlay of a measurement, and on the head tree. Each run writes the file in the variable
@@ -28493,8 +28510,9 @@ without the overlay of a measurement, and on the head tree. Each run writes the 
   character, no backtick and no `|`, and it is unique. The `path` is 1 to 512 characters. The `digest` is `sha256:` and
   64 lower-case hex digits. The repository chooses the ids: an item is a scenario, a metric of a scenario in a batch, or
   anything else whose silent change would weaken the proof.
-- An item that breaks a rule of the item above is **invalid**. The comparison skips it. A record **names** an invalid
-  item when the record's `target` is the item's `id`, or the record's `path` is the item's `path`.
+- An item that breaks a rule of the item above is **invalid**. The comparison skips it. A record with a target **names**
+  an invalid item when its `target` is the item's `id`, or its `path` is the item's `path`. A path-only record does not
+  name an inventory item.
   - When a record names it, the check refuses, as for a file that breaks the rules. The refusal names the command, the
     side and the rule.
   - When no record names it, the check goes on. When `build` or `static-checks` then passes, the `notice` of its `done`
@@ -28502,12 +28520,14 @@ without the overlay of a measurement, and on the head tree. Each run writes the 
     `id` (at most 160 characters of it) and the rule.
   - A rule of the file, such as the schema, the limits or a repeated `id`, still refuses the whole file.
 - An item **differs** when it is on one side only, or its path or digest differs.
-- Every item that differs is covered. A record has its `id` as `target`, or its `path` as the item's path. Or the
-  item's path is under `files.registries` on the run base or on the head: such an item is free, as a changed registry
-  is. Else the run is refused with the item and the fix.
-- A record can still name an item in a registry. The table below applies to it, so a `create` record still needs the
-  item on the head.
-- Each record that names an item agrees with the table:
+- Every item that differs is covered. A record with a target has its `id` as `target`, or its `path` as the item's path.
+  Or the item's path is under `files.registries` on the run base or on the head: such an item is free, as a changed
+  registry is. Else the run is refused with the item and the fix.
+- A record with a target can still name an item in a registry. The table below applies to it, so a `create` record still
+  needs the item on the head.
+- A path-only record takes no part in the inventory comparison. Its file must still agree with its action.
+- Each `create`, `update` or `delete` record with a target agrees with the table. A `reuse` record agrees with it when
+  its target is an item id on either side.
 
 | Action | Run base | Head |
 |---|---|---|

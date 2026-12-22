@@ -300,19 +300,30 @@ fn records_of(
                 ""
             }
         };
-        let target = object.get("target").and_then(Value::as_str);
+        let with_path = matches!(action, "create" | "update" | "delete") && has_files;
+        let path = object.get("path");
+        let valid_path = with_path
+            && path.and_then(Value::as_str).is_some_and(|path| {
+                path_valid(path)
+                    && practice
+                        .files
+                        .as_ref()
+                        .is_some_and(|files| adlc_paths::glob::any_match(&files.paths, path))
+            });
+        let target = object.get("target");
         match target {
-            Some(target) if name_valid(target, 512) => {
-                if out.iter().any(|done| done.target == target) {
+            Some(Value::String(target)) if name_valid(target, 512) => {
+                if out.iter().any(|done| done.target == *target) {
                     bad(format!(
                         "{at} field `target` repeats `{target}`. Each target appears once in a practice."
                     ));
                     ok = false;
                 }
             }
+            None if valid_path => {}
             _ => {
                 bad(format!(
-                    "{at} field `target` must be 1 to 512 characters with no space, no control character, no backtick and no `|`."
+                    "{at} field `target` must be 1 to 512 characters with no space, no control character, no backtick and no `|`. Only a `create`, `update` or `delete` record with a valid `path` may omit it."
                 ));
                 ok = false;
             }
@@ -321,16 +332,9 @@ fn records_of(
             // The rules for the other fields depend on the action.
             continue;
         }
-        let with_path = matches!(action, "create" | "update" | "delete") && has_files;
-        let path = object.get("path");
         match (path, with_path) {
-            (Some(value), true) => {
-                let globs = practice.files.as_ref().map(|f| f.paths.as_slice());
-                let good = value.as_str().is_some_and(|path| {
-                    path_valid(path)
-                        && globs.is_some_and(|globs| adlc_paths::glob::any_match(globs, path))
-                });
-                if !good {
+            (Some(_), true) => {
+                if !valid_path {
                     bad(format!(
                         "{at} field `path` must be a path from the repository root, 1 to 200 characters with `/` separators, no `..` part and none of the characters that `target` refuses. It must match a glob of the practice's `files.paths`."
                     ));
@@ -403,7 +407,10 @@ fn records_of(
                 id: id.to_owned(),
                 outcome,
                 action: action.to_owned(),
-                target: target.unwrap_or_default().to_owned(),
+                target: target
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
                 path: path.and_then(Value::as_str).map(str::to_owned),
                 expect,
                 reason,
@@ -697,6 +704,175 @@ pub(crate) fn problems(top: &Path, folder: &str, state_dir: &Path, need: Need) -
         .unwrap_or_default()
 }
 
+/// Check records and planned file coverage at the planning steps. The second list is kept
+/// separate so missing records refuse the step before an owner question can be exposed.
+pub(crate) fn plan_problems(
+    top: &Path,
+    folder: &str,
+    state_dir: &Path,
+) -> (Vec<Problem>, Vec<Problem>) {
+    let base = crate::signals::recorded_run_base(top, state_dir, None).unwrap_or(None);
+    let problems = read(top, folder, state_dir, base.as_deref(), Need::Whole)
+        .err()
+        .unwrap_or_default();
+    let Ok(active) = active(top, state_dir, base.as_deref()) else {
+        return (problems, Vec::new());
+    };
+    let dir = top.join(format!(".adlc/changes/{folder}"));
+    let spec = std::fs::read_to_string(dir.join("spec.md"))
+        .ok()
+        .and_then(|text| adlc_ticket::spec::parse(&text).ok());
+    // Even when a record or section is malformed, check the readable paths independently.
+    // The record check above still refuses the malformed file or section.
+    let entries = std::fs::read(dir.join(FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    let checked: Vec<Coverage> = active
+        .into_iter()
+        .map(|practice| {
+            let paths = entries
+                .as_ref()
+                .and_then(|file| file.get("practices"))
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|entry| entry.get("id").and_then(Value::as_str) == Some(&practice.id))
+                .filter_map(|entry| entry.get("records").and_then(Value::as_array))
+                .flatten()
+                .filter_map(|record| record.get("path").and_then(Value::as_str))
+                .map(str::to_owned)
+                .collect();
+            Coverage { practice, paths }
+        })
+        .collect();
+    let missing = spec
+        .map(|spec| planned_file_problems(&spec, &checked))
+        .unwrap_or_default();
+    (problems, missing)
+}
+
+struct Coverage {
+    practice: Planned,
+    paths: Vec<String>,
+}
+
+/// Appendix prose can name a planned file without a code span. Links and checks are references,
+/// not change lists. A kept test, including a nested or wrapped `Unchanged:` entry, is not changed.
+fn appendix_planned_paths(spec: &adlc_ticket::spec::Spec) -> Vec<String> {
+    let mut paths = Vec::new();
+    let mut part = "";
+    let mut unchanged_indent = None;
+    let mut fence: Option<char> = None;
+    for line in spec
+        .section(adlc_ticket::spec::Section::Appendix)
+        .unwrap_or_default()
+        .lines()
+    {
+        let trimmed = line.trim_start();
+        if let Some(marker) = trimmed.chars().next().filter(|c| matches!(c, '`' | '~')) {
+            let length = trimmed.chars().take_while(|c| *c == marker).count();
+            if length >= 3 {
+                match fence {
+                    None => fence = Some(marker),
+                    Some(open) if marker == open => fence = None,
+                    _ => {}
+                }
+                continue;
+            }
+        }
+        if fence.is_some() {
+            continue;
+        }
+        if let Some(heading) = trimmed.strip_prefix("### ") {
+            part = heading;
+            unchanged_indent = None;
+            continue;
+        }
+        if !matches!(part, "Changes" | "Implementation choices" | "Test plan") {
+            continue;
+        }
+        let indent = line.len() - trimmed.len();
+        let item = ["- ", "* ", "+ "]
+            .iter()
+            .find_map(|marker| trimmed.strip_prefix(marker));
+        let body = item.unwrap_or(trimmed);
+        if body.starts_with("Unchanged:") {
+            unchanged_indent = Some(indent);
+            continue;
+        }
+        if let Some(start) = unchanged_indent {
+            if trimmed.is_empty() {
+                unchanged_indent = None;
+                continue;
+            }
+            if indent <= start && (item.is_some() || trimmed.starts_with("Test:")) {
+                unchanged_indent = None;
+            } else {
+                continue;
+            }
+        }
+        for word in line.split_whitespace() {
+            let word = word.trim_start_matches(['`', '\'', '"', '(', '[', '<']);
+            let word = word.trim_end_matches(['`', '\'', '"', ')', ']', '>', ',', ';', '.']);
+            if let Some(path) = adlc_ticket::spec::repository_path(word)
+                && path_valid(path)
+            {
+                paths.push(path.to_owned());
+            }
+        }
+    }
+    paths
+}
+
+/// Files that the spec plans to change need a record for each active practice that owns them.
+/// References in checks, links and `Unchanged:` entries do not say that a file will change.
+fn planned_file_problems(spec: &adlc_ticket::spec::Spec, checked: &[Coverage]) -> Vec<Problem> {
+    let mut paths: BTreeSet<String> = spec
+        .changed_files()
+        .into_iter()
+        .map(|(_, path)| path)
+        .collect();
+    let named = spec
+        .changed_test_paths()
+        .into_iter()
+        .chain(spec.test_plan_paths().into_iter().map(|(_, path)| path));
+    paths.extend(named.map(|path| path.strip_prefix("./").unwrap_or(path).to_owned()));
+    // Outside-state tests must be added or changed at test-first.
+    if let Some(section) = spec.section(adlc_ticket::spec::Section::OutsideStates) {
+        paths.extend(section.lines().filter_map(|line| {
+            let (_, path) = line.trim_end().rsplit_once(". Test: `")?;
+            let path = path.strip_suffix('`')?;
+            Some(path.strip_prefix("./").unwrap_or(path).to_owned())
+        }));
+    }
+    paths.extend(appendix_planned_paths(spec));
+    // A record is itself a planned file, including for another practice with overlapping globs.
+    paths.extend(checked.iter().flat_map(|entry| entry.paths.iter().cloned()));
+    let mut problems = Vec::new();
+    for entry in checked {
+        let Some(files) = &entry.practice.files else {
+            continue;
+        };
+        for path in &paths {
+            if adlc_paths::glob::any_match(&files.paths, path)
+                && !adlc_paths::glob::any_match(&files.registries, path)
+                && !entry.paths.contains(path)
+            {
+                problems.push(Problem {
+                    file: "spec.md",
+                    line: None,
+                    message: format!(
+                        "The plan names `{path}`, but practice `{}` has no record with that path.",
+                        entry.practice.id
+                    ),
+                    next: "Add a record for the file to practices.json and its practice section, then call done.".into(),
+                });
+            }
+        }
+    }
+    problems
+}
+
 pub(crate) use adlc_packs::practice_plan::targets;
 
 /// The file in the state folder that tells the planner how to write the records.
@@ -717,10 +893,10 @@ fn brief_text(active: &[Planned], outcomes_hint: bool) -> String {
         "# Practice records\n\nThe practices below apply to this run. For each one, write its records in `practices.json` next to `spec.md`. Then write its section in `spec.md`: after the last built-in section and before the `---` line, in the order of this list. The section is exactly the rendering of the records, and nothing else. The core refuses a plan that differs from its records by one character.\n\n",
     );
     text.push_str(
-        "`practices.json`: `{\"schema\":\"adlc.practices/1\",\"practices\":[{\"id\":\"<pack>/<practice>\",\"records\":[{\"id\":\"E1\",\"outcome\":1,\"action\":\"<action>\",\"target\":\"<target>\",\"path\":\"<file>\",\"expect\":\"<text>\",\"reason\":\"<text>\"}]}]}`. Each record has `id`, `outcome`, `action` and `target`. Add `path`, `expect` and `reason` where the practice asks for them.\n\n",
+        "`practices.json`: `{\"schema\":\"adlc.practices/1\",\"practices\":[{\"id\":\"<pack>/<practice>\",\"records\":[{\"id\":\"E1\",\"outcome\":1,\"action\":\"<action>\",\"target\":\"<target>\",\"path\":\"<file>\",\"expect\":\"<text>\",\"reason\":\"<text>\"}]}]}`. Each record has `id`, `outcome` and `action`. Add `path`, `expect` and `reason` where the practice asks for them. A `create`, `update` or `delete` record with a valid `path` may omit `target` when the file has no inventory target. All other records need `target`, including `reuse`. Omit the key rather than writing an empty or null value.\n\n",
     );
     text.push_str(
-        "- `id`: 1 to 16 characters of A-Z, a-z, 0-9 and -, unique in the practice.\n- `outcome`: the number of the `## Done when` outcome that the record serves.\n- `target`: a name that the repository's measurement command understands. No space, backtick or `|`.\n- `expect`: one or two sentences that a reader who is not an expert can follow. At most 300 characters, one line, no `Reason:`.\n- `reason`: why, at most 300 characters.\n- A practice has 1 to 64 records and at most 1500 words in `expect` and `reason`.\n\n",
+        "- `id`: 1 to 16 characters of A-Z, a-z, 0-9 and -, unique in the practice.\n- `outcome`: the number of the `## Done when` outcome that the record serves.\n- `target`: a name that the repository's measurement command understands. No space, backtick or `|`. Each present target is unique. A path-only record does not name an inventory item or add a measurement target.\n- `expect`: one or two sentences that a reader who is not an expert can follow. At most 300 characters, one line, no `Reason:`.\n- `reason`: why, at most 300 characters.\n- A practice has 1 to 64 records and at most 1500 words in `expect` and `reason`.\n\n",
     );
     for practice in active {
         text.push_str(&format!(
@@ -739,10 +915,23 @@ fn brief_text(active: &[Planned], outcomes_hint: bool) -> String {
             "- `create` and `update` need `expect`. `reuse` and `delete` have no `expect`.\n",
         );
         match &practice.files {
-            Some(files) => text.push_str(&format!(
-                "- `create`, `update` and `delete` need a `path` that matches {}. Other actions have no `path`.\n",
-                globs(&files.paths)
-            )),
+            Some(files) => {
+                text.push_str(&format!(
+                    "- `create`, `update` and `delete` need a `path` that matches {}. Other actions have no `path`.\n",
+                    globs(&files.paths)
+                ));
+                let registries = if files.registries.is_empty() {
+                    "This practice has no registry globs.".to_owned()
+                } else {
+                    format!(
+                        "Files matching {} are registries and need no record.",
+                        globs(&files.registries)
+                    )
+                };
+                text.push_str(&format!(
+                    "- Each file that the spec plans to change under these path globs needs a record with that `path`. {registries}\n"
+                ));
+            }
             None => text.push_str("- A record has no `path`.\n"),
         }
         let sample = Record {
@@ -879,6 +1068,20 @@ mod tests {
                     if let Some(text) = v["specSection"].as_str() {
                         problems.extend(section_problem(&practice, records, Some((1, text)), true));
                     }
+                    if let Some(text) = v["spec"].as_str() {
+                        let spec = adlc_ticket::spec::parse(text)
+                            .unwrap_or_else(|errors| panic!("{}: {errors:?}", case.at()));
+                        problems.extend(planned_file_problems(
+                            &spec,
+                            &[Coverage {
+                                practice: practice.clone(),
+                                paths: records
+                                    .iter()
+                                    .filter_map(|record| record.path.clone())
+                                    .collect(),
+                            }],
+                        ));
+                    }
                 }
                 Err(found) => problems = found,
             }
@@ -901,6 +1104,62 @@ mod tests {
             }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+        // A record in one practice is also a planned file for overlapping practices.
+        let first = planned_from(&json!({
+            "files": {"paths": ["evals/**"]},
+            "plan": {"heading": "Evidence", "actions": ["create"]}
+        }));
+        let mut second = first.clone();
+        second.id = "sample/other".into();
+        let spec = adlc_ticket::spec::parse(include_str!(
+            "../../adlc-ticket/tests/fixtures/specs/listed.md"
+        ))
+        .unwrap();
+        for (name, first_path, second_path, registry, expected) in [
+            (
+                "both cover the file",
+                "evals/a.txt",
+                "evals/a.txt",
+                None,
+                vec![],
+            ),
+            (
+                "each misses the other's file",
+                "evals/a.txt",
+                "evals/b.txt",
+                None,
+                vec![
+                    "`evals/b.txt`, but practice `sample/proof`",
+                    "`evals/a.txt`, but practice `sample/other`",
+                ],
+            ),
+            (
+                "a registry is free for one practice",
+                "evals/a.txt",
+                "evals/b.txt",
+                Some("evals/a.txt"),
+                vec!["`evals/b.txt`, but practice `sample/proof`"],
+            ),
+        ] {
+            second.files.as_mut().unwrap().registries =
+                registry.into_iter().map(str::to_owned).collect();
+            let checked = [
+                Coverage {
+                    practice: first.clone(),
+                    paths: vec![first_path.into()],
+                },
+                Coverage {
+                    practice: second.clone(),
+                    paths: vec![second_path.into()],
+                },
+            ];
+            let found = planned_file_problems(&spec, &checked);
+            assert_eq!(found.len(), expected.len(), "{name}: {found:?}");
+            for (problem, part) in found.iter().zip(expected) {
+                assert!(problem.message.contains(part), "{name}: {problem:?}");
+            }
+        }
     }
 
     #[test]
