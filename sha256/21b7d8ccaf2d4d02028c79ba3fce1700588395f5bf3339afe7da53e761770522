@@ -1,0 +1,1 @@
+{"checks":[{"check":"rust/format","command":"cargo fmt --check","ms":4608}],"configDigest":"sha256:3feb13f6dd3d24faf911dcdec2424767fe4c5af8a05be15120000542e9ab3659","schema":"adlc.static-overlap/1","step":"build","tree":"db140374c31a889d32e5ed95acdfee600384d64f"}
