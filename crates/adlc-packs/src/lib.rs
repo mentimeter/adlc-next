@@ -34,7 +34,6 @@ pub mod static_base;
 pub mod static_commands;
 pub mod static_overlap;
 pub mod steps;
-pub mod storybook;
 pub mod team_lint;
 pub mod team_rules;
 pub mod test_data;

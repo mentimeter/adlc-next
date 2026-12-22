@@ -4174,9 +4174,8 @@ pub const SPECS: &[Spec] = &[
             opt("masks", Ty::List),
             // compare: retakes of each side; the default is the longer side.
             opt("retakes", Ty::Count),
-            // ladder: packs.visual-check, whether the storybook pack is on, and the tree.
+            // ladder: packs.visual-check and the tree.
             opt("settings", Ty::Obj),
-            opt("storybook", Ty::Bool),
             opt("files", Ty::StrList),
             opt("changed", Ty::StrList),
             // ladder: packs.visual-check that only the branch holds. It never applies.
@@ -5940,7 +5939,7 @@ fn check_measure_verdict_vector(v: &Value) -> Result<(), String> {
 fn check_visual_check_vector(v: &Value) -> Result<(), String> {
     let has = |name: &str| v.get(name).is_some();
     let compare: &[&str] = &["base", "head", "tolerance", "masks", "retakes"];
-    let ladder: &[&str] = &["settings", "storybook", "files", "changed", "working"];
+    let ladder: &[&str] = &["settings", "files", "changed", "working"];
     let (own, other) = if v["kind"] == "compare" {
         (compare, ladder)
     } else {

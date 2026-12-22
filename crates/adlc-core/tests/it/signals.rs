@@ -1383,10 +1383,16 @@ fn write_head(r: &Run, head_product: &str) {
 
 /// Start a run on the measure pack, plan and approve it up to the first `done` after the plan.
 /// Returns the run id and the packet of that `done`.
+///
+/// A practice that measures only `at` `static-checks` keeps the `minimal` path, which has no
+/// plan: the run then starts at `minimal`, and the packet of `start` is returned.
 fn start_measure_run(r: &Run) -> (String, Value) {
     let p = r.call(&["start", "Edit docs/product.txt"]);
-    assert_eq!(p["step"], "plan", "{p}");
     let id = p["run"].as_str().unwrap().to_owned();
+    if p["step"] == "minimal" {
+        return (id, p);
+    }
+    assert_eq!(p["step"], "plan", "{p}");
     support::planning::write_plan(&r.repo, &id);
     let folder = support::planning::folder(&r.repo, &id);
     let ticket_path = r.repo.join(format!(".adlc/changes/{folder}/ticket.json"));
@@ -1935,7 +1941,7 @@ fn a_practice_measures_at_static_checks_per_changed_file_and_the_builder_gets_th
         for _ in 0..16 {
             match done["step"].as_str() {
                 Some("plan-approval") => support::signing::approve_signal_plan(&r.repo, &id),
-                Some("build") => write_head(&r, head_product),
+                Some("build" | "minimal") => write_head(&r, head_product),
                 _ => {}
             }
             if done["ok"] == false && done["refusal"]["code"] == "static-checks" {
@@ -1980,22 +1986,12 @@ fn a_practice_measures_at_static_checks_per_changed_file_and_the_builder_gets_th
         let statements = measure_statements(&r, &id);
         assert_eq!(statements.len(), 1, "{name}: {fixed}");
         assert_eq!(statements[0]["predicate"]["result"], "pass", "{name}");
-        // Review changed the tree, so the closing `measure` step measures again and signs a second
-        // statement for the final tree. It does not ask the owner.
+        // The practice keeps the `minimal` path, so no review changes the tree after the check.
+        // The closing `measure` step finds the passing statement of the tree and signs no second one.
         let mut at = fixed;
         for _ in 0..8 {
             if at["step"] == "measure" {
                 break;
-            }
-            if at["step"] == "review" {
-                for path in at["mayWrite"].as_array().into_iter().flatten() {
-                    let path = path.as_str().unwrap();
-                    if path.contains("review-r") {
-                        std::fs::write(r.repo.join(path), r#"{"findings":[],"complete":true}"#)
-                            .unwrap();
-                    }
-                }
-                r.commit_all();
             }
             assert_eq!(at["ok"], true, "{name}: {at}");
             at = r.call(&["done"]);
@@ -2030,14 +2026,7 @@ fn a_practice_measures_at_static_checks_per_changed_file_and_the_builder_gets_th
         }
         let closed = r.call(&["done"]);
         assert_eq!(closed["ok"], true, "{name}: {closed}");
-        let statements = measure_statements(&r, &id);
-        assert_eq!(statements.len(), 2, "{name}: {closed}");
-        assert_eq!(statements[1]["predicate"]["result"], "pass", "{name}");
-        assert_ne!(
-            statements[0]["subject"][0]["digest"]["gitTree"],
-            statements[1]["subject"][0]["digest"]["gitTree"],
-            "{name}"
-        );
+        assert_eq!(measure_statements(&r, &id).len(), 1, "{name}: {closed}");
     }
 }
 
@@ -2106,7 +2095,7 @@ fn a_report_only_practice_never_refuses_or_asks_and_its_statement_says_so() {
         for _ in 0..24 {
             match done["step"].as_str() {
                 Some("plan-approval") => support::signing::approve_signal_plan(&r.repo, &id),
-                Some("build") => write_head(&r, head_product),
+                Some("build" | "minimal") => write_head(&r, head_product),
                 Some("review") => {
                     for path in done["mayWrite"].as_array().into_iter().flatten() {
                         let path = path.as_str().unwrap();
@@ -2301,7 +2290,7 @@ fn a_cheap_judgment_drops_targets_with_a_reason_and_doubt_keeps_them() {
         for _ in 0..16 {
             match done["step"].as_str() {
                 Some("plan-approval") => support::signing::approve_signal_plan(&r.repo, &id),
-                Some("build") => {
+                Some("build" | "minimal") => {
                     std::fs::write(r.repo.join("docs/stub.txt"), "bad\n").unwrap();
                     write_head(&r, "good\n");
                 }
@@ -2405,22 +2394,13 @@ fn a_cheap_judgment_drops_targets_with_a_reason_and_doubt_keeps_them() {
                 .any(|line| line.contains("docs/stub.txt") && line.contains("A stub")),
             "{name}: {lines:?}"
         );
-        // Review changed the tree, so the closing step measures again. The judgment holds: the
-        // same candidates, and the dropped file did not change. No second packet goes out.
+        // The practice keeps the `minimal` path, so no review changes the tree. The closing step
+        // finds the passing statement of the tree: it asks no second packet and signs no second
+        // statement.
         let mut at = done;
         for _ in 0..8 {
             if at["step"] == "measure" {
                 break;
-            }
-            if at["step"] == "review" {
-                for path in at["mayWrite"].as_array().into_iter().flatten() {
-                    let path = path.as_str().unwrap();
-                    if path.contains("review-r") {
-                        std::fs::write(r.repo.join(path), r#"{"findings":[],"complete":true}"#)
-                            .unwrap();
-                    }
-                }
-                r.commit_all();
             }
             assert_eq!(at["ok"], true, "{name}: {at}");
             at = r.call(&["done"]);
@@ -2428,13 +2408,7 @@ fn a_cheap_judgment_drops_targets_with_a_reason_and_doubt_keeps_them() {
         let closed = r.call(&["done"]);
         assert_eq!(closed["ok"], true, "{name}: {closed}");
         assert_eq!(r.judge.borrow().target_packets(), 1, "{name}: asked again");
-        let statements = measure_statements(&r, &id);
-        assert_eq!(statements.len(), 2, "{name}");
-        let again: Value = serde_json::from_slice(&read(&statements[1], 0)).unwrap();
-        assert_eq!(
-            again["dropped"][0]["target"], "docs/stub.txt",
-            "{name}: {again}"
-        );
+        assert_eq!(measure_statements(&r, &id).len(), 1, "{name}");
     }
 }
 

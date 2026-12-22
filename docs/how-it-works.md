@@ -367,11 +367,11 @@ A **pack** is a folder of data. It holds no program code. It names the commands 
   [TypeScript](../packs/typescript).
 - A **rule pack** adds review rules, for example [accessibility](../crates/adlc-review/rule-packs/accessibility.md).
 - An **opt-in** rule pack is off until the repository turns it on. The
-  [storybook](contract.md#storybook-pack) pack checks that each changed component has a story, and runs the
-  repository's story build and story tests at `static-checks`.
-  The [visual-check](contract.md#visual-check-pack) pack compares screenshots of the base and the change. A stable
+  [visual-check](contract.md#visual-check-pack) pack compares screenshots of the base and the change. A stable
   difference is a finding for the reviewer and the owner; a flaky one is a warning. A capture that fails asks the
   owner.
+- The [storybook practice](contract.md#the-storybook-practice) is an example of an external pack. It checks that each
+  changed component has a story, and runs the repository's story build and story tests at `static-checks`.
 - An **external rule pack** is a rule pack in a folder of the repository. The core reads it from the run's base
   commit, checks it as a whole and names its digest in the certificate. It only adds rules and prose. See
   [the contract](contract.md#external-rule-packs).

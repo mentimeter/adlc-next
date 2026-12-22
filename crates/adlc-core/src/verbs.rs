@@ -586,7 +586,7 @@ pub const VERBS: &[Verb] = &[
                           --learn-ci also adds the weekly learn job to CI, which signs its learn
                           statements unless --unsigned; --verify-ci also adds a CI job that
                           checks each pull request's certificate with the newest public release;
-                          --apply-proposals applies the detected signal and Storybook proposals",
+                          --apply-proposals applies the detected signal proposals and writes the Storybook practice",
     },
     Verb {
         name: "settings",

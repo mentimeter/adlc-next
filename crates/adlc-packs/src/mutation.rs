@@ -3409,8 +3409,6 @@ pub(crate) fn generate<'p, E>(
             Some(skipped_test(file))
         } else if marked.contains(file) {
             Some(json!({"file":file,"reason":"generated"}))
-        } else if support.is_story(file) {
-            Some(json!({"file":file,"reason":"story"}))
         } else if support.is_verification(file) {
             Some(json!({"file":file,"reason":"verification file"}))
         } else if adlc_signals::test_support(file) {

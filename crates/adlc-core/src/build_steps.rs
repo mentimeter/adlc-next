@@ -724,7 +724,7 @@ fn static_checks_unreconciled(
                 Some(plan) => steps::static_checks_selected(&pack, plan),
                 None => steps::static_checks(&pack),
             };
-            return match verdict {
+            let outcome = match verdict {
                 Verdict::Pass => Outcome::Pass,
                 Verdict::NotReady { message, next } => Outcome::NotReady { message, next },
                 Verdict::Setup { message, next } => Outcome::Setup { message, next },
@@ -734,6 +734,12 @@ fn static_checks_unreconciled(
                     message,
                     next,
                 } => Outcome::Refused(crate::refusal::Refusal::new(code, message, next)),
+            };
+            // A practice with `measure.at` `static-checks` keeps the `minimal` path, so its
+            // measurement runs here too (contract §11.2, "Measure at `static-checks`").
+            return match outcome {
+                Outcome::Pass => crate::measure_step::at_static_checks(ctx),
+                other => other,
             };
         }
     }

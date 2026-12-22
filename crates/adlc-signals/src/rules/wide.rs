@@ -412,7 +412,6 @@ mod tests {
         };
         let manifests = BTreeSet::new();
         let mut legacy_rules = RepoRules::default();
-        legacy_rules.stories.push(vec!["**/*.stories.js".into()]);
         legacy_rules.non_production.push(vec!["fixtures/**".into()]);
         for (name, files, expected) in [
             (
@@ -433,11 +432,6 @@ mod tests {
             (
                 "fixtures and configured non-production count",
                 vec![added("fixtures/data.js", false, 501)],
-                true,
-            ),
-            (
-                "stories count",
-                vec![added("src/button.stories.js", false, 501)],
                 true,
             ),
             (

@@ -2340,7 +2340,6 @@ them as below. Other signals, such as `trust-root-change`, still apply to them.
 
 | Change | `behavior-change` |
 |---|---|
-| A story of the `storybook` pack (§11.2) | None |
 | A verification file of a pack practice (§11.2, "Proof files and the inventory") | None |
 | A test support file of a built-in pack | None |
 | A path that the repository lists under `signals.behavior-change.nonProduction` | None |
@@ -2354,20 +2353,13 @@ them as below. Other signals, such as `trust-root-change`, still apply to them.
 | An SVG file whose text can run code on either side | Raised |
 | A YAML file whose change stays inside the text of block scalars or quoted strings | The judge decides |
 
-Stories:
-
-- A **story** is a path that the `stories` globs of the `storybook` pack match, when the pack is on. The globs are
-  `packs.storybook.stories`, or the pack defaults.
-- The rule reads the config of the run base and the current config. A path is a story only when both configs turn the
-  pack on and both glob lists match it. So a branch can narrow the stories, but never add one.
-- A path under a `.storybook` folder is Storybook config. It is never a story, so it stays code.
-- An organisation policy does not turn the pack on or off for this rule.
-
 Verification files:
 
 - A **verification file** is a path that a `files.paths` or `files.registries` glob of a practice of an active external
   pack matches (§11.2, "Proof files and the inventory"). It raises no `behavior-change`. It is not a production line
   for `wide-change`, and mutation skips it.
+- A story is a verification file when the base pack declares the story globs under `files.paths`, as the reference
+  `storybook` practice does (§11.2, "The storybook practice"). The core knows no Storybook path rule of its own.
 - The rule reads the packs of the run base and the packs at the head. A path is a verification file only when both
   reads match it. So a branch can narrow the proof files, but never add one. A pack that the core cannot read gives
   none, so the files stay code.
@@ -2700,7 +2692,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `test-first` | Writes the failing test | The test command fails, no output line says a fixture did not run, format checks pass on changed tests, and opted-in static checks report no errors on them except those the pack allows; then the core locks the ticket | `behavior-change` except a light change; see also `test-first` after `build` |
 | `base-proof` | Calls `done`; repairs tests only if proof is refused | The base passes, then fails with the branch's changed tests, or the approved config-only exception applies; then the core locks the ticket | `retroactive`; replaces `test-first` |
 | `build` | Changes the code; records how it covered each premortem item | No changed image or recording file that the plan does not name; the premortem cover record is valid; the test command and every done-when check pass; the core checks that the tests of test-first ran (§11.1); the changed proof files match the approved records of each practice that has `files` and a `plan` section (§11.2, "Proof files and the inventory") | Any signal |
-| `static-checks` | Nothing | The language packs' static checks, the repository checks (§11.1), adlc-lint and the checks of the active `storybook` pack (§11.2); a marked shipped check that passed beside build's tests on the same files is reused (§11.1); after a pass, the active `visual-check` pack records its statement | Always |
+| `static-checks` | Nothing | The language packs' static checks, the repository checks (§11.1), adlc-lint and the practices that measure `at` `static-checks` (§11.2, "The `measure` step"); a marked shipped check that passed beside build's tests on the same files is reused (§11.1); after a pass, the active `visual-check` pack records its statement | Always |
 | `removal-check` | Deletes or rewrites new tests of removed behavior | No added test line uses a removed name or file, unless its test asserts the absence | `removal` |
 | `advisory-check` | Nothing | Known advisories of the dependency versions that the change adds (§5); critical and high ones refuse | `dependency-change` |
 | `mutation` | Strengthens tests that mutants survive | New tests pass lint; changed files pass static checks and lint; no surviving mutant on the changed lines, or each one is explained, for at most 10 mutants | `behavior-change`, including `base-proof` runs |
@@ -4112,7 +4104,7 @@ the run base. The export is the one that `base-proof` uses, with the checkout's 
 the same command and the files of its run that exist in the base.
 
 - This holds for the language pack checks, their replaced commands and the repository checks (§11.1, "Repository
-  checks"). It does not hold for the findings of adlc-lint, the `storybook` checks, the build checks that `static-checks` runs on a moved tree, or the static
+  checks"). It does not hold for the findings of adlc-lint, the measurements of practices that run at `static-checks`, the build checks that `static-checks` runs on a moved tree, or the static
   checks of `test-first` and `mutation`.
 - The core compares the **failure lines** of the two outputs. It reads each output from the command's log, or from
   its tail when the log is cut. The base run's log is `<check>-base.log` beside the log of the check.
@@ -4126,7 +4118,7 @@ all of these hold:
 
 - No check stopped at its time limit, was stopped by a signal, could not start or did not run.
 - No setup error happened.
-- adlc-lint found no error, and no `storybook` check failed.
+- adlc-lint found no error, and no measurement of a practice at `static-checks` failed.
 
 Then:
 
@@ -8849,7 +8841,7 @@ The [reopen vectors](../conformance/vectors/feedback/reopen.jsonl) pin the item 
 #### Set up a repository: `adlc-next init`
 
 `adlc-next init [--learn-ci [--unsigned]] [--verify-ci] [--apply-proposals]` adds missing repository settings (§12).
-It reads the root manifests and git identity. It also proposes signal settings and the `storybook` pack.
+It reads the root manifests and git identity. It also proposes signal settings and the `storybook` practice.
 
 - It reports the packs it detects.
 - Without `--apply-proposals`, it shows the proposals without applying them. After review, the owner can run
@@ -8936,7 +8928,7 @@ note when it cannot read the setting:
 
 - When `.adlc/critical-routes.json` or `.adlc/critical-routes.md` exists and `signals.sensitive-code.paths` is empty,
   it names the files and asks the owner to review the routes.
-- When `.storybook/` exists and the `storybook` pack is off, it names the missing pack and its required build command.
+- When `.storybook/` exists and no external pack named `storybook` is configured, it names the `storybook` practice and the command that writes it. When `packs.use` names `storybook` or `packs.storybook` is set, it explains the move (§11.2, "The storybook practice").
 - These notes do not fail doctor.
 
 `adlc-next doctor` checks these prerequisites: the git signing configuration and GitHub
@@ -23035,10 +23027,8 @@ A closing statement (`certificate` or `minimal`) has one evidence entry named `p
 - Its digest pins raw JSON with these fields: `schema` (`adlc.rule-pack/1`), `pack` (the id), `digest` (`sha256:`
   and the SHA-256 of the pack's data bytes) and `source`.
 - `source` is `recommended` when the run base's config has no `packs` key. It is `config` otherwise.
-- For `storybook`, the data bytes are the pack data, a zero byte and then the run base's `packs.storybook` settings as
-  compact JSON. The settings have sorted keys and the defaults filled in, and a missing `test` is `null`. So the
-  digest also pins the commands and globs that ran.
-- For `visual-check`, the data bytes are built the same way from the run base's `packs.visual-check` settings. A
+- For `visual-check`, the data bytes are the pack data, a zero byte and then the run base's `packs.visual-check`
+  settings as compact JSON. The settings have sorted keys and the defaults filled in. A
   missing `stories` or `preview` is `null`, and `masks` is a list. So the digest also pins the capture commands, the
   retakes and the tolerance.
 - Each rule that `packs.off` turns off (§11.2) has one entry named `rule-off:<pack>/<rule-id>`, after the `pack:`
@@ -27331,7 +27321,6 @@ The built-in rule packs:
 |---|---|
 | `accessibility` | The accessibility review prose below. |
 | `rust-lint` | The lint rules of the Rust language pack. |
-| `storybook` | Opt-in. The story checks of "Storybook pack" below. |
 | `typescript-lint` | The lint rules of the TypeScript language pack. |
 | `visual-check` | Opt-in. The screenshot comparison of "Visual-check pack" below. |
 
@@ -27351,7 +27340,6 @@ not opt-in.
 |---|---|
 | `use` | Required. A list of built-in rule pack ids, each once, in any order. |
 | `off` | Optional. A list of rules to turn off. Each entry has exactly `rule` and `reason`. |
-| `storybook` | The settings of the `storybook` pack. Required when `use` names `storybook`, and refused otherwise. |
 | `visual-check` | The settings of the `visual-check` pack. Required when `use` names `visual-check`, and refused otherwise. |
 | `external` | Optional. A list of external packs. See "External rule packs" below. |
 
@@ -27361,8 +27349,10 @@ not opt-in.
   blanket-disable and ignore-reason rules. An `off` entry that names a floor rule, under any pack name, refuses `config`. The refusal
   names the rule.
 - Unknown keys, unknown packs, repeats and a wrong shape refuse `config`. The refusal names the key and the fix.
+- `storybook` in `use`, and a `packs.storybook` key, refuse `config` with the migration notice of "The storybook
+  practice". The built-in `storybook` pack is gone. There is no alias.
 - A config without `packs`, or no config, uses the recommended set.
-- Not built yet: turning off one rule of `storybook` or `visual-check`. Such an `off` entry refuses `config`. The
+- Not built yet: turning off one rule of `visual-check`. Such an `off` entry refuses `config`. The
   refusal names the rule, and its next action is to remove the entry or to leave the pack out of `use`.
 
 The run honours the choice:
@@ -27401,68 +27391,142 @@ instructions, and to no other instructions. Its reference is WCAG 2.2 AA. It cov
 - reduced motion;
 - target size.
 
-#### Storybook pack
+#### The storybook practice
 
-The `storybook` pack checks the stories of a repository that uses Storybook. It is opt-in. The repository sets its
-commands in `packs.storybook`:
+A repository that uses Storybook checks its stories with the reference `storybook` practice. It is an external pack
+(§11.2, "External rule packs") that the repository holds. The core knows no Storybook rule: the pack is data and one
+Node script. Earlier versions had a built-in `storybook` pack. It is gone.
+
+The pack is in [`packs/practices/storybook/`](../packs/practices/storybook/) of the adlc-next repository, and `init` can
+write it (§7.1, "Set up a repository: `adlc-next init`"). The repository keeps its copy in `.adlc-packs/storybook/` and
+lists it in `packs.external`:
 
 ```json
-{"packs": {"use": ["accessibility", "rust-lint", "storybook", "typescript-lint"],
-  "storybook": {"build": "npm run build-storybook", "test": "npm run test-storybook"}}}
+{"packs": {"use": ["accessibility", "rust-lint", "typescript-lint"],
+  "external": [{"id": "storybook", "path": ".adlc-packs/storybook"}]}}
 ```
 
-| Key | Content |
+| File | Content |
 |---|---|
-| `build` | Required. The command that builds every story. It fails when a story does not build. |
-| `test` | Optional. The command that runs the story tests. |
-| `components` | Optional. Globs of the component files that need a story. |
-| `exclude` | Optional. Globs of files that `components` matches but that need no story. It can be empty. |
-| `stories` | Optional. Globs of the story files. |
+| `pack.json` | One practice, `stories`. It has `when.paths`, `files.paths` and a `measure` section with `at` `static-checks`, `base` `none`, the command `node .adlc-packs/storybook/stories.mjs`, and the limit `head.minPassRate` 100. |
+| `settings.json` | The commands and globs that the script reads: `build`, `test` (or `null`), `exclude`, `stories` and `tests`. A command is an object (see "Commands" below). |
+| `stories.mjs` | The measurement command. |
+| `builder.md` | The prose for the builder. |
 
-- The defaults of the three glob lists are in the pack data,
-  [`storybook.json`](../crates/adlc-review/rule-packs/storybook.json).
-- A glob is relative to the repository root, with `/` separators. A command is one line. Commands run without a shell
-  and split their words as checks do (§4).
-- Unknown keys, an empty `components` or `stories` list and a wrong shape refuse `config`.
-- The core reads the settings from the config of the run base, with the rest of `packs`. Settings that only the
-  branch or the working tree holds never apply.
+The practice does what the built-in pack did, as a measurement at `static-checks` (§11.2, "Measure at `static-checks`"):
 
-At `static-checks`, with the pack active, the core reads the changed files as for the other static checks. It adds
-these checks:
+| Check | Target | Rule |
+|---|---|---|
+| `story` | Each changed component file that still exists | The component needs a story. A **component** is a file that a `components` glob of `pack.json` matches and that `exclude`, `stories` and `tests` of `settings.json` do not match. The **story** of a component is a regular file in the same folder that `stories` matches. Its name is the name of the component without its last extension, then `.stories.`, then any text. A component without a story fails, and its finding names the story to add. |
+| `build` | `storybook:build` | Runs `build` from the repository root. A failure fails the check, and its finding holds the end of the output. |
+| `test` | `storybook:test` | Runs `test` after `build`, when it is set, and only when `build` passed. A failure fails the check. When `build` failed, the check fails without running `test`, and its finding says so. |
+| `excluded` | A changed file that `exclude`, `stories` or `tests` matches | Passes at once. The check exists so that every target has an observation. |
 
-| Check | Rule |
-|---|---|
-| `storybook/missing-story` | Each changed component that still exists needs a story. The core refuses and names each component without one. |
-| `storybook/build` | Runs `build` from the repository root. A failure refuses like a failed static check. |
-| `storybook/test` | Runs `test` after `build`, when it is set. A failure refuses like a failed static check. |
-
-- A **component** is a file that `components` matches, that `exclude` and `stories` do not match, and that is not a
-  test file of a language pack.
-- The **story** of a component is a regular file in the same folder that `stories` matches. Its name is the name of
-  the component without its last extension, then `.stories.`, then any text. So `Button.stories.tsx` is the story of
-  `Button.tsx`.
-- `build` and `test` run only when a changed path, deleted paths included, matches `components` or `stories`, or is
-  under `.storybook/`. A change that touches no story runs neither command.
+- The default globs are the globs of the removed pack. `components` is `**/components/**/*.tsx` and `**/components/**/*.jsx`
+  in `pack.json`. `exclude` is `**/index.tsx` and `**/index.jsx`. `stories` is `**/*.stories.tsx`, `**/*.stories.ts`,
+  `**/*.stories.jsx`, `**/*.stories.js` and `**/*.stories.mdx`. `tests` is the test file globs of the TypeScript pack.
+  The globs stand in several places of the pack, and the places must agree: `components` in `when.paths` and in both
+  `targets` entries, `stories` in `when.paths`, `files.paths`, the second `targets` entry and `settings.json`, and
+  `exclude` and `tests` in `settings.json`. `init` writes them in agreement.
+- A build or test that fails is a failed observation. The script exits with a non-zero code only when it cannot do its
+  work, and the measurement is then `inconclusive`.
+- `exclude` and `tests` act on the missing-story check only. The practice has no `when.exclude`, so a change to an
+  excluded component, such as an `index.tsx` or a test file in a `components` folder, still raises the practice and
+  still runs `build` and `test`, as the removed pack did. A symbolic link is never a story.
+- The `build` and `test` targets come from a `targets` entry that a component, a story or a path under `.storybook/`
+  matches, a deleted path included. A change that touches none of them runs neither command.
 - The commands must not change tracked files. Keep their output, such as `storybook-static/`, in a folder that Git
   ignores. Otherwise `static-checks` refuses as for any check that changes files.
-- The pack runs only at the final `static-checks`, also after review. It does not run at `test-first` or in the
-  static checks of `mutation`.
-- Visual comparison of screenshots is part of the `visual-check` pack below.
-- With the pack on, a story is no production code: it raises no `behavior-change`, and mutation skips it (§5, "Paths
-  that change no behavior"). Files under `.storybook/` stay code.
+- A story is a verification file: the practice lists the story globs under `files.paths`, so a story raises no
+  `behavior-change` and mutation skips it (§5, "Paths that change no behavior"). The practice has no `plan` section, so
+  the core does not reconcile story files with records.
+- The practice measures `at` `static-checks`, so it keeps the `minimal` path, and a `fail` refuses `static-checks` like
+  any static check (§11.2, "Measure at `static-checks`"). The pack is read from the run base, so a pack that only the
+  branch holds never applies.
+- The pack's own files run from the run base (§11.2, "Files of the pack folder run from the run base"). `stories.mjs`
+  and `settings.json` are the base's, so a change cannot loosen the checks that judge it. `npm run build-storybook`
+  and the other commands that `settings.json` names are repository code.
+  The script imports only built-in modules of Node, so that it runs from the export.
+- The repository should list `.adlc-packs/**` under `signals.trust-root-change.paths`, so that a change to the pack
+  needs a plan approval and a second opinion. `init` adds this entry.
 
-The pack scenarios are in [`storybook_step.rs`](../crates/adlc-packs/tests/support/storybook_step.rs). The config
-cases are in [`rule-packs.jsonl`](../conformance/vectors/packs/rule-packs.jsonl).
+Differences from the removed pack, which a repository sees after the move:
+
+- A command is data, not a command line (see "Commands"). The script matches globs with its own small code. The
+  core's rules for globs (§4, §5) stand for the other checks. Braces and character classes do not work in a glob.
+- One time limit covers all of it: `timeoutSeconds` of the practice, 900 seconds. A time-out is `inconclusive`, not a
+  failed check.
+- A finding holds the last 400 characters of the output. The removed pack kept the whole output in a log file.
+- A failed check reports the findings to the builder as data. An `inconclusive` result, such as a missing `node`,
+  asks the owner.
+- The closing statement has the entry of the external pack and the `measure` statement of the practice. It no longer
+  has the entry `pack:storybook`. The digest of the `visual-check` pack changed, because the pack has three new
+  settings.
+
+**Commands.** `build` and `test` in `settings.json` are each an object, or `null` for `test`:
+
+```json
+{"build": {"argv": ["npm", "run", "build-storybook"], "env": {"MODE": "test"}}, "test": null}
+```
+
+- `argv` is the program and its arguments, as a list of non-empty strings. The script never splits a string and starts
+  no shell, so a quote, a `&&`, a `$` or a glob in a word is plain text.
+- `env` is optional. It maps names (letters, digits and `_`, not starting with a digit) to strings. The script adds them
+  to its own environment for that command.
+- `argv[0]` is a plain program name with no `/`, found on the `PATH`, or a path inside the repository such as
+  `./tools/build.sh`. A path that is absolute or that leaves the repository is refused. A string in place of the
+  object, an empty `argv`, an `env` that holds a value that is no string, and an unknown key are refused too.
+- A refused command is a script that cannot do its work: the script exits with code 2 and writes the reason to its
+  error output, and the measurement is `inconclusive`. No command runs.
+
+**The move from the built-in pack.** A config that names `storybook` in `packs.use`, or that has `packs.storybook`,
+refuses `config`. The refusal text is:
+
+> `.adlc/config.json`: `storybook` is not a built-in rule pack any more. Its checks are now the `storybook` practice of
+> an external pack that the repository holds, and `packs.storybook` is gone. Run `adlc-next init --apply-proposals`.
+> It writes the pack to `.adlc-packs/storybook`, moves `packs.storybook` into that pack's `settings.json` and into
+> `packs.visual-check`, lists the pack in `packs.external` and removes `storybook` from `packs.use`. Review the changed
+> files and commit them to the base branch without adlc-next, because a run cannot start while the base config names
+> `storybook`. See "The storybook practice" in the contract.
+
+- There is no alias: no config makes the old name run the practice.
+- The move is a plain commit to the base branch, made without adlc-next. A run reads `packs` from its base, so no run
+  can start, not even one that makes the move, while the base config names `storybook`. The commit itself gets no
+  story checks. The practice applies from the commit after it.
+- An open pull request keeps the old config in its base. The gate reads that config and refuses it with the same
+  text, until the branch of the pull request has the move merged in.
+- `doctor` shows the same text for such a config (§7.1).
+- `init` reads such a config for this one purpose. It proposes the move when the config names the removed pack. It
+  proposes the practice when `.storybook/` exists and no external pack named `storybook` is configured. With
+  `--apply-proposals` it does the whole move:
+  - It writes the four files of the pack to `.adlc-packs/storybook`, and keeps a file that is already there.
+  - It copies `build`, `test`, `exclude` and `stories` of `packs.storybook` into `settings.json`. It copies the old
+    `components`, `exclude` and `stories` globs into the places of `pack.json` that must agree. Without `build`, it uses
+    the `build-storybook` script of the root `package.json`, with the package manager's command.
+  - It copies `stories`, `components` and `exclude` into `storyGlobs`, `componentGlobs` and `componentExclude` of
+    `packs.visual-check`, when the config has that key.
+  - It lists the pack in `packs.external`, removes `storybook` from `packs.use`, removes `packs.storybook` and adds
+    `.adlc-packs/**` to `signals.trust-root-change.paths`.
+  - A config that already lists an external pack named `storybook` only loses the old names.
+- An organisation policy that locks `storybook` (§12, "Rule pack locks and nested configs") refuses with a notice that
+  names the policy file and says to remove the lock. A policy locks only built-in packs, so an organisation cannot lock
+  the practice on.
+- The `visual-check` pack no longer needs a Storybook pack. It has its own story globs (see "Visual-check pack").
+
+The checks of the script are in [`storybook_practice.rs`](../crates/adlc-packs/tests/it/storybook_practice.rs). The
+config cases are in [`rule-packs.jsonl`](../conformance/vectors/packs/rule-packs.jsonl) and
+[`pack-policy.jsonl`](../conformance/vectors/packs/pack-policy.jsonl), and the cases of the `visual-check` ladder are in
+[`visual-check.jsonl`](../conformance/vectors/packs/visual-check.jsonl).
 
 #### Visual-check pack
 
 The `visual-check` pack compares screenshots of the run base and of the change. It is opt-in. A **shot** is one PNG
-file of one story or page. The pack's commands capture the shots. The core holds no browser or Storybook logic. It only
+file of one story or page. The pack's commands capture the shots. The core holds no browser or Storybook logic, and
+the pack does not need another pack. It only
 chooses the capture rung, compares the PNG files and stores them.
 
 ```json
-{"packs": {"use": ["accessibility", "rust-lint", "storybook", "typescript-lint", "visual-check"],
-  "storybook": {"build": "npm run build-storybook"},
+{"packs": {"use": ["accessibility", "rust-lint", "typescript-lint", "visual-check"],
   "visual-check": {"stories": "npm run capture-stories",
     "preview": {"command": "npm run capture-pages", "url": "http://localhost:4173", "pages": ["/", "/settings"]},
     "retakes": 3, "tolerance": {"pixels": 0, "channel": 0},
@@ -27471,7 +27535,10 @@ chooses the capture rung, compares the PNG files and stores them.
 
 | Key | Content |
 |---|---|
-| `stories` | Optional. The command that captures stories. It needs `storybook` in `packs.use`. |
+| `stories` | Optional. The command that captures stories. |
+| `storyGlobs` | Optional. A nonempty list of globs of the story files. The default is in the pack data. |
+| `componentGlobs` | Optional. A nonempty list of globs of the component files that may have a story. The default is in the pack data. |
+| `componentExclude` | Optional. Globs of files that `componentGlobs` matches but that are no component. It can be empty. |
 | `preview` | Optional. `command` is required. `url` is an http or https address. `pages` holds 1 to 32 paths that start with one `/`. The default is `["/"]`. |
 | `retakes` | Optional. The captures of each side, from 2 to 5. |
 | `tolerance` | Optional. `pixels` is the most differing pixels of the same image. `channel` is the largest channel difference of the same pixel, from 0 to 255. |
@@ -27480,6 +27547,11 @@ chooses the capture rung, compares the PNG files and stores them.
 - The defaults are in the pack data, [`visual-check.json`](../crates/adlc-review/rule-packs/visual-check.json). `{}`
   turns the pack on with no capture.
 - A command is one line. It runs without a shell and splits its words as checks do (§4).
+- A glob is relative to the repository root, with `/` separators.
+- A **component** is a file that `componentGlobs` matches, that `componentExclude` and `storyGlobs` do not match, and
+  that is not a test file of a language pack. The **story** of a component is a regular file in the same folder that
+  `storyGlobs` matches. Its name is the name of the component without its last extension, then `.stories.`, then any
+  text. So `Button.stories.tsx` is the story of `Button.tsx`.
 - Unknown keys, values out of range and a wrong shape refuse `config`.
 - The core reads the settings from the config of the run base, with the rest of `packs`. A capture command that only
   the branch or the working tree sets never runs.
@@ -27488,7 +27560,7 @@ The **capture ladder** chooses one rung after `static-checks` passes:
 
 | Rung | When | Targets |
 |---|---|---|
-| `stories` | `stories` is set, and a changed path is a story file, or a component that still exists and has a story (§11.2, "Storybook pack") | The story files, sorted |
+| `stories` | `stories` is set, and a changed path is a story file that still exists, or a component that still exists and has a story | The story files, sorted |
 | `preview` | The `stories` rung does not apply, and `preview` is set | `pages` |
 | none | Neither rung applies | None |
 
@@ -28083,7 +28155,10 @@ The tests are in
 A practice with a `measure` section adds the step `measure` to a run that raises its signal. The step comes after
 `second-opinion` and before the closing `certificate`, in phase P5. Such a practice also takes the run off the
 `minimal` path, as `removal` does, so that the run always has a `plan` and a `build`, and a failed measurement has a
-`build` to go back to. The step runs for each such practice, in pack and practice order. A `base-move` statement ends every earlier attempt of the step (§7.1, "Move an approved run onto a newer base"): the base that the
+`build` to go back to. A practice with `measure.at` `static-checks` is the exception: its `fail` refuses
+`static-checks` like any static check, so it keeps the `minimal` path, and its `measure` step runs after
+`static-checks`. A run that also has a `review` step does not keep the `minimal` path, because a review can change the
+tree after `static-checks`. The step runs for each such practice, in pack and practice order. A `base-move` statement ends every earlier attempt of the step (§7.1, "Move an approved run onto a newer base"): the base that the
 measurement compares with has changed, so the step runs again after the move. An owner can move a run that is at
 `measure`.
 
@@ -28153,7 +28228,7 @@ earlier attempt, also one from before a `base-move`, never answers a later attem
 one practice never answers the question of another.
 
 **Measure at `static-checks`.** A practice with `measure.at` `static-checks` measures inside the `static-checks` step.
-It suits a cheap, deterministic practice whose failure the builder fixes. The practice still adds the `measure` step.
+It suits a cheap, deterministic practice whose failure the builder fixes. The practice still adds the `measure` step. It keeps the `minimal` path (§11.2, "The `measure` step").
 
 - After the pack checks and the repository checks pass, `static-checks` does steps 1 to 6 above for each such practice
   that has no `pass` statement for the tree at `HEAD`.
@@ -28831,9 +28906,19 @@ refuses these without changing them:
 - It proposes tracked flag registry and analytics helper files for `signals.behavior-change.judgePaths`. It excludes
   test and fixture folders. It also excludes the test files, the `testSupport` files and the `setup.dependencies`
   folders that a built-in pack names. It adds at most 20 candidates per run. It keeps the existing paths.
-- A `.storybook/` folder proposes the `storybook` pack. When the root `package.json` has a `build-storybook` script,
-  applying the proposal adds the pack and the package manager's build command. Otherwise the owner must set the build
-  command and enable the pack manually.
+- A `.storybook/` folder proposes the `storybook` practice (§11.2, "The storybook practice"). Applying the proposal
+  writes the reference pack to `.adlc-packs/storybook/`, lists it in `packs.external` and adds `.adlc-packs/**` to
+  `signals.trust-root-change.paths`. When the root `package.json` has a `build-storybook` script, it also sets `build`
+  in the pack's `settings.json` to the package manager's build command, as an `argv` list. Otherwise the owner must set
+  the build command in that file. The proposal does not apply when an external pack named `storybook` is configured.
+- A config that names the removed built-in `storybook` pack proposes the move of the same section. `init` reads that
+  config for this one purpose, and applying the proposal moves every old setting. It converts the old `build` and
+  `test` command lines into `argv` and `env` objects: leading `NAME=value` words go to `env`, and quotes keep words
+  together. It refuses a line that a shell would read differently, with a line that starts `refused: Storybook move`
+  and names the setting and the character. A line is refused when it holds `& | ; < > ( ) $` or a backtick, a
+  backslash, a glob character, `~`, `#`, `!` or a newline, when a quote never closes, when it names no program, or
+  when its program is an absolute path or leaves the repository. A refused move writes nothing and changes no config:
+  the owner writes the command as one program and its arguments, then runs `init` again.
 - Init does not propose `signals.behavior-change.nonProduction` paths.
 
 #### Repository `test` settings
@@ -29811,7 +29896,7 @@ config can turn off a pack that the organisation locks.
 The policy file may hold `packs`:
 
 ```json
-{"packs": {"lock": ["accessibility", "storybook"]}}
+{"packs": {"lock": ["accessibility", "visual-check"]}}
 ```
 
 | Key | Content |

@@ -320,7 +320,7 @@ pub fn explain(
 }
 /// Steps that check the committed change without a plan or a build. When a run's signals want only
 /// these, it keeps the `minimal` path and runs them after `static-checks`, in [`ORDER`] (contract §6).
-pub const AFTER_MINIMAL: &[&str] = &["advisory-check", "review"];
+pub const AFTER_MINIMAL: &[&str] = &["advisory-check", "review", "measure"];
 
 /// Whether signal `id` leaves the run on the `minimal` path. Test-only signals can add a
 /// `tests` review without a plan.
@@ -499,6 +499,12 @@ fn derive_inner(
     if measured {
         wanted.push("measure");
     }
+    // A practice that measures only at `static-checks` is the exception: its `fail` refuses
+    // `static-checks` like any static check, so it needs no `build` to go back to. It keeps the
+    // `minimal` path, unless a `review` could change the tree after `static-checks`.
+    let measured_late = signals
+        .practices()
+        .any(|practice| practice.measure && !practice.static_only);
     // A practice with a `plan` section needs a plan and its approval, so it leaves the `minimal`
     // path too (contract §11.2, "The `plan` section").
     let planned = signals.practices().any(|practice| practice.plan);
@@ -511,7 +517,9 @@ fn derive_inner(
     if reviewed {
         wanted.push("review");
     }
-    let minimal = !measured && !planned && !reviewed && signals.iter().all(|s| keeps_minimal(s.id));
+    let measured_late = measured_late || (measured && wanted.contains(&"review"));
+    let minimal =
+        !measured_late && !planned && !reviewed && signals.iter().all(|s| keeps_minimal(s.id));
     if signals.contains(SignalId::Retroactive) {
         wanted.retain(|step| *step != "test-first");
     }

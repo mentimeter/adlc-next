@@ -467,11 +467,21 @@ fn setup_hint_lines(top: &Path) -> Vec<String> {
             routes.join(", ")
         ));
     }
-    if top.join(".storybook").is_dir()
-        && adlc_packs::rule_packs::parse(config.as_deref())
-            .is_ok_and(|choice| choice.storybook.is_none())
+    if adlc_packs::rule_packs::names_removed_storybook(config.as_deref()) {
+        let notice = adlc_packs::rule_packs::storybook_moved();
+        lines.push(format!(
+            "storybook: warning: {} {}",
+            notice.message, notice.next
+        ));
+    } else if top.join(".storybook").is_dir()
+        && adlc_packs::rule_packs::parse(config.as_deref()).is_ok_and(|choice| {
+            !choice
+                .external
+                .iter()
+                .any(|pack| pack.config.id == "storybook")
+        })
     {
-        lines.push("storybook: note: .storybook/ exists, but the storybook pack is off. To check stories, add storybook to packs.use and set packs.storybook.build in .adlc/config.json.".into());
+        lines.push("storybook: note: .storybook/ exists, but no `storybook` practice is set up. To check stories, run adlc-next init --apply-proposals, which writes the practice to .adlc-packs/storybook and lists it in packs.external.".into());
     }
     lines
 }

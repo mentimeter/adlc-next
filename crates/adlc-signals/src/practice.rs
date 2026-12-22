@@ -27,6 +27,8 @@ struct Raw {
     #[serde(default)]
     measure: bool,
     #[serde(default)]
+    static_only: bool,
+    #[serde(default)]
     plan: bool,
     #[serde(default)]
     review: bool,
@@ -45,6 +47,10 @@ pub struct PracticeSignal {
     /// sets it from the pack that it read at the run base.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub measure: bool,
+    /// The practice measures only at `static-checks` (`measure.at`), so its signal keeps the
+    /// `minimal` path. The caller sets it from the pack that it read at the run base.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub static_only: bool,
     /// The practice has a `plan` section, so the signal adds `plan-approval`. The caller sets it
     /// from the pack that it read at the run base.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -67,6 +73,7 @@ impl TryFrom<Raw> for PracticeSignal {
             from: raw.from,
             reason: raw.reason,
             measure: raw.measure,
+            static_only: raw.static_only,
             plan: raw.plan,
             review: raw.review,
         })
@@ -81,6 +88,7 @@ impl PracticeSignal {
             from,
             reason: reason.into(),
             measure: false,
+            static_only: false,
             plan: false,
             review: false,
         })
@@ -96,6 +104,12 @@ impl PracticeSignal {
     /// The same signal, marked as one that adds the `measure` step.
     pub fn measured(mut self, measure: bool) -> Self {
         self.measure = measure;
+        self
+    }
+
+    /// The same signal, marked as one whose measurement runs only at `static-checks`.
+    pub fn static_only(mut self, static_only: bool) -> Self {
+        self.static_only = static_only;
         self
     }
 
@@ -118,6 +132,8 @@ pub struct PracticeQuestion {
     pub id: String,
     /// The practice has a `measure` section.
     pub measure: bool,
+    /// The practice measures only at `static-checks`.
+    pub static_only: bool,
     /// The practice has a `plan` section.
     pub plan: bool,
     /// The practice has a `review` section.
@@ -159,6 +175,8 @@ pub struct Rule {
     pub signals: Vec<String>,
     /// The practice has a `measure` section: its signal adds the `measure` step.
     pub measure: bool,
+    /// The practice measures only at `static-checks`: its signal keeps the `minimal` path.
+    pub static_only: bool,
     /// The practice has a `plan` section: its signal adds `plan-approval`.
     pub plan: bool,
     /// The practice has a `review` section: its signal adds a reviewer.
@@ -204,6 +222,7 @@ impl Rule {
         PracticeSignal::new(&self.id, from, reason).map(|signal| {
             signal
                 .measured(self.measure)
+                .static_only(self.static_only)
                 .planned(self.plan)
                 .reviewed(self.review)
         })
@@ -213,6 +232,7 @@ impl Rule {
         Some(PracticeQuestion {
             id: self.id.clone(),
             measure: self.measure,
+            static_only: self.static_only,
             plan: self.plan,
             review: self.review,
             criterion: self.criterion.clone()?,

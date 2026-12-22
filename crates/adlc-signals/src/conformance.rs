@@ -641,6 +641,7 @@ fn practice_rules(v: &Value) -> Vec<practice::Rule> {
             changed_lines: strings(&rule["changedLines"]),
             signals: strings(&rule["signals"]),
             measure: rule["measure"].as_bool().unwrap_or(false),
+            static_only: rule["staticOnly"].as_bool().unwrap_or(false),
             plan: rule["plan"].as_bool().unwrap_or(false),
             review: rule["review"].as_bool().unwrap_or(false),
             criterion: rule["criterion"].as_str().map(String::from),

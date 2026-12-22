@@ -267,6 +267,7 @@ pub fn checked_with(
             judged.raised.push(
                 signal
                     .measured(question.measure)
+                    .static_only(question.static_only)
                     .planned(question.plan)
                     .reviewed(question.review),
             );
@@ -287,8 +288,12 @@ pub fn add_all_practices(
     practices
         .iter()
         .filter_map(|q| {
-            PracticeSignal::new(&q.id, from, reason)
-                .map(|s| s.measured(q.measure).planned(q.plan).reviewed(q.review))
+            PracticeSignal::new(&q.id, from, reason).map(|s| {
+                s.measured(q.measure)
+                    .static_only(q.static_only)
+                    .planned(q.plan)
+                    .reviewed(q.review)
+            })
         })
         .collect()
 }

@@ -1190,8 +1190,7 @@ fn behavior(file: &FileChange, repo: &RepoRules) -> Behavior {
     // A pack test file can also match a support glob (for example, an e2e spec).
     // Keep the test-file rules for skips, removals and renames in that case.
     if paths().all(|path| {
-        repo.is_story(path)
-            || repo.is_listed_non_production(path)
+        repo.is_listed_non_production(path)
             || repo.is_verification(path)
             || (non_production::test_support(path) && !non_production::test_file(path))
     }) {

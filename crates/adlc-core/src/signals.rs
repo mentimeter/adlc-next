@@ -1946,6 +1946,7 @@ fn run_fields(run: &RunSignals, st: &RunState, baseline: Option<&Value>) -> Valu
     for signal in fields["signals"].as_array_mut().into_iter().flatten() {
         if let Some(signal) = signal.as_object_mut() {
             signal.remove("measure");
+            signal.remove("static_only");
             signal.remove("plan");
         }
     }
@@ -5825,7 +5826,7 @@ mod planted_tests {
         let repo = fixture::Repo::new();
         std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
         std::fs::create_dir_all(repo.0.join("policy")).unwrap();
-        repo.commit("policy/org.json", r#"{"packs":{"lock":["storybook"]}}"#);
+        repo.commit("policy/org.json", r#"{"packs":{"lock":["visual-check"]}}"#);
         let base = repo.commit(".adlc/config.json", r#"{"policy":"policy/org.json"}"#);
         let error = rule_packs_at(&repo.0, Some(&base)).unwrap_err();
         assert_eq!(error.code, "config");

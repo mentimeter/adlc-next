@@ -47,6 +47,7 @@ mod rust_pack;
 mod snapshot_diff;
 mod static_overlap;
 mod steps;
+mod storybook_practice;
 mod test_data;
 mod test_first_may_write;
 mod test_modules;

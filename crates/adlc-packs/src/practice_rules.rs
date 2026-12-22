@@ -21,6 +21,10 @@ pub fn rules_of(packs: &[External], criterion: impl Fn(&str) -> String) -> Vec<p
                 changed_lines: item.when.changed_lines.clone(),
                 signals: item.when.signals.clone(),
                 measure: item.measure.is_some(),
+                static_only: item
+                    .measure
+                    .as_ref()
+                    .is_some_and(|measure| measure.at == crate::external::At::StaticChecks),
                 plan: item.plan.is_some(),
                 review: item.review.is_some(),
                 criterion: item.when.judge_text.as_deref().map(&criterion),
