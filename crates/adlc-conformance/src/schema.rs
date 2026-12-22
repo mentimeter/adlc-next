@@ -1492,6 +1492,12 @@ pub const SPECS: &[Spec] = &[
             opt("boundBy", STEP_TABLE),
             // The run's open step index in state.json. Without it the run has no state.json.
             opt("open", Ty::Count),
+            // Remove a step from the table that bound the run.
+            opt("without", Ty::NonEmptyStr),
+            // Give one saved step a different binding.
+            opt("changedBind", Ty::NonEmptyStr),
+            // The run's signal-derived steps.
+            opt("runSteps", Ty::StrList),
             // The exact bytes of the run's binary.json, the binary that bound the step table.
             opt("binary", Ty::Str),
             // The step table of the binary that reads the run.

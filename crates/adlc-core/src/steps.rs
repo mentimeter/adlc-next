@@ -452,11 +452,26 @@ impl StepTable {
                 changed.push(id.to_owned());
             }
         };
-        for (at, id) in old[..=reach].iter().enumerate() {
-            if new.get(at) != Some(&id.as_str()) {
-                note(id);
-                if let Some(other) = new.get(at) {
-                    note(other);
+        if self.signal_driven() {
+            let mut previous = None;
+            for id in passed.iter().chain(run_ids.get(open)) {
+                match self.index_of(id) {
+                    Some(at) => {
+                        if previous.is_some_and(|before| at <= before) {
+                            note(id);
+                        }
+                        previous = Some(at);
+                    }
+                    None => note(id),
+                }
+            }
+        } else {
+            for (at, id) in old[..=reach].iter().enumerate() {
+                if new.get(at) != Some(&id.as_str()) {
+                    note(id);
+                    if let Some(other) = new.get(at) {
+                        note(other);
+                    }
                 }
             }
         }

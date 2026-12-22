@@ -32,6 +32,26 @@ fn step_table_vectors_pass() {
         if let Some(name) = case.value.get("boundBy").and_then(Value::as_str) {
             table(name).bind(&dir).unwrap();
         }
+        if case.value.get("without").is_some() || case.value.get("changedBind").is_some() {
+            let path = dir.join("step-table.json");
+            let mut saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            if let Some(id) = case.value.get("without").and_then(Value::as_str) {
+                saved["steps"]
+                    .as_array_mut()
+                    .unwrap()
+                    .retain(|step| step != id);
+                saved["binds"].as_object_mut().unwrap().remove(id).unwrap();
+            }
+            if let Some(id) = case.value.get("changedBind").and_then(Value::as_str) {
+                assert!(saved["binds"][id].is_string());
+                saved["binds"][id] = json!("different evidence");
+            }
+            std::fs::write(path, saved.to_string()).unwrap();
+        }
+        if let Some(steps) = case.value.get("runSteps") {
+            let signals = json!({"base": null, "signals": [], "steps": steps, "notRun": [], "reviewers": [], "size": "full"});
+            std::fs::write(dir.join("signals.json"), signals.to_string()).unwrap();
+        }
         if let Some(binary) = case.value.get("binary").and_then(Value::as_str) {
             std::fs::write(dir.join("binary.json"), binary).unwrap();
         }
