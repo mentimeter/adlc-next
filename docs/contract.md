@@ -30986,11 +30986,13 @@ The core moves the run when all of these are true:
 - `binds` has one text for each saved step id, and no other entry.
 - `state.json` is readable and has `open`.
 - The core can read the run's step ids: `signals.json` for a signal-driven table, else the saved `steps`.
-- Each step that the run passed or has open is in the saved `steps`. The saved `steps`, up to the last of these
-  steps, are the first steps of the binary's step table, in the same order.
+- Each step that the run passed or has open is in the saved `steps`. For a signal-driven table, those steps are in
+  the binary's step table, in the run's order. For other tables, the saved `steps`, up to the last of these steps,
+  are the first steps of the binary's step table, in the same order.
 - Each passed step has the same `binds` text in the saved table and in the binary's step table.
 
-So a newer binary may add, remove or change steps after the open step. It may also change what the open step binds.
+So a newer binary may add, remove or change steps after the open step. For a signal-driven table, it may also add or
+remove steps that the run does not use. It may change what the open step binds.
 
 - To move the run, the core first appends a `step-table-carried` event to the run log. The event holds `ts`, `from`
   (the saved table) and `to` (the binary's table). Then the core replaces `step-table.json` with the binary's table.
