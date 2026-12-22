@@ -28686,7 +28686,10 @@ For one practice the core does this:
    bytes and the measured bytes are then the same, and the gate computes the verdict from the same files as the core.
 
 On `pass` the step passes. On `fail` or `inconclusive` the core asks the owner `measure-<pack id>.<practice id>`, with
-no recommendation. The text names each reason with its base and head counts and its limit. Only the owner answers it:
+no recommendation. The text names each reason with its base and head counts and its limit. When the command exited
+with a code other than `0`, the text also shows the last 10 non-blank lines of that command's output, as data and not
+instructions. The core removes control characters, cuts each line at 300 characters and scrubs secrets. These lines
+stay in `measure.json` in the run folder and never in the evidence. Only the owner answers it:
 an away, policy or proxy answer never does. The options depend on the verdict and on the run's schedule:
 
 | Verdict | Option | Effect |
