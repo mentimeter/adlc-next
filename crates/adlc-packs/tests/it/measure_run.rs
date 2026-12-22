@@ -423,3 +423,55 @@ fn a_command_that_edits_the_exported_pack_files_is_inconclusive() {
         }
     }
 }
+
+#[test]
+fn the_planned_files_raise_the_targets_of_the_entries_that_they_match() {
+    let mut rules = measure(
+        json!({"groupBy": ["k"], "thresholds": {"existing": {"maxDropPoints": 5}}}),
+        60,
+        &["services/chat/**"],
+    );
+    rules.targets[0].run = vec!["batch:core".into()];
+    rules.targets[0].exclude = vec!["services/chat/__snapshots__/**".into()];
+    rules.targets.push(adlc_packs::external::TargetEntry {
+        paths: vec!["services/editor/**".into()],
+        run: vec!["{files}".into(), "area:editor".into()],
+        ..Default::default()
+    });
+    // (the planned files, each target with the files that raise it)
+    type Raised<'a> = &'a [(&'a str, &'a [&'a str])];
+    let rows: &[(&[&str], Raised)] = &[
+        (&["docs/readme.md"], &[]),
+        (
+            &["services/editor/a.ts", "services/editor/b.ts"],
+            &[
+                (
+                    "area:editor",
+                    &["services/editor/a.ts", "services/editor/b.ts"],
+                ),
+                ("services/editor/a.ts", &["services/editor/a.ts"]),
+                ("services/editor/b.ts", &["services/editor/b.ts"]),
+            ],
+        ),
+        (
+            &["services/chat/send.ts"],
+            &[("batch:core", &["services/chat/send.ts"])],
+        ),
+        // A planned file that an `exclude` glob matches raises none of the entry's targets.
+        (&["services/chat/__snapshots__/prompt.snap"], &[]),
+    ];
+    for (planned, expected) in rows {
+        let planned: BTreeSet<String> = planned.iter().map(|path| (*path).to_owned()).collect();
+        let got = measure_run::planned_targets(&rules, &planned);
+        let expected: std::collections::BTreeMap<String, BTreeSet<String>> = expected
+            .iter()
+            .map(|(target, files)| {
+                (
+                    (*target).to_owned(),
+                    files.iter().map(|file| (*file).to_owned()).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(got, expected, "{planned:?}");
+    }
+}

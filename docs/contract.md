@@ -1133,6 +1133,13 @@ sections. Its notices show a `Raised by` block: for each practice section, the r
 names the changed or planned paths, or the files with a changed line, that raised it (up to 20, then `and N more`). The block is not covered. The approval covers
 each section (see "What the approval covers").
 
+The notices also show a `Targets of the planned files` block for each practice of the run with `measure`: the targets
+that `measure.targets` gives for the files that the plan changes, each with the files that raise it (up to 20, then
+`and N more`). These are the planned files of the record check (see "Plan records"), and an `exclude` glob applies to
+them as to changed files. The targets of the records show in the practice sections. The block is not covered. So the
+owner sees a path target that conflicts with a decision before approval. A target that the run's changed files add
+later asks the owner at `measure` (§11.2, "Targets outside the approved plan").
+
 **The planner brief.** The brief of a run that has the signal names a file in the run's state folder,
 `practices-brief.md`. The core writes it. It gives the practice's heading, its actions and `reasonFor`, the rules of the
 records, and the rendering above. The planner prose of the pack reaches the planner in the team rules file, as for any
