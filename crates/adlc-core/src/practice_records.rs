@@ -756,13 +756,73 @@ struct Coverage {
     paths: Vec<String>,
 }
 
+/// Skip only a simple, explicit reference to one reused or unchanged file. More complex prose
+/// may also plan a change, so its paths still need records.
+fn unchanged_reference(line: &str) -> bool {
+    let mut paths = 0;
+    let mut words = Vec::new();
+    for word in line.split_whitespace() {
+        let bare = word.trim_matches([
+            '-', '*', '+', '`', '\'', '"', '(', ')', '[', ']', '<', '>', ',', ';', '.', ':',
+        ]);
+        if bare.is_empty() {
+            continue;
+        }
+        if adlc_ticket::spec::repository_path(bare).is_some_and(path_valid) {
+            paths += 1;
+        } else {
+            words.push(bare.to_ascii_lowercase());
+        }
+    }
+    let only_reference_words = words.iter().all(|word| {
+        matches!(
+            word.as_str(),
+            "reuse"
+                | "reuses"
+                | "reused"
+                | "reusing"
+                | "existing"
+                | "the"
+                | "a"
+                | "an"
+                | "file"
+                | "helper"
+                | "without"
+                | "no"
+                | "changes"
+                | "unchanged"
+                | "keep"
+                | "keeps"
+                | "left"
+                | "is"
+                | "remains"
+                | "remain"
+        )
+    });
+    let explicit_reference = words.iter().any(|word| {
+        matches!(
+            word.as_str(),
+            "reuse" | "reuses" | "reused" | "reusing" | "unchanged"
+        )
+    }) || words
+        .windows(2)
+        .any(|pair| matches!(pair[0].as_str(), "without" | "no") && pair[1] == "changes");
+    paths == 1 && only_reference_words && explicit_reference
+}
+
 /// Appendix prose can name a planned file without a code span. Links and checks are references,
 /// not change lists. A kept test, including a nested or wrapped `Unchanged:` entry, is not changed.
 fn appendix_planned_paths(spec: &adlc_ticket::spec::Spec) -> Vec<String> {
     let mut paths = Vec::new();
+    let changed: Vec<String> = spec
+        .changed_files()
+        .into_iter()
+        .map(|(_, path)| path)
+        .filter(|path| path_valid(path))
+        .collect();
     let mut part = "";
     let mut unchanged_indent = None;
-    let mut fence: Option<char> = None;
+    let mut fence: Option<(char, usize)> = None;
     for line in spec
         .section(adlc_ticket::spec::Section::Appendix)
         .unwrap_or_default()
@@ -773,8 +833,14 @@ fn appendix_planned_paths(spec: &adlc_ticket::spec::Spec) -> Vec<String> {
             let length = trimmed.chars().take_while(|c| *c == marker).count();
             if length >= 3 {
                 match fence {
-                    None => fence = Some(marker),
-                    Some(open) if marker == open => fence = None,
+                    None => fence = Some((marker, length)),
+                    Some((open, opening_length))
+                        if marker == open
+                            && length >= opening_length
+                            && trimmed[length..].trim().is_empty() =>
+                    {
+                        fence = None;
+                    }
                     _ => {}
                 }
                 continue;
@@ -811,9 +877,20 @@ fn appendix_planned_paths(spec: &adlc_ticket::spec::Spec) -> Vec<String> {
                 continue;
             }
         }
+        if unchanged_reference(line) {
+            continue;
+        }
+        if part == "Changes" {
+            paths.extend(
+                changed
+                    .iter()
+                    .filter(|path| line.contains(path.as_str()))
+                    .cloned(),
+            );
+        }
         for word in line.split_whitespace() {
             let word = word.trim_start_matches(['`', '\'', '"', '(', '[', '<']);
-            let word = word.trim_end_matches(['`', '\'', '"', ')', ']', '>', ',', ';', '.']);
+            let word = word.trim_end_matches(['`', '\'', '"', ')', ']', '>', ',', ';', '.', ':']);
             if let Some(path) = adlc_ticket::spec::repository_path(word)
                 && path_valid(path)
             {
@@ -827,11 +904,7 @@ fn appendix_planned_paths(spec: &adlc_ticket::spec::Spec) -> Vec<String> {
 /// Files that the spec plans to change need a record for each active practice that owns them.
 /// References in checks, links and `Unchanged:` entries do not say that a file will change.
 fn planned_file_problems(spec: &adlc_ticket::spec::Spec, checked: &[Coverage]) -> Vec<Problem> {
-    let mut paths: BTreeSet<String> = spec
-        .changed_files()
-        .into_iter()
-        .map(|(_, path)| path)
-        .collect();
+    let mut paths: BTreeSet<String> = appendix_planned_paths(spec).into_iter().collect();
     let named = spec
         .changed_test_paths()
         .into_iter()
@@ -845,7 +918,6 @@ fn planned_file_problems(spec: &adlc_ticket::spec::Spec, checked: &[Coverage]) -
             Some(path.strip_prefix("./").unwrap_or(path).to_owned())
         }));
     }
-    paths.extend(appendix_planned_paths(spec));
     // A record is itself a planned file, including for another practice with overlapping globs.
     paths.extend(checked.iter().flat_map(|entry| entry.paths.iter().cloned()));
     let mut problems = Vec::new();
