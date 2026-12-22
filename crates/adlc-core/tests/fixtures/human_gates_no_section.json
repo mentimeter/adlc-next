@@ -9,7 +9,7 @@
         "**"
       ],
       "ok": true,
-      "phaseIntro": "**P4 Build:** implementing the plan, then running automated checks.",
+      "phaseIntro": "**P4 Build:** making the change, then running automated checks.",
       "position": [
         1,
         1
