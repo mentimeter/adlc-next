@@ -866,6 +866,8 @@ impl Fixture {
                 append_policy(&self.repo.0, ID, st, signer, Approver::Rules)
             } else if *step == "plan-approval" && approver == "model" {
                 append_policy(&self.repo.0, ID, st, signer, Approver::Model)
+            } else if *step == "plan-approval" && approver == "leader" {
+                append_leader(&self.repo.0, ID, st, signer)
             } else if *step == "plan-approval" && approver == "prompt" {
                 append_person_from(&self.repo.0, ID, st, signer, ApprovalSource::Prompt)
             } else if *step == "plan-approval" && matches!(approver, "remote" | "remote-all") {
@@ -5680,6 +5682,39 @@ fn a_proxy_answer_counts_only_where_the_base_allows_it_contract() {
             }
         }
     }
+    // A leader's plan approval: `Adlc-Actor: leader`, never a person's. It passes only where the
+    // base allows leader answers and requires no signed person.
+    let record = json!({"schema":"adlc.gate-record/1","counts":{"person":0,"policy":0,"leader":2},"decisions":[]});
+    // (row, humanGates, passes)
+    for (row, gates, passes) in [
+        (
+            "allowed",
+            r#"{"level":"standard","leaderAnswers":"allowed"}"#,
+            true,
+        ),
+        ("not allowed", r#"{"level":"standard"}"#, false),
+        (
+            "remote approval required",
+            r#"{"level":"standard","leaderAnswers":"allowed","remoteApproval":"required"}"#,
+            false,
+        ),
+        (
+            "countersignature required",
+            r#"{"level":"standard","leaderAnswers":"allowed","ownerCountersign":"required"}"#,
+            false,
+        ),
+    ] {
+        let config = format!(
+            r#"{{"signing":{{"mode":"git","emailDomain":"example.org"}},"humanGates":{gates}}}"#
+        );
+        let report = policy_report(&config, "leader", Some(record.clone()), Mode::Enforce);
+        assert_eq!(
+            report.verdict == Verdict::Pass,
+            passes,
+            "leader approval, {row}: {}",
+            report.text
+        );
+    }
     let allowed = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":{"level":"standard","proxyAnswers":"allowed"}}"#;
     // A record without a proxy answer keeps its report line.
     let report = policy_report(
@@ -7838,6 +7873,7 @@ fn a_waiver_never_certifies_under_a_delegated_run_signer_contract() {
                 express: true,
                 policy: true,
                 policy_waiver: true,
+                leader: false,
             },
             std::slice::from_ref(&delegation),
             "2026-12-11T00:00:00Z",

@@ -80,6 +80,10 @@ pub struct Allowed {
     /// A waiver by the human gate policy, when the trusted base and the run's valid grant
     /// open `waiver` or `waiverNotBuilt`. The gate still checks each waiver.
     pub policy_waiver: bool,
+    /// A plan approval by an opted-in leader chat, where the trusted base allows leader
+    /// answers and no plan-approval gate keeps the approval with a person (contract §12,
+    /// "Leader answers").
+    pub leader: bool,
 }
 
 pub(crate) fn approval_refusal(step: &str, actor: &str, allowed: Allowed) -> Option<Outcome> {
@@ -88,7 +92,10 @@ pub(crate) fn approval_refusal(step: &str, actor: &str, allowed: Allowed) -> Opt
         // The gate allows a policy approval only when the base policy lets the rules
         // settle every plan-approval gate of the change (contract §10).
         ("plan-approval", "policy") if !allowed.policy => "approval-by-policy",
-        ("plan-approval", "person" | "express" | "policy") => return None,
+        // A leader approval is never a person's: the gate allows it only where the trusted
+        // base allows leader answers (contract §12, "Leader answers").
+        ("plan-approval", "leader") if !allowed.leader => "approval-by-leader",
+        ("plan-approval", "person" | "express" | "policy" | "leader") => return None,
         ("plan-approval", _) => "approval-by-run",
         (crate::WAIVER_STEP, "person") => return None,
         // A policy waiver needs a waiver gate that a person's grant opens (contract §10).
@@ -134,6 +141,7 @@ pub fn judge_with_approvals(
             express: allow_express,
             policy: allow_policy,
             policy_waiver: false,
+            leader: false,
         },
     )
 }

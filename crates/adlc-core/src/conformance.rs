@@ -217,6 +217,7 @@ fn signing_reply(input: &Value) -> Value {
                     express: input["allowExpress"].as_bool().unwrap_or(false),
                     policy: input["allowPolicy"].as_bool().unwrap_or(false),
                     policy_waiver: input["allowPolicyWaiver"].as_bool().unwrap_or(false),
+                    leader: input["allowLeader"].as_bool().unwrap_or(false),
                 },
             ),
             allowed,

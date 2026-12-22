@@ -3632,6 +3632,7 @@ pub const SPECS: &[Spec] = &[
             opt("allowExpress", Ty::Bool),
             opt("allowPolicy", Ty::Bool),
             opt("allowPolicyWaiver", Ty::Bool),
+            opt("allowLeader", Ty::Bool),
             req(
                 "expect",
                 Ty::OneOf(&[
@@ -3681,6 +3682,7 @@ pub const SPECS: &[Spec] = &[
             opt("allowExpress", Ty::Bool),
             opt("allowPolicy", Ty::Bool),
             opt("allowPolicyWaiver", Ty::Bool),
+            opt("allowLeader", Ty::Bool),
             req(
                 "expect",
                 Ty::OneOf(&[

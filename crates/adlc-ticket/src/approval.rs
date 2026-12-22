@@ -313,10 +313,12 @@ pub enum Origin {
     Github,
     /// The simulated owner of an eval run.
     Eval,
+    /// An opted-in leader chat, in the owner's place. Never the owner.
+    Leader,
 }
 
 impl Origin {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Terminal,
         Self::Chat,
         Self::ChatTyped,
@@ -328,6 +330,7 @@ impl Origin {
         Self::Grant,
         Self::Github,
         Self::Eval,
+        Self::Leader,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -343,6 +346,7 @@ impl Origin {
             Self::Grant => "grant",
             Self::Github => "github",
             Self::Eval => "eval",
+            Self::Leader => "leader",
         }
     }
 

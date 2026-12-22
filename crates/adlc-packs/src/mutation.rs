@@ -2574,6 +2574,12 @@ fn save_pause(state: &Path, estimate_ms: u64) -> Result<(), PackError> {
 /// `run_dir`. A `retry` accepts the estimate of the last pause. Without an unanswered pause,
 /// such as at a handover for another cause, nothing changes.
 pub fn record_owner_answer(run_dir: &Path, choice: &str) -> Result<(), PackError> {
+    record_answer_by(run_dir, choice, "owner")
+}
+
+/// Records `choice` as [`record_owner_answer`] does, with `by`: who answered the pause, such
+/// as `owner` or `leader`. The budget reads only the choice.
+pub fn record_answer_by(run_dir: &Path, choice: &str, by: &str) -> Result<(), PackError> {
     let state = run_dir.join("mutation");
     let pause = state.join(PAUSE_FILE);
     let Some(estimate_ms) = fs::read(&pause)
@@ -2583,7 +2589,7 @@ pub fn record_owner_answer(run_dir: &Path, choice: &str) -> Result<(), PackError
     else {
         return Ok(());
     };
-    let answer = match (choice, Owner::read(&state)) {
+    let mut answer = match (choice, Owner::read(&state)) {
         (_, Owner::Continue) | ("continue", _) => json!({"choice": "continue"}),
         ("retry", Owner::Retry { accepted_ms }) => {
             json!({"choice": "retry", "acceptedMs": accepted_ms.max(estimate_ms)})
@@ -2591,6 +2597,10 @@ pub fn record_owner_answer(run_dir: &Path, choice: &str) -> Result<(), PackError
         ("retry", Owner::Unanswered) => json!({"choice": "retry", "acceptedMs": estimate_ms}),
         _ => return Ok(()),
     };
+    // The owner's answer keeps its earlier shape; any other answerer is named.
+    if by != "owner" {
+        answer["by"] = json!(by);
+    }
     adlc_evidence::write_atomic(&state.join(ANSWER_FILE), answer.to_string().as_bytes()).map_err(
         |e| {
             error(format!(
