@@ -256,13 +256,6 @@ jobs:
           filter=$(node .github/scripts/shard-plan.ts filter "$RUNNER_TEMP/shard-plan/list.json" "$RUNNER_TEMP/shard-plan/timings.json" "$SHARD" "$SHARDS")
           echo "SHARD_FILTER=$filter" >> "$GITHUB_ENV"
 
-      # The Python pack tests run pytest, Ruff and mypy. CI fails a test that skips for a missing
-      # program, so the shard installs them. The assignment keeps the exit status of the script.
-      - name: Python tools
-        run: |
-          bin=$(bash scripts/python-tools.sh "$RUNNER_TEMP/python-tools")
-          echo "$bin" >> "$GITHUB_PATH"
-
       # Tests make their scratch folders under CARGO_TARGET_TMPDIR, which cargo makes at build
       # time. The archive does not hold it.
       - name: Make the scratch folder
