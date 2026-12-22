@@ -13,12 +13,14 @@ pub(crate) enum Return {
 }
 
 /// The line for a move from `previous` (`None` at the first step) to `current` at `step`,
-/// or `None` when the phase did not change.
+/// or `None` when the phase did not change. `planned` says whether the run's schedule has a
+/// `plan` step: a run without one has no plan to implement.
 pub(crate) fn line(
     previous: Option<u8>,
     current: u8,
     step: &str,
     why: Return,
+    planned: bool,
 ) -> Option<&'static str> {
     if previous == Some(current) {
         return None;
@@ -31,7 +33,10 @@ pub(crate) fn line(
         }
         (1, true, _) => "**P1 Plan again:** checking the plan after a new signal.",
         (3, _, _) => "**P3 Test:** writing the tests that will prove the change, failing for now.",
-        (4, false, _) => "**P4 Build:** implementing the plan, then running automated checks.",
+        (4, false, _) if planned => {
+            "**P4 Build:** implementing the plan, then running automated checks."
+        }
+        (4, false, _) => "**P4 Build:** making the change, then running automated checks.",
         (4, true, Return::Findings) => {
             "**P4 Build again:** fixing the flagged findings, then re-checking."
         }
@@ -58,15 +63,22 @@ pub(crate) fn for_step(dir: &Path, open: usize) -> Option<&'static str> {
     } else {
         Return::Findings
     };
-    line(previous, current, step, why)
+    line(
+        previous,
+        current,
+        step,
+        why,
+        steps.iter().any(|step| step == "plan"),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Return, line};
 
-    /// The previous phase, the current phase, the step, why the run returned, and the line.
-    type Row<'a> = (Option<u8>, u8, &'a str, Return, Option<&'a str>);
+    /// The previous phase, the current phase, the step, why the run returned, whether the
+    /// schedule has a `plan` step, and the line.
+    type Row<'a> = (Option<u8>, u8, &'a str, Return, bool, Option<&'a str>);
 
     #[test]
     fn each_phase_move_has_its_line() {
@@ -77,6 +89,7 @@ mod tests {
                 1,
                 "plan",
                 Findings,
+                true,
                 Some("**P1 Plan:** writing the plan and how we'll know it's done."),
             ),
             (
@@ -84,16 +97,18 @@ mod tests {
                 4,
                 "build",
                 Findings,
+                true,
                 Some("**P4 Build:** implementing the plan, then running automated checks."),
             ),
-            (Some(1), 1, "plan-approval", Findings, None),
-            (Some(4), 4, "build", Findings, None),
-            (Some(5), 5, "review", Findings, None),
+            (Some(1), 1, "plan-approval", Findings, true, None),
+            (Some(4), 4, "build", Findings, true, None),
+            (Some(5), 5, "review", Findings, true, None),
             (
                 Some(1),
                 3,
                 "test-first",
                 Findings,
+                true,
                 Some("**P3 Test:** writing the tests that will prove the change, failing for now."),
             ),
             (
@@ -101,6 +116,7 @@ mod tests {
                 4,
                 "build",
                 Findings,
+                true,
                 Some("**P4 Build:** implementing the plan, then running automated checks."),
             ),
             (
@@ -108,6 +124,7 @@ mod tests {
                 4,
                 "build",
                 Findings,
+                true,
                 Some("**P4 Build:** implementing the plan, then running automated checks."),
             ),
             (
@@ -115,6 +132,7 @@ mod tests {
                 5,
                 "review",
                 Findings,
+                true,
                 Some("**P5 Review:** reviewers check the diff before the pull request."),
             ),
             (
@@ -122,6 +140,7 @@ mod tests {
                 4,
                 "build",
                 Findings,
+                true,
                 Some("**P4 Build again:** fixing the flagged findings, then re-checking."),
             ),
             (
@@ -129,6 +148,7 @@ mod tests {
                 4,
                 "build",
                 MergeResolution,
+                true,
                 Some("**P4 Build again:** re-checking the merge resolution."),
             ),
             (
@@ -136,6 +156,7 @@ mod tests {
                 1,
                 "plan-approval",
                 Findings,
+                true,
                 Some("**P1 Plan again:** a new signal needs your approval of the plan."),
             ),
             (
@@ -143,6 +164,7 @@ mod tests {
                 1,
                 "premortem",
                 Findings,
+                true,
                 Some("**P1 Plan again:** checking the plan after a new signal."),
             ),
             (
@@ -150,13 +172,22 @@ mod tests {
                 1,
                 "questions",
                 Findings,
+                true,
                 Some("**P1 Plan again:** checking the plan after a new signal."),
             ),
-            (Some(1), 2, "unknown", Findings, None),
+            (Some(1), 2, "unknown", Findings, true, None),
+            (
+                None,
+                4,
+                "minimal",
+                Findings,
+                false,
+                Some("**P4 Build:** making the change, then running automated checks."),
+            ),
         ];
-        for (previous, current, step, why, want) in rows {
+        for (previous, current, step, why, planned, want) in rows {
             assert_eq!(
-                line(*previous, *current, step, *why),
+                line(*previous, *current, step, *why, *planned),
                 *want,
                 "move from {previous:?} to {current} at {step} ({why:?})"
             );

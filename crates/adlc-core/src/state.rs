@@ -2630,12 +2630,18 @@ pub(crate) mod tests {
 
         // Each first observation uses the canonical name, including historical names.
         for (size, expected) in [
-            ("small", "🚦 **This run is quick:** no plan or build step."),
+            (
+                "small",
+                "🚦 **This run is quick:** no plan step. The agent makes the change, then the checks run.",
+            ),
             (
                 "minimal",
-                "🚦 **This run is quick:** no plan or build step.",
+                "🚦 **This run is quick:** no plan step. The agent makes the change, then the checks run.",
             ),
-            ("quick", "🚦 **This run is quick:** no plan or build step."),
+            (
+                "quick",
+                "🚦 **This run is quick:** no plan step. The agent makes the change, then the checks run.",
+            ),
             (
                 "bounded",
                 "🚦 **This run is light:** no premortem and no failing test first.",
@@ -2668,7 +2674,9 @@ pub(crate) mod tests {
             (
                 "small",
                 true,
-                vec!["🚦 **This run is quick:** no plan or build step."],
+                vec![
+                    "🚦 **This run is quick:** no plan step. The agent makes the change, then the checks run.",
+                ],
             ),
             ("minimal", true, vec![]),
             ("bounded", false, vec![]),

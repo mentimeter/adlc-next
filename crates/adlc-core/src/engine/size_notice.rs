@@ -16,7 +16,9 @@ fn canonical(size: &str) -> Option<&'static str> {
 
 fn initial(size: &str) -> &'static str {
     match size {
-        "quick" => "🚦 **This run is quick:** no plan or build step.",
+        "quick" => {
+            "🚦 **This run is quick:** no plan step. The agent makes the change, then the checks run."
+        }
         "light" => "🚦 **This run is light:** no premortem and no failing test first.",
         "full" => "🚦 **This run is full:** a plan and more checks.",
         "deep" => "🚦 **This run is deep:** a plan and deeper checks.",
