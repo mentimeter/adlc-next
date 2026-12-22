@@ -1590,6 +1590,8 @@ The signed `review` or `second-opinion` statement records the confirmed tags as 
 from the checked statement chain and applies the usual signal and level requirements. It makes no model call and does
 not classify the finding again. The sealed planning ticket stays unchanged.
 
+`adlc-next stats` counts how often review raises a `light` run (§7.1, "Review raises").
+
 #### Signals after approval
 
 A person approves the plan of a run once. The approval carries over until the plan changes. A **late signal** is a
@@ -10747,8 +10749,8 @@ A missing flag, a repeated flag or any other argument exits 2.
 #### Check yield: `adlc-next stats`
 
 `adlc-next stats [--json]` shows the cost and the yield of each judgment check, such as `premortem`, in this
-repository's runs. It also shows how long each step takes and how often it repeats. It writes nothing, calls no model
-and sends nothing off the machine.
+repository's runs. It also shows how long each step takes and how often it repeats, and how often review raises a
+`light` run. It writes nothing, calls no model and sends nothing off the machine.
 
 It reads the spend lines (§7.4) in `spend.jsonl` of each run folder under `<git common dir>/adlc-next/runs/` and
 `<git common dir>/adlc-next/archive/`. A line with a `check` field counts for that check. Other lines count in no row.
@@ -10844,6 +10846,25 @@ sorted by id.
 
 - The rate after counts every merged, certified run. It does not ask the host who approved a run, so it is offline.
 - The [learned vectors](../conformance/vectors/learn/learned.jsonl) pin the rates and the target.
+
+##### Review raises
+
+`stats` also counts how often review raises a `light` run (§5, "Run levels"). The count helps a repository tune its
+level rules (§12, "Repository `signals`").
+
+- When a check of `review` or `second-opinion` passes in a run whose level was `light`, the core writes a
+  `review-level` line to `log.jsonl`: `{ts, event: "review-level", step, from: "light", to, raised}`. `to` is the level
+  after the check. `raised` is true when a confirmed review tag added `sensitive-code` (§5, "Review findings that raise
+  the level") and the level grew.
+- A light run is a run with at least one such line. A raised run is a light run with a line whose `raised` is true. A
+  run counts once. A line with another `from`, or without a boolean `raised`, counts as no line.
+- `stats` prints `review raises: <raised> of <light runs> light runs (<percent>%)`, with the percent rounded down.
+  Without a light run, it prints `review raises: no light run has passed review`.
+- With at least 20 light runs, `stats` proposes a rule. It proposes `tighter` when review raised at least 1 in 5 of
+  them, and `looser` when it raised none. The text names what to change. It changes no config.
+- `--json` adds `reviewRaises`: `{lightRuns, raised, proposal}`. `proposal` is `tighter`, `looser` or `null`.
+- The [stats vectors](../conformance/vectors/run-state/stats.jsonl) whose ids start with `stats.review-raises` pin the
+  count and the proposal.
 
 Refusals exit 1:
 
