@@ -96,9 +96,10 @@ pub fn resolve_reviewer(cfg: &ModelsConfig, role: &Role, builder: &Resolution) -
         && cfg.family(model) != builder.family
     {
         reviewer.note = Some(format!(
-            "Replaced {} with {} to review from another model family.",
+            "Replaced {} with {} to review from another model family than {}, which wrote the change.",
             reviewer.model.as_str(),
-            model.as_str()
+            model.as_str(),
+            builder.model.as_str()
         ));
         reviewer.family = cfg.family(model);
         reviewer.model = model.clone();
@@ -144,9 +145,10 @@ pub fn resolve_reviewer(cfg: &ModelsConfig, role: &Role, builder: &Resolution) -
         candidates.find(|(m, ..)| cfg.family(m) != builder.family)
     {
         reviewer.note = Some(format!(
-            "Replaced {} with {} to review from another model family.",
+            "Replaced {} with {} to review from another model family than {}, which wrote the change.",
             reviewer.model.as_str(),
-            model.as_str()
+            model.as_str(),
+            builder.model.as_str()
         ));
         reviewer.model = model.clone();
         reviewer.family = cfg.family(model);

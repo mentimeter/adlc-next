@@ -314,11 +314,18 @@ pub fn reply(v: &Value) -> Value {
         Ok(choices) => {
             let mut reply = json!({"id":v["id"],"reviewers":choices.iter().map(|c| &c.reviewer).collect::<Vec<_>>(),"choices":choices});
             if v["config"].get("models").is_some() {
-                let Ok(config) = adlc_models::ModelsConfig::from_config_json(
+                let Ok(mut config) = adlc_models::ModelsConfig::from_config_json(
                     v.get("config").map(Value::to_string).as_deref(),
                 ) else {
                     return json!({"id":v["id"],"error":"config-invalid"});
                 };
+                // The main session wrote the change: its model is the builder.
+                if let Some(model) = v["mainModel"].as_str() {
+                    let Ok(model) = adlc_models::ModelId::parse(model) else {
+                        return json!({"id":v["id"],"error":"config-invalid"});
+                    };
+                    config = config.with_builder(model);
+                }
                 let builder = adlc_models::resolve(&config, &adlc_models::Role::Builder);
                 let models: serde_json::Map<String, Value> = choices
                     .iter()

@@ -159,7 +159,8 @@ fn with_context<T>(
         .as_ref()
         .map(|s| s.derived.reviewers.clone())
         .unwrap_or_else(adlc_review::reviewers::by_signal);
-    let config = crate::models::load_at_base(ctx.top, &base).map_err(|r| r.message)?;
+    let config =
+        crate::models::load_for_review(ctx.top, &base, ctx.state_dir).map_err(|r| r.message)?;
     crate::signing::load(ctx.top).map_err(|r| r.message)?;
     // Reviewers and the fixer keep the run's own files as they are.
     let frozen = frozen_paths(ctx.folder);

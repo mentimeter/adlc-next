@@ -597,6 +597,15 @@ fn lookup_reason(error: adlc_evidence::Error) -> String {
 /// prevents earlier sections from spoofing `Body:` and keeps nested code fences inside the
 /// body intact. Comments follow `Body:` and are excluded.
 pub(crate) fn body(markdown: &str) -> Option<String> {
+    section(markdown, "Body:")
+}
+
+/// Extracts the `Title` text from a core-written `issue.md` file, as [`body`] reads `Body`.
+pub(crate) fn title(markdown: &str) -> Option<String> {
+    section(markdown, "Title:")
+}
+
+fn section(markdown: &str, label: &str) -> Option<String> {
     let mut lines = markdown.lines();
     let mut expect_body = false;
     while let Some(line) = lines.next() {
@@ -616,7 +625,7 @@ pub(crate) fn body(markdown: &str) -> Option<String> {
             }
             expect_body = false;
         } else if !trimmed.is_empty() {
-            expect_body = trimmed == "Body:";
+            expect_body = trimmed == label;
         }
     }
     None
@@ -732,7 +741,7 @@ fn write_context(markdown: &mut String, issue: Issue) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Author, Comment, Issue, alone, first, linear, write_context};
+    use super::{Author, Comment, Issue, alone, first, linear, title, write_context};
 
     #[test]
     fn only_comments_from_inside_the_repository_reach_issue_md() {
@@ -783,6 +792,7 @@ mod tests {
             assert_eq!(markdown.contains(note), !kept, "{login} {association:?}");
             // The body stays, with its author and association, whoever opened the issue.
             assert!(markdown.contains("A body.") && markdown.contains("a-stranger (NONE)"));
+            assert_eq!(title(&markdown).as_deref(), Some("A synthetic title"));
         }
     }
 

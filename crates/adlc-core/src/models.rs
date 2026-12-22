@@ -39,3 +39,30 @@ pub(crate) fn load_at_base(top: &Path, base: &str) -> Result<ModelsConfig, Refus
         )
     })
 }
+
+/// The model settings that review and second opinion use: those of the run base, with the
+/// model that wrote the change as the builder. In a run without a `build` step the main session
+/// made the change, so its model is the builder when the harness reported one (contract §7.4,
+/// "The model that wrote the change"). Otherwise the configured builder stays.
+pub(crate) fn load_for_review(
+    top: &Path,
+    base: &str,
+    state_dir: &Path,
+) -> Result<ModelsConfig, Refusal> {
+    let config = load_at_base(top, base)?;
+    Ok(match main_session_writer(state_dir) {
+        Some(model) => config.with_builder(model),
+        None => config,
+    })
+}
+
+/// The session model, when the main session made the change of the run in `state_dir`.
+fn main_session_writer(state_dir: &Path) -> Option<adlc_models::ModelId> {
+    let steps = crate::state::step_ids(state_dir)?;
+    if steps.iter().any(|step| step == "build") {
+        return None;
+    }
+    let state: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(state_dir.join("state.json")).ok()?).ok()?;
+    adlc_models::ModelId::parse(state["harness"]["sessionModel"].as_str()?).ok()
+}
