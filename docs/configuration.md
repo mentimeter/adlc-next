@@ -279,6 +279,23 @@ change up to 100 lines, and lets a change touch 30 files before it raises `wide-
 - When a looser limit keeps a run at its level, the level line names it, such as
   ``light (repo rule: `levels.limits.light.lines: 100`)``. See [level limits](contract.md#level-limits).
 
+A **level ceiling** keeps a path at most `light`, unless a gated signal fires. For example, this ceiling keeps a large
+change to the marketing pages light:
+
+```json
+{
+  "signals": {
+    "levels": { "ceilings": [{ "paths": ["apps/marketing/**"], "level": "light" }] }
+  }
+}
+```
+
+- `level` is only `light`. The ceiling applies only when every changed path matches it.
+- A trust root or another protected path never gets a ceiling. A gated signal, such as `sensitive-code` or an unclear
+  request, turns it off.
+- Only the ceilings of the run base apply. The level line names the rule, such as
+  ``light (repo rule: `apps/marketing/**`)``. See [level ceilings](contract.md#level-ceilings).
+
 A change to CODEOWNERS files only raises `ownership-change`, not `trust-root-change`. A person approves the plan, and
 the second opinion does not run. To keep the second opinion, add the CODEOWNERS path to `trust-root-change`. See
 [ownership-only changes](contract.md#ownership-only-changes).

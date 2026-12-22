@@ -472,6 +472,7 @@ pub fn steps_reply(v: &Value) -> Value {
     let refs: Vec<_> = available.iter().map(String::as_str).collect();
     let mut diff_counts = None;
     let mut floor = None;
+    let mut ceiling = None;
     let mut limits = None;
     let bounded = if let Some(facts) = v.get("diffFacts") {
         // Run the same deterministic diff rules as the signal vectors. In particular, the
@@ -517,6 +518,10 @@ pub fn steps_reply(v: &Value) -> Value {
         floor = config("baseConfig")
             .ok()
             .and_then(|base| base.level_floor(diff.files.iter().map(|file| file.path.as_str())));
+        // So does a ceiling (contract §5, "Level ceilings").
+        ceiling = config("baseConfig")
+            .ok()
+            .and_then(|base| base.level_ceiling(diff.files.iter().map(|file| file.path.as_str())));
         match config("baseConfig").and_then(|base| {
             config("config").map(|current| base.union(current.without_level_floors()))
         }) {
@@ -535,11 +540,27 @@ pub fn steps_reply(v: &Value) -> Value {
     } else {
         v["bounded"] == true
     };
-    let mut derived = match v["previousSize"].as_str() {
-        Some(previous) => steps::derive_at_least(&set, &refs, bounded, previous),
-        None => steps::derive_bounded(&set, &refs, bounded),
+    // A ceiling keeps a `light` candidate light when no gated signal fired and no floor is
+    // above `light` (contract §5, "Level ceilings").
+    let ceiling = ceiling.filter(|_| {
+        !bounded
+            && v["previousSize"]
+                .as_str()
+                .is_none_or(|size| size == "light")
+            && steps::ceiling_signals(&set)
+            && floor
+                .as_ref()
+                .is_none_or(|floor| steps::size_rank(&floor.level) <= steps::size_rank("light"))
+    });
+    let mut derived = match (&ceiling, v["previousSize"].as_str()) {
+        (Some(_), _) => steps::derive_ceiling(&set, &refs),
+        (None, Some(previous)) => steps::derive_at_least(&set, &refs, bounded, previous),
+        (None, None) => steps::derive_bounded(&set, &refs, bounded),
     };
     let mut rule = steps::raise_to_floor(&mut derived, &set, &refs, floor.as_ref());
+    if rule.is_none() && derived.size == "light" {
+        rule = ceiling;
+    }
     // A limit above its built-in value that kept the level names its rule (contract §5,
     // "Level limits").
     if rule.is_none()

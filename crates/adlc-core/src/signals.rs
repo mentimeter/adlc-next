@@ -3571,15 +3571,51 @@ fn level_floor(
     if rules.floors.is_empty() {
         return Ok(None);
     }
+    let paths = level_paths(repo, dir, base, planned, &rules)?;
+    Ok(rules.level_floor(paths.iter().map(String::as_str)))
+}
+
+/// The level ceiling that the run's paths get, the same paths as for a floor. Only the config
+/// of the run base counts, so a branch cannot lower its own level (contract §5, "Level
+/// ceilings"). `None` when a path is outside every ceiling or is protected, or with no path.
+fn level_ceiling(
+    repo: &Repo,
+    dir: &Path,
+    base: Option<&str>,
+    planned: &[String],
+) -> Result<Option<adlc_signals::LevelRule>, Refusal> {
+    let Some(base) = base else {
+        return Ok(None);
+    };
+    let rules = base_rules(&repo.top, Some(base))?;
+    if rules.ceilings.is_empty() {
+        return Ok(None);
+    }
+    let paths = level_paths(repo, dir, base, planned, &rules)?;
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    Ok(rules.level_ceiling(paths.iter().map(String::as_str)))
+}
+
+/// The paths that a level rule reads: the files of the plan's `scope`, expanded as in the scope
+/// scan, and the paths of the diff from `base`, with deleted and renamed-away paths.
+fn level_paths(
+    repo: &Repo,
+    dir: &Path,
+    base: &str,
+    planned: &[String],
+    rules: &RepoRules,
+) -> Result<Vec<String>, Refusal> {
     let tracked = base_files(&repo.top, base)?;
-    let mut paths = adlc_signals::scope_files(&scope_entries(&repo.top, planned), &tracked, &rules);
+    let mut paths = adlc_signals::scope_files(&scope_entries(&repo.top, planned), &tracked, rules);
     let mut diff = adlc_signals::read_diff(&repo.top, Some(base)).map_err(diff_failure)?;
     crate::ignore_baseline::drop_exempt(&repo.top, dir, &mut diff)?;
     for file in &diff.files {
         paths.push(file.path.clone());
         paths.extend(file.status.renamed_from().map(str::to_owned));
     }
-    Ok(rules.level_floor(paths.iter().map(String::as_str)))
+    Ok(paths)
 }
 
 /// The paths of the files in the tree of the commit `base`.
@@ -3924,8 +3960,29 @@ pub(crate) fn after_with_eval(
             None => false,
         };
     }
+    // A ceiling of the run base keeps a large change light when every path matches it and no
+    // gated signal fired (contract §5, "Level ceilings").
+    let floor_at_most_light = floor.as_ref().is_none_or(|floor| {
+        adlc_signals::steps::size_rank(&floor.level) <= adlc_signals::steps::size_rank("light")
+    });
+    let ceiling = if !bounded
+        && candidate
+        && plan_ungated
+        && floor_at_most_light
+        && adlc_signals::steps::ceiling_signals(&run.signals)
+    {
+        level_ceiling(repo, &dir, base, &planned)?
+    } else {
+        None
+    };
+    let bounded = bounded || ceiling.is_some();
     let selected_bounded = step == "plan" && run.bounded_pending && bounded;
-    if bounded {
+    if ceiling.is_some() {
+        derived = adlc_signals::steps::derive_ceiling(
+            &run.signals,
+            &available(table, mode, &st.overrides)?,
+        );
+    } else if bounded {
         derived = adlc_signals::steps::derive_bounded(
             &run.signals,
             &available(table, mode, &st.overrides)?,
@@ -4057,9 +4114,12 @@ pub(crate) fn after_with_eval(
         >= adlc_signals::steps::size_rank(&run.derived.size)
     {
         run.level_rule = None;
-        // A limit of the base config above its built-in value that keeps this level is named
-        // too, so every loosening shows (contract §5, "Level limits").
-        if let Some(rules) = &rules
+        // A ceiling or a limit of the base config above its built-in value that keeps this
+        // level is named too, so every loosening shows (contract §5, "Level limits" and "Level
+        // ceilings").
+        if let Some(rule) = ceiling.filter(|_| run.derived.size == "light") {
+            run.level_rule = Some(rule);
+        } else if let Some(rules) = &rules
             && let Some(glob) =
                 loosened_limit(&repo.top, &dir, base, rules, run.derived.size == "light")?
         {
