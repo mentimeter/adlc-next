@@ -1,0 +1,1 @@
+{"schema":"adlc.review-tags/1","findings":[{"id":"R1-second-opinion-1","tag":"contract","reason":"At `complex` or `most`, a planner dispatched on Redraw can return `No plan diagram` if the revised plan no longer meets the threshold."}]}
