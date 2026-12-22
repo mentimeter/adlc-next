@@ -1188,12 +1188,10 @@ mod tests {
         for format in ["sha1", "sha256"] {
             let repo = crate::git::fixtures::Repo(owner.0.join(format));
             std::fs::create_dir(&repo.0).unwrap();
-            let init = std::process::Command::new("git")
-                .args(["init", "--quiet", &format!("--object-format={format}")])
-                .current_dir(&repo.0)
-                .output()
-                .unwrap();
-            assert!(init.status.success(), "{format}");
+            crate::git::fixtures::git(
+                &repo.0,
+                &["init", "--quiet", &format!("--object-format={format}")],
+            );
             let mut command = crate::git_read_command(&repo.0).unwrap();
             let out =
                 crate::git_output(command.args(["hash-object", "-t", "tree", "--stdin"]), &[])
