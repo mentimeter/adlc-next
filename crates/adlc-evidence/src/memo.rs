@@ -642,6 +642,20 @@ fn output_key(repo: &Path, args: &[&str]) -> Option<Key> {
         !path.is_empty()
             && (literal || !path.starts_with(':') && !path.contains(['*', '?', '[', '\\']))
     };
+    // The object format and the object folder of the repository: no request changes them.
+    if let ["rev-parse", "--show-object-format"]
+    | [
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-path",
+        "objects",
+    ] = read
+    {
+        return Some((
+            repo.to_path_buf(),
+            args.iter().map(|s| s.to_string()).collect(),
+        ));
+    }
     let oids: Vec<String> = match read {
         ["cat-file", "commit" | "blob" | "-t", spec] | ["show", spec] => vec![named(spec)],
         ["ls-tree", options @ .., oid] if listing(options) => vec![(*oid).into()],
@@ -675,8 +689,11 @@ fn output_key(repo: &Path, args: &[&str]) -> Option<Key> {
 }
 
 /// Whether `options` of `ls-tree` only choose which entries of the tree it lists and how
-/// it prints them.
+/// it prints them. A last `--end-of-options` only marks the object id as no option.
 fn listing(options: &[&str]) -> bool {
+    let options = options
+        .strip_suffix(&["--end-of-options"])
+        .unwrap_or(options);
     options.contains(&"-z")
         && options
             .iter()
@@ -761,7 +778,8 @@ pub fn reuse_layout<E>(top: &Path, read: impl FnOnce() -> Result<String, E>) -> 
 
 /// Runs a git read once per request scope when its output depends only on
 /// objects that it names by full id: a blob, commit or tree listing, a tree or
-/// commit id peeled from a full id, and the raw diff of two full ids. Other
+/// commit id peeled from a full id, and the raw diff of two full ids. The
+/// repository's object format and object folder are kept the same way. Other
 /// reads, and reads outside a scope, always run. Git reads these without
 /// replace objects, so, like the batch's object bytes, the output stays for the
 /// whole request, across check boundaries and program starts. A failed read is
@@ -1077,7 +1095,7 @@ mod tests {
         let repo = crate::git::fixtures::Repo::empty();
         let oid = "a".repeat(40);
         let spec = format!("{oid}:.adlc/config.json");
-        let rows: [(&str, &[&str], bool); 10] = [
+        let rows: [(&str, &[&str], bool); 15] = [
             ("blob at a path", &["cat-file", "blob", &spec], true),
             ("show of a path", &["show", &spec], true),
             (
@@ -1116,6 +1134,43 @@ mod tests {
                 &["cat-file", "blob", "HEAD:.adlc/config.json"],
                 false,
             ),
+            (
+                "listing after the end of options",
+                &[
+                    "ls-tree",
+                    "-r",
+                    "-z",
+                    "--name-only",
+                    "--end-of-options",
+                    &oid,
+                ],
+                true,
+            ),
+            (
+                "end of options before an option",
+                &["ls-tree", "--end-of-options", "-z", &oid],
+                false,
+            ),
+            (
+                "object format",
+                &["rev-parse", "--show-object-format"],
+                true,
+            ),
+            (
+                "object folder",
+                &[
+                    "rev-parse",
+                    "--path-format=absolute",
+                    "--git-path",
+                    "objects",
+                ],
+                true,
+            ),
+            (
+                "index path",
+                &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+                false,
+            ),
         ];
         for (name, args, kept) in rows {
             reuse_object_reads(|| {
@@ -1133,12 +1188,10 @@ mod tests {
         for format in ["sha1", "sha256"] {
             let repo = crate::git::fixtures::Repo(owner.0.join(format));
             std::fs::create_dir(&repo.0).unwrap();
-            let init = std::process::Command::new("git")
-                .args(["init", "--quiet", &format!("--object-format={format}")])
-                .current_dir(&repo.0)
-                .output()
-                .unwrap();
-            assert!(init.status.success(), "{format}");
+            crate::git::fixtures::git(
+                &repo.0,
+                &["init", "--quiet", &format!("--object-format={format}")],
+            );
             let mut command = crate::git_read_command(&repo.0).unwrap();
             let out =
                 crate::git_output(command.args(["hash-object", "-t", "tree", "--stdin"]), &[])

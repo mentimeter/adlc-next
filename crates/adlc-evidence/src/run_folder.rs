@@ -189,19 +189,18 @@ pub fn in_tree(
     commit: &str,
     run: &str,
 ) -> Result<Vec<String>, crate::Error> {
-    let listing = crate::git::run(
-        repo,
-        &[
-            "--literal-pathspecs",
-            "ls-tree",
-            "-z",
-            "--name-only",
-            commit,
-            "--",
-            ".adlc/changes/",
-        ],
-        &[],
-    )?;
+    // A listing of a full commit id cannot change, so a request reads it once.
+    let args = [
+        "--literal-pathspecs",
+        "ls-tree",
+        "-z",
+        "--name-only",
+        commit,
+        "--",
+        ".adlc/changes/",
+    ];
+    let listing =
+        crate::memo::reuse_object_output(repo, &args, || crate::git::run(repo, &args, &[]))?;
     let mut found = Vec::new();
     for path in listing.split(|b| *b == 0).filter(|p| !p.is_empty()) {
         let Some(name) = std::str::from_utf8(path)
@@ -250,16 +249,10 @@ pub fn in_worktree(top: &std::path::Path, run: &str) -> Option<String> {
 
 /// The `id` in `ticket.json` of the folder `name` at `commit`, when it is readable.
 pub(crate) fn ticket_id(repo: &std::path::Path, commit: &str, name: &str) -> Option<String> {
-    let bytes = crate::git::run(
-        repo,
-        &[
-            "cat-file",
-            "blob",
-            &format!("{commit}:.adlc/changes/{name}/ticket.json"),
-        ],
-        &[],
-    )
-    .ok()?;
+    let spec = format!("{commit}:.adlc/changes/{name}/ticket.json");
+    let args = ["cat-file", "blob", spec.as_str()];
+    let bytes =
+        crate::memo::reuse_object_output(repo, &args, || crate::git::run(repo, &args, &[])).ok()?;
     let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
     value.get("id")?.as_str().map(str::to_string)
 }
