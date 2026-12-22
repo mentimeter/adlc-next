@@ -99,6 +99,13 @@ pub(crate) fn covered(before: &Covered, after: &Covered) -> String {
             &after.evidence_text(),
         );
     }
+    if !before.measures.is_empty() || !after.measures.is_empty() {
+        field(
+            format!("## {}", crate::approval::MEASURES),
+            &before.measures_text(),
+            &after.measures_text(),
+        );
+    }
     if !before.retractions.is_empty() || !after.retractions.is_empty() {
         field(
             format!("## {}", crate::approval::RETRACTED),

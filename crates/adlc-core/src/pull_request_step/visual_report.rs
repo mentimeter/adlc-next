@@ -135,8 +135,7 @@ impl VisualPage {
             })?;
         let settings = adlc_packs::changes::base(dir)
             .ok()
-            .and_then(|base| adlc_packs::visual_check::at_base(top, &base).ok().flatten())
-            .map(|(settings, _)| settings);
+            .and_then(|base| adlc_packs::visual_check::at_base(top, &base).ok().flatten());
         Self::build(
             &record,
             |name| {

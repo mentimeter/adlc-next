@@ -326,9 +326,29 @@ fn validate(text: &str) -> Result<(), Refusal> {
         )
     })?;
     adlc_packs::config::check_test_settings(text).map_err(|e| refused(e.message))?;
-    adlc_packs::rule_packs::choice(Some(text))
+    // A config that still names the removed built-in `storybook` pack is valid input of `init`,
+    // which moves it (contract §11.2, "The storybook practice"). Every other rule applies.
+    adlc_packs::rule_packs::choice(Some(&without_builtin_storybook(text)))
         .map_err(|e| refused(format!("{} {}", e.message, e.next)))?;
     Ok(())
+}
+
+/// The config text without the names of the removed built-in `storybook` pack. Only the check
+/// of `init` reads it.
+fn without_builtin_storybook(text: &str) -> String {
+    if !adlc_packs::rule_packs::names_removed_storybook(Some(text)) {
+        return text.to_owned();
+    }
+    let Ok(mut value) = serde_json::from_str::<Value>(text) else {
+        return text.to_owned();
+    };
+    if let Some(packs) = value.get_mut("packs").and_then(Value::as_object_mut) {
+        packs.remove("storybook");
+        if let Some(list) = packs.get_mut("use").and_then(Value::as_array_mut) {
+            list.retain(|pack| pack != "storybook");
+        }
+    }
+    value.to_string()
 }
 
 pub(crate) fn real_config_path(top: &Path) -> Result<bool, Refusal> {
@@ -676,6 +696,28 @@ fn initialize(
     {
         lines.push("proposals: review these, then run adlc-next init --apply-proposals to apply the available proposals. Init detects them again, so review changes to the source files and tracked paths before applying".into());
     }
+    let mut pack_written = false;
+    if applied.contains(&"packs.storybook")
+        && let Some(files) = proposals.pack_files()
+    {
+        check_type(&repo.top.join(".adlc-packs"), true)?;
+        for (name, text) in files {
+            let file = repo.top.join(&name);
+            if check_type(&file, false)? {
+                lines.push(format!("{name}: kept"));
+                continue;
+            }
+            write_file(file.parent().expect("a file"), &file, &name, None, &text)?;
+            pack_written = true;
+        }
+        lines.push(format!(
+            "{}: written (the `storybook` practice; set build and test in settings.json)",
+            proposals::STORY_PACK_DIR
+        ));
+    }
+    if applied.contains(&"packs.storybook") && proposals.moves_builtin_storybook() {
+        lines.push("storybook: the move is a plain commit to the base branch, made without adlc-next. A run cannot start while the base config names `storybook`, and open pull requests fail the gate until the base has the move".into());
+    }
     if original.as_deref() != Some(merged.as_str()) {
         validate(&merged)?;
         adlc_signals::RepoRules::from_config_json(Some(&merged))
@@ -753,6 +795,9 @@ fn initialize(
         }
     };
     let mut changed = vec![".adlc/config.json"];
+    if pack_written {
+        changed.push(proposals::STORY_PACK_DIR);
+    }
     if ignore_changed {
         changed.push(".gitignore");
     }

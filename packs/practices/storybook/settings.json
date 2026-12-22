@@ -1,0 +1,11 @@
+{
+  "build": {"argv": ["npm", "run", "build-storybook"]},
+  "test": null,
+  "exclude": ["**/index.tsx", "**/index.jsx"],
+  "stories": ["**/*.stories.tsx", "**/*.stories.ts", "**/*.stories.jsx", "**/*.stories.js", "**/*.stories.mdx"],
+  "tests": [
+    "**/*.test.ts", "**/*.spec.ts", "**/*.test.tsx", "**/*.spec.tsx", "**/*.test.js", "**/*.spec.js",
+    "**/*.test.jsx", "**/*.spec.jsx", "**/*.test.mjs", "**/*.spec.mjs", "**/*.test.cjs", "**/*.spec.cjs",
+    "**/__tests__/**"
+  ]
+}

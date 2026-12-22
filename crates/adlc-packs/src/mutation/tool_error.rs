@@ -184,7 +184,7 @@ pub(super) fn failed(
         .with_cause("code-changed"));
     }
     let marked = adlc_signals::generated_paths(ctx.top, held.base, &changed.paths);
-    let support = non_production_rules(ctx.top, held.base);
+    let support = non_production_rules(ctx.top, held.base, &ctx.verification);
     // The checks of mutant generation, which a failed asset read comes before: the line base
     // of the run is valid, and each file that a pack mutates is readable in the repository.
     let paths = changed.paths.clone();

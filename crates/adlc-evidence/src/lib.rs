@@ -18,6 +18,7 @@ mod github;
 mod grant;
 mod identity;
 pub mod ignore_baseline;
+pub mod measure;
 mod memo;
 mod mutation_off;
 mod mutation_tool_error;

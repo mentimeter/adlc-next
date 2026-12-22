@@ -170,23 +170,27 @@ which holds every built-in rule pack that is not opt-in:
   [Contract §11.3](contract.md#lint-core) lists the core.
 - [Contract §11.2](contract.md#112-rule-pack) has the exact rules.
 
-The `storybook` pack is opt-in, so it is not in the recommended set. It checks that each changed component has a
-story, and that the stories build and pass their tests. Add it to `use` and set its commands:
+Storybook checks are the `storybook` practice, an external pack that your repository holds. It checks that each
+changed component has a story, and that the stories build and pass their tests. Run `adlc-next init
+--apply-proposals` in a repository with a `.storybook/` folder. It writes the pack to `.adlc-packs/storybook` and lists
+it in `packs.external`:
 
 ```json
 {
   "packs": {
-    "use": ["accessibility", "rust-lint", "storybook", "typescript-lint"],
-    "storybook": { "build": "npm run build-storybook", "test": "npm run test-storybook" }
+    "use": ["accessibility", "rust-lint", "typescript-lint"],
+    "external": [{ "id": "storybook", "path": ".adlc-packs/storybook" }]
   }
 }
 ```
 
-- `build` is required. `test` is optional.
-- `components`, `exclude` and `stories` replace the default globs. A story sits next to its component, such as
-  `Button.stories.tsx` next to `Button.tsx`.
+- Set the commands in `.adlc-packs/storybook/settings.json`: `build` is the story build, and `test` is optional.
+- `exclude`, `stories` and `tests` in that file, and the globs in `pack.json`, replace the default globs. A story sits
+  next to its component, such as `Button.stories.tsx` next to `Button.tsx`.
 - Keep the build output in a folder that Git ignores.
-- [Contract §11.2, "Storybook pack"](contract.md#storybook-pack) has the exact rules.
+- An older config that names `storybook` in `packs.use`, or has `packs.storybook`, is refused. `init
+  --apply-proposals` moves it. Commit the result to the base branch without adlc-next.
+- [Contract §11.2, "The storybook practice"](contract.md#the-storybook-practice) has the exact rules.
 
 The `visual-check` pack is opt-in too. It compares screenshots of the run base and of the change. Its commands capture
 the screenshots as PNG files; the core compares the pixels and stores the files as evidence. Add it to `use`:
@@ -204,7 +208,8 @@ the screenshots as PNG files; the core compares the pixels and stores the files 
 }
 ```
 
-- `stories` captures Storybook stories. It needs the `storybook` pack.
+- `stories` captures Storybook stories. `storyGlobs`, `componentGlobs` and `componentExclude` replace the default
+  globs that tell which changed files have a story.
 - `preview` captures pages of a running preview. `masks` hides animated areas from the comparison.
 - A shot that differs between its own retakes is flaky. It gives a warning, not a failure.
 - When no capture applies, the run records that the check did not run, with the reason. It asks no person.
@@ -309,6 +314,7 @@ the alias prefix in `models.virtualFamilies`. Each alias under it is then its ow
 | `pullRequest.titlePattern` | A regular expression of at most 200 characters that each pull request title must match. The core reads it from the run base. See [the title and commit subjects](contract.md#pull-request-the-title-and-commit-subjects). |
 | `pullRequest.titleRule` | A team rule for pull request titles, one line of at most 200 characters, for example "Name the area in the scope". It wins over a personal title rule. The core reads it from the run base. See [the title and commit subjects](contract.md#pull-request-the-title-and-commit-subjects). |
 | `commit.subjectPattern` | A regular expression of at most 200 characters that the subject of each commit of a run must match. `done` refuses a commit that breaks it before the commit leaves the machine. Merge commits are exempt. The core reads it from the run base. See [the title and commit subjects](contract.md#pull-request-the-title-and-commit-subjects). |
+| `pullRequest.earlyDraft` | `false` stops the run from opening a draft pull request before review. The `pull-request` step then opens the pull request ready, unless personal `pullRequest.draft` is `true`. The default is `true`. The core reads it from the run base. See [the early draft](contract.md#pull-request-the-early-draft). |
 | `pullRequest.artifacts` | The team's artifacts level: `off`, `complex`, `most` or `every`. It says how often a run publishes the run report and the architecture tour on the pull request's Artifacts tab. The default is `complex` with a GitHub origin and `off` without one. A personal value wins over it. The core reads it from the run base. Eval runs always use `off`. See [artifacts](contract.md#pull-request-artifacts). |
 | `screenshots.comment` | The pull request comment that starts the repository's own screenshot tool, such as `"[agent screenshots]"`. When the request or the spec asks for a screenshot, the core posts it once after the `pull-request` check passes. The core reads it from the run base. See [screenshots](contract.md#pull-request-screenshots). |
 | `publication.branchMirror` | `false` stops a run from publishing to the [branch mirror](contract.md#the-branch-mirror) when origin refuses `refs/adlc/*`. Then such a remote refuses `start`. The default allows the mirror. It steers only the core; the gate accepts either name. |

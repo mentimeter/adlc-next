@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 mod deps;
 mod tree;
 /// A raw export of a base commit with the checkout's installed dependencies.
-pub(crate) use tree::{Tree as BaseExport, resolve as resolve_commit};
+pub(crate) use tree::{Temp, Tree as BaseExport, resolve as resolve_commit};
 
 #[derive(Clone, Copy, Debug)]
 pub struct RunResult {

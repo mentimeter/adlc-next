@@ -93,34 +93,30 @@ fn evidence_names_each_pack_with_its_digest() {
 }
 
 #[test]
-fn the_storybook_digest_covers_the_repository_settings() {
-    let config = |build: &str| {
+fn the_visual_check_digest_covers_the_repository_settings() {
+    let digest = |settings: serde_json::Value| {
         let mut packs = rule_packs::recommended().unwrap();
-        packs.push("storybook".into());
-        json!({"packs": {"use": packs, "storybook": {"build": build}}}).to_string()
-    };
-    let digest = |build: &str| {
-        let choice = rule_packs::choice(Some(&config(build))).unwrap();
-        let pack = choice.packs.iter().find(|pack| pack.id == "storybook");
+        packs.push("visual-check".into());
+        let config = json!({"packs": {"use": packs, "visual-check": settings}}).to_string();
+        let choice = rule_packs::choice(Some(&config)).unwrap();
+        let pack = choice.packs.iter().find(|pack| pack.id == "visual-check");
         pack.unwrap().digest.clone()
     };
     let shipped = rule_packs::builtin()
         .unwrap()
         .iter()
-        .find(|pack| pack.id == "storybook")
+        .find(|pack| pack.id == "visual-check")
         .unwrap()
         .digest
         .clone();
-    let a = digest("npm run build-storybook");
+    let a = digest(json!({"stories": "npm run capture-stories"}));
     assert_ne!(a, shipped);
-    assert_ne!(a, digest("npm run build-stories"));
-    assert_eq!(a, digest("npm run build-storybook"));
-    let settings = rule_packs::choice(Some(&config("npm run build-storybook")))
-        .unwrap()
-        .storybook
-        .unwrap();
-    assert_eq!(settings.build, "npm run build-storybook");
-    assert_eq!(settings.test, None);
+    assert_ne!(a, digest(json!({"stories": "npm run capture"})));
+    assert_ne!(
+        a,
+        digest(json!({"stories": "npm run capture-stories", "storyGlobs": ["**/*.story.tsx"]}))
+    );
+    assert_eq!(a, digest(json!({"stories": "npm run capture-stories"})));
 }
 
 #[test]

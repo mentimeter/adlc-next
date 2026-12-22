@@ -15,7 +15,7 @@ use std::path::Path;
 type Result<T> = std::result::Result<T, String>;
 
 /// Redact secrets the same way review packets do.
-fn scrub(text: &str) -> String {
+pub(crate) fn scrub(text: &str) -> String {
     let known = adlc_evidence::labelled_known_from_env();
     let known: Vec<_> = known
         .iter()
@@ -25,7 +25,7 @@ fn scrub(text: &str) -> String {
 }
 
 /// Trusted git for reads: clone config cannot run programs.
-fn git(top: &Path, args: &[&str]) -> Result<Vec<u8>> {
+pub(crate) fn git(top: &Path, args: &[&str]) -> Result<Vec<u8>> {
     // Several steps of one request read the same base entries and blobs.
     adlc_evidence::reuse_object_output(top, args, || uncached_git(top, args))
 }
@@ -46,7 +46,7 @@ fn uncached_git(top: &Path, args: &[&str]) -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
-fn object(id: &str) -> Result<()> {
+pub(crate) fn object(id: &str) -> Result<()> {
     if !adlc_evidence::object_id(id) {
         return Err("Invalid team rules commit id. Restore the run base and retry.".into());
     }

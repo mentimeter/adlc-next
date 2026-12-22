@@ -20,6 +20,7 @@ pub(crate) mod follow_ups;
 pub(crate) mod footer_summary;
 pub(crate) mod guide;
 pub(crate) mod issue_comment;
+pub(crate) mod measure_report;
 mod planning_host;
 pub mod release;
 pub(crate) mod run_report;
@@ -1301,6 +1302,7 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
             kept,
             &checks,
             report.as_deref(),
+            &artifacts::refused_names(ctx.state_dir, certified),
         ) {
             Ok(body) => body,
             Err(refusal) => return Ok(Outcome::Refused(refusal)),
@@ -1392,8 +1394,9 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
                 let link = records
                     .iter()
                     .position(|r| r["name"] == run_report::NAME && r["url"].is_string());
-                if let Some(at) = link {
-                    let url = records[at]["url"].as_str().unwrap_or_default().to_owned();
+                let refused = artifacts::names_not_published(&records);
+                if let Some(at) = link.or_else(|| (!refused.is_empty()).then_some(0)) {
+                    let url = link.and_then(|at| records[at]["url"].as_str().map(str::to_owned));
                     let linked = host.description(pr.number).and_then(|body| {
                         let wanted = guide::body_with_footer(
                             ctx.top,
@@ -1403,7 +1406,8 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
                             &body,
                             kept,
                             &checks,
-                            Some(&url),
+                            url.as_deref(),
+                            &refused,
                         )?;
                         if follow_ups::same_body(&wanted, &body) {
                             return Ok("present");

@@ -357,3 +357,145 @@ fn a_change_cannot_pick_its_models_and_review_rounds_stays_valid() {
         "{text}"
     );
 }
+
+const LAYERS_GUIDE: &str = "Check that the change follows the layer rules of the repository.";
+
+/// A base that holds a pack with one practice that adds the reviewer `sample.layers`.
+fn repo_with_practice_reviewer() -> Repo {
+    let mut repo = Repo::default();
+    repo.write(
+        "tools/pack/pack.json",
+        &json!({"schema": "adlc.external-pack/2", "id": "sample", "version": "0.1.0",
+            "prose": {"reviewer": "reviewer.md"},
+            "practices": [{"id": "layers", "when": {"paths": ["services/**"]},
+                "review": {"focus": "architecture", "guide": "reviewer#architecture"}}]})
+        .to_string(),
+    );
+    repo.write(
+        "tools/pack/reviewer.md",
+        &format!("# Sample\n\n## Architecture\n\n{LAYERS_GUIDE}\n"),
+    );
+    base_config(
+        &mut repo,
+        json!({"packs": {"use": ["accessibility", "rust-lint", "typescript-lint"],
+            "external": [{"id": "sample", "path": "tools/pack"}]}}),
+    );
+    repo.write("src/a.rs", "changed\n");
+    repo
+}
+
+#[test]
+fn a_practice_reviewer_is_chosen_by_its_signal_only() {
+    let repo = repo_with_practice_reviewer();
+    let tree = adlc_review::snapshot::tree(&repo.top).unwrap();
+    // (name, the reviewers that the run lists, the run's signals, the choice)
+    type Row<'a> = (
+        &'a str,
+        &'a [&'a str],
+        &'a [&'a str],
+        Result<&'a [&'a str], &'a str>,
+    );
+    let rows: [Row; 5] = [
+        ("no signal and not listed", &[], &[], Ok(&[])),
+        (
+            "the practice signal",
+            &["sample.layers"],
+            &["repository/sample/layers"],
+            Ok(&["sample.layers"]),
+        ),
+        (
+            "the signal alone",
+            &[],
+            &["repository/sample/layers"],
+            Ok(&["sample.layers"]),
+        ),
+        (
+            "listed without the signal",
+            &["sample.layers"],
+            &[],
+            Ok(&["sample.layers"]),
+        ),
+        (
+            "an id that no practice of the base adds",
+            &["sample.other"],
+            &[],
+            Err("Unknown reviewer"),
+        ),
+    ];
+    for (name, listed, signals, expected) in rows {
+        let owned = |ids: &[&str]| ids.iter().map(|id| (*id).to_string()).collect::<Vec<_>>();
+        let chosen = adlc_review::choose::choose(
+            &repo.top,
+            &repo.base,
+            &tree,
+            &owned(listed),
+            &owned(signals),
+        )
+        .map(|choices| choices.into_iter().map(|c| c.reviewer).collect::<Vec<_>>());
+        match expected {
+            Ok(ids) => assert_eq!(chosen.unwrap(), ids, "{name}"),
+            Err(text) => assert!(chosen.unwrap_err().contains(text), "{name}"),
+        }
+    }
+}
+
+#[test]
+fn a_fix_adds_the_reviewer_of_a_practice_that_its_diff_raises() {
+    // (name, the file that the fix changes, the reviewers that the fix chooses)
+    for (name, path, expected) in [
+        (
+            "a path that the practice names",
+            "services/a.rs",
+            vec!["sample.layers"],
+        ),
+        ("a path that it does not name", "docs/a.md", vec![]),
+    ] {
+        let repo = repo_with_practice_reviewer();
+        let base = repo.base.clone();
+        repo.write(path, "the fix\n");
+        support::git(&repo.top, &["add", "."]);
+        support::git(
+            &repo.top,
+            &["-c", "commit.gpgsign=false", "commit", "-qm", "Fix"],
+        );
+        let head = support::git(&repo.top, &["rev-parse", "HEAD"]);
+        let chosen = adlc_review::choose::for_fix(&repo.top, &base, &base, &head, &head).unwrap();
+        let practice: Vec<&String> = chosen
+            .iter()
+            .filter(|id| id.starts_with("sample."))
+            .collect();
+        assert_eq!(practice, expected, "{name}: {chosen:?}");
+    }
+}
+
+#[test]
+fn a_practice_reviewer_gets_its_guide_as_data_and_its_findings_go_to_the_verifier() {
+    let repo = repo_with_practice_reviewer();
+    let provider = StandIn {
+        finding: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        advance(
+            &repo,
+            &provider,
+            &["sample.layers"],
+            &["repository/sample/layers"]
+        ),
+        Action::Continue
+    );
+    assert_eq!(ids(&repo), ["sample.layers"]);
+    let requests = provider.requests.lock().unwrap();
+    let request = requests
+        .iter()
+        .find(|request| request.system.contains("reviewer.sample.layers"))
+        .unwrap();
+    assert!(request.system.contains(LAYERS_GUIDE));
+    assert!(request.system.contains("architecture"));
+    assert!(request.system.contains("never removes one"));
+    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    assert_eq!(state.results[0].id, "sample.layers");
+    assert!(!state.results[0].findings.is_empty());
+    // The finding waits for the verifier, as any reviewer's finding does.
+    assert_eq!(state.phase, adlc_review::state::Phase::Verifying);
+}

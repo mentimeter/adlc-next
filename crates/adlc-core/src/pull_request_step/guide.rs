@@ -596,7 +596,9 @@ fn leader_decisions_line(dir: &Path) -> Option<String> {
 /// Add the core's footer without changing the author's text or exceeding the host's limit.
 /// `checks` are the Appendix checks that the owner decides on (contract §4, "Appendix checks at
 /// build"). `report` is the URL of the published run report for `certified`: with it, the ADLC
-/// block links the report in place of the folded follow-ups.
+/// block links the report in place of the folded follow-ups. `refused` names the artifacts that
+/// the host refused for `certified`: a measurement report among them goes in a core-owned
+/// section of the footer.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn body_with_footer(
     top: &Path,
@@ -607,6 +609,7 @@ pub(crate) fn body_with_footer(
     kept: bool,
     checks: &[crate::build_steps::HeldCheck],
     report: Option<&str>,
+    refused: &[String],
 ) -> Result<String, Refusal> {
     use super::{follow_ups, footer_summary};
     use adlc_review::findings::Severity;
@@ -638,6 +641,21 @@ pub(crate) fn body_with_footer(
     let mutation_off = crate::statements::mutation_off_line(top, dir, run);
     let heavy_load = crate::run_stats::heavy_load(dir);
     let size = super::run_report::current_level(dir);
+    let pages: Vec<_> = super::measure_report::read(top, dir, run, certified.unwrap_or_default())
+        .into_iter()
+        .filter(|page| refused.contains(&page.artifact))
+        .collect();
+    // A list of the targets that a judgment left out, for the practices whose report section is
+    // not already in the description. The owner and the reviewers see what went unmeasured.
+    let dropped = super::measure_report::dropped_sections(
+        top,
+        dir,
+        run,
+        certified.unwrap_or_default(),
+        refused,
+    );
+    // All of them share one byte budget, so that they never push the description past the limit.
+    let measured = super::measure_report::fit_sections(&pages, &dropped);
     let with_footer = |compact: Option<(&str, &BTreeMap<String, footer_summary::Shortened>)>,
                        checks: &[crate::build_steps::HeldCheck]| {
         let sections = follow_ups::sections(top, &groups, checks, certified, compact, report);
@@ -651,7 +669,14 @@ pub(crate) fn body_with_footer(
             heavy_load,
             size.as_deref(),
         );
-        follow_ups::apply(author, &join_footer(&sections, &block))
+        let shown = if measured.is_empty() {
+            sections
+        } else if sections.is_empty() {
+            measured.clone()
+        } else {
+            format!("{sections}\n{measured}")
+        };
+        follow_ups::apply(author, &join_footer(&shown, &block))
     };
     let full = with_footer(None, checks);
     if full.len() <= MAX_DESCRIPTION_BYTES {
@@ -766,6 +791,11 @@ pub(crate) fn save_description(
         .certified
         .as_deref()
         .and_then(|commit| super::artifacts::published_url(dir, super::run_report::NAME, commit));
+    let refused = facts
+        .certified
+        .as_deref()
+        .map(|commit| super::artifacts::refused_names(dir, commit))
+        .unwrap_or_default();
     let full = body_with_footer(
         top,
         dir,
@@ -775,6 +805,7 @@ pub(crate) fn save_description(
         false,
         &checks,
         report.as_deref(),
+        &refused,
     )?;
     let mut report = body::check(&full, &facts.rules());
     if let Some(problem) = body::core_sections_problem(text) {

@@ -548,10 +548,13 @@ impl Drop for Serve {
 /// - A signal packet takes the next queued answer, a `{"verdicts": [...]}` object. The reply keeps
 ///   only the verdicts for the packet's signals. An empty queue, or a `None` entry, sends no
 ///   reply, so the core spends the try and adds the signals.
+/// - A measurement judgment packet (a practice's per-target judgment) takes the next queued reply
+///   of `push_target_reply`, as text. An empty queue, or a `None` entry, sends no reply.
 /// - A relation packet gets `{"relation": <relation>}`, `unclear` unless set.
 #[derive(Default)]
 pub struct HarnessJudge {
     answers: std::collections::VecDeque<Option<Value>>,
+    target_replies: std::collections::VecDeque<Option<String>>,
     /// The relation reply for a retroactive run.
     pub relation: Option<String>,
     /// The text of each packet that the core dispatched, in order.
@@ -569,6 +572,11 @@ impl HarnessJudge {
         }
     }
 
+    /// Queue the reply text for the next measurement judgment packet. `None` sends no reply.
+    pub fn push_target_reply(&mut self, reply: Option<String>) {
+        self.target_replies.push_back(reply);
+    }
+
     /// Queue one more answer. `None` sends no reply for that packet.
     pub fn push(&mut self, answer: Option<Value>) {
         self.answers.push_back(answer);
@@ -578,7 +586,15 @@ impl HarnessJudge {
     pub fn signal_packets(&self) -> usize {
         self.packets
             .iter()
-            .filter(|packet| !is_relation_packet(packet))
+            .filter(|packet| !is_relation_packet(packet) && !is_target_packet(packet))
+            .count()
+    }
+
+    /// The number of measurement judgment packets that the core dispatched.
+    pub fn target_packets(&self) -> usize {
+        self.packets
+            .iter()
+            .filter(|packet| is_target_packet(packet))
             .count()
     }
 
@@ -607,7 +623,9 @@ impl HarnessJudge {
             let id = path.file_stem().unwrap().to_string_lossy().into_owned();
             let packet = std::fs::read_to_string(&path)
                 .unwrap_or_else(|e| panic!("cannot read the judge packet {}: {e}", path.display()));
-            let answer = if is_relation_packet(&packet) {
+            let answer = if is_target_packet(&packet) {
+                self.target_replies.pop_front().flatten()
+            } else if is_relation_packet(&packet) {
                 let relation = self.relation.as_deref().unwrap_or("unclear");
                 Some(serde_json::json!({"relation": relation}).to_string())
             } else {
@@ -637,8 +655,12 @@ pub fn behavior_change_verdict() -> Value {
     ]})
 }
 
+fn is_target_packet(packet: &str) -> bool {
+    packet.starts_with("You help decide which changed files")
+}
+
 fn is_relation_packet(packet: &str) -> bool {
-    !packet.starts_with("You are the signal judge.")
+    !packet.starts_with("You are the signal judge.") && !is_target_packet(packet)
 }
 
 /// The verdicts of `answer` for the signals that `packet` asks about.
