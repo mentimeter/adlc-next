@@ -449,6 +449,38 @@ pub(super) fn read_tokens(command: &str, skipped: &mut bool) -> Result<Vec<Token
     Ok(tokens)
 }
 
+/// Whether each `HOME` in `command` starts the file word of a redirect, as `$HOME/…`,
+/// `${HOME}/…` or `"$HOME/…"`, and the line has no here-document. Only then may a guard
+/// read the line with the home folder in place of `$HOME` (contract section 8, "Writes
+/// outside the worktree"). A program path, a test word or the text of a here-document keeps
+/// its expansion unknown.
+pub(crate) fn home_starts_redirect_targets_only(command: &str) -> bool {
+    if command.contains("<<") {
+        return false;
+    }
+    let Ok(tokens) = tokenise(command) else {
+        return false;
+    };
+    let mut found = 0;
+    let mut after_redirect = false;
+    for token in &tokens {
+        after_redirect = match token {
+            Token::Redirect(_) => true,
+            Token::Word(word) => {
+                if after_redirect
+                    && (word.text.starts_with("$HOME/") || word.text.starts_with("${HOME}/"))
+                    && word.text.matches("HOME").count() == 1
+                {
+                    found += 1;
+                }
+                false
+            }
+            _ => false,
+        };
+    }
+    found > 0 && found == command.matches("HOME").count()
+}
+
 /// One simple command with its redirects, and the separators around it.
 #[derive(Debug, Default)]
 pub(super) struct Command {
@@ -464,6 +496,24 @@ pub(super) struct Command {
 /// optional `s`, `m`, `h` or `d` suffix, or no command follows. Then the caller keeps
 /// the words, and the command stays unknown.
 pub(super) fn timeout_prefix_len(words: &[Word]) -> Option<usize> {
+    let at = timeout_words(words)?;
+    // Only programs whose reading needs no wrapper rules lose the prefix: test runners,
+    // git and the read-only programs. A builtin such as `cd` does not move the shell under
+    // `timeout`, and a wrapped `cp`, `mv` or link keeps its own denial (contract section 8).
+    let program = words[at].literal().ok()?;
+    let name = normalized_program_name(program);
+    (!program.contains(['/', '\\'])
+        && (is_runner(name)
+            || name == "git"
+            || READ_ONLY.contains(&name)
+            || READ_ONLY_FORMS.contains(&name)))
+    .then_some(at)
+}
+
+/// The number of words of a literal GNU `timeout` prefix at the start of `words`, whatever
+/// program follows: the program name, its options and the duration. `None` as in
+/// [`timeout_prefix_len`], or when the next word is not a literal program name.
+pub(super) fn timeout_words(words: &[Word]) -> Option<usize> {
     let literal = |at: usize| {
         words
             .get(at)
@@ -518,17 +568,33 @@ pub(super) fn timeout_prefix_len(words: &[Word]) -> Option<usize> {
         return None;
     }
     at += 1;
-    // Only programs whose reading needs no wrapper rules lose the prefix: test runners,
-    // git and the read-only programs. A builtin such as `cd` does not move the shell under
-    // `timeout`, and a wrapped `cp`, `mv` or link keeps its own denial (contract section 8).
-    let program = literal(at)?;
-    let name = normalized_program_name(program);
-    (!program.contains(['/', '\\'])
-        && (is_runner(name)
-            || name == "git"
-            || READ_ONLY.contains(&name)
-            || READ_ONLY_FORMS.contains(&name)))
-    .then_some(at)
+    literal(at)?;
+    Some(at)
+}
+
+/// `line` without a literal `timeout` prefix of [`timeout_words`] on its first command, when
+/// each word of the prefix is plain, with no quote or escape. The prefix wraps only that
+/// command, so the rest of the line stays as it is. `None` when the first command has no such
+/// prefix or starts with an assignment. A planning step judges the command that the prefix
+/// wraps (contract section 8, "Commands under `timeout`").
+pub(crate) fn without_plain_timeout(line: &str) -> Option<String> {
+    let part = line;
+    let commands = tokenise(part).and_then(split_commands).ok()?;
+    let command = commands.first()?;
+    let len = timeout_words(&command.words)?;
+    let prefix = &command.words[..len];
+    if prefix.iter().any(|word| !word.plain || word.assignment) {
+        return None;
+    }
+    let mut rest = part.trim_start();
+    for word in prefix {
+        rest = rest.strip_prefix(word.text.as_str())?;
+        if !rest.starts_with([' ', '\t']) {
+            return None;
+        }
+        rest = rest.trim_start_matches([' ', '\t']);
+    }
+    Some(rest.to_owned())
 }
 
 /// `cmd` without a literal `timeout` prefix of [`timeout_prefix_len`], after any

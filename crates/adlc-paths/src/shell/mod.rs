@@ -6075,7 +6075,7 @@ fn gh_program(word: &Word) -> bool {
 }
 
 /// Whether `gh` with the words `args` only reads GitHub: `issue view|list|status`,
-/// `pr view|list|diff|checks|status`, `repo view`, `run view|list|watch`,
+/// `pr view|list|diff|checks|status`, `repo view`, `release view|list`, `run view|list|watch`,
 /// `search issues|prs|repos|code|commits`, or `api` with the method `GET`
 /// ([`gh_api_reads`]). Every word is literal.
 fn gh_reads_github(args: &[Word]) -> bool {
@@ -6092,6 +6092,7 @@ fn gh_reads_github(args: &[Word]) -> bool {
             ("issue", "view" | "list" | "status")
                 | ("pr", "view" | "list" | "diff" | "checks" | "status")
                 | ("repo", "view")
+                | ("release", "view" | "list")
                 | ("run", "view" | "list" | "watch")
                 | ("search", "issues" | "prs" | "repos" | "code" | "commits")
         ),

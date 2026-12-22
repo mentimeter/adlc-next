@@ -164,6 +164,12 @@ pub(super) fn planning_command_reads(
         return false;
     }
     let rest = &words[assignments..];
+    // A literal `timeout` prefix runs the command that it wraps, so that command is judged
+    // (contract section 8, "Commands under `timeout`").
+    let rest = match timeout_words(rest) {
+        Some(len) => &rest[len..],
+        None => rest,
+    };
     let Some(first) = rest.first() else {
         return assignments == 0;
     };

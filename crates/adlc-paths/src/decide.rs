@@ -391,6 +391,57 @@ pub(crate) fn decide_guarded(
     args: &Value,
     test_config_repair: TestConfigRepair,
 ) -> Decision {
+    decide_at_home(
+        ctx,
+        listed,
+        tool,
+        args,
+        test_config_repair,
+        home_folder().as_deref(),
+    )
+}
+
+/// [`decide_guarded`] with `home` as the folder that a leading `$HOME` names. A shell writes
+/// the home folder in place of a leading `$HOME`, `${HOME}` or `"$HOME"` before it opens a
+/// redirect's file, so the line is judged with that folder in its place, as a leading `~` is
+/// (contract section 8, "Writes outside the worktree"). A line that names `HOME` in another
+/// place, or any other variable, stays as it is.
+fn decide_at_home(
+    ctx: &StepContext,
+    listed: &[Listed],
+    tool: &str,
+    args: &Value,
+    test_config_repair: TestConfigRepair,
+    home: Option<&std::path::Path>,
+) -> Decision {
+    if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+        && let Some(command) = args.get("command").and_then(Value::as_str)
+        && shell::home_starts_redirect_targets_only(command)
+        && let Some(expanded) = home
+            .and_then(std::path::Path::to_str)
+            .map(|home| {
+                if cfg!(windows) {
+                    crate::verbatim::shell_home(home)
+                } else {
+                    home.to_string()
+                }
+            })
+            .and_then(|home| shell::expand_home(command, &home))
+    {
+        let mut expanded_args = args.clone();
+        expanded_args["command"] = Value::String(expanded);
+        return decide_expanded(ctx, listed, tool, &expanded_args, test_config_repair);
+    }
+    decide_expanded(ctx, listed, tool, args, test_config_repair)
+}
+
+fn decide_expanded(
+    ctx: &StepContext,
+    listed: &[Listed],
+    tool: &str,
+    args: &Value,
+    test_config_repair: TestConfigRepair,
+) -> Decision {
     // A `PATH` prefix of allowed folders leaves the command to decide on its own (contract
     // section 8, "A `PATH` prefix").
     if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
@@ -411,7 +462,7 @@ pub(crate) fn decide_guarded(
                     None => {
                         let mut rest_args = args.clone();
                         rest_args["command"] = Value::String(rest.to_owned());
-                        return decide_guarded(ctx, listed, tool, &rest_args, test_config_repair);
+                        return decide_expanded(ctx, listed, tool, &rest_args, test_config_repair);
                     }
                 }
             }
@@ -451,6 +502,19 @@ fn decide_unprefixed(
             "Skipping the repository's commit hooks with `git commit --no-verify` or `-n` is refused in every step.".into(),
             "Commit without it and fix what the hook reports. When the hook needs a program that your shell does not find first, such as a newer Bash, put its folder before the command: `PATH=/opt/homebrew/bin:$PATH git commit -m \"<message>\" -- <paths>`.".into(),
         );
+    }
+    // A planning step judges the command that a plain literal `timeout` prefix wraps (contract
+    // section 8, "Commands under `timeout`").
+    if planning_step(ctx)
+        && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+        && let Some(inner) = args
+            .get("command")
+            .and_then(Value::as_str)
+            .and_then(crate::shell::without_plain_timeout)
+    {
+        let mut inner_args = args.clone();
+        inner_args["command"] = Value::String(inner);
+        return decide_unprefixed(ctx, listed, tool, &inner_args, test_config_repair);
     }
     let decision = decide_line(ctx, listed, tool, args, test_config_repair);
     if decision == Decision::Allow
@@ -514,6 +578,15 @@ fn decide_unprefixed(
         parts.remove(0);
         args["workdir"] = Value::String(ctx.root.clone());
     }
+    // A planning step judges the command that a plain literal `timeout` prefix wraps (contract
+    // section 8, "Commands under `timeout`").
+    if planning_step(ctx) {
+        for part in &mut parts {
+            if let Some(inner) = crate::shell::without_plain_timeout(part) {
+                *part = inner;
+            }
+        }
+    }
     let every_part_passes = parts.iter().enumerate().all(|(index, part)| {
         // The verb changes the run's step, which a later part's decision reads. So it
         // comes once, and only parts that read no state of the run may follow it, such as
@@ -562,6 +635,11 @@ fn decide_unprefixed(
     } else {
         decision
     }
+}
+
+/// Whether the step is a planning step, before the owner approves the plan.
+fn planning_step(ctx: &StepContext) -> bool {
+    matches!(ctx.step.as_str(), "plan" | "questions" | "plan-approval")
 }
 
 /// Whether the step is one of the four build steps of "Read-only forms in build steps".
@@ -719,7 +797,7 @@ fn decide_line(
         {
             return deny(
                 format!("Step `{}` only reads GitHub; {form} can change GitHub.", ctx.step),
-                "Read GitHub with `gh issue view|list|status`, `gh pr view|list|diff|checks|status`, `gh repo view`, `gh run view|list` or `gh api` with GET. Put the GitHub change in the plan; it runs in a later step, after the owner approves the plan.".into(),
+                "Read GitHub with `gh issue view|list|status`, `gh pr view|list|diff|checks|status`, `gh repo view`, `gh release view|list`, `gh run view|list` or `gh api` with GET. Put the GitHub change in the plan; it runs in a later step, after the owner approves the plan.".into(),
             );
         }
     }
@@ -3439,5 +3517,57 @@ mod windows_home_tests {
         // The guard's own spelling of the home folder names it too.
         let command = format!("echo x > '{}'", settings.display());
         assert_eq!(file(&command), Some(ProtectedWrite::Named), "{command}");
+    }
+}
+
+#[cfg(test)]
+mod home_variable_tests {
+    use super::*;
+
+    /// A leading `$HOME` names the home folder. When that folder is the repository, the path
+    /// gets the repository rules: the step's write list decides, and `.git` stays closed.
+    #[test]
+    fn a_home_path_inside_the_repository_gets_the_repository_rules() {
+        let scratch = adlc_conformance::fixture::Scratch::temp("home-in-repo");
+        let root = scratch.path.canonicalize().unwrap();
+        std::fs::create_dir_all(root.join(".adlc/changes/T-x")).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        let ctx = StepContext {
+            harness: "opencode".into(),
+            root: root.to_str().unwrap().into(),
+            step: "plan-approval".into(),
+            may_write: vec![".adlc/changes/T-x/**".into()],
+            protected: vec![],
+            harness_owned: vec![],
+            scratchpad: None,
+        };
+        let rows = [
+            (
+                "a file outside the write list",
+                "echo x > \"$HOME/src/a.rs\"",
+                false,
+            ),
+            (
+                "a file in the write list",
+                "echo x > ${HOME}/.adlc/changes/T-x/notes.md",
+                true,
+            ),
+            (
+                "a git hook",
+                "echo x > \"$HOME/.git/hooks/pre-commit\"",
+                false,
+            ),
+        ];
+        for (name, command, allowed) in rows {
+            let decision = decide_at_home(
+                &ctx,
+                &[],
+                "bash",
+                &serde_json::json!({ "command": command }),
+                TestConfigRepair::Inactive,
+                Some(&root),
+            );
+            assert_eq!(decision == Decision::Allow, allowed, "{name}: {decision:?}");
+        }
     }
 }

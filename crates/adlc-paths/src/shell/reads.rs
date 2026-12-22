@@ -23,7 +23,8 @@ pub(crate) fn reads_only(program: &str, args: &[&str]) -> bool {
         "python3" | "python" => {
             json_tool(args) == Some(JsonTool::Isolated) || super::inline::python_inline_reads(args)
         }
-        "node" => super::inline::node_inline_reads(args),
+        // `node -v` prints the version and loads no script.
+        "node" => matches!(args, ["-v"] | ["--version"]) || super::inline::node_inline_reads(args),
         "rg" => rg_reads(args),
         "find" => find_reads(args),
         "tree" => tree_reads(args),
