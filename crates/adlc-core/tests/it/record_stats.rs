@@ -20,10 +20,10 @@ fn usage(slim: bool, alias: &str, input: u64, cost: Option<f64>) -> Value {
             |cost| json!(cost),
         );
         return json!({"role": "builder", "model": alias, "costUsd": cost,
-            "tokens": {"input": input, "output": 10, "cacheRead": 90}});
+            "tokens": {"input": input, "output": 10, "reasoning": 3, "cacheRead": 90, "cacheWrite": 5}});
     }
     json!({"role": "builder", "source": "harness", "model": {"alias": alias, "resolved": null},
-        "tokens": {"input": input, "output": 10, "reasoning": 0, "cacheRead": 90, "cacheWrite": 0},
+        "tokens": {"input": input, "output": 10, "reasoning": 3, "cacheRead": 90, "cacheWrite": 5},
         "tokensComplete": true, "costUsd": {"value": cost, "complete": cost.is_some()}})
 }
 
@@ -89,7 +89,7 @@ fn records_by_step_model_and_month(slim: bool) -> [Value; 4] {
                 "plan",
                 1,
                 1000,
-                json!([usage(slim, "team/frontier", 10, Some(1.5))])
+                json!([usage(slim, "team/frontier", 6160, Some(1.5))])
             ),
             step(
                 slim,
@@ -161,7 +161,8 @@ fn records_by_step_model_and_month(slim: bool) -> [Value; 4] {
         (&plan["runs"], &plan["rounds"], &plan["wallMs"]),
         (&json!(2), &json!(2), &json!(2000))
     );
-    assert_eq!(plan["inputTokens"], 200);
+    assert_eq!(plan["inputTokens"], 12_510);
+    assert_eq!(plan["outputTokens"], 26);
     assert_eq!(plan["costComplete"], true);
     // T-3 has the newest section, with 4500 ms, and no price for the build call.
     let build = &by_step["rows"][1];
@@ -211,6 +212,7 @@ fn records_by_step_model_and_month(slim: bool) -> [Value; 4] {
     let (code, text, _) = stats(dir, &["--records"]);
     assert_eq!(code, 0);
     assert!(text.starts_with("step"), "{text}");
+    assert!(text.contains("12.5k"), "{text}");
     assert!(
         text.contains("2 runs with stats, of 3 runs with a record."),
         "{text}"
