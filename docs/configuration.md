@@ -262,6 +262,23 @@ A **level floor** gives a path at least a run level. For example, this floor mak
 - The level line names the rule, such as ``deep (repo rule: `db/migrations/**`)``. See
   [level floors](contract.md#level-floors).
 
+A **level limit** sets the size that keeps a run at a level. For example, this docs-heavy repository lets a `light` run
+change up to 100 lines, and lets a change touch 30 files before it raises `wide-change`:
+
+```json
+{
+  "signals": {
+    "levels": { "limits": { "light": { "lines": 100 }, "wide-change": { "files": 30 } } }
+  }
+}
+```
+
+- Each value can be lower or higher than the built-in limit, up to a fixed bound: 150 for `light.lines`, 1000 for
+  `wide-change.lines`, 30 for `wide-change.files` and 5 for `wide-change.modules`.
+- Only the limits of the run base apply, so a branch cannot loosen its own level.
+- When a looser limit keeps a run at its level, the level line names it, such as
+  ``light (repo rule: `levels.limits.light.lines: 100`)``. See [level limits](contract.md#level-limits).
+
 A change to CODEOWNERS files only raises `ownership-change`, not `trust-root-change`. A person approves the plan, and
 the second opinion does not run. To keep the second opinion, add the CODEOWNERS path to `trust-root-change`. See
 [ownership-only changes](contract.md#ownership-only-changes).

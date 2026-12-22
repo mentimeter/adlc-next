@@ -1314,6 +1314,7 @@ impl Engine {
                 observed_size_steps: Vec::new(),
                 observed_size_reviewers: Vec::new(),
                 observed_size_signals: Vec::new(),
+                observed_level_rule: None,
                 signal_base: None,
                 minimal_head: None,
                 minimal_head_advanced: false,

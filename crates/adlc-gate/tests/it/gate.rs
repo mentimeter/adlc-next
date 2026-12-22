@@ -2143,6 +2143,8 @@ const STANDARD: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"}}
 const SENSITIVE: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"signals":{"sensitive-code":{"paths":["secure/**"]}}}"#;
 /// A base config whose floor gives `src.rs` at least `deep`.
 const FLOOR: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"signals":{"levels":{"floors":[{"paths":["src.rs"],"level":"deep"}]}}}"#;
+/// A base config whose `light` line limit is 150, its bound.
+const LIGHT_LIMIT: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"signals":{"levels":{"limits":{"light":{"lines":150}}}}}"#;
 /// A base config whose floor gives `src.rs` at least `light`.
 const LIGHT_FLOOR: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"signals":{"levels":{"floors":[{"paths":["src.rs"],"level":"light"}]}}}"#;
 const WORKFLOW: &str = ".github/workflows/check.yml";
@@ -2535,8 +2537,37 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             None,
             LIGHT_FLOOR,
         ),
+        // A `light` line limit of the base config keeps a 100-line change light (contract §5,
+        // "Level limits"). Rows named `light lines` change 100 lines of `src.rs`.
+        (
+            "light lines within the base limit",
+            "light",
+            None,
+            "light",
+            "none",
+            "second-opinion",
+            "",
+            None,
+            LIGHT_LIMIT,
+        ),
+        (
+            "light lines over the built-in limit",
+            "light",
+            None,
+            "light",
+            "none",
+            "second-opinion",
+            "",
+            Some("recorded run size is below the required full size"),
+            STANDARD,
+        ),
     ] {
         let mut f = Fixture::new(config);
+        if name.starts_with("light lines") {
+            // An added file counts at half weight: 200 lines count as 100.
+            let text: String = (0..200).map(|n| format!("const C{n}: u8 = 0;\n")).collect();
+            f.repo.commit("src.rs", &text);
+        }
         let path = format!(".adlc/changes/{ID}/ticket.json");
         let original = std::fs::read(f.repo.0.join(&path)).unwrap();
         let mut ticket: serde_json::Value = serde_json::from_slice(&original).unwrap();

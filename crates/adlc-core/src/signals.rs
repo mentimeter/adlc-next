@@ -246,6 +246,31 @@ fn bounded_diff(
     ))
 }
 
+/// The repository limit above its built-in value that keeps the diff from `base` at the run's
+/// level, such as `levels.limits.light.lines: 100` (contract §5, "Level limits"). `None` when
+/// the base config loosens no limit, or the built-in limits give the same result.
+fn loosened_limit(
+    top: &Path,
+    dir: &Path,
+    base: Option<&str>,
+    rules: &RepoRules,
+    light: bool,
+) -> Result<Option<String>, Refusal> {
+    let Some(base) = base else {
+        return Ok(None);
+    };
+    if rules.limits == adlc_signals::LevelLimits::default() {
+        return Ok(None);
+    }
+    let mut diff = adlc_signals::read_diff(top, Some(base)).map_err(diff_failure)?;
+    crate::ignore_baseline::drop_exempt(top, dir, &mut diff)?;
+    adlc_signals::mark_generated(top, base, &mut diff);
+    let manifests = adlc_signals::manifests(top, base, &diff);
+    let is_test = test_path_matcher()?;
+    let counts = adlc_signals::wide_counts(&diff, rules, &is_test, manifests.as_ref());
+    Ok(rules.loosened_limit(&counts, light))
+}
+
 fn test_packs() -> Result<&'static [adlc_packs::manifest::Pack], Refusal> {
     adlc_packs::manifest::builtin().map_err(|e| Refusal::new("not-ready", e.message, e.next))
 }
@@ -4032,6 +4057,18 @@ pub(crate) fn after_with_eval(
         >= adlc_signals::steps::size_rank(&run.derived.size)
     {
         run.level_rule = None;
+        // A limit of the base config above its built-in value that keeps this level is named
+        // too, so every loosening shows (contract §5, "Level limits").
+        if let Some(rules) = &rules
+            && let Some(glob) =
+                loosened_limit(&repo.top, &dir, base, rules, run.derived.size == "light")?
+        {
+            run.level_rule = Some(adlc_signals::LevelRule {
+                glob,
+                level: run.derived.size.clone(),
+                kind: adlc_signals::RuleKind::Limit,
+            });
+        }
     }
     // The gate recomputes signals and unions them with statement signals. Ticket
     // fields describe planning; live requirements stay in signals.json after it.

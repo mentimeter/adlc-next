@@ -555,7 +555,7 @@ fn bounded_history(
             let manifests = adlc_signals::manifests(top, base, &diff);
             let counts =
                 adlc_signals::wide_counts(&diff, &policy.rules, is_test, manifests.as_ref());
-            if counts.lines > adlc_signals::steps::BOUNDED_MAX_LINES
+            if counts.lines > policy.rules.light_lines()
                 || counts.modules.is_none_or(|modules| modules > 1)
                 || !adlc_signals::wide_signals(&diff, &policy.rules, is_test, manifests.as_ref())
                     .is_empty()

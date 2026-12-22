@@ -221,7 +221,8 @@ impl BasePolicy {
                 delegated.push(signing.delegated_signers);
             }
             // A run reads the floor of humanGates, the storybook stories, the behavior-change
-            // globs and the level floors only from .adlc/config.json; so does the gate.
+            // globs and the level floors and limits only from .adlc/config.json; so does the
+            // gate.
             rules = rules.union(
                 RepoRules::from_config_json(Some(&org.to_string()))
                     .map_err(|e| {
@@ -233,7 +234,8 @@ impl BasePolicy {
                     .without_human_gates()
                     .without_stories()
                     .without_behavior_paths()
-                    .without_level_floors(),
+                    .without_level_floors()
+                    .without_level_limits(),
             );
         }
         Ok(Self {

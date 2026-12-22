@@ -250,20 +250,101 @@ pub struct RepoRules {
     /// level (contract §5, "Level floors"). A floor only raises a level. The core and the gate
     /// read them only from the config of the run base.
     pub floors: Vec<LevelFloor>,
+    /// The `signals.levels.limits` values (contract §5, "Level limits"). A union keeps the
+    /// limits of its first config only: the core and the gate read them from the run base.
+    pub limits: LevelLimits,
 }
 /// The most `signals.levels.floors` entries that a config may hold.
 const FLOORS_MAX: usize = 50;
+/// The fixed bounds of `signals.levels.limits` (contract §5, "Level limits"): the loosest value
+/// that a repository may set. Each is at most three times its built-in limit, and the
+/// `wide-change` bounds stay below the `wide-change-deep` limits of 2000 lines and 40 files.
+pub const LIGHT_LINES_BOUND: u64 = 150;
+pub const WIDE_LINES_BOUND: u64 = 1_000;
+pub const WIDE_FILES_BOUND: u64 = 30;
+pub const WIDE_MODULES_BOUND: u64 = 5;
+/// The `signals.levels.limits` of a config: the `light` line limit and the `wide-change`
+/// limits. Each may be above or below its built-in value, up to its fixed bound.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LevelLimits {
+    pub light_lines: Option<u64>,
+    pub wide_lines: Option<u64>,
+    pub wide_files: Option<u64>,
+    pub wide_modules: Option<u64>,
+}
+fn level_limits(value: Option<&serde_json::Value>) -> Result<LevelLimits, ConfigError> {
+    let message = format!(
+        "Use only light (with lines) and wide-change (with lines, files and modules) in signals.levels.limits in .adlc/config.json. Each is an integer from 1 to its bound: light.lines {LIGHT_LINES_BOUND}, wide-change.lines {WIDE_LINES_BOUND}, files {WIDE_FILES_BOUND}, modules {WIDE_MODULES_BOUND}."
+    );
+    let invalid = || ConfigError {
+        message: message.clone(),
+    };
+    let Some(limits) = value.and_then(|value| value.get("signals")?.get("levels")?.get("limits"))
+    else {
+        return Ok(LevelLimits::default());
+    };
+    let limits = limits.as_object().ok_or_else(invalid)?;
+    let mut out = LevelLimits::default();
+    for (group, values) in limits {
+        let keys: &[(&str, u64)] = match group.as_str() {
+            "light" => &[("lines", LIGHT_LINES_BOUND)],
+            "wide-change" => &[
+                ("lines", WIDE_LINES_BOUND),
+                ("files", WIDE_FILES_BOUND),
+                ("modules", WIDE_MODULES_BOUND),
+            ],
+            _ => return Err(invalid()),
+        };
+        let values = values.as_object().ok_or_else(invalid)?;
+        for (key, value) in values {
+            let bound = keys
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, bound)| *bound)
+                .ok_or_else(invalid)?;
+            let n = value
+                .as_u64()
+                .filter(|n| (1..=bound).contains(n))
+                .ok_or_else(invalid)?;
+            match (group.as_str(), key.as_str()) {
+                ("light", _) => out.light_lines = Some(n),
+                (_, "lines") => out.wide_lines = Some(n),
+                (_, "files") => out.wide_files = Some(n),
+                _ => out.wide_modules = Some(n),
+            }
+        }
+    }
+    Ok(out)
+}
 /// One `signals.levels.floors` entry: the globs and the least level of a path that they match.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LevelFloor {
     pub paths: Vec<String>,
     pub level: String,
 }
-/// The repository rule that raised a run's level: the glob that matched and its level.
+/// The kind of repository rule that set a run's level.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RuleKind {
+    /// A `signals.levels.floors` entry raised the level.
+    #[default]
+    Floor,
+    /// A `signals.levels.limits` value above its built-in value kept the level lower.
+    Limit,
+}
+impl RuleKind {
+    fn is_floor(&self) -> bool {
+        *self == Self::Floor
+    }
+}
+/// The repository rule that set a run's level: the glob of a floor, or the limit, such as
+/// `levels.limits.light.lines: 100`, and the level.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LevelRule {
     pub glob: String,
     pub level: String,
+    #[serde(default, skip_serializing_if = "RuleKind::is_floor")]
+    pub kind: RuleKind,
 }
 impl LevelRule {
     /// The level with the rule that set it, such as ``deep (repo rule: `db/migrations/**`)``.
@@ -272,7 +353,7 @@ impl LevelRule {
     }
 }
 fn level_floors(value: Option<&serde_json::Value>) -> Result<Vec<LevelFloor>, ConfigError> {
-    let message = "Use only floors in signals.levels in .adlc/config.json. Make floors a list of at most 50 objects, each with only paths (a nonempty list of path globs without a backtick) and level (light, full or deep).";
+    let message = "Use only floors and limits in signals.levels in .adlc/config.json. Make floors a list of at most 50 objects, each with only paths (a nonempty list of path globs without a backtick) and level (light, full or deep).";
     let invalid = || ConfigError {
         message: message.into(),
     };
@@ -280,7 +361,7 @@ fn level_floors(value: Option<&serde_json::Value>) -> Result<Vec<LevelFloor>, Co
         return Ok(vec![]);
     };
     let levels = levels.as_object().ok_or_else(invalid)?;
-    if levels.keys().any(|key| key != "floors") {
+    if levels.keys().any(|key| key != "floors" && key != "limits") {
         return Err(invalid());
     }
     let Some(floors) = levels.get("floors") else {
@@ -387,7 +468,7 @@ impl RepoRules {
                             .as_object()
                             .is_some_and(|o| o.keys().all(|k| k == "paths"))
                     {
-                        let message = "Use only paths for sensitive-code and trust-root-change, lines, files and modules for wide-change, files for scope-scan, and floors for levels, in .adlc/config.json.";
+                        let message = "Use only paths for sensitive-code and trust-root-change, lines, files and modules for wide-change, files for scope-scan, and floors and limits for levels, in .adlc/config.json.";
                         return Err(ConfigError {
                             message: message.into(),
                         });
@@ -412,6 +493,7 @@ impl RepoRules {
             .map(String::from);
         Ok(Self {
             floors: level_floors(value.as_ref())?,
+            limits: level_limits(value.as_ref())?,
             stories: vec![rules::non_production::stories(value.as_ref())],
             non_production: vec![adlc_paths::config::patterns_at(
                 text,
@@ -467,7 +549,59 @@ impl RepoRules {
         self.judge_paths.extend(other.judge_paths);
         self.translations.extend(other.translations);
         self.floors.extend(other.floors);
+        // The limits of `other` never apply: the first config of a union is the run base's,
+        // and only its limits count (contract §5, "Level limits").
         self
+    }
+    /// The rules without the `signals.levels` limits. The gate reads them only from the run
+    /// base's `.adlc/config.json`, so an organisation policy sets none.
+    pub fn without_level_limits(mut self) -> Self {
+        self.limits = LevelLimits::default();
+        self
+    }
+    /// The `light` line limit: the repository's `signals.levels.limits.light.lines`, or the
+    /// built-in [`steps::BOUNDED_MAX_LINES`].
+    pub fn light_lines(&self) -> u64 {
+        self.limits.light_lines.unwrap_or(steps::BOUNDED_MAX_LINES)
+    }
+    /// The `wide-change` limits that apply, as lines, files and modules: the lowest
+    /// `signals.wide-change` value, else the repository's `signals.levels.limits.wide-change`
+    /// value, else the built-in limit.
+    pub fn wide_limits(&self) -> (u64, u64, u64) {
+        let limit = |set: Option<u64>, repo: Option<u64>, built_in: u64| {
+            let base = repo.unwrap_or(built_in);
+            set.map_or(base, |n| n.min(base))
+        };
+        (
+            limit(self.wide_lines, self.limits.wide_lines, rules::wide::LINES),
+            limit(self.wide_files, self.limits.wide_files, rules::wide::FILES),
+            limit(
+                self.wide_modules,
+                self.limits.wide_modules,
+                rules::wide::MODULES,
+            ),
+        )
+    }
+    /// The first repository limit above its built-in value that a diff with `counts` needs to
+    /// stay at its level, such as `levels.limits.light.lines: 100`. `light` says whether the run
+    /// is `light`, so that its line limit counts. `None` when the built-in limits give the same
+    /// result (contract §5, "Level limits").
+    pub fn loosened_limit(&self, counts: &WideCounts, light: bool) -> Option<String> {
+        let light_lines = self.light_lines();
+        if light && counts.lines > steps::BOUNDED_MAX_LINES && counts.lines <= light_lines {
+            return Some(format!("levels.limits.light.lines: {light_lines}"));
+        }
+        let (lines, files, modules) = self.wide_limits();
+        [
+            ("lines", Some(counts.lines), rules::wide::LINES, lines),
+            ("files", Some(counts.files), rules::wide::FILES, files),
+            ("modules", counts.modules, rules::wide::MODULES, modules),
+        ]
+        .into_iter()
+        .find(|(_, count, built_in, limit)| {
+            count.is_some_and(|count| count > *built_in && count <= *limit)
+        })
+        .map(|(key, _, _, limit)| format!("levels.limits.wide-change.{key}: {limit}"))
     }
     /// The rules without the `signals.levels` floors. The core and the gate read the floors only
     /// from the run base's `.adlc/config.json`, so a branch or an organisation policy adds none.
@@ -499,6 +633,7 @@ impl RepoRules {
                 best = Some(LevelRule {
                     glob: glob.clone(),
                     level: floor.level.clone(),
+                    kind: RuleKind::Floor,
                 });
             }
         }
