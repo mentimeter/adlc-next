@@ -11419,14 +11419,15 @@ operation holds the run, the stop is refused at once instead of waiting, and the
   like the away answer line. On a failure, the line names the failure.
 - Neither `status` nor the dashboard calls the host.
 
-**Columns.** The columns are a state symbol, `#`, Repo, Branch, Request, Phase, Started at, In step and Cost. Headers are
-capitalised. They are styled only on a capable terminal: bold in table output, dimmed in the live view.
+**Columns.** The columns are a state symbol, `#`, Repo, Branch, Request, Phase, Started at, In step, Run time and Cost.
+Headers are capitalised. They are styled only on a capable terminal: bold in table output, dimmed in the live view.
 
 The Repo header reads `Repository` when the column has ten cells, else `Repo`.
 
 In the live view, the expand mark and a space, or the row's mark, come before the state symbol. Session replaces
-Request and comes after In step, before Cost. Session shows the OpenCode session name. Without a known name, it shows the start of the request. It takes one line and is
-cut at the end with the shortening mark. The width rules for Request apply to Session.
+Request and comes after the time columns (Started at, In step and Run time), before Cost. Session shows the OpenCode
+session name. Without a known name, it shows the start of the request. It takes one line and is cut at the end with
+the shortening mark. The width rules for Request apply to Session.
 
 **Width.**
 
@@ -11434,10 +11435,10 @@ cut at the end with the shortening mark. The width rules for Request apply to Se
   terminal. Else they use 80 cells.
 - The live view reads the terminal size on each redraw, so it follows resizes.
 - The width is capped at 1000 cells. The cap applies to direct renderer calls too.
-- Narrow terminals shorten Request first, then Repo. To keep the four-cell Repo header, they drop Started at, In step, Phase
-  and `#`, in that order, when Repo fits alongside the state symbol and Branch. Otherwise they drop these columns only
-  when the remaining columns do not fit. Space freed by a dropped column goes to Repo, up to 12 cells, and then to
-  Request.
+- Narrow terminals shorten Request first, then Repo. To keep the four-cell Repo header, they drop Run time, Started at,
+  In step, Phase and `#`, in that order, when Repo fits alongside the state symbol and Branch. Otherwise they drop
+  these columns only when the remaining columns do not fit. Space freed by a dropped column goes to Repo, up to 12
+  cells, and then to Request.
 - Cost appears only when Request keeps at least seven cells, the width of its header. Cost gives way before Request
   drops below that width.
 - Repo is cut at the end with `…`. In ASCII mode the mark is `~`.
@@ -11539,7 +11540,8 @@ phase shows `P?`.
 
 - The widest selected cell sets the column width. In the live view, this includes rows selected before screen
   clipping. The header takes at least ten cells.
-- Started at is the first column that narrow terminals drop. It returns only when that full width fits.
+- Narrow terminals drop Started at after Run time and before the other columns. It returns only when that full width
+  fits.
 
 **Branch links.** When the repository's `origin` is on GitHub, the branch has a page at
 `https://github.com/<owner>/<name>/tree/<branch>`. Every byte of the branch other than unreserved characters and `/`
@@ -11587,6 +11589,21 @@ does not guess a link from the branch name. JSON does not carry the page.
 - Open-run time turns yellow at 45 minutes and red at 75 minutes, inclusive.
 - When `session.gone` is true, the cell shows `session gone` instead. It is red only for an open run.
 - Done rows never use the urgent yellow or red.
+
+**The Run time column.** Run time shows the run's age: the time since the run's first event, `started`.
+
+- An open run shows the elapsed time from `started` to now. A done run shows the elapsed time from `started` to
+  `finished`.
+- It uses the same form as In step, such as `45s`, `19m`, `1h 5m` or `2d 3h`.
+- It shows `--` when `started` is unknown, or when a done run has no finish time.
+- The widest selected cell sets the column width. In the live view, this includes rows selected before screen clipping.
+  The header takes at least eight cells.
+- Run time is the first column that narrow terminals drop. It returns only when its full width fits.
+- It has no yellow or red. Only In step marks a slow step.
+- The JSON has no field of its own for it. `times.started` and `times.finished` give it.
+
+A harness can show a timer of its own that counts something else, such as the time since the owner's last message. So
+In step, Run time and a harness timer can all show different values.
 
 **The Cost column.**
 
