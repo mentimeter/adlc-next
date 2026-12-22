@@ -724,6 +724,11 @@ fn execute(
         words.next();
     }
     words.next(); // The resolved program, not an argument.
+    // A mutant run gets the `mutation.env` of the built-in packs, such as a setting that
+    // keeps Python from writing the mutant's bytecode (contract §11.1, "Mutation").
+    if limits.kind == Kind::Mutant {
+        child.envs(crate::manifest::mutant_env());
+    }
     // Caller-owned isolation settings override leading command assignments.
     child.envs(env.set.iter().copied());
     for name in env.remove {

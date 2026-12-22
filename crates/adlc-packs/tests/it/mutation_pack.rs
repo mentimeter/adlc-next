@@ -325,5 +325,11 @@ fn kill_evidence_vectors_hold() {
             "{}",
             case.at()
         );
+        assert_eq!(
+            adlc_packs::mutation::reports_load_failure(&report),
+            case.str("expect") == "load-failure",
+            "{}",
+            case.at()
+        );
     }
 }

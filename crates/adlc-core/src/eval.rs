@@ -658,6 +658,7 @@ impl EvalMode {
         );
         let asked = done.judge("eval-owner", Some(resolution)).ask(
             &text,
+            "eval-owner",
             &format!("The eval owner's answer to {}", q.id),
             "the core then uses the questions policy's `otherwise`.",
         )?;

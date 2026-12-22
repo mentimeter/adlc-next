@@ -57,6 +57,20 @@ pub struct StaticCheck {
     pub covers_syntax_check: bool,
     pub test_first: Option<TestFirstCheck>,
     pub(crate) nearest: Option<Nearest>,
+    /// The repository files that show that the repository uses the check's tool. When the
+    /// list is not empty, the shipped command runs only when one of them is at the run base
+    /// (contract §11.1, "Checks that the repository configures").
+    pub configured_by: Vec<ConfigMarker>,
+}
+/// A file at the repository root, and optionally a table and a key in it, that shows that the
+/// repository configures a tool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigMarker {
+    pub file: String,
+    /// A TOML table or INI section, such as `tool.ruff`. Its subtables count too.
+    pub table: Option<String>,
+    /// A key that the table itself sets, such as `files`.
+    pub key: Option<String>,
 }
 /// A form of a check that runs for the nearest package of the changed files.
 #[derive(Debug, Clone)]
@@ -258,6 +272,8 @@ pub(crate) struct Mutation {
     pub stop_at: Option<StopAt>,
     /// Mutants of this pack may run in worker copies of the tree (`mutation.parallel`).
     pub parallel: Option<Parallel>,
+    /// The environment variables that each mutant test run gets (`mutation.env`).
+    pub env: Vec<(String, String)>,
 }
 /// How worker copies of the tree hold a pack's installed dependency folders.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1019,6 +1035,19 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                 "/staticChecks/{id}/nearest: only a command check that is not a format check can set nearest."
             )));
         }
+        let configured_by = match check.get("configuredBy") {
+            None => Vec::new(),
+            Some(_) if lint.is_some() => {
+                return Err(error(format!(
+                    "/staticChecks/{id}/configuredBy: the core runs a lint check itself. Remove configuredBy or use a command check."
+                )));
+            }
+            Some(markers) => config_markers(markers).ok_or_else(|| {
+                error(format!(
+                    "/staticChecks/{id}/configuredBy must list at least one marker, each with a root file name without slashes, an optional dotted table of plain names, and a key only with a table."
+                ))
+            })?,
+        };
         checks.push(StaticCheck {
             id: id.into(),
             command: command
@@ -1034,6 +1063,7 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                 refuse: opt.get("refuse").map(strings).unwrap_or_default(),
             }),
             nearest,
+            configured_by,
         });
     }
     if !safe_id(source) {
@@ -1246,6 +1276,33 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                 .transpose()?
                 .unwrap_or_default(),
             style_only: mutation["styleOnly"].as_bool().unwrap_or(false),
+            env: mutation
+                .get("env")
+                .map(|env| {
+                    let entries = env.as_array().map(Vec::as_slice).unwrap_or_default();
+                    entries
+                        .iter()
+                        .map(|entry| {
+                            let name = entry["name"].as_str().unwrap_or("");
+                            let value = entry["value"].as_str().unwrap_or("");
+                            let plain_name = name
+                                .chars()
+                                .next()
+                                .is_some_and(|c| c.is_ascii_uppercase() || c == '_')
+                                && name
+                                    .chars()
+                                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+                            if !plain_name || value.contains(['\0', '\r', '\n']) {
+                                return Err(error(
+                                    "/mutation/env must list {name, value} entries: a name of uppercase letters, digits and `_` that does not start with a digit, and a value on one line.".into(),
+                                ));
+                            }
+                            Ok((name.to_owned(), value.to_owned()))
+                        })
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .transpose()?
+                .unwrap_or_default(),
             parallel: mutation
                 .get("parallel")
                 .map(|parallel| {
@@ -1317,6 +1374,41 @@ fn package_key(package: &Value) -> Option<PackageKey> {
     .then_some(package)
 }
 
+fn config_markers(markers: &Value) -> Option<Vec<ConfigMarker>> {
+    let plain = |part: &str| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    };
+    let markers = markers.as_array().filter(|markers| !markers.is_empty())?;
+    markers
+        .iter()
+        .map(|marker| {
+            let marker = ConfigMarker {
+                file: marker["file"].as_str()?.into(),
+                table: match marker.get("table") {
+                    None => None,
+                    Some(table) => Some(table.as_str()?.to_owned()),
+                },
+                key: match marker.get("key") {
+                    None => None,
+                    Some(key) => Some(key.as_str()?.to_owned()),
+                },
+            };
+            (plain_output(&marker.file)
+                && !marker.file.contains('/')
+                && marker
+                    .table
+                    .as_deref()
+                    .is_none_or(|table| table.split('.').all(plain))
+                && marker.key.as_deref().is_none_or(plain)
+                && (marker.key.is_none() || marker.table.is_some()))
+            .then_some(marker)
+        })
+        .collect()
+}
+
 /// A declared check output is a plain relative path: no glob, no `.` or `..` part.
 pub(crate) fn plain_output(path: &str) -> bool {
     !path.is_empty()
@@ -1331,6 +1423,20 @@ pub(crate) fn plain_output(path: &str) -> bool {
 
 fn safe_id(id: &str) -> bool {
     !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+/// The environment variables of the `mutation.env` of every built-in pack. Each mutant test
+/// run gets them (contract §11.1, "Mutation").
+pub(crate) fn mutant_env() -> Vec<(&'static str, &'static str)> {
+    builtin()
+        .map(|packs| {
+            packs
+                .iter()
+                .flat_map(|pack| &pack.mutation.env)
+                .map(|(name, value)| (name.as_str(), value.as_str()))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 pub fn builtin() -> Result<&'static [Pack], PackError> {

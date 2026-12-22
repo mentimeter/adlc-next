@@ -302,7 +302,7 @@ fn records_of(
         };
         let target = object.get("target").and_then(Value::as_str);
         match target {
-            Some(target) if name_valid(target, 128) => {
+            Some(target) if name_valid(target, 512) => {
                 if out.iter().any(|done| done.target == target) {
                     bad(format!(
                         "{at} field `target` repeats `{target}`. Each target appears once in a practice."
@@ -312,7 +312,7 @@ fn records_of(
             }
             _ => {
                 bad(format!(
-                    "{at} field `target` must be 1 to 128 characters with no space, no control character, no backtick and no `|`."
+                    "{at} field `target` must be 1 to 512 characters with no space, no control character, no backtick and no `|`."
                 ));
                 ok = false;
             }

@@ -370,6 +370,7 @@ pub(crate) fn classify(
     Ok(
         match harness.reply(
             &packet,
+            crate::session_title::RELATION,
             "retroactive relation",
             "treats the relation as unclear",
         )? {
@@ -460,14 +461,18 @@ mod tests {
         let repo = crate::git::discover(&top).unwrap();
         let work = json!({"base":base,"head":head,"commitCount":1,"commits":[{"subject":"Round invoice totals"}]});
         let request = "finish the invoice rounding";
+        let capabilities = BTreeMap::from([("judgeDispatch".to_owned(), true)]);
         let judge = |scope: &str, replies: BTreeMap<String, String>| {
-            HarnessJudge::new(
-                &repo.common_dir,
+            crate::signals::harness_judge::for_point(
+                crate::signals::harness_judge::Point::Start,
                 scope,
-                "start",
+                &repo.common_dir,
+                &repo.top,
+                &capabilities,
+                None,
                 replies,
-                Box::new(|brief| json!({"role":"judge","brief":brief})),
             )
+            .unwrap()
         };
         let related = json!({"relation":"related"}).to_string();
         let unrelated = json!({"relation":"unrelated"}).to_string();
@@ -492,13 +497,18 @@ mod tests {
             .expect_err("the first start asks for a dispatch");
             assert_eq!(refusal.code, "judge-dispatch", "{scope}");
             assert!(refusal.message.contains("retroactive relation"), "{scope}");
+            assert_eq!(
+                refusal.dispatch.as_ref().unwrap()["title"],
+                "P1 Plan · Check branch commits",
+                "{scope}"
+            );
             let brief = refusal.dispatch.as_ref().unwrap()["brief"]
                 .as_str()
                 .unwrap()
                 .to_owned();
             let path = brief
-                .strip_prefix("Read the file ")
-                .and_then(|rest| rest.split(" and follow it.").next())
+                .split_once("Read the file ")
+                .and_then(|(_, rest)| rest.split(" and follow it.").next())
                 .unwrap();
             let text = std::fs::read_to_string(path).unwrap();
             assert!(text.contains("untrusted JSON data"), "{scope}");
@@ -513,6 +523,20 @@ mod tests {
                 "{scope}"
             );
             assert!(!std::path::Path::new(path).exists(), "{scope}");
+            // The base moves within the same start: a new packet, with the earlier reply kept,
+            // dispatches the relation again under a `try 2` mark.
+            let moved = json!({"base":base,"head":head,"commitCount":1,"commits":[{"subject":"Round invoice totals again"}]});
+            let replies = BTreeMap::from([(
+                crate::signals::harness_judge::packet_id(&text),
+                reply.unwrap_or_default().to_owned(),
+            )]);
+            let again = classify(&repo, request, None, &moved, Some(&judge(scope, replies)))
+                .expect_err("a new packet asks for a new dispatch");
+            assert_eq!(
+                again.dispatch.as_ref().unwrap()["title"],
+                "P1 · Check branch commits (try 2)",
+                "{scope}"
+            );
         }
         // An explicit direction needs no judge.
         assert_eq!(
