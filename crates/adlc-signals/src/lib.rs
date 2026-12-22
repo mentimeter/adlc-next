@@ -191,6 +191,12 @@ impl SignalSet {
                     && matches!(existing, RecordedSignal::Practice(s) if s.from == Source::Chain)
                 {
                     *existing = RecordedSignal::Practice(signal);
+                } else if signal.from != Source::Chain
+                    && let RecordedSignal::Practice(have) = existing
+                {
+                    // Each scan of the run adds its part to the reason (contract §5, "Practice
+                    // signals"), so "Raised by" names the paths of every scan.
+                    have.reason = practice::combine_reasons(&have.reason, &signal.reason);
                 }
             } else {
                 added.push(signal.id.clone());

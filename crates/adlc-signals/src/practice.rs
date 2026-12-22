@@ -197,6 +197,133 @@ fn one_line(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).take(120).collect()
 }
 
+/// The most files that the reason of a practice signal names. The rest is counted.
+const NAMED_FILES: usize = 20;
+
+/// The scans that raise a practice signal, each with the words that start its reason. A reason
+/// holds one part for each scan that raised the signal.
+const SCANS: [&[&str]; 5] = [
+    &["The request names"],
+    &["The plan scope names"],
+    &["The spec names"],
+    &["The build changed", "A changed line of"],
+    &["The run has the signal"],
+];
+
+/// The scan whose reason starts at the beginning of `text`.
+fn scan_at(text: &str) -> Option<usize> {
+    SCANS
+        .iter()
+        .position(|starts| starts.iter().any(|start| text.starts_with(start)))
+}
+
+/// The parts of a reason, in order, each with its scan. A part starts where a scan's words start,
+/// at the beginning or after a sentence. Text before the first part, and a part of no scan, stay
+/// with the part before them.
+fn reason_parts(reason: &str) -> Vec<(Option<usize>, String)> {
+    let mut parts: Vec<(Option<usize>, String)> = Vec::new();
+    let mut start = 0;
+    let mut scan = None;
+    let mut at = 0;
+    while at < reason.len() {
+        let boundary = at == 0 || reason[..at].ends_with(". ");
+        if boundary
+            && let Some(found) = scan_at(&reason[at..])
+            && (at == 0 || Some(found) != scan)
+        {
+            if at > start {
+                parts.push((scan, reason[start..at].trim_end().to_owned()));
+            }
+            start = at;
+            scan = Some(found);
+        }
+        at += reason[at..].chars().next().map_or(1, char::len_utf8);
+    }
+    if start < reason.len() {
+        parts.push((scan, reason[start..].trim_end().to_owned()));
+    }
+    parts
+}
+
+/// The reason of a signal that a scan raised again: the part of that scan is the new one, and the
+/// parts of the other scans stay. A scan that raised the signal for the first time adds its part.
+/// So the reason names the paths of every scan of the run, and a repeated scan does not pile up.
+pub fn combine_reasons(old: &str, new: &str) -> String {
+    let mut parts = reason_parts(old);
+    for (scan, text) in reason_parts(new) {
+        match parts
+            .iter_mut()
+            .find(|(have, _)| scan.is_some() && *have == scan)
+        {
+            Some(part) => part.1 = text,
+            None => parts.push((scan, text)),
+        }
+    }
+    parts
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Every path of `paths` that matches `when.paths` of `rule`, once each, with the pattern.
+fn path_hits<'a>(rule: &'a Rule, paths: &'a [String]) -> Vec<(&'a str, &'a str)> {
+    let mut hits: Vec<(&str, &str)> = Vec::new();
+    for path in paths {
+        if hits.iter().any(|(seen, _)| seen == path) {
+            continue;
+        }
+        if let Some(pattern) = rule.path_pattern(path) {
+            hits.push((path.as_str(), pattern));
+        }
+    }
+    hits
+}
+
+/// The reason of a signal that paths raised, and lines raised too: it names every file, up to
+/// `NAMED_FILES`, and counts the rest.
+fn reason(where_: &str, by_path: &[(&str, &str)], by_line: &[(&str, &str)]) -> String {
+    let total = by_path.len() + by_line.len();
+    let shown_paths = by_path.len().min(NAMED_FILES);
+    let shown_lines = by_line.len().min(NAMED_FILES - shown_paths);
+    let more = total - shown_paths - shown_lines;
+    let mut sentences: Vec<String> = Vec::new();
+    if shown_paths > 0 {
+        let items: Vec<String> = by_path[..shown_paths]
+            .iter()
+            .map(|(path, pattern)| {
+                format!(
+                    "`{}`, which matches `when.paths` `{pattern}`",
+                    one_line(path)
+                )
+            })
+            .collect();
+        sentences.push(format!("{where_} {}", items.join("; ")));
+    }
+    if shown_lines > 0 {
+        let items: Vec<String> = by_line[..shown_lines]
+            .iter()
+            .map(|(path, pattern)| {
+                format!(
+                    "a changed line of `{}` matches `when.changedLines` `{}`",
+                    one_line(path),
+                    one_line(pattern)
+                )
+            })
+            .collect();
+        let text = items.join("; ");
+        let mut chars = text.chars();
+        let first = chars.next().map(|c| c.to_ascii_uppercase());
+        sentences.push(first.into_iter().chain(chars).collect());
+    }
+    let mut text = sentences.join(". ");
+    if more > 0 {
+        text.push_str(&format!("; and {more} more"));
+    }
+    text.push('.');
+    text
+}
+
 /// Raise the practices whose `when.paths` match one of `paths`. `where_` says what the paths
 /// are, for the reason: "The request names", "The plan scope names", "The build changed".
 pub fn from_paths(
@@ -208,16 +335,11 @@ pub fn from_paths(
     rules
         .iter()
         .filter_map(|rule| {
-            let (path, pattern) = paths
-                .iter()
-                .find_map(|path| rule.path_pattern(path).map(|pattern| (path, pattern)))?;
-            rule.signal(
-                from,
-                format!(
-                    "{where_} `{}`, which matches `when.paths` `{pattern}`.",
-                    one_line(path)
-                ),
-            )
+            let hits = path_hits(rule, paths);
+            if hits.is_empty() {
+                return None;
+            }
+            rule.signal(from, reason(where_, &hits, &[]))
         })
         .collect()
 }
@@ -276,40 +398,47 @@ pub fn at_diff(rules: &[Rule], diff: &Diff) -> Outcome {
             paths.push(from.to_owned());
         }
     }
-    let mut raised = from_paths(rules, &paths, Source::Diff, "The build changed");
+    let mut raised: Vec<PracticeSignal> = Vec::new();
+    let mut line_only: Vec<PracticeSignal> = Vec::new();
     for rule in rules {
-        if rule.changed_lines.is_empty() || raised.iter().any(|signal| signal.id == rule.id) {
-            continue;
-        }
+        let by_path = path_hits(rule, &paths);
         let patterns: Vec<regex::Regex> = rule
             .changed_lines
             .iter()
             .filter_map(|pattern| regex::Regex::new(pattern).ok())
             .collect();
-        let hit = files
-            .iter()
-            .filter(|change| rule.in_scope(&change.path))
-            .find_map(|change| {
-                changed_lines(change).into_iter().find_map(|line| {
-                    patterns
-                        .iter()
-                        .find(|pattern| pattern.is_match(line))
-                        .map(|pattern| (change.path.as_str(), pattern.as_str()))
+        let by_line: Vec<(&str, &str)> = if patterns.is_empty() {
+            vec![]
+        } else {
+            files
+                .iter()
+                .filter(|change| rule.in_scope(&change.path))
+                .filter(|change| !by_path.iter().any(|(path, _)| *path == change.path))
+                .filter_map(|change| {
+                    changed_lines(change).into_iter().find_map(|line| {
+                        patterns
+                            .iter()
+                            .find(|pattern| pattern.is_match(line))
+                            .map(|pattern| (change.path.as_str(), pattern.as_str()))
+                    })
                 })
-            });
-        if let Some((path, pattern)) = hit
-            && let Some(signal) = rule.signal(
-                Source::Diff,
-                format!(
-                    "A changed line of `{}` matches `when.changedLines` `{}`.",
-                    one_line(path),
-                    one_line(pattern)
-                ),
-            )
-        {
-            raised.push(signal);
+                .collect()
+        };
+        if by_path.is_empty() && by_line.is_empty() {
+            continue;
+        }
+        if let Some(signal) = rule.signal(
+            Source::Diff,
+            reason("The build changed", &by_path, &by_line),
+        ) {
+            if by_path.is_empty() {
+                line_only.push(signal);
+            } else {
+                raised.push(signal);
+            }
         }
     }
+    raised.extend(line_only);
     let undecided = rules
         .iter()
         .filter(|rule| !raised.iter().any(|signal| signal.id == rule.id))

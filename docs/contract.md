@@ -1110,7 +1110,7 @@ the practice sections of `spec.md` at that commit.
 
 **What the approval shows and covers.** The approval request shows each practice section as it is, with the other covered
 sections. Its notices show a `Raised by` block: for each practice section, the reason of the practice's signal, which
-names the changed or planned path, or the changed line, that raised it. The block is not covered. The approval covers
+names the changed or planned paths, or the files with a changed line, that raised it (up to 20, then `and N more`). The block is not covered. The approval covers
 each section (see "What the approval covers").
 
 **The planner brief.** The brief of a run that has the signal names a file in the run's state folder,
@@ -1661,7 +1661,10 @@ the pack from the run base only:
 | The diff after `build`, `minimal` or at the last step | The changed paths, including the old path of a rename (`paths`), and the lines that the change adds or removes in a file that is not binary (`changedLines`). | Yes |
 | After any change of the run's signals | The signals of the run (`signals`). So a practice that lists `wide-change` is raised when `build` gives the run that signal. | No |
 
-- A `paths` or `changedLines` match raises the signal. The reason names the path and the pattern that matched.
+- A `paths` or `changedLines` match raises the signal. The reason names every file that matched, each with its pattern,
+  up to 20 files. It counts the rest as `and N more`.
+  The reason holds one part for each scan that raised the signal (the request, the plan scope, the spec, the diff), so
+  "Raised by" names the files of every scan of the run. A scan that raises the signal again replaces its own part.
 - `exclude` removes a path from `paths`. It does not limit `changedLines`.
 - A pack that a config entry limits with `paths` sees only the paths that match them (§11.2).
 - A practice with `judge` and no match is undecided. The judgment that the table shows decides it. The packet gives the
