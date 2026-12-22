@@ -89,6 +89,7 @@ fn candidates(vector: &Value) -> Value {
         timeout_seconds: 60,
         report: None,
         gate: Gate::Advisory,
+        pack_dir: String::new(),
     };
     let changes = Changes {
         paths: strings(vector, "changed"),

@@ -1600,6 +1600,21 @@ fn a_measure_step_proves_a_practice_and_asks_the_owner_when_it_does_not_pass() {
                 looser.contains("sample/proof  fail → pass"),
                 "{name}: {looser}"
             );
+            // The rules are those of the working tree's pack, edits that are not committed
+            // included: with a limit of 100 in the file, the pack's own verdict is a pass.
+            let file = r.repo.join("tools/sample-pack/pack.json");
+            let committed = std::fs::read_to_string(&file).unwrap();
+            std::fs::write(
+                &file,
+                committed.replace("\"maxDropPoints\": 5", "\"maxDropPoints\": 100"),
+            )
+            .unwrap();
+            let tighter = replay(&["existing.maxDropPoints=5"]);
+            std::fs::write(&file, committed).unwrap();
+            assert!(
+                tighter.starts_with("1 runs · 0 unchanged · 1 pass → fail\n"),
+                "{name}: {tighter}"
+            );
         }
         if *name == "secret" {
             // The attempt stores no result file. No blob of the evidence ref holds the token, and
@@ -3244,6 +3259,60 @@ fn measure_try_runs_the_practice_on_both_sides_and_stores_nothing() {
             "{name}: {text}"
         );
         // No run, no statement and no evidence ref.
+        assert_eq!(
+            signing_fixture::git(&r.repo, &["for-each-ref", "refs/adlc"]),
+            "",
+            "{name}"
+        );
+        assert!(!r.repo.join(".git/adlc-next/runs").exists(), "{name}");
+    }
+    // A checkout with work that is not committed: the measured change, the config and the pack are
+    // the working tree as it is. Nothing is committed, signed or stored.
+    // (name, the limit that the uncommitted pack edit sets, exit code, the first line, a part)
+    let rows: &[(&str, Option<&str>, i32, &str, &str)] = &[
+        ("dirty change", None, 1, "fail", "limit 5"),
+        ("dirty pack", Some("100"), 0, "pass", "base 1/1"),
+    ];
+    for (name, limit, code, first, part) in rows {
+        let r = Run::new(&format!("measure-try-{}", name.replace(' ', "-")));
+        commit_measure_pack(&r, MEASURE_SCRIPT, "good\n");
+        let base = signing_fixture::git(&r.repo, &["rev-parse", "HEAD"]);
+        std::fs::write(r.repo.join("docs/product.txt"), "bad\n").unwrap();
+        std::fs::write(r.repo.join("evals/proof.txt"), "new proof\n").unwrap();
+        std::fs::remove_file(r.repo.join("evals/old.txt")).unwrap();
+        if let Some(limit) = limit {
+            let file = r.repo.join("tools/sample-pack/pack.json");
+            let text = std::fs::read_to_string(&file).unwrap();
+            std::fs::write(
+                &file,
+                text.replace(
+                    "\"maxDropPoints\": 5",
+                    &format!("\"maxDropPoints\": {limit}"),
+                ),
+            )
+            .unwrap();
+        }
+        let status = signing_fixture::git(&r.repo, &["status", "--porcelain"]);
+        let out = support::command()
+            .args(["measure", "try", "--base", &base])
+            .current_dir(&r.repo)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert_eq!(
+            out.status.code(),
+            Some(*code),
+            "{name}: {text} {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(text.lines().nth(1), Some(*first), "{name}: {text}");
+        assert!(text.contains(part), "{name}: {text}");
+        // The checkout is as the owner left it, and nothing is stored.
+        assert_eq!(
+            signing_fixture::git(&r.repo, &["status", "--porcelain"]),
+            status,
+            "{name}"
+        );
         assert_eq!(
             signing_fixture::git(&r.repo, &["for-each-ref", "refs/adlc"]),
             "",

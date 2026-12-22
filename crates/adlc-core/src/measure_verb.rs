@@ -212,8 +212,16 @@ fn execute(args: &Args) -> Result<Verdict, String> {
     Ok(measure_verdict::verdict(&rules, &targets, &added, &trials))
 }
 
-/// Run the measurement of the current change, both sides, and render what it gave. Nothing is
-/// signed or stored.
+/// A commit of the working tree as it is now, uncommitted edits included, so that a local verb
+/// reads the config and the pack that the owner is editing. It has no ref and holds no run data.
+fn working_commit(top: &Path) -> Result<String, String> {
+    adlc_review::snapshot::working_commit(top)
+        .map_err(|error| format!("Cannot read the working tree: {error}"))
+}
+
+/// Run the measurement of the current change, both sides, and render what it gave. The change
+/// is the working tree as it is, uncommitted edits included, and the config and the pack come
+/// from it too. Nothing is signed or stored.
 fn try_measure(args: &Args) -> Result<(String, i32), String> {
     use adlc_packs::measure_run::{self, Ran};
     if args.pack.is_some() || args.results.is_some() {
@@ -224,8 +232,7 @@ fn try_measure(args: &Args) -> Result<(String, i32), String> {
     let cwd = std::env::current_dir()
         .map_err(|error| format!("Cannot read the current folder: {error}."))?;
     let repo = crate::git::discover(&cwd).map_err(|r| format!("{} {}", r.message, r.next))?;
-    crate::statements::require_clean(&repo, "measure", crate::statements::DONE_CLEAN_NEXT)
-        .map_err(|r| format!("{} {}", r.message, r.next))?;
+    let working = working_commit(&repo.top)?;
     let (base, label) = match &args.base {
         Some(base) => (base.clone(), base.clone()),
         None => {
@@ -239,7 +246,7 @@ fn try_measure(args: &Args) -> Result<(String, i32), String> {
             )
         }
     };
-    let chosen: Vec<_> = crate::signals::practices::measured(&repo.top, Some("HEAD"))
+    let chosen: Vec<_> = crate::signals::practices::measured(&repo.top, Some(&working))
         .map_err(|r| format!("{} {}", r.message, r.next))?
         .into_iter()
         .filter(|item| {
@@ -260,9 +267,10 @@ fn try_measure(args: &Args) -> Result<(String, i32), String> {
     }
     let added: BTreeSet<String> = args.added.iter().cloned().collect();
     let extra: BTreeSet<String> = args.targets.iter().cloned().collect();
-    let ran = measure_run::measure_with(
+    let ran = measure_run::measure_working_tree(
         &repo.top,
         &base,
+        &working,
         &measure,
         practice.files.as_ref(),
         &added,
@@ -289,7 +297,7 @@ fn try_measure(args: &Args) -> Result<(String, i32), String> {
 
 /// Compare the stored measurements of past runs with the same measurements under the `--set`
 /// thresholds, and render the verdicts that change. The rules are those of the practices in the
-/// config at `HEAD`.
+/// config of the working tree, uncommitted edits included.
 fn replay_measurements(args: &Args) -> Result<String, String> {
     if args.pack.is_some()
         || args.results.is_some()
@@ -304,8 +312,9 @@ fn replay_measurements(args: &Args) -> Result<String, String> {
     let cwd = std::env::current_dir()
         .map_err(|error| format!("Cannot read the current folder: {error}."))?;
     let repo = crate::git::discover(&cwd).map_err(|r| format!("{} {}", r.message, r.next))?;
+    let working = working_commit(&repo.top)?;
     let rules: std::collections::BTreeMap<String, Rules> =
-        crate::signals::practices::measured(&repo.top, Some("HEAD"))
+        crate::signals::practices::measured(&repo.top, Some(&working))
             .map_err(|r| format!("{} {}", r.message, r.next))?
             .into_iter()
             .map(|item| {
@@ -321,7 +330,7 @@ fn replay_measurements(args: &Args) -> Result<String, String> {
             })
             .collect();
     if rules.is_empty() {
-        return Err("No practice with a `measure` section matches. The config at HEAD must use a pack that has one. Check the id with --practice.".into());
+        return Err("No practice with a `measure` section matches. The config of the working tree must use a pack that has one. Check the id with --practice.".into());
     }
     let (stored, skipped) = crate::measure_replay::gather(
         &repo.top,

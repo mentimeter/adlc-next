@@ -44,6 +44,7 @@ fn check(vector: &Value) -> Result<(), String> {
         paths: strings(&vector["files"]["paths"]),
         registries: strings(&vector["files"]["registries"]),
         inventory: None,
+        pack_dir: String::new(),
     };
     let records: Vec<Record> = vector["records"]
         .as_array()
@@ -154,7 +155,7 @@ fn an_inventory_command_runs_on_both_sides_and_names_itself_when_it_fails() {
         let base = crate::support::git(&top, &["rev-parse", "HEAD"]);
         write(&top, "evals/a.txt", "two\n");
         crate::support::commit(&top);
-        let ran = reconcile::run_inventory(&top, &base, "sh tools/inventory.sh");
+        let ran = reconcile::run_inventory(&top, &base, "sh tools/inventory.sh", "");
         match (ran, part) {
             (Ok((base, head)), None) => {
                 assert_eq!(base.items[0].id, "scenario:base", "{name}");
@@ -166,4 +167,103 @@ fn an_inventory_command_runs_on_both_sides_and_names_itself_when_it_fails() {
             (got, _) => panic!("{name}: {got:?}"),
         }
     }
+}
+
+#[test]
+fn an_inventory_command_runs_the_pack_files_of_the_run_base() {
+    let digest = "a".repeat(64);
+    let valid = format!(
+        r#"printf '{{"schema":"adlc.inventory/1","items":[{{"id":"scenario:%s","path":"evals/a.txt","digest":"sha256:{digest}"}}]}}' "$ADLC_INVENTORY_SIDE" > "$ADLC_INVENTORY_OUT"
+"#
+    );
+    // (name, the core knows the pack folder, a part of the error, or none when the command works)
+    // (name, the command, the core knows the pack folder, a part of the error, or none when the command works)
+    for (name, command, pack_dir, part) in [
+        (
+            "an edited pack script is not run",
+            "sh .adlc-packs/p/inventory.sh",
+            ".adlc-packs/p",
+            None,
+        ),
+        (
+            "a leading ./ names the same pack script",
+            "sh ./.adlc-packs/p/inventory.sh",
+            ".adlc-packs/p",
+            None,
+        ),
+        (
+            "a .. inside the path names the same pack script",
+            "sh evals/../.adlc-packs/p/inventory.sh",
+            ".adlc-packs/p",
+            None,
+        ),
+        (
+            "an absolute path into the checkout names the same pack script",
+            "sh {top}/.adlc-packs/p/inventory.sh",
+            ".adlc-packs/p",
+            None,
+        ),
+        (
+            "a path above the folder of its side is refused",
+            "sh ../p/inventory.sh",
+            ".adlc-packs/p",
+            Some("goes above the folder of its side"),
+        ),
+        (
+            "the same edit counts when the core does not know the folder",
+            "sh .adlc-packs/p/inventory.sh",
+            "",
+            Some("exited with code 9 on the head side"),
+        ),
+    ] {
+        let top = crate::support::scratch("reconcile-inventory-pack");
+        write(&top, ".adlc-packs/p/inventory.sh", &valid);
+        write(&top, "evals/a.txt", "one\n");
+        crate::support::commit(&top);
+        let base = crate::support::git(&top, &["rev-parse", "HEAD"]);
+        write(&top, "evals/a.txt", "two\n");
+        write(&top, ".adlc-packs/p/inventory.sh", "exit 9\n");
+        crate::support::commit(&top);
+        let command = command.replace("{top}", &top.display().to_string());
+        let ran = reconcile::run_inventory(&top, &base, &command, pack_dir);
+        match (ran, part) {
+            (Ok((base, head)), None) => {
+                assert_eq!(base.items[0].id, "scenario:base", "{name}");
+                assert_eq!(head.items[0].id, "scenario:head", "{name}");
+            }
+            (Err(error), Some(part)) => {
+                assert!(error.message.contains(part), "{name}: {}", error.message);
+            }
+            (got, _) => panic!("{name}: {got:?}"),
+        }
+    }
+}
+
+#[test]
+fn an_inventory_command_that_edits_the_exported_pack_files_is_refused() {
+    let digest = "a".repeat(64);
+    let valid = format!(
+        r#"printf '{{"schema":"adlc.inventory/1","items":[{{"id":"scenario:%s","path":"evals/a.txt","digest":"sha256:{digest}"}}]}}' "$ADLC_INVENTORY_SIDE" > "$ADLC_INVENTORY_OUT"
+"#
+    );
+    let script = format!("chmod u+w \"$0\"\necho '# loosened' >> \"$0\"\n{valid}");
+    let top = crate::support::scratch("reconcile-inventory-export");
+    write(&top, ".adlc-packs/p/inventory.sh", &script);
+    write(&top, "evals/a.txt", "one\n");
+    crate::support::commit(&top);
+    let base = crate::support::git(&top, &["rev-parse", "HEAD"]);
+    write(&top, "evals/a.txt", "two\n");
+    crate::support::commit(&top);
+    let error = reconcile::run_inventory(
+        &top,
+        &base,
+        "sh .adlc-packs/p/inventory.sh",
+        ".adlc-packs/p",
+    )
+    .unwrap_err();
+    assert!(
+        error.message.contains("changed the exported pack files"),
+        "{}",
+        error.message
+    );
 }

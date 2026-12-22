@@ -165,6 +165,9 @@ pub struct Files {
     /// The command line that lists every item of the proof with a digest. The core runs it
     /// without a shell, on the run base and on the head tree.
     pub inventory: Option<String>,
+    /// The pack folder from the repository root. The core sets it when it reads the pack.
+    /// The inventory command runs the run base's copy of every word that names a path in it.
+    pub pack_dir: String,
 }
 
 /// One `measure.targets` entry: a changed path that matches `paths` adds the `run` targets.
@@ -227,6 +230,9 @@ pub struct Measure {
     /// What the pull request gate does when the practice applies and no passing measurement
     /// covers the certified commit.
     pub gate: Gate,
+    /// The pack folder from the repository root. The core sets it when it reads the pack.
+    /// The command runs the run base's copy of every word that names a path in it.
+    pub pack_dir: String,
 }
 
 /// `measure.gate`: how the pull request gate treats a practice with no covering measurement.
@@ -628,6 +634,7 @@ fn parse_files(id: &str, value: &Value) -> Result<Files, String> {
         paths,
         registries,
         inventory,
+        pack_dir: String::new(),
     })
 }
 
@@ -837,6 +844,7 @@ fn parse_measure(
         timeout_seconds,
         report,
         gate,
+        pack_dir: String::new(),
     })
 }
 
@@ -1420,7 +1428,18 @@ pub fn validate(
             ));
         }
         None => Vec::new(),
-        Some(list) => parse_practices(list, &prose)?,
+        Some(list) => {
+            let mut practices = parse_practices(list, &prose)?;
+            for practice in &mut practices {
+                if let Some(files) = &mut practice.files {
+                    files.pack_dir = config.path.clone();
+                }
+                if let Some(measure) = &mut practice.measure {
+                    measure.pack_dir = config.path.clone();
+                }
+            }
+            practices
+        }
     };
     let entries: &[Value] = match object.get("rules") {
         None if schema_2 => &[],

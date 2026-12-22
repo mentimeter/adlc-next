@@ -17,6 +17,7 @@ pub mod measure_judgment;
 pub mod measure_run;
 pub mod measure_verdict;
 mod module_paths;
+mod pack_files;
 pub mod practice_plan;
 pub mod practice_rules;
 pub mod reconcile;

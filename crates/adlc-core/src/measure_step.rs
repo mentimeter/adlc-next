@@ -1499,6 +1499,7 @@ mod tests {
                 timeout_seconds: 60,
                 report: None,
                 gate: adlc_packs::external::Gate::Advisory,
+                pack_dir: String::new(),
             },
         }
     }
@@ -1612,6 +1613,7 @@ mod tests {
                 timeout_seconds: 60,
                 report: None,
                 gate: adlc_packs::external::Gate::Advisory,
+                pack_dir: String::new(),
             },
         };
         let one = super::question_id(&measured("a-b", "c"));

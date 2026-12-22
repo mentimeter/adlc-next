@@ -398,9 +398,70 @@ pub fn measure_with(
     extra: &BTreeSet<String>,
     dropped: &BTreeSet<String>,
 ) -> Result<Ran, PackError> {
+    measure_inner(top, base, measure, files, added, extra, dropped, None)
+}
+
+/// [`measure_with`] for a checkout that holds uncommitted work. `snapshot` is a commit of the
+/// working tree (it need not be a descendant of anything the run knows): the change that the
+/// command measures is the change from `base` to it, the head side runs in the checkout as it
+/// is, and the pack's own files come from the snapshot. A command may not change a tracked file
+/// of the checkout, as in the core's own measurement, and the core checks that against the
+/// state before it ran.
+#[allow(clippy::too_many_arguments)]
+pub fn measure_working_tree(
+    top: &Path,
+    base: &str,
+    snapshot: &str,
+    measure: &Measure,
+    files: Option<&Files>,
+    added: &BTreeSet<String>,
+    extra: &BTreeSet<String>,
+    dropped: &BTreeSet<String>,
+) -> Result<Ran, PackError> {
+    measure_inner(
+        top,
+        base,
+        measure,
+        files,
+        added,
+        extra,
+        dropped,
+        Some(snapshot),
+    )
+}
+
+/// A digest of the tracked changes of the checkout against `HEAD`, content included.
+fn tracked_digest(top: &Path) -> Result<String, PackError> {
+    let out = changes::git(top, &["diff", "--no-ext-diff", "--binary", "HEAD", "--"])?;
+    if !out.status.success() {
+        return Err(error(
+            format!("Git {}.", changes::git_stopped(&out)),
+            "Repair the checkout, then run the command again.",
+        ));
+    }
+    Ok(adlc_evidence::sha256(&out.stdout))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn measure_inner(
+    top: &Path,
+    base: &str,
+    measure: &Measure,
+    files: Option<&Files>,
+    added: &BTreeSet<String>,
+    extra: &BTreeSet<String>,
+    dropped: &BTreeSet<String>,
+    working: Option<&str>,
+) -> Result<Ran, PackError> {
     let base = resolve_commit(top, base)?;
     let head = resolve_commit(top, "HEAD")?;
-    let changed = changes_between(top, &base, &head)?;
+    // The tree that the measurement compares with the base: HEAD, or the working tree.
+    let measured = match working {
+        Some(snapshot) => resolve_commit(top, snapshot)?,
+        None => head.clone(),
+    };
+    let before = working.map(|_| tracked_digest(top)).transpose()?;
+    let changed = changes_between(top, &base, &measured)?;
     let mut targets = run_targets(measure, &changed, added, extra);
     targets.retain(|target| !dropped.contains(target));
     if targets.is_empty() {
@@ -419,7 +480,7 @@ pub fn measure_with(
     let timeout = Duration::from_secs(measure.timeout_seconds);
 
     let export = if both {
-        match BaseExport::new(top, &base, &head, &overlay).and_then(|export| {
+        match BaseExport::new(top, &base, &measured, &overlay).and_then(|export| {
             if !overlay.is_empty() {
                 export.overlay(&overlay)?;
             }
@@ -465,6 +526,36 @@ pub fn measure_with(
         )
     })?;
 
+    // The command runs the run base's copy of the pack's own files on both sides.
+    let names_pack =
+        match crate::pack_files::names_pack_path(&measure.command, &measure.pack_dir, top) {
+            Ok(names) => names,
+            Err(reason) => return Ok(Ran::Inconclusive(reason)),
+        };
+    let mut guard = None;
+    let command_line = if names_pack {
+        let exported = folder("pack-files")?;
+        let pack_from = if working.is_some() { &measured } else { &base };
+        if let Err(reason) = crate::pack_files::export(top, pack_from, &measure.pack_dir, &exported)
+        {
+            return Ok(Ran::Inconclusive(format!(
+                "{reason} The measurement command runs the pack's files from the run base."
+            )));
+        }
+        match crate::pack_files::Guarded::new(&exported) {
+            Ok(guarded) => guard = Some(guarded),
+            Err(reason) => return Ok(Ran::Inconclusive(reason)),
+        }
+        crate::pack_files::rewrite(&measure.command, &measure.pack_dir, &exported, top)
+    } else {
+        measure.command.clone()
+    };
+    let guarded = |guard: &Option<crate::pack_files::Guarded>| {
+        guard
+            .as_ref()
+            .map_or(Ok(()), crate::pack_files::Guarded::verify)
+    };
+
     let rules = &measure.rules;
     let first = rules.trials.first as usize;
     let most = first + rules.trials.on_fail as usize;
@@ -483,6 +574,9 @@ pub fn measure_with(
         };
         let mut stop = false;
         for (side, dir) in sides {
+            if let Err(reason) = guarded(&guard) {
+                return Ok(Ran::Inconclusive(reason));
+            }
             let out = folder(&format!("out-{side}-{number}"))?;
             let file = out.join(RESULT_NAME);
             let number_text = number.to_string();
@@ -501,7 +595,7 @@ pub fn measure_with(
             };
             let outcome: Result<Measurement, String> = match command::run_with_env(
                 &dir,
-                &measure.command,
+                &command_line,
                 &limits,
                 &env,
             ) {
@@ -515,7 +609,10 @@ pub fn measure_with(
                 )),
                 Ok(_) => {
                     let tree_moved = if side == "head" {
-                        tracked_changes(top)?
+                        match &before {
+                            Some(before) => tracked_digest(top)? != *before,
+                            None => tracked_changes(top)?,
+                        }
                     } else {
                         export
                             .as_ref()
@@ -565,6 +662,9 @@ pub fn measure_with(
                 break 'trials;
             }
         }
+    }
+    if let Err(reason) = guarded(&guard) {
+        return Ok(Ran::Inconclusive(reason));
     }
     let verdict =
         verdict.unwrap_or_else(|| measure_verdict::verdict(rules, &targets, added, &trials));

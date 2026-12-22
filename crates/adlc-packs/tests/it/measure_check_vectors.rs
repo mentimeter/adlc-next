@@ -35,6 +35,7 @@ fn run(vector: &Value) -> Result<(), String> {
         timeout_seconds: 60,
         report: None,
         gate: Gate::Advisory,
+        pack_dir: String::new(),
     };
     let mut results = BTreeMap::new();
     for (name, observations) in vector["results"].as_object().unwrap() {

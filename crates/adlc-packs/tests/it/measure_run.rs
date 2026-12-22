@@ -33,6 +33,7 @@ fn measure(rules: Value, timeout_seconds: u64, paths: &[&str]) -> Measure {
         timeout_seconds,
         report: None,
         gate: adlc_packs::external::Gate::Advisory,
+        pack_dir: String::new(),
     }
 }
 
@@ -261,4 +262,163 @@ fn added_target_gives_each_path_that_the_change_adds() {
     rules.targets[0].run = vec!["{added}".into()];
     let got = measure_run::run_targets(&rules, &changed, &BTreeSet::new(), &BTreeSet::new());
     assert_eq!(got, ["src/changed-name.ts", "src/new.ts"]);
+}
+
+#[test]
+fn a_command_runs_the_pack_files_of_the_run_base_and_the_rest_from_the_side() {
+    let existing = json!({"groupBy": ["k"], "thresholds": {"existing": {"maxDropPoints": 5}}});
+    // (name, command, pack folder the core knows, the pack is in the base, outcome, a part of the reasons)
+    let rows = [
+        (
+            "an edited pack script does not change the measurement",
+            "sh .adlc-packs/p/measure.sh",
+            ".adlc-packs/p",
+            true,
+            Outcome::Pass,
+            "",
+        ),
+        (
+            "the same edit counts when the core does not know the pack folder",
+            "sh .adlc-packs/p/measure.sh",
+            "",
+            true,
+            Outcome::Fail,
+            "",
+        ),
+        (
+            "a script outside the pack folder runs from the side",
+            "sh tools/measure.sh",
+            ".adlc-packs/p",
+            true,
+            Outcome::Fail,
+            "",
+        ),
+        (
+            "a leading ./ names the same pack script",
+            "sh ./.adlc-packs/p/measure.sh",
+            ".adlc-packs/p",
+            true,
+            Outcome::Pass,
+            "",
+        ),
+        (
+            "a .. inside the path names the same pack script",
+            "sh tools/../.adlc-packs/p/measure.sh",
+            ".adlc-packs/p",
+            true,
+            Outcome::Pass,
+            "",
+        ),
+        (
+            "an absolute path into the checkout names the same pack script",
+            "sh {top}/.adlc-packs/p/measure.sh",
+            ".adlc-packs/p",
+            true,
+            Outcome::Pass,
+            "",
+        ),
+        (
+            "a path above the folder of its side is refused",
+            "sh ../p/measure.sh",
+            ".adlc-packs/p",
+            true,
+            Outcome::Inconclusive,
+            "goes above the folder of its side",
+        ),
+        (
+            "a pack folder that the base lacks is not run",
+            "sh .adlc-packs/p/measure.sh",
+            ".adlc-packs/p",
+            false,
+            Outcome::Inconclusive,
+            "is not in the run base",
+        ),
+    ];
+    for (name, command, pack_dir, in_base, expect, part) in rows {
+        let top = support::scratch("measure-pack-files");
+        write(&top, "tools/measure.sh", PASSING);
+        write(&top, "src/a.txt", "one\n");
+        if in_base {
+            write(&top, ".adlc-packs/p/measure.sh", PASSING);
+        }
+        support::commit(&top);
+        let base = support::git(&top, &["rev-parse", "HEAD"]);
+        write(&top, "src/a.txt", "two\n");
+        write(&top, "tools/measure.sh", FAILING);
+        write(&top, ".adlc-packs/p/measure.sh", FAILING);
+        support::commit(&top);
+        let mut measure = measure(existing.clone(), 60, &["src/**"]);
+        measure.command = command.replace("{top}", &top.display().to_string());
+        measure.pack_dir = pack_dir.into();
+        let ran = measure_run::measure(
+            &top,
+            &base,
+            &measure,
+            Some(&Files::default()),
+            &BTreeSet::new(),
+        )
+        .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let (outcome, reasons) = match ran {
+            Ran::Measured(measured) => (
+                measured.verdict.outcome,
+                measured
+                    .verdict
+                    .lines
+                    .iter()
+                    .map(|line| line.detail.clone())
+                    .collect::<Vec<_>>(),
+            ),
+            Ran::Inconclusive(reason) => (Outcome::Inconclusive, vec![reason]),
+            Ran::NothingToMeasure => panic!("{name}: nothing to measure"),
+        };
+        assert_eq!(outcome, expect, "{name}: {reasons:?}");
+        assert!(
+            reasons.iter().any(|reason| reason.contains(part)),
+            "{name}: {reasons:?}"
+        );
+    }
+}
+
+#[test]
+fn a_command_that_edits_the_exported_pack_files_is_inconclusive() {
+    let existing = json!({"groupBy": ["k"], "thresholds": {"existing": {"maxDropPoints": 5}}});
+    // The script loosens its own copy after the first run. It still writes a passing result.
+    let editing = format!("chmod u+w \"$0\"\necho '# loosened' >> \"$0\"\n{PASSING}");
+    // (name, the script in the base, trials, a part of the reason or none when it measures)
+    for (name, script, part) in [
+        (
+            "a script that edits its own export",
+            editing.as_str(),
+            Some("changed the exported pack files"),
+        ),
+        ("a script that leaves its export alone", PASSING, None),
+    ] {
+        let top = support::scratch("measure-pack-export");
+        write(&top, "src/a.txt", "one\n");
+        write(&top, ".adlc-packs/p/measure.sh", script);
+        support::commit(&top);
+        let base = support::git(&top, &["rev-parse", "HEAD"]);
+        write(&top, "src/a.txt", "two\n");
+        support::commit(&top);
+        let mut measure = measure(existing.clone(), 60, &["src/**"]);
+        measure.command = "sh .adlc-packs/p/measure.sh".into();
+        measure.pack_dir = ".adlc-packs/p".into();
+        let ran = measure_run::measure(
+            &top,
+            &base,
+            &measure,
+            Some(&Files::default()),
+            &BTreeSet::new(),
+        )
+        .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        match (ran, part) {
+            (Ran::Inconclusive(reason), Some(part)) => {
+                assert!(reason.contains(part), "{name}: {reason}");
+            }
+            (Ran::Measured(measured), None) => {
+                assert_eq!(measured.verdict.outcome, Outcome::Pass, "{name}");
+            }
+            (_, _) => panic!("{name}: unexpected result"),
+        }
+    }
 }

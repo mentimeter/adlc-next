@@ -9990,9 +9990,14 @@ signs nothing, stores no evidence and changes no run.
 - `--base` names the commit to compare with. Without it, the base is the run base that `start` chooses (§5): the
   merge base of `HEAD` and origin's default branch, with the same refusals when the clone cannot name it. The first
   line of the output names the base.
-- The rules and the command come from the practice in the `.adlc/config.json` at `HEAD` and its pack. `--practice`
-  names the practice, as `PACK/ID` or as `ID`. Without it, exactly one practice with a `measure` section must exist.
-- The working tree must be clean at `HEAD`. A tracked file that the command changes makes the verdict `inconclusive`.
+- The rules and the command come from the practice in the `.adlc/config.json` of the working tree and its pack, edits
+  that are not committed included. `--practice` names the practice, as `PACK/ID` or as `ID`. Without it, exactly one
+  practice with a `measure` section must exist.
+- The working tree may hold changes that are not committed, and files that git does not ignore and does not track. The
+  change that the command measures is the working tree as it is, against the base. The head side runs in the checkout.
+  The core reads the config, the pack and the changed files from a commit object of the working tree. The object has
+  no ref, belongs to no run and is not evidence. A tracked file that the command changes makes the verdict
+  `inconclusive`.
 - `--set` and `--added` act as in `measure verdict`. `--target` adds a target to those that the files name, so the
   command gets it on both sides. It is not an added target.
 - It prints the verdict as `measure verdict` does. Its last line says that the run is not evidence.
@@ -10004,12 +10009,15 @@ signs nothing, stores no evidence and changes no run.
 that past runs stored. It runs no command, calls no model, signs nothing and writes nothing.
 
 - It reads the local `refs/adlc/cert/*` chains of this clone, merged or not. For each run it takes the latest `measure`
-  statement of each practice after the run's last `base-move`. It keeps the newest `N` statements by their time. `N` is
-  20 by default.
+  statement of each practice after the run's last `base-move`. A run's time is the time of its newest such statement. It
+  keeps the newest `N` runs, and every practice of each of them. `N` is 20 by default.
 - It reads the record `measure/<pack id>/<practice id>` and the result files of each statement from the run's evidence
-  ref in this clone. Each blob must match its digest in the statement. The targets are those of the record. The added
+  ref in this clone. Each blob must match its digest in the statement. A statement with a result file that the record
+  lists, and that is missing, does not match its digest or is not a valid measurement, is skipped as a whole: it is
+  never compared as a failed trial. The targets are those of the record. The added
   targets are the record's `added` list, which a record made before the key existed lacks, so it reads as none.
-- The rules come from the practices in the `.adlc/config.json` at `HEAD` and their packs, as for `measure try`.
+- The rules come from the practices in the `.adlc/config.json` of the working tree and their packs, as for `measure try`:
+  edits that are not committed count.
   `--practice` limits the replay to one practice, as `PACK/ID` or as `ID`. `--set` acts as in `measure verdict`. It
   applies to every practice that the replay covers.
 - For each statement it computes the verdict under the pack's own rules and under the rules with `--set`, from the same
@@ -27936,6 +27944,38 @@ verdict").
 | `gate` | `advisory` (default) or `require`. What the pull request gate does when the practice applies and no passing measurement covers the certified commit (§10, "Practices at the gate"). Any other value refuses the pack. |
 
 An unknown key refuses the pack.
+
+**Files of the pack folder run from the run base.** A `measure.command` or a `files.inventory` command may run a file of
+its own pack folder, such as `node .adlc-packs/stories/check.mjs`. The core never runs the head's copy of such a file,
+because a change could edit it and loosen the rules that judge the change. The pack folder is read from the run base
+(§11.2, "External rule packs"), and so are the scripts in it.
+
+- A word of the command **names a pack path** when it is the pack folder or a path inside it, written from the
+  repository root, with or without a leading `./`. A word `--name=<path>` and the value of a leading `NAME=<path>`
+  assignment count too.
+- When a word names a pack path, the core exports the run base's copy of the pack folder to a read-only folder outside
+  the checkout. It replaces every such word with the same path in the export, then runs the command. This holds on both
+  sides of a measurement and for both runs of an inventory. The command still runs from the folder of its side.
+- A script that reads files next to itself reads the base's copy of them.
+- A change to the pack folder is still measured, with the base's rules and the base's scripts, as `pack.json` is.
+- A word that names no pack path keeps its text. A file outside the pack folder is repository code and runs from the
+  folder of its side. The repository lists such a file under `signals.trust-root-change.paths` to protect it.
+- A pack folder that the run base cannot give makes the measurement `inconclusive`, and the reason names the folder.
+  For an inventory, the step refuses and names it.
+- The export is not a record. The pack digest of the statement already covers the files of the pack folder.
+- A word is resolved lexically before the core compares it with the pack folder: `.` and `..` components and a repeated
+  `/` go, and an absolute path under the checkout counts as the same path from the repository root. A word that goes
+  above the folder of its side cannot be resolved. When the core knows the pack folder, such a word makes the
+  measurement `inconclusive` and makes the inventory step refuse.
+- The core has no sandbox, so the export cannot be made immutable. It computes a digest of the export when it writes
+  it, checks the digest before each command run and after the last one, and makes the attempt `inconclusive` when it
+  changed. The reason says that the command changed the exported pack files.
+- A pack script runs from the export, outside the repository. It imports only the built-in modules of its runtime and
+  its own pack files. It cannot import an installed package of the repository. It reaches repository code by running a
+  repository command, as `settings.json` does for the `storybook` practice.
+
+The checks are in [`measure_run.rs`](../crates/adlc-packs/tests/it/measure_run.rs) and
+[`reconcile_vectors.rs`](../crates/adlc-packs/tests/it/reconcile_vectors.rs).
 
 #### Proof files and the inventory
 

@@ -114,14 +114,20 @@ pub(crate) fn gather(top: &Path, last: usize) -> Result<(Vec<Stored>, Skipped), 
                 .map(|(practice, statement)| (run.to_owned(), practice, statement)),
         );
     }
-    // Newest first. The run id breaks a tie, so the window is stable.
+    let window = newest_runs(
+        found
+            .iter()
+            .map(|(run, _, statement)| (run.as_str(), statement.predicate.time.as_str())),
+        last,
+    );
+    found.retain(|(run, _, _)| window.contains(run));
     found.sort_by(|a, b| {
         b.2.predicate
             .time
             .cmp(&a.2.predicate.time)
             .then_with(|| a.0.cmp(&b.0))
+            .then_with(|| a.1.cmp(&b.1))
     });
-    found.truncate(last);
     let mut out = Vec::new();
     for (run, practice, statement) in found {
         let record_name = format!("{RECORD_PREFIX}{practice}");
@@ -160,19 +166,28 @@ pub(crate) fn gather(top: &Path, last: usize) -> Result<(Vec<Stored>, Skipped), 
             .filter_map(|entry| entry["trial"].as_u64())
             .max()
             .unwrap_or(0);
-        let side = |name: &str, trial: u64| -> Result<Measurement, String> {
-            let wanted = format!("measure-result-{name}-{trial}");
-            let entry = statement
+        // Every result file that the record lists must be in the statement, on the evidence
+        // ref of this clone, with the stored digest, and a valid measurement. One that is not
+        // makes the whole measurement unusable: it is skipped, never compared as a failed trial.
+        let files = result_files(&results, |wanted| {
+            statement
                 .predicate
                 .evidence
                 .iter()
                 .find(|entry| entry.name == wanted)
-                .ok_or_else(|| format!("{wanted} is not in the statement"))?;
-            let bytes = read_json(top, &run, entry)
-                .ok_or_else(|| format!("{wanted} is not on the evidence ref of this clone"))?;
-            let text =
-                String::from_utf8(bytes).map_err(|_| format!("{wanted} is not UTF-8 text"))?;
-            Measurement::parse(&text)
+                .and_then(|entry| read_json(top, &run, entry))
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+                .and_then(|text| Measurement::parse(&text).ok())
+        });
+        let Some(files) = files else {
+            skipped.evidence += 1;
+            continue;
+        };
+        let side = |name: &str, trial: u64| -> Result<Measurement, String> {
+            files
+                .get(&(name.to_owned(), trial))
+                .cloned()
+                .ok_or_else(|| format!("the {name} side of trial {trial} wrote no result file"))
         };
         let trials: Vec<Trial> = (1..=last_trial)
             .map(|trial| Trial {
@@ -189,6 +204,46 @@ pub(crate) fn gather(top: &Path, last: usize) -> Result<(Vec<Stored>, Skipped), 
         });
     }
     Ok((out, skipped))
+}
+
+/// The runs of the window: the newest `last` of the `(run, time)` pairs, a run by the time of its
+/// newest measurement. The run id breaks a tie, so the window is stable.
+fn newest_runs<'a>(
+    items: impl Iterator<Item = (&'a str, &'a str)>,
+    last: usize,
+) -> BTreeSet<String> {
+    let mut newest: BTreeMap<&str, &str> = BTreeMap::new();
+    for (run, time) in items {
+        let seen = newest.entry(run).or_default();
+        if time > *seen {
+            *seen = time;
+        }
+    }
+    let mut runs: Vec<(&str, &str)> = newest.into_iter().collect();
+    runs.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+    runs.into_iter()
+        .take(last)
+        .map(|(run, _)| run.to_owned())
+        .collect()
+}
+
+/// The result files that a record lists, each by `(side, trial)`, read with `load` from the name
+/// `measure-result-<side>-<trial>`. `None` when the record lists one that `load` cannot give: the
+/// statement lacks it, the clone lacks the blob, the blob does not match its digest, or it is
+/// not a valid measurement. The measurement is then unusable as a whole, never a failed trial.
+fn result_files(
+    results: &[Value],
+    load: impl Fn(&str) -> Option<Measurement>,
+) -> Option<BTreeMap<(String, u64), Measurement>> {
+    let mut files = BTreeMap::new();
+    for result in results {
+        let (side, trial) = (result["side"].as_str()?, result["trial"].as_u64()?);
+        files.insert(
+            (side.to_owned(), trial),
+            load(&format!("measure-result-{side}-{trial}"))?,
+        );
+    }
+    Some(files)
 }
 
 /// Apply `set` to the rules of each stored measurement's practice, and list the verdicts that
@@ -363,6 +418,62 @@ mod tests {
             let text = render(&got, &Skipped::default());
             assert!(text.starts_with(summary), "{name}: {text}");
         }
+    }
+
+    #[test]
+    fn the_window_is_the_newest_runs_and_each_brings_all_its_practices() {
+        // (run, time of one of its measurements). Run B has two practices, the second the newest.
+        let items = [
+            ("A", "2026-01-01T00:00:00Z"),
+            ("B", "2026-01-02T00:00:00Z"),
+            ("B", "2026-01-05T00:00:00Z"),
+            ("C", "2026-01-03T00:00:00Z"),
+            ("D", "2026-01-03T00:00:00Z"),
+        ];
+        // (name, last, the runs in the window)
+        let rows: &[(&str, usize, &[&str])] = &[
+            ("one run, by its newest time", 1, &["B"]),
+            ("two runs, a tie broken by run id", 2, &["B", "C"]),
+            ("all of them", 9, &["A", "B", "C", "D"]),
+        ];
+        for (name, last, expected) in rows {
+            let got = newest_runs(items.iter().copied(), *last);
+            let got: Vec<&str> = got.iter().map(String::as_str).collect();
+            assert_eq!(&got, expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_result_file_that_cannot_be_read_makes_the_measurement_unusable() {
+        let results = vec![
+            json!({"side": "base", "trial": 1}),
+            json!({"side": "head", "trial": 1}),
+        ];
+        let some = || side(20).ok();
+        // (name, the names that load, whether the measurement is usable)
+        let rows: &[(&str, &[&str], bool)] = &[
+            (
+                "both files",
+                &["measure-result-base-1", "measure-result-head-1"],
+                true,
+            ),
+            (
+                "a missing blob or a digest that differs",
+                &["measure-result-head-1"],
+                false,
+            ),
+            ("no file at all", &[], false),
+        ];
+        for (name, loads, usable) in rows {
+            let got = result_files(&results, |wanted| {
+                loads.contains(&wanted).then(some).flatten()
+            });
+            assert_eq!(got.is_some(), *usable, "{name}");
+        }
+        // A side that the record does not list was never stored: it is not unusable.
+        let only_head = vec![json!({"side": "head", "trial": 1})];
+        let got = result_files(&only_head, |_| some()).unwrap();
+        assert_eq!(got.len(), 1);
     }
 
     #[test]

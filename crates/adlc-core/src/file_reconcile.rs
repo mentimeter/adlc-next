@@ -33,9 +33,10 @@ pub(crate) fn check(ctx: &CheckCtx) -> Result<Option<(String, String)>, Refusal>
         };
         let changed = reconcile::changed_files(ctx.top, &base_commit, "HEAD").map_err(refusal)?;
         let inventories = match &files.inventory {
-            Some(command) => {
-                Some(reconcile::run_inventory(ctx.top, &base_commit, command).map_err(refusal)?)
-            }
+            Some(command) => Some(
+                reconcile::run_inventory(ctx.top, &base_commit, command, &files.pack_dir)
+                    .map_err(refusal)?,
+            ),
             None => None,
         };
         let records: Vec<Record> = done

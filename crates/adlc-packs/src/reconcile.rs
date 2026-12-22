@@ -388,6 +388,7 @@ pub fn run_inventory(
     top: &Path,
     base: &str,
     command_line: &str,
+    pack_dir: &str,
 ) -> Result<(Inventory, Inventory), PackError> {
     let fault = |what: String| {
         PackError::new(
@@ -406,9 +407,29 @@ pub fn run_inventory(
             error.next,
         )
     })?;
+    // The command runs the run base's copy of the pack's own files on both sides.
+    let names_pack = crate::pack_files::names_pack_path(command_line, pack_dir, top)
+        .map_err(|reason| fault(format!("cannot run: {}", reason.trim_end_matches('.'))))?;
+    let mut guard = None;
+    let rewritten = if names_pack {
+        let exported = export.folder("pack-files")?;
+        let cannot =
+            |reason: String| fault(format!("cannot run: {}", reason.trim_end_matches('.')));
+        crate::pack_files::export(top, &base, pack_dir, &exported).map_err(cannot)?;
+        guard = Some(crate::pack_files::Guarded::new(&exported).map_err(cannot)?);
+        crate::pack_files::rewrite(command_line, pack_dir, &exported, top)
+    } else {
+        command_line.to_owned()
+    };
+    let command_line = rewritten.as_str();
     let timeout = Duration::from_secs(MEASURE_TIMEOUT_SECONDS);
     let mut both = Vec::new();
     for (side, dir) in [("base", export.path()), ("head", top.to_path_buf())] {
+        if let Some(guard) = &guard {
+            guard
+                .verify()
+                .map_err(|reason| fault(reason_text(&reason)))?;
+        }
         let out = export.folder(&format!("inventory-{side}"))?;
         let file = out.join(RESULT_NAME);
         let env: Vec<(&str, &OsStr)> =
@@ -451,9 +472,18 @@ pub fn run_inventory(
             ))
         })?);
     }
+    if let Some(guard) = &guard {
+        guard
+            .verify()
+            .map_err(|reason| fault(reason_text(&reason)))?;
+    }
     let head = both.pop().expect("two sides");
     let base = both.pop().expect("two sides");
     Ok((base, head))
+}
+
+fn reason_text(reason: &str) -> String {
+    format!("cannot be trusted: {}", reason.trim_end_matches('.'))
 }
 
 fn read_file(file: &Path) -> Result<Vec<u8>, String> {
