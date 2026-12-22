@@ -2070,11 +2070,11 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
         for line in crate::ci_tests::doctor_lines(&repo.top) {
             writeln!(out, "{line}")?;
         }
-        if let Some(line) =
+        writeln!(
+            out,
+            "{}",
             crate::verify_release::doctor_line(&repo.top, &crate::verify_release::GitHubReleases)
-        {
-            writeln!(out, "{line}")?;
-        }
+        )?;
     } else {
         writeln!(out, "{OUTSIDE_REPOSITORY_LINE}")?;
     }

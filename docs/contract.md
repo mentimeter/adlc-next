@@ -9241,14 +9241,15 @@ After the `warning`, `note` and second `local` lines, doctor prints a `broad-tes
 workflow file or test job that does not count. None of these lines fails doctor. The checks are in
 [`ci_tests.rs`](../crates/adlc-core/src/ci_tests.rs).
 
-**Verify job.** When `.github/workflows/adlc-verify.yml` is present, doctor prints one `verify-ci` line after the
-`broad-tests` lines. It reads the single `ADLC_NEXT_VERSION` value of the file and lists the releases as `init --verify-ci`
-does (§7.1). A missing file prints no line. The conformance check is
+**Verify job.** Doctor prints one `verify-ci` line after the `broad-tests` lines. When
+`.github/workflows/adlc-verify.yml` is present, it reads the single `ADLC_NEXT_VERSION` value of the file and lists the
+releases as `init --verify-ci` does (§7.1). The conformance check is
 `doctor_names_a_workflow_whose_release_cannot_be_installed` in
 [`verify_release.rs`](../crates/adlc-core/src/verify_release.rs).
 
 | Line | When |
 |---|---|
+| `verify-ci: absent (no CI job checks the certificate of a pull request). … Fix: adlc-next init --verify-ci` | The file is not there. The line also says that a run that is not certified gives a pull request that passes every check, and that with the job the gate mode is `warn` until the base sets `gate.mode` to `enforce`. |
 | `verify-ci: present (…, adlc-next <version>)` | A published release `v<version>` has the Linux archive and `SHA256SUMS`. |
 | `verify-ci: warning: … installs adlc-next <version>, but no published release v<version> has …. Fix: …` | No such release. The job cannot install `adlc-next`. |
 | `verify-ci: note: … installs adlc-next <version>; cannot list the releases …` | The release list failed. |

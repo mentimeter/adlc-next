@@ -102,27 +102,30 @@ pub fn pinned_version(workflow: &str) -> Option<String> {
     (values.next().is_none() && valid_version(&value)).then_some(value)
 }
 
-/// The doctor line for the verify workflow, or none when the file is not there.
-pub fn doctor_line(top: &Path, lister: &dyn ReleaseLister) -> Option<String> {
+/// The doctor line when the verify workflow is not there.
+pub const ABSENT_LINE: &str = "verify-ci: absent (no CI job checks the certificate of a pull request). A run that is not certified gives a pull request that passes every check. With the job, the gate mode is warn until the base sets gate.mode to enforce. Fix: adlc-next init --verify-ci";
+
+/// The doctor line for the verify workflow.
+pub fn doctor_line(top: &Path, lister: &dyn ReleaseLister) -> String {
     let path = crate::init::VERIFY_WORKFLOW_PATH;
     let file = top.join(path);
     if std::fs::symlink_metadata(&file).is_err() {
-        return None;
+        return ABSENT_LINE.into();
     }
     let text = match std::fs::read_to_string(&file) {
         Ok(text) => text,
         Err(e) => {
-            return Some(format!(
+            return format!(
                 "verify-ci: warning: cannot read {path}: {e}. Fix: make it a readable file"
-            ));
+            );
         }
     };
     let Some(version) = pinned_version(&text) else {
-        return Some(format!(
+        return format!(
             "verify-ci: note: {path} has no single ADLC_NEXT_VERSION value, so doctor cannot check its release"
-        ));
+        );
     };
-    Some(match lister.releases(top) {
+    match lister.releases(top) {
         Ok(releases) if can_install(&releases, &version) => {
             format!("verify-ci: present ({path}, adlc-next {version})")
         }
@@ -133,7 +136,7 @@ pub fn doctor_line(top: &Path, lister: &dyn ReleaseLister) -> Option<String> {
         Err(reason) => format!(
             "verify-ci: note: {path} installs adlc-next {version}; cannot list the releases of {RELEASE_REPOSITORY}: {reason}"
         ),
-    })
+    }
 }
 
 /// The releases on GitHub. `GITHUB_API_URL` selects the API, as for the other GitHub reads.
@@ -271,40 +274,50 @@ mod tests {
         let scratch = crate::testutil::temp_dir("verify-release");
         let dir = scratch.to_path_buf();
         let workflow = dir.join(crate::init::VERIFY_WORKFLOW_PATH);
-        assert_eq!(doctor_line(&dir, &Fake(Ok(vec![]))), None);
         std::fs::create_dir_all(workflow.parent().unwrap()).unwrap();
         let pinned = crate::init::verify_workflow("1.0.0");
         type Listed = Result<Vec<Release>, String>;
-        let rows: Vec<(String, Listed, &str)> = vec![
+        // (workflow text, or none for no file; the release list; the start of the line)
+        let rows: Vec<(Option<String>, Listed, &str)> = vec![
             (
-                pinned.clone(),
+                None,
+                Ok(vec![full("1.0.0")]),
+                "verify-ci: absent (no CI job checks the certificate of a pull request). A run that is not certified gives a pull request that passes every check. With the job, the gate mode is warn until the base sets gate.mode to enforce. Fix: adlc-next init --verify-ci",
+            ),
+            (
+                Some(pinned.clone()),
                 Ok(vec![full("2.0.0"), full("1.0.0")]),
                 "verify-ci: present (.github/workflows/adlc-verify.yml, adlc-next 1.0.0)",
             ),
             (
-                pinned.clone(),
+                Some(pinned.clone()),
                 Ok(vec![full("2.0.0"), release("v1.0.0", false, &[SUMS])]),
                 "verify-ci: warning: .github/workflows/adlc-verify.yml installs adlc-next 1.0.0, but no published release v1.0.0 has",
             ),
             (
-                pinned.clone(),
+                Some(pinned.clone()),
                 Err("offline".into()),
                 "verify-ci: note: .github/workflows/adlc-verify.yml installs adlc-next 1.0.0; cannot list",
             ),
             (
-                "name: owned\n".into(),
+                Some("name: owned\n".into()),
                 Ok(vec![]),
                 "verify-ci: note: .github/workflows/adlc-verify.yml has no single ADLC_NEXT_VERSION",
             ),
             (
-                "env:\n  ADLC_NEXT_VERSION: \"1.0.0\"\n".into(),
+                Some("env:\n  ADLC_NEXT_VERSION: \"1.0.0\"\n".into()),
                 Ok(vec![full("1.0.0")]),
                 "verify-ci: present (.github/workflows/adlc-verify.yml, adlc-next 1.0.0)",
             ),
         ];
         for (text, releases, expected) in rows {
-            std::fs::write(&workflow, &text).unwrap();
-            let line = doctor_line(&dir, &Fake(releases)).unwrap();
+            match text {
+                Some(text) => std::fs::write(&workflow, text).unwrap(),
+                None => {
+                    let _ = std::fs::remove_file(&workflow);
+                }
+            }
+            let line = doctor_line(&dir, &Fake(releases));
             assert!(line.starts_with(expected), "{line}");
         }
     }
