@@ -29,6 +29,9 @@ const PARTS: &[&str] = &[
 /// The text under a heading that the run writes only when review ends.
 const LATER: &str = "The run writes this part when review ends.";
 
+/// The text under a findings heading before review ends.
+const FINDINGS: &str = "Review is still running. No findings are in yet.";
+
 /// The steps before which the core opens the early draft: the first review step of the run.
 const BEFORE: &[&str] = &["review", "second-opinion"];
 
@@ -151,8 +154,69 @@ fn interim_body(top: &Path, dir: &Path, run: &str, commit: &str) -> String {
     draft_body(template.as_deref(), spec_text.as_deref(), url.as_deref())
 }
 
+/// What one heading of the early draft holds, from the words of its key.
+#[derive(Clone, Copy, PartialEq)]
+enum Role {
+    Intent,
+    Outcomes,
+    Design,
+    Files,
+    Checks,
+    Unknowns,
+    Findings,
+    Later,
+}
+
+/// The role of a heading key. The first row with a word of the key wins.
+fn role(key: &str) -> Role {
+    const ROWS: &[(&[&str], Role)] = &[
+        (&["finding", "findings", "review"], Role::Findings),
+        (
+            &["unknowns", "unknown", "risks", "risk", "caveats", "gaps"],
+            Role::Unknowns,
+        ),
+        (
+            &[
+                "testing",
+                "tests",
+                "test",
+                "evidence",
+                "verification",
+                "checks",
+            ],
+            Role::Checks,
+        ),
+        (&["solves", "done", "outcomes", "goals"], Role::Outcomes),
+        (
+            &["implementation", "approach", "design", "changes"],
+            Role::Design,
+        ),
+        (&["files", "in it", "contents"], Role::Files),
+        (
+            &[
+                "why",
+                "summary",
+                "overview",
+                "description",
+                "context",
+                "motivation",
+            ],
+            Role::Intent,
+        ),
+    ];
+    let padded = format!(" {key} ");
+    ROWS.iter()
+        .find(|(words, _)| {
+            words
+                .iter()
+                .any(|word| padded.contains(&format!(" {word} ")))
+        })
+        .map_or(Role::Later, |(_, role)| *role)
+}
+
 /// The early draft description from the template's headings, the spec text and the spec's
-/// URL. No model writes it.
+/// URL. No model writes it. Each section holds what the spec already says, so a run that stops
+/// in review still leaves a description that stands on its own.
 pub(crate) fn draft_body(
     template: Option<&[String]>,
     spec: Option<&str>,
@@ -171,24 +235,75 @@ pub(crate) fn draft_body(
         Some(headings) if !headings.is_empty() => headings.to_vec(),
         _ => PARTS.iter().map(|part| (*part).to_owned()).collect(),
     };
+    let roles: Vec<Role> = headings
+        .iter()
+        .map(|heading| role(&super::body::heading_key(heading)))
+        .collect();
+    let files = || {
+        let files: Vec<String> = spec
+            .as_ref()
+            .map(|spec| spec.changed_files())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(_, path)| format!("- `{path}`"))
+            .collect();
+        (!files.is_empty()).then(|| format!("Files the plan changes:\n\n{}", files.join("\n")))
+    };
+    let join = |parts: Vec<Option<String>>| {
+        let parts: Vec<String> = parts.into_iter().flatten().collect();
+        (!parts.is_empty()).then(|| parts.join("\n\n"))
+    };
+    let fill = |role: Role| -> Option<String> {
+        match role {
+            Role::Intent => section(Section::Intent),
+            Role::Outcomes => section(Section::DoneWhen),
+            // Without a heading of its own, the file list goes under the design.
+            Role::Design if !roles.contains(&Role::Files) => {
+                join(vec![section(Section::BehaviorChoices), files()])
+            }
+            Role::Design => section(Section::BehaviorChoices),
+            Role::Files => join(vec![
+                files(),
+                section(Section::BehaviorChoices).filter(|_| !roles.contains(&Role::Design)),
+            ]),
+            Role::Checks => {
+                let checks: Vec<String> = spec
+                    .as_ref()
+                    .map(|spec| spec.checks())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|check| format!("{}. `{}`", check.number, check.command))
+                    .collect();
+                join(vec![
+                    (!checks.is_empty()).then(|| {
+                        format!(
+                            "The checks that prove the outcomes:\n\n{}",
+                            checks.join("\n")
+                        )
+                    }),
+                    section(Section::ChangedTests).map(|text| format!("Changed tests:\n\n{text}")),
+                ])
+            }
+            Role::Unknowns => join(vec![
+                section(Section::KnownGaps).map(|text| format!("Known gaps:\n\n{text}")),
+                section(Section::OutOfScope).map(|text| format!("Out of scope:\n\n{text}")),
+            ])
+            .or_else(|| {
+                spec.is_some()
+                    .then(|| "The spec records no known gaps.".to_owned())
+            }),
+            Role::Findings => Some(FINDINGS.to_owned()),
+            Role::Later => None,
+        }
+    };
     let mut body = format!("> [!WARNING]\n> {BANNER_TEXT}\n");
     for (index, heading) in headings.iter().enumerate() {
-        let key = super::body::heading_key(heading);
-        let mut part = match key.as_str() {
-            "why" => section(Section::Intent),
-            "what it solves" => section(Section::DoneWhen),
-            "what changes" => section(Section::BehaviorChoices),
-            _ => None,
-        };
+        let mut part = fill(roles[index]);
         // The first part leads with the intent when no heading of its own takes it, and
         // links the spec as the guide asks.
         if index == 0 {
-            if part.is_none()
-                && !headings
-                    .iter()
-                    .any(|h| super::body::heading_key(h) == "why")
-            {
-                part = section(Section::Intent);
+            if roles[0] != Role::Intent && !roles.contains(&Role::Intent) {
+                part = join(vec![section(Section::Intent), part]);
             }
             let text = part.unwrap_or_else(|| LATER.to_owned());
             part = Some(match spec_url {
@@ -571,6 +686,63 @@ mod tests {
             let dir = crate::state::run_dir(&repo.common_dir, &st.run);
             assert!(super::super::opened_draft(&dir).is_none(), "{name}");
             assert!(caveat(&dir).is_some(), "{name}");
+        }
+    }
+
+    #[test]
+    fn every_section_of_the_early_draft_holds_what_the_spec_says() {
+        let spec = "# Keep drafts\n\n## Intent\n\nOffline saves keep the draft.\n\n## Done when\n\n1. A lost network keeps the text.\n\n## Behavior choices\n\n- The draft lives in local storage.\n\n## Out of scope\n\n- Sync across devices.\n\n## Known gaps\n\n- Old browsers lose the draft.\n\n---\n\n## Appendix\n\n### Changes\n\n- `src/draft.rs`: keep the text.\n\n### Checks\n\nCheck 1: `cargo test draft`\n";
+        let template: Vec<String> = [
+            "🧩 Summary",
+            "✅ What it solves",
+            "📚 What's in it",
+            "🛠️ Implementation",
+            "🤖 Findings",
+            "🧪 Testing",
+            "❓ Unknowns",
+        ]
+        .map(String::from)
+        .to_vec();
+        // Each row: a heading, and text that its section holds.
+        let rows: &[(&str, &str)] = &[
+            ("🧩 Summary", "Offline saves keep the draft."),
+            ("🧩 Summary", "- See [spec](https://example.test/spec)."),
+            ("✅ What it solves", "1. A lost network keeps the text."),
+            ("📚 What's in it", "- `src/draft.rs`"),
+            ("🛠️ Implementation", "- The draft lives in local storage."),
+            ("🤖 Findings", FINDINGS),
+            ("🧪 Testing", "1. `cargo test draft`"),
+            ("❓ Unknowns", "- Old browsers lose the draft."),
+            ("❓ Unknowns", "- Sync across devices."),
+            ("Why", "Offline saves keep the draft."),
+            ("What changes", "- `src/draft.rs`"),
+            ("What changes", "- The draft lives in local storage."),
+            ("Evidence", "1. `cargo test draft`"),
+            ("Unknowns", "- Old browsers lose the draft."),
+        ];
+        let templated = draft_body(
+            Some(&template),
+            Some(spec),
+            Some("https://example.test/spec"),
+        );
+        let default = draft_body(None, Some(spec), Some("https://example.test/spec"));
+        for body in [&templated, &default] {
+            assert!(!body.contains(LATER), "{body}");
+        }
+        let part = |body: &str, heading: &str| -> String {
+            let start = body
+                .find(&format!("## {heading}\n"))
+                .unwrap_or_else(|| panic!("{heading}: {body}"));
+            let rest = &body[start + 3..];
+            rest[..rest.find("\n## ").unwrap_or(rest.len())].to_owned()
+        };
+        for (heading, text) in rows {
+            let body = if template.iter().any(|h| h == heading) {
+                &templated
+            } else {
+                &default
+            };
+            assert!(part(body, heading).contains(text), "{heading}: {body}");
         }
     }
 
