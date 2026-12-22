@@ -74,8 +74,26 @@ pub(crate) fn caveat(dir: &Path) -> Option<String> {
 }
 
 /// Whether the core wants an early draft at `step`, the step that is open after a `done`.
-pub(crate) fn wanted_at(step: &str, eval: bool, hold: bool) -> bool {
-    !eval && !hold && BEFORE.contains(&step)
+/// `off` is true when the repository set `pullRequest.earlyDraft` to `false`.
+pub(crate) fn wanted_at(step: &str, eval: bool, hold: bool, off: bool) -> bool {
+    !eval && !hold && !off && BEFORE.contains(&step)
+}
+
+/// Whether the repository turned the early draft off with `pullRequest.earlyDraft` in the
+/// config of the run base. A config that cannot be read turns it off: the core never opens a
+/// pull request against a setting that it cannot read.
+fn turned_off(top: &Path, dir: &Path) -> bool {
+    let state: Value = std::fs::read(dir.join("state.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or(Value::Null);
+    match super::run_base_config(top, dir, &state) {
+        Ok(None) => false,
+        Ok(Some(config)) => {
+            adlc_paths::config::pull_request_early_draft(&config).map_or(true, |on| !on)
+        }
+        Err(_) => true,
+    }
 }
 
 /// The interim title: the plan title, when it matches the repository's title pattern and holds
@@ -273,12 +291,20 @@ fn save(dir: &Path, record: &Record) {
 /// After a `done` that left `step` open: open the early draft once per run, when the run wants
 /// one. The reply's `earlyDraft` says what happened. It never changes the step's result.
 pub(crate) fn after_done(repo: &Repo, st: &RunState, step: &str, hold: bool, reply: &mut Value) {
-    after_done_with(repo, st, step, hold, reply, |dir| {
-        (
-            title(&repo.top, dir, &st.run),
-            GitHubPullRequests::for_early_draft(&repo.top),
-        )
-    });
+    after_done_with(
+        repo,
+        st,
+        step,
+        hold,
+        reply,
+        |dir| turned_off(&repo.top, dir),
+        |dir| {
+            (
+                title(&repo.top, dir, &st.run),
+                GitHubPullRequests::for_early_draft(&repo.top),
+            )
+        },
+    );
 }
 
 type Inputs = (Result<String, String>, Result<GitHubPullRequests, Refusal>);
@@ -289,14 +315,19 @@ fn after_done_with(
     step: &str,
     hold: bool,
     reply: &mut Value,
+    off: impl FnOnce(&Path) -> bool,
     inputs: impl FnOnce(&Path) -> Inputs,
 ) {
-    if !wanted_at(step, st.eval, hold) || st.branch.is_none() {
+    if !wanted_at(step, st.eval, hold, false) || st.branch.is_none() {
         return;
     }
     let dir = crate::state::run_dir(&repo.common_dir, &st.run);
     // One try per run. A pull request that team review or the owner read found is the draft.
     if stored(&dir).is_some() || super::artifacts::open_pull(&dir).is_some() {
+        return;
+    }
+    // The repository's choice leaves no record: the pull request is not a failed draft.
+    if off(&dir) {
         return;
     }
     if !crate::publication::has_origin(repo).unwrap_or(false) {
@@ -334,22 +365,31 @@ mod tests {
 
     #[test]
     fn the_core_wants_an_early_draft_only_before_the_first_review_step() {
-        let rows: &[(&str, &str, bool, bool, bool)] = &[
-            ("review", "review", false, false, true),
+        let rows: &[(&str, &str, bool, bool, bool, bool)] = &[
+            ("review", "review", false, false, false, true),
             (
                 "second opinion without review",
                 "second-opinion",
                 false,
                 false,
+                false,
                 true,
             ),
-            ("mutation", "mutation", false, false, false),
-            ("pull-request", "pull-request", false, false, false),
-            ("eval run", "review", true, false, false),
-            ("held pull request", "review", false, true, false),
+            ("mutation", "mutation", false, false, false, false),
+            ("pull-request", "pull-request", false, false, false, false),
+            ("eval run", "review", true, false, false, false),
+            ("held pull request", "review", false, true, false, false),
+            (
+                "repository turned it off",
+                "review",
+                false,
+                false,
+                true,
+                false,
+            ),
         ];
-        for (name, step, eval, hold, want) in rows {
-            assert_eq!(wanted_at(step, *eval, *hold), *want, "{name}");
+        for (name, step, eval, hold, off, want) in rows {
+            assert_eq!(wanted_at(step, *eval, *hold, *off), *want, "{name}");
         }
     }
 
@@ -422,14 +462,35 @@ mod tests {
         server.respond_path(&format!("POST {pulls}"), 201, pull(9));
         let call = |step: &str, hold: bool| {
             let mut reply = json!({"ok": true});
-            after_done_with(&repo, &st, step, hold, &mut reply, |_| {
-                (Ok("feat(core): early".into()), Ok(host(&server)))
-            });
+            after_done_with(
+                &repo,
+                &st,
+                step,
+                hold,
+                &mut reply,
+                |_| false,
+                |_| (Ok("feat(core): early".into()), Ok(host(&server))),
+            );
             reply
         };
         // No draft while mutation is open, or while the owner holds the pull request.
         assert!(call("mutation", false).get("earlyDraft").is_none());
         assert!(call("review", true).get("earlyDraft").is_none());
+        // A repository that turned the draft off gets none, and the run keeps no record of it.
+        let mut off = json!({"ok": true});
+        after_done_with(
+            &repo,
+            &st,
+            "review",
+            false,
+            &mut off,
+            |_| true,
+            |_| (Ok("feat(core): early".into()), Ok(host(&server))),
+        );
+        assert!(off.get("earlyDraft").is_none(), "{off}");
+        assert!(server.requests.lock().unwrap().is_empty());
+        let folder = crate::state::run_dir(&repo.common_dir, &st.run);
+        assert!(stored(&folder).is_none());
         let reply = call("review", false);
         assert_eq!(reply["earlyDraft"]["ok"], true, "{reply}");
         assert_eq!(reply["earlyDraft"]["number"], 9, "{reply}");
@@ -482,20 +543,28 @@ mod tests {
             let (_scratch, repo, st) = run_repo("early-draft-skip");
             let server = super::super::host_fixture::Server::new();
             let mut reply = json!({"ok": true});
-            after_done_with(&repo, &st, "review", false, &mut reply, |_| {
-                (
-                    if *title_ok {
-                        Ok("feat: x".into())
-                    } else {
-                        Err("no match.".into())
-                    },
-                    if *host_ok {
-                        Ok(host(&server))
-                    } else {
-                        Err(Refusal::new("plan-review-host", "No token.", "Log in."))
-                    },
-                )
-            });
+            after_done_with(
+                &repo,
+                &st,
+                "review",
+                false,
+                &mut reply,
+                |_| false,
+                |_| {
+                    (
+                        if *title_ok {
+                            Ok("feat: x".into())
+                        } else {
+                            Err("no match.".into())
+                        },
+                        if *host_ok {
+                            Ok(host(&server))
+                        } else {
+                            Err(Refusal::new("plan-review-host", "No token.", "Log in."))
+                        },
+                    )
+                },
+            );
             assert_eq!(reply["ok"], true, "{name}: {reply}");
             assert_eq!(reply["earlyDraft"]["ok"], false, "{name}: {reply}");
             assert!(server.requests.lock().unwrap().is_empty(), "{name}");

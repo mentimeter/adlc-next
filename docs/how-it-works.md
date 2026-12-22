@@ -172,7 +172,8 @@ up. The [contract](contract.md#wide-change) gives the full counting rules.
 Before the first review step, the core pushes the branch and opens the pull request as a draft, so CI and reviewers
 see the change while review runs. A failure there never stops the run. Before `pull-request`, the core closes the run
 itself: it signs the final record and pushes the branch. Then `pull-request` writes the description on that draft and
-marks it ready, unless the owner's `pullRequest.draft` keeps it a draft. See
+marks it ready, unless the owner's `pullRequest.draft` keeps it a draft. A repository can turn the early draft off
+with `pullRequest.earlyDraft`. Then `pull-request` opens the pull request ready. See
 [the early draft](contract.md#pull-request-the-early-draft).
 
 The pull request also stays a draft while the run leaves a decision for the owner: a design change, or an Appendix
@@ -366,14 +367,25 @@ A **pack** is a folder of data. It holds no program code. It names the commands 
   [TypeScript](../packs/typescript).
 - A **rule pack** adds review rules, for example [accessibility](../crates/adlc-review/rule-packs/accessibility.md).
 - An **opt-in** rule pack is off until the repository turns it on. The
-  [storybook](contract.md#storybook-pack) pack checks that each changed component has a story, and runs the
-  repository's story build and story tests at `static-checks`.
-  The [visual-check](contract.md#visual-check-pack) pack compares screenshots of the base and the change. A stable
+  [visual-check](contract.md#visual-check-pack) pack compares screenshots of the base and the change. A stable
   difference is a finding for the reviewer and the owner; a flaky one is a warning. A capture that fails asks the
   owner.
+- The [storybook practice](contract.md#the-storybook-practice) is an example of an external pack. It checks that each
+  changed component has a story, and runs the repository's story build and story tests at `static-checks`.
 - An **external rule pack** is a rule pack in a folder of the repository. The core reads it from the run's base
   commit, checks it as a whole and names its digest in the certificate. It only adds rules and prose. See
   [the contract](contract.md#external-rule-packs).
+- A **practice** is a part of an external rule pack that names the changes which need extra proof, by path, by changed
+  line, by another signal or by a judge's answer. The core raises one signal for it, `repository/<pack>/<practice>`, and
+  shows its cause in `why`. See [the contract](contract.md#practice-signals).
+  A practice with a `measure` section also adds the step `measure`. The core runs the repository's measurement command
+  on the run base and on the change, compares the counts with the pack's thresholds and signs the result. A failed or
+  unfinished measurement asks the owner. See [the contract](contract.md#the-measure-step).
+  A target entry with `judge` lets a cheap model leave out changed files that clearly need no measurement. Doubt keeps
+  the file, and the pull request description lists each dropped file with its reason.
+  The pull request gate reads the practices of the base pack too. It computes the verdict again from the stored result
+  files. With `measure.gate` set to `require`, it fails a pull request that no passing measurement covers. With
+  `advisory`, the default, it only says so. See [the contract](contract.md#practices-at-the-gate).
 
 ## Settings
 

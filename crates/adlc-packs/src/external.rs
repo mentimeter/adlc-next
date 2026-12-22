@@ -13,6 +13,20 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The schema of `pack.json`.
 pub const SCHEMA: &str = "adlc.external-pack/1";
+/// The schema of a `pack.json` that may declare practices.
+pub const SCHEMA_2: &str = "adlc.external-pack/2";
+/// The most practices of one pack.
+pub const MAX_PRACTICES: usize = 16;
+/// The most entries in a list of a practice's `when`.
+pub const MAX_WHEN_ENTRIES: usize = 32;
+/// The most bytes of the prose under a `when.judge` heading.
+pub const MAX_JUDGE_BYTES: usize = 2048;
+/// The most bytes of prose under a `review.guide` heading.
+pub const MAX_REVIEW_GUIDE_BYTES: usize = 4096;
+/// The most characters of `review.focus`.
+pub const MAX_FOCUS_CHARS: usize = 40;
+/// The most characters of a `changedLines` pattern, as for `pullRequest.titlePattern`.
+pub const MAX_PATTERN_CHARS: usize = 200;
 /// The pack file in the pack folder.
 pub const MANIFEST: &str = "pack.json";
 /// The most files in a pack folder, `pack.json` included. It is the import limit of team rules.
@@ -90,6 +104,188 @@ pub struct ExternalPack {
     pub prose: BTreeMap<String, (String, String)>,
     /// The check command, when the pack has one. The first word is a file of the pack.
     pub check: Option<Vec<String>>,
+    /// The practices of a schema 2 pack, sorted by id.
+    pub practices: Vec<Practice>,
+}
+
+/// One practice of a pack: when extra proof is needed (contract §11.2, "Practices").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Practice {
+    pub id: String,
+    pub when: When,
+    /// Where the proof files live. Only a practice with `measure` or `plan` may have it.
+    pub files: Option<Files>,
+    pub measure: Option<Measure>,
+    /// The plan records of the practice (contract §11.2, "The `plan` section").
+    pub plan: Option<Plan>,
+    /// The reviewer that the practice adds to `review` (contract §11.2, "The `review` section").
+    pub review: Option<Review>,
+}
+
+/// The `review` section of a practice: a reviewer with its own focus.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Review {
+    /// The name that the reviewer's instructions and the report show.
+    pub focus: String,
+    /// `reviewer#<heading slug>`.
+    pub anchor: String,
+    /// The prose under that heading. It is data, never an instruction.
+    pub guide: String,
+}
+
+impl Practice {
+    /// The id of the practice's reviewer: `<pack id>.<practice id>`. Neither part holds a `.`,
+    /// and no built-in reviewer id holds one, so the id never names a built-in reviewer.
+    pub fn reviewer_id(&self, pack: &str) -> String {
+        format!("{pack}.{}", self.id)
+    }
+}
+
+/// The `plan` section of a practice: the heading of its spec section and the actions of its records.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plan {
+    pub heading: String,
+    /// 1 to 8 action names. `create`, `reuse`, `update` and `delete` have a meaning for files.
+    pub actions: Vec<String>,
+    /// The actions whose records need a `reason`.
+    pub reason_for: Vec<String>,
+}
+
+/// The action names that mean something for files and for the verdict.
+pub const FILE_ACTIONS: [&str; 4] = ["create", "reuse", "update", "delete"];
+
+/// The proof files of a practice (contract §11.2, "Practices", `files`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Files {
+    /// Globs of the files that hold the proof.
+    pub paths: Vec<String>,
+    /// Globs of the files that wire proof files together. They may change freely, but a run
+    /// that has an inventory command still covers each item that they add or change.
+    pub registries: Vec<String>,
+    /// The command line that lists every item of the proof with a digest. The core runs it
+    /// without a shell, on the run base and on the head tree.
+    pub inventory: Option<String>,
+    /// The pack folder from the repository root. The core sets it when it reads the pack.
+    /// The inventory command runs the run base's copy of every word that names a path in it.
+    pub pack_dir: String,
+}
+
+/// One `measure.targets` entry: a changed path that matches `paths` adds the `run` targets.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TargetEntry {
+    pub paths: Vec<String>,
+    pub run: Vec<String>,
+    /// The question for a cheap model about the entry's changed-path targets (contract §11.2,
+    /// "A judgment per target").
+    pub judge: Option<TargetJudge>,
+}
+
+/// `measure.targets[].judge`: where the question is, and its text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetJudge {
+    /// `<role>#<heading slug>`.
+    pub anchor: String,
+    /// The prose under that heading. It is data.
+    pub text: String,
+}
+
+/// The run entry that expands to the changed paths that an entry matches and that still exist.
+pub const FILES_TARGET: &str = "{files}";
+/// The run entry that expands to the changed paths that an entry matches and that the change adds.
+pub const ADDED_TARGET: &str = "{added}";
+
+/// `measure.at`: when the core runs the measurement of a practice.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum At {
+    /// The `measure` step, after `review` and `second-opinion`.
+    #[default]
+    AfterReview,
+    /// Inside `static-checks`, after the pack checks, and again at the end.
+    StaticChecks,
+}
+
+/// `measure.mode`: what a failed or unfinished measurement does.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Mode {
+    /// A `fail` refuses or asks the owner, as the contract says.
+    #[default]
+    Enforce,
+    /// The step runs, stores and signs as usual, and the report shows the verdict. A `fail` and
+    /// an `inconclusive` verdict never refuse and never ask the owner.
+    Report,
+}
+
+/// The measurement of a practice (contract §11.2, "Practices", `measure`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Measure {
+    /// The command line. The core runs it without a shell.
+    pub command: String,
+    pub at: At,
+    pub mode: Mode,
+    pub rules: adlc_evidence::measure::Rules,
+    pub targets: Vec<TargetEntry>,
+    pub timeout_seconds: u64,
+    /// The pull request artifact and description section for the report, when the pack names one.
+    pub report: Option<Report>,
+    /// What the pull request gate does when the practice applies and no passing measurement
+    /// covers the certified commit.
+    pub gate: Gate,
+    /// The pack folder from the repository root. The core sets it when it reads the pack.
+    /// The command runs the run base's copy of every word that names a path in it.
+    pub pack_dir: String,
+}
+
+/// `measure.gate`: how the pull request gate treats a practice with no covering measurement.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Gate {
+    /// The gate's comment says so. The gate does not fail.
+    #[default]
+    Advisory,
+    /// The gate fails, in `enforce` mode, with the missing statement named.
+    Require,
+}
+
+/// `measure.report`: where the core publishes the measurement report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Report {
+    /// The artifact name.
+    pub artifact: String,
+    /// The heading of the description section that holds the report when publishing fails.
+    pub heading: String,
+}
+
+/// The artifact names that the core uses itself. A report never takes one of them.
+pub const RESERVED_ARTIFACTS: &[&str] = &["adlc-run-report", "adlc-visual-diff", "adlc-code-tour"];
+
+/// The time limit of one measurement command run, when the pack names none.
+pub const MEASURE_TIMEOUT_SECONDS: u64 = 600;
+/// The range of `measure.timeoutSeconds`.
+pub const MEASURE_TIMEOUT_RANGE: std::ops::RangeInclusive<u64> = 60..=3600;
+/// The most `measure.targets` entries, and the most `run` targets in one entry.
+pub const MAX_MEASURE_ENTRIES: usize = 32;
+
+/// The rules that raise a practice's signal.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct When {
+    /// Globs. A changed or planned path that matches raises the signal.
+    pub paths: Vec<String>,
+    /// Globs. A path that matches is never a match of `paths`.
+    pub exclude: Vec<String>,
+    /// Regular expressions. A changed line of the diff that matches raises the signal.
+    pub changed_lines: Vec<String>,
+    /// Ids of built-in signals. When the run has one, the practice's signal is raised too.
+    pub signals: Vec<String>,
+    /// `<role>#<heading slug>`: the heading of the pack prose that holds the judge's question.
+    pub judge: Option<String>,
+    /// The prose under that heading: the repository's criterion for the judge. It is data.
+    pub judge_text: Option<String>,
+}
+
+impl Practice {
+    /// The id of the signal that the practice raises: `repository/<pack id>/<practice id>`.
+    pub fn signal_id(&self, pack: &str) -> String {
+        format!("repository/{pack}/{}", self.id)
+    }
 }
 
 /// The state of a configured external pack in a run.
@@ -149,10 +345,7 @@ impl External {
 }
 
 fn id_valid(id: &str) -> bool {
-    let mut chars = id.chars();
-    (1..=32).contains(&id.len())
-        && chars.next().is_some_and(|c| c.is_ascii_lowercase())
-        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    adlc_evidence::run_data::id_part_valid(id)
 }
 
 /// Whether `path` is a plain relative path that stays inside its root: no leading `/` or
@@ -300,6 +493,43 @@ pub fn heading_text(text: &str, wanted: &str) -> Option<String> {
         .map(|heading| heading.trim().to_owned())
 }
 
+/// The text under the first Markdown heading in `text` whose slug is `wanted`, up to the next
+/// heading of the same or a higher level. `None` when there is no such heading.
+pub fn heading_section(text: &str, wanted: &str) -> Option<String> {
+    let mut fence: Option<&str> = None;
+    let mut level: Option<usize> = None;
+    let mut body: Vec<&str> = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if let Some(marker) = fence {
+            if trimmed.starts_with(marker) {
+                fence = None;
+            }
+        } else if let Some(marker) = ["```", "~~~"].into_iter().find(|m| trimmed.starts_with(m)) {
+            fence = Some(marker);
+        } else {
+            let hashes = trimmed.chars().take_while(|c| *c == '#').count();
+            if (1..=6).contains(&hashes) && trimmed[hashes..].starts_with(' ') {
+                let title = trimmed[hashes..].trim_end_matches('#').trim();
+                match level {
+                    Some(open) if hashes <= open => break,
+                    Some(_) => {}
+                    None => {
+                        if slug(title) == wanted {
+                            level = Some(hashes);
+                        }
+                        continue;
+                    }
+                }
+            }
+        }
+        if level.is_some() {
+            body.push(line);
+        }
+    }
+    level.map(|_| body.join("\n").trim().to_owned())
+}
+
 /// The headings of Markdown text, outside fenced code blocks, without their `#` marks.
 fn headings(text: &str) -> Vec<String> {
     let mut headings = Vec::new();
@@ -372,6 +602,679 @@ fn version_valid(version: &str) -> bool {
         })
 }
 
+/// The refusal for a key that a later version of the pack schema reads.
+fn later(id: &str, key: &str) -> String {
+    format!(
+        "Practice `{id}` has the key `{key}`, which this version of adlc-next cannot read. Remove it, or update adlc-next."
+    )
+}
+
+fn parse_files(id: &str, value: &Value) -> Result<Files, String> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| format!("Practice `{id}` files must be an object."))?;
+    only_keys(
+        object,
+        &["paths", "registries", "inventory"],
+        &format!("practices[{id}].files."),
+    )?;
+    let what = |key: &str| format!("Practice `{id}` files.{key}");
+    let paths = glob_list(object.get("paths"), &what("paths"))?;
+    let registries = glob_list(object.get("registries"), &what("registries"))?;
+    if paths.is_empty() && registries.is_empty() {
+        return Err(format!(
+            "Practice `{id}` files needs paths or registries. Add one, or remove files."
+        ));
+    }
+    let inventory = object
+        .get("inventory")
+        .map(|value| command_line(id, "files.inventory", Some(value)))
+        .transpose()?;
+    Ok(Files {
+        paths,
+        registries,
+        inventory,
+        pack_dir: String::new(),
+    })
+}
+
+/// A `measure.command` list as one command line that `command::run` reads word by word.
+fn command_line(id: &str, key: &str, value: Option<&Value>) -> Result<String, String> {
+    let fault = || {
+        format!(
+            "Practice `{id}` {key} must be a list of 1 to 16 words. Each word is 1 to 200 characters on one line, without `'`."
+        )
+    };
+    let list = value
+        .and_then(Value::as_array)
+        .filter(|list| !list.is_empty() && list.len() <= 16)
+        .ok_or_else(fault)?;
+    let mut line = Vec::new();
+    for item in list {
+        let word = item.as_str().ok_or_else(fault)?;
+        if word.is_empty()
+            || word.chars().count() > 200
+            || word.chars().any(|c| c.is_control() || c == '\'')
+        {
+            return Err(fault());
+        }
+        line.push(if word.contains(' ') {
+            format!("'{word}'")
+        } else {
+            word.to_owned()
+        });
+    }
+    Ok(line.join(" "))
+}
+
+fn parse_measure(
+    id: &str,
+    value: &Value,
+    prose: &BTreeMap<String, (String, String)>,
+) -> Result<Measure, String> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| format!("Practice `{id}` measure must be an object."))?;
+    if object.contains_key("plan") {
+        return Err(later(id, "measure.plan"));
+    }
+    only_keys(
+        object,
+        &[
+            "at",
+            "mode",
+            "command",
+            "base",
+            "targets",
+            "groupBy",
+            "thresholds",
+            "trials",
+            "timeoutSeconds",
+            "report",
+            "gate",
+        ],
+        &format!("practices[{id}].measure."),
+    )?;
+    let at = match object.get("at").map(Value::as_str) {
+        None | Some(Some("after-review")) => At::AfterReview,
+        Some(Some("static-checks")) => At::StaticChecks,
+        Some(_) => {
+            return Err(format!(
+                "Practice `{id}` measure.at must be `after-review` or `static-checks`."
+            ));
+        }
+    };
+    let mode = match object.get("mode").map(Value::as_str) {
+        None | Some(Some("enforce")) => Mode::Enforce,
+        Some(Some("report")) => Mode::Report,
+        Some(_) => {
+            return Err(format!(
+                "Practice `{id}` measure.mode must be `enforce` or `report`."
+            ));
+        }
+    };
+    let command = command_line(id, "measure.command", object.get("command"))?;
+    let rules = adlc_evidence::measure::Rules::parse(value)
+        .map_err(|error| format!("Practice `{id}` measure: {error}"))?;
+    let mut targets = Vec::new();
+    if let Some(value) = object.get("targets") {
+        let list = value
+            .as_array()
+            .filter(|list| !list.is_empty() && list.len() <= MAX_MEASURE_ENTRIES)
+            .ok_or_else(|| {
+                format!("Practice `{id}` measure.targets must be a list of 1 to {MAX_MEASURE_ENTRIES} entries.")
+            })?;
+        for entry in list {
+            let entry = entry.as_object().ok_or_else(|| {
+                format!("Practice `{id}` measure.targets entries must be objects.")
+            })?;
+            only_keys(
+                entry,
+                &["paths", "run", "judge"],
+                &format!("practices[{id}].measure.targets[]."),
+            )?;
+            let paths = glob_list(
+                entry.get("paths"),
+                &format!("Practice `{id}` measure.targets paths"),
+            )?;
+            if paths.is_empty() {
+                return Err(format!(
+                    "Practice `{id}` measure.targets entries need `paths`."
+                ));
+            }
+            let run: Vec<String> = entry
+                .get("run")
+                .and_then(Value::as_array)
+                .filter(|list| !list.is_empty() && list.len() <= MAX_MEASURE_ENTRIES)
+                .and_then(|list| {
+                    list.iter()
+                        .map(|item| {
+                            item.as_str()
+                                .filter(|text| {
+                                    *text == FILES_TARGET
+                                        || *text == ADDED_TARGET
+                                        || !text.is_empty()
+                                            && text.chars().count() <= 200
+                                            && !text.chars().any(|c| c.is_control() || c == '{' || c == '}')
+                                })
+                                .map(str::to_owned)
+                        })
+                        .collect()
+                })
+                .ok_or_else(|| {
+                    format!(
+                        "Practice `{id}` measure.targets `run` must be a list of 1 to {MAX_MEASURE_ENTRIES} targets, each 1 to 200 characters on one line, without braces. The exceptions are the whole words `{{files}}` and `{{added}}`."
+                    )
+                })?;
+            let judge = match entry.get("judge") {
+                None => None,
+                Some(value) => {
+                    if !run
+                        .iter()
+                        .any(|item| item == FILES_TARGET || item == ADDED_TARGET)
+                    {
+                        return Err(format!(
+                            "Practice `{id}` measure.targets[].judge needs `{FILES_TARGET}` or `{ADDED_TARGET}` in `run`: only a changed path can be judged."
+                        ));
+                    }
+                    let anchor = value.as_str().unwrap_or_default();
+                    let section = anchor.split_once('#').and_then(|(role, heading)| {
+                        prose
+                            .get(role)
+                            .and_then(|(_, text)| heading_section(text, heading))
+                    });
+                    let Some(section) = section.filter(|text| !text.is_empty()) else {
+                        return Err(format!(
+                            "Practice `{id}` measure.targets[].judge must be `<role>#<heading>` and name a heading of that role's prose, with text under it."
+                        ));
+                    };
+                    if section.len() > MAX_JUDGE_BYTES {
+                        return Err(format!(
+                            "The prose under `{anchor}` holds {} bytes, more than the limit of {MAX_JUDGE_BYTES} bytes for a judge criterion. Shorten it.",
+                            section.len()
+                        ));
+                    }
+                    Some(TargetJudge {
+                        anchor: anchor.to_owned(),
+                        text: section,
+                    })
+                }
+            };
+            targets.push(TargetEntry { paths, run, judge });
+        }
+    }
+    let timeout_seconds = match object.get("timeoutSeconds") {
+        None => MEASURE_TIMEOUT_SECONDS,
+        Some(value) => value
+            .as_u64()
+            .filter(|seconds| MEASURE_TIMEOUT_RANGE.contains(seconds))
+            .ok_or_else(|| {
+                format!(
+                    "Practice `{id}` measure.timeoutSeconds must be a whole number from {} to {}.",
+                    MEASURE_TIMEOUT_RANGE.start(),
+                    MEASURE_TIMEOUT_RANGE.end()
+                )
+            })?,
+    };
+    let report = object
+        .get("report")
+        .map(|value| parse_report(id, value))
+        .transpose()?;
+    let gate = match object.get("gate").map(Value::as_str) {
+        None => Gate::Advisory,
+        Some(Some("advisory")) => Gate::Advisory,
+        Some(Some("require")) => Gate::Require,
+        Some(_) => {
+            return Err(format!(
+                "Practice `{id}` measure.gate must be `advisory` or `require`."
+            ));
+        }
+    };
+    if mode == Mode::Report && gate == Gate::Require {
+        return Err(format!(
+            "Practice `{id}` measure.mode `report` cannot have measure.gate `require`: a report-only measurement never fails the gate. Use `advisory`, or set mode to `enforce`."
+        ));
+    }
+    Ok(Measure {
+        at,
+        mode,
+        command,
+        rules,
+        targets,
+        timeout_seconds,
+        report,
+        gate,
+        pack_dir: String::new(),
+    })
+}
+
+/// The names of the spec's own sections, in any letter case, that a practice heading cannot take.
+fn builtin_heading(heading: &str) -> bool {
+    adlc_ticket::spec::Section::ALL
+        .iter()
+        .any(|section| section.name().eq_ignore_ascii_case(heading))
+        || heading.eq_ignore_ascii_case("Behavior")
+}
+
+fn action_valid(name: &str) -> bool {
+    let mut chars = name.chars();
+    (1..=24).contains(&name.len())
+        && chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+fn parse_plan(id: &str, value: &Value) -> Result<Plan, String> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| format!("Practice `{id}` plan must be an object."))?;
+    only_keys(
+        object,
+        &["heading", "actions", "reasonFor"],
+        &format!("practices[{id}].plan."),
+    )?;
+    let heading = object
+        .get("heading")
+        .and_then(Value::as_str)
+        .filter(|text| {
+            (1..=80).contains(&text.chars().count())
+                && text.trim() == *text
+                && !text.starts_with('#')
+                && !text
+                    .chars()
+                    .any(|c| adlc_ticket::spec::hidden_character(c) || c == '\n' || c == '\t')
+                && !text.to_ascii_lowercase().starts_with("adlc")
+                && !builtin_heading(text)
+        })
+        .ok_or_else(|| {
+            format!(
+                "Practice `{id}` plan.heading must be 1 to 80 characters on one line, with no space at either end and no hidden character. It must not start with `#` or `ADLC`, and it must not be the name of a section of a spec."
+            )
+        })?;
+    let names = |key: &str, max: usize| -> Result<Option<Vec<String>>, String> {
+        let Some(value) = object.get(key) else {
+            return Ok(None);
+        };
+        let list = value
+            .as_array()
+            .filter(|list| list.len() <= max)
+            .ok_or_else(|| {
+                format!("Practice `{id}` plan.{key} must be a list of at most {max} action names.")
+            })?;
+        let mut out: Vec<String> = Vec::new();
+        for item in list {
+            let name = item.as_str().filter(|name| action_valid(name)).ok_or_else(|| {
+                format!(
+                    "Practice `{id}` plan.{key} holds an action name that is not 1 to 24 characters of a-z, 0-9 and -, starting with a letter."
+                )
+            })?;
+            if out.iter().any(|done| done == name) {
+                return Err(format!(
+                    "Practice `{id}` plan.{key} names `{name}` more than once."
+                ));
+            }
+            out.push(name.to_owned());
+        }
+        Ok(Some(out))
+    };
+    let actions = names("actions", 8)?
+        .filter(|list| !list.is_empty())
+        .ok_or_else(|| format!("Practice `{id}` plan.actions must list 1 to 8 action names."))?;
+    let reason_for = match names("reasonFor", 8)? {
+        Some(list) => {
+            if let Some(name) = list.iter().find(|name| !actions.contains(name)) {
+                return Err(format!(
+                    "Practice `{id}` plan.reasonFor names `{name}`, which is not in plan.actions."
+                ));
+            }
+            list
+        }
+        None if actions.iter().any(|name| name == "delete") => vec!["delete".to_owned()],
+        None => Vec::new(),
+    };
+    Ok(Plan {
+        heading: heading.to_owned(),
+        actions,
+        reason_for,
+    })
+}
+
+fn parse_report(id: &str, value: &Value) -> Result<Report, String> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| format!("Practice `{id}` measure.report must be an object."))?;
+    only_keys(
+        object,
+        &["artifact", "heading"],
+        &format!("practices[{id}].measure.report."),
+    )?;
+    let artifact = object
+        .get("artifact")
+        .and_then(Value::as_str)
+        .filter(|name| {
+            (1..=60).contains(&name.len())
+                && name.starts_with(|c: char| c.is_ascii_lowercase())
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        })
+        .ok_or_else(|| {
+            format!(
+                "Practice `{id}` measure.report.artifact must be 1 to 60 characters: lowercase letters, digits and `-`, starting with a letter."
+            )
+        })?;
+    if RESERVED_ARTIFACTS.contains(&artifact) {
+        return Err(format!(
+            "Practice `{id}` measure.report.artifact `{artifact}` is a name that the core uses for its own page. Choose another name."
+        ));
+    }
+    let heading = object
+        .get("heading")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| {
+            (1..=80).contains(&text.chars().count())
+                && !text.starts_with('#')
+                && !text.chars().any(char::is_control)
+                && !text.to_ascii_lowercase().starts_with("adlc")
+        })
+        .ok_or_else(|| {
+            format!(
+                "Practice `{id}` measure.report.heading must be 1 to 80 characters on one line. It must not start with `#` or `ADLC`."
+            )
+        })?;
+    Ok(Report {
+        artifact: artifact.to_owned(),
+        heading: heading.to_owned(),
+    })
+}
+
+fn glob_list(value: Option<&Value>, what: &str) -> Result<Vec<String>, String> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    let list = value
+        .as_array()
+        .filter(|list| !list.is_empty() && list.len() <= MAX_WHEN_ENTRIES)
+        .ok_or_else(|| format!("{what} must be a list of 1 to {MAX_WHEN_ENTRIES} globs."))?;
+    let mut out = Vec::new();
+    for item in list {
+        let pattern = item.as_str().unwrap_or_default();
+        let plain = pattern.replace("**", "x").replace('*', "x");
+        if pattern.contains(['{', '}']) {
+            return Err(format!(
+                "{what} glob `{pattern}` uses braces, which the path matcher does not expand. List each glob on its own."
+            ));
+        }
+        if !path_valid(&plain) {
+            return Err(format!(
+                "{what} glob `{pattern}` must be relative to the repository root, without `.` or `..` parts."
+            ));
+        }
+        out.push(pattern.to_owned());
+    }
+    Ok(out)
+}
+
+fn parse_review(
+    id: &str,
+    value: &Value,
+    prose: &BTreeMap<String, (String, String)>,
+) -> Result<Review, String> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| format!("Practice `{id}` review must be an object."))?;
+    only_keys(
+        object,
+        &["focus", "guide"],
+        &format!("practices[{id}].review."),
+    )?;
+    let focus = object
+        .get("focus")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if focus.trim() != focus
+        || focus.is_empty()
+        || focus.chars().count() > MAX_FOCUS_CHARS
+        || focus
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '`' | '|'))
+    {
+        return Err(format!(
+            "Practice `{id}` review.focus must be 1 to {MAX_FOCUS_CHARS} characters on one line, with no space at either end, no backtick and no `|`."
+        ));
+    }
+    let anchor = object
+        .get("guide")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let section = anchor
+        .strip_prefix("reviewer#")
+        .and_then(|heading| {
+            prose
+                .get("reviewer")
+                .and_then(|(_, text)| heading_section(text, heading))
+        })
+        .filter(|text| !text.is_empty());
+    let Some(guide) = section else {
+        return Err(format!(
+            "Practice `{id}` review.guide must be `reviewer#<heading>` and name a heading of the `reviewer` prose, with text under it."
+        ));
+    };
+    if guide.len() > MAX_REVIEW_GUIDE_BYTES {
+        return Err(format!(
+            "The prose under `{anchor}` holds {} bytes, more than the limit of {MAX_REVIEW_GUIDE_BYTES} bytes for a reviewer guide. Shorten it.",
+            guide.len()
+        ));
+    }
+    Ok(Review {
+        focus: focus.to_owned(),
+        anchor: anchor.to_owned(),
+        guide,
+    })
+}
+
+fn parse_practices(
+    list: &Value,
+    prose: &BTreeMap<String, (String, String)>,
+) -> Result<Vec<Practice>, String> {
+    let entries = list
+        .as_array()
+        .filter(|list| !list.is_empty() && list.len() <= MAX_PRACTICES)
+        .ok_or_else(|| {
+            format!("{MANIFEST} practices must be a list of 1 to {MAX_PRACTICES} practices.")
+        })?;
+    let mut practices: Vec<Practice> = Vec::new();
+    for entry in entries {
+        let fields = entry
+            .as_object()
+            .ok_or_else(|| format!("Each {MANIFEST} practice must be an object."))?;
+        let id = fields.get("id").and_then(Value::as_str).unwrap_or_default();
+        if !id_valid(id) {
+            return Err(format!(
+                "Practice id `{id}` must be 1 to 32 characters of a-z, 0-9 and -, and start with a letter."
+            ));
+        }
+        if practices.iter().any(|done| done.id == id) {
+            return Err(format!("Practice `{id}` is in {MANIFEST} more than once."));
+        }
+        only_keys(
+            fields,
+            &["id", "when", "files", "measure", "plan", "review"],
+            &format!("practices[{id}]."),
+        )?;
+        let files = fields
+            .get("files")
+            .map(|value| parse_files(id, value))
+            .transpose()?;
+        let measure = fields
+            .get("measure")
+            .map(|value| parse_measure(id, value, prose))
+            .transpose()?;
+        let plan = fields
+            .get("plan")
+            .map(|value| parse_plan(id, value))
+            .transpose()?;
+        let review = fields
+            .get("review")
+            .map(|value| parse_review(id, value, prose))
+            .transpose()?;
+        if let Some(report) = measure.as_ref().and_then(|measure| measure.report.as_ref())
+            && let Some(other) = practices.iter().find(|done| {
+                done.measure
+                    .as_ref()
+                    .and_then(|measure| measure.report.as_ref())
+                    .is_some_and(|done| done.artifact == report.artifact)
+            })
+        {
+            return Err(format!(
+                "Practice `{id}` has the report artifact `{}`, which practice `{}` already uses. Choose another artifact name.",
+                report.artifact, other.id
+            ));
+        }
+        if files.is_some() && measure.is_none() && plan.is_none() {
+            return Err(format!(
+                "Practice `{id}` has `files` and neither `measure` nor `plan`. Add one of them, or remove files."
+            ));
+        }
+        if files
+            .as_ref()
+            .is_some_and(|files| files.inventory.is_some())
+            && plan.is_none()
+        {
+            return Err(format!(
+                "Practice `{id}` has `files.inventory` and no `plan`. The inventory is compared with the plan's records. Add `plan`, or remove the inventory."
+            ));
+        }
+        let when = fields
+            .get("when")
+            .and_then(Value::as_object)
+            .ok_or_else(|| format!("Practice `{id}` needs a `when` object."))?;
+        only_keys(
+            when,
+            &["paths", "exclude", "changedLines", "signals", "judge"],
+            &format!("practices[{id}].when."),
+        )?;
+        let what = |key: &str| format!("Practice `{id}` when.{key}");
+        let paths = glob_list(when.get("paths"), &what("paths"))?;
+        let exclude = glob_list(when.get("exclude"), &what("exclude"))?;
+        let mut changed_lines = Vec::new();
+        if let Some(value) = when.get("changedLines") {
+            let list = value
+                .as_array()
+                .filter(|list| !list.is_empty() && list.len() <= MAX_WHEN_ENTRIES)
+                .ok_or_else(|| {
+                    format!(
+                        "{} must be a list of 1 to {MAX_WHEN_ENTRIES} regular expressions.",
+                        what("changedLines")
+                    )
+                })?;
+            for item in list {
+                let pattern = item.as_str().unwrap_or_default();
+                let one_line = !pattern.trim().is_empty()
+                    && pattern.chars().count() <= MAX_PATTERN_CHARS
+                    && !pattern
+                        .chars()
+                        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'));
+                if !one_line {
+                    return Err(format!(
+                        "{} pattern must be 1 to {MAX_PATTERN_CHARS} characters on one line.",
+                        what("changedLines")
+                    ));
+                }
+                regex::Regex::new(pattern).map_err(|_| {
+                    format!(
+                        "{} pattern `{pattern}` is not a valid regular expression.",
+                        what("changedLines")
+                    )
+                })?;
+                changed_lines.push(pattern.to_owned());
+            }
+        }
+        let mut signals = Vec::new();
+        if let Some(value) = when.get("signals") {
+            let list = value
+                .as_array()
+                .filter(|list| !list.is_empty() && list.len() <= MAX_WHEN_ENTRIES)
+                .ok_or_else(|| format!("{} must be a list of signal ids.", what("signals")))?;
+            for item in list {
+                let signal = item.as_str().unwrap_or_default();
+                if adlc_signals::SignalId::parse(signal).is_none() {
+                    return Err(format!(
+                        "{} names `{signal}`, which is not a signal id of this version.",
+                        what("signals")
+                    ));
+                }
+                signals.push(signal.to_owned());
+            }
+        }
+        let (judge, judge_text) = match when.get("judge") {
+            None => (None, None),
+            Some(value) => {
+                let anchor = value.as_str().unwrap_or_default();
+                let section = anchor.split_once('#').and_then(|(role, heading)| {
+                    prose
+                        .get(role)
+                        .and_then(|(_, text)| heading_section(text, heading))
+                });
+                let Some(section) = section.filter(|text| !text.is_empty()) else {
+                    return Err(format!(
+                        "{} must be `<role>#<heading>` and name a heading of that role's prose, with text under it.",
+                        what("judge")
+                    ));
+                };
+                if section.len() > MAX_JUDGE_BYTES {
+                    return Err(format!(
+                        "The prose under `{anchor}` holds {} bytes, more than the limit of {MAX_JUDGE_BYTES} bytes for a judge criterion. Shorten it.",
+                        section.len()
+                    ));
+                }
+                (Some(anchor.to_owned()), Some(section))
+            }
+        };
+        if paths.is_empty() && changed_lines.is_empty() && signals.is_empty() && judge.is_none() {
+            return Err(format!(
+                "Practice `{id}` when needs at least one of paths, changedLines, signals and judge."
+            ));
+        }
+        if !exclude.is_empty() && paths.is_empty() {
+            return Err(format!(
+                "Practice `{id}` when.exclude needs when.paths. Add paths, or remove exclude."
+            ));
+        }
+        practices.push(Practice {
+            id: id.to_owned(),
+            when: When {
+                paths,
+                exclude,
+                changed_lines,
+                signals,
+                judge,
+                judge_text,
+            },
+            files,
+            measure,
+            plan,
+            review,
+        });
+    }
+    for (at, practice) in practices.iter().enumerate() {
+        let Some(plan) = &practice.plan else { continue };
+        if let Some(first) = practices[..at].iter().find(|other| {
+            other
+                .plan
+                .as_ref()
+                .is_some_and(|p| p.heading.eq_ignore_ascii_case(&plan.heading))
+        }) {
+            return Err(format!(
+                "Practice `{}` has the plan heading `{}`, which practice `{}` already uses. Choose another heading.",
+                practice.id, plan.heading, first.id
+            ));
+        }
+    }
+    practices.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(practices)
+}
+
 /// Check the files of a pack folder as a whole. `files` maps paths relative to the pack
 /// folder to bytes. The error is the reason that refuses the pack, in one sentence.
 pub fn validate(
@@ -404,13 +1307,28 @@ pub fn validate(
     let object = value
         .as_object()
         .ok_or_else(|| format!("{MANIFEST} must hold a JSON object."))?;
+    let schema_2 = object.get("schema").and_then(Value::as_str) == Some(SCHEMA_2);
     only_keys(
         object,
-        &["schema", "id", "version", "rules", "prose", "check"],
+        if schema_2 {
+            &[
+                "schema",
+                "id",
+                "version",
+                "rules",
+                "prose",
+                "check",
+                "practices",
+            ]
+        } else {
+            &["schema", "id", "version", "rules", "prose", "check"]
+        },
         "",
     )?;
-    if object.get("schema").and_then(Value::as_str) != Some(SCHEMA) {
-        return Err(format!("{MANIFEST} must set schema to `{SCHEMA}`."));
+    if !schema_2 && object.get("schema").and_then(Value::as_str) != Some(SCHEMA) {
+        return Err(format!(
+            "{MANIFEST} must set schema to `{SCHEMA}` or `{SCHEMA_2}`."
+        ));
     }
     let id = object.get("id").and_then(Value::as_str).unwrap_or_default();
     if id != config.id {
@@ -503,11 +1421,33 @@ pub fn validate(
         }
     };
 
-    let entries = object
-        .get("rules")
-        .and_then(Value::as_array)
-        .filter(|rules| !rules.is_empty())
-        .ok_or_else(|| format!("{MANIFEST} needs a nonempty `rules` list."))?;
+    let practices = match object.get("practices") {
+        None if schema_2 && !object.contains_key("rules") => {
+            return Err(format!(
+                "{MANIFEST} needs a nonempty `rules` list or a nonempty `practices` list."
+            ));
+        }
+        None => Vec::new(),
+        Some(list) => {
+            let mut practices = parse_practices(list, &prose)?;
+            for practice in &mut practices {
+                if let Some(files) = &mut practice.files {
+                    files.pack_dir = config.path.clone();
+                }
+                if let Some(measure) = &mut practice.measure {
+                    measure.pack_dir = config.path.clone();
+                }
+            }
+            practices
+        }
+    };
+    let entries: &[Value] = match object.get("rules") {
+        None if schema_2 => &[],
+        rules => rules
+            .and_then(Value::as_array)
+            .filter(|rules| !rules.is_empty())
+            .ok_or_else(|| format!("{MANIFEST} needs a nonempty `rules` list."))?,
+    };
     let mut rules: Vec<Rule> = Vec::new();
     for entry in entries {
         let fields = entry
@@ -589,6 +1529,7 @@ pub fn validate(
         rules,
         prose,
         check,
+        practices,
     })
 }
 

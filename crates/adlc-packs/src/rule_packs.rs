@@ -3,7 +3,7 @@
 //! The core reads the choice from the config of the run base, so a change cannot switch off
 //! the checks that judge it. A config without `packs` gets the recommended set. An opt-in pack,
 //! such as `storybook` or `visual-check`, is never in the recommended set.
-use crate::{PackError, manifest, storybook, visual_check};
+use crate::{PackError, manifest, visual_check};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{borrow::Cow, collections::BTreeSet, path::Path, sync::OnceLock};
@@ -67,8 +67,6 @@ pub struct Choice {
     pub off: Vec<RuleOff>,
     /// External packs of `packs.external`, sorted by id (§11.2, "External rule packs").
     pub external: Vec<crate::external::External>,
-    /// The `packs.storybook` settings, when `storybook` is active.
-    pub storybook: Option<storybook::Settings>,
     /// The `packs.visual-check` settings, when `visual-check` is active.
     pub visual_check: Option<visual_check::Settings>,
 }
@@ -91,7 +89,6 @@ fn asset_error(message: String) -> PackError {
 ///
 /// - `accessibility`: the accessibility review prose.
 /// - `<language>-lint`: the lint rule data of each built-in language pack.
-/// - `storybook`: the opt-in story checks.
 /// - `visual-check`: the opt-in screenshot comparison.
 pub fn builtin() -> Result<&'static [RulePack], PackError> {
     static PACKS: OnceLock<Result<Vec<RulePack>, PackError>> = OnceLock::new();
@@ -127,12 +124,6 @@ pub fn builtin() -> Result<&'static [RulePack], PackError> {
                     });
                 }
             }
-            packs.push(RulePack {
-                id: storybook::ID.into(),
-                digest: digest(storybook::DATA),
-                rules: storybook::defaults()?.rules.clone(),
-                opt_in: true,
-            });
             packs.push(RulePack {
                 id: visual_check::ID.into(),
                 digest: digest(visual_check::DATA),
@@ -186,7 +177,34 @@ fn config_error(message: impl Into<String>, next: impl Into<String>) -> PackErro
     PackError::new(format!(".adlc/config.json: {}", message.into()), next)
 }
 
-const SHAPE: &str = "Set packs to {\"use\": [built-in pack ids], \"off\": [{\"rule\": \"<pack>/<rule-id>\", \"reason\": \"<why>\"}], \"storybook\": {settings when storybook is in use}, \"visual-check\": {settings when visual-check is in use}}, or remove packs to use the recommended set, then repeat the request.";
+const SHAPE: &str = "Set packs to {\"use\": [built-in pack ids], \"off\": [{\"rule\": \"<pack>/<rule-id>\", \"reason\": \"<why>\"}], \"visual-check\": {settings when visual-check is in use}}, or remove packs to use the recommended set, then repeat the request.";
+
+/// The id of the built-in pack that is now a practice of an external pack.
+const REMOVED_PACK: &str = "storybook";
+
+/// Whether the config names the removed built-in `storybook` pack in `packs.use` or sets
+/// `packs.storybook`. `init` and `doctor` use it to find a config that needs the move.
+pub fn names_removed_storybook(config: Option<&str>) -> bool {
+    let Some(packs) = config
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .and_then(|value| value.get("packs").cloned())
+    else {
+        return false;
+    };
+    packs.get(REMOVED_PACK).is_some()
+        || packs["use"]
+            .as_array()
+            .is_some_and(|ids| ids.iter().any(|id| id == REMOVED_PACK))
+}
+
+/// The refusal for a config that names the removed built-in `storybook` pack (contract §11.2,
+/// "The storybook practice"). `doctor` shows the same text.
+pub fn storybook_moved() -> PackError {
+    config_error(
+        "`storybook` is not a built-in rule pack any more. Its checks are now the `storybook` practice of an external pack that the repository holds, and `packs.storybook` is gone.",
+        "Run `adlc-next init --apply-proposals`. It writes the pack to `.adlc-packs/storybook`, moves `packs.storybook` into that pack's `settings.json` and into `packs.visual-check`, lists the pack in `packs.external` and removes `storybook` from `packs.use`. Review the changed files and commit them to the base branch without adlc-next, because a run cannot start while the base config names `storybook`. See \"The storybook practice\" in the contract.",
+    )
+}
 
 /// Read and check the `packs` key of config bytes, with every rule of §11.2.
 ///
@@ -202,7 +220,6 @@ pub fn parse(config: Option<&str>) -> Result<Choice, PackError> {
             .collect(),
         off: vec![],
         external: vec![],
-        storybook: None,
         visual_check: None,
     };
     let Some(text) = config else {
@@ -219,9 +236,18 @@ pub fn parse(config: Option<&str>) -> Result<Choice, PackError> {
     let packs = packs
         .as_object()
         .ok_or_else(|| config_error("packs must be an object.", SHAPE))?;
-    if let Some(key) = packs.keys().find(|key| {
-        !["use", "off", "external", storybook::ID, visual_check::ID].contains(&key.as_str())
-    }) {
+    if packs.contains_key(REMOVED_PACK)
+        || packs
+            .get("use")
+            .and_then(Value::as_array)
+            .is_some_and(|ids| ids.iter().any(|id| id == REMOVED_PACK))
+    {
+        return Err(storybook_moved());
+    }
+    if let Some(key) = packs
+        .keys()
+        .find(|key| !["use", "off", "external", visual_check::ID].contains(&key.as_str()))
+    {
         return Err(config_error(format!("Unknown key `packs.{key}`."), SHAPE));
     }
     let known = builtin
@@ -257,31 +283,6 @@ pub fn parse(config: Option<&str>) -> Result<Choice, PackError> {
         .filter(|pack| ids.contains(pack.id.as_str()))
         .cloned()
         .collect();
-    let settings = match (packs.get(storybook::ID), ids.contains(storybook::ID)) {
-        (None, false) => None,
-        (Some(_), false) => {
-            return Err(config_error(
-                "packs.storybook is set, but packs.use does not name `storybook`.",
-                "Add `storybook` to packs.use to turn the pack on, or remove packs.storybook, then repeat the request.",
-            ));
-        }
-        (None, true) => {
-            return Err(config_error(
-                "packs.use names `storybook`, but packs.storybook is not set.",
-                "Set packs.storybook.build to the command that builds your stories, such as `npm run build-storybook`, then repeat the request.",
-            ));
-        }
-        (Some(value), true) => Some(storybook::parse(value)?),
-    };
-    if let Some(settings) = &settings {
-        // The pack digest also covers the repository's commands and globs.
-        let mut bytes = storybook::DATA.to_vec();
-        bytes.push(0);
-        bytes.extend(settings.to_json().to_string().as_bytes());
-        for pack in active.iter_mut().filter(|pack| pack.id == storybook::ID) {
-            pack.digest = digest(&bytes);
-        }
-    }
     let visual = match (packs.get(visual_check::ID), ids.contains(visual_check::ID)) {
         (None, false) => None,
         (Some(_), false) => {
@@ -296,7 +297,7 @@ pub fn parse(config: Option<&str>) -> Result<Choice, PackError> {
                 "Set packs.visual-check to its capture settings, or to {} to record that no capture is set, then repeat the request.",
             ));
         }
-        (Some(value), true) => Some(visual_check::parse(value, settings.is_some())?),
+        (Some(value), true) => Some(visual_check::parse(value)?),
     };
     if let Some(visual) = &visual {
         // The pack digest also covers the repository's capture commands and tolerance.
@@ -406,7 +407,6 @@ pub fn parse(config: Option<&str>) -> Result<Choice, PackError> {
         packs: active,
         off,
         external,
-        storybook: settings,
         visual_check: visual,
     })
 }
@@ -414,14 +414,14 @@ pub fn parse(config: Option<&str>) -> Result<Choice, PackError> {
 /// Read the `packs` choice of config bytes for a run.
 ///
 /// A pack left out of `packs.use` does not run, and a rule in `packs.off` does not run. The
-/// rules of the opt-in `storybook` and `visual-check` packs are checks, not lint data. This
+/// rules of the opt-in `visual-check` pack are checks, not lint data. This
 /// version cannot turn one of them off, so it refuses that, and a run never claims fewer checks
 /// than it ran.
 pub fn choice(config: Option<&str>) -> Result<Choice, PackError> {
     let choice = parse(config)?;
     if let Some(entry) = choice.off.iter().find(|entry| {
         let pack = entry.rule.split_once('/').map_or("", |(pack, _)| pack);
-        pack == storybook::ID || pack == visual_check::ID
+        pack == visual_check::ID
     }) {
         let pack = entry.rule.split_once('/').map_or("", |(pack, _)| pack);
         return Err(config_error(
@@ -496,6 +496,16 @@ pub fn policy(file: &str, text: &str) -> Result<Policy, PackError> {
         let id = id
             .as_str()
             .ok_or_else(|| policy_error(file, "packs.lock must be a list of pack ids."))?;
+        if id == REMOVED_PACK {
+            return Err(PackError::new(
+                format!(
+                    "{file}: packs.lock names `{REMOVED_PACK}`, which is not a built-in rule pack any more."
+                ),
+                format!(
+                    "Remove `{REMOVED_PACK}` from packs.lock in the organisation policy {file}, then repeat the request. The `storybook` practice is an external pack of each repository."
+                ),
+            ));
+        }
         if !builtin.iter().any(|pack| pack.id == id) {
             let known = builtin
                 .iter()
@@ -819,12 +829,8 @@ mod tests {
         let packs = builtin().unwrap();
         let ids: Vec<_> = packs.iter().map(|pack| pack.id.clone()).collect();
         // The accessibility prose, one `<language>-lint` pack per language pack with lint data,
-        // and the opt-in storybook and visual-check packs.
-        let mut expected = vec![
-            "accessibility".to_owned(),
-            "storybook".to_owned(),
-            "visual-check".to_owned(),
-        ];
+        // and the opt-in visual-check pack.
+        let mut expected = vec!["accessibility".to_owned(), "visual-check".to_owned()];
         for pack in manifest::builtin().unwrap() {
             if pack.static_checks.iter().any(|check| check.lint.is_some()) {
                 expected.push(format!("{}-lint", pack.id));
@@ -841,13 +847,15 @@ mod tests {
                 pack.id == "accessibility",
                 "{pack:?}"
             );
-            assert_eq!(
-                pack.opt_in,
-                pack.id == "storybook" || pack.id == "visual-check",
-                "{pack:?}"
-            );
+            assert_eq!(pack.opt_in, pack.id == "visual-check", "{pack:?}");
         }
         assert!(!recommended().unwrap().contains(&"storybook".to_owned()));
+        assert!(
+            storybook_moved()
+                .message
+                .contains("not a built-in rule pack"),
+            "the removed pack has a migration notice"
+        );
         assert!(!recommended().unwrap().contains(&"visual-check".to_owned()));
     }
 }

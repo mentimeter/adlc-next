@@ -1212,6 +1212,12 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             );
         }
         "review-eval" => return crate::review_eval::run(&rest).map_err(Usage),
+        "measure" => {
+            if explicit_session || run_id.is_some() {
+                return Err(usage(crate::measure_verb::USAGE));
+            }
+            return crate::measure_verb::run(&rest).map_err(Usage);
+        }
         "start" => {
             let mut text = rest.as_slice();
             let text = loop {

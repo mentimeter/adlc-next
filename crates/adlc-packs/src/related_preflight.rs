@@ -453,6 +453,7 @@ mod tests {
             frozen_base: None,
             built_tree: None,
             retroactive: None,
+            verification: Vec::new(),
         };
         let first = build(&ctx).unwrap();
         assert_eq!(first["tree"], tree);
