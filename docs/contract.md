@@ -16464,6 +16464,10 @@ and gives the relay instruction. The parent uses the option's `leaderCall`, or `
 `leaderAnswerTemplate` when supplied, to request the core's confirmation in its own chat. After the owner decides,
 the parent sends the child `continue`. The parent does not adopt the run or call `next` for it.
 
+The run's own planner or builder does not relay. Its reply keeps the instruction to return to the main agent and
+omits prompt and page fields. The main agent takes the run back with `next` and gets the prompt (§7.2, "Running
+planners and builders").
+
 A refusal that carries text for the owner also carries an `ask` block with options and their calls. When a refusal
 occurs while an owner question or handover is open, it gives one line for the owner and repeats that open question's
 `ask` block without saying "Ask the owner". If an answer's `text` and `reply` both name options but name different

@@ -1516,6 +1516,54 @@ fn questions_come_as_the_core_page_when_the_adapter_has_one() {
     assert!(reply.get("questionPage").is_none(), "{reply}");
 }
 
+/// A planner subagent's session has no question tool. Its `done` that leads to an owner
+/// question or the plan approval still hands back, and the main agent's `next` shows the form.
+#[test]
+fn a_planner_subagent_hands_back_an_owner_wait_with_no_question_tool() {
+    for (name, questions, prompt) in [
+        ("owner question", two_formats(), "questionPrompt"),
+        ("plan approval", json!([]), "approvalPrompt"),
+    ] {
+        let mut model = Model::asking_first(&format!("planner-hand-back-{}", prompt.len()));
+        let started = model.one(Call::send_with(
+            "start",
+            json!({"request":"Export rows", "capabilities":{"questions":true,"approvalPrompt":true}}),
+        ));
+        let run = started["run"].as_str().unwrap().to_owned();
+        attend(&model, "default");
+        adlc_core::state::record_parent(&model.repo.join(".git"), "planner", "s-1").unwrap();
+        valid_files(&mut model, &run);
+        write(&mut model, &run, "questions.json", &questions.to_string());
+        let planner_done = |model: &mut Model| {
+            model.one(Call::send_with(
+                "done",
+                json!({"session":"planner","capabilities":{"questions":false}}),
+            ))
+        };
+        let mut reply = planner_done(&mut model);
+        if reply["waitingFor"] == "agent" {
+            // With no questions, the planner passes `questions` before plan approval.
+            reply = planner_done(&mut model);
+        }
+        assert_eq!(reply["waitingFor"], "owner", "{name}: {reply}");
+        let instruction = reply["instruction"].as_str().unwrap();
+        assert!(
+            instruction.starts_with("Return to the main agent now"),
+            "{name}: {reply}"
+        );
+        assert!(!instruction.contains("parent agent"), "{name}: {reply}");
+        let packet = model.one(Call::send("next"));
+        assert!(packet[prompt].is_object(), "{name}: {packet}");
+        assert!(
+            !packet["instruction"]
+                .as_str()
+                .unwrap()
+                .contains("parent agent"),
+            "{name}: {packet}"
+        );
+    }
+}
+
 #[test]
 fn a_free_text_question_gets_an_input_field_on_the_page() {
     let (mut model, _) = page_model(

@@ -503,11 +503,20 @@ pub(crate) fn relay_for_request(reply: &mut Value, request: &Value) {
     }
 }
 
-/// A session with no prompt or waiting page returns the decision to its parent.
+/// A session with no prompt or waiting page returns the decision to its parent. The run's own
+/// planner or builder subagent hands back instead: the main agent takes the run back with `next`
+/// and asks the owner itself (contract §7.2, "Packet field: `ask`").
 fn relay(reply: &mut Value) {
     if !reply.get("ask").is_some_and(Value::is_object) {
         return;
     }
+    let hand_back = crate::build_steps::HAND_BACK;
+    let hands_back = [&reply["instruction"], &reply["refusal"]["next"]]
+        .iter()
+        .any(|text| {
+            text.as_str()
+                .is_some_and(|text| text.starts_with(hand_back))
+        });
     if let Some(object) = reply.as_object_mut() {
         for field in [
             "questionPrompt",
@@ -520,6 +529,9 @@ fn relay(reply: &mut Value) {
         ] {
             object.remove(field);
         }
+    }
+    if hands_back {
+        return;
     }
     if reply["ok"] == false {
         reply["refusal"]["next"] =
