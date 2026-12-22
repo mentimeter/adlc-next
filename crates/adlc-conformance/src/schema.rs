@@ -460,6 +460,8 @@ pub const SPECS: &[Spec] = &[
             opt("text", Ty::Str),
             // The text of the practice's section in the spec, when the case compares it.
             opt("specSection", Ty::Str),
+            // A spec whose planned file paths are checked against the records.
+            opt("spec", Ty::Str),
             req("expect", Ty::Obj),
         ],
         check: |v| {
@@ -4353,11 +4355,14 @@ pub const SPECS: &[Spec] = &[
                     &[
                         req("id", Ty::NonEmptyStr),
                         req("action", Ty::NonEmptyStr),
-                        req("target", Ty::NonEmptyStr),
+                        opt("target", Ty::NonEmptyStr),
                         opt("path", Ty::NonEmptyStr),
                     ],
                     "record",
                 )?;
+                if record.get("target").is_none() && record.get("path").is_none() {
+                    return Err("record needs a target or a path".into());
+                }
             }
             for change in v["changed"].as_array().unwrap() {
                 let text = change.as_str().unwrap();
@@ -4401,6 +4406,38 @@ pub const SPECS: &[Spec] = &[
                         }
                     }
                 }
+            }
+            Ok(())
+        },
+    },
+    Spec {
+        file: "packs/practice-records.jsonl",
+        id_prefix: "practice-records.",
+        fields: &[req("practiceRecords", Ty::Obj), req("expect", Ty::Obj)],
+        check: |v| {
+            let expect = &v["expect"];
+            check_fields(
+                expect,
+                &[
+                    opt("error", Ty::NonEmptyStr),
+                    opt("section", Ty::Str),
+                    opt("added", Ty::StrList),
+                    opt("extra", Ty::StrList),
+                ],
+                "expect",
+            )?;
+            if expect.get("error").is_some() {
+                if ["section", "added", "extra"]
+                    .iter()
+                    .any(|key| expect.get(key).is_some())
+                {
+                    return Err("expect error or section and targets, not both".into());
+                }
+            } else if ["section", "added", "extra"]
+                .iter()
+                .any(|key| expect.get(key).is_none())
+            {
+                return Err("expect needs section, added and extra, or an error".into());
             }
             Ok(())
         },
@@ -4461,7 +4498,7 @@ pub const SPECS: &[Spec] = &[
         fields: &[
             // The `measure` object of the base pack's practice. Only its rule keys are read.
             req("rules", Ty::Obj),
-            // The `measure.targets` entries: `{paths, run}`.
+            // The `measure.targets` entries: `{paths, exclude, run}`.
             opt("entries", Ty::List),
             // The paths that differ between the record's base and head.
             opt("changed", Ty::StrList),

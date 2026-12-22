@@ -197,30 +197,22 @@ fn matches_any(patterns: &[String], path: &str) -> bool {
 }
 
 /// The targets that one entry gives for the change: its `run` list, with `{files}` and `{added}`
-/// expanded. Empty when no changed path matches the entry.
+/// expanded. Empty when no changed path matches the entry. A path that an `exclude` glob matches
+/// matches no entry.
 fn entry_targets(entry: &TargetEntry, changed: &Changes) -> BTreeSet<String> {
     let mut targets = BTreeSet::new();
-    if !changed
-        .paths
-        .iter()
-        .any(|path| matches_any(&entry.paths, path))
-    {
+    if !changed.paths.iter().any(|path| entry.matches(path)) {
         return targets;
     }
     for run in &entry.run {
         if run == FILES_TARGET {
-            targets.extend(
-                changed
-                    .alive()
-                    .filter(|path| matches_any(&entry.paths, path))
-                    .cloned(),
-            );
+            targets.extend(changed.alive().filter(|path| entry.matches(path)).cloned());
         } else if run == ADDED_TARGET {
             targets.extend(
                 changed
                     .added
                     .iter()
-                    .filter(|path| matches_any(&entry.paths, path))
+                    .filter(|path| entry.matches(path))
                     .cloned(),
             );
         } else {

@@ -170,14 +170,24 @@ pub struct Files {
     pub pack_dir: String,
 }
 
-/// One `measure.targets` entry: a changed path that matches `paths` adds the `run` targets.
+/// One `measure.targets` entry: a changed path that matches `paths` and no `exclude` glob adds
+/// the `run` targets.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TargetEntry {
     pub paths: Vec<String>,
+    /// Globs of paths that raise none of the entry's targets, such as generated snapshots.
+    pub exclude: Vec<String>,
     pub run: Vec<String>,
     /// The question for a cheap model about the entry's changed-path targets (contract §11.2,
     /// "A judgment per target").
     pub judge: Option<TargetJudge>,
+}
+
+impl TargetEntry {
+    /// Whether `path` raises the entry's targets: it matches `paths` and no `exclude` glob.
+    pub fn matches(&self, path: &str) -> bool {
+        glob::any_match(&self.paths, path) && !glob::any_match(&self.exclude, path)
+    }
 }
 
 /// `measure.targets[].judge`: where the question is, and its text.
@@ -730,7 +740,7 @@ fn parse_measure(
             })?;
             only_keys(
                 entry,
-                &["paths", "run", "judge"],
+                &["paths", "exclude", "run", "judge"],
                 &format!("practices[{id}].measure.targets[]."),
             )?;
             let paths = glob_list(
@@ -742,6 +752,10 @@ fn parse_measure(
                     "Practice `{id}` measure.targets entries need `paths`."
                 ));
             }
+            let exclude = glob_list(
+                entry.get("exclude"),
+                &format!("Practice `{id}` measure.targets exclude"),
+            )?;
             let run: Vec<String> = entry
                 .get("run")
                 .and_then(Value::as_array)
@@ -800,7 +814,12 @@ fn parse_measure(
                     })
                 }
             };
-            targets.push(TargetEntry { paths, run, judge });
+            targets.push(TargetEntry {
+                paths,
+                exclude,
+                run,
+                judge,
+            });
         }
     }
     let timeout_seconds = match object.get("timeoutSeconds") {

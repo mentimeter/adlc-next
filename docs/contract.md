@@ -1021,8 +1021,8 @@ both line forms below and the allowed `Test:` paths. This includes briefs for qu
 
 A practice of an external pack can have a `plan` section (§11.2, "The `plan` section"). A run that has the practice's
 signal then needs a plan approval, one section of the spec for the practice, and one list of **records** that the
-planner writes. A record is one planned item of the practice: it creates, reuses, updates or deletes one target. A
-**target** is a name that the repository's measurement command understands. The core treats it as an opaque string.
+planner writes. A record is one planned item of the practice: it can name a target or a file. A **target** is a name
+that the repository's measurement command understands. The core treats it as an opaque string.
 
 **The records file.** The planner writes `.adlc/changes/<folder>/practices.json` next to `spec.md`:
 
@@ -1034,7 +1034,10 @@ planner writes. A record is one planned item of the practice: it creates, reuses
       { "id": "E1", "outcome": 2, "action": "create", "target": "scenario:missing-presentation",
         "path": "evals/agent/scenarios/core/chat/missing-presentation.ts",
         "expect": "Says that the presentation cannot be found. Invents no content." },
-      { "id": "E2", "outcome": 1, "action": "reuse", "target": "batch:core" }
+      { "id": "E2", "outcome": 1, "action": "reuse", "target": "batch:core" },
+      { "id": "E3", "outcome": 2, "action": "create",
+        "path": "evals/agent/scenarios/core/chat/missing-presentation.test.ts",
+        "expect": "Checks the scenario helper." }
     ] }] }
 ```
 
@@ -1055,7 +1058,7 @@ A record has these fields:
 | `id` | Required. 1 to 16 characters of `A-Z`, `a-z`, `0-9` and `-`. Unique in the practice. |
 | `outcome` | Required. A JSON integer from 1 up to the number of outcomes of `## Done when`. The core writes it in decimal. |
 | `action` | Required. One of the practice's `plan.actions`. |
-| `target` | Required. 1 to 512 characters, with no space, no control character, no backtick and no `|`. Unique in the practice. So a target can name every valid inventory item (§11.2, "Proof files and the inventory"). A measurement target has at most 128 characters (§11.2, "Measurement results and verdict"), so a longer target of a `create`, `update` or `reuse` record makes the measurement of its practice `inconclusive`. |
+| `target` | Required unless the action is `create`, `update` or `delete` and the record has a `path`. A `reuse` record always needs a target. When present, it is 1 to 512 characters, with no space, no control character, no backtick and no `|`. Each present target is unique in the practice. So a target can name every valid inventory item (§11.2, "Proof files and the inventory"). A measurement target has at most 128 characters (§11.2, "Measurement results and verdict"), so a longer target of a `create`, `update` or `reuse` record makes the measurement of its practice `inconclusive`. |
 | `path` | Required for `create`, `update` and `delete` when the practice has `files`. It is a path from the repository root, 1 to 200 characters with `/` separators, no `..` part, and the character rules of `target`. It matches a glob of `files.paths`. It is not allowed for another action, or when the practice has no `files`. |
 | `expect` | Required for `create` and `update`. Allowed for an action that is not `reuse` or `delete`. |
 | `reason` | Required for each action in `plan.reasonFor`. Allowed for any action. |
@@ -1077,6 +1080,7 @@ The section is the rendering of the records, and nothing else: one table, with n
 |---|---|---|---|---|---|
 | E1 | 2 | create | `scenario:missing-presentation` | `evals/agent/scenarios/core/chat/missing-presentation.ts` | Says that the presentation cannot be found. Invents no content. |
 | E2 | 1 | reuse | `batch:core` | | |
+| E3 | 2 | create | | `evals/agent/scenarios/core/chat/missing-presentation.test.ts` | Checks the scenario helper. |
 
 - The `File` column is there when the practice has `files`, and only then.
 - The core writes one row for each record, in the order of the file. A cell holds the field as written. `Target` and
@@ -1106,6 +1110,12 @@ The core still refuses hidden characters in it (§4, "Hidden characters above th
 - an outcome has the check `measure: <pack>/<practice>` and no record of that practice names that outcome. A practice
   that has no `plan` section has no records, so this rule does not apply to it.
 
+At `plan`, the core also checks the files that the spec names, including changed tests, the Appendix and other sections
+that name planned paths. For each practice with `files` and `plan` whose signal the run has, a named path that matches
+`files.paths` and not `files.registries` must be the `path` of a record of that practice. Otherwise the step is refused;
+the refusal names the file and the practice and asks the planner to add a record. The same check applies to a `plan` step
+that `revise plan` opens.
+
 **At the moment of use.** The covered text is the section, not the file. So every step that reads the records renders
 them again and compares the rendering with the section of the spec at that moment. A step that reads the approved plan
 refuses a records file that does not parse, an entry that no longer renders to its section and a section that no active
@@ -1129,10 +1139,10 @@ records, and the rendering above. The planner prose of the pack reaches the plan
 pack. The brief line is part of every planner brief of the run: the plan, the questions and the plan revisions.
 
 **The targets of a run.** The measurement of a practice that has `plan` runs the targets that its `measure.targets`
-entries give, and the targets of its records whose action is `create`, `reuse` or `update`. A record cannot remove a
-target that a path gave. A `delete` record and a record with another action add no target. The targets of `create`
-records are the **added targets** of the verdict (§11.2, "Measurement results and verdict"). The targets of the other
-records are not.
+entries give, and the present targets of its records whose action is `create`, `reuse` or `update`. A record cannot remove
+a target that a path gave. A path-only record, a `delete` record and a record with another action add no target. The
+present targets of `create` records are the **added targets** of the verdict (§11.2, "Measurement results and verdict").
+The targets of the other records are not.
 
 The `measure` step stores the canonical text of the records that it used, as evidence named
 `practice-records/<pack id>/<practice id>`. That text is the rendering of the practice's records after the clean-up
@@ -13150,13 +13160,17 @@ When OpenChamber runs the core (`OPENCHAMBER_RUNTIME` is set), the instruction o
 of `mutants.leftMs` in whole minutes, rounded up, from 1 to 1440, else 5. The agent then ends its turn and does not
 poll. The guard allows the wait in every step (§8, "Harness read tools").
 
-The `sessionTitle` of such a `status` names the step and the known command kind after the phase, such as
-`#242 · P4 Build · Mutation 4/14 · Mutant · 1h 05m · Export rows`. When the step name repeats the phase name, the
-title names it once: `#242 · P4 Build · Test · Export rows`. It includes mutant counts when available. For Cargo
-test targets it can also show the finished count out of the started count. From the first full minute of `elapsedMs`,
-the check is followed by that time in whole minutes, such as `3m` or `4h 12m`. It never puts command text or target
-names in the title. It has no `⏳`: that mark is only for a wait for a person. The test
-`check_labels_name_the_running_check_its_mutant_progress_and_its_time` in
+The `sessionTitle` of such a `status` is `[<issue> · ]<phase>[ · <progress>]`, such as
+`#242 · P4 Build · Mutation 4/14` or `P3 Test · 2/3 targets finished`. It has no label, no step name, no command kind
+and no elapsed time.
+
+- The progress is the mutant count at `mutation`, then the finished count out of the started count of Cargo test
+  targets. A check without progress shows only the phase.
+- A feedback round follows the progress, as in other titles.
+- It never puts command text or target names in the title.
+- It has no `⏳`: that mark is only for a wait for a person. A run that waits for a person keeps its waiting title.
+
+The test `check_labels_name_only_the_progress_of_the_running_check` in
 [session_title.rs](../crates/adlc-core/src/session_title.rs) pins these words.
 
 The OpenCode adapter gives each `done` a new UUID in `checkCallId`. The core puts a valid UUID in the running marker
@@ -17621,7 +17635,7 @@ The next action names one command for the changed paths that the refusal lists: 
 "chore(plan): update plan files" -- <paths>`. It names each path in full, also when the message shortens the list. The
 commit message follows Conventional Commits. The agent runs the command from the repository root, then calls `done`
 again. When the ticket is locked at approval, the next action instead says "The ticket is locked" and asks the owner to
-commit only `spec.md` and restore any other changed files.
+commit only changed `spec.md` and `practices.json` files and restore any other changed files.
 
 The `plan` packet names the same command for the run folder up front:
 `git add -- .adlc/changes/<run> && git commit -m "chore(plan): update plan files" -- .adlc/changes/<run>`. The agent
@@ -28364,12 +28378,17 @@ The keys of `when` are:
 | Key | Content |
 |---|---|
 | `paths` | Globs of the files that hold the proof. |
-| `registries` | Globs of the files that wire proof files together. |
+| `registries` | Globs of scaffolding files, such as files that wire proof files together. |
 | `inventory` | A command that lists every item of the proof with a digest. A list of 1 to 16 words, as `measure.command`. The core runs it without a shell. It needs a `plan` section. |
 
 `files` needs `paths` or `registries`, and a `measure` or a `plan` section. The base side of a measurement gets the head's version
 of every changed file that matches `paths` or `registries`. The files are verification files, and the core reconciles
 them with the approved records (see "Proof files and the inventory").
+
+For a file that needs plan approval but has no target of its own, the planner can write a record with a `path` and no
+`target`. Use `registries` for scaffolding that can change without a record, such as a file that wires proof files
+together or a unit test of evaluation code. A registry also covers inventory items whose path is in it; do not use it for
+files whose changes need individual approval.
 
 **The `plan` section.** It names the section of the spec that holds the practice's records (§4, "Practice sections").
 
@@ -28415,7 +28434,8 @@ verdict").
 | Key | Content |
 |---|---|
 | `command` | Required. A list of 1 to 16 words. A word is 1 to 200 characters on one line and holds no `'`. The core runs it without a shell. |
-| `targets` | A list of 1 to 32 entries `{paths, run}`. A changed path that matches an entry's `paths` adds its `run` targets to every run. A target is 1 to 200 characters on one line, without braces. Two entries are the exception. `{files}` stands for the changed paths that the entry's `paths` match and that the change does not delete, one target each, so a practice can measure each changed file. `{added}` stands for the matching paths that the change adds: git status `A`, and the new path of a rename that also changed the file. A pure rename adds nothing. A path that is not a valid target name (more than 128 characters, or a control character) makes the attempt `inconclusive`, and the reason names it. |
+| `targets` | A list of 1 to 32 entries `{paths, exclude, run}`. A changed path that matches an entry's `paths` and none of its `exclude` globs adds its `run` targets to every run. A target is 1 to 200 characters on one line, without braces. Two entries are the exception. `{files}` stands for the changed paths that the entry's `paths` match and that the change does not delete, one target each, so a practice can measure each changed file. `{added}` stands for the matching paths that the change adds: git status `A`, and the new path of a rename that also changed the file. A pure rename adds nothing. A path that is not a valid target name (more than 128 characters, or a control character) makes the attempt `inconclusive`, and the reason names it. |
+| `targets[].exclude` | Optional. A list of 1 to 32 globs, with the glob rules of `paths`. A changed path that matches one raises none of the entry's targets, also through `{files}` and `{added}`. A pack uses it to leave out generated files, such as snapshots. |
 | `targets[].judge` | `<role>#<heading>`: a question for a cheap model about the targets of this entry that are changed paths (see "A judgment per target"). The entry's `run` must then hold `{files}` or `{added}`. The heading and its text are validated like `when.judge`. |
 | `base` | `overlay` (default) or `none`. With `none` only the head side runs. |
 | `groupBy`, `thresholds`, `trials` | As in "Measurement results and verdict". `thresholds` needs one limit. |
@@ -28468,16 +28488,18 @@ A practice with `files` names the files that hold its proof. They are **verifica
 - A file that matches `files.registries` is a registry, also when `files.paths` matches it. The other files are the
   files of the plan.
 
-A practice that has `files` and a `plan` section has approved records. The core reconciles the changed files with them.
-It reads the records again at the moment of use and refuses a file set that does not match the approved section (§4,
-"Practice sections", "At the moment of use").
+A practice that has `files` and a `plan` section has approved records. At `plan`, the core refuses a planned file under
+`files.paths` that no record names, unless it matches `files.registries` (§4, "Practice sections").
+
+The core also reconciles the changed files with the approved records. It reads the records again at the moment of use
+and refuses a file set that does not match the approved section (§4, "Practice sections", "At the moment of use").
 
 Without `files.inventory`:
 
 - Every file that the run added, changed or deleted under `files.paths` is the `path` of a record. A registry may
   change with no record.
 - A `create` record has its file added, an `update` record has its file changed, and a `delete` record has its file
-  deleted. A record with another action names no file.
+  deleted. This also applies to a record with a path and no target. A record with another action names no file.
 
 With `files.inventory`, both rules above apply, and the core also runs the command on a plain export of the run base,
 without the overlay of a measurement, and on the head tree. Each run writes the file in the variable
@@ -28493,8 +28515,9 @@ without the overlay of a measurement, and on the head tree. Each run writes the 
   character, no backtick and no `|`, and it is unique. The `path` is 1 to 512 characters. The `digest` is `sha256:` and
   64 lower-case hex digits. The repository chooses the ids: an item is a scenario, a metric of a scenario in a batch, or
   anything else whose silent change would weaken the proof.
-- An item that breaks a rule of the item above is **invalid**. The comparison skips it. A record **names** an invalid
-  item when the record's `target` is the item's `id`, or the record's `path` is the item's `path`.
+- An item that breaks a rule of the item above is **invalid**. The comparison skips it. A record with a target **names**
+  an invalid item when its `target` is the item's `id`, or its `path` is the item's `path`. A path-only record does not
+  name an inventory item.
   - When a record names it, the check refuses, as for a file that breaks the rules. The refusal names the command, the
     side and the rule.
   - When no record names it, the check goes on. When `build` or `static-checks` then passes, the `notice` of its `done`
@@ -28502,12 +28525,14 @@ without the overlay of a measurement, and on the head tree. Each run writes the 
     `id` (at most 160 characters of it) and the rule.
   - A rule of the file, such as the schema, the limits or a repeated `id`, still refuses the whole file.
 - An item **differs** when it is on one side only, or its path or digest differs.
-- Every item that differs is covered. A record has its `id` as `target`, or its `path` as the item's path. Or the
-  item's path is under `files.registries` on the run base or on the head: such an item is free, as a changed registry
-  is. Else the run is refused with the item and the fix.
-- A record can still name an item in a registry. The table below applies to it, so a `create` record still needs the
-  item on the head.
-- Each record that names an item agrees with the table:
+- Every item that differs is covered. A record with a target has its `id` as `target`, or its `path` as the item's path.
+  Or the item's path is under `files.registries` on the run base or on the head: such an item is free, as a changed
+  registry is. Else the run is refused with the item and the fix.
+- A record with a target can still name an item in a registry. The table below applies to it, so a `create` record still
+  needs the item on the head.
+- A path-only record takes no part in the inventory comparison. Its file must still agree with its action.
+- Each `create`, `update` or `delete` record with a target agrees with the table. A `reuse` record agrees with it when
+  its target is an item id on either side.
 
 | Action | Run base | Head |
 |---|---|---|
@@ -30370,6 +30395,7 @@ issue goes first and the rest of the label goes last. While the run is open, the
 | Waiting for team review | `⏳ #123 · P1 Plan · Waiting for team review · Scoped review reruns` |
 | Waiting for an engineer | `⏳ #123 · P1 Plan · Waiting for an engineer · Scoped review reruns` |
 | Opening the pull request | `#123 · P5 Review · Opening the PR · Scoped review reruns` |
+| A `done` check runs | `#123 · P4 Build · 1/2 targets finished`, without the label (§7.2, "`status`: a running check") |
 | A feedback round | `#123 · P4 Build · Round 2 · Scoped review reruns`. The first pass counts as round 1. |
 | A step without a phase | The step ID as the state, such as `#123 · stub-one · Scoped review reruns` |
 | Pull request completed | `#123 · ✓ PR #470 · Scoped review reruns`, or `#123 · ⚠ PR #470 not certified · …` |
@@ -31309,7 +31335,8 @@ ticket is locked.
 - A later check of the same approved plan keeps `source` and `told`.
 
 - Its change phase lets the dispatched planner write the draft. This lasts until the next approval request or a
-  person's approval, and only while the ticket is not locked.
+  person's approval. When the ticket is locked, the planner may edit only this run's `spec.md` and `practices.json`;
+  `ticket.json` stays locked. The planner scopes both Git commands to the changed files, not the run folder.
 - Ordinary approval waiting does not let the planner write the draft.
 
 #### Signal digests

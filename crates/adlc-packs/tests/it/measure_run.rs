@@ -27,6 +27,7 @@ fn measure(rules: Value, timeout_seconds: u64, paths: &[&str]) -> Measure {
         rules: Rules::parse(&rules).unwrap(),
         targets: vec![TargetEntry {
             paths: paths.iter().map(|path| (*path).to_owned()).collect(),
+            exclude: vec![],
             run: vec!["area:a".into()],
             judge: None,
         }],

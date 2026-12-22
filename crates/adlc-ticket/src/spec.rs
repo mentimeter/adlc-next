@@ -1498,7 +1498,9 @@ fn changed_paths(entry: &str) -> Vec<&str> {
     paths
 }
 
-fn repository_path(span: &str) -> Option<&str> {
+/// A repository path in a single word, with an optional `./` or line reference removed.
+/// A path contains `/` or has a recognized file extension.
+pub fn repository_path(span: &str) -> Option<&str> {
     let path = span.strip_prefix("./").unwrap_or(span);
     // A trailing line reference, such as `spec.rs:12` or `spec.rs:12-20`.
     let path = match path.rsplit_once(':') {

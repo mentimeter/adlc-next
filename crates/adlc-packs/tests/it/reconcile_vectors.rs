@@ -38,6 +38,33 @@ fn inventory(items: &Value) -> Inventory {
 
 fn check(vector: &Value) -> Result<(), String> {
     let expect = &vector["expect"];
+    if let Some(records) = vector.get("practiceRecords") {
+        let bytes = records.to_string();
+        return match (
+            adlc_packs::practice_plan::read(bytes.as_bytes()),
+            expect["error"].as_str(),
+        ) {
+            (Err(error), Some(part)) if error.contains(part) => Ok(()),
+            (Ok(entries), None) => {
+                let records = &entries[0].1;
+                let section = adlc_packs::practice_plan::render(true, records);
+                let (added, extra) = adlc_packs::practice_plan::targets(records);
+                let added: Vec<_> = added.into_iter().collect();
+                let extra: Vec<_> = extra.into_iter().collect();
+                if Some(section.as_str()) == expect["section"].as_str()
+                    && added == strings(&expect["added"])
+                    && extra == strings(&expect["extra"])
+                {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "section: {section:?}, added: {added:?}, extra: {extra:?}"
+                    ))
+                }
+            }
+            (got, _) => Err(format!("{got:?}")),
+        };
+    }
     if let Some(text) = vector["inventoryText"].as_str() {
         return match (Inventory::parse(text.as_bytes()), expect["error"].as_str()) {
             (Ok(got), None) => {
@@ -69,7 +96,7 @@ fn check(vector: &Value) -> Result<(), String> {
         .map(|record| Record {
             id: record["id"].as_str().unwrap().to_owned(),
             action: record["action"].as_str().unwrap().to_owned(),
-            target: record["target"].as_str().unwrap().to_owned(),
+            target: record["target"].as_str().unwrap_or_default().to_owned(),
             path: record["path"].as_str().map(str::to_owned),
         })
         .collect();
@@ -119,12 +146,25 @@ fn check(vector: &Value) -> Result<(), String> {
 
 #[test]
 fn file_reconcile_vectors_pass() {
-    let text = include_str!("../../../../conformance/vectors/packs/file-reconcile.jsonl");
+    let files = [
+        (
+            "packs/file-reconcile.jsonl",
+            include_str!("../../../../conformance/vectors/packs/file-reconcile.jsonl"),
+        ),
+        (
+            "packs/practice-records.jsonl",
+            include_str!("../../../../conformance/vectors/packs/practice-records.jsonl"),
+        ),
+    ];
     let mut failures = vec![];
-    for line in text.lines() {
-        let vector: Value = serde_json::from_str(line).unwrap();
-        if let Err(error) = check(&vector) {
-            failures.push(format!("{}: {error}", vector["id"]));
+    for (file, text) in files {
+        for line in text.lines() {
+            let vector: Value = serde_json::from_str(line).unwrap();
+            if let Err(error) =
+                adlc_conformance::schema::check_vector(file, &vector).and_then(|_| check(&vector))
+            {
+                failures.push(format!("{}: {error}", vector["id"]));
+            }
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

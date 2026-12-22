@@ -199,7 +199,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       const otherId = marker.callId && `${marker.callId[0] === "a" ? "b" : "a"}${marker.callId.slice(1)}`;
       const callId = mode === "slow-done-titles-old-core" ? undefined : otherCall ? otherId : marker.callId;
       reply.runningCheck = { step: "mutation", callId, command: { kind: "mutant" }, mutants: { completed: 4, total: 14 } };
-      if (mode !== "slow-done-titles-child") reply.sessionTitle = "#123 · P4 Build · Mutation 4/14 · Mutant";
+      if (mode !== "slow-done-titles-child") reply.sessionTitle = "#123 · P4 Build · Mutation 4/14";
     }
   }
   if (mode.startsWith("slow-done-titles") && r.op === "done") {

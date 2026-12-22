@@ -170,6 +170,26 @@ which holds every built-in rule pack that is not opt-in:
   [Contract §11.3](contract.md#lint-core) lists the core.
 - [Contract §11.2](contract.md#112-rule-pack) has the exact rules.
 
+#### Proof files in an external practice
+
+An [external pack](contract.md#external-rule-packs) can declare a practice with `files` and `plan`. Its `files.paths`
+globs name proof files that need records when the practice's signal is raised.
+
+At `plan`, the core checks the paths that the spec names against those records, before the owner approves them. It
+checks the changed files again at build.
+
+- For a file that needs approval but has no measurement target of its own, use a `create`, `update` or `delete` record
+  with its `path` and no `target`. The record still needs the fields required for its action. The core checks the file
+  change, but the record adds no measurement target and does not cover an inventory item.
+- Use `files.registries` for scaffolding that can change without its own record, such as wiring files or unit tests of
+  evaluation code. A registry also exempts inventory items with a path in it. Keep files that need individual approval
+  out of these globs.
+- A record can still name a registry file or item. Once approved, a change to any record needs approval again.
+
+See [proof files and the inventory](contract.md#proof-files-and-the-inventory) for the full rules.
+
+#### Storybook practice
+
 Storybook checks are the `storybook` practice, an external pack that your repository holds. It checks that each
 changed component has a story, and that the stories build and pass their tests. Run `adlc-next init
 --apply-proposals` in a repository with a `.storybook/` folder. It writes the pack to `.adlc-packs/storybook` and lists
@@ -191,6 +211,8 @@ it in `packs.external`:
 - An older config that names `storybook` in `packs.use`, or has `packs.storybook`, is refused. `init
   --apply-proposals` moves it. Commit the result to the base branch without adlc-next.
 - [Contract §11.2, "The storybook practice"](contract.md#the-storybook-practice) has the exact rules.
+
+#### Visual-check pack
 
 The `visual-check` pack is opt-in too. It compares screenshots of the run base and of the change. Its commands capture
 the screenshots as PNG files; the core compares the pixels and stores the files as evidence. Add it to `use`:

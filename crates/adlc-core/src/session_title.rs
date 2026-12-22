@@ -102,48 +102,28 @@ pub(crate) struct Open<'a> {
     pub step: Option<&'a str>,
     pub wait: Option<Wait>,
     pub round: Option<u64>,
-    /// The check that a running `done` runs now, such as `Mutation 4/14`. It has no `⏳`:
-    /// that mark is only for a wait for a person.
+    /// The progress of the check that a running `done` runs now, such as `Mutation 4/14`. While
+    /// a check runs, the title has no label. It has no `⏳`: that mark is only for a wait for a
+    /// person.
     pub check: Option<&'a str>,
 }
 
-/// The step, known command kind, numeric progress and elapsed time (from the first minute) of
-/// a running check. Never use command text or a test target name in a title.
+/// The numeric progress of a running check: the mutant count of `mutation`, then the finished
+/// count of the started test targets. Empty when the check reports no progress. Never use
+/// command text or a test target name in a title.
 pub(crate) fn check_label(
     step: &str,
-    kind: Option<&str>,
     mutants: Option<(u64, u64)>,
     targets: Option<(u64, u64)>,
-    elapsed_ms: u64,
 ) -> String {
-    let mut label = sentence(step);
+    let mut parts = Vec::new();
     if let Some((completed, total)) = mutants.filter(|_| step == "mutation") {
-        label.push_str(&format!(" {completed}/{total}"));
-    }
-    let kind = match kind {
-        Some("test") => Some("Test"),
-        Some("check") => Some("Check"),
-        Some("static") => Some("Static"),
-        Some("format") => Some("Format"),
-        Some("baseline") => Some("Baseline"),
-        Some("mutant") => Some("Mutant"),
-        Some("syntax") => Some("Syntax"),
-        Some("other") => Some("Other"),
-        _ => None,
-    };
-    if let Some(kind) = kind {
-        label.push_str(SEP);
-        label.push_str(kind);
+        parts.push(format!("Mutation {completed}/{total}"));
     }
     if let Some((finished, started)) = targets.filter(|(_, started)| *started > 0) {
-        label.push_str(&format!(" · {finished}/{started} targets finished"));
+        parts.push(format!("{finished}/{started} targets finished"));
     }
-    let minutes = elapsed_ms / 60_000;
-    match (minutes / 60, minutes % 60) {
-        (0, 0) => label,
-        (0, minutes) => format!("{label} · {minutes}m"),
-        (hours, minutes) => format!("{label} · {hours}h {minutes:02}m"),
-    }
+    parts.join(SEP)
 }
 
 pub(crate) enum End {
@@ -299,9 +279,11 @@ fn split_issue(label: &str) -> (Option<&str>, &str) {
 }
 
 /// The root session title: `[⏳ ][#N · ]<state> · <label>`. The state is the phase of the open
-/// step with its wait and round, or the end of the run. Only the label is shortened.
+/// step with its wait and round, or the end of the run. Only the label is shortened. While a
+/// check runs, the title is `[#N · ]<phase>[ · <progress>]`, without the label.
 pub(crate) fn root_title(label: &str, open: Open, end: Option<End>) -> String {
     let (issue, detail) = split_issue(label);
+    let checking = end.is_none() && open.wait.is_none() && open.check.is_some();
     let (marker, state) = match end {
         Some(end) => (
             "",
@@ -328,7 +310,6 @@ pub(crate) fn root_title(label: &str, open: Open, end: Option<End>) -> String {
                 state.push_str(SEP);
                 state.push_str(wait.text());
             } else if let Some(check) = open.check {
-                let check = without_phase_name(&state, check);
                 if !check.is_empty() {
                     state.push_str(SEP);
                     state.push_str(check);
@@ -347,23 +328,10 @@ pub(crate) fn root_title(label: &str, open: Open, end: Option<End>) -> String {
         Some(issue) => format!("{marker}{issue}{SEP}{state}"),
         None => format!("{marker}{state}"),
     };
-    if detail.is_empty() {
+    if detail.is_empty() || checking {
         prefix
     } else {
         with_label(&format!("{prefix}{SEP}"), detail, "")
-    }
-}
-
-/// The check without a first part that repeats the phase name: `P4 Build` with `Build · Test`
-/// shows as `P4 Build · Test`.
-fn without_phase_name<'a>(phase: &str, check: &'a str) -> &'a str {
-    let Some((_, name)) = phase.split_once(' ') else {
-        return check;
-    };
-    match check.strip_prefix(name) {
-        Some("") => "",
-        Some(rest) => rest.strip_prefix(SEP).unwrap_or(check),
-        None => check,
     }
 }
 
@@ -623,37 +591,51 @@ mod tests {
                 issue,
                 checking("mutation", "Mutation 4/14"),
                 None,
-                "#242 · P4 Build · Mutation 4/14 · Export rows",
+                "#242 · P4 Build · Mutation 4/14",
             ),
             (
                 issue,
-                checking("build", "Build · Test · 0/1 targets finished"),
+                checking("build", "0/1 targets finished"),
                 None,
-                "#242 · P4 Build · Test · 0/1 targets finished · Export rows",
+                "#242 · P4 Build · 0/1 targets finished",
+            ),
+            (
+                "Stop naming trust roots",
+                checking("test-first", "2/3 targets finished"),
+                None,
+                "P3 Test · 2/3 targets finished",
+            ),
+            (issue, checking("build", ""), None, "#242 · P4 Build"),
+            (
+                issue,
+                checking("stub-one", "1/2 targets finished"),
+                None,
+                "#242 · stub-one · 1/2 targets finished",
+            ),
+            ("Export rows", checking("base-proof", ""), None, "P3 Test"),
+            (
+                issue,
+                Open {
+                    round: Some(1),
+                    ..checking("build", "1/2 targets finished")
+                },
+                None,
+                "#242 · P4 Build · 1/2 targets finished · Round 2",
             ),
             (
                 issue,
-                checking("build", "Build"),
+                Open {
+                    wait: Some(Wait::Answer),
+                    ..checking("build", "1/2 targets finished")
+                },
                 None,
-                "#242 · P4 Build · Export rows",
+                "⏳ #242 · P4 Build · Waiting for your answer · Export rows",
             ),
             (
                 issue,
-                checking("build", "Builder · Test"),
-                None,
-                "#242 · P4 Build · Builder · Test · Export rows",
-            ),
-            (
-                issue,
-                checking("stub-one", "Stub one · Test"),
-                None,
-                "#242 · stub-one · Stub one · Test · Export rows",
-            ),
-            (
-                "Export rows",
-                checking("base-proof", "Base proof"),
-                None,
-                "P3 Test · Base proof · Export rows",
+                checking("build", "1/2 targets finished"),
+                Some(End::Stopped),
+                "#242 · Stopped · Export rows",
             ),
             (
                 issue,
@@ -966,114 +948,34 @@ mod tests {
     }
 
     #[test]
-    fn check_labels_name_the_running_check_its_mutant_progress_and_its_time() {
-        for (name, step, kind, mutants, targets, elapsed_ms, expected) in [
+    fn check_labels_name_only_the_progress_of_the_running_check() {
+        for (name, step, mutants, targets, expected) in [
+            ("mutants", "mutation", Some((4, 14)), None, "Mutation 4/14"),
             (
-                "mutant",
+                "mutants and targets",
                 "mutation",
-                Some("mutant"),
                 Some((4, 14)),
-                None,
-                0,
-                "Mutation 4/14 · Mutant",
-            ),
-            (
-                "baseline",
-                "mutation",
-                Some("baseline"),
-                None,
-                None,
-                59_999,
-                "Mutation · Baseline",
-            ),
-            (
-                "between commands",
-                "mutation",
-                None,
-                Some((4, 14)),
-                None,
-                0,
-                "Mutation 4/14",
-            ),
-            (
-                "static",
-                "static-checks",
-                Some("static"),
-                Some((4, 14)),
-                None,
-                0,
-                "Static checks · Static",
-            ),
-            (
-                "static timed",
-                "static-checks",
-                None,
-                None,
-                None,
-                3 * 60_000 + 59_999,
-                "Static checks · 3m",
-            ),
-            (
-                "mutation minutes",
-                "mutation",
-                None,
-                Some((30, 46)),
-                None,
-                59 * 60_000,
-                "Mutation 30/46 · 59m",
-            ),
-            (
-                "mutation hours",
-                "mutation",
-                None,
-                Some((30, 46)),
-                None,
-                65 * 60_000,
-                "Mutation 30/46 · 1h 05m",
-            ),
-            (
-                "mutation long",
-                "mutation",
-                None,
-                Some((30, 46)),
-                None,
-                252 * 60_000,
-                "Mutation 30/46 · 4h 12m",
-            ),
-            ("base", "base-proof", None, None, None, 0, "Base proof"),
-            (
-                "build targets",
-                "build",
-                Some("test"),
-                None,
                 Some((1, 2)),
-                0,
-                "Build · Test · 1/2 targets finished",
+                "Mutation 4/14 · 1/2 targets finished",
             ),
             (
-                "minimal",
-                "minimal",
-                Some("format"),
+                "mutants outside mutation",
+                "static-checks",
+                Some((4, 14)),
                 None,
-                Some((0, 0)),
-                0,
-                "Minimal · Format",
+                "",
             ),
+            ("no progress", "base-proof", None, None, ""),
             (
-                "unknown kind",
-                "build",
-                Some("private command text"),
+                "targets",
+                "test-first",
                 None,
-                None,
-                0,
-                "Build",
+                Some((2, 3)),
+                "2/3 targets finished",
             ),
+            ("no started target", "minimal", None, Some((0, 0)), ""),
         ] {
-            assert_eq!(
-                check_label(step, kind, mutants, targets, elapsed_ms),
-                expected,
-                "{name}"
-            );
+            assert_eq!(check_label(step, mutants, targets), expected, "{name}");
         }
     }
 

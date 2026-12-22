@@ -310,7 +310,7 @@ impl Engine {
             && let Some(paths) = crate::planning::locked_approval_writes(&ctx)
         {
             may_write = paths;
-            instruction.push_str(" The ticket is locked. If the owner asks for a change, edit only spec.md and scope both git commands to that file, not the run folder.");
+            instruction.push_str(" The ticket is locked. If the owner asks for a change, edit only spec.md and practices.json and scope both git commands to the changed files, not the run folder.");
         }
         let pending_existing_read = step == "plan"
             && st

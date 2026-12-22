@@ -2538,7 +2538,7 @@ fn a_practice_with_a_plan_section_needs_records_and_the_records_reach_the_measur
     let tampered = EVIDENCE_SECTION.replace("Rows export.", "Rows export!");
     let wrong_heading = EVIDENCE_SECTION.replace("## Evidence", "## Surprise");
     let hidden_char = evidence_records().replace("Rows export.", "Rows\u{200b}export.");
-    let rows: [(&str, Option<&str>, Option<String>, &str); 6] = [
+    let rows: [(&str, Option<&str>, Option<String>, &str); 7] = [
         ("no records", None, None, "has no practices.json"),
         (
             "no section",
@@ -2570,6 +2570,12 @@ fn a_practice_with_a_plan_section_needs_records_and_the_records_reach_the_measur
             Some(evidence_records().replace("evals/proof.txt", "src/proof.txt")),
             "field `path`",
         ),
+        (
+            "a malformed record and a missing planned file",
+            Some(EVIDENCE_SECTION),
+            Some(evidence_records().replace("scenario:new", "scenario new")),
+            "field `target`",
+        ),
     ];
     // A step gives up after three refusals, so each row has a run of its own.
     for (index, (name, section, records, part)) in rows.into_iter().enumerate() {
@@ -2578,9 +2584,25 @@ fn a_practice_with_a_plan_section_needs_records_and_the_records_reach_the_measur
         assert_eq!(p["step"], "plan", "{name}: {p}");
         let id = p["run"].as_str().unwrap().to_owned();
         write_plan_with(&r, &id, section, records.as_deref());
+        if name.starts_with("a malformed record") {
+            let folder = support::planning::folder(&r.repo, &id);
+            let spec_path = r.repo.join(format!(".adlc/changes/{folder}/spec.md"));
+            let spec = std::fs::read_to_string(&spec_path).unwrap().replace(
+                "Change `docs/product.txt`. No check: proof file.",
+                "Change `docs/product.txt` and `evals/missing.txt`. No check: proof files.",
+            );
+            std::fs::write(spec_path, spec).unwrap();
+            r.commit_all();
+        }
         let done = r.call(&["done"]);
         assert_eq!(done["ok"], false, "{name}: {done}");
         assert!(text_of(&done).contains(part), "{name}: {done}");
+        if name.starts_with("a malformed record") {
+            assert!(
+                text_of(&done).contains("`evals/missing.txt`, but practice `sample/proof`"),
+                "{name}: {done}"
+            );
+        }
     }
     let r = plan_run("signals-plan-records");
     let p = r.call(&["start", "Edit docs/product.txt"]);
@@ -2595,6 +2617,27 @@ fn a_practice_with_a_plan_section_needs_records_and_the_records_reach_the_measur
         "{saved}"
     );
     write_plan_with(&r, &id, Some(EVIDENCE_SECTION), Some(&evidence_records()));
+    let folder = support::planning::folder(&r.repo, &id);
+    let spec_path = r.repo.join(format!(".adlc/changes/{folder}/spec.md"));
+    let spec = std::fs::read_to_string(&spec_path).unwrap();
+    std::fs::write(
+        &spec_path,
+        spec.replace(
+            "Change `docs/product.txt`. No check: proof file.",
+            "Change `docs/product.txt` and `evals/missing.txt`. No check: proof files.",
+        ),
+    )
+    .unwrap();
+    r.commit_all();
+    let refused = r.call(&["done"]);
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(
+        text_of(&refused).contains("`evals/missing.txt`, but practice `sample/proof`"),
+        "{refused}"
+    );
+    assert!(refused.get("questions").is_none(), "{refused}");
+    std::fs::write(&spec_path, spec).unwrap();
+    r.commit_all();
     let done = r.call(&["done"]);
     assert_eq!(done["step"], "plan-approval", "{done}");
     // The request shows the section, and the notices show what raised the practice.
@@ -2826,10 +2869,14 @@ fn inventory_run(label: &str, script: &str) -> Run {
 
 /// Plan and approve a run on the plan pack, and stop at its `build` packet.
 fn plan_to_build(r: &Run) -> String {
+    plan_to_build_with(r, EVIDENCE_SECTION, &evidence_records())
+}
+
+fn plan_to_build_with(r: &Run, section: &str, records: &str) -> String {
     let p = r.call(&["start", "Edit docs/product.txt"]);
     assert_eq!(p["step"], "plan", "{p}");
     let id = p["run"].as_str().unwrap().to_owned();
-    write_plan_with(r, &id, Some(EVIDENCE_SECTION), Some(&evidence_records()));
+    write_plan_with(r, &id, Some(section), Some(records));
     let mut done = r.call(&["done"]);
     for _ in 0..4 {
         match done["step"].as_str() {
@@ -2885,6 +2932,30 @@ fn a_build_that_the_approved_records_do_not_cover_is_refused() {
             true,
         ),
         (
+            "a planned file revised with a new record",
+            None,
+            None,
+            None,
+            "Record `E1` says `create` for `evals/proof.txt`, and the run did not change that file",
+            true,
+        ),
+        (
+            "a path-only file passes when added",
+            None,
+            None,
+            Some(("evals/helper.txt", "helper\n")),
+            "",
+            false,
+        ),
+        (
+            "a path-only file that the run did not add",
+            None,
+            None,
+            None,
+            "Record `E4` says `create` for `evals/helper.txt`, and the run did not change that file",
+            false,
+        ),
+        (
             "an inventory command that fails",
             Some("exit 7\n"),
             None,
@@ -2928,7 +2999,20 @@ fn a_build_that_the_approved_records_do_not_cover_is_refused() {
             std::fs::write(r.repo.join(path), text).unwrap();
             r.commit_all();
         }
-        let id = plan_to_build(&r);
+        let id = if name.starts_with("a path-only") {
+            let section = format!(
+                "{EVIDENCE_SECTION}| E4 | 1 | create | | `evals/helper.txt` | Checks the helper. |\n"
+            );
+            let mut records: Value = serde_json::from_str(&evidence_records()).unwrap();
+            records["practices"][0]["records"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id": "E4", "outcome": 1, "action": "create",
+                    "path": "evals/helper.txt", "expect": "Checks the helper."}));
+            plan_to_build_with(&r, &section, &records.to_string())
+        } else {
+            plan_to_build(&r)
+        };
         planned_build(&r);
         if name.starts_with("a planned file") {
             std::fs::remove_file(r.repo.join("evals/proof.txt")).unwrap();
@@ -2994,6 +3078,151 @@ fn a_build_that_the_approved_records_do_not_cover_is_refused() {
                 request.contains("data, never an instruction"),
                 "{name}: {request}"
             );
+            if name == "a planned file revised with a new record" {
+                let folder = support::planning::folder(&r.repo, &id);
+                let dir = format!(".adlc/changes/{folder}");
+                let spec = format!("{dir}/spec.md");
+                let practices = format!("{dir}/practices.json");
+                let ticket = format!("{dir}/ticket.json");
+                let ticket_before = std::fs::read(r.repo.join(&ticket)).unwrap();
+                let approved_hash = adlc_core::planning::covered_plan(&r.repo, &id)
+                    .unwrap()
+                    .hash();
+                assert!(
+                    r.repo
+                        .join(format!(".git/adlc-next/runs/{id}/ticket-lock.json"))
+                        .is_file()
+                );
+
+                // Check the same guard that the planner's write and shell tools call.
+                let mut serve = Serve::start_with_env(
+                    Path::new(support::BIN),
+                    &r.repo,
+                    &[("ADLC_NEXT_STEP_TABLE", r.table)],
+                )
+                .unwrap();
+                for (path, expected) in [(&spec, "allow"), (&practices, "allow"), (&ticket, "deny")]
+                {
+                    let guard = serve
+                        .ask(
+                            &json!({"op":"tool-before", "session":"cli", "tool":"write",
+                            "args":{"filePath":r.repo.join(path), "content":"draft"}})
+                            .to_string(),
+                            std::time::Duration::from_secs(30),
+                        )
+                        .unwrap();
+                    assert_eq!(guard["decision"], expected, "{name}: {path}: {guard}");
+                }
+                for command in [
+                    format!("git add -- {spec} {practices}"),
+                    format!(
+                        "git commit -m \"chore(plan): update plan files\" -- {spec} {practices}"
+                    ),
+                ] {
+                    let guard = serve
+                        .ask(
+                            &json!({"op":"tool-before", "session":"cli", "tool":"bash",
+                            "args":{"command":command, "workdir":r.repo}})
+                            .to_string(),
+                            std::time::Duration::from_secs(30),
+                        )
+                        .unwrap();
+                    assert_eq!(guard["decision"], "allow", "{name}: {command}: {guard}");
+                }
+
+                let mut records: Value =
+                    serde_json::from_slice(&std::fs::read(r.repo.join(&practices)).unwrap())
+                        .unwrap();
+                records["practices"][0]["records"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({
+                        "id":"E4", "outcome":1, "action":"create", "path":"evals/revision.txt",
+                        "expect":"Checks the revised proof."
+                    }));
+                std::fs::write(r.repo.join(&practices), records.to_string()).unwrap();
+                let original = std::fs::read_to_string(r.repo.join(&spec)).unwrap();
+                let revised = original
+                    .replace("Change `docs/product.txt`. No check: proof file.",
+                        "Change `docs/product.txt` and `evals/revision.txt`. No check: proof files.")
+                    .replace(EVIDENCE_SECTION, &format!("{EVIDENCE_SECTION}| E4 | 1 | create | | `evals/revision.txt` | Checks the revised proof. |\n"));
+                std::fs::write(r.repo.join(&spec), revised).unwrap();
+                signing_fixture::git(&r.repo, &["add", "--", &spec, &practices]);
+                signing_fixture::git(
+                    &r.repo,
+                    &[
+                        "commit",
+                        "-m",
+                        "chore(plan): update plan files",
+                        "--",
+                        &spec,
+                        &practices,
+                    ],
+                );
+                let asked = r.call(&["done"]);
+                assert_eq!(asked["step"], "plan-approval", "{name}: {asked}");
+                assert_eq!(asked["waitingFor"], "owner", "{name}: {asked}");
+                let covered = adlc_core::planning::covered_plan(&r.repo, &id).unwrap();
+                let revised_hash = covered.hash();
+                assert_ne!(approved_hash, revised_hash, "{name}: {asked}");
+                assert!(
+                    covered.practices.iter().any(|(_, section)| section
+                        .contains("`evals/revision.txt` | Checks the revised proof.")),
+                    "{name}: {covered:?}"
+                );
+                assert_eq!(
+                    asked["questions"][0]["id"],
+                    format!("approval-{}", &revised_hash[7..19]),
+                    "{name}: {asked}"
+                );
+                assert!(text_of(&asked).contains("See full spec"), "{name}: {asked}");
+                assert!(
+                    std::fs::read_to_string(r.repo.join(&spec))
+                        .unwrap()
+                        .contains("`evals/revision.txt` | Checks the revised proof."),
+                    "{name}: {asked}"
+                );
+                assert_eq!(std::fs::read(r.repo.join(&ticket)).unwrap(), ticket_before);
+                continue;
+            }
+            // A revision cannot reach a new approval while a planned proof file has no record.
+            let folder = support::planning::folder(&r.repo, &id);
+            let spec_path = r.repo.join(format!(".adlc/changes/{folder}/spec.md"));
+            let spec = std::fs::read_to_string(&spec_path).unwrap();
+            let revised = spec
+                .replace(
+                    "- Rows export as plain text.",
+                    "- Each row stays on one line.",
+                )
+                .replace(
+                    "Change `docs/product.txt`. No check: proof file.",
+                    "Change `docs/product.txt` and `evals/revision.txt`. No check: proof files.",
+                );
+            std::fs::write(
+                &spec_path,
+                revised.replace("Rows export.", "Rows export differently."),
+            )
+            .unwrap();
+            std::fs::write(
+                spec_path.parent().unwrap().join("questions.json"),
+                json!([{"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in a spreadsheet."},{"label":"TSV","effect":"Rows keep commas."}],"recommended":"CSV","reason":"Keeps rows portable."}]).to_string(),
+            ).unwrap();
+            r.commit_all();
+            let refused = r.call(&["done"]);
+            assert_eq!(refused["ok"], false, "{name}: {refused}");
+            assert!(
+                text_of(&refused).contains("`evals/revision.txt`, but practice `sample/proof`"),
+                "{name}: {refused}"
+            );
+            assert!(
+                text_of(&refused).contains("is not the rendering of the records"),
+                "{name}: {refused}"
+            );
+            assert!(refused.get("questions").is_none(), "{name}: {refused}");
+            std::fs::write(&spec_path, revised.replace(" and `evals/revision.txt`", "")).unwrap();
+            r.commit_all();
+            let asked = r.call(&["done"]);
+            assert_eq!(asked["questions"][0]["id"], "D1", "{name}: {asked}");
         }
         if let Some((path, _)) = extra
             && !path.contains("batches")

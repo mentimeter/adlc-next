@@ -19,6 +19,8 @@ fn run(vector: &Value) -> Result<(), String> {
         .flatten()
         .map(|entry| TargetEntry {
             paths: serde_json::from_value(entry["paths"].clone()).unwrap(),
+            exclude: serde_json::from_value(entry.get("exclude").cloned().unwrap_or(json!([])))
+                .unwrap(),
             run: serde_json::from_value(entry["run"].clone()).unwrap(),
             judge: entry["judge"].as_str().map(|anchor| TargetJudge {
                 anchor: anchor.to_owned(),

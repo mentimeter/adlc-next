@@ -330,14 +330,7 @@ impl Engine {
                 let targets = command["progress"]["finished"]
                     .as_u64()
                     .zip(command["progress"]["started"].as_u64());
-                let elapsed_ms = check["elapsedMs"].as_u64().unwrap_or(0);
-                let label = crate::session_title::check_label(
-                    step,
-                    command["kind"].as_str(),
-                    mutants,
-                    targets,
-                    elapsed_ms,
-                );
+                let label = crate::session_title::check_label(step, mutants, targets);
                 self.add_checking_title(&mut reply, &st, repo, session, &label);
             }
             reply["instruction"] = json!(
