@@ -11675,6 +11675,17 @@ question id binds the covered plan, not these notices. If the notices change, or
 the owner approved, the agent shows the current request and asks for approval again. The core cannot verify that the
 owner saw those notices on the relay path.
 
+**A change request withdrawn by an approval.** The owner can ask for a change, then approve the same plan before the
+planner changes it. The approval id names the plan text, so the plan is still the one that the owner approves. An
+`approve` from the terminal or the agent-relayed `approve` action then:
+
+- removes the `change` answer of that approval and the answer to its follow-up question;
+- closes the follow-up question and deletes its `change-<id>.txt`;
+- opens the approval question of the same plan again, and logs `change-withdrawn`;
+- signs the approval as for an open question, with every check above.
+
+A chat prompt answer does not withdraw a change request: its nonce belongs to a prompt that the change replaced.
+
 **After the approval is signed.** The owner's signed approval of the current plan is all that `plan-approval` needs.
 The agent may never read the reply that says so, for example when the harness restarts while a form waits. So the core
 moves on without it:
@@ -18249,6 +18260,10 @@ When the oldest request misses its limit, the adapter keeps the core. What it do
 - **`start` or `answer`**: the adapter rejects it, and the outcome is unknown. The request may still take effect. The
   rejection says so, tells the agent not to repeat the request, and names `status` as the next action. It does not
   offer a retry.
+- **`approve` or `confirm`**: the adapter rejects it, and the outcome is unknown. The rejection tells the agent not to
+  repeat the request, and names `next` as the next action.
+- **`next`, `status`, `why` or `rebase`**: the adapter rejects it. The rejection names the next safe call: `status`,
+  then the same request again. It does not name `adlc-next doctor` or a restart.
 - **Any other request**: the adapter rejects it.
 
 The core answers in order. So no other request runs a timer until the late reply arrives. While the adapter waits:

@@ -101,11 +101,20 @@ function only(message, cause) {
   for (const [other, pattern] of Object.entries(causes)) if (other !== cause) assert.doesNotMatch(message, pattern);
 }
 
-test("a start that misses its time limit says the core is still running", async t => {
-  const message = await failure(t, "silent-start", { action: "start", request: "Edit README.md" });
-  assert.match(message, /missed the start time limit and is still running/);
-  assert.match(message, /call adlc_next with action status/);
-  for (const pattern of Object.values(causes)) assert.doesNotMatch(message, pattern);
+test("a call that misses its time limit says the core is still running and names the next safe call", async t => {
+  const rows = [
+    ["silent-start", { action: "start", request: "Edit README.md" }, /missed the start time limit and is still running/,
+      /call adlc_next with action status to check it/],
+    ["silent-next", { action: "next" }, /still running but missed the next time limit/,
+      /Call adlc_next with action status, then call next again\./],
+  ];
+  for (const [mode, args, said, safe] of rows) {
+    const message = await failure(t, mode, args);
+    assert.match(message, said, mode);
+    assert.match(message, safe, mode);
+    assert.doesNotMatch(message, /doctor|restart/, mode);
+    for (const pattern of Object.values(causes)) assert.doesNotMatch(message, pattern, mode);
+  }
 });
 
 test("a core that stays silent after the time limit is stopped as a timeout", async t => {
