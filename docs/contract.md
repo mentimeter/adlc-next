@@ -7946,10 +7946,22 @@ either one. The core builds the description this way ([`early_draft.rs`](../crat
 2. Then it has one `##` section for each visible heading of the run base's template, in order. Without a single
    template, it has the five parts of the body guide, [guide.md](../crates/adlc-core/src/pull_request_step/guide.md):
    Why, What it solves, What changes, Evidence, Unknowns.
-3. The spec at the pushed commit fills these parts. Why holds the Intent, What it solves holds the Done-when
-   outcomes, and What changes holds the Behavior choices. The first section holds the Intent when no Why heading
-   takes it, and the `- See [spec](url).` line.
-4. Each other section says that the run writes it when review ends.
+3. The spec at the pushed commit fills each section, by the words of its heading, so a run that stops in review
+   still leaves a description that stands on its own:
+
+   | Heading words | The section holds |
+   | --- | --- |
+   | finding, review | That review is still running and has no findings yet. |
+   | unknowns, risks, caveats, gaps | The Known gaps and the Out-of-scope items, or that the spec records no gaps. |
+   | testing, test, evidence, verification, checks | The commands of the spec's checks, and its Changed tests. |
+   | solves, done, outcomes, goals | The Done-when outcomes. |
+   | implementation, approach, design, changes | The Behavior choices, and the files of `### Changes` when no files heading takes them. |
+   | files, in it, contents | The files of `### Changes`, and the Behavior choices when no design heading takes them. |
+   | why, summary, overview, description, context, motivation | The Intent. |
+
+   The first row that matches a word of the heading wins. The first section holds the Intent when no heading takes
+   it, and the `- See [spec](url).` line.
+4. A section that no row matches, or that the spec leaves empty, says that the run writes it when review ends.
 
 The core tries once per run, and never when any of these hold:
 
