@@ -583,6 +583,56 @@ fn bounded_history(
         })
 }
 
+/// A ceiling holds for each checked tree too: an earlier diff with a path outside the ceiling,
+/// or with a gated signal, keeps the level that it needed (contract §5, "Level ceilings").
+fn ceiling_history(
+    top: &Path,
+    bases: &[String],
+    statements: &[Statement],
+    policy: &BasePolicy,
+) -> bool {
+    statements
+        .iter()
+        .zip(bases)
+        .filter(|(s, _)| bounded_history_step(&s.predicate.step))
+        .all(|(statement, base)| {
+            let Some(commit) = statement
+                .subject
+                .iter()
+                .find(|subject| subject.name == "change")
+                .map(|subject| subject.digest.git_commit.as_str())
+            else {
+                return false;
+            };
+            let Ok(diff) = adlc_signals::diff_between(top, base, commit) else {
+                return false;
+            };
+            let paths = diff.files.iter().flat_map(|file| {
+                std::iter::once(file.path.as_str()).chain(file.status.renamed_from())
+            });
+            if diff.files.is_empty() {
+                return true;
+            }
+            if policy.rules.level_ceiling(paths).is_none() {
+                return false;
+            }
+            let outcome = adlc_signals::diff_rules(&diff, &policy.rules);
+            let mut historical = SignalSet::default();
+            historical.merge(outcome.raised);
+            historical.merge(outcome.undecided.into_iter().map(|signal| Signal {
+                id: signal.id,
+                from: Source::Diff,
+                reason: "Uncertain historical diff".into(),
+            }));
+            historical.merge([Signal {
+                id: SignalId::BehaviorChange,
+                from: Source::Diff,
+                reason: "Ceiling check".into(),
+            }]);
+            adlc_signals::steps::ceiling_signals(&historical)
+        })
+}
+
 /// Later smaller diffs cannot erase a deep requirement from a checked tree.
 fn historical_deep(
     top: &Path,
@@ -834,8 +884,58 @@ pub(crate) fn check(
                 )
             })
         && ticket["decisions"].as_array().is_some_and(Vec::is_empty);
+    // A ceiling of the trusted base keeps a large change light when every changed path
+    // matches it and no gated signal fired (contract §5, "Level ceilings").
+    let ceiling_paths: Vec<&str> = diff
+        .files
+        .iter()
+        .flat_map(|file| std::iter::once(file.path.as_str()).chain(file.status.renamed_from()))
+        .collect();
+    let ceiling = if bounded {
+        None
+    } else {
+        policy
+            .rules
+            .level_ceiling(ceiling_paths.iter().copied())
+            .filter(|_| {
+                plan_ungated
+                    && !ceiling_paths.is_empty()
+                    && adlc_signals::steps::ceiling_signals(&signals)
+                    && policy
+                        .rules
+                        .level_floor(ceiling_paths.iter().copied())
+                        .is_none_or(|floor| {
+                            adlc_signals::steps::size_rank(&floor.level)
+                                <= adlc_signals::steps::size_rank("light")
+                        })
+                    && bases
+                        .as_ref()
+                        .is_some_and(|bases| ceiling_history(top, bases, &statements, policy))
+                    && !statements.iter().any(|s| {
+                        matches!(s.predicate.step.as_str(), "plan-approval" | "test-first")
+                    })
+                    && !ticket["steps"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|step| {
+                            matches!(
+                                step.as_str(),
+                                Some("questions" | "plan-approval" | "test-first")
+                            )
+                        })
+                    && ticket["decisions"].as_array().is_some_and(Vec::is_empty)
+            })
+    };
+    // Under a ceiling, the level comes from the signals without `wide-change`.
+    let level_signals = if ceiling.is_some() {
+        signals.without(SignalId::WideChange)
+    } else {
+        signals.clone()
+    };
+    let bounded = bounded || ceiling.is_some();
     let required = required_steps_for_size(
-        &signals,
+        &level_signals,
         ticket,
         existing,
         bounded,
@@ -871,8 +971,12 @@ pub(crate) fn check(
         violations.push("The closing run-size evidence is missing, malformed or unreadable; publish the original closing statement and evidence.".into());
     }
     if let Some(size) = recorded_size.as_deref() {
-        let mut floor =
-            adlc_signals::steps::derive_bounded(&signals, adlc_signals::steps::ORDER, bounded).size;
+        let mut floor = adlc_signals::steps::derive_bounded(
+            &level_signals,
+            adlc_signals::steps::ORDER,
+            bounded,
+        )
+        .size;
         match bases.as_ref().and_then(|bases| historical_deep(top, bases, &statements, policy, &wide_test)) {
             Some(true) => floor = "deep".into(),
             Some(false) => {}

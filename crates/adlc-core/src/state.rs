@@ -2847,9 +2847,20 @@ pub(crate) mod tests {
                     "🚦 **This run is light (repo rule: `levels.limits.wide-change.files: 30`).** The repository set a looser level limit, so the run does not need more checks. The gate reads the same rule."
                 ]),
             ),
+            // A ceiling (contract §5, "Level ceilings").
+            (
+                Some("apps/marketing/**"),
+                json!([
+                    "🚦 **This run is light (repo rule: `apps/marketing/**`).** The repository caps the level of these paths, and no gated signal fired, so the run does not need more checks. The gate reads the same rule."
+                ]),
+            ),
         ] {
-            let level_rule =
-                glob.map(|glob| json!({"glob": glob, "level": "light", "kind": "limit"}));
+            let kind = if glob.is_some_and(|glob| glob.starts_with("levels.")) {
+                "limit"
+            } else {
+                "ceiling"
+            };
+            let level_rule = glob.map(|glob| json!({"glob": glob, "level": "light", "kind": kind}));
             let signals = json!({"base":null,"signals":[{"id":"behavior-change","from":"diff","reason":"A change."}],"steps":["plan","review"],"notRun":[],"reviewers":["security"],"size":"light","levelRule":level_rule});
             std::fs::write(dir.join("signals.json"), signals.to_string()).unwrap();
             let mut reply = json!({});

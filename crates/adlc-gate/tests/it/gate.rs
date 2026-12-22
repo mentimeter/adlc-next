@@ -2160,6 +2160,8 @@ const SENSITIVE: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"}
 const FLOOR: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"signals":{"levels":{"floors":[{"paths":["src.rs"],"level":"deep"}]}}}"#;
 /// A base config whose `light` line limit is 150, its bound.
 const LIGHT_LIMIT: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"signals":{"levels":{"limits":{"light":{"lines":150}}}}}"#;
+/// A base config whose ceiling keeps `src.rs` and the tests at most `light`.
+const CEILING: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"signals":{"levels":{"ceilings":[{"paths":["src.rs","tests/**"],"level":"light"}]}}}"#;
 /// A base config whose floor gives `src.rs` at least `light`.
 const LIGHT_FLOOR: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"signals":{"levels":{"floors":[{"paths":["src.rs"],"level":"light"}]}}}"#;
 const WORKFLOW: &str = ".github/workflows/check.yml";
@@ -2575,6 +2577,31 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             "",
             Some("recorded run size is below the required full size"),
             STANDARD,
+        ),
+        // A ceiling of the base config keeps the same change light (contract §5, "Level
+        // ceilings").
+        (
+            "light lines under a ceiling",
+            "light",
+            None,
+            "light",
+            "none",
+            "second-opinion",
+            "",
+            None,
+            CEILING,
+        ),
+        // A confirmed review tag is a gated signal, so the ceiling does not apply.
+        (
+            "light lines ceiling with a review tag",
+            "light",
+            Some("sensitive"),
+            "light",
+            "none",
+            "",
+            "",
+            Some("Missing passing `plan-approval`"),
+            CEILING,
         ),
     ] {
         let mut f = Fixture::new(config);

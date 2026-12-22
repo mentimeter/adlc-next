@@ -1572,8 +1572,8 @@ General rules:
 - The core merges the signals from the checked statement chain into the run before it derives the run's steps.
 - When the classifier is unsure, it adds the signal. Not built yet: it also writes the case as a lesson record (§14).
 - A repository can add paths to `sensitive-code` and `trust-root-change`, lower the `wide-change` limits, set the
-  scope scan cap, set level floors for paths, and set the level limits within fixed bounds (§12; §5, "Level floors"
-  and "Level limits").
+  scope scan cap, set level floors and ceilings for paths, and set the level limits within fixed bounds (§12; §5,
+  "Level floors", "Level limits" and "Level ceilings").
 - Not built yet: steps added to a signal, a signal switched off for a directory, and signals locked by a policy.
 - A signal engine works rules first: paths, file types, the diff. Then one typed judgment decides what rules cannot.
   A harness judge makes it (see "The judge through the harness" below).
@@ -2277,6 +2277,34 @@ limits ("`wide-change`" below). A repository sets them in `signals.levels.limits
 - The vectors whose ids start with `steps.limit-` in `conformance/vectors/signals/steps.jsonl`, and with
   `signals.wide.limits-` and `signals.config.levels-limit-` in `conformance/vectors/signals/rules.jsonl`, pin these
   rules.
+
+#### Level ceilings
+
+A **level ceiling** keeps a path at most `light`, such as `apps/marketing/**`, unless a gated signal fires. A
+repository sets its ceilings in `signals.levels.ceilings` of `.adlc/config.json` (§12, "Repository `signals`").
+
+- A ceiling applies to a run only when all of these hold:
+  - every path of the run matches a ceiling: the same paths as for a floor ("Level floors" above);
+  - no path is a trust root or another protected path: a built-in or listed trust root, a `sensitive-code` path, a
+    `floorPaths` path, the `policy` file or a path under `.adlc/`;
+  - the run is a behavior change with no gated signal. A gated signal is one that stops the light path, other than
+    `wide-change`: `sensitive-code`, `wide-change-deep`, or a signal that adds `questions`, `plan-approval`,
+    `second-opinion` or `consent`. A review tag that adds `sensitive-code` counts;
+  - the plan needs no approval of its own, the run is still `light`, and no floor is above `light`.
+- Then the run stays `light` even when its scope or diff passes the `light` limits or raises `wide-change`. It keeps
+  the reviewers of every signal, so `wide-change` still adds `spec-diff`.
+- A ceiling never lowers a level that the run already has. A path outside the ceiling or a gated signal later raises
+  the level as usual.
+- The core and the gate read the ceilings only from the config of the run base. A ceiling in the working tree or in
+  the organisation policy does not apply. So a branch cannot lower its own level.
+- A change to the ceilings changes `.adlc/config.json`. So it raises `trust-root-change`, or `gate-policy-change` with
+  a `humanGates` section.
+- `signals.json` records the ceiling in `levelRule`. The level line shows it, such as
+  ``light (repo rule: `apps/marketing/**`)``: in a notice when it starts to apply, in the run report and in the pull
+  request description.
+- The gate applies the ceilings of its trusted base to the changed paths and to each checked tree, with the same
+  conditions. Without them it requires the level of the signals.
+- The vectors whose ids start with `steps.ceiling-` in `conformance/vectors/signals/steps.jsonl` pin these rules.
 
 #### `wide-change`
 
@@ -29535,6 +29563,9 @@ level floors (§5, "Level floors"):
 
 - `floors` is a list of at most 50 objects. Each holds only `paths`, a nonempty list of path globs, and `level`:
   `light`, `full` or `deep`. A glob cannot hold a backtick.
+- `ceilings` sets the level ceilings (§5, "Level ceilings"), such as
+  `"ceilings": [{"paths": ["apps/marketing/**"], "level": "light"}]`. It has the shape of `floors`, but `level` is only
+  `light`. Only the config of the run base applies.
 - `limits` sets the level limits (§5, "Level limits"), such as
   `"limits": {"light": {"lines": 100}, "wide-change": {"lines": 800, "files": 30, "modules": 4}}`. `light` holds only
   `lines`. `wide-change` holds only `lines`, `files` and `modules`. Each key is optional. Each value is an integer from 1

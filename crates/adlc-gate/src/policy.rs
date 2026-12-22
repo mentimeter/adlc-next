@@ -221,7 +221,7 @@ impl BasePolicy {
                 delegated.push(signing.delegated_signers);
             }
             // A run reads the floor of humanGates, the behavior-change globs and the level
-            // floors and limits only from .adlc/config.json; so does the gate.
+            // floors, limits and ceilings only from .adlc/config.json; so does the gate.
             rules = rules.union(
                 RepoRules::from_config_json(Some(&org.to_string()))
                     .map_err(|e| {
@@ -233,7 +233,8 @@ impl BasePolicy {
                     .without_human_gates()
                     .without_behavior_paths()
                     .without_level_floors()
-                    .without_level_limits(),
+                    .without_level_limits()
+                    .without_level_ceilings(),
             );
         }
         // The proof files of the base pack's practices are verification files, as they are in a
