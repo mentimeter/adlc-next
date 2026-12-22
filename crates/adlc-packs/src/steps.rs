@@ -652,6 +652,11 @@ fn run_test_first_at_head(
                     |bytes| String::from_utf8_lossy(&bytes).into_owned(),
                 );
                 let read_as = configured.get(index).copied().unwrap_or(command);
+                if let Exit::Code(code) = ran.exit
+                    && let Some(error) = pytest_refusal(ctx, read_as, command, &output, code, tests)
+                {
+                    return Err(error);
+                }
                 if !has_data
                     && let Some(error) =
                         outside_run(ctx.top, run, tests, &output, whole, command, read_as)
@@ -707,6 +712,30 @@ fn run_test_first_at_head(
         "Change the test so it fails for the missing behaviour, then call done.",
     )
     .with_cause("test-passed"))
+}
+
+/// The refusal for the failed `test-first` output of a pytest command, or `None` when the
+/// output is proof or the command has no runner form that reads the pytest summary
+/// (contract §6, "`test-first`: pytest outcomes"). `read_as` is the configured command.
+fn pytest_refusal(
+    ctx: &Ctx,
+    read_as: &str,
+    command: &str,
+    output: &str,
+    code: i32,
+    tests: &[String],
+) -> Option<PackError> {
+    let base = changes::base(ctx.run_dir).ok()?;
+    let packs = manifest::builtin().ok()?;
+    let summary = crate::test_runner::failure_summary(ctx.top, &base, packs, read_as)?;
+    (summary == crate::pytest_outcome::PYTEST).then(|| {
+        crate::pytest_outcome::refusal(
+            output,
+            code,
+            &format!("The test command `{command}`"),
+            tests,
+        )
+    })?
 }
 
 /// The refusal when the failed `test-first` output of `command` names failed tests and none

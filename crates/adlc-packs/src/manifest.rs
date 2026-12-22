@@ -37,6 +37,9 @@ pub(crate) struct RunnerForm {
     pub results: String,
     /// The frozen test files that the runner must report.
     pub files: Vec<String>,
+    /// How the core reads the failed tests from the output of the runner at `test-first`,
+    /// such as `pytest` (contract §6, "`test-first`: pytest outcomes").
+    pub failure_summary: Option<String>,
 }
 #[derive(Debug, Clone)]
 pub struct StaticCheck {
@@ -932,6 +935,7 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                     .unwrap_or_default(),
                 results: form["results"].as_str().unwrap().to_owned(),
                 files: globs(&format!("test/runners/{field}/files"), &form["files"])?,
+                failure_summary: form["failureSummary"].as_str().map(str::to_owned),
             });
         }
     }

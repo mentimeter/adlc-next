@@ -1590,6 +1590,8 @@ The signed `review` or `second-opinion` statement records the confirmed tags as 
 from the checked statement chain and applies the usual signal and level requirements. It makes no model call and does
 not classify the finding again. The sealed planning ticket stays unchanged.
 
+`adlc-next stats` counts how often review raises a `light` run (§7.1, "Review raises").
+
 #### Signals after approval
 
 A person approves the plan of a run once. The approval carries over until the plan changes. A **late signal** is a
@@ -3511,7 +3513,8 @@ The core refuses the step when:
   command or its limit. Thus the refusal adds no try and opens `handover-test-first` at once (§7.2). The refusal
   names the command and how long it ran. For Cargo, it also says how far the command got,
 - a signal stops the test command,
-- the step budget runs out.
+- the step budget runs out,
+- a pytest command fails without a failed test of the run (see "`test-first`: pytest outcomes").
 
 A skipped `test-first` runs none of these checks.
 
@@ -3598,6 +3601,39 @@ The failure is proof when:
 
 The [test-outside-run vectors](../conformance/vectors/test-first/test-outside-run.jsonl) pin which names count. The
 pinning test is `test_first_proof_needs_a_failed_run_test` in [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs).
+
+#### `test-first`: pytest outcomes
+
+pytest can fail for reasons that prove nothing about the missing behaviour: a test file that does not import, a fixture
+that is missing, or no test at all. So, at `test-first` in the working checkout, the core reads the output of a failed
+pytest command. It does so when a runner form of a built-in pack knows the configured command and names
+`"failureSummary": "pytest"` (§11.1, "Runner results at `build`"). The Python pack's `pytest` form names it.
+
+pytest ends a failed run with a short summary. It has one `FAILED <node id> - <message>` line for each failed test and
+one `ERROR <node id> - <message>` line for each collection, import or setup error. The node id starts with the path of
+the test file from the root folder of pytest. A summary line names a **run file** when that path is a changed test file
+of the run, or when a changed test file ends with `/` and that path.
+
+| Output | Result at `test-first` |
+| --- | --- |
+| Exit code 5: pytest collected or selected no test | Cause `test-failed`; no test ran |
+| A `FAILED` line of a run file, other than the two rows below | Proof |
+| A `FAILED` line of a run file whose message starts with `Failed: Timeout` (pytest-timeout) | Cause `test-timed-out` |
+| An `ERROR` line, and no `FAILED` line that is proof | Cause `test-failed`; the refusal names the errors |
+| Only `FAILED` lines of other files | Cause `test-failed-outside-run`; the refusal names the failed tests |
+| Only `FAILED` lines of run files whose message starts with `[XPASS(strict)]` | Cause `test-failed`; an expected failure passed |
+| No summary line | Cause `test-failed`; the core cannot tell what failed |
+
+- The rows apply in this order. Each refusal names at most 20 summary lines and counts as a try.
+- A test that imports code that does not exist yet fails in its own body when the import is inside the test function.
+  An import at the top of the test file stops the collection instead. The refusal for an `ERROR` line says so.
+- A skipped test and an expected failure (`xfail`) pass, so the command passes and `test-first` refuses with
+  `test-passed`.
+- Colour codes in a line do not count. The core reads the whole log, or the output tail when the log is cut.
+- The rule applies only to the test run in the working checkout. Base trees, `build` and mutation do not use it.
+- The [pytest outcome vectors](../conformance/vectors/test-first/pytest-outcome.jsonl) pin each row. The behaviour test
+  `test_first_takes_only_a_failed_pytest_test_of_the_run_as_proof` in
+  [`python_step.rs`](../crates/adlc-packs/tests/support/python_step.rs) runs real pytest.
 
 #### The tests of test-first
 
@@ -6103,10 +6139,11 @@ When the cache key changes, a `killed` outcome from the saved result carries ove
 - At least one test file was added or edited.
 - No test file is a symbolic link or resolves outside the repository.
 - Each added file is named like a test. For a pack with `mutation.addedTestNames`, the name matches those globs, such as
-  the TypeScript pack's `*.test.*` and `*.spec.*`, and the Ruby pack's `*_spec.rb` and `*_test.rb`. For other packs, the
-  pack's `testFiles` match the file.
+  the TypeScript pack's `*.test.*` and `*.spec.*`, the Ruby pack's `*_spec.rb` and `*_test.rb`, and the Python pack's
+  `test_*.py` and `*_test.py`. For other packs, the pack's `testFiles` match the file.
 - No added file sits under a folder that its pack lists in `mutation.addedTestForbiddenDirs`. The TypeScript pack lists
-  `__mocks__`. The Ruby pack lists `support`, `factories`, `fixtures` and `helpers`.
+  `__mocks__`. The Ruby pack lists `support`, `factories`, `fixtures` and `helpers`. The Python pack lists `fixtures`
+  and `helpers`.
 - No added file shares its path without the extension, ignoring ASCII case, with another file. A runner may load it in
   that file's place.
 
@@ -10712,8 +10749,8 @@ A missing flag, a repeated flag or any other argument exits 2.
 #### Check yield: `adlc-next stats`
 
 `adlc-next stats [--json]` shows the cost and the yield of each judgment check, such as `premortem`, in this
-repository's runs. It also shows how long each step takes and how often it repeats. It writes nothing, calls no model
-and sends nothing off the machine.
+repository's runs. It also shows how long each step takes and how often it repeats, and how often review raises a
+`light` run. It writes nothing, calls no model and sends nothing off the machine.
 
 It reads the spend lines (§7.4) in `spend.jsonl` of each run folder under `<git common dir>/adlc-next/runs/` and
 `<git common dir>/adlc-next/archive/`. A line with a `check` field counts for that check. Other lines count in no row.
@@ -10809,6 +10846,25 @@ sorted by id.
 
 - The rate after counts every merged, certified run. It does not ask the host who approved a run, so it is offline.
 - The [learned vectors](../conformance/vectors/learn/learned.jsonl) pin the rates and the target.
+
+##### Review raises
+
+`stats` also counts how often review raises a `light` run (§5, "Run levels"). The count helps a repository tune its
+level rules (§12, "Repository `signals`").
+
+- When a check of `review` or `second-opinion` passes in a run whose level was `light`, the core writes a
+  `review-level` line to `log.jsonl`: `{ts, event: "review-level", step, from: "light", to, raised}`. `to` is the level
+  after the check. `raised` is true when a confirmed review tag added `sensitive-code` (§5, "Review findings that raise
+  the level") and the level grew.
+- A light run is a run with at least one such line. A raised run is a light run with a line whose `raised` is true. A
+  run counts once. A line with another `from`, or without a boolean `raised`, counts as no line.
+- `stats` prints `review raises: <raised> of <light runs> light runs (<percent>%)`, with the percent rounded down.
+  Without a light run, it prints `review raises: no light run has passed review`.
+- With at least 20 light runs, `stats` proposes a rule. It proposes `tighter` when review raised at least 1 in 5 of
+  them, and `looser` when it raised none. The text names what to change. It changes no config.
+- `--json` adds `reviewRaises`: `{lightRuns, raised, proposal}`. `proposal` is `tighter`, `looser` or `null`.
+- The [stats vectors](../conformance/vectors/run-state/stats.jsonl) whose ids start with `stats.review-raises` pin the
+  count and the proposal.
 
 Refusals exit 1:
 
@@ -20816,8 +20872,8 @@ names the route ("Review endpoint evidence" in §9.2).
 
 A **re-pin** is an owner decision that moves a run's route pin to new values. Only the owner decides it, or a leader
 chat that the owner opted in (§12, "Leader answers"). The core never re-pins by itself, and the run's agent never
-re-pins. A cloud platform can move its proxy to a new port while a run
-waits, and a re-pin lets the run go on without a new start.
+re-pins. A cloud platform can move its proxy to a new port while a run waits, and a re-pin lets the run go on without
+a new start.
 
 **The offer.** A `route-changed` refusal of `next`, `done`, `answer` or `approve` offers a re-pin only when all of
 these hold:
@@ -25492,7 +25548,7 @@ A path names a test of test-first only when it is exactly that test's path from 
 no test of test-first counts for none. The [test results vectors](../conformance/vectors/packs/test-results.jsonl) pin
 each format. The reader is in [`test_results.rs`](../crates/adlc-packs/src/test_results.rs).
 
-The shipped Rust, TypeScript and Ruby packs name no format, so they set `test.results` to `null`:
+The shipped Rust, TypeScript, Ruby and Python packs name no format, so they set `test.results` to `null`:
 
 - Stable `cargo test` writes no per-test results file. Its JSON output needs an unstable flag and does not name the
   source file of a test.
@@ -25503,6 +25559,8 @@ The shipped Rust, TypeScript and Ruby packs name no format, so they set `test.re
 - RSpec writes no results file without a gem. A Ruby repository can add the `rspec_junit_formatter` gem and opt in to
   `junit`. That reporter names the spec file in the `file` attribute of each `testcase`. The Ruby pack names no runner
   form, so the core never asks for results itself.
+- A pytest command writes JUnit XML only with `--junitxml`. So the Python pack names a runner form instead, and the
+  core asks pytest for its results itself ([runner results at `build`](#runner-results-at-build)).
 
 With no format, `build` proves the tests of test-first from the test command's exit code and from the checks of [tests
 of test-first without a results file](#tests-of-test-first-without-a-results-file). Beyond those checks, a filter or a
@@ -25607,8 +25665,34 @@ A pack names its runners in `test.runners` of the manifest. The shipped TypeScri
 | `args` | The options that the core appends. `{results}` is the path of the results file. It appears one time. |
 | `refuseArgs` | Option names that the command must not set itself. |
 | `skipMarkers` | Literal markers, besides `testFocusSkipMarkers`, with which a test file leaves its own tests out. |
-| `results` | The format of the results file. The core reads `jest-json`. |
+| `results` | The format of the results file. The core reads `jest-json` and `junit-file`. |
 | `files` | The test files of test-first that the runner must report. |
+| `failureSummary` | Optional. `pytest`: the core reads the failed tests from the output at `test-first` (§6, "`test-first`: pytest outcomes"). |
+
+The shipped Python pack names one form:
+
+```json
+"runners": {
+  "prefixes": [["python", "-m"], ["python3", "-m"], ["uv", "run"], ["uv", "run", "--locked"], …, ["poetry", "run"], ["pdm", "run"]],
+  "forms": [
+    {
+      "words": ["pytest"],
+      "args": ["--junitxml={results}", "--override-ini=junit_family=xunit1"],
+      "refuseArgs": ["--junitxml", "--junit-xml", "--rootdir", "-c", "--config-file"],
+      "results": "junit-file",
+      "failureSummary": "pytest",
+      "files": ["**/test_*.py", "**/*_test.py"]
+    }
+  ]
+}
+```
+
+- The `uv run` prefixes are `uv run`, `uv run --locked`, `uv run --frozen` and each of them with `--all-packages`. So
+  `pytest`, `python3 -m pytest -q`, `.venv/bin/pytest tests` and `uv run --locked pytest packages/billing` are known.
+- `junit_family=xunit1` makes pytest name the test file of each case in a `file` attribute. The option comes last, so
+  it wins over a `junit_family` that the pytest config or an earlier `-o` sets.
+- `--rootdir`, `-c` and `--config-file` change the folder that pytest names the files from, so a command with them is
+  not known.
 
 The core holds no runner name. The prefixes of the TypeScript pack are `node`, `npx`, `npx --no-install`, `bunx`,
 `npm exec --`, `npm exec --no --`, `npm -w <dir> exec --no --`, `pnpm exec`, `pnpm --dir <dir> exec`,
@@ -25667,6 +25751,18 @@ manager with no option between them.
   plain path, because only a plain path also replaces an `outputFile` that the config sets as one path.
 - The core asks only a command that covers a test of test-first that needs runner results. Each other command runs as
   configured.
+
+**`junit-file`.** The core reads `junit-file` as JUnit XML ([per-test results at
+`build`](#per-test-results-at-build)) with these differences:
+
+- The `file` attribute of a `testcase` is its only path. The core refuses the results when a `testcase` has none.
+- The cases of one file form its entry. A case with a `failure` or `error` child did not pass. A case with a `skipped`
+  child was skipped. pytest writes an expected failure (`xfail`) as a skipped case, and a collection or import error
+  as a case of the file with an `error` child.
+- A relative path counts from the repository top, the folder where the command runs, after `\` becomes `/` and a
+  leading `./` is removed. pytest names a file from its root folder. When that folder is below the repository top,
+  such as a member folder with its own `pytest.ini`, no entry names the test of test-first, and `build` refuses.
+- A path with an empty, `.` or `..` part is not inside the repository.
 
 **The results file.** After the test commands pass, the core reads the results file of each command that it asked.
 `build` refuses `not-ready`, and the refusal counts as a try, when one of these holds for a results file:
@@ -27203,7 +27299,7 @@ A pack may set `versionChecks`: tools that doctor checks with `<program> --versi
 | `minimumMajor` | Optional. The lowest first number of the version. |
 
 The Rust pack checks `rustfmt` and `cargo-clippy`. The TypeScript pack checks `node`, with `minimumMajor` 24. The Ruby
-pack checks `ruby` and `bundle`. Only
+pack checks `ruby` and `bundle`. The Python pack checks `python3`. Only
 doctor reads the field; a run never runs these probes.
 
 #### Check outputs
@@ -29036,8 +29132,25 @@ refuses these without changing them:
 - Root Cargo and package test commands are suggestions. When both exist, `init` names both and writes neither.
 - A root `Gemfile` detects the Ruby pack. A `Gemfile` names no test runner, so `init` suggests `bundle exec rspec` only
   when the root holds an `.rspec` file or the `Gemfile` declares a gem whose name starts with `rspec`. Otherwise it
-  suggests no command. The test `a_gemfile_names_a_test_command_only_when_it_shows_rspec` in
-  [`init.rs`](../crates/adlc-core/tests/it/init.rs) pins this.
+  suggests no command.
+- A root `pyproject.toml` or `setup.py` detects the Python pack. Neither file names a test runner or an environment
+  manager, so `init` suggests a pytest command only when the root shows pytest: a `pytest.ini`, `.pytest.ini` or
+  `conftest.py` file, a `[tool.pytest.ini_options]` or `[tool.pytest]` table or a quoted `pytest` requirement in
+  `pyproject.toml`, a `[tool:pytest]` section in `setup.cfg` or a `[pytest]` section in `tox.ini`. The root lock file
+  picks the command:
+
+  | Root lock file | Suggested command |
+  | --- | --- |
+  | `uv.lock` | `uv run --locked pytest` |
+  | `poetry.lock` | `poetry run pytest` |
+  | `pdm.lock` | `pdm run pytest` |
+  | None of these | `python3 -m pytest` |
+
+  After `test: added`, `init` prints one `test: note:` line that says what the command does beside the tests. For
+  example, `uv run` first syncs the project environment, so it can download and install packages. The line also says
+  that the core starts no service, database or container for the tests. `init` and `doctor` install nothing.
+- The test `a_ruby_or_python_manifest_names_a_test_command_only_when_it_shows_the_runner` in
+  [`init.rs`](../crates/adlc-core/tests/it/init.rs) pins the Ruby and Python rules.
 - When the package `test` script is one plain Vitest or Jest call, the package suggestion is the direct runner
   (`npx vitest run` or `npx jest`). Mutation selects related tests only for a direct runner.
 - `init` also scans the folders below the root that hold a package file (the scan of §11.1, Tool setup). A package
@@ -29648,8 +29761,8 @@ hours}`. `hours` is optional: 1 to 24, and 8 by default.
 - The log gets `leader-answers-on` and `leader-answers-off`.
 
 **What a leader can decide.** A leader answer uses the `remote-run` actions `answer`, `retry`, `approve` and `stop`,
-and `confirm` with kind `stop`, `review-handover` or `repin`. The core checks them as the owner's remote actions, then acts under the run lock, where
-it checks the leader rules and the waits again. The waits are an allow-list:
+and `confirm` with kind `stop`, `review-handover` or `repin`. The core checks them as the owner's remote actions, then
+acts under the run lock, where it checks the leader rules and the waits again. The waits are an allow-list:
 
 | Wait | A leader answer |
 |---|---|
