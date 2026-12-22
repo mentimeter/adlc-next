@@ -264,9 +264,13 @@ pub(crate) fn refresh(
                     .is_none_or(|plan| plan.hash() != review.digest) =>
             {
                 review.commit = None;
+                let prefix = format!(".adlc/changes/{}", st.folder());
+                let paths = crate::statements::dirty_under(repo, "plan-approval", &prefix)
+                    .map(|(_, hidden, changed)| [hidden, changed].concat())
+                    .unwrap_or_default();
                 review.error = Some(format!(
                     "Commit the covered plan before opening team review. {}",
-                    planning::approval_commit_next(st.folder(), &dir)
+                    planning::approval_commit_next(st.folder(), &dir, &paths)
                 ));
                 Ok(())
             }

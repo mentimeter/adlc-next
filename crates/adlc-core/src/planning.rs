@@ -545,12 +545,36 @@ pub(crate) fn quote_path(path: &str) -> String {
     }
 }
 
-pub(crate) fn approval_commit_next(folder: &str, state_dir: &std::path::Path) -> String {
+pub(crate) fn approval_commit_next(
+    folder: &str,
+    state_dir: &std::path::Path,
+    paths: &[String],
+) -> String {
     if !state_dir.join("ticket-lock.json").exists() {
         return commit_next(folder);
     }
+    let allowed = [
+        format!(".adlc/changes/{folder}/spec.md"),
+        format!(".adlc/changes/{folder}/practices.json"),
+    ];
+    let changed: Vec<_> = paths
+        .iter()
+        .filter(|path| allowed.contains(path))
+        .cloned()
+        .collect();
+    if changed.is_empty() {
+        return format!(
+            "The ticket is locked. Ask the owner to commit only changed `{}` and `{}` files in a terminal. Ask the owner to restore any other listed files, then call done again.",
+            allowed[0], allowed[1]
+        );
+    }
+    let words = changed
+        .iter()
+        .map(|path| quote_path(path))
+        .collect::<Vec<_>>()
+        .join(" ");
     format!(
-        "The ticket is locked. Ask the owner to commit only changed `.adlc/changes/{folder}/spec.md` and `.adlc/changes/{folder}/practices.json` paths in a terminal: `git add -- <paths>` then `git commit -m \"chore(plan): update plan files\" -- <paths>`. Ask the owner to restore any other listed files, then call done again."
+        "The ticket is locked. Ask the owner to commit the changed plan files in a terminal: `git add -- {words}` then `git commit -m \"chore(plan): update plan files\" -- {words}`. Ask the owner to restore any other listed files, then call done again."
     )
 }
 
@@ -1796,6 +1820,33 @@ pub(crate) mod tests {
             "{spaced}"
         );
         assert_eq!(commit_paths_next(RUN, &[]), commit_next(RUN));
+
+        let repo = crate::testutil::temp_repo("locked-plan-commit-paths");
+        let state = repo.join(".git/run");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(state.join("ticket-lock.json"), "{}").unwrap();
+        let spec = format!(".adlc/changes/{RUN}/spec.md");
+        let practices = format!(".adlc/changes/{RUN}/practices.json");
+        let ticket = format!(".adlc/changes/{RUN}/ticket.json");
+        for (dirty, allowed) in [
+            (vec![spec.clone()], vec![spec.clone()]),
+            (vec![practices.clone()], vec![practices.clone()]),
+            (
+                vec![spec.clone(), practices.clone(), ticket.clone()],
+                vec![spec.clone(), practices.clone()],
+            ),
+        ] {
+            let next = approval_commit_next(RUN, &state, &dirty);
+            let words = allowed.join(" ");
+            assert!(next.contains(&format!("`git add -- {words}`")), "{next}");
+            assert!(
+                next.contains(&format!(
+                    "`git commit -m \"chore(plan): update plan files\" -- {words}`"
+                )),
+                "{next}"
+            );
+            assert!(!next.contains(&ticket), "{next}");
+        }
     }
 
     /// The plan step names the run-folder commit command up front, the same command the
