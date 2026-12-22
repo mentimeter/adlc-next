@@ -20814,8 +20814,9 @@ names the route ("Review endpoint evidence" in §9.2).
 
 #### Re-pinning a run's routes
 
-A **re-pin** is an owner decision that moves a run's route pin to new values. Only the owner decides it. The core
-never re-pins by itself, and the agent never re-pins. A cloud platform can move its proxy to a new port while a run
+A **re-pin** is an owner decision that moves a run's route pin to new values. Only the owner decides it, or a leader
+chat that the owner opted in (§12, "Leader answers"). The core never re-pins by itself, and the run's agent never
+re-pins. A cloud platform can move its proxy to a new port while a run
 waits, and a re-pin lets the run go on without a new start.
 
 **The offer.** A `route-changed` refusal of `next`, `done`, `answer` or `approve` offers a re-pin only when all of
@@ -29647,7 +29648,7 @@ hours}`. `hours` is optional: 1 to 24, and 8 by default.
 - The log gets `leader-answers-on` and `leader-answers-off`.
 
 **What a leader can decide.** A leader answer uses the `remote-run` actions `answer`, `retry`, `approve` and `stop`,
-and `confirm` with kind `stop`. The core checks them as the owner's remote actions, then acts under the run lock, where
+and `confirm` with kind `stop`, `review-handover` or `repin`. The core checks them as the owner's remote actions, then acts under the run lock, where
 it checks the leader rules and the waits again. The waits are an allow-list:
 
 | Wait | A leader answer |
@@ -29656,6 +29657,9 @@ it checks the leader rules and the waits again. The waits are an allow-list:
 | The plan approval `approval-<digest>` at the `plan-approval` step | Approves the plan, or answers `change` |
 | A handover, the mutation pause included | Any option that it offers, such as `retry`, `fix`, `continue`, `accept` or `stop` |
 | A `not-run-*` question | Any option that it offers. `continue` signs no waiver |
+| A planner question that the agent asked (`askedByAgent`) | Answers it with `answer`, not with its `agent-question` page |
+| A review-like handover (`review-handover`) | Accepts it or restarts the review |
+| The run's re-pin offer (`repin`) | Accepts it, with the offered proxy addresses |
 | The run | Stops it |
 | An away answer or a recommended answer | Never replaces it |
 
@@ -29673,9 +29677,22 @@ names the leader: the mutation pause's saved answer has `by: leader`, the log's 
 Every other wait stays with the owner, and refuses `leader-answer-not-allowed`. These include the hosts and link
 questions, the named issue, the test command, the run's models, the pull request description, `settle-first`,
 `pull-request-merged`, advisories, `change-*` and reopens. Their answers write personal settings, the request,
-committed config or run settings, or count as the owner's for the whole run. The accept or restart of a review-like
-handover needs its own confirmation page. A leader answer never grants, moves a run, makes a remote decision or
-installs a core, and every confirmation kind other than `stop` refuses.
+committed config or run settings, or count as the owner's for the whole run.
+
+These confirmation kinds also refuse `leader-answer-not-allowed`:
+
+| Kind | Why it stays with the owner |
+|---|---|
+| `setting` | It writes the owner's personal settings |
+| `leader-answers` | A leader cannot turn on its own opt-in |
+| `remote-decision` | It is the owner's signed decision |
+| `update-core` | It replaces the core that enforces these rules |
+| `move` | It replays the run's commits with the owner's git signature, and only a person signs a base move |
+| `reopen` | Only a person signs a feedback round |
+| `grant` | It is the owner's signed authority over many runs, not a wait of this run |
+| `remove-stopped-run` and `archive` | The run has stopped or finished, so its opt-in has ended |
+| `resume-run` | It changes the chat that holds the run, which ends the opt-in |
+| `skip-team-review` | A team review is a person's check that the repository asks for before plan approval |
 
 | Case | Refusal |
 |---|---|
@@ -29694,6 +29711,9 @@ A refusal records nothing. Its next action names the owner's route, such as the 
 - A plan approval's log entry `plan-approved` has `source: leader`, `session` and `reason`. Its statement carries
   `Adlc-Actor: leader`.
 - The ticket records a planner answer `by: leader`.
+- A review handover's answer is `by: leader`, and its log request has `source: leader-answer` and `reason`.
+- A re-pin has `route: leader` and the leader chat's `session` in `routeRepins`, and its `route-repin` log entry has
+  `reason`.
 - A leader stop records `stopped` with `by: leader` and the leader chat. A stop ends the opt-in.
 - The run record entry has `leader` and `leaderReason`. The log request has `source: leader-answer`.
 - The `gate-record` counts each leader decision in `leader`, apart from `person` (§9.2, "Close evidence"). A run with

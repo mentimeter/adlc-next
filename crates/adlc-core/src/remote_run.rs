@@ -301,11 +301,15 @@ fn selected_recommendation<'a>(
 }
 
 /// The question that the action names, checked against the open questions.
+/// With `leader`, a planner question that the agent asked takes a leader answer here: its page
+/// exists so that the owner never confirms agent-provided text, and a leader answer is never
+/// the owner's.
 fn target_question<'a>(
     repo: &Repo,
     st: &'a RunState,
     action: Action,
     question: Option<&str>,
+    leader: bool,
 ) -> Result<Option<&'a state::Question>, Refusal> {
     let unsupported = |id: &str| {
         refused(
@@ -363,7 +367,7 @@ fn target_question<'a>(
                         "List the runs again with `adlc-next runs` to see the open questions.",
                     )
                 })?;
-                if crate::agent_question::marked(st, found) {
+                if !leader && crate::agent_question::marked(st, found) {
                     return Err(refused(
                         "confirmation-required",
                         format!("Question `{id}` needs its own confirmation page."),
@@ -384,7 +388,7 @@ fn target_question<'a>(
             }
             // Marked planner questions need their own page, which lets the owner
             // choose or type an answer instead of confirming agent-provided text.
-            if crate::agent_question::marked(st, found) {
+            if !leader && crate::agent_question::marked(st, found) {
                 return Err(refused(
                     "confirmation-required",
                     format!("Question `{id}` needs its own confirmation page."),
@@ -608,7 +612,7 @@ fn request_as(
     if parsed.action == Action::Approve {
         approval_session(repo, &st, session)?;
     }
-    let question = target_question(repo, &st, parsed.action, parsed.question)?;
+    let question = target_question(repo, &st, parsed.action, parsed.question, leader)?;
     let selected = if parsed.action == Action::Answer {
         selected_recommendation(&st, question)
     } else {
@@ -885,8 +889,8 @@ fn recheck(
         approval_session(repo, st, answerer)?;
         approval_policy(target.ok_or_else(stale)?, st, leader.is_some())?;
     }
-    let question =
-        target_question(repo, st, parsed.action, parsed.question).map_err(|_| stale())?;
+    let question = target_question(repo, st, parsed.action, parsed.question, leader.is_some())
+        .map_err(|_| stale())?;
     let selected =
         parsed.action == Action::Answer && selected_recommendation(st, question).is_some();
     if selected {
@@ -956,6 +960,7 @@ impl crate::approve::Confirm for ApprovalConfirm<'_> {
             &st,
             Action::Approve,
             self.pending["params"]["question"].as_str(),
+            self.leader.is_some(),
         ) else {
             return false;
         };
@@ -990,6 +995,7 @@ impl crate::approve::Confirm for ApprovalConfirm<'_> {
             st,
             Action::Approve,
             self.pending["params"]["question"].as_str(),
+            self.leader.is_some(),
         )?
         .ok_or_else(stale)?;
         if approval_content(self.target, st, question)?.1 != covered.hash() {

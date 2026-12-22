@@ -205,3 +205,41 @@ pub(crate) fn confirmed(repo: &Repo, pending: &Value, answerer: &str) -> Result<
         "text": format!("The owner's re-pin is recorded. Run {} now pins the new route values. {holder}", st.run),
     }))
 }
+
+/// A leader answer that accepts the run's re-pin offer (contract §12, "Leader answers"): the
+/// same checks as the page's request, then the same re-pin, recorded as the leader's. No page
+/// is shown. The leader's opt-in is checked again under the run lock.
+pub(crate) fn leader_confirmed(
+    repo: &Repo,
+    params: &Value,
+    mark: &crate::leader_answer::LeaderMark,
+) -> Result<Value, Refusal> {
+    if crate::eval::process_env().is_some() {
+        return Err(crate::approve::eval_refusal());
+    }
+    let parsed = parse(params)?;
+    let (st, bound, _) = offer(repo, &parsed)?;
+    let addresses = strings(&bound["request"]["addresses"]);
+    let mut current = || {
+        let now = state::load(&repo.common_dir, &st.run)?;
+        crate::leader_answer::authorize(repo, &now, &mark.session, true)
+    };
+    let entry = repin::apply_checked(
+        repo,
+        &st.run,
+        bound["question"].as_str().unwrap_or_default(),
+        bound["digest"].as_str(),
+        repin::Route::Leader {
+            addresses: &addresses,
+            mark,
+        },
+        &mut current,
+    )?;
+    Ok(json!({
+        "ok": true,
+        "run": st.run,
+        "repin": entry.question,
+        "kind": KIND,
+        "text": format!("The leader's re-pin is recorded as the leader's, not the owner's. Run {} now pins the new route values. Send the child the one word continue; do not call next from the leader chat.", st.run),
+    }))
+}
