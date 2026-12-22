@@ -1974,6 +1974,25 @@ const STATED_REVIEWERS: &[(&str, &[&str])] = &[
         &["correctness", "tests"],
     ),
     ("steps.limit-wide-files-loosened", &["correctness", "tests"]),
+    (
+        "steps.ceiling-keeps-light",
+        &["correctness", "spec-diff", "tests"],
+    ),
+    (
+        "steps.ceiling-path-outside",
+        &["correctness", "spec-diff", "tests"],
+    ),
+    ("steps.ceiling-gated-signal", &["correctness", "tests"]),
+    (
+        "steps.ceiling-working-config-ignored",
+        &["correctness", "tests"],
+    ),
+    (
+        "steps.ceiling-not-on-a-trust-root",
+        &["correctness", "tests"],
+    ),
+    ("steps.ceiling-floor-wins", &["correctness", "tests"]),
+    ("steps.ceiling-previous-full", &["correctness", "tests"]),
 ];
 
 #[test]
