@@ -2393,6 +2393,76 @@ fn leader_accepts_review_handover() {
     );
 }
 
+/// Contract §12, "Leader answers": an opted-in leader chat accepts the review handover in the
+/// owner's place. The answer is the leader's, with its session and reason, never the owner's.
+fn leader_answers_review_handover() {
+    let repo = Repo::default();
+    repo.write(
+        ".adlc/config.json",
+        &json!({"signing":{"mode":"unsigned"},"humanGates":{"leaderAnswers":"allowed"}})
+            .to_string(),
+    );
+    commit(&repo);
+    // A leader answer is an op only for the harness tools, such as serve.
+    let served = engine(&repo).with_serve();
+    let engine = engine(&repo);
+    for request in [
+        json!({"session":"leader","parentSession":null,"tool":"read","args":{}}),
+        json!({"session":"review-fixture","parentSession":null,"leaderSession":"leader","tool":"read","args":{}}),
+    ] {
+        let mut request = request;
+        request["op"] = json!("tool-before");
+        let linked = engine.handle(&request);
+        assert_eq!(linked["ok"], true, "{linked}");
+    }
+    let run = start(&repo, &engine);
+    repo.write("src/a.rs", "changed\n");
+    commit(&repo);
+    ask(&engine, "done");
+    hand_over(&repo, &run);
+    review_handover(&ask(&engine, "done"));
+    let answer = |engine: &Engine| {
+        serve(
+            engine,
+            json!({"op":"leader-answer","session":"leader","params":{"run":run,"action":"confirm","kind":"review-handover","params":{"answer":"accept"}},"reason":"The verifier notes are known and tracked."}),
+        )
+    };
+    let refused = answer(&served);
+    assert_eq!(
+        refused["refusal"]["code"], "leader-answer-not-opted-in",
+        "{refused}"
+    );
+    let page = serve(
+        &engine,
+        json!({"op":"confirm","session":"leader","kind":"leader-answers","params":{"run":run,"value":"all"},"reason":"Let me answer the child run's waits"}),
+    );
+    assert_eq!(page["ok"], true, "{page}");
+    let git = adlc_core::git::discover(&repo.top).unwrap();
+    let on = adlc_core::approve::chat(
+        &git,
+        &json!({"session":"leader","tool":"openchamber_render","input":page["confirmPage"],"data":{"button":"Yes, let the leader chat answer"},"nonces":[page["forward"]]}),
+    );
+    assert_eq!(on["ok"], true, "{on}");
+    let reply = answer(&served);
+    assert_eq!(reply["ok"], true, "{reply}");
+    let saved = adlc_core::state::load(&git.common_dir, &run).unwrap();
+    assert!(
+        saved.answers.iter().any(|a| a.question == "handover-review"
+            && a.text == "accept"
+            && a.by == adlc_core::state::AnswerBy::Leader),
+        "{:?}",
+        saved.answers
+    );
+    assert_eq!(
+        saved.leader_decisions.len(),
+        1,
+        "{:?}",
+        saved.leader_decisions
+    );
+    assert_eq!(saved.leader_decisions[0].session, "leader");
+    assert!(!saved.questions.iter().any(|q| q.id == "handover-review"));
+}
+
 #[test]
 fn owner_accept_of_a_handover_passes_review_with_needs_attention() {
     if adlc_conformance::test_env::in_git_isolated_child() {
@@ -2442,6 +2512,7 @@ fn owner_accept_of_a_handover_passes_review_with_needs_attention() {
         "{log}"
     );
     leader_accepts_review_handover();
+    leader_answers_review_handover();
 }
 
 #[test]

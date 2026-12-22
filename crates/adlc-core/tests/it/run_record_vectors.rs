@@ -35,6 +35,7 @@ fn run_record_vectors_pass() {
             "followUps": case.value.get("followUps").cloned().unwrap_or(json!([])),
             "relatedTests": case.value.get("relatedTests").cloned().unwrap_or(json!({})),
             "stats": case.value.get("stats"),
+            "reviewLevel": case.value.get("reviewLevel"),
             "runFiles": case.value.get("runFiles").cloned().unwrap_or(json!({})),
         }))
         .unwrap_or_else(|e| panic!("{}: {e}", case.at()));
@@ -63,6 +64,15 @@ fn run_record_vectors_pass() {
         // `stats` is in the record exactly when the run state holds it.
         if record.get("stats") != case.value.get("stats") {
             failures.push(format!("{}: got stats {}", case.at(), record["stats"]));
+        }
+        // `reviewLevel` is in the record exactly when the run state holds it. A state without
+        // it, as an older run has, still parses.
+        if record.get("reviewLevel") != case.value.get("reviewLevel") {
+            failures.push(format!(
+                "{}: got review level {}",
+                case.at(),
+                record["reviewLevel"]
+            ));
         }
         // `runFiles` is in the record exactly when the run state holds folded files.
         if record.get("runFiles") != case.value.get("runFiles") {

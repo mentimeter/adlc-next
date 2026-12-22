@@ -302,7 +302,8 @@ change to the marketing pages light:
   ``light (repo rule: `apps/marketing/**`)``. See [level ceilings](contract.md#level-ceilings).
 
 To choose a level rule, run `adlc-next stats`. It counts how often review raised a `light` run, and with 20 light runs
-or more it proposes a tighter or a looser rule. See [review raises](contract.md#review-raises).
+or more it proposes a tighter or a looser rule. `adlc-next stats --records` counts the same from the committed run
+records, so it covers the runs of every clone. See [review raises](contract.md#review-raises).
 
 A change to CODEOWNERS files only raises `ownership-change`, not `trust-root-change`. A person approves the plan, and
 the second opinion does not run. To keep the second opinion, add the CODEOWNERS path to `trust-root-change`. See

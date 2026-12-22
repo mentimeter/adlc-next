@@ -38,6 +38,7 @@ The root lock file picks the command:
 
 - `init` prints a `test: note:` line that says what the command does beside the tests.
 - `init` and `doctor` install nothing and start nothing.
+- `init` also sets up the static checks. See [static checks](#static-checks).
 - The tests and every `conftest.py` run as they are. The core does not start or stop services, databases or containers
   for them, and it does not assume that the tests work offline.
 - `adlc-next doctor` reports `pack-tools python: missing` when `python3` is not on `PATH`.
@@ -99,6 +100,45 @@ known pytest command, and reads the file ([contract 11.1](../../docs/contract.md
 - pytest names each file from its root folder. Keep the pytest config at the top of the repository. When a member folder
   holds its own `pytest.ini` and the command names that folder, the paths do not match, and `build` refuses.
 
+## Static checks
+
+The pack has three static checks. Each one runs only when the repository configures its tool at the run base
+([contract 11.1](../../docs/contract.md#checks-that-the-repository-configures)). Not every Python project uses Ruff or
+mypy, so the pack never assumes them.
+
+| Check | Command | Runs when the root holds |
+| --- | --- | --- |
+| `python/ruff-format` | `ruff format --check --no-cache --force-exclude {files}` | a `[format]` table in `ruff.toml` or `.ruff.toml`, or a `[tool.ruff.format]` table in `pyproject.toml` |
+| `python/ruff-check` | `ruff check --no-cache --no-fix --force-exclude --output-format=concise {files}` | `ruff.toml`, `.ruff.toml`, or a `[tool.ruff]` table or subtable in `pyproject.toml` |
+| `python/mypy` | `mypy` | `files` in the `[mypy]` section of `mypy.ini`, `.mypy.ini` or `setup.cfg`, or in the `[tool.mypy]` table of `pyproject.toml` |
+
+- The commands write no file. `--no-fix` turns off a `fix = true` setting, and `--no-cache` keeps `.ruff_cache` out.
+  mypy keeps its cache in `.mypy_cache`, which holds its own `.gitignore`. The core refuses a check that changes the
+  tree.
+- Ruff checks the changed Python files. `--force-exclude` keeps the `exclude` settings for files that the command
+  names. mypy checks the whole scope that its `files` setting names, not only the changed files.
+- A check without its marker does not run. The `static-checks` instruction names it, and so do `doctor` and `init`.
+  A change that adds the configuration turns the check on from the next run, because the core reads the run base.
+- A `.adlc/config.json` `staticChecks` entry always wins, also for a check without its marker. Use it for separate
+  targets, for example `"python/mypy": "uv run --locked mypy packages/billing/src packages/shipping/src"`.
+- When a tool is missing, `static-checks` refuses as `setup` with the next action, and `doctor` reports
+  `pack-tools python: missing: <tool> on PATH`. A missing tool is never a pass.
+
+`init` writes the commands for you when the root lock file names an environment manager. With `uv.lock`, it adds:
+
+```json
+{
+  "staticChecks": {
+    "python/mypy": "uv run --locked mypy",
+    "python/ruff-check": "uv run --locked ruff check --no-cache --no-fix --force-exclude --output-format=concise {files}",
+    "python/ruff-format": "uv run --locked ruff format --check --no-cache --force-exclude {files}"
+  }
+}
+```
+
+Without a lock file, the pack's commands run `ruff` and `mypy` from `PATH`. Activate the project's environment, or set
+the commands yourself.
+
 ## Workspaces
 
 A `uv` workspace can test from the root and from each member. Set the root command and a focused command for each
@@ -126,7 +166,8 @@ member in `.adlc/config.json`:
 
 ## What the pack does not do yet
 
-- **No static checks.** The pack runs no linter, formatter check or type checker.
+- **Ruff and mypy only.** Other tools, such as Black, Flake8 or Pyright, need a `repositoryChecks` entry
+  ([contract 11.1](../../docs/contract.md#repository-checks)). The Python checks do not run at `test-first`.
 - **No mutation.** The pack has no grammar and no mutation rules, so mutation does not mutate Python files. The mutation
   statement names them.
 - **pytest only.** Another runner, such as `python -m unittest`, keeps the exit code at `build`, and `test-first` does
@@ -145,7 +186,7 @@ The synthetic repositories are in [`conformance/packs/python`](../../conformance
 - `single`: one project with a `src/` layout;
 - `mixed`: a Python API and a TypeScript web folder in one repository.
 
-The tests need Python 3 with pytest. [`scripts/python-tools.sh`](../../scripts/python-tools.sh) installs the tools that
+The tests need Python 3 with pytest, Ruff and mypy. [`scripts/python-tools.sh`](../../scripts/python-tools.sh) installs the tools that
 CI uses into a new virtual environment. Then run:
 
 ```sh

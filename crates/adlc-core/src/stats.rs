@@ -509,10 +509,11 @@ pub const PROPOSAL_RUNS: u64 = 20;
 /// How often review raises a `light` run (§7.1, "Review raises").
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReviewRaises {
-    /// Runs whose log has a `review-level` line from `light`: a check of `review` or
-    /// `second-opinion` passed while the run was `light`.
+    /// Runs whose log has a `review-level` line from `light`, or whose newest record has a
+    /// `reviewLevel` from `light`: a check of `review` or `second-opinion` passed while the
+    /// run was `light`.
     pub light_runs: u64,
-    /// Those runs with a line whose `raised` is true: a confirmed review tag raised the level.
+    /// Those runs with a line or a `reviewLevel` whose `raised` is true: a confirmed review tag raised the level.
     pub raised: u64,
 }
 
@@ -531,7 +532,7 @@ impl ReviewRaises {
         }
     }
 
-    fn to_json(&self) -> Value {
+    pub(crate) fn to_json(&self) -> Value {
         json!({
             "lightRuns": self.light_runs,
             "raised": self.raised,
@@ -795,7 +796,7 @@ fn render_steps(reply: &Value, out: &mut String) {
 }
 
 /// Appends the review raise line, and the proposal when there is one.
-fn render_review_raises(raises: &Value, out: &mut String) {
+pub(crate) fn render_review_raises(raises: &Value, out: &mut String) {
     let runs = raises["lightRuns"].as_u64().unwrap_or(0);
     let raised = raises["raised"].as_u64().unwrap_or(0);
     if runs == 0 {

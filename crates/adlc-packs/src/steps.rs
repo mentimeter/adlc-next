@@ -884,6 +884,9 @@ pub(crate) fn test_file_checks(
                 let key = format!("{}/{}", pack.id, check.id);
                 let id = format!("{}-{}", pack.id, check.id);
                 let resolved = resolver.resolve(&key, check);
+                if resolved.source == Source::Unconfigured {
+                    continue;
+                }
                 let is_in_process_lint =
                     !format && check.lint.is_some() && resolved.source == Source::Pack;
                 if is_in_process_lint != in_process_lint {
@@ -1087,6 +1090,7 @@ pub fn static_command_fix(key: &str, source: Source<'_>) -> String {
             format!("Fix the `package.json` script `{name}`, or set {entry}")
         }
         Source::Pack => format!("Install the pack's tools, or set {entry}"),
+        Source::Unconfigured => format!("Configure the check's tool, or set {entry}"),
     }
 }
 
@@ -6051,6 +6055,13 @@ pub fn static_check_instruction(top: &Path, run_dir: &Path) -> Result<Option<Str
                     Some(fallback) => ("falls back to", fallback.reason()),
                     None => continue,
                 },
+                Source::Unconfigured => {
+                    entries.push(format!(
+                        "{key} does not run (the run base has no {}; set staticChecks {key} in .adlc/config.json to run it)",
+                        crate::static_commands::describe_markers(check)
+                    ));
+                    continue;
+                }
             };
             let command = resolved.command.replace(['\r', '\n'], " ");
             entries.push(format!("{key} {action} `{command}` ({reason})"));
@@ -6101,6 +6112,9 @@ fn static_check_plan(
             for check in &pack.static_checks {
                 let key = format!("{}/{}", pack.id, check.id);
                 let resolved = resolver.resolve(&key, check);
+                if resolved.source == Source::Unconfigured {
+                    continue;
+                }
                 let shipped = resolved.source == Source::Pack;
                 if !shipped {
                     replaced.push(serde_json::json!({"check":key,"command":resolved.command}));

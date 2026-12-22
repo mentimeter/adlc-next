@@ -439,22 +439,81 @@ fn the_owner_re_pins_a_new_proxy_port_and_a_later_change_refuses_again() {
     assert!(state(&repo, &run_id).get("routesPending").is_none());
 }
 
+/// A relayed re-pin needs a base that allows chat approval. An opted-in leader chat accepts
+/// the offer in the owner's place where the base allows leader answers (contract §12, "Leader
+/// answers"); the re-pin is then the leader's.
 #[test]
 fn a_relayed_re_pin_needs_a_base_that_allows_chat_approval() {
-    let repo = repo_with_gates(
-        "route-repin-off",
-        serde_json::json!({"chatApproval": "off"}),
-    );
-    let at = |port: &str| format!("http://127.0.0.1:{port}");
-    let (nine, ten) = (at("9"), at("10"));
-    let (code, started) = run(&repo, &["start", "Export rows"], &[("HTTPS_PROXY", &nine)]);
-    assert_eq!(code, 0, "{started}");
-    let (_, refused) = run(&repo, &["next"], &[("HTTPS_PROXY", &ten)]);
-    let question = offered(&refused).expect("a re-pin offer");
-    let reply = relay(&repo, "cli", &question, &[("HTTPS_PROXY", &ten)]);
-    assert_eq!(reply["refusal"]["code"], "chat-approval-off", "{reply}");
-    let (_, reply) = run(&repo, &["next"], &[("HTTPS_PROXY", &ten)]);
-    assert_eq!(reply["refusal"]["code"], "route-changed", "{reply}");
+    // (label, humanGates, the leader answers in place of the relay)
+    for (label, gates, leader) in [
+        (
+            "route-repin-off",
+            serde_json::json!({"chatApproval": "off"}),
+            false,
+        ),
+        (
+            "route-repin-leader",
+            serde_json::json!({"chatApproval": "off", "leaderAnswers": "allowed"}),
+            true,
+        ),
+    ] {
+        let repo = repo_with_gates(label, gates);
+        let at = |port: &str| format!("http://127.0.0.1:{port}");
+        let (nine, ten) = (at("9"), at("10"));
+        let moved = [("HTTPS_PROXY", ten.as_str())];
+        for request in [
+            serde_json::json!({"op":"tool-before","session":"leader","parentSession":null,"tool":"read","args":{}}),
+            serde_json::json!({"op":"tool-before","session":"cli","parentSession":null,"leaderSession":"leader","tool":"read","args":{}}),
+        ] {
+            let linked = serve(&repo, request, &[("HTTPS_PROXY", &nine)]);
+            assert_eq!(linked["ok"], true, "{label}: {linked}");
+        }
+        let (code, started) = run(&repo, &["start", "Export rows"], &[("HTTPS_PROXY", &nine)]);
+        assert_eq!(code, 0, "{label}: {started}");
+        let run_id = started["run"].as_str().unwrap().to_string();
+        let (_, refused) = run(&repo, &["next"], &moved);
+        let question = offered(&refused).expect("a re-pin offer");
+        let reply = relay(&repo, "cli", &question, &moved);
+        assert_eq!(
+            reply["refusal"]["code"], "chat-approval-off",
+            "{label}: {reply}"
+        );
+        if leader {
+            let page = serve(
+                &repo,
+                serde_json::json!({"op":"confirm","session":"leader","kind":"leader-answers","params":{"run":run_id,"value":"all"},"reason":"Let me answer the child run's waits"}),
+                &moved,
+            );
+            assert_eq!(page["ok"], true, "{label}: {page}");
+            let git = adlc_core::git::discover(&repo.path).unwrap();
+            let on = adlc_core::approve::chat(
+                &git,
+                &serde_json::json!({"session":"leader","tool":"openchamber_render","input":page["confirmPage"],"data":{"button":"Yes, let the leader chat answer"},"nonces":[page["forward"]]}),
+            );
+            assert_eq!(on["ok"], true, "{label}: {on}");
+            let reply = serve(
+                &repo,
+                serde_json::json!({"op":"leader-answer","session":"leader","reason":"The platform moved the proxy port.","params":{"run":run_id,"action":"confirm","kind":"repin","params":{"run":run_id,"addresses":[format!("HTTPS_PROXY={ten}")]}}}),
+                &moved,
+            );
+            assert_eq!(reply["ok"], true, "{label}: {reply}");
+            let st = state(&repo, &run_id);
+            assert_eq!(st["routeRepins"][0]["route"], "leader", "{label}: {st}");
+            assert_eq!(st["routeRepins"][0]["session"], "leader", "{label}: {st}");
+            assert_eq!(st["leaderDecisions"][0]["action"], "repin", "{label}: {st}");
+            let (_, reply) = run(&repo, &["next"], &moved);
+            assert_ne!(
+                reply["refusal"]["code"], "route-changed",
+                "{label}: {reply}"
+            );
+        } else {
+            let (_, reply) = run(&repo, &["next"], &moved);
+            assert_eq!(
+                reply["refusal"]["code"], "route-changed",
+                "{label}: {reply}"
+            );
+        }
+    }
 }
 
 /// Runs `adlc-next args` in `repo` in a pseudo-terminal from `script`, as the owner does, and

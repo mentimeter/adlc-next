@@ -306,7 +306,10 @@ pub fn pack_tools_with(
             .chain(
                 pack.static_checks
                     .iter()
-                    .filter(|check| check.lint.is_none())
+                    .filter(|check| {
+                        check.lint.is_none()
+                            && adlc_packs::static_commands::configured(top, "HEAD", check)
+                    })
                     .map(|check| &check.command),
             )
             .filter(|command| !program_exists(command))
@@ -511,6 +514,13 @@ fn static_check_lines(top: &Path, dry_run: bool) -> Result<Vec<String>, adlc_pac
                     }
                     _ => "pack default".into(),
                 },
+                Source::Unconfigured => {
+                    lines.push(format!(
+                        "static-check {key}: not run: HEAD has no {}. Fix: configure the tool there, or set staticChecks {key} in .adlc/config.json",
+                        adlc_packs::static_commands::describe_markers(check)
+                    ));
+                    continue;
+                }
             };
             let command = resolved.command.replace('\r', "\\r").replace('\n', "\\n");
             lines.push(format!("static-check {key}: {command} ({origin})"));

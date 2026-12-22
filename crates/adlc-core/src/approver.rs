@@ -102,6 +102,7 @@ pub(crate) fn decide(
     }
     let asked = done.judge("approver", Some(resolution)).ask(
         &packet_text(&text),
+        "approver",
         &format!("The model approver's decision on {question}"),
         "the core then leaves the question for a person.",
     )?;
