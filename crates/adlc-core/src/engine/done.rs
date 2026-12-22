@@ -763,14 +763,39 @@ impl Engine {
                 if let Err((message, next)) = crate::blocker_report::check_after(saved, report) {
                     return Err(bad_request(&message, next));
                 }
+                // At `build`, a blocker after proof files that do not match the approved
+                // records may also ask for a plan change (contract §11.2, "Proof files and the
+                // inventory"). The handover keeps that refusal, so `revise plan` gives its
+                // problems to the planner.
+                let mismatch = last_refusal.as_ref().filter(|saved| {
+                    open.id == "build"
+                        && saved.step == open.id
+                        && crate::file_reconcile::offers_revise_plan(saved.facts.as_ref())
+                });
+                let revise_plan = mismatch.is_some();
+                if let Some(saved) = mismatch {
+                    st.counted_refusal = Some(saved.clone());
+                }
                 let report = adlc_review::scrub::evidence_text(report.trim());
                 let report = handover::text_block(&report);
+                let (plan_line, options) = if revise_plan {
+                    (
+                        format!("\n{}", crate::file_reconcile::REVISE_PLAN_LINE),
+                        vec![
+                            "retry".into(),
+                            crate::file_reconcile::REVISE_PLAN.into(),
+                            "stop".into(),
+                        ],
+                    )
+                } else {
+                    (String::new(), vec!["retry".into(), "stop".into()])
+                };
                 let text = format!(
-                    "The agent cannot finish step `{}` without a decision or action. Its report is below.\n\n{report}\n\nReply with one choice:\n\n- `retry`: let the agent continue after you resolve the blocker.\n- `stop`: end the run.",
+                    "The agent cannot finish step `{}` without a decision or action. Its report is below.\n\n{report}\n\nReply with one choice:\n\n- `retry`: let the agent continue after you resolve the blocker.{plan_line}\n- `stop`: end the run.",
                     open.id
                 );
                 let blocker_builder = Self::is_builder_session(st).then(|| st.session.clone());
-                let (id, _) = Self::open_handover(st, open.id, text);
+                let (id, _) = Self::open_handover_with(st, open.id, text, options);
                 if let Some(question) = st.questions.iter_mut().find(|question| question.id == id) {
                     question.owner_required = true;
                     question.blocker_builder = blocker_builder;

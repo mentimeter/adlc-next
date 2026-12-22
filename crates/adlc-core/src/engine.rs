@@ -2640,8 +2640,39 @@ impl Engine {
         let question = st.questions[index].clone();
         let id = question.id.as_str();
         let choice = text.trim().to_lowercase();
+        // A plan change after a build whose proof files do not match the approved records
+        // (contract §11.2, "Proof files and the inventory"). The plan is the owner's, as after
+        // a failed measurement: a leader, a proxy or a policy never chooses it.
+        let reconcile_problems = if id == "handover-build"
+            && choice == crate::file_reconcile::REVISE_PLAN
+        {
+            if !matches!(by, AnswerBy::Owner | AnswerBy::Eval) {
+                return Err(Refusal::new(
+                    "person-answer-required",
+                    format!("Only the owner can choose `{choice}` at build."),
+                    "Relay the open question to the owner and send their own answer.",
+                ));
+            }
+            let saved = st
+                .counted_refusal
+                .as_ref()
+                .filter(|saved| {
+                    saved.step == "build"
+                        && crate::file_reconcile::offers_revise_plan(saved.facts.as_ref())
+                })
+                .ok_or_else(|| {
+                    Refusal::new(
+                        "not-ready",
+                        "The build handover has no saved mismatch of the proof files and the approved records.",
+                        "Reply `retry` or `stop` instead.",
+                    )
+                })?;
+            Some(saved.message.clone())
+        } else {
+            None
+        };
         if question.owner_required
-            && choice == "retry"
+            && (choice == "retry" || reconcile_problems.is_some())
             && let Some(builder) = question.blocker_builder.as_deref()
         {
             let dir = state::run_dir(&repo.common_dir, &st.run);
@@ -2816,7 +2847,11 @@ impl Engine {
                 .map_err(|e| Refusal::new("state-io", e.message, e.next))?;
             }
             match choice.as_str() {
-                "retry" | "continue" | "fix" | crate::tool_ignore::ACCEPT => {
+                "retry"
+                | "continue"
+                | "fix"
+                | crate::tool_ignore::ACCEPT
+                | crate::file_reconcile::REVISE_PLAN => {
                     st.flail.remove(step);
                     st.nudges.remove(step);
                     if st
@@ -2876,6 +2911,9 @@ impl Engine {
                 text,
                 choice == crate::measure_step::REVISE_PLAN,
             )?;
+        }
+        if let Some(problems) = &reconcile_problems {
+            self.revise_after_reconcile(st, repo, text, problems)?;
         }
         if (id.starts_with("not-run-")
             || id.starts_with(crate::measure_step::QUESTION_PREFIX)
@@ -2977,6 +3015,28 @@ impl Engine {
             question.id,
             crate::measure_step::REASONS_FILE
         );
+        crate::away::record_plan_change(&dir, &covered, st, request)
+            .map_err(|e| state_io(&dir, &e))?;
+        Ok(())
+    }
+
+    /// The owner answered a build handover for proof files that do not match the approved
+    /// records with `revise plan`. The run goes back to `plan-approval`, and the core records the
+    /// owner's change for the planner with the problems as quoted data (contract §11.2, "Proof
+    /// files and the inventory").
+    fn revise_after_reconcile(
+        &self,
+        st: &mut RunState,
+        repo: &Repo,
+        text: &str,
+        problems: &str,
+    ) -> Result<(), Refusal> {
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        crate::signals::reopen_plan_before_build(repo, st, &self.table)?;
+        // The approval question now exists. The owner's choice is `change`.
+        self.packet(st, repo)?;
+        let covered = crate::planning::covered_plan(&repo.top, &st.run)?;
+        let request = crate::file_reconcile::plan_change_request(text, problems);
         crate::away::record_plan_change(&dir, &covered, st, request)
             .map_err(|e| state_io(&dir, &e))?;
         Ok(())
