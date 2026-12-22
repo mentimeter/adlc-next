@@ -7,7 +7,9 @@ use crate::{
     steps::{CheckCtx, Outcome, Step, StepTable},
 };
 use adlc_signals::{
-    Diff, RepoRules, RuleOutcome, Signal, SignalId, SignalSet, Source, steps::RunSteps,
+    Diff, PracticeJudgment, RepoRules, RuleOutcome, Signal, SignalId, SignalSet, Source,
+    practice::{self, Judged},
+    steps::RunSteps,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -16,6 +18,7 @@ use std::{io, path::Path, process::Command};
 
 pub(crate) mod harness_judge;
 pub(crate) mod outside_states;
+pub(crate) mod practices;
 
 fn is_false(value: &bool) -> bool {
     !value
@@ -48,6 +51,10 @@ pub struct RunSignals {
     /// Why `outside-dependency` is absent when no judge existed and the code facts in scope left it out (§5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outside_facts: Option<String>,
+    /// The practices that a judgment left out although a pack named them, with its reasons (§5,
+    /// "Practice signals").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub practice_judgments: Vec<PracticeJudgment>,
     /// The run whose ticket the branch carried at `start` (§3, "The stack parent").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stack_parent: Option<String>,
@@ -1151,7 +1158,7 @@ fn origin_configured(top: &Path) -> Result<bool, Refusal> {
 }
 /// The run base and its label. `start` never fetches: in a shallow clone that
 /// lacks the history the base needs, it refuses with the fetch command.
-fn run_base(top: &Path, head: &str) -> Result<(String, String), Refusal> {
+pub(crate) fn run_base(top: &Path, head: &str) -> Result<(String, String), Refusal> {
     // Look up trusted git first, so a missing git refuses `trusted-git`.
     reader(top)?;
     let shallow_clone = shallow(top)?;
@@ -1388,8 +1395,11 @@ fn stack_parent(top: &Path, base: &str, head: &str, run: &str) -> Result<Option<
 
 fn base_rules(top: &Path, base: Option<&str>) -> Result<RepoRules, Refusal> {
     let config = base_config(top, base)?;
-    RepoRules::from_config_json(config.as_deref().map(String::from_utf8_lossy).as_deref())
-        .map_err(config_error)
+    let mut rules =
+        RepoRules::from_config_json(config.as_deref().map(String::from_utf8_lossy).as_deref())
+            .map_err(config_error)?;
+    rules.verification.push(practices::proof_globs(top, base));
+    Ok(rules)
 }
 
 fn repository_rules(text: Option<&str>, eval: bool) -> Result<RepoRules, Refusal> {
@@ -1421,8 +1431,15 @@ pub(crate) fn run_rule_packs(
     rule_packs_at(&repo.top, base.as_deref())
 }
 
+/// The proof file globs of the practices of the packs at the run base of the run in `state_dir`.
+/// A base that the core cannot read gives none.
+pub(crate) fn proof_globs(top: &Path, state_dir: &Path) -> Vec<String> {
+    let base = recorded_run_base(top, state_dir, None).unwrap_or(None);
+    practices::proof_globs(top, base.as_deref())
+}
+
 /// The rule packs of the config at `base`. The working tree never changes them.
-fn rule_packs_at(
+pub(crate) fn rule_packs_at(
     top: &Path,
     base: Option<&str>,
 ) -> Result<adlc_packs::rule_packs::Choice, Refusal> {
@@ -1568,6 +1585,19 @@ pub(crate) fn rederive_at(
             restart,
         ));
     }
+    let rules_before = practices::rules_at(top, Some(from));
+    let rules_after = practices::rules_at(top, Some(to));
+    let practices_before = practice::at_request(&rules_before, &st.request);
+    let practices_after = practice::at_request(&rules_after, &st.request);
+    if practices::question_ids(&practices_before.undecided)
+        != practices::question_ids(&practices_after.undecided)
+    {
+        return Err(Refusal::new(
+            "rebase-rules-changed",
+            "The newer base's packs ask the judge about other practices for this request, so the run's judged signals do not hold there.",
+            restart,
+        ));
+    }
     let retracted: Vec<SignalId> = old.retracted.iter().map(|r| r.id).collect();
     let mut signals = SignalSet::default();
     signals.merge(
@@ -1582,13 +1612,23 @@ pub(crate) fn rederive_at(
             .into_iter()
             .filter(|signal| !retracted.contains(&signal.id)),
     );
-    // Ids that this core does not know stay, as `start` keeps them.
+    // The practices that the request rules raised on the old base give way to those of the new
+    // base. A practice that a judgment or the chain raised stays.
+    signals.merge_practice(
+        old.signals
+            .practices()
+            .filter(|signal| !practices_before.raised.iter().any(|b| b.id == signal.id))
+            .cloned(),
+    );
+    signals.merge_practice(practices_after.raised);
+    // Other ids that this core does not know stay, as `start` keeps them.
     signals.merge_chain(
         old.signals
             .ids()
             .into_iter()
-            .filter(|id| SignalId::parse(id).is_none()),
+            .filter(|id| SignalId::parse(id).is_none() && !adlc_signals::is_practice_id(id)),
     );
+    practices::close(&mut signals, &rules_after);
     let derived = derive_run_steps(&signals, table, mode, &st.overrides)?;
     let open = st.open + 1;
     if derived.steps.get(..open) != old.derived.steps.get(..open) {
@@ -1788,32 +1828,65 @@ pub(crate) fn commit_config(
 }
 pub(crate) const START_JUDGE_LIMIT: std::time::Duration = std::time::Duration::from_secs(180);
 
+/// What the signal judgment gave: signals, and the practices that it raised or left out.
+#[derive(Default)]
+pub(crate) struct Added {
+    pub(crate) signals: Vec<Signal>,
+    pub(crate) practices: Judged,
+}
+
 fn judge_with(
     dir: &Path,
     harness: Option<&harness_judge::HarnessJudge>,
     request: &str,
     diff: &Diff,
     outcome: RuleOutcome,
+    practices: practice::Outcome,
     from: Source,
-) -> Result<Vec<Signal>, Refusal> {
+) -> Result<Added, Refusal> {
     let mut signals = outcome.raised;
-    let judged = match harness {
+    let mut judged = Judged {
+        raised: practices.raised,
+        left_out: vec![],
+    };
+    let (decided, answered) = match harness {
         Some(harness) => {
-            let judged = harness.judge(&outcome.undecided, from, request, diff)?;
-            if !outcome.undecided.is_empty() {
+            let both = harness.judge(
+                &outcome.undecided,
+                &practices.undecided,
+                from,
+                request,
+                diff,
+            )?;
+            if !outcome.undecided.is_empty() || !practices.undecided.is_empty() {
                 let event = json!({"event":"judge","model":null,"source":"harness","note":format!("The {} judgment went to a harness subagent.", if from == Source::Request { "request" } else { "diff" })});
                 state::append_log(dir, &event).map_err(failure)?;
             }
-            judged
+            both
         }
-        None => adlc_signals::judge::decide(
-            &outcome.undecided,
-            from,
-            Err(adlc_models::ProviderError::NoKey),
+        None => (
+            adlc_signals::judge::decide(
+                &outcome.undecided,
+                from,
+                Err(adlc_models::ProviderError::NoKey),
+            ),
+            Judged {
+                raised: adlc_signals::judge::add_all_practices(
+                    &practices.undecided,
+                    from,
+                    adlc_signals::judge::NOT_CONFIGURED,
+                ),
+                left_out: vec![],
+            },
         ),
     };
-    signals.extend(judged);
-    Ok(signals)
+    signals.extend(decided);
+    judged.raised.extend(answered.raised);
+    judged.left_out.extend(answered.left_out);
+    Ok(Added {
+        signals,
+        practices: judged,
+    })
 }
 fn available(
     table: &StepTable,
@@ -1871,6 +1944,15 @@ fn run_fields(run: &RunSignals, st: &RunState, baseline: Option<&Value>) -> Valu
             "skipReason": if tests { Value::Null } else if run.derived.size == "light" { json!("light change") } else { json!("No behavior-change signal") }
         }
     });
+    // The ticket schema has no `measure` or `plan` flag. The core reads them from the pack at the
+    // run base.
+    for signal in fields["signals"].as_array_mut().into_iter().flatten() {
+        if let Some(signal) = signal.as_object_mut() {
+            signal.remove("measure");
+            signal.remove("static_only");
+            signal.remove("plan");
+        }
+    }
     if run.judge.as_deref() == Some(UNAVAILABLE_JUDGE) {
         fields["judge"] = json!(UNAVAILABLE_JUDGE);
     }
@@ -2120,7 +2202,9 @@ pub(crate) fn start(
     .union(repository_rules(text.as_deref(), st.eval)?);
     // A bad `models` section still refuses, as it does for the other roles.
     adlc_models::ModelsConfig::from_config_json(text.as_deref()).map_err(config_error)?;
+    let practice_rules = practices::rules_at(&repo.top, base.as_deref());
     let mut signals = SignalSet::default();
+    let mut practice_judgments: Vec<PracticeJudgment> = Vec::new();
     let branch = if let Some(work) = &st.retroactive {
         signals.merge([Signal {
             id: SignalId::Retroactive,
@@ -2151,11 +2235,13 @@ pub(crate) fn start(
             &diff,
             &rules,
         )?);
-        Some((diff, outcome))
+        let found = practice::at_diff(&practice_rules, &diff);
+        Some((diff, outcome, found))
     } else {
         None
     };
     let mut request = adlc_signals::request_rules(&st.request, &rules);
+    let practice_request = practice::at_request(&practice_rules, &st.request);
     // The judge reads the agent's context of the chat with the owner's request (contract §7.2,
     // "The start context"). It also reads the named issue, but only when its author is inside the
     // repository: an outside author could otherwise steer the judge into dropping a signal.
@@ -2183,10 +2269,10 @@ pub(crate) fn start(
             .retain(|u| u.id != SignalId::UnclearRequest);
     }
     crate::engine::check_start_git_deadline(adlc_evidence::git_deadline().is_some())?;
-    let judge_request = !request.undecided.is_empty();
-    let judge_diff = branch
-        .as_ref()
-        .is_some_and(|(_, outcome)| !outcome.undecided.is_empty());
+    let judge_request = !request.undecided.is_empty() || !practice_request.undecided.is_empty();
+    let judge_diff = branch.as_ref().is_some_and(|(_, outcome, found)| {
+        !outcome.undecided.is_empty() || !found.undecided.is_empty()
+    });
     // The signal judge goes only through the harness. The core makes no model call for it.
     let mut outside_facts = None;
     if harness.is_none() {
@@ -2198,7 +2284,7 @@ pub(crate) fn start(
             scope_facts(
                 &repo.top,
                 &st.request,
-                branch.as_ref().map(|(diff, _)| diff),
+                branch.as_ref().map(|(diff, _, _)| diff),
             )
         } else {
             adlc_signals::ScopeFacts::Read(vec![])
@@ -2208,24 +2294,33 @@ pub(crate) fn start(
     let start_judge = (judge_request || judge_diff)
         .then(|| harness.map(|_| "harness".to_string()))
         .flatten();
-    if let Some((diff, outcome)) = branch {
-        signals.merge(judge_with(
+    if let Some((diff, outcome, found)) = branch {
+        let added = judge_with(
             &dir,
             harness,
             &st.request,
             &diff,
             outcome,
+            found,
             Source::Diff,
-        )?);
+        )?;
+        signals.merge(added.signals);
+        signals.merge_practice(added.practices.raised);
+        practice_judgments.extend(added.practices.left_out);
     }
-    signals.merge(judge_with(
+    let added = judge_with(
         &dir,
         harness,
         &judged,
         &Diff::default(),
         request,
+        practice_request,
         Source::Request,
-    )?);
+    )?;
+    signals.merge(added.signals);
+    signals.merge_practice(added.practices.raised);
+    practice_judgments.extend(added.practices.left_out);
+    practices::close(&mut signals, &practice_rules);
     let mut derived = derive_run_steps(&signals, table, mode, &st.overrides)?;
     let bounded_pending = st.retroactive.is_none()
         && mode.is_none()
@@ -2264,6 +2359,7 @@ pub(crate) fn start(
         start_judge,
         retracted: vec![],
         outside_facts,
+        practice_judgments,
         stack_parent,
         stack_base: stack,
         level_rule: None,
@@ -2667,9 +2763,9 @@ pub fn after(
     let added = if judges_after(step, last) {
         after_judgment(repo, st, table, None)?
     } else {
-        vec![]
+        Added::default()
     };
-    after_with_eval(repo, st, table, step, last, added, None)
+    after_with_eval(repo, st, table, step, last, added, None).map(|_| ())
 }
 
 pub(crate) fn judges_after(step: &str, last: bool) -> bool {
@@ -2682,10 +2778,10 @@ pub(crate) fn after_judgment(
     st: &RunState,
     table: &StepTable,
     harness: Option<&harness_judge::HarnessJudge>,
-) -> Result<Vec<Signal>, Refusal> {
+) -> Result<Added, Refusal> {
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let Some(mut run) = load_for_table(&dir, table)? else {
-        return Ok(vec![]);
+        return Ok(Added::default());
     };
     if table.signal_driven() {
         run = verified(&repo.top, &dir, st, &table.ids())?;
@@ -2713,15 +2809,26 @@ pub(crate) fn after_judgment(
             .iter()
             .any(|s| s.id == u.id && s.from != Source::Chain)
     });
-    added.extend(judge_with(
+    let mut found = practice::at_diff(&practices::rules_at(&repo.top, base), &diff);
+    // A practice that the run already holds is not asked again.
+    found
+        .undecided
+        .retain(|question| !run.signals.contains_practice(&question.id));
+    found
+        .raised
+        .retain(|signal| !run.signals.contains_practice(&signal.id));
+    let mut judged = judge_with(
         &dir,
         harness,
         &st.request,
         &diff,
         outcome,
+        found,
         Source::Diff,
-    )?);
-    Ok(added)
+    )?;
+    added.append(&mut judged.signals);
+    judged.signals = added;
+    Ok(judged)
 }
 
 /// A policy decision that no longer holds reopens `plan-approval` as the next step
@@ -2796,6 +2903,65 @@ pub(crate) fn reopen_for_schema_2_approval(
     Ok(true)
 }
 
+/// The owner answered a failed measurement with `revise implementation` or `revise plan`
+/// (contract §11.2, "The `measure` step"). The failed `measure` step leaves the schedule. In its
+/// place the run queues `build` and each later check that the schedule held, in the fixed order,
+/// then the tail. A plan revision queues `plan-approval` before them, so the owner approves the
+/// changed plan again. The first queued step becomes the open step. Returns the index of the
+/// queued `build`.
+pub(crate) fn reopen_after_measure(
+    repo: &Repo,
+    st: &mut RunState,
+    table: &StepTable,
+    plan: bool,
+) -> Result<usize, Refusal> {
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let mut run = verified(&repo.top, &dir, st, &table.ids())?;
+    if run.derived.steps.get(st.open).map(String::as_str) != Some("measure") {
+        return Err(failure("the open step is not `measure`"));
+    }
+    let (queued, build) = crate::measure_step::queue_after_measure(
+        &run.derived.steps,
+        st.open,
+        |id| table.index_of(id).is_some(),
+        plan,
+    )
+    .ok_or_else(|| failure("the schedule holds no `build` to queue again"))?;
+    run.derived.steps.truncate(st.open);
+    run.derived.steps.extend(queued);
+    save(&dir, &run, st)?;
+    crate::dispatch_state::clear_at_open(&dir, st.open).map_err(failure)?;
+    st.questions.clear();
+    st.waiting_for = state::WaitingFor::Agent;
+    Ok(build)
+}
+
+/// A practice that measures at `static-checks` fails at the closing `measure` step. The `measure`
+/// step leaves the open place, and `static-checks` takes it, then `measure` and the steps after
+/// it. The builder fixes the change at `static-checks`; no question goes to the owner (contract
+/// §11.2, "The `measure` step").
+pub(crate) fn requeue_static_checks(
+    repo: &Repo,
+    st: &mut RunState,
+    table: &StepTable,
+) -> Result<(), Refusal> {
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let mut run = verified(&repo.top, &dir, st, &table.ids())?;
+    let queued = crate::measure_step::queue_static_checks(&run.derived.steps, st.open, |id| {
+        table.index_of(id).is_some()
+    })
+    .ok_or_else(|| {
+        failure("the open step is not `measure`, or the schedule holds no `static-checks`")
+    })?;
+    run.derived.steps.truncate(st.open);
+    run.derived.steps.extend(queued);
+    save(&dir, &run, st)?;
+    crate::dispatch_state::clear_at_open(&dir, st.open).map_err(failure)?;
+    st.questions.clear();
+    st.waiting_for = state::WaitingFor::Agent;
+    Ok(())
+}
+
 /// Queues a feedback round after a finished run (contract §6, "`pull-request`: a
 /// feedback round"): `build`, then each later check that the run's schedule held,
 /// in the fixed order, then the `pull-request` tail when the schedule held it.
@@ -2820,15 +2986,32 @@ pub(crate) const RESOLUTION_STEPS: [&str; 5] = [
 ];
 
 /// Schedules a resolution round after a finished run, as [`schedule_feedback_round`] does, with
-/// only the steps of [`RESOLUTION_STEPS`] and the tail.
+/// only the steps of [`RESOLUTION_STEPS`], `measure` and the tail.
 pub(crate) fn schedule_resolution_round(
     repo: &Repo,
     st: &mut RunState,
     table: &StepTable,
 ) -> Result<Vec<String>, Refusal> {
-    schedule_round(repo, st, table, |id| {
-        RESOLUTION_STEPS.contains(&id) || adlc_signals::steps::TAIL.contains(&id)
-    })
+    schedule_round(repo, st, table, resolution_keeps)
+}
+
+/// Whether a resolution round may hold the step `id`. `measure` is in the round when the run's
+/// schedule held it, because a resolution changes the tree that the measurement covered.
+pub(crate) fn resolution_keeps(id: &str) -> bool {
+    RESOLUTION_STEPS.contains(&id)
+        || id == crate::measure_step::STEP
+        || adlc_signals::steps::TAIL.contains(&id)
+}
+
+/// The steps of a round after `held`: `build`, then each later check that `held` has and that
+/// runs again after a build, in the fixed order, then the tail steps that `held` has. `table_has`
+/// and `keep` filter the steps.
+pub(crate) fn round_steps(
+    held: &[String],
+    table_has: impl Fn(&str) -> bool,
+    keep: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    adlc_signals::steps::round(held, table_has, keep)
 }
 
 fn schedule_round(
@@ -2844,20 +3027,7 @@ fn schedule_round(
             "the finished run's open step is not past its schedule",
         ));
     }
-    let held = |id: &str| run.derived.steps.iter().any(|step| step == id);
-    let round: Vec<String> = adlc_signals::steps::ORDER
-        .iter()
-        .chain(adlc_signals::steps::TAIL)
-        .filter(|id| {
-            keep(id)
-                && table.index_of(id).is_some()
-                && (**id == "build"
-                    || (held(id)
-                        && (adlc_signals::steps::repeatable(id)
-                            || adlc_signals::steps::TAIL.contains(id))))
-        })
-        .map(|id| (*id).to_owned())
-        .collect();
+    let round = round_steps(&run.derived.steps, |id| table.index_of(id).is_some(), keep);
     if round.first().map(String::as_str) != Some("build") {
         return Err(failure("the step table has no build step"));
     }
@@ -3094,6 +3264,37 @@ const ADDED_PATHS: usize = 3;
 /// (contract §5, "Signals after approval"). `earlier` holds the run's signals before the
 /// check. A run without a passing approval logs nothing: its first approval covers them.
 /// A log that cannot be written changes nothing else.
+/// Record a practice signal that arrives after the approval: its plan covers it only through a
+/// new approval (contract §5, "Signals after approval").
+fn log_practices_after_approval(
+    repo: &Repo,
+    st: &RunState,
+    dir: &Path,
+    run: &RunSignals,
+    earlier: &[String],
+) {
+    let added: Vec<&adlc_signals::PracticeSignal> = run
+        .signals
+        .practices()
+        .filter(|signal| !earlier.contains(&signal.id))
+        .collect();
+    if added.is_empty() {
+        return;
+    }
+    let Ok(Some(approval)) = latest_approval(repo, st) else {
+        return;
+    };
+    for signal in added
+        .into_iter()
+        .filter(|signal| !approval.predicate.signals.contains(&signal.id))
+    {
+        let _ = state::append_log(
+            dir,
+            &json!({"ts": crate::engine::now_millis(), "event": "signal-after-approval", "signal": signal.id, "reason": signal.reason}),
+        );
+    }
+}
+
 fn log_added_after_approval(
     repo: &Repo,
     st: &RunState,
@@ -3503,6 +3704,28 @@ fn scope_hits(
     base: Option<&str>,
     rules: &RepoRules,
 ) -> Result<Vec<(String, Signal)>, Refusal> {
+    let (entries, tracked) = scope_inputs(top, planned, base)?;
+    Ok(adlc_signals::scope_path_signals(&entries, &tracked, rules))
+}
+
+/// The paths that the plan's `scope` names, expanded as the scope scan expands them.
+fn scope_expanded(
+    top: &Path,
+    planned: &[String],
+    base: Option<&str>,
+    rules: &RepoRules,
+) -> Result<Vec<String>, Refusal> {
+    let (entries, tracked) = scope_inputs(top, planned, base)?;
+    Ok(adlc_signals::scope_files(&entries, &tracked, rules))
+}
+
+/// The scope entries, with `/` on each folder of the working tree, and the files of the base
+/// that an entry may expand to.
+fn scope_inputs(
+    top: &Path,
+    planned: &[String],
+    base: Option<&str>,
+) -> Result<(Vec<String>, Vec<String>), Refusal> {
     let entries = scope_entries(top, planned);
     // A plan of only existing files needs no listing. Any other entry may be a folder of the base.
     let expands = entries
@@ -3512,7 +3735,7 @@ fn scope_hits(
         Some(base) if expands => base_files(top, base)?,
         _ => vec![],
     };
-    Ok(adlc_signals::scope_path_signals(&entries, &tracked, rules))
+    Ok((entries, tracked))
 }
 
 /// The entries of the plan's `scope`, with a `/` after each entry that names a folder of the
@@ -3690,17 +3913,22 @@ pub(crate) fn after_with_eval(
     table: &StepTable,
     step: &str,
     last: bool,
-    mut added: Vec<Signal>,
+    added: Added,
     mode: Option<&crate::eval::EvalMode>,
-) -> Result<(), Refusal> {
+) -> Result<Option<String>, Refusal> {
+    let Added {
+        signals: mut added,
+        practices: mut practice_added,
+    } = added;
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let Some(mut run) = load_for_table(&dir, table)? else {
-        return Ok(());
+        return Ok(None);
     };
     if table.signal_driven() {
         run = verified(&repo.top, &dir, st, &table.ids())?;
     }
     let base = checked_base(&dir, st, &run)?.base.as_deref();
+    let practice_rules = practices::rules_at(&repo.top, base);
     let ctx = CheckCtx {
         eval: mode,
         top: &repo.top,
@@ -3761,12 +3989,22 @@ pub(crate) fn after_with_eval(
         let rules = base_rules(&repo.top, base)?.union(current.unwrap_or_default());
         if let Some(spec) = &spec {
             added.extend(adlc_signals::spec_path_signals(spec, &rules));
+            practice_added.raised.extend(practice::at_paths(
+                &practice_rules,
+                &adlc_signals::spec_scan_paths(spec),
+                "The spec names",
+            ));
         }
         added.extend(
             scope_hits(&repo.top, &planned, base, &rules)?
                 .into_iter()
                 .map(|(_, signal)| signal),
         );
+        practice_added.raised.extend(practice::at_paths(
+            &practice_rules,
+            &scope_expanded(&repo.top, &planned, base, &rules)?,
+            "The plan scope names",
+        ));
         if unavailable {
             added.push(adlc_signals::config_unavailable());
         }
@@ -3851,6 +4089,21 @@ pub(crate) fn after_with_eval(
         added.insert(0, signal);
     }
     run.signals.merge(added);
+    let earlier_practices: Vec<String> = run
+        .signals
+        .practices()
+        .map(|signal| signal.id.clone())
+        .collect();
+    run.signals.merge_practice(practice_added.raised);
+    for judgment in practice_added.left_out {
+        if !run.practice_judgments.contains(&judgment) {
+            run.practice_judgments.push(judgment);
+        }
+    }
+    practices::close(&mut run.signals, &practice_rules);
+    if !matches!(step, "plan" | "questions" | "plan-approval") {
+        log_practices_after_approval(repo, st, &dir, &run, &earlier_practices);
+    }
     let chain = adlc_evidence::chain_signals(&repo.top, &st.run)
         .map_err(|e| Refusal::new("evidence", e.message, e.next))?;
     run.signals.merge_chain(chain.clone());
@@ -4018,6 +4271,11 @@ pub(crate) fn after_with_eval(
             .steps
             .insert(st.open + 1, "plan-approval".into());
     }
+    let amendment = if matches!(step, "plan" | "questions" | "plan-approval") {
+        None
+    } else {
+        late_practice_amendment(repo, st, table, &mut run, &earlier_practices)?
+    };
     run.derived.not_run = derived.not_run;
     run.derived.reviewers = derived.reviewers;
     if adlc_signals::steps::size_rank(&derived.size)
@@ -4191,6 +4449,7 @@ pub(crate) fn after_with_eval(
                 ));
             }
             Outcome::Ask { .. }
+            | Outcome::RequeueStaticChecks { .. }
             | Outcome::Continue
             | Outcome::PullRequestHeld
             | Outcome::MutationToolError(_)
@@ -4241,13 +4500,95 @@ pub(crate) fn after_with_eval(
         st.minimal_head_advanced = true;
     }
     save(&dir, &run, st)?;
+    if amendment.is_some() {
+        crate::dispatch_state::clear_at_open(&dir, st.open + 1).map_err(failure)?;
+        st.questions.clear();
+        st.waiting_for = state::WaitingFor::Agent;
+    }
     let planning = ["plan", "questions"].contains(&step)
         && run
             .derived
             .steps
             .get(st.open + 1)
             .is_some_and(|next| ["questions", "plan-approval"].contains(&next.as_str()));
-    missing(repo, st, &run, planning, mode)
+    missing(repo, st, &run, planning, mode)?;
+    Ok(amendment)
+}
+
+/// A practice with a `plan` section whose signal arrives after a passing plan approval, and
+/// whose section the approved spec lacks, reopens planning (contract §5, "A late practice").
+/// The schedule after the open step becomes `plan-approval`, then `build` and each later check
+/// that the run held, then the tail. Returns the change request for the planner. A retroactive
+/// run never reopens planning: its plan already sees the whole diff.
+fn late_practice_amendment(
+    repo: &Repo,
+    st: &RunState,
+    table: &StepTable,
+    run: &mut RunSignals,
+    earlier: &[String],
+) -> Result<Option<String>, Refusal> {
+    if st.retroactive.is_some()
+        || table.index_of("plan-approval").is_none()
+        || !run
+            .derived
+            .steps
+            .iter()
+            .take(st.open + 1)
+            .any(|id| id == "plan-approval")
+    {
+        return Ok(None);
+    }
+    let Some(approval) = latest_approval(repo, st)? else {
+        return Ok(None);
+    };
+    let late: Vec<&adlc_signals::PracticeSignal> = run
+        .signals
+        .practices()
+        .filter(|signal| {
+            signal.plan
+                && !earlier.contains(&signal.id)
+                && !approval.predicate.signals.contains(&signal.id)
+        })
+        .collect();
+    if late.is_empty() {
+        return Ok(None);
+    }
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let base = recorded_run_base(&repo.top, &dir, st.signal_base.as_ref())?;
+    let covered = crate::planning::covered_plan(&repo.top, &st.run)?;
+    let mut lines = Vec::new();
+    for planned in crate::practice_records::planned(&repo.top, base.as_deref())? {
+        let Some(signal) = late.iter().find(|signal| signal.id == planned.signal) else {
+            continue;
+        };
+        if covered
+            .practices
+            .iter()
+            .any(|(heading, _)| heading.eq_ignore_ascii_case(&planned.plan.heading))
+        {
+            continue;
+        }
+        lines.push(format!(
+            "- `{}`: section `## {}`, actions {}. Raised by: {}",
+            planned.id,
+            planned.plan.heading,
+            planned.plan.actions.join(", "),
+            signal.reason.trim()
+        ));
+    }
+    if lines.is_empty() {
+        return Ok(None);
+    }
+    let Some(steps) = adlc_signals::steps::after_late_practice(&run.derived.steps, st.open, |id| {
+        table.index_of(id).is_some()
+    }) else {
+        return Ok(None);
+    };
+    run.derived.steps = steps;
+    Ok(Some(format!(
+        "The build raised the signal of a practice with a plan section, and the approved plan has no section for it. Add its section to spec.md and its entry to practices.json, as the practice brief says. Change nothing else that the owner approved.\n{}",
+        lines.join("\n")
+    )))
 }
 
 /// Lock a bounded ticket only after planning files are clean and planning can advance.
@@ -4310,6 +4651,9 @@ pub fn why(dir: &Path, table: &StepTable, id: &str) -> Result<Option<Value>, Ref
             "signals": step_signals(dir, id)?
         })));
     }
+    if adlc_signals::is_practice_id(id) {
+        return practice_why(dir, id).map(Some);
+    }
     let Some(signal) = SignalId::parse(id) else {
         return Ok(None);
     };
@@ -4336,6 +4680,35 @@ pub fn why(dir: &Path, table: &StepTable, id: &str) -> Result<Option<Value>, Ref
         reply["reviewers"] = json!(explanation.reviewers);
     }
     Ok(Some(reply))
+}
+/// The explanation of a practice signal: what raised it, or what the judge said when it left the
+/// practice out. A practice signal with a `review` section adds its reviewer.
+fn practice_why(dir: &Path, id: &str) -> Result<Value, Refusal> {
+    let run = load(dir)?;
+    let present = run
+        .as_ref()
+        .and_then(|run| run.signals.practices().find(|signal| signal.id == id));
+    let left_out: Vec<&str> = run
+        .iter()
+        .flat_map(|run| run.practice_judgments.iter())
+        .filter(|judgment| judgment.id == id)
+        .map(|judgment| judgment.reason.as_str())
+        .collect();
+    let mut reply = json!({
+        "ok": true,
+        "signal": id,
+        "present": present.is_some(),
+        "from": present.map(|signal| signal.from),
+        "reason": present.map(|signal| signal.reason.as_str()),
+        "steps": Vec::<String>::new()
+    });
+    if let Some(reviewer) = present.and_then(adlc_signals::PracticeSignal::reviewer_id) {
+        reply["reviewers"] = json!([reviewer]);
+    }
+    if !left_out.is_empty() {
+        reply["leftOut"] = json!(left_out);
+    }
+    Ok(reply)
 }
 pub fn step_signals(dir: &Path, id: &str) -> Result<Vec<String>, Refusal> {
     Ok(load(dir)?.map_or_else(Vec::new, |r| {
@@ -5509,7 +5882,7 @@ mod planted_tests {
         let repo = fixture::Repo::new();
         std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
         std::fs::create_dir_all(repo.0.join("policy")).unwrap();
-        repo.commit("policy/org.json", r#"{"packs":{"lock":["storybook"]}}"#);
+        repo.commit("policy/org.json", r#"{"packs":{"lock":["visual-check"]}}"#);
         let base = repo.commit(".adlc/config.json", r#"{"policy":"policy/org.json"}"#);
         let error = rule_packs_at(&repo.0, Some(&base)).unwrap_err();
         assert_eq!(error.code, "config");

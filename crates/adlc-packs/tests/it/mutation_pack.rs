@@ -275,6 +275,7 @@ fn step_ctx<'a>(top: &'a Path, state: &'a Path) -> adlc_packs::steps::Ctx<'a> {
         frozen_base: None,
         built_tree: None,
         retroactive: None,
+        verification: Vec::new(),
     }
 }
 

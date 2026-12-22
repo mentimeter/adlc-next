@@ -54,6 +54,7 @@ fn snapshot_edited(
         frozen_base: None,
         built_tree: None,
         retroactive: None,
+        verification: Vec::new(),
     };
     tests(&ctx, manifest::builtin().unwrap(), &Value::Null, previous).ok()
 }

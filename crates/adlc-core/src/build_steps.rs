@@ -321,6 +321,7 @@ fn plans_config_edit(ctx: &CheckCtx) -> bool {
 /// A feedback round's build is not one: the person picked items for the builder.
 pub(crate) fn reopened_after_review(dir: &std::path::Path, open: usize) -> bool {
     crate::reopen::round_at(dir, open).is_none()
+        && crate::measure_step::revise_at(dir, open).is_none()
         && crate::signals::load(dir).is_ok_and(|signals| {
             signals.is_some_and(|signals| {
                 signals.derived.steps.get(open).map(String::as_str) == Some("build")
@@ -584,7 +585,7 @@ fn build_with_selection(ctx: &CheckCtx, plan: Option<&adlc_packs::related_plan::
     {
         return refused;
     }
-    check_build_mode(
+    let outcome = check_build_mode(
         ctx,
         "build",
         |pack| match plan {
@@ -595,7 +596,16 @@ fn build_with_selection(ctx: &CheckCtx, plan: Option<&adlc_packs::related_plan::
             Some(plan) => steps::build_full_selected(pack, plan),
             None => steps::build_full(pack),
         },
-    )
+    );
+    // A build after review comes here too, so a fixer's change to a proof file is reconciled.
+    if outcome == Outcome::Pass && ctx.on_done {
+        return match crate::file_reconcile::check(ctx) {
+            Ok(None) => outcome,
+            Ok(Some((message, next))) => Outcome::NotReady { message, next },
+            Err(refusal) => Outcome::Refused(refusal),
+        };
+    }
+    outcome
 }
 
 /// A `test-first` that passed without a failing test claimed that the run changes no production
@@ -642,6 +652,24 @@ pub(crate) fn static_checks_selected(
 }
 
 fn static_checks_with_selection(
+    ctx: &CheckCtx,
+    plan: Option<&adlc_packs::related_plan::Plan>,
+) -> Outcome {
+    let outcome = static_checks_unreconciled(ctx, plan);
+    // A fix at `static-checks` can change a proof file, so the files agree with the approved
+    // records again on the tree that this step lets through. A practice with `measure` is
+    // reconciled again by the `measure` step as well.
+    if outcome == Outcome::Pass && ctx.on_done {
+        return match crate::file_reconcile::check(ctx) {
+            Ok(None) => outcome,
+            Ok(Some((message, next))) => Outcome::NotReady { message, next },
+            Err(refusal) => Outcome::Refused(refusal),
+        };
+    }
+    outcome
+}
+
+fn static_checks_unreconciled(
     ctx: &CheckCtx,
     plan: Option<&adlc_packs::related_plan::Plan>,
 ) -> Outcome {
@@ -696,7 +724,7 @@ fn static_checks_with_selection(
                 Some(plan) => steps::static_checks_selected(&pack, plan),
                 None => steps::static_checks(&pack),
             };
-            return match verdict {
+            let outcome = match verdict {
                 Verdict::Pass => Outcome::Pass,
                 Verdict::NotReady { message, next } => Outcome::NotReady { message, next },
                 Verdict::Setup { message, next } => Outcome::Setup { message, next },
@@ -706,6 +734,12 @@ fn static_checks_with_selection(
                     message,
                     next,
                 } => Outcome::Refused(crate::refusal::Refusal::new(code, message, next)),
+            };
+            // A practice with `measure.at` `static-checks` keeps the `minimal` path, so its
+            // measurement runs here too (contract §11.2, "Measure at `static-checks`").
+            return match outcome {
+                Outcome::Pass => crate::measure_step::at_static_checks(ctx),
+                other => other,
             };
         }
     }
@@ -721,6 +755,12 @@ fn static_checks_with_selection(
             None => steps::static_checks_after_review(pack),
         },
     );
+    // A practice with `measure.at` `static-checks` measures after the pack checks pass
+    // (contract §11.2, "The `measure` step").
+    let outcome = match outcome {
+        Outcome::Pass => crate::measure_step::at_static_checks(ctx),
+        other => other,
+    };
     // The opt-in visual-check pack records its statement after the checks pass (§11.2).
     // A failed capture asks the owner.
     if ctx.on_done && matches!(outcome, Outcome::Pass) {
@@ -1173,6 +1213,7 @@ pub(crate) fn pack_context<'a>(ctx: &CheckCtx<'a>) -> Ctx<'a> {
         frozen_base: None,
         built_tree: None,
         retroactive: None,
+        verification: crate::signals::proof_globs(ctx.top, ctx.state_dir),
     }
 }
 /// Static checks rerun build's tests only when the build tree has moved.

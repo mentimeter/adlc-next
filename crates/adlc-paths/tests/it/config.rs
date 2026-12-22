@@ -238,6 +238,53 @@ fn feedback_rounds_default_to_five_and_take_one_to_twenty() {
 }
 
 #[test]
+fn early_draft_takes_a_boolean_and_defaults_to_true() {
+    use adlc_paths::config::{pull_request_early_draft, pull_request_skip_tokens};
+    use serde_json::json;
+    for (name, config, expected) in [
+        ("absent", json!({}), Ok(true)),
+        ("no key", json!({"pullRequest":{}}), Ok(true)),
+        ("true", json!({"pullRequest":{"earlyDraft":true}}), Ok(true)),
+        (
+            "false",
+            json!({"pullRequest":{"earlyDraft":false,"skipTokens":["[hold]"]}}),
+            Ok(false),
+        ),
+        (
+            "text",
+            json!({"pullRequest":{"earlyDraft":"false"}}),
+            Err(()),
+        ),
+        ("number", json!({"pullRequest":{"earlyDraft":0}}), Err(())),
+        ("null", json!({"pullRequest":{"earlyDraft":null}}), Err(())),
+    ] {
+        let found = pull_request_early_draft(&config);
+        match expected {
+            Ok(value) => assert_eq!(found, Ok(value), "{name}"),
+            Err(()) => assert!(
+                found
+                    .unwrap_err()
+                    .message
+                    .contains("pullRequest.earlyDraft"),
+                "{name}"
+            ),
+        }
+        // The skip tokens reader checks the same key.
+        assert_eq!(
+            pull_request_skip_tokens(&config).is_ok(),
+            expected.is_ok(),
+            "{name}"
+        );
+    }
+    let unknown = pull_request_skip_tokens(&json!({"pullRequest":{"early":true}})).unwrap_err();
+    assert!(
+        unknown.message.contains("earlyDraft"),
+        "{}",
+        unknown.message
+    );
+}
+
+#[test]
 fn title_pattern_title_rule_and_commit_pattern_take_one_line_of_at_most_200_characters() {
     use adlc_paths::config::{
         commit_subject_pattern, pull_request_title_pattern, pull_request_title_rule,

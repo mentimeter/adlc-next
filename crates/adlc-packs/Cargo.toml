@@ -23,6 +23,8 @@ adlc-mutator = { path = "../adlc-mutator" }
 adlc-paths = { path = "../adlc-paths" }
 adlc-signals = { path = "../adlc-signals" }
 adlc-ticket = { path = "../adlc-ticket" }
+# Checks the patterns of a practice's `changedLines`, as the core checks `pullRequest.titlePattern`.
+regex = "1"
 serde_json = "1"
 # Frozen test integrity uses the same SHA-256 implementation as approvals.
 sha2 = "0.11"

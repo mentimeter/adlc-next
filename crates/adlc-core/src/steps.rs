@@ -177,6 +177,13 @@ pub enum Outcome {
     Ask {
         questions: Vec<Question>,
     },
+    /// The measurement of a practice that measures at `static-checks` fails when the closing
+    /// `measure` step measures the final tree. The core queues `static-checks` again for the
+    /// builder and asks nobody (contract §11.2, "The `measure` step").
+    RequeueStaticChecks {
+        message: String,
+        next: String,
+    },
     NotReady {
         message: String,
         next: String,
@@ -646,6 +653,9 @@ pub(crate) fn binds(id: &str) -> Option<&'static str> {
         "mutation" => "mutation statement: mutants on changed lines and mutation.json",
         "review" => "review statement: reviewer verdicts and review packets",
         "second-opinion" => "second-opinion statement: verdicts and its packet",
+        "measure" => {
+            "measure statement per practice: the result files, counts and verdict of its measurement"
+        }
         "minimal" => "minimal statement: the committed change with no signal",
         "pull-request" => "the published pull request for the certified change",
         "stub-one" => ".adlc/changes/<run>/stub-one.md with text",
@@ -679,6 +689,7 @@ pub fn builtin() -> StepTable {
     table.steps.push(crate::advisory_step::step());
     table.steps.push(crate::review_step::step());
     table.steps.push(crate::second_opinion_step::step());
+    table.steps.push(crate::measure_step::step());
     table.steps.push(minimal_step());
     table.steps.push(crate::pull_request_step::step());
     table.named("builtin")

@@ -146,6 +146,7 @@ fn ctx<'a>(top: &'a Path, state: &'a Path) -> Ctx<'a> {
         frozen_base: None,
         built_tree: None,
         retroactive: None,
+        verification: Vec::new(),
     }
 }
 fn result(state: &Path) -> Value {

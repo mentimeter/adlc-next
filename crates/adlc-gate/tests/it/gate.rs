@@ -10,6 +10,9 @@ use support::{Host, ID, repo, subject, template};
 #[path = "../../../adlc-evidence/tests/support/run_data.rs"]
 mod run_data_vectors;
 
+#[path = "gate_practices.rs"]
+mod gate_practices;
+
 #[test]
 fn run_data_verbatim_patch_id_vectors() {
     run_data_vectors::check("--verbatim");
@@ -656,9 +659,19 @@ impl Fixture {
         )
     }
     fn build(config: &str) -> Self {
+        Self::build_with(config, &[])
+    }
+    /// Like [`Self::build`], with `files` committed on the base before its config.
+    fn build_with(config: &str, files: &[(&str, &str)]) -> Self {
         let repo = Repo::new();
         std::fs::create_dir_all(repo.0.join(".adlc/changes").join(ID)).unwrap();
         std::fs::create_dir_all(repo.0.join("tests")).unwrap();
+        for (path, text) in files {
+            if let Some(parent) = std::path::Path::new(path).parent() {
+                std::fs::create_dir_all(repo.0.join(parent)).unwrap();
+            }
+            repo.commit(path, text);
+        }
         let base = repo.commit(".adlc/config.json", config);
         let ticket = json!({"schema":"adlc.ticket/1","id":ID,"title":"Synthetic change","request":{"text":"Change behavior","source":{"kind":"test","ref":null}},"scope":[],"signals":[{"id":"behavior-change","from":"request","reason":"Synthetic behavior"}],"steps":STEPS,"size":"full","decisions":[],"tests":{"required":true,"skipReason":null},"links":{"issue":null,"stack":{"parent":null}}});
         repo.commit(

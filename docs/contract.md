@@ -305,7 +305,7 @@ A spec is Markdown prose with no ids in it. A `---` line splits it into two part
 
 - **Above the line:** what the change does, for anyone who uses it. A product manager or a designer reads this part,
   approves it and trusts the rest. It uses plain words. It has no paths, code or commands. The exceptions are test
-  paths in `Changed tests` and `Outside states`.
+  paths in `Changed tests` and `Outside states`, and the targets and paths in the table of a practice section.
 - **Below the line:** the Appendix, for engineers. It says how the change is built and how it is checked.
 
 | Heading | Content | Covered by the approval |
@@ -318,13 +318,14 @@ A spec is Markdown prose with no ids in it. A `---` line splits it into two part
 | `## Known gaps` | Required only for a retroactive run. What the intent asks for, the commits lack, and nobody builds in this run. `None.` is valid | **Yes** |
 | `## Changed tests` | Optional. One ``- `<test file>`: <why it changes>`` line per changed or removed existing test file, with optional indented list items | **Yes** |
 | `## Outside states` | Optional. One line per state of an outside dependency that the changed code can reach | **Yes** |
+| `## <heading>` | Optional. One section for each practice of an external pack that has a `plan` section and whose signal the run has. It holds the practice's records as one table (see [Practice sections](#practice-sections)). The heading comes from the pack | **Yes** |
 | `---` | A line with only `---`, with a blank line above it | — |
 | `## Appendix` | The parts below, in this order | No |
 | `### Links` | Optional. One line per listed link, with its status (see Linked material in §7.2) | No |
 | `### Changes` | Optional. The files touched and the mechanism | No |
 | `### Implementation choices` | Optional. One line per choice that only the code shows | No |
 | `### Test plan` | Optional. The tests to write, with each new test file as ``Test: `<path>` `` (see New test files). The CI step that installs each outside tool. A skip when the tool is missing outside CI, and a failure when it is missing in CI. The edge values that filters must reject | No |
-| `### Checks` | Last. One ``Check N: `<command>` `` or ``- Check N: `<command>` `` line for each done-when line. An evidence check, `Check N: pull-request: <record>`, can take the place of the command (see [Evidence checks](#evidence-checks)) | No |
+| `### Checks` | Last. One ``Check N: `<command>` `` or ``- Check N: `<command>` `` line for each done-when line. An evidence check, `Check N: pull-request: <record>`, or a measurement check, `Check N: measure: <pack>/<practice>`, can take the place of the command (see [Evidence checks](#evidence-checks) and [Measurement checks](#measurement-checks)) | No |
 
 #### Checks that repeat the test command
 
@@ -505,6 +506,8 @@ The core refuses a check that has:
 - Only blank lines may sit between the `---` line and `## Appendix`.
 - The core reads `Check N:` lines only under `### Checks`. See [Check lines](#check-lines).
 - A heading or a `---` line inside a code fence is prose.
+- A `##` heading after the built-in sections and before the `---` line starts a practice section. The parser reads it
+  as one, whatever its name. The core then checks the name (see [Practice sections](#practice-sections)).
 - The core refuses any other shape. The refusal names the fix.
 - The core also refuses the older shape, with `## Behavior` and no `---` line.
 
@@ -549,6 +552,8 @@ number, after an optional list marker. The refusal gives one reason for each suc
 | Text after the closing backtick | text follows the closing backtick |
 | `pull-request:` with no letter or digit after it | `pull-request:` names no words for the description to record |
 | Another spelling of `pull-request:`, such as `Pull-request:` or `pull-request -` | an evidence check is written `pull-request: <record>` |
+| `measure:` with anything but `<pack id>/<practice id>` after it | `measure:` needs exactly `<pack id>/<practice id>` after it |
+| Another spelling of `measure:`, such as `Measure:`, `measure :` or `measure -` | a measurement check is written `measure: <pack id>/<practice id>` |
 
 The core gives the first reason of the table that applies. [`NearMissKind`](../crates/adlc-ticket/src/spec.rs) holds the
 reasons.
@@ -580,6 +585,30 @@ them. An evidence check ties such an outcome to the pull request description ins
 
 [`EvidenceCheck`](../crates/adlc-ticket/src/spec.rs) holds an evidence check. The `check-lines.evidence` vectors in
 [`check-lines.jsonl`](../conformance/vectors/planning/check-lines.jsonl) hold the cases.
+
+#### Measurement checks
+
+An outcome can be proved by the measurement of a practice of an external pack (§11.2, "Practices"), such as a set of
+scenarios that a model answers. No command of the spec proves it.
+
+- The form is `Check N: measure: <pack id>/<practice id>`, with an optional `- ` before it. Each id has 1 to 32
+  characters of `a-z`, `0-9` and `-`, from a letter. Nothing follows the practice id.
+- A measurement check counts as the one check of outcome N. An outcome with a command check and a measurement check
+  has two checks, and is refused.
+- `plan`, `questions` and `plan-approval` refuse a measurement check whose pack is not an active external pack of the
+  run base, or whose practice that pack does not declare. The refusal lists the practices that the base declares.
+  The same steps refuse a check whose practice has no `measure` section, and a check whose practice signal the run does
+  not have, because the run would never measure it. When the practice has a `plan` section, outcome N needs a record
+  in `practices.json` that names it (§11.2, "The `plan` section").
+- A measurement check counts as a check that runs, for the `behavior-change` rule of evidence checks: a spec whose
+  checks are all measurement checks is not refused for that rule.
+- No step of the spec runs a measurement check. `build` and the related preflight read only the command checks.
+- The approval covers each measurement check, with its outcome number and its `<pack>/<practice>`.
+
+[`MeasureCheck`](../crates/adlc-ticket/src/spec.rs) holds a measurement check. The `check-lines.measure` vectors in
+[`check-lines.jsonl`](../conformance/vectors/planning/check-lines.jsonl) hold the cases of the form. The check against
+the packs is `plan_checks_a_measure_check_against_the_practices_of_the_run_base` in
+[`planning.rs`](../crates/adlc-core/tests/it/planning.rs).
 
 #### Readability of the approved text
 
@@ -717,9 +746,15 @@ An approval covers:
 - the ticket's `tests.required` and `tests.skipReason`;
 - the ticket's `retractions`, each id with its reason (§5, "Retracting a judgment signal");
 - each evidence check of the Appendix, with its outcome number and its record (see
-  [Evidence checks](#evidence-checks)).
+  [Evidence checks](#evidence-checks));
+- each measurement check of the Appendix, with its outcome number and its `<pack>/<practice>` (see
+  [Measurement checks](#measurement-checks));
+- each practice section, with its heading and its text (see [Practice sections](#practice-sections)).
 
-Only a non-empty `retractions` list adds its part to the digest. Other approval digests stay unchanged. A change to a
+Only a non-empty `retractions` list adds its part to the digest, and so does only a spec with measurement checks, and
+only a spec with practice sections. The part of the practice sections holds the number of sections, then each section's
+heading and canonical text, in the order of the spec. Other approval digests stay unchanged. The digest schema stays
+`adlc.approval/3`. A change to a
 retraction after approval voids the approval.
 
 Only a spec with evidence checks adds their part to the digest. The approval request lists them under
@@ -981,6 +1016,139 @@ both line forms below and the allowed `Test:` paths. This includes briefs for qu
 - Omit the section when the changed code reaches no outside dependency, even if the signal was raised.
 - At `plan`, each `Test:` path must match a language pack's `testFiles` or `test.dataFiles` globs and use `/` separators.
 - A present section requires plan approval. A spec without it keeps its approval digest.
+
+#### Practice sections
+
+A practice of an external pack can have a `plan` section (§11.2, "The `plan` section"). A run that has the practice's
+signal then needs a plan approval, one section of the spec for the practice, and one list of **records** that the
+planner writes. A record is one planned item of the practice: it creates, reuses, updates or deletes one target. A
+**target** is a name that the repository's measurement command understands. The core treats it as an opaque string.
+
+**The records file.** The planner writes `.adlc/changes/<folder>/practices.json` next to `spec.md`:
+
+```json
+{ "schema": "adlc.practices/1",
+  "practices": [{
+    "id": "agent-quality/behaviour",
+    "records": [
+      { "id": "E1", "outcome": 2, "action": "create", "target": "scenario:missing-presentation",
+        "path": "evals/agent/scenarios/core/chat/missing-presentation.ts",
+        "expect": "Says that the presentation cannot be found. Invents no content." },
+      { "id": "E2", "outcome": 1, "action": "reuse", "target": "batch:core" }
+    ] }] }
+```
+
+- The file has the keys `schema` and `practices`, and no other. Each entry of `practices` has `id` and `records`, and no
+  other key. `id` is `<pack id>/<practice id>`.
+- The file names each practice once. A practice that the file names must have a `plan` section in the packs of the run
+  base, and the run must have its signal. Else the core refuses the file.
+- A run whose signals include no practice that has a `plan` section has no `practices.json`. The core refuses one.
+- The file is a plan file, like `spec.md`. The patch id does not include it (§9.2), and it stays on the branch after
+  the finish (§7.2, "Folded run files"). So `practices.json` is in `listed` and in `KEPT` in
+  [`run_data.rs`](../crates/adlc-evidence/src/run_data.rs). Only the planner writes it.
+- JSON that repeats a key in one object is refused.
+
+A record has these fields:
+
+| Field | Rule |
+|---|---|
+| `id` | Required. 1 to 16 characters of `A-Z`, `a-z`, `0-9` and `-`. Unique in the practice. |
+| `outcome` | Required. A JSON integer from 1 up to the number of outcomes of `## Done when`. The core writes it in decimal. |
+| `action` | Required. One of the practice's `plan.actions`. |
+| `target` | Required. 1 to 128 characters, with no space, no control character, no backtick and no `|`. Unique in the practice. |
+| `path` | Required for `create`, `update` and `delete` when the practice has `files`. It is a path from the repository root, 1 to 200 characters with `/` separators, no `..` part, and the character rules of `target`. It matches a glob of `files.paths`. It is not allowed for another action, or when the practice has no `files`. |
+| `expect` | Required for `create` and `update`. Allowed for an action that is not `reuse` or `delete`. |
+| `reason` | Required for each action in `plan.reasonFor`. Allowed for any action. |
+
+- `expect` and `reason` are 1 to 300 characters on one line. They have no control character, no space at either end
+  and, in `expect`, no `Reason:`. The planner brief asks for one or two sentences that a reader who is not an expert
+  can follow. The core cannot check that.
+- A practice has 1 to 64 records. The words of all `expect` and `reason` texts of a practice are at most 1500. An
+  unknown field refuses the file.
+
+**The section.** The heading of the practice section is `## <plan.heading>`. The section sits after the built-in
+sections, before the `---` line. Several practice sections follow the order of the practices in the packs of the run
+base: the config that holds the pack, root config first and nested configs by path, then the order of the
+`packs.external` entries, then the order of the practices in the pack file.
+
+The section is the rendering of the records, and nothing else: one table, with no text before or after it.
+
+| Id | Outcome | Action | Target | File | Expectation or reason |
+|---|---|---|---|---|---|
+| E1 | 2 | create | `scenario:missing-presentation` | `evals/agent/scenarios/core/chat/missing-presentation.ts` | Says that the presentation cannot be found. Invents no content. |
+| E2 | 1 | reuse | `batch:core` | | |
+
+- The `File` column is there when the practice has `files`, and only then.
+- The core writes one row for each record, in the order of the file. A cell holds the field as written. `Target` and
+  `File` are in backticks. An empty field gives an empty cell.
+- The last cell is `expect`; then, when the record has a `reason`, `Reason: ` and the reason. Between the two parts is
+  one space, and with no `expect` the cell starts with `Reason: `. So no two records give the same cell.
+- Only the last cell is a text cell. The core writes `\\` for each backslash and `\|` for each `|` in it.
+- A line ends with `\n`. The core compares the section with the rendering after the canonical clean-up that the
+  approval uses (the same as for the other sections).
+- The rendering shows every field of every record. So the covered text of the section is the records.
+
+The table holds targets and paths, which the part above the line does not hold in prose. That is the exception for
+practice sections, next to `Changed tests` and `Outside states`. The readability and length rules skip tables, so they
+do not count it. The cap of 1500 words on the `expect` and `reason` texts of a practice replaces them for the table.
+The core still refuses hidden characters in it (§4, "Hidden characters above the line").
+
+**What the core refuses.** At `plan`, `questions` and `plan-approval`, the core refuses the step when:
+
+- the run has the signal of a practice that has `plan`, and the file has no entry for the practice;
+- a field breaks a rule of the table above, or the file is not valid JSON of this shape. The refusal names the
+  practice, the record and the field;
+- the spec has no section with the practice's heading, or has a section whose heading no active practice declares, or
+  has two sections with one heading. The refusal for an unknown heading lists the headings that the run expects. A
+  step that reads the spec later refuses a section that no active practice declares too, so such a spec is not a
+  covered plan. A gate that does not know practice sections refuses such a spec as a spec of an unknown shape;
+- a section is not exactly the rendering of its records. The refusal shows the expected text;
+- an outcome has the check `measure: <pack>/<practice>` and no record of that practice names that outcome. A practice
+  that has no `plan` section has no records, so this rule does not apply to it.
+
+**At the moment of use.** The covered text is the section, not the file. So every step that reads the records renders
+them again and compares the rendering with the section of the spec at that moment. A step that reads the approved plan
+refuses a records file that does not parse, an entry that no longer renders to its section and a section that no active
+practice declares. The `measure` step makes the whole check before it takes its targets from the records. The next
+action says to restore the file, or to ask the planner for a plan change. Changing a record needs a change of the
+section, so a record change after approval asks the owner again.
+
+The only check that a step after `plan-approval` skips is the one for a practice entry or a section that the plan lacks.
+A practice whose signal arrives after the approval lacks both until the owner approves the amendment (§5, "A late
+practice"). The gate re-renders `practices.json` at the certified commit, and refuses when the rendering differs from
+the practice sections of `spec.md` at that commit.
+
+**What the approval shows and covers.** The approval request shows each practice section as it is, with the other covered
+sections. Its notices show a `Raised by` block: for each practice section, the reason of the practice's signal, which
+names the changed or planned paths, or the files with a changed line, that raised it (up to 20, then `and N more`). The block is not covered. The approval covers
+each section (see "What the approval covers").
+
+**The planner brief.** The brief of a run that has the signal names a file in the run's state folder,
+`practices-brief.md`. The core writes it. It gives the practice's heading, its actions and `reasonFor`, the rules of the
+records, and the rendering above. The planner prose of the pack reaches the planner in the team rules file, as for any
+pack. The brief line is part of every planner brief of the run: the plan, the questions and the plan revisions.
+
+**The targets of a run.** The measurement of a practice that has `plan` runs the targets that its `measure.targets`
+entries give, and the targets of its records whose action is `create`, `reuse` or `update`. A record cannot remove a
+target that a path gave. A `delete` record and a record with another action add no target. The targets of `create`
+records are the **added targets** of the verdict (§11.2, "Measurement results and verdict"). The targets of the other
+records are not.
+
+The `measure` step stores the canonical text of the records that it used, as evidence named
+`practice-records/<pack id>/<practice id>`. That text is the rendering of the practice's records after the clean-up
+above. The statement of the step holds its SHA-256 digest, and the record of the attempt repeats the digest as
+`recordsDigest`.
+
+**A late practice.** A practice whose diff raises its signal after the plan approval has a rule of its own (§5,
+"A late practice").
+
+**Retroactive and eval runs.** A retroactive run needs records like any planned run. Its plan already sees the whole
+diff, so it never reopens planning for a late practice. An eval run follows the same rules as any run.
+
+The cases are in [`practices.jsonl`](../conformance/vectors/planning/practices.jsonl) (the records, the rendering and
+each refusal), in [`approval-digest.jsonl`](../conformance/vectors/signing/approval-digest.jsonl) (the digest of a spec
+with practice sections, and the digests that stay unchanged) and in
+[`approval.jsonl`](../conformance/vectors/signals/approval.jsonl) (the schedule after a late practice).
 
 #### New test files
 
@@ -1428,7 +1596,8 @@ A person approves the plan of a run once. The approval carries over until the pl
 signal that the run raises after a passing `plan-approval` statement, from the diff, from review, from a trust root or
 from anything else.
 
-- A late signal never reopens `plan-approval`. It still adds its steps and reviewers, such as `second-opinion`,
+- A late signal never reopens `plan-approval`, with one exception: a late practice signal whose practice has a `plan`
+  section (see "A late practice"). It still adds its steps and reviewers, such as `second-opinion`,
   `premortem` and the `security` reviewer, and raises the run's level (§6).
 - Only a plan change asks the person again: the planner changes a covered part of the approved spec or ticket (§4,
   "What the approval covers"). The approval digest then differs, so the old approval no longer covers the plan.
@@ -1449,6 +1618,89 @@ record and the schedule after a late signal. The checks are `approval_vectors_pa
 [`vectors.rs`](../crates/adlc-signals/tests/it/vectors.rs) and
 `a_late_signal_keeps_the_plan_approval_and_run_passes_verify` in
 [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
+
+**A late practice.** The diff can raise the signal of a practice that has a `plan` section (§11.2, "The `plan`
+section") after `plan-approval` has passed. The core judges the diff after `build`, at `minimal` and at the last step,
+so a build, a fixer's change and a feedback round can raise it. The records belong in the approved plan. When the
+approved spec has no section for the practice (§4, "Practice sections"), the signal reopens the plan approval:
+
+- The core logs the signal as a late signal, as above.
+- At the same `done`, the core records a plan change for the planner, as `revise plan` does after a failed measurement
+  (§11.2, "The `measure` step"). The change names each such practice, its heading and its actions, and the reason of
+  its signal. The planner brief names the file that tells the planner how to write the records. The planner adds the
+  sections and the entries of `practices.json`. Two practices that one `done` raises get one plan change.
+- The schedule keeps the steps up to the open step. After them it holds `plan-approval`, then `build` and each later
+  step that the run held and that runs again after a build, then the tail. The run is no longer on the `minimal` path.
+  `premortem` and `test-first` do not run again.
+- The statements that passed before the amendment stay in the chain. `build` and every later step run again on the
+  amended plan, so their new statements replace them for the gate. When the amendment changes only run data, `build`
+  runs again on the same commit and its checks still run.
+- A late signal at the last step, after `measure`, follows the same rule. The run goes back to the plan approval, and
+  `measure` runs again after the new `build`.
+- The owner approves the amended plan. The request shows what changed. No step after `plan-approval` runs before that
+  approval.
+- An amendment with one `reuse` record is valid. The approval still asks.
+- The owner can refuse the amendment with `revise plan` or `stop`. The planner cannot retract a practice signal
+  (§5, "Practice signals"), so a plan that the owner accepts needs the records.
+- A late signal of a practice that has no `plan` section reopens nothing.
+- A run on the `minimal` path has no passing `plan-approval`. A practice signal with a `plan` section that the diff
+  raises after `minimal` follows the rule for a signal that adds `plan-approval` to a run that has none: the run goes
+  back to `plan`, and the owner approves once (§6, "`test-first` after `minimal`").
+- A retroactive run never reopens planning for a late practice: it needs records from its first plan, and its plan
+  already sees the whole diff. An eval run follows the same rules as any other run.
+
+The schedule vectors are the `latePractices` lines of
+[`approval.jsonl`](../conformance/vectors/signals/approval.jsonl). The engine tests are
+`a_practice_that_the_build_raises_reopens_the_plan_approval_for_its_records` and
+`a_practice_with_a_plan_section_that_a_minimal_run_raises_late_takes_the_run_to_plan` in
+[`signals.rs`](../crates/adlc-core/tests/it/signals.rs).
+
+#### Practice signals
+
+A practice of an external pack (§11.2, "External rule packs") raises one signal for the run. Its id is
+`repository/<pack id>/<practice id>`. It is not a built-in signal id. The recorded signal has the kinds of source of
+a built-in signal and a reason that names the cause.
+
+**When the core computes it.** The core applies the rules of `when` where it computes the built-in signals, and reads
+the pack from the run base only:
+
+| Point | What the rules read | Judge |
+|---|---|---|
+| `start`, the request | The paths that the in-scope part of the request names (`paths`). | Yes |
+| The spec and plan scope scans | The paths that the spec names and the paths that the plan `scope` expands to (`paths`). | No |
+| The diff after `build`, `minimal` or at the last step | The changed paths, including the old path of a rename (`paths`), and the lines that the change adds or removes in a file that is not binary (`changedLines`). | Yes |
+| After any change of the run's signals | The signals of the run (`signals`). So a practice that lists `wide-change` is raised when `build` gives the run that signal. | No |
+
+- A `paths` or `changedLines` match raises the signal. The reason names every file that matched, each with its pattern,
+  up to 20 files. It counts the rest as `and N more`.
+  The reason holds one part for each scan that raised the signal (the request, the plan scope, the spec, the diff), so
+  "Raised by" names the files of every scan of the run. A scan that raises the signal again replaces its own part.
+- `exclude` removes a path from `paths`. It does not limit `changedLines`.
+- A pack that a config entry limits with `paths` sees only the paths that match them (§11.2).
+- A practice with `judge` and no match is undecided. The judgment that the table shows decides it. The packet gives the
+  core's fixed question and the criterion of the pack as data, and the reply schema is the core's. A practice that a
+  rule raised is never in the packet, so a judge cannot drop it.
+- The spec and scope scans apply rules only. A practice that only a judge could raise is not raised there. It waits for
+  the next judgment.
+- With no judge, or with a missing, invalid or uncertain reply, the practice is raised. With a harness `none`, it is
+  left out. The core records the left-out practice and its reason as `harness judge: none: <reason>` in
+  `practiceJudgments`, and `why` shows it.
+- A practice that the diff judgment raises after `build` is a late signal (§5, "Signals after approval"). The core
+  logs it as one. It reopens `plan-approval` only when the practice has a `plan` section and the approved spec has no
+  section for it (§5, "A late practice").
+- A practice signal only adds. The planner cannot retract it (§5, "Retracting a judgment signal"). The gate and the
+  certificate accept its id.
+- A practice signal adds the `measure` step when its practice has a `measure` section (§11.2, "The `measure` step"). It
+  adds `plan` and `plan-approval` when its practice has a `plan` section (§11.2, "The `plan` section"), and a required
+  section of the spec (§4, "Practice sections"). It adds `review` and one reviewer when its practice has a `review` section (§11.2, "The `review` section"). It adds no other step. It is in `signals.json`, in the ticket's signals
+  and in the statements, and `why repository/<pack id>/<practice id>` shows its source and reason. `signals.json` marks a signal that adds a step
+  with `"measure": true`, `"plan": true` or `"review": true`. The gate does not see the mark: it derives no `measure` step and never requires one. It reads the practice from the base pack instead (§10, "Practices at the gate").
+- An id of this shape that the run base's packs do not declare stays in the run as a recorded id. It switches on
+  nothing.
+
+The cases are in [`practices.jsonl`](../conformance/vectors/signals/practices.jsonl). The checks are
+`practice_vectors_pass` in [`vectors.rs`](../crates/adlc-signals/tests/it/vectors.rs) and the run tests that start
+with `a_practice_` in [`signals.rs`](../crates/adlc-core/tests/it/signals.rs).
 
 #### The judge through the harness
 
@@ -1506,8 +1758,11 @@ Rules for the reply check:
 - A harness judge is an agent that the run controls. So its `none` never leaves out a signal that gates an owner or
   security step. Such a signal adds `questions`, `plan-approval`, `second-opinion` or `consent`, or the `security`
   reviewer. The core adds it even after `none`.
-- `unclear-request` is the one exception: a harness `none` leaves it out. The planner can still raise it with open
+- `unclear-request` is an exception: a harness `none` leaves it out. The planner can still raise it with open
   questions or its own hint.
+- A practice signal (see "Practice signals") is the second exception. A harness `none` leaves out a practice that no
+  rule raised, even when the practice adds a gated step or a reviewer. The pack names judgment as the deciding source
+  for the margin that its rules leave open. The rules are the floor, and no judgment drops what they raise.
 - Replies for other packet ids are ignored.
 - `judgeReplies` that is not an object of text refuses `bad-request`.
 - A packet over 1 MiB adds its signals without a dispatch.
@@ -1531,6 +1786,8 @@ Of the signals that a judgment can decide, the harness can leave out these:
 
 Records:
 
+- `signals.json` records `practiceJudgments`: each practice that a harness `none` left out, with its reason
+  `harness judge: none: <reason>` (see "Practice signals").
 - `signals.json` records `startJudge: "harness"` when a subagent answered the `start` judgment. It is absent when no
   judge answered or no judgment was needed.
 - `signals.json` records `judge: "unavailable"` when `start` needed a judgment and had no harness judge. The ticket records the same `judge` field once (§3).
@@ -2119,7 +2376,7 @@ them as below. Other signals, such as `trust-root-change`, still apply to them.
 
 | Change | `behavior-change` |
 |---|---|
-| A story of the `storybook` pack (§11.2) | None |
+| A verification file of a pack practice (§11.2, "Proof files and the inventory") | None |
 | A test support file of a built-in pack | None |
 | A path that the repository lists under `signals.behavior-change.nonProduction` | None |
 | A pack test file that is added or edited, where no added line holds a focus or skip marker | None |
@@ -2132,14 +2389,19 @@ them as below. Other signals, such as `trust-root-change`, still apply to them.
 | An SVG file whose text can run code on either side | Raised |
 | A YAML file whose change stays inside the text of block scalars or quoted strings | The judge decides |
 
-Stories:
+Verification files:
 
-- A **story** is a path that the `stories` globs of the `storybook` pack match, when the pack is on. The globs are
-  `packs.storybook.stories`, or the pack defaults.
-- The rule reads the config of the run base and the current config. A path is a story only when both configs turn the
-  pack on and both glob lists match it. So a branch can narrow the stories, but never add one.
-- A path under a `.storybook` folder is Storybook config. It is never a story, so it stays code.
-- An organisation policy does not turn the pack on or off for this rule.
+- A **verification file** is a path that a `files.paths` or `files.registries` glob of a practice of an active external
+  pack matches (§11.2, "Proof files and the inventory"). It raises no `behavior-change`. It is not a production line
+  for `wide-change`, and mutation skips it.
+- A story is a verification file when the base pack declares the story globs under `files.paths`, as the reference
+  `storybook` practice does (§11.2, "The storybook practice"). The core knows no Storybook path rule of its own.
+- The rule reads the packs of the run base and the packs at the head. A path is a verification file only when both
+  reads match it. So a branch can narrow the proof files, but never add one. A pack that the core cannot read gives
+  none, so the files stay code.
+- A deleted verification file still raises `removal`, as any deleted code file does.
+- The gate reads the packs of the pull request's base and counts the same files as verification files (§10, "Practices at the gate").
+- The vectors are the `proofGlobs` lines of [`rules.jsonl`](../conformance/vectors/signals/rules.jsonl).
 
 Test support files:
 
@@ -2465,13 +2727,14 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `design-loop` | Builds, shows a preview, takes tweaks, repeats | The owner says it looks right | Not built yet. `ui-change` |
 | `test-first` | Writes the failing test | The test command fails, no output line says a fixture did not run, format checks pass on changed tests, and opted-in static checks report no errors on them except those the pack allows; then the core locks the ticket | `behavior-change` except a light change; see also `test-first` after `build` |
 | `base-proof` | Calls `done`; repairs tests only if proof is refused | The base passes, then fails with the branch's changed tests, or the approved config-only exception applies; then the core locks the ticket | `retroactive`; replaces `test-first` |
-| `build` | Changes the code; records how it covered each premortem item | No changed image or recording file that the plan does not name; the premortem cover record is valid; the test command and every done-when check pass; the core checks that the tests of test-first ran (§11.1) | Any signal |
-| `static-checks` | Nothing | The language packs' static checks, the repository checks (§11.1), adlc-lint and the checks of the active `storybook` pack (§11.2); a marked shipped check that passed beside build's tests on the same files is reused (§11.1); after a pass, the active `visual-check` pack records its statement | Always |
+| `build` | Changes the code; records how it covered each premortem item | No changed image or recording file that the plan does not name; the premortem cover record is valid; the test command and every done-when check pass; the core checks that the tests of test-first ran (§11.1); the changed proof files match the approved records of each practice that has `files` and a `plan` section (§11.2, "Proof files and the inventory") | Any signal |
+| `static-checks` | Nothing | The language packs' static checks, the repository checks (§11.1), adlc-lint and the practices that measure `at` `static-checks` (§11.2, "The `measure` step"); a marked shipped check that passed beside build's tests on the same files is reused (§11.1); after a pass, the active `visual-check` pack records its statement | Always |
 | `removal-check` | Deletes or rewrites new tests of removed behavior | No added test line uses a removed name or file, unless its test asserts the absence | `removal` |
 | `advisory-check` | Nothing | Known advisories of the dependency versions that the change adds (§5); critical and high ones refuse | `dependency-change` |
 | `mutation` | Strengthens tests that mutants survive | New tests pass lint; changed files pass static checks and lint; no surviving mutant on the changed lines, or each one is explained, for at most 10 mutants | `behavior-change`, including `base-proof` runs |
 | `review` | Dispatches the harness reviewers, then the verifier, the dismissal check or the fixer; commits their allowed changes | Validates reviewer answers; a verifier confirms or dismisses each finding; a dismissal check upholds or rejects each dismissal | `light` and higher levels add `security`; signals can add reviewers |
 | `second-opinion` | Dispatches the `reviewer.second-opinion` subagent, then the verifier, the dismissal check or the fixer; commits their allowed changes | A model of a third family reviews; on a harness without `subagents` it does not run, and the statement says so | By signal |
+| `measure` | Nothing | The measurement of each practice that the run raised and that has a `measure` section: the command runs on the run base and on the change, and the verdict must be `pass` (§11.2, "The `measure` step"); the proof files first match the approved records (§11.2, "Proof files and the inventory") | A practice signal whose pack has `measure` |
 | `certificate` | Nothing. The core's closing action, not an agent step | Writes and signs the final statement, pushes the refs and the run's branch unless it is origin's default branch (§9.3) | Always (a minimal one with no signals) |
 | `pull-request` | Writes the title and the description by the guide file, checks the description with `done`, and opens the pull request with the body file | An open pull request at the certified commit has a description that passes the structure rules, and a title that matches the repository's title pattern; the tool never merges | Unless personal `pullRequest.hold` is true. After a held finish, also when the owner releases the hold (see "`pull-request`: a held pull request") |
 
@@ -3888,7 +4151,7 @@ the run base. The export is the one that `base-proof` uses, with the checkout's 
 the same command and the files of its run that exist in the base.
 
 - This holds for the language pack checks, their replaced commands and the repository checks (§11.1, "Repository
-  checks"). It does not hold for the findings of adlc-lint, the `storybook` checks, the build checks that `static-checks` runs on a moved tree, or the static
+  checks"). It does not hold for the findings of adlc-lint, the measurements of practices that run at `static-checks`, the build checks that `static-checks` runs on a moved tree, or the static
   checks of `test-first` and `mutation`.
 - The core compares the **failure lines** of the two outputs. It reads each output from the command's log, or from
   its tail when the log is cut. The base run's log is `<check>-base.log` beside the log of the check.
@@ -3902,7 +4165,7 @@ all of these hold:
 
 - No check stopped at its time limit, was stopped by a signal, could not start or did not run.
 - No setup error happened.
-- adlc-lint found no error, and no `storybook` check failed.
+- adlc-lint found no error, and no measurement of a practice at `static-checks` failed.
 
 Then:
 
@@ -6188,9 +6451,10 @@ of the switched build are pinned by `switched_workers_decide_the_same_verdicts_a
   [test module](#inline-test-modules). The rest of the file is mutated as usual.
 - **Generated files.** The core does not mutate a changed file that counts as generated under §5. `result.json` lists
   it under `skipped` with reason `generated`.
-- **Stories and test support files.** The core does not mutate a story or a test support file (§5, "Paths that change
-  no behavior"). It reads the stories from the config of the run base. `result.json` lists each such file under
-  `skipped` with reason `story` or `test support`.
+- **Stories, test support files and verification files.** The core does not mutate a story, a test support file or a
+  verification file of a pack practice (§5, "Paths that change no behavior"). It reads the stories from the config of
+  the run base. `result.json` lists each such file under `skipped` with reason `story`, `test support` or
+  `verification file`.
 - **Test files that code uses.** A path that `testFiles` match can hold code that other code imports. The core does not
   mutate that file either, so no mutant checks its code. `result.json` lists it under `skipped` with reason `test file
   that code uses` and with `usedBy`, the first code file that uses it, in path order.
@@ -6900,6 +7164,11 @@ The cases are the vectors in [`design-changes.jsonl`](../conformance/vectors/rev
 The core chooses rule reviewers once, when review starts. It saves the union of these with the reviewers that a signal
 chose or that are listed explicitly. It saves this union and each choice's reasons in `review.json`.
 
+A practice with a `review` section (§11.2, "The `review` section") adds its reviewer when its signal is in the run. The
+choice names the signal as the reason. No path rule chooses a practice reviewer. A run that lists a practice reviewer
+that the run base's packs do not declare refuses with `Unknown reviewer`.
+A reopened round chooses reviewers for the diff of the fix. It applies the practice rules of the run base's packs to that diff too: a practice that its paths, its changed lines or a built-in signal raise on the fix adds its reviewer, as a signal does.
+
 The core includes the `tests` reviewer, even when no signal chose it, when the initial diff changes either:
 
 - a test named in the current approved `## Changed tests`,
@@ -7543,6 +7812,7 @@ either one. The core builds the description this way ([`early_draft.rs`](../crat
 The core tries once per run, and never when any of these hold:
 
 - personal `pullRequest.hold` is true, or the personal settings cannot be read;
+- the repository turned it off with `pullRequest.earlyDraft` (§12), or its config cannot be read;
 - the run is an eval run, or has no origin or no branch;
 - team review, or the owner read of a retroactive run, already found a pull request;
 - the plan title holds a CI-skip marker, or does not match the repository's `pullRequest.titlePattern` (§12).
@@ -7550,6 +7820,9 @@ The core tries once per run, and never when any of these hold:
 The run folder keeps the result as `early-draft.json`, and the log adds an `early-draft` event. The reply of that
 `done` holds `earlyDraft`: `ok`, and the number and URL, or the reason. A failed push or host call never changes the
 step's result. The `pull-request` step then opens the pull request with `gh pr create`, and the guide adds a caveat.
+A repository that turned the early draft off leaves no `early-draft.json` and no caveat: the `pull-request` step opens
+the pull request ready, with `gh pr create --draft` only when personal `pullRequest.draft` is true or a rule that keeps
+a draft applies (see below).
 
 At `pull-request`, the instruction names the draft. The agent writes the title and the description by the guide, and
 runs `gh pr edit <number> --body-file <body file>`. Then personal `pullRequest.draft` decides: `false` names
@@ -8170,6 +8443,9 @@ the later shots and names their evidence links instead. A run where every shot i
 
 A run can also publish `adlc-code-tour` (see "`pull-request`: architecture tour").
 
+A run with a `measure` statement for a practice that has `measure.report` also publishes that report, at every level
+(§11.2, "The measurement report"). A refused publish puts the report in the description instead.
+
 The core publishes each artifact with `PUT /repos/<repo>/pulls/<number>/artifacts/<name>`, type `embedded_html`:
 
 - At `pull-request`, after the pull request check passes, tied to the certified commit. Each certified head publishes
@@ -8241,6 +8517,7 @@ Each other artifact has one **link line**:
 |---|---|
 | `adlc-code-tour` | `- 🗺️ [Visual code tour](<url>).` |
 | `adlc-visual-diff` | `- 🖼️ [Visual diff](<url>).` |
+| A measurement report | `- 📏 [<heading>](<url>). <!-- adlc-artifact: <name> -->` where `<heading>` is `measure.report.heading` and `<name>` is `measure.report.artifact` (§11.2, "The measurement report"). The core escapes `[`, `]` and `\` in the heading. The hidden mark tells the line of one report from another with the same heading. |
 
 The core puts the line in the first place that applies, and changes no other line:
 
@@ -8608,8 +8885,9 @@ that holds an `edited` resolution of the certified commit. The gate's finding na
 2. Writes the round record as a feedback round does, with no items, `base` the certified commit, `head` HEAD,
    `replay` git's merged tree with its conflict markers, `defaultTip` and `resolution`. It moves the local
    `refs/remotes/origin/<default branch>` forward to `defaultTip`, as an update-merge round does.
-3. Queues `build`, then `static-checks`, `mutation`, `review` and `second-opinion` when the run's schedule held
-   them, then the `pull-request` tail when the schedule held it. It queues no `test-first` and no `plan-approval`:
+3. Queues `build`, then `static-checks`, `mutation`, `review`, `second-opinion` and `measure` when the run's schedule
+   held them, then the `pull-request` tail when the schedule held it. A resolution changes the tree that a measurement
+   covered, so a run that measured measures again. It queues no `test-first` and no `plan-approval`:
    the plan approval stands.
 4. Logs a `resolution-round` event with `by: run`, the resolution commit and its `kind`.
 
@@ -8644,7 +8922,7 @@ The [reopen vectors](../conformance/vectors/feedback/reopen.jsonl) pin the item 
 #### Set up a repository: `adlc-next init`
 
 `adlc-next init [--learn-ci [--unsigned]] [--verify-ci] [--apply-proposals]` adds missing repository settings (§12).
-It reads the root manifests and git identity. It also proposes signal settings and the `storybook` pack.
+It reads the root manifests and git identity. It also proposes signal settings and the `storybook` practice.
 
 - It reports the packs it detects.
 - Without `--apply-proposals`, it shows the proposals without applying them. After review, the owner can run
@@ -8731,7 +9009,7 @@ note when it cannot read the setting:
 
 - When `.adlc/critical-routes.json` or `.adlc/critical-routes.md` exists and `signals.sensitive-code.paths` is empty,
   it names the files and asks the owner to review the routes.
-- When `.storybook/` exists and the `storybook` pack is off, it names the missing pack and its required build command.
+- When `.storybook/` exists and no external pack named `storybook` is configured, it names the `storybook` practice and the command that writes it. When `packs.use` names `storybook` or `packs.storybook` is set, it explains the move (§11.2, "The storybook practice").
 - These notes do not fail doctor.
 
 `adlc-next doctor` checks these prerequisites: the git signing configuration and GitHub
@@ -9753,6 +10031,84 @@ rules weakens review. `--head` defaults to `HEAD` and `--trials` to 3 (1 to 10).
 - It prints a Markdown report, or with `--json` one `adlc.review-eval/1` object.
 - It exits 0 for `skip`, `pass` and `warn`, and 1 for `block`, `needs-owner`, `partial` or an error. A usage error
   exits 2.
+
+#### Measurement verdict: `adlc-next measure verdict`
+
+`adlc-next measure verdict --pack FILE [--practice ID] --results DIR [--set KEY=VALUE]… [--target TARGET]…
+[--added TARGET]…` applies the verdict of §11.2, "Measurement results and verdict", to result files on disk. It runs no
+command and writes nothing.
+
+- `--pack` names a `pack.json`. The rules come from the `measure` section of its practice. `--practice` names the
+  practice. Without it, the pack must hold exactly one practice with a `measure` section.
+- `--results` names a folder with one subfolder for each trial: `1/head.json`, `1/base.json`, `2/head.json`, and so on.
+  The core reads trials from 1 while their folder exists, up to `trials.first` plus `trials.onFail`. It does not read
+  `base.json` when `base` is `none`.
+- `--set KEY=VALUE` changes one threshold for this call. The keys are `existing.maxDropPoints`,
+  `existing.maxNewFailed`, `existing.minDecided`, `added.minPassRate`, `added.minGainPoints`, `head.minPassRate`,
+  `maxSkippedRate`, `trials.first` and `trials.onFail`. The value is a whole number.
+- `--target` names a target that the run needed. Without it, the targets of the run are the targets that the files
+  name. `--added` names an added target.
+- It prints the outcome, then one line for each group, added target or check, with the base counts, the head counts and
+  the limit. A count reads `passed/decided`. A group that `existing.minDecided` reports has the words "too small to
+  decide" in its line.
+- It exits 0 for `pass`, 1 for `fail` and 3 for `inconclusive`. A pack file, a rule or a `--set` that it cannot use
+  exits 1 and says how to fix it. A usage error exits 2.
+
+#### Measurement try: `adlc-next measure try`
+
+`adlc-next measure try [--base REV] [--practice ID] [--set KEY=VALUE]… [--target TARGET]… [--added TARGET]…` runs the measurement of the
+current change, on both sides, as the `measure` step does (§11.2, "The `measure` step"). The command runs. The verb
+signs nothing, stores no evidence and changes no run.
+
+- `--base` names the commit to compare with. Without it, the base is the run base that `start` chooses (§5): the
+  merge base of `HEAD` and origin's default branch, with the same refusals when the clone cannot name it. The first
+  line of the output names the base.
+- The rules and the command come from the practice in the `.adlc/config.json` of the working tree and its pack, edits
+  that are not committed included. `--practice` names the practice, as `PACK/ID` or as `ID`. Without it, exactly one
+  practice with a `measure` section must exist.
+- The working tree may hold changes that are not committed, and files that git does not ignore and does not track. The
+  change that the command measures is the working tree as it is, against the base. The head side runs in the checkout.
+  The core reads the config, the pack and the changed files from a commit object of the working tree. The object has
+  no ref, belongs to no run and is not evidence. A tracked file that the command changes makes the verdict
+  `inconclusive`.
+- `--set` and `--added` act as in `measure verdict`. `--target` adds a target to those that the files name, so the
+  command gets it on both sides. It is not an added target.
+- It prints the verdict as `measure verdict` does. Its last line says that the run is not evidence.
+- The exit codes are those of `measure verdict`. Any other problem exits 1 and says how to fix it.
+
+#### Measurement replay: `adlc-next measure replay`
+
+`adlc-next measure replay [--last N] [--practice ID] [--set KEY=VALUE]…` applies other thresholds to the measurements
+that past runs stored. It runs no command, calls no model, signs nothing and writes nothing.
+
+- It reads the local `refs/adlc/cert/*` chains of this clone, merged or not. For each run it takes the latest `measure`
+  statement of each practice after the run's last `base-move`. A run's time is the time of its newest such statement. It
+  keeps the newest `N` runs, and every practice of each of them. `N` is 20 by default.
+- It reads the record `measure/<pack id>/<practice id>` and the result files of each statement from the run's evidence
+  ref in this clone. Each blob must match its digest in the statement. A statement with a result file that the record
+  lists, and that is missing, does not match its digest or is not a valid measurement, is skipped as a whole: it is
+  never compared as a failed trial. The targets are those of the record. The added
+  targets are the record's `added` list, which a record made before the key existed lacks, so it reads as none.
+- The rules come from the practices in the `.adlc/config.json` of the working tree and their packs, as for `measure try`:
+  edits that are not committed count.
+  `--practice` limits the replay to one practice, as `PACK/ID` or as `ID`. `--set` acts as in `measure verdict`. It
+  applies to every practice that the replay covers.
+- For each statement it computes the verdict under the pack's own rules and under the rules with `--set`, from the same
+  files (§11.2, "Measurement results and verdict"). It does not compare with the verdict that the statement recorded,
+  because the pack may have changed since.
+- The first line says how many statements it compared, how many verdicts stay, and how many move from one verdict to
+  another, such as `20 runs · 17 unchanged · 3 pass → fail`. Then one line for each verdict that moves: the run, the
+  practice, the two verdicts and the first reason of the new one.
+- A last line for each cause says how many statements it skipped: a chain that this clone cannot read; a record or a
+  result file that the clone lacks or that does not match its digest; a statement that measured nothing; a practice that
+  the pack no longer has.
+- It exits 0, also when verdicts move. A rule or a `--set` that it cannot use exits 1 and says how to fix it. A usage
+  error exits 2.
+
+The table test is `other_thresholds_flip_the_verdicts_that_they_change` in
+[`measure_replay.rs`](../crates/adlc-core/src/measure_replay.rs). The `fail-stop` row of
+`a_measure_step_proves_a_practice_and_asks_the_owner_when_it_does_not_pass` in
+[`signals.rs`](../crates/adlc-core/tests/it/signals.rs) replays a real chain.
 
 #### Recurring findings: `adlc-next learn report`
 
@@ -16607,6 +16963,7 @@ run:
 | `handover-<step>` | A handover at the open step: after the tries of a cause with no automatic retry, for an immediate cause, after setup refusals, after spent reminders or for a blocker report. When the open step is past the last step, it can be any step of the run |
 | `not-run-<step>` | A step that could not run, such as review without a provider key. The step is one of `test-first`, `base-proof`, `build`, `static-checks`, `removal-check`, `advisory-check`, `mutation`, `review`, `second-opinion` and `visual-check`. It can also be a step that the signals want and the run's step table does not have (§5), but not `premortem`: the core never asks about it |
 | `advisory-<id>` | An advisory that blocks the run |
+| `measure-<pack>.<practice>` | A measurement of a practice that failed or could not finish (§11.2, "The `measure` step"). Ids hold no `.`, so two practices never share an id |
 | `approval-<digest>` | A plan approval that a lapsed policy decision or a late signal opens again |
 | `settle-first` | The settle question before an approval that opens again |
 | `D<n>` | A planner question that a new plan adds after the owner chose `change` |
@@ -22572,6 +22929,8 @@ digits and hyphens only. Two or more folders for the run leave out nothing. `<fi
   - `<id>` is `accessibility`, `contract`, `correctness`, `security`, `spec-diff`, `tests`, `second-opinion` or
     `dismissal`. `dismissal` is the answer of the dismissal check (§6, "Review: proof of reviewer answers and
     verdicts").
+    Or `<id>` is the id of a practice reviewer, `<pack id>.<practice id>` (§11.2, "The `review` section"): exactly one
+    `.`, and each part is 1 to 32 characters of `a-z`, `0-9` and `-`, starting with a letter.
 - `review-eval-<n>.json`, a review eval answer (§11.2, "Review eval in a run"). `<n>` is 1 through 65535, in
   canonical decimal.
 
@@ -22763,10 +23122,8 @@ A closing statement (`certificate` or `minimal`) has one evidence entry named `p
 - Its digest pins raw JSON with these fields: `schema` (`adlc.rule-pack/1`), `pack` (the id), `digest` (`sha256:`
   and the SHA-256 of the pack's data bytes) and `source`.
 - `source` is `recommended` when the run base's config has no `packs` key. It is `config` otherwise.
-- For `storybook`, the data bytes are the pack data, a zero byte and then the run base's `packs.storybook` settings as
-  compact JSON. The settings have sorted keys and the defaults filled in, and a missing `test` is `null`. So the
-  digest also pins the commands and globs that ran.
-- For `visual-check`, the data bytes are built the same way from the run base's `packs.visual-check` settings. A
+- For `visual-check`, the data bytes are the pack data, a zero byte and then the run base's `packs.visual-check`
+  settings as compact JSON. The settings have sorted keys and the defaults filled in. A
   missing `stories` or `preview` is `null`, and `masks` is a list. So the digest also pins the capture commands, the
   retakes and the tolerance.
 - Each rule that `packs.off` turns off (§11.2) has one entry named `rule-off:<pack>/<rule-id>`, after the `pack:`
@@ -23306,6 +23663,9 @@ records.
 - A spec with evidence checks (§4, "Evidence checks") adds one more part: `evidence:`, the number of evidence checks,
   then each evidence check's number and record in number order. Each number and record is prefixed with its length.
   A spec without evidence checks keeps its digest.
+- A spec with measurement checks (§4, "Measurement checks") adds `measure:`, the number of measurement checks, then
+  each check's number and `<pack>/<practice>` in number order, in the same way. The covered digest adds the same part
+  as `measures`, and the approval request shows the checks under `Checked by a measurement, not by a command`.
 - The first approval after the owner answers the settle question (§7.1, "The settle question") has one more entry
   after `approval-schema`: `{name: "settle-answer", digest: "settle-first"}` or `{..., digest: "go-on"}`. Its
   `digest` field holds the answer, not a hash. Any other value is not a plan approval.
@@ -23872,6 +24232,8 @@ steps:
    - When the last certificate leaves the broad tests to CI, each CI check of the trusted base passed on the certified
      commit (see "Broad tests in CI at the gate" below).
    - The latest plan approval records the Appendix checks (see "Approved checks" below).
+   - Each practice of the base pack's external packs that applies is covered by a measurement that holds up, and its
+     plan records render to the approved spec section (see "Practices at the gate" below).
    - The head `spec.md` holds no hidden character above the `---` line (§4, "Hidden characters above the line").
    - The latest plan approval covers the current plan. A signal raised after it needs no new approval (see "Signals
      after approval at the gate" below).
@@ -24173,6 +24535,93 @@ The exempt path rule (gate.exemptPaths) did not apply: <reason>. The normal rule
 The rule is in [`exempt.rs`](../crates/adlc-gate/src/exempt.rs). The
 [exempt path tests](../crates/adlc-gate/tests/it/exempt_paths.rs) cover a passing pull request, a path outside the
 globs, a trust root, adlc-next data, a living spec, a list in the pull request's config and an invalid list.
+
+#### Practices at the gate
+
+The gate reads the external packs from the pull request's base commit, with the same trusted git reads as a run
+(§11.2, "External rule packs"). A pack that is refused gives no practice, and the files of its practices stay code.
+A refused pack gives a notice in the status comment when its config entry is not `required`. It gives a finding when
+the entry is `required`, because the gate cannot tell which of its practices apply. A finding also follows when the gate
+cannot read the base or cannot use the base's `packs` config. The gate runs no command and calls no model. An exempt pull request and a bot account's pull request skip this check, as they
+skip the chain checks.
+
+**Which practices apply.** A practice **applies to a pull request** when the statement that closes the chain records its signal
+`repository/<pack id>/<practice id>`, or when the pull request's diff matches `when.paths` or `when.changedLines` of
+the base pack. The gate does not repeat `when.signals` or `when.judge`: a run that they raised has the signal in its
+closing statement. The closing statement is the last `certificate`. A chain with no certificate is closed by
+`minimal`, and the gate uses that statement: the diff rules still apply to it, so a pull request with no certificate does
+not skip the check.
+
+**Proof files.** A path that a `files.paths` or `files.registries` glob of the base pack matches is a verification file
+for the gate's own signals too (§5, "Paths that change no behavior"). The gate reads these globs only from the base.
+
+**The measurement.** For each applying practice that has a `measure` section, the gate looks at the latest `measure`
+statement of the practice after the last `base-move`. It names the record `measure/<pack id>/<practice id>`. The gate
+sorts what it finds into these cases:
+
+| Case | Name |
+|---|---|
+| The chain has no such statement | not covered |
+| The statement does not pass, and it holds up (below) | not covered |
+| The statement passes, and its record names another pack digest than the base pack has | not covered: it was made with another version of the pack |
+| The statement passes, and its tree is not the tree of the last certificate, and the two trees differ in a path outside the run's own folder `.adlc/changes/<run>/` | not covered: it is of an older tree |
+| The record or a result file is missing from the evidence ref, or is larger than its limit | not covered: unreadable |
+| A blob does not match the digest in the statement, or the statement does not hold up (below) | integrity problem |
+| Else | covered |
+
+The core writes the run record after the last measurement, so the certified tree can differ from the measured tree in
+the run's own folder. A measured tree stands for the certified tree when the paths that differ between the two trees
+are all under `.adlc/changes/<run>/`. Any other path in the difference makes the statement of an older tree.
+
+The statement holds up when all of these are true. A statement that does not pass is checked the same way before it counts
+as not covered, so a failed or inconclusive attempt cannot hide evidence that does not match its signed digests. The gate takes each input from the base pack and the plan, never
+from the pull request's pack:
+
+- The record has the schema `adlc.measure/1`, names the practice, and names the statement's tree.
+- The targets of the record are the targets that `measure.targets` of the base pack and the records of the plan give for
+  the change between the record's base and its tree, less the targets that the record drops. The core and the gate take
+  them from the same function.
+- Each target that the record drops (`dropped`, §11.2, "A judgment per target") is a candidate of a `judge` entry of the
+  base pack, has a reason, and has a `blob` that is the file's blob at the record's tree. The statement's
+  `measure-judge-reply-<entry>` evidence matches its digest, and the rules of the reply give exactly the dropped targets
+  of that entry, each with the reason that the record gives. The gate calls no model: it only applies those rules to
+  the stored reply.
+- The records that the measurement used are the records of the plan (see "Plan records" below). The statement's
+  `practice-records/<pack id>/<practice id>` entry and the record's `recordsDigest` are the SHA-256 of their canonical
+  rendering.
+- Each result file that the record names is in the statement with the same digest, and the evidence ref holds it. Its
+  trial number is from 1 to `trials.first` plus `trials.onFail` of the base pack, and the record names each side of a
+  trial once. The gate checks the numbers before it reads any file.
+- The verdict that the result files give, with the rules of the base pack, is the verdict of the record (§11.2,
+  "Measurement results and verdict"). The gate computes it with the same function as the core.
+
+**Plan records.** When `practices.json` exists in the run folder at the certified commit, or `spec.md` there has the
+section of a practice of the base pack that has a `plan` section, the gate renders each practice's records again. The
+rendering must be the section of `spec.md` at that commit, as the approval covered it (§4, "Practice sections"). The
+certified commit is the commit of the last certificate when the clone has it and the head holds it. Else it is the head.
+A file that cannot be read, a practice that the base pack lacks, a missing section, missing records and a rendering
+that differs are all integrity problems. A practice that applies and has a `plan` section needs its records, its
+section and a passing `plan-approval` statement, whether or not it has a `measure` section. The chain checks compare
+that approval with the spec.
+
+**What the gate does.**
+
+| Problem | `measure.gate` `advisory` | `measure.gate` `require` |
+|---|---|---|
+| Not covered | A line in the status comment. The gate does not fail. | A finding. |
+| Integrity problem | A finding. | A finding. |
+
+A finding fails the check in `enforce` and warns in `warn`, as every finding of the gate does. The integrity problems
+and the plan records do not depend on `measure.gate`: a statement that does not match its own files fails in both
+modes. The status comment names the practice, the case and, for an integrity problem, what differs.
+
+The rule is in [`practices.rs`](../crates/adlc-gate/src/practices.rs). The table of the two modes is in the
+[practice gate vectors](../conformance/vectors/gate/practices.jsonl). The recomputation is
+[`measure_check.rs`](../crates/adlc-packs/src/measure_check.rs), with the
+[measure check vectors](../conformance/vectors/packs/measure-check.jsonl). The
+[gate practice tests](../crates/adlc-gate/tests/it/gate_practices.rs) cover a missing statement in both modes, a
+statement that holds up, a dropped target with its stored reply and the measured file, a verdict that the result files do not give, an older tree, a tree that differs from the measured one only in the run's folder, a statement that does not pass, a
+pull request that no rule matches, records that do not render to the approved section, and an exempt pull request.
 
 #### Human gate decisions
 
@@ -26994,7 +27443,6 @@ The built-in rule packs:
 |---|---|
 | `accessibility` | The accessibility review prose below. |
 | `rust-lint` | The lint rules of the Rust language pack. |
-| `storybook` | Opt-in. The story checks of "Storybook pack" below. |
 | `typescript-lint` | The lint rules of the TypeScript language pack. |
 | `visual-check` | Opt-in. The screenshot comparison of "Visual-check pack" below. |
 
@@ -27014,7 +27462,6 @@ not opt-in.
 |---|---|
 | `use` | Required. A list of built-in rule pack ids, each once, in any order. |
 | `off` | Optional. A list of rules to turn off. Each entry has exactly `rule` and `reason`. |
-| `storybook` | The settings of the `storybook` pack. Required when `use` names `storybook`, and refused otherwise. |
 | `visual-check` | The settings of the `visual-check` pack. Required when `use` names `visual-check`, and refused otherwise. |
 | `external` | Optional. A list of external packs. See "External rule packs" below. |
 
@@ -27024,8 +27471,10 @@ not opt-in.
   blanket-disable and ignore-reason rules. An `off` entry that names a floor rule, under any pack name, refuses `config`. The refusal
   names the rule.
 - Unknown keys, unknown packs, repeats and a wrong shape refuse `config`. The refusal names the key and the fix.
+- `storybook` in `use`, and a `packs.storybook` key, refuse `config` with the migration notice of "The storybook
+  practice". The built-in `storybook` pack is gone. There is no alias.
 - A config without `packs`, or no config, uses the recommended set.
-- Not built yet: turning off one rule of `storybook` or `visual-check`. Such an `off` entry refuses `config`. The
+- Not built yet: turning off one rule of `visual-check`. Such an `off` entry refuses `config`. The
   refusal names the rule, and its next action is to remove the entry or to leave the pack out of `use`.
 
 The run honours the choice:
@@ -27064,68 +27513,142 @@ instructions, and to no other instructions. Its reference is WCAG 2.2 AA. It cov
 - reduced motion;
 - target size.
 
-#### Storybook pack
+#### The storybook practice
 
-The `storybook` pack checks the stories of a repository that uses Storybook. It is opt-in. The repository sets its
-commands in `packs.storybook`:
+A repository that uses Storybook checks its stories with the reference `storybook` practice. It is an external pack
+(§11.2, "External rule packs") that the repository holds. The core knows no Storybook rule: the pack is data and one
+Node script. Earlier versions had a built-in `storybook` pack. It is gone.
+
+The pack is in [`packs/practices/storybook/`](../packs/practices/storybook/) of the adlc-next repository, and `init` can
+write it (§7.1, "Set up a repository: `adlc-next init`"). The repository keeps its copy in `.adlc-packs/storybook/` and
+lists it in `packs.external`:
 
 ```json
-{"packs": {"use": ["accessibility", "rust-lint", "storybook", "typescript-lint"],
-  "storybook": {"build": "npm run build-storybook", "test": "npm run test-storybook"}}}
+{"packs": {"use": ["accessibility", "rust-lint", "typescript-lint"],
+  "external": [{"id": "storybook", "path": ".adlc-packs/storybook"}]}}
 ```
 
-| Key | Content |
+| File | Content |
 |---|---|
-| `build` | Required. The command that builds every story. It fails when a story does not build. |
-| `test` | Optional. The command that runs the story tests. |
-| `components` | Optional. Globs of the component files that need a story. |
-| `exclude` | Optional. Globs of files that `components` matches but that need no story. It can be empty. |
-| `stories` | Optional. Globs of the story files. |
+| `pack.json` | One practice, `stories`. It has `when.paths`, `files.paths` and a `measure` section with `at` `static-checks`, `base` `none`, the command `node .adlc-packs/storybook/stories.mjs`, and the limit `head.minPassRate` 100. |
+| `settings.json` | The commands and globs that the script reads: `build`, `test` (or `null`), `exclude`, `stories` and `tests`. A command is an object (see "Commands" below). |
+| `stories.mjs` | The measurement command. |
+| `builder.md` | The prose for the builder. |
 
-- The defaults of the three glob lists are in the pack data,
-  [`storybook.json`](../crates/adlc-review/rule-packs/storybook.json).
-- A glob is relative to the repository root, with `/` separators. A command is one line. Commands run without a shell
-  and split their words as checks do (§4).
-- Unknown keys, an empty `components` or `stories` list and a wrong shape refuse `config`.
-- The core reads the settings from the config of the run base, with the rest of `packs`. Settings that only the
-  branch or the working tree holds never apply.
+The practice does what the built-in pack did, as a measurement at `static-checks` (§11.2, "Measure at `static-checks`"):
 
-At `static-checks`, with the pack active, the core reads the changed files as for the other static checks. It adds
-these checks:
+| Check | Target | Rule |
+|---|---|---|
+| `story` | Each changed component file that still exists | The component needs a story. A **component** is a file that a `components` glob of `pack.json` matches and that `exclude`, `stories` and `tests` of `settings.json` do not match. The **story** of a component is a regular file in the same folder that `stories` matches. Its name is the name of the component without its last extension, then `.stories.`, then any text. A component without a story fails, and its finding names the story to add. |
+| `build` | `storybook:build` | Runs `build` from the repository root. A failure fails the check, and its finding holds the end of the output. |
+| `test` | `storybook:test` | Runs `test` after `build`, when it is set, and only when `build` passed. A failure fails the check. When `build` failed, the check fails without running `test`, and its finding says so. |
+| `excluded` | A changed file that `exclude`, `stories` or `tests` matches | Passes at once. The check exists so that every target has an observation. |
 
-| Check | Rule |
-|---|---|
-| `storybook/missing-story` | Each changed component that still exists needs a story. The core refuses and names each component without one. |
-| `storybook/build` | Runs `build` from the repository root. A failure refuses like a failed static check. |
-| `storybook/test` | Runs `test` after `build`, when it is set. A failure refuses like a failed static check. |
-
-- A **component** is a file that `components` matches, that `exclude` and `stories` do not match, and that is not a
-  test file of a language pack.
-- The **story** of a component is a regular file in the same folder that `stories` matches. Its name is the name of
-  the component without its last extension, then `.stories.`, then any text. So `Button.stories.tsx` is the story of
-  `Button.tsx`.
-- `build` and `test` run only when a changed path, deleted paths included, matches `components` or `stories`, or is
-  under `.storybook/`. A change that touches no story runs neither command.
+- The default globs are the globs of the removed pack. `components` is `**/components/**/*.tsx` and `**/components/**/*.jsx`
+  in `pack.json`. `exclude` is `**/index.tsx` and `**/index.jsx`. `stories` is `**/*.stories.tsx`, `**/*.stories.ts`,
+  `**/*.stories.jsx`, `**/*.stories.js` and `**/*.stories.mdx`. `tests` is the test file globs of the TypeScript pack.
+  The globs stand in several places of the pack, and the places must agree: `components` in `when.paths` and in both
+  `targets` entries, `stories` in `when.paths`, `files.paths`, the second `targets` entry and `settings.json`, and
+  `exclude` and `tests` in `settings.json`. `init` writes them in agreement.
+- A build or test that fails is a failed observation. The script exits with a non-zero code only when it cannot do its
+  work, and the measurement is then `inconclusive`.
+- `exclude` and `tests` act on the missing-story check only. The practice has no `when.exclude`, so a change to an
+  excluded component, such as an `index.tsx` or a test file in a `components` folder, still raises the practice and
+  still runs `build` and `test`, as the removed pack did. A symbolic link is never a story.
+- The `build` and `test` targets come from a `targets` entry that a component, a story or a path under `.storybook/`
+  matches, a deleted path included. A change that touches none of them runs neither command.
 - The commands must not change tracked files. Keep their output, such as `storybook-static/`, in a folder that Git
   ignores. Otherwise `static-checks` refuses as for any check that changes files.
-- The pack runs only at the final `static-checks`, also after review. It does not run at `test-first` or in the
-  static checks of `mutation`.
-- Visual comparison of screenshots is part of the `visual-check` pack below.
-- With the pack on, a story is no production code: it raises no `behavior-change`, and mutation skips it (§5, "Paths
-  that change no behavior"). Files under `.storybook/` stay code.
+- A story is a verification file: the practice lists the story globs under `files.paths`, so a story raises no
+  `behavior-change` and mutation skips it (§5, "Paths that change no behavior"). The practice has no `plan` section, so
+  the core does not reconcile story files with records.
+- The practice measures `at` `static-checks`, so it keeps the `minimal` path, and a `fail` refuses `static-checks` like
+  any static check (§11.2, "Measure at `static-checks`"). The pack is read from the run base, so a pack that only the
+  branch holds never applies.
+- The pack's own files run from the run base (§11.2, "Files of the pack folder run from the run base"). `stories.mjs`
+  and `settings.json` are the base's, so a change cannot loosen the checks that judge it. `npm run build-storybook`
+  and the other commands that `settings.json` names are repository code.
+  The script imports only built-in modules of Node, so that it runs from the export.
+- The repository should list `.adlc-packs/**` under `signals.trust-root-change.paths`, so that a change to the pack
+  needs a plan approval and a second opinion. `init` adds this entry.
 
-The pack scenarios are in [`storybook_step.rs`](../crates/adlc-packs/tests/support/storybook_step.rs). The config
-cases are in [`rule-packs.jsonl`](../conformance/vectors/packs/rule-packs.jsonl).
+Differences from the removed pack, which a repository sees after the move:
+
+- A command is data, not a command line (see "Commands"). The script matches globs with its own small code. The
+  core's rules for globs (§4, §5) stand for the other checks. Braces and character classes do not work in a glob.
+- One time limit covers all of it: `timeoutSeconds` of the practice, 900 seconds. A time-out is `inconclusive`, not a
+  failed check.
+- A finding holds the last 400 characters of the output. The removed pack kept the whole output in a log file.
+- A failed check reports the findings to the builder as data. An `inconclusive` result, such as a missing `node`,
+  asks the owner.
+- The closing statement has the entry of the external pack and the `measure` statement of the practice. It no longer
+  has the entry `pack:storybook`. The digest of the `visual-check` pack changed, because the pack has three new
+  settings.
+
+**Commands.** `build` and `test` in `settings.json` are each an object, or `null` for `test`:
+
+```json
+{"build": {"argv": ["npm", "run", "build-storybook"], "env": {"MODE": "test"}}, "test": null}
+```
+
+- `argv` is the program and its arguments, as a list of non-empty strings. The script never splits a string and starts
+  no shell, so a quote, a `&&`, a `$` or a glob in a word is plain text.
+- `env` is optional. It maps names (letters, digits and `_`, not starting with a digit) to strings. The script adds them
+  to its own environment for that command.
+- `argv[0]` is a plain program name with no `/`, found on the `PATH`, or a path inside the repository such as
+  `./tools/build.sh`. A path that is absolute or that leaves the repository is refused. A string in place of the
+  object, an empty `argv`, an `env` that holds a value that is no string, and an unknown key are refused too.
+- A refused command is a script that cannot do its work: the script exits with code 2 and writes the reason to its
+  error output, and the measurement is `inconclusive`. No command runs.
+
+**The move from the built-in pack.** A config that names `storybook` in `packs.use`, or that has `packs.storybook`,
+refuses `config`. The refusal text is:
+
+> `.adlc/config.json`: `storybook` is not a built-in rule pack any more. Its checks are now the `storybook` practice of
+> an external pack that the repository holds, and `packs.storybook` is gone. Run `adlc-next init --apply-proposals`.
+> It writes the pack to `.adlc-packs/storybook`, moves `packs.storybook` into that pack's `settings.json` and into
+> `packs.visual-check`, lists the pack in `packs.external` and removes `storybook` from `packs.use`. Review the changed
+> files and commit them to the base branch without adlc-next, because a run cannot start while the base config names
+> `storybook`. See "The storybook practice" in the contract.
+
+- There is no alias: no config makes the old name run the practice.
+- The move is a plain commit to the base branch, made without adlc-next. A run reads `packs` from its base, so no run
+  can start, not even one that makes the move, while the base config names `storybook`. The commit itself gets no
+  story checks. The practice applies from the commit after it.
+- An open pull request keeps the old config in its base. The gate reads that config and refuses it with the same
+  text, until the branch of the pull request has the move merged in.
+- `doctor` shows the same text for such a config (§7.1).
+- `init` reads such a config for this one purpose. It proposes the move when the config names the removed pack. It
+  proposes the practice when `.storybook/` exists and no external pack named `storybook` is configured. With
+  `--apply-proposals` it does the whole move:
+  - It writes the four files of the pack to `.adlc-packs/storybook`, and keeps a file that is already there.
+  - It copies `build`, `test`, `exclude` and `stories` of `packs.storybook` into `settings.json`. It copies the old
+    `components`, `exclude` and `stories` globs into the places of `pack.json` that must agree. Without `build`, it uses
+    the `build-storybook` script of the root `package.json`, with the package manager's command.
+  - It copies `stories`, `components` and `exclude` into `storyGlobs`, `componentGlobs` and `componentExclude` of
+    `packs.visual-check`, when the config has that key.
+  - It lists the pack in `packs.external`, removes `storybook` from `packs.use`, removes `packs.storybook` and adds
+    `.adlc-packs/**` to `signals.trust-root-change.paths`.
+  - A config that already lists an external pack named `storybook` only loses the old names.
+- An organisation policy that locks `storybook` (§12, "Rule pack locks and nested configs") refuses with a notice that
+  names the policy file and says to remove the lock. A policy locks only built-in packs, so an organisation cannot lock
+  the practice on.
+- The `visual-check` pack no longer needs a Storybook pack. It has its own story globs (see "Visual-check pack").
+
+The checks of the script are in [`storybook_practice.rs`](../crates/adlc-packs/tests/it/storybook_practice.rs). The
+config cases are in [`rule-packs.jsonl`](../conformance/vectors/packs/rule-packs.jsonl) and
+[`pack-policy.jsonl`](../conformance/vectors/packs/pack-policy.jsonl), and the cases of the `visual-check` ladder are in
+[`visual-check.jsonl`](../conformance/vectors/packs/visual-check.jsonl).
 
 #### Visual-check pack
 
 The `visual-check` pack compares screenshots of the run base and of the change. It is opt-in. A **shot** is one PNG
-file of one story or page. The pack's commands capture the shots. The core holds no browser or Storybook logic. It only
+file of one story or page. The pack's commands capture the shots. The core holds no browser or Storybook logic, and
+the pack does not need another pack. It only
 chooses the capture rung, compares the PNG files and stores them.
 
 ```json
-{"packs": {"use": ["accessibility", "rust-lint", "storybook", "typescript-lint", "visual-check"],
-  "storybook": {"build": "npm run build-storybook"},
+{"packs": {"use": ["accessibility", "rust-lint", "typescript-lint", "visual-check"],
   "visual-check": {"stories": "npm run capture-stories",
     "preview": {"command": "npm run capture-pages", "url": "http://localhost:4173", "pages": ["/", "/settings"]},
     "retakes": 3, "tolerance": {"pixels": 0, "channel": 0},
@@ -27134,7 +27657,10 @@ chooses the capture rung, compares the PNG files and stores them.
 
 | Key | Content |
 |---|---|
-| `stories` | Optional. The command that captures stories. It needs `storybook` in `packs.use`. |
+| `stories` | Optional. The command that captures stories. |
+| `storyGlobs` | Optional. A nonempty list of globs of the story files. The default is in the pack data. |
+| `componentGlobs` | Optional. A nonempty list of globs of the component files that may have a story. The default is in the pack data. |
+| `componentExclude` | Optional. Globs of files that `componentGlobs` matches but that are no component. It can be empty. |
 | `preview` | Optional. `command` is required. `url` is an http or https address. `pages` holds 1 to 32 paths that start with one `/`. The default is `["/"]`. |
 | `retakes` | Optional. The captures of each side, from 2 to 5. |
 | `tolerance` | Optional. `pixels` is the most differing pixels of the same image. `channel` is the largest channel difference of the same pixel, from 0 to 255. |
@@ -27143,6 +27669,11 @@ chooses the capture rung, compares the PNG files and stores them.
 - The defaults are in the pack data, [`visual-check.json`](../crates/adlc-review/rule-packs/visual-check.json). `{}`
   turns the pack on with no capture.
 - A command is one line. It runs without a shell and splits its words as checks do (§4).
+- A glob is relative to the repository root, with `/` separators.
+- A **component** is a file that `componentGlobs` matches, that `componentExclude` and `storyGlobs` do not match, and
+  that is not a test file of a language pack. The **story** of a component is a regular file in the same folder that
+  `storyGlobs` matches. Its name is the name of the component without its last extension, then `.stories.`, then any
+  text. So `Button.stories.tsx` is the story of `Button.tsx`.
 - Unknown keys, values out of range and a wrong shape refuse `config`.
 - The core reads the settings from the config of the run base, with the rest of `packs`. A capture command that only
   the branch or the working tree sets never runs.
@@ -27151,7 +27682,7 @@ The **capture ladder** chooses one rung after `static-checks` passes:
 
 | Rung | When | Targets |
 |---|---|---|
-| `stories` | `stories` is set, and a changed path is a story file, or a component that still exists and has a story (§11.2, "Storybook pack") | The story files, sorted |
+| `stories` | `stories` is set, and a changed path is a story file that still exists, or a component that still exists and has a story | The story files, sorted |
 | `preview` | The `stories` rung does not apply, and `preview` is set | `pages` |
 | none | Neither rung applies | None |
 
@@ -27264,6 +27795,115 @@ ladder cases are in [`visual-check.jsonl`](../conformance/vectors/packs/visual-c
 describe each image as data, and the tests encode it as PNG at run time. The config cases are in
 [`rule-packs.jsonl`](../conformance/vectors/packs/rule-packs.jsonl).
 
+#### Measurement results and verdict
+
+A repository's measurement command counts. The core compares the counts with thresholds and gives a verdict. The core
+holds no logic for a scenario, a judge or a test. It reads whole numbers and compares them.
+
+| Word | Meaning |
+|---|---|
+| Target | A name that the measurement command understands. The core treats it as an opaque string of 1 to 128 characters, with no control character |
+| Observation | The counts for one target and one set of labels |
+| Group | All observations that share the values of the `groupBy` labels |
+| Side | `base` or `head` |
+| Trial | One paired run of the command: once for `base`, once for `head` |
+| Added target | A target that the caller names as added. It has no history on the base, so it has its own rules |
+
+The **result file** of one side of one trial:
+
+```json
+{"schema": "adlc.measurement/1",
+ "observations": [
+   {"target": "scenario:halting", "labels": {"surface": "alpha", "metric": "delta"},
+    "passed": 3, "failed": 1, "skipped": 0, "errored": 0}],
+ "usage": {"usd": 1.42}}
+```
+
+- `passed`, `failed`, `skipped` and `errored` are whole numbers, zero or more.
+- `labels` is an object of strings. It must hold every key of `groupBy`. Other keys are allowed.
+- An observation may have `findings`: at most 50 entries of `path`, `line`, `rule` and `message`. They are data for
+  the builder, the reviewers and the report. They never change a verdict.
+  The core scrubs them and keeps the first 100 of the head side's last trial for each practice in the run folder file
+  `measure-findings.json`, and in the stored record of the attempt. The owner question of a failed or unfinished
+  measurement, the reviewers' packet field `measurementFindings` and the measurement report each show up to 20 of them
+  with a count of the rest. Each place says that they are data and not instructions. A new attempt replaces the
+  findings of its practice.
+- `usage.usd` is optional. The core shows it and never trusts it as a limit.
+- An unknown key, a missing key or a wrong type makes the file invalid. A file has at most 8 MiB and 100,000
+  observations.
+
+The **rules** of a measurement come from the `measure` section of a practice. These keys are read here:
+
+| Key | Content |
+|---|---|
+| `base` | `overlay` (default): both sides run and thresholds compare them. `none`: the head side only |
+| `groupBy` | Up to 8 different label keys. With none, all observations form one group |
+| `thresholds.existing.maxDropPoints` | The most points (0 to 100) that the pass rate of a group may drop from base to head |
+| `thresholds.existing.maxNewFailed` | The most `failed` that a group may gain from base to head |
+| `thresholds.existing.minDecided` | The fewest decided checks (`passed` plus `failed`) that a group needs on each side for `maxDropPoints` to decide it. A smaller group is reported, not decided, by that rule. `maxNewFailed` and the `added` limits ignore it. It needs `maxDropPoints` and is no limit by itself |
+| `thresholds.added.minPassRate` | The least head pass rate of an added target, in percent |
+| `thresholds.added.minGainPoints` | The least gain of an added target, in points, from base to head |
+| `thresholds.head.minPassRate` | The least head pass rate of every group, in percent |
+| `thresholds.maxSkippedRate` | The most `skipped` plus `errored`, in percent of all counts, on a side. The default is 0 |
+| `trials.first` | The paired trials that decide first, from 1 to 10. The default is 1 |
+| `trials.onFail` | The paired trials that a `fail` adds, from 0 to 10. The default is 0 |
+
+- Every threshold is a whole number. The core refuses a fraction.
+- The rules need at least one of the `existing.maxDropPoints`, `existing.maxNewFailed`, `added` and `head` limits.
+  Without one, no result could fail. `existing.minDecided` alone is not a limit, and without `existing.maxDropPoints`
+  the core refuses it, because it applies to the drop rule only.
+- With `base` set to `none`, `existing` and `added.minGainPoints` are refused, because no base side exists.
+- Unknown keys under `thresholds` are refused.
+
+The **verdict** is `pass`, `fail` or `inconclusive`. It is a pure function of the result files, the rules, the targets
+of the run and the added targets. It calls no model and no command, reads no clock and uses no floating point. It
+compares a rate by cross multiplication of whole numbers. The steps run in this order:
+
+1. **Validity.** A missing or invalid result file of any side or trial gives `inconclusive`. So does a trial that
+   `trials.first` asks for and that has no files.
+2. **Coverage.** A side with no observation, or a target of the run with no observation on a side that ran, gives
+   `inconclusive`.
+3. **Pool.** The counts of all trials add up, for each side, target and label set. A count that overflows, or counts
+   that add up past 2^56 checks on one side, give `inconclusive`: no comparison holds numbers that large.
+4. **Skips.** On each side, `skipped` plus `errored` over all four counts, in percent, must not exceed
+   `maxSkippedRate`. Else the result is `inconclusive`.
+5. **Added targets.** For each label set that either side holds for an added target:
+   - a label set that only one side has gives `inconclusive`, so a label set that is missing on the head side cannot
+     hide behind one that passes;
+   - no decided check (`passed` plus `failed` is zero) on the head side, or on the base side when it ran, gives
+     `inconclusive`. So does a base side with no observation of the same labels;
+   - a head rate below `added.minPassRate` gives `fail`;
+   - a head rate minus a base rate below `added.minGainPoints` gives `fail`.
+6. **Existing groups.** The core groups all other observations by the `groupBy` values and adds the counts for each
+   side. It runs only when `existing` has a limit and the base ran.
+   - A group that one side has and the other lacks gives `inconclusive`. The exception is `maxNewFailed` without
+     `maxDropPoints`: a missing group counts as zero on that side.
+   - With `maxDropPoints`: no decided check on a side gives `inconclusive`. A base rate minus a head rate above the
+     limit gives `fail`.
+   - With `minDecided`: a group that has fewer decided checks than the minimum on either side, after the pool, is
+     reported, not decided, by `maxDropPoints`. That rule gives neither `fail` nor `inconclusive` for it, also when a
+     side decided no check. The line shows both counts, the drop when both sides decided a check, and the minimum, and
+     says that the group is too small to decide. A group that one side lacks is not a small group: it stays
+     `inconclusive`. The check comes before the drop check. It does not change `maxNewFailed`, which counts exactly at
+     any size, and it does not change the `added` limits. A group that `maxNewFailed` fails is a `fail` line, not a
+     reported one.
+   - With `maxNewFailed`: `failed` of the head minus `failed` of the base above the limit gives `fail`. Problems that
+     the base already had stay allowed.
+7. **Head floor.** With `head.minPassRate`, the core groups all head observations by the `groupBy` values. A group
+   with no decided check gives `inconclusive`. A rate below the floor gives `fail`.
+8. **Result.** Any `inconclusive` reason gives `inconclusive`. Else any `fail` reason gives `fail`. Else `pass`.
+
+A rate is `passed` over `passed` plus `failed`. A drop of exactly the limit passes. A reason names the group or target,
+the base counts, the head counts and the limit that it hit.
+
+**Trials.** The first `trials.first` trials give a verdict. A `fail` with more trials available pools the trials up to
+`trials.first` plus `trials.onFail`, and gives the verdict again. That is the result. With fewer extra trials than
+`trials.onFail`, the result is `inconclusive`: a missing trial has no result files, and no pooled `pass` replaces it. A
+`pass` or an `inconclusive` of the first trials is the result as it stands.
+
+`adlc-next measure verdict` applies this verdict to result files on disk (§7.1, "Measurement verdict"). The cases are in
+[`measure-verdict.jsonl`](../conformance/vectors/packs/measure-verdict.jsonl).
+
 #### Team rules
 
 Team rules are the prose in `REVIEW.md` files and the files that they import. The core reads them from the run's base
@@ -27343,10 +27983,10 @@ packs.
 
 | Key | Content |
 |---|---|
-| `schema` | Required. `adlc.external-pack/1`. |
+| `schema` | Required. `adlc.external-pack/1`, or `adlc.external-pack/2` (see "Practices"). |
 | `id` | Required. The `id` of the config entry. |
 | `version` | Required. `MAJOR.MINOR.PATCH`, with whole numbers. |
-| `rules` | Required. A nonempty list of rules. |
+| `rules` | Required in schema 1. A nonempty list of rules. In schema 2 it is optional when `practices` is present. |
 | `prose` | Required. A file of the pack folder for at least one of `planner`, `builder` and `reviewer`. |
 | `check` | Optional. A check command and the pinned `schemaVersion` of its output. |
 
@@ -27391,8 +28031,434 @@ falls back to another copy.
 - The pack schema has no key for gates, waivers, severity or core rules. Pack rule ids are in the pack's own
   namespace. So a pack never lowers a floor gate, waives a core finding or turns off a core check.
 
+**Practices.** A pack with the schema `adlc.external-pack/2` can declare practices. A practice names the changes
+that need extra proof, and the core raises one signal for it (§5, "Practice signals"). Everything of schema 1 stays
+valid in schema 2. A schema 1 pack that holds `practices` is refused.
+
+```json
+{"schema": "adlc.external-pack/2", "id": "example", "version": "0.1.0",
+  "prose": {"planner": "planner.md"},
+  "practices": [{"id": "behaviour", "when": {
+    "paths": ["services/agent/**"], "exclude": ["**/*.test.ts"],
+    "changedLines": ["\\.describe\\("], "signals": ["wide-change"], "judge": "planner#behaviour-changes"}}]}
+```
+
+| Key | Content |
+|---|---|
+| `practices` | Optional in schema 2. A list of 1 to 16 practices. A schema 2 pack needs `rules` or `practices`. |
+| `practices[].id` | Required. 1 to 32 characters of `a-z`, `0-9` and `-`, starting with a letter. It appears once in the pack. |
+| `practices[].when` | Required. An object with at least one of `paths`, `changedLines`, `signals` and `judge`. |
+| `practices[].files` | Optional. Where the proof files live. Only with `measure` or `plan`. |
+| `practices[].plan` | Optional. The plan records of the practice. See "The `plan` section". |
+| `practices[].measure` | Optional. The measurement that proves the practice. See "The `measure` section". |
+| `practices[].review` | Optional. A reviewer with its own focus. See "The `review` section". |
+
+The keys of `when` are:
+
+| Key | Content |
+|---|---|
+| `paths` | Globs from the repository root, as for `paths` of a config entry. A changed or planned path that matches raises the signal. A glob with `{` or `}` is refused: the path matcher does not expand braces, so list each path on its own. |
+| `exclude` | Globs. A path that matches is never a match of `paths`. It needs `paths`. It does not limit `changedLines`. |
+| `changedLines` | Regular expressions, each on one line and at most 200 characters. A line that the diff adds or removes and that matches raises the signal. The lines of a file count as a multiset: a second copy of a line that the file already holds is an added line, and a removed copy is a removed line. A line that only moves changes nothing. A pattern that does not compile refuses the pack. |
+| `signals` | Ids of built-in signals (§5). When the run has one of them, the signal is raised too. An id that is not a built-in signal refuses the pack. |
+| `judge` | `<role>#<heading>`: a heading of the pack prose of that role. The text under it is the repository's criterion for the judge. It is at most 2048 bytes and not empty. |
+
+- A list in `when` holds 1 to 32 entries. An unknown key refuses the pack.
+- A practice that holds a key that a later version of the schema reads (`measure.plan` today) is refused, and the
+  reason says that this version cannot read it. The core does not ignore such a key. An unknown key in a practice, in
+  `files`, in `measure` or in `review` refuses the pack too.
+- The pack applies only to changed paths that match its config entry's `paths`. So a pack of a nested config sees
+  only paths under its folder, for `paths` and `changedLines`.
+- The criterion under `judge` is data, covered by the pack digest. The core scrubs it like team rules.
+
+**The `files` section.** It names the proof files of a practice, as globs from the repository root.
+
+| Key | Content |
+|---|---|
+| `paths` | Globs of the files that hold the proof. |
+| `registries` | Globs of the files that wire proof files together. |
+| `inventory` | A command that lists every item of the proof with a digest. A list of 1 to 16 words, as `measure.command`. The core runs it without a shell. It needs a `plan` section. |
+
+`files` needs `paths` or `registries`, and a `measure` or a `plan` section. The base side of a measurement gets the head's version
+of every changed file that matches `paths` or `registries`. The files are verification files, and the core reconciles
+them with the approved records (see "Proof files and the inventory").
+
+**The `plan` section.** It names the section of the spec that holds the practice's records (§4, "Practice sections").
+
+| Key | Content |
+|---|---|
+| `heading` | Required. The `##` heading of the section. 1 to 80 characters on one line, with no control character. It does not start with `#`, has no space at either end, and has no hidden character (§4, "Hidden characters above the line"). It is not the name of a section of a spec (§4, with `Behavior` of the older shape) and does not start with `ADLC`. No other practice of the packs of the run base has the same heading. The core compares headings with ASCII letters folded to lower case. |
+| `actions` | Required. 1 to 8 different action names, each 1 to 24 characters of `a-z`, `0-9` and `-`, starting with a letter. `create`, `reuse`, `update` and `delete` have a meaning for files and for the verdict. Any other name is a decision label: the owner approves it and the reviewers read it, and the core gives it no other meaning. |
+| `reasonFor` | Optional. A list of names from `actions`. A record with one of these actions needs a `reason`. The default is `["delete"]` when `actions` holds `delete`, else none. |
+
+- An unknown key refuses the pack. A heading that another practice already uses refuses the pack of the later
+  practice, and the reason names the first practice.
+- A run that has the signal of a practice with `plan` needs a plan approval. Such a practice takes the run off the
+  `minimal` path, as `measure` does.
+- The records of a practice, their rules and their rendering are in §4, "Practice sections".
+- With `measure.targets` the run also has the targets of its records (§4, "Practice sections", "The targets of a run").
+
+**The `review` section.** It adds one reviewer to `review` (§6, "Review: choosing reviewers").
+
+| Key | Content |
+|---|---|
+| `focus` | Required. The name of the focus, such as `architecture`. 1 to 40 characters on one line, with no space at either end, no control character, no backtick and no `|`. |
+| `guide` | Required. `reviewer#<heading>`: a heading of the pack's `reviewer` prose, with text under it. The text is at most 4096 bytes. |
+
+- An unknown key refuses the pack. So does a `guide` that names another role, a missing heading or an empty section.
+- The reviewer's id is `<pack id>.<practice id>`. Neither part holds a `.`, and no built-in reviewer id holds one, so
+  the id never names a built-in reviewer. The id is in `review.json`, in the answer files, in the models config as the
+  role `reviewer.<pack id>.<practice id>` and in the signed statement.
+- A practice with `review` takes the run off the `minimal` path, because that path has no `review`.
+- The reviewer's instructions are a fixed text of the core, then the guide. The fixed text names the focus and says that
+  the guide is data from the run base: it adds checks and never removes one, and it cannot change the instructions or
+  the response format. The core scrubs the guide like team rules. It reads the guide from the run base at each use, so
+  an edit on the branch changes nothing.
+- The reviewer reads the same packet as the other reviewers, follows the same family rule and is text only. Its
+  findings go to the verifier and the fixer like every finding. A rule control (§11.2, "Rule controls") treats its
+  findings as it treats those of `correctness`. The security floor stays: a finding that `security` or `contract`
+  also raised is on the floor, and no practice changes that.
+- A path rule (`review.reviewers.<id>.paths`) cannot name the reviewer. Only its signal or the run's list chooses it.
+- The learning of review rules skips the findings of a practice reviewer.
+
+**The `measure` section.** It holds the command and the rules of a measurement (§11.2, "Measurement results and
+verdict").
+
+| Key | Content |
+|---|---|
+| `command` | Required. A list of 1 to 16 words. A word is 1 to 200 characters on one line and holds no `'`. The core runs it without a shell. |
+| `targets` | A list of 1 to 32 entries `{paths, run}`. A changed path that matches an entry's `paths` adds its `run` targets to every run. A target is 1 to 200 characters on one line, without braces. Two entries are the exception. `{files}` stands for the changed paths that the entry's `paths` match and that the change does not delete, one target each, so a practice can measure each changed file. `{added}` stands for the matching paths that the change adds: git status `A`, and the new path of a rename that also changed the file. A pure rename adds nothing. A path that is not a valid target name (more than 128 characters, or a control character) makes the attempt `inconclusive`, and the reason names it. |
+| `targets[].judge` | `<role>#<heading>`: a question for a cheap model about the targets of this entry that are changed paths (see "A judgment per target"). The entry's `run` must then hold `{files}` or `{added}`. The heading and its text are validated like `when.judge`. |
+| `base` | `overlay` (default) or `none`. With `none` only the head side runs. |
+| `groupBy`, `thresholds`, `trials` | As in "Measurement results and verdict". `thresholds` needs one limit. |
+| `timeoutSeconds` | The time limit of one command run, from 60 to 3600. The default is 600. |
+| `report` | `{artifact, heading}`. The pull request artifact and the description section of the measurement report (see "The measurement report"). `artifact` is 1 to 60 characters: lowercase letters, digits and `-`, starting with a letter. It is not `adlc-run-report`, `adlc-visual-diff` or `adlc-code-tour`, and no other active practice of the run base uses it: a practice of the same pack, or of a later pack, with a taken name refuses its pack. `heading` is 1 to 80 characters on one line. It does not start with `#` or `ADLC`. Both keys are required. |
+| `mode` | `enforce` (default) or `report`. With `report` the step runs, stores and signs as usual, and the report and the description show the verdict, but a `fail` or an `inconclusive` verdict never refuses a step and never asks the owner (see "Report-only practices"). `report` with `gate` `require` refuses the pack. Any other value refuses it. |
+| `at` | `after-review` (default) or `static-checks`. See "The `measure` step", "Measure at `static-checks`". Any other value refuses the pack. |
+| `gate` | `advisory` (default) or `require`. What the pull request gate does when the practice applies and no passing measurement covers the certified commit (§10, "Practices at the gate"). Any other value refuses the pack. |
+
+An unknown key refuses the pack.
+
+**Files of the pack folder run from the run base.** A `measure.command` or a `files.inventory` command may run a file of
+its own pack folder, such as `node .adlc-packs/stories/check.mjs`. The core never runs the head's copy of such a file,
+because a change could edit it and loosen the rules that judge the change. The pack folder is read from the run base
+(§11.2, "External rule packs"), and so are the scripts in it.
+
+- A word of the command **names a pack path** when it is the pack folder or a path inside it, written from the
+  repository root, with or without a leading `./`. A word `--name=<path>` and the value of a leading `NAME=<path>`
+  assignment count too.
+- When a word names a pack path, the core exports the run base's copy of the pack folder to a read-only folder outside
+  the checkout. It replaces every such word with the same path in the export, then runs the command. This holds on both
+  sides of a measurement and for both runs of an inventory. The command still runs from the folder of its side.
+- A script that reads files next to itself reads the base's copy of them.
+- A change to the pack folder is still measured, with the base's rules and the base's scripts, as `pack.json` is.
+- A word that names no pack path keeps its text. A file outside the pack folder is repository code and runs from the
+  folder of its side. The repository lists such a file under `signals.trust-root-change.paths` to protect it.
+- A pack folder that the run base cannot give makes the measurement `inconclusive`, and the reason names the folder.
+  For an inventory, the step refuses and names it.
+- The export is not a record. The pack digest of the statement already covers the files of the pack folder.
+- A word is resolved lexically before the core compares it with the pack folder: `.` and `..` components and a repeated
+  `/` go, and an absolute path under the checkout counts as the same path from the repository root. A word that goes
+  above the folder of its side cannot be resolved. When the core knows the pack folder, such a word makes the
+  measurement `inconclusive` and makes the inventory step refuse.
+- The core has no sandbox, so the export cannot be made immutable. It computes a digest of the export when it writes
+  it, checks the digest before each command run and after the last one, and makes the attempt `inconclusive` when it
+  changed. The reason says that the command changed the exported pack files.
+- A pack script runs from the export, outside the repository. It imports only the built-in modules of its runtime and
+  its own pack files. It cannot import an installed package of the repository. It reaches repository code by running a
+  repository command, as `settings.json` does for the `storybook` practice.
+
+The checks are in [`measure_run.rs`](../crates/adlc-packs/tests/it/measure_run.rs) and
+[`reconcile_vectors.rs`](../crates/adlc-packs/tests/it/reconcile_vectors.rs).
+
+#### Proof files and the inventory
+
+A practice with `files` names the files that hold its proof. They are **verification files**:
+
+- They raise no `behavior-change`, they are not mutated and they are not production lines for `wide-change` (§5,
+  "Paths that change no behavior"). Other signals, such as `trust-root-change`, still apply to them.
+- A file that matches `files.registries` is a registry, also when `files.paths` matches it. The other files are the
+  files of the plan.
+
+A practice that has `files` and a `plan` section has approved records. The core reconciles the changed files with them.
+It reads the records again at the moment of use and refuses a file set that does not match the approved section (§4,
+"Practice sections", "At the moment of use").
+
+Without `files.inventory`:
+
+- Every file that the run added, changed or deleted under `files.paths` is the `path` of a record. A registry may
+  change with no record.
+- A `create` record has its file added, an `update` record has its file changed, and a `delete` record has its file
+  deleted. A record with another action names no file.
+
+With `files.inventory`, both rules above apply, and the core also runs the command on a plain export of the run base,
+without the overlay of a measurement, and on the head tree. Each run writes the file in the variable
+`ADLC_INVENTORY_OUT`. The variable `ADLC_INVENTORY_SIDE` is `base` or `head`.
+
+```json
+{ "schema": "adlc.inventory/1",
+  "items": [ { "id": "scenario:halting", "path": "evals/scenarios/halting.ts", "digest": "sha256:…" } ] }
+```
+
+- The file holds the keys `schema` and `items`, and no other. At most 4 MiB and 20000 items.
+- An item holds `id`, `path` and `digest`, and no other key. The `id` is 1 to 128 characters, with no space, no control
+  character, no backtick and no `|`, and it is unique. The `path` is 1 to 512 characters. The `digest` is `sha256:` and
+  64 lower-case hex digits. The repository chooses the ids: an item is a scenario, a metric of a scenario in a batch, or
+  anything else whose silent change would weaken the proof.
+- An item **differs** when it is on one side only, or its path or digest differs.
+- Every item that differs is covered: a record has its `id` as `target`, or its `path` as the item's path. Else the run
+  is refused with the item and the fix.
+- Each record that names an item agrees with the table:
+
+| Action | Run base | Head |
+|---|---|---|
+| `create` | No item with the target's id | The item is there |
+| `update` | The item is there | The item is there, with another digest |
+| `delete` | The item is there | No item |
+| `reuse` | When the target is an item id on either side: the item is there | The same item, with the same digest. Its path is not compared: a moved file with the same content is the same item |
+
+A `reuse` target that is no item id on either side, such as a batch name that only the measurement command knows, is
+not checked. A record with another action is not checked.
+
+The core runs the command with its own environment and the two variables above, and a time limit of 600 seconds for each
+side. The command must not change a tracked file. A command that does not start, fails, times out, changes a tracked
+file or writes a file that breaks these rules refuses the check. The refusal names the command and the side. The
+harness that runs the command and the measurement should be a trust root (`signals.trust-root-change.paths`), so that a
+change to it needs a plan approval and a second opinion.
+
+**When it runs.** The reconciliation runs at `build` when `done` is called and the checks of the step pass. A build after
+review runs it too, so the change of a fixer is reconciled. A practice whose records the approved plan lacks, because
+its signal is new, is reconciled after its amendment (§5, "A late practice"). The `measure` step runs it again before it
+measures, so a change after `build` cannot reach the measurement. A refusal says to bring the files in line with the
+records. The plan is approved, so a record cannot change at that point. The builder calls `done` with `reason` when the
+plan must change, and the core asks the owner. The gate does not run this check.
+
+The vectors are [`file-reconcile.jsonl`](../conformance/vectors/packs/file-reconcile.jsonl), for each row of the table,
+the file rules and the inventory file. The engine test is `a_build_that_the_approved_records_do_not_cover_is_refused`
+in [`signals.rs`](../crates/adlc-core/tests/it/signals.rs).
+
+#### The measurement report
+
+A practice whose `measure` has `report` gets a report page on each run that has a `measure` statement for it. The
+core renders the page from the stored `adlc.measure/1` record of the latest such statement. No model writes any part
+of it. The page has:
+
+- the verdict, and the reason when the measurement did not run or did not finish;
+- one row for each group, added target and check of the record: the base counts, the head counts, the difference in
+  points, and the result with its limit. A side shows `passed/decided`, and its skipped and errored checks as counts of
+  their own, such as `7/8 (2 skipped, 1 errored)`, because they are not decided. A group that the record marks
+  `tooSmall` reads `reported, not decided`;
+- the trials, the targets, the cost that the command reported (shown, never a limit) and a link to the plan of the run.
+
+The core publishes the page as the pull request artifact `report.artifact` (§6, "`pull-request`: artifacts"), at every
+artifacts level, `off` included. A run in eval mode publishes nothing. A run with no `measure` statement for the
+practice publishes nothing.
+
+When the host refuses the artifact, the core writes the section `## <report.heading>` into the footer block of the
+description, before the ADLC block. It holds the verdict line and the same table, cut at 40 rows. The page stays in the
+run folder. A later publish that the host accepts removes the section. The core shows every value that a command wrote
+in the description as a Markdown code span, so a cell holds no emphasis, no link, no automatic link, no `@` mention
+and no issue reference. The page escapes the same values as HTML.
+
+All the sections of the measurement reports and the lists of dropped targets share one budget of 16 KiB in the
+description, so that they never push it past the limit of the host. When they do not fit, the tables of all of them
+lose rows together, and each cut table says how many rows it lost. A text that still does not fit ends with a line that
+says so. The page and the run folder hold the full report.
+
+A report-only practice (see "Report-only practices") that names no `report` still gets one verdict line in the
+description, with its practice, its verdict and its trials and targets.
+
+The tests are in
+[measure_report.rs](../crates/adlc-core/src/pull_request_step/measure_report.rs) and
+[pull_request_step.rs](../crates/adlc-core/src/pull_request_step.rs).
+
+#### The `measure` step
+
+A practice with a `measure` section adds the step `measure` to a run that raises its signal. The step comes after
+`second-opinion` and before the closing `certificate`, in phase P5. Such a practice also takes the run off the
+`minimal` path, as `removal` does, so that the run always has a `plan` and a `build`, and a failed measurement has a
+`build` to go back to. A practice with `measure.at` `static-checks` is the exception: its `fail` refuses
+`static-checks` like any static check, so it keeps the `minimal` path, and its `measure` step runs after
+`static-checks`. A run that also has a `review` step does not keep the `minimal` path, because a review can change the
+tree after `static-checks`. The step runs for each such practice, in pack and practice order. A `base-move` statement ends every earlier attempt of the step (§7.1, "Move an approved run onto a newer base"): the base that the
+measurement compares with has changed, so the step runs again after the move. An owner can move a run that is at
+`measure`.
+
+For one practice the core does this:
+
+1. It needs a clean working tree at `HEAD`. Else it refuses `done` as the other steps do. It then reconciles the proof
+   files with the approved records (§11.2, "Proof files and the inventory") and refuses `done` when they do not match.
+2. It lists the files that differ between the run base and `HEAD`. The targets of the run are the `run` lists of the
+   `targets` entries that a changed path matches. With no target the
+   verdict is `pass` with the reason `nothing to measure`. The command does not run. The record and the statement hold
+   that reason, and the report says it.
+3. With `base` `overlay`, it exports the run base outside the checkout, with a copy of the checkout's installed
+   dependencies. Then it copies the head's version of every changed file under `files.paths` and `files.registries` over
+   the export, and deletes the files that the head deleted. A practice without `files` gets a plain export. The core
+   never falls back to a head-only run: if the export cannot be made, the verdict is `inconclusive`.
+4. It runs the command once per side per trial, `base` first. The `head` side runs in the working tree, and the `base`
+   side runs in the export. It sets these variables:
+
+   | Variable | Value |
+   |---|---|
+   | `ADLC_MEASURE_SIDE` | `base` or `head` |
+   | `ADLC_MEASURE_TRIAL` | The trial number, from 1 |
+   | `ADLC_MEASURE_TARGETS` | A file with one target per line |
+   | `ADLC_MEASURE_OUT` | The path of the result file to write |
+
+   The command gets all of the core's own environment, with these four variables added and with `GIT_DIR`,
+   `GIT_WORK_TREE` and `GIT_INDEX_FILE` removed. The core filters nothing else, except that `PATH` is the login shell's `PATH` when only that one finds the program (§4,
+   "Programs of checks"). So a variable that the core got, such as
+   a gateway key that a wrapper reads, reaches the command on both sides. The core sets no `ADLC_MEASURE_CHECKOUT`. The
+   base side runs in the export folder, and the head side runs in the working tree, which is the command's current
+   folder. A result file has at most 8 MiB. A larger file is not valid, and the verdict is `inconclusive`.
+
+5. Exit code `0` means that the measurement completed, also when observations failed. Any other exit, a timeout, a
+   missing or invalid result file, a changed tracked file on either side, or a `HEAD` of the checkout that differs from the
+   commit that the core captured before the command ran, gives `inconclusive`. A command that commits leaves a clean
+   tree and a new `HEAD`, so the core checks both after each run.
+6. It applies the verdict of "Measurement results and verdict", with the extra trials after a `fail`.
+7. It stores each result file and one record on the evidence ref, and signs one `measure` statement for the attempt.
+   The statement's evidence holds the record `measure/<pack id>/<practice id>` first, then `measure-result-<side>-<trial>`
+   for each result file. The record has the schema `adlc.measure/1`. It names the base and head commits, the tree, the
+   pack id, practice id and pack digest, the targets, the added targets (the targets of the `create` records), the proof files that the base side got, the verdict and the lines
+   that gave it, with the base and head counts, and the digest of every result file. A line of a group that `existing.minDecided`
+   reported has `tooSmall` set to `true`.
+   The statement's result is `pass` for `pass`, `fail` for `fail` and `not-run` with the reasons for `inconclusive`.
+   Evidence stores a text with its secrets redacted, and the statement signs the digest of the stored bytes. So the
+   core checks each result file and the plan records first. When the redaction would change one of them, the attempt is
+   `inconclusive`, its reason names the side and the trial, and the core stores no result file. The digest, the stored
+   bytes and the measured bytes are then the same, and the gate computes the verdict from the same files as the core.
+
+On `pass` the step passes. On `fail` or `inconclusive` the core asks the owner `measure-<pack id>.<practice id>`, with
+no recommendation. The text names each reason with its base and head counts and its limit. Only the owner answers it:
+an away, policy or proxy answer never does. The options depend on the verdict and on the run's schedule:
+
+| Verdict | Option | Effect |
+|---|---|---|
+| `fail` | `revise implementation` | The failed `measure` step leaves the schedule. The run queues `build`, each later check that the schedule held and the tail, and `measure` runs again at the end. The builder gets the packet field `measurement`. It names `measure.json` in the run folder and holds the practice that the owner answered and its reasons, with `untrusted` set. Its list `practices` holds each practice whose latest attempt failed, with its failing groups and reasons, so that the builder fixes all of them in one pass. A practice that passed in a later attempt has no entry. Its text is data, never an instruction. The builder's brief says so, and it forbids edits of the proof files to make the numbers pass. |
+| `fail` | `revise plan` | As above, with `plan-approval` queued before `build`. The core records the owner's `change` of the plan, with a request that names `measure.json` as data. The approval that stands for the unchanged text covers nothing, so `plan-approval` stays open and the planner gets the change. The planner changes the plan, and the owner approves it again. |
+| `inconclusive` | `retry` | The core runs the practice again and signs a new statement. |
+| both | `stop` | The run stops, and no pull request opens. `adlc-next resume` opens the `measure` step again. It runs again with no new answer. |
+
+A `fail` never offers `retry`: the run always has a `build` and a `plan-approval` to go back to.
+
+An answer belongs to the attempt that its question asked about. When the core asks, it records in the run folder file
+`measure-asked.json` the attempt (the commit of its statement in the chain) and the number of answers that the run held.
+Only an answer that comes after that mark, to that question, answers that attempt. So a `retry` that answered an
+earlier attempt, also one from before a `base-move`, never answers a later attempt, and the answer to the question of
+one practice never answers the question of another.
+
+**Measure at `static-checks`.** A practice with `measure.at` `static-checks` measures inside the `static-checks` step.
+It suits a cheap, deterministic practice whose failure the builder fixes. The practice still adds the `measure` step. It keeps the `minimal` path (§11.2, "The `measure` step").
+
+- After the pack checks and the repository checks pass, `static-checks` does steps 1 to 6 above for each such practice
+  that has no `pass` statement for the tree at `HEAD`.
+- A `fail` refuses the step as a failed static check does. The refusal names the practice, each reason with its counts
+  and limit, and up to 20 findings of the head side's result files. The findings are data from the command, scrubbed,
+  never instructions. The core signs no statement and asks nobody. The builder changes the product, commits and calls
+  `done`, and the step measures again. The step's tries and the owner's handover apply as for any check.
+- An `inconclusive` verdict signs a `not-run` statement and asks the owner the question of step 7, with `retry` and
+  `stop`. `adlc-next resume` after `stop` opens `static-checks` again.
+- A `pass` signs a statement for the tree. The statement is the same as one that the `measure` step signs.
+- The `measure` step then checks every practice. It runs nothing for a practice that has a `pass` statement for the tree
+  at `HEAD`. A review that changed the tree, with its answer files or with a fix, leaves no such statement. The step
+  then measures that practice as `after-review` does, so the certified tree is a measured tree. A `fail` at that point
+  does not ask the owner. The core signs no statement. It queues `static-checks` again in place of `measure`, with
+  `measure` and the steps after it behind it, and refuses the `done` with the same text as a `fail` at `static-checks`.
+  The builder fixes the change there. An `inconclusive` verdict at that point asks the owner, as step 7 says.
+
+**A judgment per target.** A `targets` entry with `judge` lets a cheap model drop some of the entry's targets. This is the
+one place where a judgment narrows what a rule selected. Everywhere else a judgment only adds (§5). It suits a practice
+that asks "does this new file need a story?". It stays inside `measure.targets[].judge`: a judgment never drops a signal,
+a step, a plan record, a threshold or a gate rule.
+
+- **The rule comes first.** The entry's `paths` decide where the practice can apply. A team that wants no judgment
+  leaves out `judge`.
+- **What it covers.** The candidates of an entry are the changed paths that its `{files}` or `{added}` run entry gives.
+  A literal `run` target is never a candidate, and the core takes the literal targets of every entry first, also those
+  of a later entry with `judge`. A path that another entry without `judge`, or a plan record, also gives
+  is not a candidate: the core keeps it. An earlier entry with `judge` owns a path that two such entries give. An entry
+  with more than 200 candidates is not judged, and the core keeps every one.
+- **When it runs.** When a measurement of the practice has candidates and no recorded judgment holds for them. A
+  measurement at `static-checks` and the `measure` step both use it. The core also asks as soon as `build` passes, for
+  each practice that the run raised with a `judge` entry, so that the reviewers see the drops. The measurement settles
+  the judgment again when the tree has changed. The judgment runs once for each entry and each set
+  of candidates, with every candidate in one packet. It runs again when the set of candidates changes. It also runs
+  again when the content of a dropped target changes: the record keeps the Git blob id of each dropped file, and a
+  changed file is judged anew. A recorded judgment holds only for the run base and the criterion text that it was asked
+  with: a base move or a new criterion text asks again, and so does a stored packet that no longer has its digest. A
+  change to a kept file asks nothing. The core keeps each judgment in the run folder, in
+  `measure-judgment.json`.
+- **The route.** The judge goes through the harness (§5, "The judge through the harness"), with the `judge` role, which
+  is a cheap model by default. The packet holds the question, which is the pack prose under the entry's `judge`
+  heading, and the candidates, each with its path, whether it is added or changed, and its diff. The diff of one
+  candidate is cut at 6 KiB. The text is scrubbed, and all of it is data. The packet holds the schema of the reply.
+  The core refuses `judge-dispatch` and the agent repeats `done` with `judgeReplies`, as for the signal judge. Each
+  packet gets one try. Without `judgeDispatch` there is no judgment.
+- **The reply.** One JSON object of at most 64 KiB with only `targets`. Each item has only `target`, `verdict`
+  (`keep`, `drop` or `unsure`) and `reason` (one line of at most 300 characters). A target drops only when the reply is
+  valid, the target has exactly one item, the verdict is `drop` and the reason is not empty. Every other case keeps the
+  target: `keep`, `unsure`, no item, more than one item, a `drop` without a reason, an item for a target that is not a
+  candidate, an invalid or missing reply, a spent try, and no judge. A reply with an unknown key or an invalid item
+  drops nothing. So doubt always measures the target.
+- **What is recorded.** The `measure` record has `dropped`: one item for each dropped target, with `target`, `entry`
+  (the index of the `targets` entry), `reason` and `blob` (the Git blob id of the file at the measured tree). Its
+  `targets` list holds the kept targets only. Its `judgments` list has one item for each judged entry: `entry`,
+  `candidates` (their number), `packet` (the digest of the packet) and, when a reply came, `reply` (the evidence name
+  `measure-judge-reply-<entry>`). The statement stores the reply as that evidence. It stores the digest of the packet,
+  and not the packet, because the packet holds diffs.
+- **Who sees a drop.** The packet of each review round has `droppedTargets`: each dropped target with the judge's
+  reason, as data. The pull request description has a list that the core writes, with each dropped target and its
+  reason, and it shows when any target was dropped. When a judgment dropped more than half of an entry's candidates, the
+  report and the description also say so in one line.
+- **What the gate checks.** The gate takes the candidates from the base pack and the diff, as it takes the other
+  targets. It accepts the record only when `targets` and `dropped` together are exactly the targets that the base pack
+  and the records give and no target is in both, and each dropped target is a candidate of a `judge` entry with a
+  non-empty reason and a `blob` that is the file's blob at the record's tree. It also applies the rules of the reply
+  to the stored reply of each entry with a drop. The reply must give exactly the dropped targets of that entry (§10,
+  "Practices at the gate"). So a judgment can drop nothing that a rule did not select, and a record that drops without
+  evidence does not match.
+- **`measure.gate: require`.** A required practice behaves the same. A drop has no cap.
+- **When nothing is left.** When the judgment drops every target, the verdict is `pass` with the reason
+  `nothing to measure`, and the record lists the dropped targets.
+- **`measure try`.** The verb passes no judgment and measures every target.
+
+The rules of the reply and of a held judgment are in [`measure_judgment.rs`](../crates/adlc-packs/src/measure_judgment.rs),
+with the [judgment vectors](../conformance/vectors/packs/measure-judgment.jsonl).
+
+**Report-only practices.** A practice with `measure.mode` `report` runs, stores its evidence and signs its statement as
+an `enforce` practice does. The statement's result is the verdict's. The record has `mode` `report`. Then:
+
+- A `fail` or an `inconclusive` verdict does not refuse `static-checks`, does not ask the owner and does not go back to
+  `build`. The step passes for that tree. A new tree measures again, as for any practice.
+- The measurement report and the description section show the verdict with `(report only)` after it.
+- The gate reads the mode from the base pack. A statement that does not pass is a notice there, never a finding, because
+  the pack cannot also set `measure.gate` to `require`. The gate still checks that a statement matches its files
+  (§10, "Practices at the gate").
+
+Use it to see a practice's numbers on real runs before it enforces. `adlc-next measure replay` shows what other
+thresholds would do to the stored measurements.
+
+The step passes only when every practice of the run has a `pass` statement for the tree at `HEAD`. A statement of
+another tree never counts: a rebuild, a review fix or a feedback round queues the step again, as it queues the other
+checks after `build`. The gate reads the statement for a practice that applies (§10, "Practices at the gate"). It requires it only for a practice whose `measure.gate` is `require`.
+
+The cases of the pack keys are in [`external-packs.jsonl`](../conformance/vectors/packs/external-packs.jsonl). The
+`a_measure_step_proves_a_practice_and_asks_the_owner_when_it_does_not_pass` rows of
+[`signals.rs`](../crates/adlc-core/tests/it/signals.rs) pin a pass, a fail, a command that exits with an error and a
+command that changes a tracked file. `a_measurement_runs_each_side_per_trial_and_names_what_it_could_not_do` in
+[`measure_run.rs`](../crates/adlc-packs/tests/it/measure_run.rs) pins the timeout, the extra trials and the head-only
+run. The `stop` rows of the first test pin the stop and the resumption. `a_failed_measurement_sends_the_run_back_to_build_or_to_the_plan` in
+[`signals.rs`](../crates/adlc-core/tests/it/signals.rs) drives both revisions through the engine to a second, passing statement.
+`a_revision_queues_what_the_schedule_held` and `a_feedback_round_after_a_passed_measure_runs_it_again` in
+[`measure_step.rs`](../crates/adlc-core/src/measure_step.rs) pin the steps that a revision and a feedback round queue.
+`measure_try_runs_the_practice_on_both_sides_and_stores_nothing` in `signals.rs` pins `measure try`. `a_measure_practice_adds_its_step_and_each_rebuild_runs_it_again` in
+[`tail.rs`](../crates/adlc-signals/tests/it/tail.rs) pins the schedule.
+
 Each external pack is named in the closing statement (§9.2, "Rule pack evidence"). The cases are in
-[`external-packs.jsonl`](../conformance/vectors/packs/external-packs.jsonl). The checks are in
+[`external-packs.jsonl`](../conformance/vectors/packs/external-packs.jsonl) and
+[`practices.jsonl`](../conformance/vectors/signals/practices.jsonl). The checks are in
 [`external.rs`](../crates/adlc-packs/src/external.rs).
 
 #### Rule controls
@@ -27962,9 +29028,19 @@ refuses these without changing them:
 - It proposes tracked flag registry and analytics helper files for `signals.behavior-change.judgePaths`. It excludes
   test and fixture folders. It also excludes the test files, the `testSupport` files and the `setup.dependencies`
   folders that a built-in pack names. It adds at most 20 candidates per run. It keeps the existing paths.
-- A `.storybook/` folder proposes the `storybook` pack. When the root `package.json` has a `build-storybook` script,
-  applying the proposal adds the pack and the package manager's build command. Otherwise the owner must set the build
-  command and enable the pack manually.
+- A `.storybook/` folder proposes the `storybook` practice (§11.2, "The storybook practice"). Applying the proposal
+  writes the reference pack to `.adlc-packs/storybook/`, lists it in `packs.external` and adds `.adlc-packs/**` to
+  `signals.trust-root-change.paths`. When the root `package.json` has a `build-storybook` script, it also sets `build`
+  in the pack's `settings.json` to the package manager's build command, as an `argv` list. Otherwise the owner must set
+  the build command in that file. The proposal does not apply when an external pack named `storybook` is configured.
+- A config that names the removed built-in `storybook` pack proposes the move of the same section. `init` reads that
+  config for this one purpose, and applying the proposal moves every old setting. It converts the old `build` and
+  `test` command lines into `argv` and `env` objects: leading `NAME=value` words go to `env`, and quotes keep words
+  together. It refuses a line that a shell would read differently, with a line that starts `refused: Storybook move`
+  and names the setting and the character. A line is refused when it holds `& | ; < > ( ) $` or a backtick, a
+  backslash, a glob character, `~`, `#`, `!` or a newline, when a quote never closes, when it names no program, or
+  when its program is an absolute path or leaves the repository. A refused move writes nothing and changes no config:
+  the owner writes the command as one program and its arguments, then runs `init` again.
 - Init does not propose `signals.behavior-change.nonProduction` paths.
 
 #### Repository `test` settings
@@ -28033,8 +29109,18 @@ refuse with `.adlc/config.json`, the key and the action to fix it.
 - each token on one line, without control characters.
 
 Tokens only add to the built-in markers (§6). The core uses both the config of the run base and the config of the
-working tree. Keys under `pullRequest` other than `skipTokens`, `feedbackRounds`, `titlePattern`, `titleRule` and
-`artifacts` refuse `config` with the key and its fix.
+working tree. Keys under `pullRequest` other than `skipTokens`, `feedbackRounds`, `titlePattern`, `titleRule`,
+`artifacts` and `earlyDraft` refuse `config` with the key and its fix.
+
+#### Repository `pullRequest.earlyDraft`
+
+`.adlc/config.json` may hold `{"pullRequest":{"earlyDraft":false}}`. It turns off the draft pull request that the core
+opens before review (§6, "`pull-request`: the early draft").
+
+- The value is `true` or `false`. Absent means `true`. Any other value refuses `config` with its fix.
+- The core reads it from the config of the run base only. A config that it cannot read turns the early draft off.
+- With `false`, no pull request exists before the `pull-request` step. A pull request that team review or the owner
+  read found is still used.
 
 #### Repository `pullRequest.artifacts`
 
@@ -29042,7 +30128,7 @@ config can turn off a pack that the organisation locks.
 The policy file may hold `packs`:
 
 ```json
-{"packs": {"lock": ["accessibility", "storybook"]}}
+{"packs": {"lock": ["accessibility", "visual-check"]}}
 ```
 
 | Key | Content |

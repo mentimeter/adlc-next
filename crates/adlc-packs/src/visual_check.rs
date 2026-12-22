@@ -3,10 +3,11 @@
 //! A repository turns it on in `packs.use` and sets its capture commands in
 //! `packs.visual-check`. The core reads both from the config of the run base. The pack's
 //! commands capture PNG files; the core only chooses the capture rung, compares the files and
-//! stores them ([`adlc_evidence::visual`]). This module holds no browser or Storybook logic.
-use crate::{PackError, storybook};
+//! stores them ([`adlc_evidence::visual`]). This module holds no browser or Storybook logic. The
+//! story and component globs are settings of the pack, so it needs no other pack.
+use crate::{PackError, manifest};
 use adlc_evidence::visual::{Mask, Tolerance};
-use adlc_paths::glob::matches;
+use adlc_paths::glob::{any_match, matches};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, path::Path, sync::OnceLock};
 
@@ -21,8 +22,17 @@ pub const RETAKES: std::ops::RangeInclusive<u8> = 2..=5;
 /// The most preview pages.
 pub const MAX_PAGES: usize = 32;
 
-const KEYS: [&str; 5] = ["stories", "preview", "retakes", "tolerance", "masks"];
-const SHAPE: &str = "Set packs.visual-check to {\"stories\": \"<command>\", \"preview\": {\"command\": \"<command>\", \"url\": \"<https url>\", \"pages\": [\"/path\"]}, \"retakes\": 3, \"tolerance\": {\"pixels\": 0, \"channel\": 0}, \"masks\": [{\"shot\": \"<glob>\", \"x\": 0, \"y\": 0, \"width\": 1, \"height\": 1}]}. Every key is optional. Then repeat the request.";
+const KEYS: [&str; 8] = [
+    "stories",
+    "preview",
+    "retakes",
+    "tolerance",
+    "masks",
+    "storyGlobs",
+    "componentGlobs",
+    "componentExclude",
+];
+const SHAPE: &str = "Set packs.visual-check to {\"stories\": \"<command>\", \"preview\": {\"command\": \"<command>\", \"url\": \"<https url>\", \"pages\": [\"/path\"]}, \"retakes\": 3, \"tolerance\": {\"pixels\": 0, \"channel\": 0}, \"masks\": [{\"shot\": \"<glob>\", \"x\": 0, \"y\": 0, \"width\": 1, \"height\": 1}], \"storyGlobs\": [globs], \"componentGlobs\": [globs], \"componentExclude\": [globs]}. Every key is optional. Then repeat the request.";
 
 /// The shipped defaults of the pack data.
 #[derive(Debug)]
@@ -30,6 +40,17 @@ pub(crate) struct Defaults {
     pub(crate) rules: BTreeSet<String>,
     retakes: u8,
     tolerance: Tolerance,
+    story_globs: Vec<String>,
+    component_globs: Vec<String>,
+    component_exclude: Vec<String>,
+}
+
+fn strings(value: &Value) -> Option<Vec<String>> {
+    value
+        .as_array()?
+        .iter()
+        .map(|item| item.as_str().map(str::to_owned))
+        .collect()
 }
 
 fn asset_error(message: impl Into<String>) -> PackError {
@@ -62,10 +83,14 @@ pub(crate) fn defaults() -> Result<&'static Defaults, PackError> {
                 .ok_or_else(|| bad("retakes"))?;
             let tolerance =
                 serde_json::from_value(data["tolerance"].clone()).map_err(|_| bad("tolerance"))?;
+            let list = |key: &str| strings(&data[key]).ok_or_else(|| bad(key));
             Ok(Defaults {
                 rules,
                 retakes,
                 tolerance,
+                story_globs: list("storyGlobs")?,
+                component_globs: list("componentGlobs")?,
+                component_exclude: list("componentExclude")?,
             })
         })
         .as_ref()
@@ -92,13 +117,19 @@ pub struct ShotMask {
 /// The repository settings of the pack: `packs.visual-check` of the run base's config.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
-    /// The command that captures Storybook stories. It needs the `storybook` pack.
+    /// The command that captures Storybook stories.
     pub stories: Option<String>,
     pub preview: Option<Preview>,
     /// Captures of each side, to tell a stable difference from a flaky one.
     pub retakes: u8,
     pub tolerance: Tolerance,
     pub masks: Vec<ShotMask>,
+    /// Globs of the story files.
+    pub story_globs: Vec<String>,
+    /// Globs of the component files that may have a story.
+    pub component_globs: Vec<String>,
+    /// Globs of files that `component_globs` matches but that are no component.
+    pub component_exclude: Vec<String>,
 }
 
 fn config_error(message: impl Into<String>) -> PackError {
@@ -245,21 +276,39 @@ fn mask(value: &Value) -> Result<ShotMask, PackError> {
     Ok(ShotMask { shot, mask })
 }
 
-/// Read and check `packs.visual-check`. `storybook` tells whether the `storybook` pack is in
-/// `packs.use`, which the `stories` rung needs.
-pub(crate) fn parse(value: &Value, storybook: bool) -> Result<Settings, PackError> {
+fn globs(
+    fields: &serde_json::Map<String, Value>,
+    key: &str,
+    default: &[String],
+) -> Result<Vec<String>, PackError> {
+    let Some(value) = fields.get(key) else {
+        return Ok(default.to_vec());
+    };
+    let list = strings(value)
+        .filter(|list| !list.is_empty() || key == "componentExclude")
+        .ok_or_else(|| {
+            config_error(format!(
+                "packs.visual-check.{key} must be a nonempty list of globs."
+            ))
+        })?;
+    for glob in &list {
+        adlc_paths::config::relative_pattern(glob).map_err(|_| {
+            config_error(format!(
+                "packs.visual-check.{key} has `{glob}`, which is not a relative path glob. Write each glob relative to the repository root with `/` separators"
+            ))
+        })?;
+    }
+    Ok(list)
+}
+
+/// Read and check `packs.visual-check`.
+pub(crate) fn parse(value: &Value) -> Result<Settings, PackError> {
     let fields = object(value, ID, &KEYS)?;
     let defaults = defaults()?;
     let stories = fields
         .get("stories")
         .map(|value| command(value, "stories"))
         .transpose()?;
-    if stories.is_some() && !storybook {
-        return Err(PackError::new(
-            ".adlc/config.json: packs.visual-check.stories is set, but packs.use does not name `storybook`.",
-            "Turn the storybook pack on in packs.use and packs.storybook, or remove packs.visual-check.stories, then repeat the request.",
-        ));
-    }
     let retakes = match number(fields.get("retakes"), "retakes", u64::from(*RETAKES.end()))? {
         None => defaults.retakes,
         Some(n) => u8::try_from(n)
@@ -304,6 +353,9 @@ pub(crate) fn parse(value: &Value, storybook: bool) -> Result<Settings, PackErro
         retakes,
         tolerance,
         masks,
+        story_globs: globs(fields, "storyGlobs", &defaults.story_globs)?,
+        component_globs: globs(fields, "componentGlobs", &defaults.component_globs)?,
+        component_exclude: globs(fields, "componentExclude", &defaults.component_exclude)?,
     })
 }
 
@@ -321,8 +373,48 @@ impl Settings {
             })),
             "retakes": self.retakes,
             "stories": self.stories,
+            "storyGlobs": self.story_globs,
+            "componentExclude": self.component_exclude,
+            "componentGlobs": self.component_globs,
             "tolerance": {"channel": self.tolerance.channel, "pixels": self.tolerance.pixels},
         })
+    }
+
+    /// Whether `path` is a story file.
+    pub fn is_story(&self, path: &str) -> bool {
+        any_match(&self.story_globs, path)
+    }
+
+    /// Whether `path` is a component that may have a story: `componentGlobs` matches it, and it
+    /// is not excluded, not a story and not a test file of a built-in language pack.
+    pub fn is_component(&self, path: &str) -> bool {
+        any_match(&self.component_globs, path)
+            && !any_match(&self.component_exclude, path)
+            && !self.is_story(path)
+            && !manifest::builtin().is_ok_and(|packs| packs.iter().any(|pack| pack.is_test(path)))
+    }
+
+    /// The story of a component: a file in the same folder whose name is the component's name
+    /// without its last extension, then `.stories.`, and that `storyGlobs` matches.
+    pub fn story_for(&self, top: &Path, component: &str) -> Option<String> {
+        let (folder, name) = match component.rsplit_once('/') {
+            Some((folder, name)) => (Some(folder), name),
+            None => (None, component),
+        };
+        let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+        let prefix = format!("{stem}.stories.");
+        let dir = folder.map_or_else(|| top.to_path_buf(), |folder| top.join(folder));
+        let mut found: Vec<String> = std::fs::read_dir(dir)
+            .ok()?
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|file| file.starts_with(&prefix))
+            .map(|file| folder.map_or_else(|| file.clone(), |folder| format!("{folder}/{file}")))
+            .filter(|path| self.is_story(path))
+            .collect();
+        found.sort();
+        found.into_iter().next()
     }
 
     /// The masks of the shot `name`, in config order.
@@ -363,23 +455,18 @@ impl Rung {
 /// Choose the capture rung for the changed `paths` of the working tree at `top`.
 ///
 /// 1. `stories`, when the pack sets `stories` and a changed path is a component with a story
-///    or a story file. `storybook` holds the settings of the active `storybook` pack.
+///    or a story file.
 /// 2. Otherwise `preview`, when the pack sets `preview`.
 /// 3. Otherwise none, with the reason.
-pub fn rung(
-    top: &Path,
-    settings: &Settings,
-    storybook: Option<&storybook::Settings>,
-    paths: &[String],
-) -> Rung {
-    let targets: Vec<String> = match (&settings.stories, storybook) {
-        (Some(_), Some(stories)) => paths
+pub fn rung(top: &Path, settings: &Settings, paths: &[String]) -> Rung {
+    let targets: Vec<String> = match &settings.stories {
+        Some(_) => paths
             .iter()
             .filter_map(|path| {
-                if stories.is_story(path) {
+                if settings.is_story(path) {
                     top.join(path).is_file().then(|| path.clone())
-                } else if stories.is_component(path) && top.join(path).is_file() {
-                    stories.story_for(top, path)
+                } else if settings.is_component(path) && top.join(path).is_file() {
+                    settings.story_for(top, path)
                 } else {
                     None
                 }
@@ -387,7 +474,7 @@ pub fn rung(
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect(),
-        _ => vec![],
+        None => vec![],
     };
     match (&settings.stories, &settings.preview) {
         (Some(command), _) if !targets.is_empty() => Rung::Stories {
@@ -406,12 +493,9 @@ pub fn rung(
     }
 }
 
-/// The pack settings of the run base's config at `base`, with the `storybook` settings, or
-/// `None` when the base does not turn the pack on. The working tree never changes them.
-pub fn at_base(
-    top: &Path,
-    base: &str,
-) -> Result<Option<(Settings, Option<storybook::Settings>)>, PackError> {
+/// The pack settings of the run base's config at `base`, or `None` when the base does not turn
+/// the pack on. The working tree never changes them.
+pub fn at_base(top: &Path, base: &str) -> Result<Option<Settings>, PackError> {
     let text = crate::team_rules::base_text(top, base, ".adlc/config.json").map_err(|message| {
         PackError::new(
             message,
@@ -427,10 +511,7 @@ pub fn at_base(
     if value.get("packs").is_none() {
         return Ok(None);
     }
-    let choice = crate::rule_packs::choice(Some(&text))?;
-    Ok(choice
-        .visual_check
-        .map(|settings| (settings, choice.storybook)))
+    Ok(crate::rule_packs::choice(Some(&text))?.visual_check)
 }
 
 #[cfg(test)]
@@ -439,24 +520,21 @@ mod tests {
 
     #[test]
     fn defaults_fill_every_key() {
-        let parsed = parse(&json!({}), false).unwrap();
+        let parsed = parse(&json!({})).unwrap();
         assert_eq!(parsed.retakes, 3);
         assert_eq!(parsed.tolerance, Tolerance::default());
         assert_eq!(parsed.stories, None);
         assert_eq!(parsed.preview, None);
-        let preview = parse(&json!({"preview": {"command": "npm run shots"}}), false).unwrap();
+        let preview = parse(&json!({"preview": {"command": "npm run shots"}})).unwrap();
         assert_eq!(preview.preview.unwrap().pages, vec!["/".to_owned()]);
     }
 
     #[test]
     fn masks_match_shot_names_by_glob() {
-        let parsed = parse(
-            &json!({"masks": [
-                {"shot": "button-*", "x": 0, "y": 0, "width": 4, "height": 4},
-                {"shot": "*", "x": 1, "y": 1, "width": 1, "height": 1}
-            ]}),
-            false,
-        )
+        let parsed = parse(&json!({"masks": [
+            {"shot": "button-*", "x": 0, "y": 0, "width": 4, "height": 4},
+            {"shot": "*", "x": 1, "y": 1, "width": 1, "height": 1}
+        ]}))
         .unwrap();
         assert_eq!(parsed.masks_for("button-primary").len(), 2);
         assert_eq!(parsed.masks_for("home").len(), 1);
@@ -464,69 +542,60 @@ mod tests {
 
     #[test]
     fn a_wrong_shape_refuses_with_the_fix() {
-        for (value, storybook, needle) in [
-            (json!([]), false, "must be an object"),
+        for (value, needle) in [
+            (json!([]), "must be an object"),
+            (json!({"snap": 1}), "Unknown key `packs.visual-check.snap`"),
+            (json!({"stories": " "}), "stories must be one command"),
+            (json!({"retakes": 1}), "retakes must be from 2 to 5"),
             (
-                json!({"snap": 1}),
-                false,
-                "Unknown key `packs.visual-check.snap`",
+                json!({"storyGlobs": []}),
+                "storyGlobs must be a nonempty list",
             ),
-            (json!({"stories": "x"}), false, "does not name `storybook`"),
-            (json!({"stories": " "}), true, "stories must be one command"),
-            (json!({"retakes": 1}), false, "retakes must be from 2 to 5"),
             (
-                json!({"retakes": 9}),
-                false,
-                "retakes must be a whole number",
+                json!({"componentGlobs": ["../x/*.tsx"]}),
+                "not a relative path glob",
             ),
+            (json!({"componentExclude": [3]}), "componentExclude must be"),
+            (json!({"retakes": 9}), "retakes must be a whole number"),
             (
                 json!({"tolerance": {"channel": 256}}),
-                false,
                 "channel must be a whole number",
             ),
             (
                 json!({"tolerance": {"ratio": 1}}),
-                false,
                 "Unknown key `packs.visual-check.tolerance.ratio`",
             ),
-            (json!({"preview": {}}), false, "needs a `command`"),
+            (json!({"preview": {}}), "needs a `command`"),
             (
                 json!({"preview": {"command": "x", "pages": []}}),
-                false,
                 "pages must be a list",
             ),
             (
                 json!({"preview": {"command": "x", "pages": ["home"]}}),
-                false,
                 "pages must be a list",
             ),
             (
                 json!({"preview": {"command": "x", "pages": ["/", "/"]}}),
-                false,
                 "more than once",
             ),
             (
                 json!({"preview": {"command": "x", "url": "file:///tmp"}}),
-                false,
                 "http or https",
             ),
             (
                 json!({"masks": [{"shot": "a", "x": 0, "y": 0, "width": 0, "height": 1}]}),
-                false,
                 "zero width",
             ),
             (
                 json!({"masks": [{"shot": "a/b", "x": 0, "y": 0, "width": 1, "height": 1}]}),
-                false,
                 "needs `shot`",
             ),
             (
                 json!({"masks": [{"shot": "a", "x": -1, "y": 0, "width": 1, "height": 1}]}),
-                false,
                 "needs `x`",
             ),
         ] {
-            let error = parse(&value, storybook).unwrap_err();
+            let error = parse(&value).unwrap_err();
             assert!(error.message.contains(needle), "{value}: {error}");
         }
     }

@@ -49,7 +49,7 @@ pub const BEFORE_BUILD: [&str; 2] = ["premortem", "test-first"];
 
 /// The open steps at which an approved run can move: the steps after `plan-approval` and before
 /// the certificate. From `build` on, each has a passing `test-first` before it.
-pub const STEPS: [&str; 9] = [
+pub const STEPS: [&str; 10] = [
     "premortem",
     "test-first",
     "build",
@@ -59,6 +59,7 @@ pub const STEPS: [&str; 9] = [
     "mutation",
     "review",
     "second-opinion",
+    "measure",
 ];
 
 /// Shows the owner what a move does, and reads their answer.
@@ -1694,6 +1695,21 @@ pub(crate) fn restore_work(repo: &Repo, st: &mut RunState) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_approved_run_can_move_at_each_step_before_the_certificate() {
+        // (step, whether the owner can move a run that is at it)
+        for (step, movable) in [
+            ("build", true),
+            ("review", true),
+            ("second-opinion", true),
+            ("measure", true),
+            ("plan-approval", false),
+            ("pull-request", false),
+        ] {
+            assert_eq!(STEPS.contains(&step), movable, "{step}");
+        }
+    }
 
     #[test]
     fn verifier_workflows() {

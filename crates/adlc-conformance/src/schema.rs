@@ -447,6 +447,42 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "planning/practices.jsonl",
+        id_prefix: "practices.",
+        fields: &[
+            // The `files` and `plan` keys of the practice, as the pack writes them.
+            req("practice", Ty::Obj),
+            // The number of outcomes under `## Done when`.
+            req("outcomes", Ty::Count),
+            // The records file as an object, or its raw text when the case needs bytes that
+            // JSON values cannot hold, such as a repeated key.
+            opt("records", Ty::Obj),
+            opt("text", Ty::Str),
+            // The text of the practice's section in the spec, when the case compares it.
+            opt("specSection", Ty::Str),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    // One text for each problem, in order. Each is part of the problem's message.
+                    opt("problems", Ty::StrList),
+                    // The rendering of the records.
+                    opt("section", Ty::Str),
+                ],
+                "expect",
+            )?;
+            if v.get("records").is_some() == v.get("text").is_some() {
+                return Err("give records or text, not both and not neither".into());
+            }
+            if v["expect"].get("problems").is_some() == v["expect"].get("section").is_some() {
+                return Err("expect problems or section, not both and not neither".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "planning/decision-links.jsonl",
         id_prefix: "decision-links.",
         fields: &[
@@ -614,6 +650,8 @@ pub const SPECS: &[Spec] = &[
                     "no-backticks",
                     "no-record",
                     "evidence-form",
+                    "no-practice",
+                    "measure-form",
                     "lowercase",
                     "no-colon",
                     "other-marker",
@@ -2042,6 +2080,31 @@ pub const SPECS: &[Spec] = &[
         check: base_move,
     },
     Spec {
+        file: "gate/practices.jsonl",
+        id_prefix: "gate-practices.",
+        fields: &[
+            req("gate", Ty::OneOf(&["advisory", "require"])),
+            // Whether the certificate records the practice's signal or the diff matches its
+            // `when` rules.
+            req("applies", Ty::Bool),
+            // What the gate found about the measurement of the practice.
+            req(
+                "coverage",
+                Ty::OneOf(&[
+                    "covered",
+                    "no-statement",
+                    "not-passed",
+                    "older-tree",
+                    "stale-pack",
+                    "unreadable",
+                    "integrity",
+                ]),
+            ),
+            req("expect", Ty::OneOf(&["nothing", "notice", "finding"])),
+        ],
+        check: |_| Ok(()),
+    },
+    Spec {
         file: "gate/test-growth.jsonl",
         id_prefix: "growth.",
         fields: &[
@@ -3358,9 +3421,21 @@ pub const SPECS: &[Spec] = &[
             opt("tests", Ty::Obj),
             // What the description records for each evidence check, for outcomes 1, 2 and on.
             opt("evidence", Ty::StrList),
+            // The practice sections of the spec, as `[heading, text]` pairs in the order of the
+            // spec (contract §4, "Practice sections").
+            opt("practices", Ty::List),
             req("expect", Ty::NonEmptyStr),
         ],
         check: |v| {
+            if v["practices"].as_array().is_some_and(|list| {
+                list.iter().any(|pair| {
+                    !pair
+                        .as_array()
+                        .is_some_and(|pair| pair.len() == 2 && pair.iter().all(Value::is_string))
+                })
+            }) {
+                return Err("practices holds [heading, text] pairs of strings".into());
+            }
             let tests = &v["tests"];
             if !tests.is_null()
                 && (!tests["required"].is_boolean()
@@ -3668,6 +3743,9 @@ pub const SPECS: &[Spec] = &[
             opt("config", Ty::Obj),
             opt("baseConfig", Ty::Obj),
             opt("baseConfigUnreadable", Ty::Bool),
+            // The `files.paths` and `files.registries` globs of the packs' practices, one list for
+            // each read of the packs: the run base, then the head.
+            opt("proofGlobs", Ty::List),
             opt("questions", Ty::StrList),
             opt("plannerSignals", Ty::StrList),
             opt("chainSignals", Ty::StrList),
@@ -3686,6 +3764,28 @@ pub const SPECS: &[Spec] = &[
             req("expect", Ty::Obj),
         ],
         check: check_signal_rules,
+    },
+    Spec {
+        file: "signals/practices.jsonl",
+        id_prefix: "practices.",
+        fields: &[
+            req(
+                "phase",
+                Ty::OneOf(&["request", "scope", "spec", "diff", "signals"]),
+            ),
+            req("rules", Ty::List),
+            opt("request", Ty::Str),
+            opt("spec", Ty::Str),
+            opt("scope", Ty::StrList),
+            opt("tracked", Ty::StrList),
+            opt("files", Ty::List),
+            // Built-in signal ids that the run holds, for the `signals` phase.
+            opt("present", Ty::StrList),
+            opt("judgeRoute", Ty::OneOf(&["harness", "none"])),
+            opt("harnessReply", Ty::Str),
+            req("expect", Ty::Obj),
+        ],
+        check: check_practices,
     },
     Spec {
         file: "signals/gates.jsonl",
@@ -4095,9 +4195,8 @@ pub const SPECS: &[Spec] = &[
             opt("masks", Ty::List),
             // compare: retakes of each side; the default is the longer side.
             opt("retakes", Ty::Count),
-            // ladder: packs.visual-check, whether the storybook pack is on, and the tree.
+            // ladder: packs.visual-check and the tree.
             opt("settings", Ty::Obj),
-            opt("storybook", Ty::Bool),
             opt("files", Ty::StrList),
             opt("changed", Ty::StrList),
             // ladder: packs.visual-check that only the branch holds. It never applies.
@@ -4105,6 +4204,186 @@ pub const SPECS: &[Spec] = &[
             req("expect", Ty::Obj),
         ],
         check: check_visual_check_vector,
+    },
+    Spec {
+        file: "packs/file-reconcile.jsonl",
+        id_prefix: "file-reconcile.",
+        fields: &[
+            // `files.paths` and `files.registries` of the practice.
+            opt("files", Ty::Obj),
+            // The records of the plan: `{id, action, target, path?}`.
+            opt("records", Ty::List),
+            // The changed files as `A <path>`, `M <path>` or `D <path>`.
+            opt("changed", Ty::StrList),
+            // The inventories of the run base and the head, as `[id, path, digit]`. The core
+            // turns the digit into `sha256:` and 64 of that digit.
+            opt("inventory", Ty::Obj),
+            // The text of an inventory file, for a case that reads it.
+            opt("inventoryText", Ty::Str),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            if v.get("inventoryText").is_some() {
+                if ["files", "records", "changed", "inventory"]
+                    .iter()
+                    .any(|key| v.get(key).is_some())
+                {
+                    return Err("an inventoryText case has no other input".into());
+                }
+                check_fields(
+                    &v["expect"],
+                    &[opt("items", Ty::Count), opt("error", Ty::NonEmptyStr)],
+                    "expect",
+                )?;
+                if v["expect"].get("items").is_some() == v["expect"].get("error").is_some() {
+                    return Err("expect items or error, not both and not neither".into());
+                }
+                return Ok(());
+            }
+            for key in ["files", "records", "changed"] {
+                if v.get(key).is_none() {
+                    return Err(format!("a case without inventoryText needs {key}"));
+                }
+            }
+            check_fields(&v["expect"], &[req("problems", Ty::StrList)], "expect")?;
+            check_fields(
+                &v["files"],
+                &[opt("paths", Ty::StrList), opt("registries", Ty::StrList)],
+                "files",
+            )?;
+            for record in v["records"].as_array().unwrap() {
+                check_fields(
+                    record,
+                    &[
+                        req("id", Ty::NonEmptyStr),
+                        req("action", Ty::NonEmptyStr),
+                        req("target", Ty::NonEmptyStr),
+                        opt("path", Ty::NonEmptyStr),
+                    ],
+                    "record",
+                )?;
+            }
+            for change in v["changed"].as_array().unwrap() {
+                let text = change.as_str().unwrap();
+                if !(text.starts_with("A ") || text.starts_with("M ") || text.starts_with("D ")) {
+                    return Err(format!("changed {text:?} starts with `A `, `M ` or `D `"));
+                }
+            }
+            if let Some(inventory) = v.get("inventory") {
+                check_fields(
+                    inventory,
+                    &[req("base", Ty::List), req("head", Ty::List)],
+                    "inventory",
+                )?;
+                for side in ["base", "head"] {
+                    for item in inventory[side].as_array().unwrap() {
+                        let ok = item.as_array().is_some_and(|item| {
+                            item.len() == 3
+                                && item.iter().all(Value::is_string)
+                                && item[2].as_str().is_some_and(|d| {
+                                    d.len() == 1
+                                        && d.bytes().all(|b| {
+                                            b.is_ascii_hexdigit() && !b.is_ascii_uppercase()
+                                        })
+                                })
+                        });
+                        if !ok {
+                            return Err("an item is [id, path, one lower-case hex digit]".into());
+                        }
+                    }
+                }
+            }
+            Ok(())
+        },
+    },
+    Spec {
+        file: "packs/measure-verdict.jsonl",
+        id_prefix: "measure-verdict.",
+        fields: &[
+            // The `measure` object of a practice. Only its rule keys are read.
+            req("rules", Ty::Obj),
+            // Targets that the run named, so that coverage can miss one.
+            opt("targets", Ty::StrList),
+            // Targets that records create.
+            opt("added", Ty::StrList),
+            // `--set key=value` entries, applied in order.
+            opt("set", Ty::StrList),
+            // Each trial: `base` and `head`, as a list of observations, `{"file": text}` or
+            // `{"missing": reason}`.
+            req("trials", Ty::List),
+            req("expect", Ty::Obj),
+        ],
+        check: check_measure_verdict_vector,
+    },
+    Spec {
+        file: "packs/measure-judgment.jsonl",
+        id_prefix: "measure-judgment.",
+        fields: &[
+            // `decide`: apply a reply to candidates. `holds`: whether a stored judgment still
+            // answers. `candidates`: which targets of an entry may be judged.
+            req("kind", Ty::NonEmptyStr),
+            opt("candidates", Ty::StrList),
+            opt("reply", Ty::Str),
+            // `holds`: the stored judgment, `{status, candidates, dropped: [{target, blob}],
+            // base, criterion}`, and the run base and the criterion text of now.
+            opt("stored", Ty::Obj),
+            opt("base", Ty::NonEmptyStr),
+            opt("criterion", Ty::NonEmptyStr),
+            opt("blobs", Ty::Obj),
+            // `candidates`: the `measure.targets` entries, and the change.
+            opt("entries", Ty::List),
+            opt("changed", Ty::StrList),
+            opt("deleted", Ty::StrList),
+            opt("addedFiles", Ty::StrList),
+            opt("added", Ty::StrList),
+            opt("extra", Ty::StrList),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            if !matches!(v["kind"].as_str(), Some("decide" | "holds" | "candidates")) {
+                return Err("kind is `decide`, `holds` or `candidates`".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
+        file: "packs/measure-check.jsonl",
+        id_prefix: "measure-check.",
+        fields: &[
+            // The `measure` object of the base pack's practice. Only its rule keys are read.
+            req("rules", Ty::Obj),
+            // The `measure.targets` entries: `{paths, run}`.
+            opt("entries", Ty::List),
+            // The paths that differ between the record's base and head.
+            opt("changed", Ty::StrList),
+            // The changed paths that the later commit deletes. They are in `changed` too.
+            opt("deleted", Ty::StrList),
+            // The changed paths that the change adds (a rename that changed the file included).
+            opt("addedFiles", Ty::StrList),
+            // The targets of `create` records, and of `reuse` and `update` records.
+            opt("added", Ty::StrList),
+            opt("extra", Ty::StrList),
+            // The stored replies of the judgments, by entry index, as text.
+            opt("replies", Ty::Obj),
+            // The Git object id of each path at the record's tree.
+            opt("blobs", Ty::Obj),
+            // The record `adlc.measure/1`: only `targets` and `verdict` are read.
+            req("record", Ty::Obj),
+            // The result files by `<side>-<trial>`: a list of observations.
+            req("results", Ty::Obj),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[opt("ok", Ty::Bool), opt("mismatch", Ty::NonEmptyStr)],
+                "expect",
+            )?;
+            if v["expect"].as_object().unwrap().len() != 1 {
+                return Err("expect has `ok` or `mismatch`".into());
+            }
+            Ok(())
+        },
     },
     Spec {
         file: "signals/approval.jsonl",
@@ -4116,11 +4395,18 @@ pub const SPECS: &[Spec] = &[
             opt("schedule", Ty::StrList),
             opt("open", Ty::Count),
             opt("available", Ty::StrList),
+            // The number of practices with a `plan` section whose signal arrives with these
+            // signals, after a passing approval (contract §5, "A late practice"). One or more
+            // amend the schedule once.
+            opt("latePractices", Ty::Count),
             req("expect", Ty::Obj),
         ],
         check: |v| {
             check_signal_ids(&v["signals"])?;
             check_signal_ids(&v["approved"])?;
+            if v.get("latePractices").is_some() && v.get("schedule").is_none() {
+                return Err("latePractices comes with a schedule".into());
+            }
             let scheduled = ["schedule", "open", "available"].map(|key| v.get(key).is_some());
             if scheduled.iter().any(|&set| set) != scheduled.iter().all(|&set| set) {
                 return Err("schedule, open and available come together".into());
@@ -4870,19 +5156,21 @@ fn check_retractions(v: &Value) -> Result<(), String> {
         check_fields(
             signal,
             &[
-                req("id", Ty::OneOf(SIGNAL_IDS)),
+                req("id", Ty::NonEmptyStr),
                 req("from", Ty::OneOf(SOURCES)),
                 req("reason", Ty::NonEmptyStr),
             ],
             "signals[]",
         )?;
+        check_signal_ids(&serde_json::json!([signal["id"]]))?;
     }
     for entry in v["retractions"].as_array().unwrap() {
         check_fields(
             entry,
-            &[req("id", Ty::OneOf(SIGNAL_IDS)), req("reason", Ty::Str)],
+            &[req("id", Ty::NonEmptyStr), req("reason", Ty::Str)],
             "retractions[]",
         )?;
+        check_signal_ids(&serde_json::json!([entry["id"]]))?;
     }
     for entry in v["earlier"].as_array().into_iter().flatten() {
         check_fields(
@@ -4913,12 +5201,10 @@ fn check_retractions(v: &Value) -> Result<(), String> {
     for signal in v["expect"]["signals"].as_array().unwrap() {
         check_fields(
             signal,
-            &[
-                req("id", Ty::OneOf(SIGNAL_IDS)),
-                req("from", Ty::OneOf(SOURCES)),
-            ],
+            &[req("id", Ty::NonEmptyStr), req("from", Ty::OneOf(SOURCES))],
             "signal",
         )?;
+        check_signal_ids(&serde_json::json!([signal["id"]]))?;
     }
     if v["expect"].get("error").is_some() && v["expect"]["retracted"] != serde_json::json!([]) {
         return Err("a refused retraction retracts nothing".into());
@@ -4927,11 +5213,108 @@ fn check_retractions(v: &Value) -> Result<(), String> {
 }
 fn check_signal_ids(value: &Value) -> Result<(), String> {
     let ids = value.as_array().ok_or("signal ids must be a list")?;
-    if ids
-        .iter()
-        .any(|id| !id.as_str().is_some_and(|id| SIGNAL_IDS.contains(&id)))
-    {
+    if ids.iter().any(|id| {
+        !id.as_str()
+            .is_some_and(|id| SIGNAL_IDS.contains(&id) || practice_signal_id(id))
+    }) {
         return Err("use only known signal ids".into());
+    }
+    Ok(())
+}
+
+/// Whether `id` is `repository/<pack id>/<practice id>`, the id of a practice signal (contract
+/// §5, "Practice signals"). Each part is 1 to 32 characters of a-z, 0-9 and -, from a letter.
+fn practice_signal_id(id: &str) -> bool {
+    let part = |part: &str| {
+        let mut chars = part.chars();
+        (1..=32).contains(&part.len())
+            && chars.next().is_some_and(|c| c.is_ascii_lowercase())
+            && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    };
+    id.strip_prefix("repository/")
+        .and_then(|rest| rest.split_once('/'))
+        .is_some_and(|(pack, practice)| part(pack) && part(practice))
+}
+
+/// The checks of a practice vector: one point of the run, the rules, and what comes out.
+fn check_practices(v: &Value) -> Result<(), String> {
+    if v.get("harnessReply").is_some() && v["judgeRoute"] != "harness" {
+        return Err("harnessReply needs judgeRoute harness".into());
+    }
+    let rules = v["rules"].as_array().ok_or("rules must be a list")?;
+    for rule in rules {
+        check_fields(
+            rule,
+            &[
+                req("id", Ty::NonEmptyStr),
+                opt("scope", Ty::StrList),
+                opt("paths", Ty::StrList),
+                opt("exclude", Ty::StrList),
+                opt("changedLines", Ty::StrList),
+                opt("signals", Ty::StrList),
+                opt("criterion", Ty::NonEmptyStr),
+            ],
+            "rules[]",
+        )?;
+        check_signal_ids(&serde_json::json!([rule["id"]]))?;
+        if !rule["signals"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .all(|id| id.as_str().is_some_and(|id| SIGNAL_IDS.contains(&id)))
+        {
+            return Err("rules[].signals names built-in signal ids".into());
+        }
+    }
+    if v.get("present").is_some() {
+        check_signal_ids(&v["present"])?;
+    }
+    for file in v["files"].as_array().into_iter().flatten() {
+        check_fields(
+            file,
+            &[
+                req("path", Ty::NonEmptyStr),
+                req("status", Ty::OneOf(&["A", "M", "D", "R"])),
+                opt("from", Ty::Str),
+                opt("old", Ty::Str),
+                opt("new", Ty::Str),
+                opt("binary", Ty::Bool),
+            ],
+            "files[]",
+        )?;
+        if file["status"] == "R" && !file["from"].is_string() {
+            return Err("rename needs from".into());
+        }
+    }
+    check_fields(
+        &v["expect"],
+        &[
+            req("signals", Ty::List),
+            req("judgeAsked", Ty::StrList),
+            opt("reasonHas", Ty::Obj),
+            opt("leftOut", Ty::List),
+            opt("judgeCriteria", Ty::Obj),
+        ],
+        "expect",
+    )?;
+    for signal in v["expect"]["signals"].as_array().into_iter().flatten() {
+        check_fields(
+            signal,
+            &[
+                req("id", Ty::NonEmptyStr),
+                req("from", Ty::OneOf(&["request", "diff"])),
+            ],
+            "expect.signals[]",
+        )?;
+        check_signal_ids(&serde_json::json!([signal["id"]]))?;
+    }
+    check_signal_ids(&v["expect"]["judgeAsked"])?;
+    for judgment in v["expect"]["leftOut"].as_array().into_iter().flatten() {
+        check_fields(
+            judgment,
+            &[req("id", Ty::NonEmptyStr), req("reason", Ty::NonEmptyStr)],
+            "expect.leftOut[]",
+        )?;
     }
     Ok(())
 }
@@ -5515,10 +5898,74 @@ fn check_visual_image(image: &Value) -> Result<(), String> {
     Ok(())
 }
 
+fn check_measure_verdict_side(side: &Value) -> Result<(), String> {
+    if side.is_array() {
+        return Ok(());
+    }
+    check_fields(
+        side,
+        &[opt("file", Ty::Str), opt("missing", Ty::NonEmptyStr)],
+        "trial side",
+    )?;
+    if side.as_object().unwrap().len() != 1 {
+        return Err("a trial side is a list of observations, a file or a missing reason".into());
+    }
+    Ok(())
+}
+
+fn check_measure_verdict_vector(v: &Value) -> Result<(), String> {
+    for trial in v["trials"].as_array().unwrap() {
+        let object = trial.as_object().ok_or("a trial is an object")?;
+        if object.len() != 2 {
+            return Err("a trial has base and head".into());
+        }
+        for side in ["base", "head"] {
+            check_measure_verdict_side(object.get(side).ok_or("a trial has base and head")?)?;
+        }
+    }
+    let expect = &v["expect"];
+    if expect.get("refused").is_some() {
+        check_fields(expect, &[req("refused", Ty::NonEmptyStr)], "expect")?;
+        if !v["trials"].as_array().unwrap().is_empty() {
+            return Err("a refusal vector has no trials".into());
+        }
+        return Ok(());
+    }
+    check_fields(
+        expect,
+        &[
+            req("outcome", Ty::OneOf(&["pass", "fail", "inconclusive"])),
+            req("reasons", Ty::List),
+            // Groups with too few decided checks: reported, never a reason.
+            opt("reported", Ty::List),
+            opt("trials", Ty::Count),
+        ],
+        "expect",
+    )?;
+    for reported in expect["reported"].as_array().into_iter().flatten() {
+        check_fields(
+            reported,
+            &[req("subject", Ty::NonEmptyStr), opt("has", Ty::NonEmptyStr)],
+            "reported[]",
+        )?;
+    }
+    for reason in expect["reasons"].as_array().unwrap() {
+        check_fields(
+            reason,
+            &[req("subject", Ty::NonEmptyStr), opt("has", Ty::NonEmptyStr)],
+            "reasons[]",
+        )?;
+    }
+    if (expect["outcome"] == "pass") != expect["reasons"].as_array().unwrap().is_empty() {
+        return Err("a pass has no reasons; any other outcome names at least one".into());
+    }
+    Ok(())
+}
+
 fn check_visual_check_vector(v: &Value) -> Result<(), String> {
     let has = |name: &str| v.get(name).is_some();
     let compare: &[&str] = &["base", "head", "tolerance", "masks", "retakes"];
-    let ladder: &[&str] = &["settings", "storybook", "files", "changed", "working"];
+    let ladder: &[&str] = &["settings", "files", "changed", "working"];
     let (own, other) = if v["kind"] == "compare" {
         (compare, ladder)
     } else {

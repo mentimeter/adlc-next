@@ -1,0 +1,87 @@
+{
+  "schema": "adlc.external-pack/2",
+  "id": "storybook",
+  "version": "1.0.0",
+  "prose": {
+    "builder": "builder.md"
+  },
+  "practices": [
+    {
+      "id": "stories",
+      "when": {
+        "paths": [
+          "**/components/**/*.tsx",
+          "**/components/**/*.jsx",
+          "**/*.stories.tsx",
+          "**/*.stories.ts",
+          "**/*.stories.jsx",
+          "**/*.stories.js",
+          "**/*.stories.mdx",
+          "**/.storybook/**"
+        ]
+      },
+      "files": {
+        "paths": [
+          "**/*.stories.tsx",
+          "**/*.stories.ts",
+          "**/*.stories.jsx",
+          "**/*.stories.js",
+          "**/*.stories.mdx"
+        ]
+      },
+      "measure": {
+        "at": "static-checks",
+        "base": "none",
+        "command": [
+          "node",
+          ".adlc-packs/storybook/stories.mjs"
+        ],
+        "targets": [
+          {
+            "paths": [
+              "**/components/**/*.tsx",
+              "**/components/**/*.jsx"
+            ],
+            "run": [
+              "{files}"
+            ]
+          },
+          {
+            "paths": [
+              "**/components/**/*.tsx",
+              "**/components/**/*.jsx",
+              "**/*.stories.tsx",
+              "**/*.stories.ts",
+              "**/*.stories.jsx",
+              "**/*.stories.js",
+              "**/*.stories.mdx",
+              "**/.storybook/**"
+            ],
+            "run": [
+              "storybook:build",
+              "storybook:test"
+            ]
+          }
+        ],
+        "groupBy": [
+          "check"
+        ],
+        "thresholds": {
+          "head": {
+            "minPassRate": 100
+          },
+          "maxSkippedRate": 0
+        },
+        "trials": {
+          "first": 1,
+          "onFail": 0
+        },
+        "timeoutSeconds": 900,
+        "report": {
+          "artifact": "stories-report",
+          "heading": "Stories report"
+        }
+      }
+    }
+  ]
+}
