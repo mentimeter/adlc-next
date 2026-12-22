@@ -209,6 +209,153 @@ pub(crate) fn load_built_in(top: &Path, run_dir: &Path) -> Result<Value, PackErr
     Ok(built)
 }
 
+/// The most record commits that [`reconcile_record_commits`] reads back from `HEAD`. A run
+/// makes one at each passing `done`, and none at a refused one.
+const RECORD_COMMITS_READ: usize = 32;
+
+/// Applies the core's record commits at the top of `HEAD` to the snapshot `built`, and gives
+/// the paths that it applied (contract §7.2, "Folded run files").
+///
+/// After a step passes, the core commits the run record of `folder` and deletes the run files
+/// that it folds. Those paths are the core's own, not a change of the step. Each commit from
+/// `HEAD` back to the first commit of another shape counts: one parent, the run record added
+/// or changed as a regular file, and each other path a deleted run file that a record folds.
+/// A path takes its state at `HEAD` only when `built` holds its state before one of those
+/// commits. Any other path stays as `built` holds it, so a later check still counts it.
+pub(crate) fn reconcile_record_commits(
+    top: &Path,
+    folder: &str,
+    base: &str,
+    built: &mut Value,
+) -> Result<BTreeSet<String>, PackError> {
+    let mut applied = BTreeSet::new();
+    let commits = record_commits(top, folder)?;
+    let paths: BTreeSet<&str> = commits
+        .iter()
+        .flat_map(|(_, paths)| paths.iter().map(String::as_str))
+        .collect();
+    if paths.is_empty() {
+        return Ok(applied);
+    }
+    let names: Vec<&str> = paths.iter().copied().collect();
+    let at_base = BaseFiles::read(top, base, &names)?;
+    // The snapshot entry of `path` in a tree: none when it matches the base.
+    let entry = |files: &BaseFiles, path: &str| -> Result<Option<Value>, PackError> {
+        if files.entries.get(path) == at_base.entries.get(path) {
+            return Ok(None);
+        }
+        Ok(Some(json!(files.bytes(path)?.map(|bytes| {
+            adlc_evidence::lower_hex(&Sha256::digest(bytes))
+        }))))
+    };
+    let head = BaseFiles::read(top, "HEAD", &names)?;
+    let mut before = Vec::new();
+    for (parent, _) in &commits {
+        before.push(BaseFiles::read(top, parent, &names)?);
+    }
+    let Some(files) = built["files"].as_array_mut() else {
+        return Ok(applied);
+    };
+    for path in paths {
+        let held = files
+            .iter()
+            .find(|file| file["path"] == path)
+            .map(|file| file["sha256"].clone());
+        let mut matched = false;
+        for tree in &before {
+            matched |= entry(tree, path)? == held;
+        }
+        if !matched {
+            continue;
+        }
+        files.retain(|file| file["path"] != path);
+        if let Some(sha256) = entry(&head, path)? {
+            files.push(json!({"path": path, "sha256": sha256}));
+        }
+        applied.insert(path.to_owned());
+    }
+    Ok(applied)
+}
+
+/// The parent and the paths of each record commit of `folder` at the top of `HEAD`, newest
+/// first, up to [`RECORD_COMMITS_READ`] commits.
+fn record_commits(top: &Path, folder: &str) -> Result<Vec<(String, Vec<String>)>, PackError> {
+    let prefix = format!(".adlc/changes/{folder}/");
+    let mut commit = String::from("HEAD");
+    let mut found = Vec::new();
+    while found.len() < RECORD_COMMITS_READ {
+        let out = git(
+            top,
+            &[
+                "rev-list",
+                "--parents",
+                "--max-count=1",
+                "--end-of-options",
+                &commit,
+            ],
+        )?;
+        let Ok(line) = success(out) else {
+            break;
+        };
+        let line = String::from_utf8_lossy(&line).trim().to_owned();
+        let [id, parent] = line.split(' ').collect::<Vec<_>>()[..] else {
+            break;
+        };
+        let raw = success(git(
+            top,
+            &[
+                "diff-tree",
+                "-r",
+                "-z",
+                "--no-renames",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--end-of-options",
+                parent,
+                id,
+            ],
+        )?)?;
+        let Some(paths) = record_paths(&raw, &prefix) else {
+            break;
+        };
+        found.push((parent.to_owned(), paths));
+        commit = parent.to_owned();
+    }
+    Ok(found)
+}
+
+/// The paths of a raw `diff-tree -z` output when it has the shape of a record commit under
+/// `prefix`: the run record added or changed as a regular file, and only deleted run files that
+/// a record folds besides it. `None` for any other shape.
+fn record_paths(raw: &[u8], prefix: &str) -> Option<Vec<String>> {
+    let mut fields = raw.split(|b| *b == 0).filter(|field| !field.is_empty());
+    let mut paths = Vec::new();
+    while let Some(header) = fields.next() {
+        let header = std::str::from_utf8(header).ok()?;
+        let path = std::str::from_utf8(fields.next()?).ok()?;
+        let [_, new_mode, _, _, status] = header
+            .trim_start_matches(':')
+            .split(' ')
+            .collect::<Vec<_>>()[..]
+        else {
+            return None;
+        };
+        let name = path
+            .strip_prefix(prefix)
+            .filter(|name| !name.contains('/'))?;
+        let core_wrote = if name == adlc_evidence::run_data::RUN_RECORD {
+            new_mode == "100644" && matches!(status, "A" | "M")
+        } else {
+            status == "D" && adlc_evidence::run_data::folds(name)
+        };
+        if !core_wrote {
+            return None;
+        }
+        paths.push(path.to_owned());
+    }
+    (!paths.is_empty()).then_some(paths)
+}
+
 fn baseline_error(e: adlc_evidence::ignore_baseline::Error) -> PackError {
     let mut error = PackError::new(e.message, e.next);
     error.kind = crate::ErrorKind::Refusal(e.code);
@@ -1157,5 +1304,64 @@ impl ChangeSnapshot<'_> {
             lines.extend(start..end);
         }
         Ok(Some(lines))
+    }
+}
+
+#[cfg(test)]
+mod record_commit_tests {
+    use super::record_paths;
+
+    /// Each row is a raw `diff-tree -z` entry list and the paths that a record commit of the
+    /// run folder `.adlc/changes/r/` holds, or `None` for any other shape.
+    #[test]
+    fn only_the_shape_of_a_record_commit_is_the_core_own() {
+        let id = "0".repeat(40);
+        let entry = |mode: &str, status: &str, path: &str| {
+            format!(":100644 {mode} {id} {id} {status}\0{path}\0")
+        };
+        let record = ".adlc/changes/r/run-record.json";
+        let premortem = ".adlc/changes/r/premortem.json";
+        let rows: [(&str, String, Option<Vec<&str>>); 8] = [
+            (
+                "record written",
+                entry("100644", "M", record),
+                Some(vec![record]),
+            ),
+            (
+                "record with a folded file",
+                entry("100644", "A", record) + &entry("000000", "D", premortem),
+                Some(vec![record, premortem]),
+            ),
+            (
+                "a code file",
+                entry("100644", "M", record) + &entry("100644", "M", "src/lib.rs"),
+                None,
+            ),
+            (
+                "a folded file changed",
+                entry("100644", "M", premortem),
+                None,
+            ),
+            (
+                "a kept file deleted",
+                entry("000000", "D", ".adlc/changes/r/spec.md"),
+                None,
+            ),
+            ("record removed", entry("000000", "D", record), None),
+            ("record as a link", entry("120000", "M", record), None),
+            (
+                "another run folder",
+                entry("100644", "M", ".adlc/changes/s/run-record.json"),
+                None,
+            ),
+        ];
+        for (name, raw, want) in rows {
+            let want = want.map(|paths| paths.into_iter().map(String::from).collect::<Vec<_>>());
+            assert_eq!(
+                record_paths(raw.as_bytes(), ".adlc/changes/r/"),
+                want,
+                "{name}"
+            );
+        }
     }
 }

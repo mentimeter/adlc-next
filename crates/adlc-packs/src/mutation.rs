@@ -3552,10 +3552,12 @@ fn mutation_checked(
         .map_err(|e| error(format!("Cannot remove the mutant worker copies: {e}.")))?;
     // A switched copy whose run folder is gone has no run that removes it.
     switched_folder::sweep();
-    let built = changes::load_built_in(ctx.top, ctx.run_dir)?;
+    let mut built = changes::load_built_in(ctx.top, ctx.run_dir)?;
     let before = changes::snapshot(ctx.top, ctx.run_dir)?;
     let notes = format!(".adlc/changes/{}/mutation.json", ctx.folder);
     let base = changes::base(ctx.run_dir)?;
+    // The core's record commit after the checked step is not a change of this step.
+    let recorded = changes::reconcile_record_commits(ctx.top, ctx.folder, &base, &mut built)?;
     let differences = changes::differ(&built, &before);
     let mut refused = Vec::new();
     // A test of the run base may only gain lines. Lint reads only the added lines.
@@ -3628,7 +3630,7 @@ fn mutation_checked(
         changed
             .paths
             .iter()
-            .filter(|path| *path != &notes)
+            .filter(|path| *path != &notes && !recorded.contains(*path))
             .cloned()
             .collect::<Vec<_>>()
     } else {

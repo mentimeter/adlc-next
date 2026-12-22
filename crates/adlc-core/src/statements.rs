@@ -646,8 +646,12 @@ pub(crate) fn require_clean_in_scope(
     if !hidden.is_empty() {
         return clean_paths(step, hidden, changed, DONE_CLEAN_NEXT, baseline.as_ref());
     }
-    if let Some(refusal) = crate::tool_ignore::check(repo, step, &changed, may_write)? {
-        return Err(refusal);
+    match crate::tool_ignore::check(repo, step, &changed, may_write)? {
+        Some(crate::tool_ignore::Found::Ask(refusal)) => return Err(refusal),
+        Some(crate::tool_ignore::Found::Accepted) => {
+            return require_clean_in_scope(repo, step, may_write, repair);
+        }
+        None => {}
     }
     let outside: Vec<_> = changed
         .iter()
@@ -725,11 +729,17 @@ fn check_clean_with_baseline(
     } else {
         None
     };
+    let asked = next;
     let next = (nested_next.as_deref().unwrap_or(next.0), next.1);
-    if hidden.is_empty()
-        && let Some(refusal) = crate::tool_ignore::check(repo, step, &changed, &[])?
-    {
-        return Err(refusal);
+    if hidden.is_empty() {
+        match crate::tool_ignore::check(repo, step, &changed, &[])? {
+            Some(crate::tool_ignore::Found::Ask(refusal)) => return Err(refusal),
+            // The baseline now holds the files, so the check reads it again.
+            Some(crate::tool_ignore::Found::Accepted) => {
+                return require_clean_with_baseline(repo, step, asked);
+            }
+            None => {}
+        }
     }
     clean_paths(step, hidden, changed, next, baseline.as_ref())?;
     Ok(baseline)
