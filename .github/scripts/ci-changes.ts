@@ -56,6 +56,9 @@ export type Coverage = { commit: string; files: Map<string, string[]> };
 // The longest filterset that the plan gives with coverage map tests. The filter goes to nextest in one argument and
 // one environment variable, which Linux limits to 128 KiB. A longer one runs the whole test binary of each such test.
 const MAX_FILTER = 64 * 1024;
+// The oldest coverage map that the plan uses, in days before the base's commit time. The map job runs each night, so an
+// older map means that the job stopped.
+export const MAX_MAP_AGE_DAYS = 7;
 
 const everything = (reason: string): Plan => ({ rust: true, site: true, packages: null, filter: null, reason });
 
@@ -811,8 +814,10 @@ export function dataIn(root: string): Scripts {
 // Reads the coverage map that .github/workflows/coverage-map.yml saves, and returns it when it fits `base`. Otherwise
 // returns why not, and the plan selects whole crates, as without a map. The map fits when:
 // - its commit is an ancestor of `base`, so every change since the map is in `base` or in the pull request;
-// - no file under crates/ was added between its commit and `base`. A new file can hold code or tests that the map does
-//   not know, and it has no row.
+// - its commit is at most MAX_MAP_AGE_DAYS older than `base`, so a nightly job that stops working does not leave an old
+//   map in use.
+// Files that main added after the map do not stop it: a changed file without a row still selects whole crates. A test
+// that reaches a changed file only through such a file can be missed; a push to main runs every test.
 export function coverageIn(path: string, base: string, cwd: string = process.cwd()): Coverage | string {
   if (!existsSync(path)) return "No coverage map was found.";
   let map: { commit?: unknown; files?: unknown };
@@ -833,8 +838,11 @@ export function coverageIn(path: string, base: string, cwd: string = process.cwd
   } catch {
     return `The coverage map's commit ${commit.slice(0, 12)} is no ancestor of the base.`;
   }
-  const added = git("diff", "--name-only", "--no-renames", "-z", "--diff-filter=A", commit, base, "--", "crates/").split("\0").filter(Boolean);
-  if (added.length) return `${added[0]} was added after the coverage map's commit ${commit.slice(0, 12)}, so the map may miss its tests.`;
+  const seconds = (sha: string) => Number(git("show", "-s", "--format=%ct", sha).trim());
+  const days = (seconds(base) - seconds(commit)) / 86400;
+  if (days > MAX_MAP_AGE_DAYS) {
+    return `The coverage map's commit ${commit.slice(0, 12)} is ${Math.floor(days)} days older than the base, more than ${MAX_MAP_AGE_DAYS}.`;
+  }
   return { commit, files: new Map(Object.entries(files as Record<string, string[]>)) };
 }
 
