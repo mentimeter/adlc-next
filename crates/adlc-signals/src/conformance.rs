@@ -85,19 +85,32 @@ fn judge_error(kind: &str) -> ProviderError {
         _ => ProviderError::NoKey,
     }
 }
+/// The rules of `baseConfig` in `v`, with the cap of `policyConfig`, the organisation policy
+/// that the base config names (contract §12, "Organisation cap"). A policy with invalid signal
+/// rules gives the closed cap, as in the core.
+fn base_rules(v: &Value) -> Result<RepoRules, ConfigError> {
+    let base = RepoRules::from_config_json(v.get("baseConfig").map(Value::to_string).as_deref())?;
+    Ok(match v.get("policyConfig") {
+        None => base,
+        Some(policy) => base.capped(
+            RepoRules::from_config_json(Some(&policy.to_string()))
+                .map(|org| org.cap)
+                .unwrap_or_else(|_| LevelCap::closed()),
+        ),
+    })
+}
 pub fn rules_reply(v: &Value) -> Value {
     if v["baseConfigUnreadable"] == true {
         return json!({"id":v["id"],"signals":[],"judgeAsked":[],"error":"base-config-unreadable"});
     }
     let config = |key| RepoRules::from_config_json(v.get(key).map(Value::to_string).as_deref());
-    let mut repo = match config("baseConfig")
-        .and_then(|base| config("config").map(|current| base.union(current)))
-    {
-        Ok(r) => r,
-        Err(_) => {
-            return json!({"id":v["id"],"signals":[],"judgeAsked":[],"error":"config-invalid"});
-        }
-    };
+    let mut repo =
+        match base_rules(v).and_then(|base| config("config").map(|current| base.union(current))) {
+            Ok(r) => r,
+            Err(_) => {
+                return json!({"id":v["id"],"signals":[],"judgeAsked":[],"error":"config-invalid"});
+            }
+        };
     // The proof file globs that the packs of each read give (contract §5, "Paths that change no
     // behavior"). A config never holds them.
     repo.verification = v["proofGlobs"]
@@ -535,14 +548,14 @@ pub fn steps_reply(v: &Value) -> Value {
         let config =
             |key| RepoRules::from_config_json(facts.get(key).map(Value::to_string).as_deref());
         // A floor counts only from the config of the run base (contract §5, "Level floors").
-        floor = config("baseConfig")
+        floor = base_rules(facts)
             .ok()
             .and_then(|base| base.level_floor(diff.files.iter().map(|file| file.path.as_str())));
         // So does a ceiling (contract §5, "Level ceilings").
-        ceiling = config("baseConfig")
+        ceiling = base_rules(facts)
             .ok()
             .and_then(|base| base.level_ceiling(diff.files.iter().map(|file| file.path.as_str())));
-        match config("baseConfig").and_then(|base| {
+        match base_rules(facts).and_then(|base| {
             config("config").map(|current| base.union(current.without_level_floors()))
         }) {
             Ok(rules) => {

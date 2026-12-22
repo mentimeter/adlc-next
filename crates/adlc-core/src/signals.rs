@@ -1423,8 +1423,28 @@ fn base_rules(top: &Path, base: Option<&str>) -> Result<RepoRules, Refusal> {
     let mut rules =
         RepoRules::from_config_json(config.as_deref().map(String::from_utf8_lossy).as_deref())
             .map_err(config_error)?;
+    if let Some(base) = base {
+        let cap = organisation_cap(top, base, &rules.policy);
+        rules = rules.capped(cap);
+    }
     rules.verification.push(practices::proof_globs(top, base));
     Ok(rules)
+}
+
+/// The `signals.levels.cap` of the organisation policy that the base config names, read at
+/// `base` (contract §12, "Organisation cap"). Without a policy there is no cap. A policy that
+/// is missing, unreadable or has invalid signal rules gives the closed cap, so the run loosens
+/// nothing; the gate refuses such a policy.
+fn organisation_cap(top: &Path, base: &str, policy: &[String]) -> adlc_signals::LevelCap {
+    let Some(path) = policy.first() else {
+        return adlc_signals::LevelCap::default();
+    };
+    match adlc_packs::team_rules::base_text(top, base, path) {
+        Ok(Some(text)) => RepoRules::from_config_json(Some(&text))
+            .map(|org| org.cap)
+            .unwrap_or_else(|_| adlc_signals::LevelCap::closed()),
+        _ => adlc_signals::LevelCap::closed(),
+    }
 }
 
 fn repository_rules(text: Option<&str>, eval: bool) -> Result<RepoRules, Refusal> {
@@ -6159,6 +6179,45 @@ mod planted_tests {
         let rules = base_rules(&repo.0, Some("HEAD")).unwrap();
         assert!(rules.sensitive.is_empty());
         assert!(rules.trust_root.is_empty());
+    }
+
+    #[test]
+    fn base_rules_apply_the_organisation_cap_of_the_base() {
+        // (policy file at the base, the light line limit and whether the ceiling stays)
+        let rows: [(Option<&str>, u64, bool); 5] = [
+            (Some(r#"{"gate":{"mode":"warn"}}"#), 150, true),
+            (
+                Some(r#"{"signals":{"levels":{"cap":{"light":{"lines":80}}}}}"#),
+                80,
+                true,
+            ),
+            (
+                Some(r#"{"signals":{"levels":{"cap":{"ceilings":false}}}}"#),
+                150,
+                false,
+            ),
+            // A policy with invalid signal rules, or none, loosens nothing.
+            (
+                Some(r#"{"signals":{"levels":{"cap":{"light":{"lines":0}}}}}"#),
+                50,
+                false,
+            ),
+            (None, 50, false),
+        ];
+        for (policy, lines, ceiling) in rows {
+            let repo = fixture::Repo::new();
+            std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
+            if let Some(policy) = policy {
+                repo.commit(".adlc/policy.json", policy);
+            }
+            let base = repo.commit(
+                ".adlc/config.json",
+                r#"{"policy":".adlc/policy.json","signals":{"levels":{"limits":{"light":{"lines":150}},"ceilings":[{"paths":["web/**"],"level":"light"}]}}}"#,
+            );
+            let rules = base_rules(&repo.0, Some(&base)).unwrap();
+            assert_eq!(rules.light_lines(), lines, "{policy:?}");
+            assert_eq!(!rules.ceilings.is_empty(), ceiling, "{policy:?}");
+        }
     }
 
     fn refuses_non_commit(expression: &str, kind: &str) {

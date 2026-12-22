@@ -1993,6 +1993,26 @@ const STATED_REVIEWERS: &[(&str, &[&str])] = &[
     ),
     ("steps.ceiling-floor-wins", &["correctness", "tests"]),
     ("steps.ceiling-previous-full", &["correctness", "tests"]),
+    (
+        "steps.cap-clamps-the-light-limit",
+        &["correctness", "tests"],
+    ),
+    (
+        "steps.cap-above-the-limit-keeps-it",
+        &["correctness", "tests"],
+    ),
+    (
+        "steps.cap-invalid-policy-loosens-nothing",
+        &["correctness", "tests"],
+    ),
+    (
+        "steps.cap-below-built-in-keeps-built-in",
+        &["correctness", "tests"],
+    ),
+    (
+        "steps.cap-turns-ceilings-off",
+        &["correctness", "spec-diff", "tests"],
+    ),
 ];
 
 #[test]

@@ -2160,6 +2160,10 @@ const SENSITIVE: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"}
 const FLOOR: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"signals":{"levels":{"floors":[{"paths":["src.rs"],"level":"deep"}]}}}"#;
 /// A base config whose `light` line limit is 150, its bound.
 const LIGHT_LIMIT: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"signals":{"levels":{"limits":{"light":{"lines":150}}}}}"#;
+/// A base config with the same limit, and an organisation policy at `.adlc/policy.json`.
+const CAPPED_LIMIT: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"policy":".adlc/policy.json","signals":{"levels":{"limits":{"light":{"lines":150}}}}}"#;
+/// An organisation policy whose cap lets no repository raise the `light` line limit above 80.
+const ORG_CAP: &str = r#"{"signals":{"levels":{"cap":{"light":{"lines":80}}}}}"#;
 /// A base config whose ceiling keeps `src.rs` and the tests at most `light`.
 const CEILING: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"signals":{"levels":{"ceilings":[{"paths":["src.rs","tests/**"],"level":"light"}]}}}"#;
 /// A base config whose floor gives `src.rs` at least `light`.
@@ -2578,6 +2582,19 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             Some("recorded run size is below the required full size"),
             STANDARD,
         ),
+        // The organisation cap cuts the base limit to 80 lines, so the change is not light
+        // (contract §12, "Organisation cap").
+        (
+            "light lines over the organisation cap",
+            "light",
+            None,
+            "light",
+            "none",
+            "second-opinion",
+            "",
+            Some("recorded run size is below the required full size"),
+            CAPPED_LIMIT,
+        ),
         // A ceiling of the base config keeps the same change light (contract §5, "Level
         // ceilings").
         (
@@ -2605,6 +2622,18 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
         ),
     ] {
         let mut f = Fixture::new(config);
+        if name.contains("organisation cap") {
+            // The policy that the base config names is on the base.
+            git(
+                &f.repo.0,
+                &["checkout", "--quiet", "-b", "synthetic-base", &f.base],
+            );
+            let base = f.repo.commit(".adlc/policy.json", ORG_CAP);
+            git(&f.repo.0, &["checkout", "--quiet", "main"]);
+            git(&f.repo.0, &["rebase", "--quiet", "--onto", &base, &f.base]);
+            f.first = git(&f.repo.0, &["rev-parse", "HEAD^"]);
+            f.base = base;
+        }
         if name.starts_with("light lines") {
             // An added file counts at half weight: 200 lines count as 100.
             let text: String = (0..200).map(|n| format!("const C{n}: u8 = 0;\n")).collect();

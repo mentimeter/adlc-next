@@ -301,6 +301,20 @@ change to the marketing pages light:
 - Only the ceilings of the run base apply. The level line names the rule, such as
   ``light (repo rule: `apps/marketing/**`)``. See [level ceilings](contract.md#level-ceilings).
 
+An organisation can bound these rules for every repository with an **organisation cap** in its policy file. For
+example, this cap lets no repository raise the `light` line limit above 80, and turns ceilings off:
+
+```json
+{
+  "signals": {
+    "levels": { "cap": { "light": { "lines": 80 }, "ceilings": false } }
+  }
+}
+```
+
+A repository limit above the cap counts as the cap. The cap never tightens a built-in limit. See
+[organisation cap](contract.md#organisation-cap).
+
 To choose a level rule, run `adlc-next stats`. It counts how often review raised a `light` run, and with 20 light runs
 or more it proposes a tighter or a looser rule. `adlc-next stats --records` counts the same from the committed run
 records, so it covers the runs of every clone. See [review raises](contract.md#review-raises).
