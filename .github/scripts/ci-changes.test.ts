@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
-  changedFiles, code, coverageIn, dataIn, packageArgs, plan, readersOf, scriptsIn, withDependents, workspaceIn, type Coverage, type Crate,
+  changedFiles, code, coverageIn, dataIn, MAX_MAP_AGE_DAYS, packageArgs, plan, readersOf, scriptsIn, withDependents, workspaceIn, type Coverage, type Crate,
   type Scripts, type Workspace,
 } from "./ci-changes.ts";
 
@@ -547,23 +547,29 @@ const fitCases: [string, string, string, boolean | RegExp][] = [
   ["map used: its commit is the base", "added", "added", true],
   ["map used: older than the base, which changed only files", "added", "changed", true],
   ["map used: older than the base, which added a file outside crates/", "changed", "docs", true],
-  ["a map older than the base, which added a file under crates/", "first", "added", /crates\/a\/src\/new\.rs was added/],
+  ["map used: older than the base, where main added a file under crates/ since", "first", "added", true],
+  ["map used: as old as the age limit allows", "docs", "limit", true],
+  ["a map older than the age limit", "changed", "limit", new RegExp(`${MAX_MAP_AGE_DAYS + 1} days older than the base, more than ${MAX_MAP_AGE_DAYS}`)],
   ["a map newer than the base", "changed", "first", /no ancestor of the base/],
   ["a map of another branch", "side", "changed", /no ancestor of the base/],
   ["a map of an unknown commit", "unknown", "changed", /no ancestor of the base/],
 ];
 
-test("a coverage map fits a base only when its commit is an ancestor and no file under crates/ was added since", () => {
+test("a coverage map fits a base only when its commit is an ancestor and not older than the age limit", () => {
   const root = mkdtempSync(join(tmpdir(), "ci-changes-"));
   const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], {
     encoding: "utf8",
     env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
   }).trim();
-  const commit = (path: string, text: string) => {
+  // Each commit is `day` days after the first one.
+  const commit = (path: string, text: string, day: number) => {
     mkdirSync(join(root, path, ".."), { recursive: true });
     writeFileSync(join(root, path), text);
     git("add", ".");
-    git("commit", "--quiet", "-m", path);
+    const date = `${1_800_000_000 + day * 86400} +0000`;
+    execFileSync("git", ["-C", root, "commit", "--quiet", "-m", path], {
+      env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date },
+    });
     return git("rev-parse", "HEAD");
   };
   try {
@@ -571,12 +577,14 @@ test("a coverage map fits a base only when its commit is an ancestor and no file
     git("config", "user.email", "ci@example.invalid");
     git("config", "user.name", "CI");
     const commits: Record<string, string> = { unknown: "d".repeat(40) };
-    commits.first = commit("crates/a/src/lib.rs", "pub fn a() {}\n");
-    commits.added = commit("crates/a/src/new.rs", "pub fn b() {}\n");
-    commits.changed = commit("crates/a/src/lib.rs", "pub fn a() { b() }\n");
-    commits.docs = commit("docs/notes.md", "Notes.\n");
+    commits.first = commit("crates/a/src/lib.rs", "pub fn a() {}\n", 0);
+    commits.added = commit("crates/a/src/new.rs", "pub fn b() {}\n", 1);
+    commits.changed = commit("crates/a/src/lib.rs", "pub fn a() { b() }\n", 2);
+    commits.docs = commit("docs/notes.md", "Notes.\n", 3);
+    // The age limit after docs, and one day more after changed.
+    commits.limit = commit("docs/later.md", "Later.\n", 3 + MAX_MAP_AGE_DAYS);
     git("switch", "--quiet", "-c", "side", commits.first);
-    commits.side = commit("crates/a/src/side.rs", "pub fn c() {}\n");
+    commits.side = commit("crates/a/src/side.rs", "pub fn c() {}\n", 1);
     const path = join(root, "map.json");
     for (const [name, mapAt, baseAt, fits] of fitCases) {
       writeFileSync(path, JSON.stringify({ commit: commits[mapAt], files: { "crates/a/src/lib.rs": ["a a::tests::one"] } }));
