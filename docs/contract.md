@@ -8003,25 +8003,23 @@ structure rule `draft-banner` (see "`pull-request`: the description check").
 #### `pull-request`: an earlier description
 
 A retroactive run can find an open pull request at the owner read (§7.2). Its authors may have written its
-description with care. So the run decides once whether it keeps that description.
+description with care. So the run keeps that description, and the core never asks the owner about it.
 
-1. The personal `pullRequest.description` (§12) decides, when it is `keep` or `update`. The core asks nothing.
-2. Else the core asks the owner the question `pr-description` at the `questions` step, with the planner questions. Its
-   options are `update` and `keep`. The recommended answer is `update`.
-3. Else the run updates the description. An eval run is never asked and always updates.
-
-The `pull-request` step never asks this question.
+1. The personal `pullRequest.description` (§12) decides when it is set. `update` lets the run rewrite the description.
+   `keep` keeps it.
+2. Else an answer to the question `pr-description` that the run already holds decides. The core never opens this
+   question.
+3. Else the run keeps the description. An eval run always updates.
 
 - On `keep`, the instruction tells the agent not to edit the authors' text. The check skips the structure rules. Every
   other check of the step stays, including the CI-skip markers, the title pattern and the footer block. The core still
-  adds the link line of each published artifact (see "`pull-request`: artifacts").
+  writes its footer block and the link line of each published artifact (see "`pull-request`: artifacts").
 - On `update`, the step runs as for any run.
 
-The answer is in the run's answers and run record. It is not in the ticket, and the gate does not read it,
-because the gate does not check the description.
-`an_earlier_pull_request_keeps_its_description_by_the_setting_or_the_planning_answer` and
-`the_description_question_is_asked_in_planning_only_when_nothing_answers_it` in
-[`pull_request_step.rs`](../crates/adlc-core/src/pull_request_step.rs) pin the rule.
+The answer, when a run has one, is in the run's answers and run record. It is not in the ticket, and the gate does not
+read it, because the gate does not check the description.
+`an_earlier_pull_request_keeps_its_description_unless_the_setting_or_an_answer_updates_it` in
+[`pull_request_step.rs`](../crates/adlc-core/src/pull_request_step.rs) pins the rule.
 
 #### `pull-request`: the guide file
 
@@ -30458,7 +30456,7 @@ pull request". The change lasts for the run, through feedback rounds and reopens
 | `pullRequest.hold` | `true`, `false` | `pull-request` passes |
 | `pullRequest.draft` | `true`, `false` | the run ends |
 | `pullRequest.issueComment` | `true`, `false` | `pull-request` passes |
-| `pullRequest.description` | `ask`, `update`, `keep` | `pull-request` passes |
+| `pullRequest.description` | `update`, `keep` | `pull-request` passes |
 | `pullRequest.artifacts` | `off`, `complex`, `most`, `every` | `pull-request` passes |
 | `questions.level` | `default`, `close-calls`, `every-choice` | the plan approval is recorded |
 | `planReview.diagram` | `off`, `complex`, `most`, `every` | the plan approval is recorded |
@@ -30566,7 +30564,7 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
 | `pullRequest.draft` | boolean | `false` |
 | `pullRequest.issueComment` | boolean | `false` |
 | `pullRequest.artifacts` | `off`, `complex`, `most`, `every` | unset |
-| `pullRequest.description` | `ask`, `update`, `keep` | `ask` |
+| `pullRequest.description` | `update`, `keep` | `keep` |
 | `pullRequest.titleRule` | text | empty |
 | `pullRequest.descriptionRule` | text | empty |
 | `commit.subjectRule` | text | empty |
@@ -30588,8 +30586,9 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
   `pullRequest.artifacts` applies, then `complex` with a GitHub origin or `off` without one. The settings listing shows
   that origin-dependent default. `start --artifacts` wins over it for one run.
 - `pullRequest.description`: what a run does with the description of a pull request that the branch had before the
-  run (§6, "`pull-request`: an earlier description"). `keep` and `update` answer the question `pr-description`, so the
-  core never asks it. `ask`, or no value, asks it at the `questions` step. The footer block is written in every case.
+  run (§6, "`pull-request`: an earlier description"). `keep`, the default, keeps the
+  authors' text. `update` lets the run rewrite it. The core never asks the owner. A stored `ask` reads as unset. The
+  footer block is written in every case.
 - `pullRequest.titleRule`: the `pull-request` instruction ends with `Title rule: <text>`, on its own line that is never
   cut. The repository's `pullRequest.titleRule` wins over it. The rule applies to the pull request title only. It never reaches a planner or builder brief, the `minimal`
   instruction or a commit subject (§6, "`pull-request`: the title and commit subjects").

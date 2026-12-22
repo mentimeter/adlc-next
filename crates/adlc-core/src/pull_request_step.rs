@@ -81,6 +81,7 @@ pub(crate) fn tail(
 }
 
 /// The id of the owner question whether to keep the description of the branch's pull request.
+/// The core no longer asks it. A run that asked it earlier still records its answer.
 pub const DESCRIPTION_QUESTION: &str = "pr-description";
 
 /// The instruction when the run keeps the description of the branch's pull request.
@@ -103,8 +104,10 @@ fn answered_choice(answers: &[crate::state::Answer]) -> Option<DescriptionChoice
 }
 
 /// Whether the run keeps the description of the branch's earlier pull request (contract §6,
-/// "`pull-request`: an earlier description"). The personal `pullRequest.description` wins over
-/// the owner's answer in planning. Without either, and in an eval run, the run updates it.
+/// "`pull-request`: an earlier description"). The run keeps it and adds only the core's footer
+/// block, unless the personal `pullRequest.description` is `update`. An `update` answer of a
+/// run that asked before the core stopped asking also updates it. The core never asks. In an
+/// eval run, the run updates it.
 fn keeps_description(
     state: &Value,
     answers: &[crate::state::Answer],
@@ -113,37 +116,7 @@ fn keeps_description(
 ) -> bool {
     !eval
         && earlier_pull_request(state).is_some()
-        && setting.or_else(|| answered_choice(answers)) == Some(DescriptionChoice::Keep)
-}
-
-/// The question [`DESCRIPTION_QUESTION`], which the core asks with the planner questions in P1.
-/// `None` when the branch had no pull request before the run, the personal setting answers it,
-/// the owner already answered it, or the run is an eval run.
-pub(crate) fn description_question(
-    state_dir: &Path,
-    answers: &[crate::state::Answer],
-    setting: Option<DescriptionChoice>,
-    eval: bool,
-) -> Option<Question> {
-    if eval || setting.is_some() || answered_choice(answers).is_some() {
-        return None;
-    }
-    let state: Value =
-        serde_json::from_slice(&std::fs::read(state_dir.join("state.json")).ok()?).ok()?;
-    let number = earlier_pull_request(&state)?["number"].as_u64()?;
-    Some(Question {
-        id: DESCRIPTION_QUESTION.into(),
-        text: format!(
-            "Pull request {number} had a description before this run. Keep it as written, or let the run update it?"
-        ),
-        options: vec!["update".into(), "keep".into()],
-        recommended: Some("update".into()),
-        reason: Some(
-            "The run's description links the approved spec and names its checks. Both keep the core's footer block with the findings."
-                .into(),
-        ),
-        ..Default::default()
-    })
+        && setting.or_else(|| answered_choice(answers)) != Some(DescriptionChoice::Update)
 }
 
 /// What the description records for each evidence check of the run's spec in the working
@@ -2129,7 +2102,7 @@ mod tests {
     }
 
     #[test]
-    fn an_earlier_pull_request_keeps_its_description_by_the_setting_or_the_planning_answer() {
+    fn an_earlier_pull_request_keeps_its_description_unless_the_setting_or_an_answer_updates_it() {
         use DescriptionChoice::{Keep, Update};
         let answer = |text: &str| crate::state::Answer {
             question: DESCRIPTION_QUESTION.into(),
@@ -2141,7 +2114,7 @@ mod tests {
         // A list lead breaks the `lead` rule of the description check, which only an update
         // applies. The step never asks.
         for (name, setting, answers, expected) in [
-            ("no setting, no answer", None, vec![], "refuse"),
+            ("no setting, no answer", None, vec![], "pass"),
             ("answer keep", None, vec![answer("keep")], "pass"),
             ("answer update", None, vec![answer("update")], "refuse"),
             ("setting keep", Some(Keep), vec![], "pass"),
@@ -2266,57 +2239,6 @@ mod tests {
                 );
                 assert!(!refusal.next.contains("gh pr edit"), "{name}");
                 assert_eq!(saved, previous, "{name}");
-            }
-        }
-    }
-
-    #[test]
-    fn the_description_question_is_asked_in_planning_only_when_nothing_answers_it() {
-        let dir = crate::testutil::temp_dir("pr-description-question");
-        let earlier = json!({"branch":"main","retroactive":{"owner":{"kind":"runner","pullRequest":{"number":7}}}});
-        let answered = [crate::state::Answer {
-            question: DESCRIPTION_QUESTION.into(),
-            text: "keep".into(),
-            reply: None,
-            by: crate::state::AnswerBy::Owner,
-            at: 1,
-        }];
-        for (name, state, setting, answers, eval, asked) in [
-            ("unset", &earlier, None, &[][..], false, true),
-            (
-                "setting keep",
-                &earlier,
-                Some(DescriptionChoice::Keep),
-                &[][..],
-                false,
-                false,
-            ),
-            (
-                "setting update",
-                &earlier,
-                Some(DescriptionChoice::Update),
-                &[][..],
-                false,
-                false,
-            ),
-            ("answered", &earlier, None, &answered[..], false, false),
-            ("eval", &earlier, None, &[][..], true, false),
-            (
-                "no earlier pull request",
-                &json!({"branch":"main"}),
-                None,
-                &[][..],
-                false,
-                false,
-            ),
-        ] {
-            std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
-            let question = description_question(&dir, answers, setting, eval);
-            assert_eq!(question.is_some(), asked, "{name}: {question:?}");
-            if let Some(question) = question {
-                assert_eq!(question.id, DESCRIPTION_QUESTION, "{name}");
-                assert_eq!(question.options, ["update", "keep"], "{name}");
-                assert_eq!(question.recommended.as_deref(), Some("update"), "{name}");
             }
         }
     }
