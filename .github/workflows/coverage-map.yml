@@ -12,8 +12,6 @@ on:
   workflow_dispatch:
   # A change to how the map is built runs this workflow on the pull request, so the pull request shows its cost and its
   # map. The cache of a pull request run stays with that pull request.
-  push:
-    branches: [rafael/kind-bell-yqy19h-2247]
   pull_request:
     paths:
       - .github/workflows/coverage-map.yml
@@ -200,9 +198,6 @@ jobs:
           fi
           mkdir -p "$RUNNER_TEMP/coverage-map"
           node .github/scripts/coverage-map.ts join "$COMMIT" "$RUNNER_TEMP/coverage-map" rows/rows-*.json | tee -a "$GITHUB_STEP_SUMMARY"
-
-      - name: Print the map (measurement only)
-        run: gzip -9 -c "$RUNNER_TEMP/coverage-map/map.json" | base64 -w 4000
 
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
