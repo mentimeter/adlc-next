@@ -20556,6 +20556,10 @@ records, not the work that the person asks for in the chat that started it.
   leads back into the repository.
 - A path that the guard cannot place on disk, such as one below an unreadable folder, passes when its text names no
   `.git` folder.
+- A redirect's file that starts with `$HOME/`, `${HOME}/` or `"$HOME/` names the home folder, as `~/` does. The guard
+  reads the line with the home folder in its place, so the rules above apply. This holds only when each `HOME` of the
+  line starts such a redirect file, and the line has no here-document. Another variable, or `$HOME` in another place,
+  such as a program path, stays unknown.
 - On Windows the guard does not check real places on disk. There it reads only the text of the path.
 
 #### Agent notes
@@ -21459,7 +21463,7 @@ Some programs only read in some forms. The guard treats these forms like the rea
 | `jq` | A filter, then input files. The options may be `-r`, `-j`, `-c`, `-e`, `-s`, `-n`, `-R`, `-S`, `-C`, `-M` and `-a`, alone or joined (such as `-rc`), their long forms, `--tab`, `--indent N`, and `--arg` or `--argjson` with a name and a value. No file may start with `-`. `jq --version` alone is a read form too. |
 | `git` | `git --version`, with `--version` as the last word. It reads no repository. |
 | `python3`, `python` | `python3 -I [-B] -m json.tool [OPTIONS] [FILE]`. The options may be `--sort-keys`, `--no-ensure-ascii`, `--json-lines`, `--tab`, `--no-indent`, `--compact` and `--indent N`, in full. Also `python3 -I [-B] -c CODE` with code that passes "Read-only inline code". |
-| `node` | `node -e CODE`, `--eval`, `-p` or `--print`, with code that passes "Read-only inline code". |
+| `node` | `node -v` or `node --version` alone. `node -e CODE`, `--eval`, `-p` or `--print`, with code that passes "Read-only inline code". |
 | `rg` | Any `rg` call without an option that starts with `--pre` or `--hostname-bin`. Those options run a program. |
 | `find` | Any `find` call without `-delete`, `-exec`, `-execdir`, `-ok`, `-okdir`, `-fprint`, `-fprint0`, `-fprintf` or `-fls`. |
 | `tree` | Any `tree` call without `-o`, alone or in a cluster of short options, and without `--output`. |
@@ -21519,6 +21523,10 @@ with the normal rules. This holds only when all of these hold:
 - The duration is a literal number with an optional `s`, `m`, `h` or `d` suffix, such as `600`, `1.5` or `10m`.
 - `<command>` starts with a known runner, `git`, a program from the read-only list or a read form, named without a
   folder.
+
+In `plan`, `questions` and `plan-approval`, the guard also drops a `timeout` prefix of plain words, with no quote or
+escape, before any other program. Then it judges the command that the prefix wraps with the rules of the step, such as
+`adlc-next status` or a GitHub read. The prefix wraps only the first command of the line.
 
 Every other `timeout` command keeps the rule for unknown commands. A shell builtin such as `cd` does not change the
 shell under `timeout`, so `timeout 5 cd src` is not a move. A wrapped `cp`, `mv` or link keeps the denial of "Broad
@@ -22039,6 +22047,7 @@ command is literal:
 - `gh issue view`, `list` and `status`;
 - `gh pr view`, `list`, `diff`, `checks` and `status`;
 - `gh repo view`;
+- `gh release view` and `list`;
 - `gh run view`, `list` and `watch`;
 - `gh search issues`, `prs`, `repos`, `code` and `commits`;
 - `gh api` with one endpoint, when the method is `GET`.
