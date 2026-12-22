@@ -12,7 +12,7 @@ mod ownership;
 mod removal;
 mod test_setup;
 mod translations;
-mod wide;
+pub(crate) mod wide;
 pub use removal::{Removed, RemovedName, code_file, definitions, removed, test_like};
 pub use wide::{
     WideCounts, legacy_wide_change, manifest_dirs, wide_change, wide_counts, wide_signals,

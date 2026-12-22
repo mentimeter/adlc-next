@@ -1572,7 +1572,8 @@ General rules:
 - The core merges the signals from the checked statement chain into the run before it derives the run's steps.
 - When the classifier is unsure, it adds the signal. Not built yet: it also writes the case as a lesson record (§14).
 - A repository can add paths to `sensitive-code` and `trust-root-change`, lower the `wide-change` limits, set the
-  scope scan cap, and set level floors for paths (§12; §5, "Level floors").
+  scope scan cap, set level floors for paths, and set the level limits within fixed bounds (§12; §5, "Level floors"
+  and "Level limits").
 - Not built yet: steps added to a signal, a signal switched off for a directory, and signals locked by a policy.
 - A signal engine works rules first: paths, file types, the diff. Then one typed judgment decides what rules cannot.
   A harness judge makes it (see "The judge through the harness" below).
@@ -2164,7 +2165,8 @@ it (§6). The vectors in `conformance/vectors/signals/` pin these rules.
 
 A behavior change can be `light` when it has no signal that adds an owner step and no `sensitive-code` signal. At
 `plan`, each scope entry must name a concrete file, and the counted scope must cover one module. The diff confirms the
-limit when it has at most 50 counted lines in one module and no `wide-change`. The gate checks the scope against the
+limit when it has at most 50 counted lines in one module and no `wide-change`. A repository can set the line limit
+within a fixed bound ("Level limits" below). The gate checks the scope against the
 committed trees and the diff again. A plan that names a CODEOWNERS edit still needs approval before build. The
 new-path exception applies to a CODEOWNERS change first found in the diff.
 
@@ -2244,6 +2246,38 @@ It never lowers it.
   floor, and its finding names the rule.
 - The vectors in `conformance/vectors/signals/steps.jsonl` whose ids start with `steps.floor-` pin these rules.
 
+#### Level limits
+
+A **level limit** is a size limit that sets a level: the `light` line limit ("Run levels" above) and the `wide-change`
+limits ("`wide-change`" below). A repository sets them in `signals.levels.limits` of `.adlc/config.json` (§12,
+"Repository `signals`"). A value can be lower or higher than the built-in limit, but never above its fixed bound:
+
+| Limit | Built-in | Bound |
+|---|---|---|
+| `light.lines` | 50 | 150 |
+| `wide-change.lines` | 500 | 1000 |
+| `wide-change.files` | 20 | 30 |
+| `wide-change.modules` | 3 | 5 |
+
+- The bounds are at most three times the built-in limits. The `wide-change` bounds stay below the `wide-change-deep`
+  limits of 2000 lines and 40 files, so a loose limit never removes the `deep` level.
+- The core and the gate read the limits only from the config of the run base. A limit in the working tree or in the
+  organisation policy does not apply. So a branch cannot loosen its own level.
+- `signals.wide-change` of the base or working config can still lower a `wide-change` limit. The lowest value applies.
+- A change to the limits changes `.adlc/config.json`. So it raises `trust-root-change`, or `gate-policy-change` with a
+  `humanGates` section.
+- A **loosening** is a limit above its built-in value that the diff needs to stay at its level. At each `done`, the
+  core checks the diff from the run base. When a loosening applies, `signals.json` records it in `levelRule`, with the
+  current level. The level line then shows it, such as ``light (repo rule: `levels.limits.light.lines: 100`)``: in a
+  notice when it starts to apply, in the run report and in the pull request description. A floor that sets the level
+  takes the place of a loosening in the level line.
+- The `light` line limit counts only for a `light` run. A `wide-change` limit counts at any level, because it removes
+  the `spec-diff` reviewer.
+- The gate applies the limits of its trusted base when it recomputes `wide-change` and the `light` limit.
+- The vectors whose ids start with `steps.limit-` in `conformance/vectors/signals/steps.jsonl`, and with
+  `signals.wide.limits-` and `signals.config.levels-limit-` in `conformance/vectors/signals/rules.jsonl`, pin these
+  rules.
+
 #### `wide-change`
 
 The core and the gate raise `wide-change` from the diff when it has any of these:
@@ -2253,7 +2287,8 @@ The core and the gate raise `wide-change` from the diff when it has any of these
 - more than 3 counted modules.
 
 The signal adds the `spec-diff` reviewer and makes the level at least `full`. `signals.wide-change` in the repository
-config can lower each of these limits, never raise it (§12).
+config can lower each of these limits, never raise it (§12). `signals.levels.limits` of the run base can raise them
+within fixed bounds ("Level limits" above).
 
 A diff with more than 2,000 counted lines or more than 40 counted files also raises the separate `wide-change-deep`
 signal, alongside `wide-change`. It adds `premortem` and makes size `deep`.
@@ -29476,6 +29511,10 @@ level floors (§5, "Level floors"):
 
 - `floors` is a list of at most 50 objects. Each holds only `paths`, a nonempty list of path globs, and `level`:
   `light`, `full` or `deep`. A glob cannot hold a backtick.
+- `limits` sets the level limits (§5, "Level limits"), such as
+  `"limits": {"light": {"lines": 100}, "wide-change": {"lines": 800, "files": 30, "modules": 4}}`. `light` holds only
+  `lines`. `wide-change` holds only `lines`, `files` and `modules`. Each key is optional. Each value is an integer from 1
+  to its bound: 150 for `light.lines`, 1000 for `wide-change.lines`, 30 for `files` and 5 for `modules`.
 - Only the config of the run base applies. The working config is still checked: other keys and values refuse
   `config`.
 
