@@ -4498,7 +4498,7 @@ pub const SPECS: &[Spec] = &[
         fields: &[
             // The `measure` object of the base pack's practice. Only its rule keys are read.
             req("rules", Ty::Obj),
-            // The `measure.targets` entries: `{paths, run}`.
+            // The `measure.targets` entries: `{paths, exclude, run}`.
             opt("entries", Ty::List),
             // The paths that differ between the record's base and head.
             opt("changed", Ty::StrList),
