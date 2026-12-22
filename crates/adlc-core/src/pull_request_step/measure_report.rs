@@ -52,6 +52,9 @@ pub(crate) struct Page {
     pub dropped: Vec<(String, String)>,
     /// One line for each entry whose judgment dropped more than half of its targets.
     pub mostly_dropped: Vec<String>,
+    /// The targets outside the approved plan that the owner chose to skip, each with the
+    /// changed files that raised it.
+    pub skipped: Vec<(String, Vec<String>)>,
     pub rows: Vec<Row>,
     /// The findings of the measurement command: data, scrubbed when the core stored them.
     pub findings: Vec<String>,
@@ -72,6 +75,25 @@ fn dropped_of(record: &Value) -> Vec<(String, String)> {
             Some((
                 item["target"].as_str()?.to_owned(),
                 item["reason"].as_str()?.to_owned(),
+            ))
+        })
+        .collect()
+}
+
+/// The targets that the owner skipped, with the files that raised each one.
+fn skipped_of(record: &Value) -> Vec<(String, Vec<String>)> {
+    record["skipped"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            Some((
+                item["target"].as_str()?.to_owned(),
+                item["files"]
+                    .as_array()?
+                    .iter()
+                    .filter_map(|file| file.as_str().map(str::to_owned))
+                    .collect(),
             ))
         })
         .collect()
@@ -227,6 +249,7 @@ impl Page {
                 .collect(),
             dropped: dropped_of(record),
             mostly_dropped: mostly_dropped(record),
+            skipped: skipped_of(record),
             rows,
             findings: record["findings"]
                 .as_array()
@@ -259,10 +282,12 @@ impl Page {
     /// The targets that a judgment dropped, as description lines, and a line when more than half
     /// of an entry's targets went. Empty when nothing was dropped.
     pub(crate) fn dropped_list(&self) -> String {
+        let mut text = self.skipped_list();
         if self.dropped.is_empty() {
-            return String::new();
+            return text;
         }
-        let mut text = format!(
+        let _ = write!(
+            text,
             "\nTargets of `{}/{}` that a cheap judgment left out of the measurement (the reason is the judge's, as data):\n",
             escape(&self.pack),
             escape(&self.practice)
@@ -272,6 +297,29 @@ impl Page {
         }
         for (target, reason) in &self.dropped {
             let _ = writeln!(text, "- {}: {}", code(target, false), code(reason, false));
+        }
+        text
+    }
+
+    /// The targets outside the approved plan that the owner skipped, as description lines, each
+    /// with the files that raised it. Empty when the owner skipped none.
+    fn skipped_list(&self) -> String {
+        if self.skipped.is_empty() {
+            return String::new();
+        }
+        let mut text = format!(
+            "\nTargets of `{}/{}` outside the approved plan that the owner chose to skip (`skip them`):\n",
+            escape(&self.pack),
+            escape(&self.practice)
+        );
+        for (target, files) in &self.skipped {
+            let files: Vec<String> = files.iter().map(|file| code(file, false)).collect();
+            let _ = writeln!(
+                text,
+                "- {}, raised by {}",
+                code(target, false),
+                files.join(", ")
+            );
         }
         text
     }
@@ -352,6 +400,22 @@ impl Page {
                 );
             }
             out.push_str("</tbody></table>");
+        }
+        if !self.skipped.is_empty() {
+            out.push_str("<section><h2>Skipped targets</h2><p class=\"muted\">The changed files raised these targets, and the approved plan did not cover them. The owner chose to skip them (<code>skip them</code>).</p><ul>");
+            for (target, files) in &self.skipped {
+                let files: Vec<String> = files
+                    .iter()
+                    .map(|file| format!("<code>{}</code>", escape(file)))
+                    .collect();
+                let _ = write!(
+                    out,
+                    "<li><code>{}</code>, raised by {}</li>",
+                    escape(target),
+                    files.join(", ")
+                );
+            }
+            out.push_str("</ul></section>");
         }
         if !self.dropped.is_empty() {
             out.push_str("<section><h2>Dropped targets</h2>");
@@ -648,6 +712,32 @@ mod tests {
         assert!(section.contains("`<b>form</b> [x](y)`"), "{section}");
         assert!(section.contains("`alpha · gamma\\|delta`"), "{section}");
         assert_eq!(super::super::artifacts::host_filter_problem(&html), None);
+    }
+
+    #[test]
+    fn the_skipped_targets_show_with_their_files_and_the_choice() {
+        // (the record's `skipped`, the text that the page, the section and the list hold)
+        let rows: [(Value, &[&str]); 2] = [
+            (json!(null), &[]),
+            (
+                json!([{"target": "batch:core", "files": ["svc/a.snap", "svc/<b>.snap"],
+                        "choice": "skip them"}]),
+                &["batch:core", "svc/a.snap", "skip them"],
+            ),
+        ];
+        for (skipped, parts) in rows {
+            let mut record = record("pass", json!([]));
+            record["skipped"] = skipped;
+            let page = Page::from_record(&record, "r", "R", None).unwrap();
+            let (html, section, list) = (page.render(), page.section(), page.dropped_list());
+            for part in parts {
+                assert!(html.contains(part), "{part}: {html}");
+                assert!(section.contains(part), "{part}: {section}");
+                assert!(list.contains(part), "{part}: {list}");
+            }
+            assert_eq!(parts.is_empty(), list.is_empty(), "{list}");
+            assert!(!html.contains("<b>"), "{html}");
+        }
     }
 
     #[test]

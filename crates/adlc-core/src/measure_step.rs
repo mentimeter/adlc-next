@@ -45,6 +45,17 @@ pub const REVISE_INSTRUCTION: &str = "Measurement revision: the owner reopened t
 pub const ASKED_FILE: &str = "measure-asked.json";
 /// The most reasons that an owner question shows.
 const SHOWN_REASONS: usize = 6;
+/// The run-folder file that records, for each targets question, the extra targets that it asked
+/// about and how many answers the run held then. An answer binds to the same extra targets only.
+pub const TARGETS_ASKED_FILE: &str = "measure-targets-asked.json";
+/// The end of the id of the question about targets outside the approved plan.
+pub const TARGETS_SUFFIX: &str = ".targets";
+/// The answer that measures only the approved targets.
+pub const SKIP_TARGETS: &str = adlc_packs::measure_check::SKIP_CHOICE;
+/// The answer that measures the approved and the extra targets.
+pub const RUN_TARGETS: &str = "run them";
+/// The most files that the targets question shows for one target.
+const SHOWN_FILES: usize = 3;
 
 pub fn step() -> Step {
     Step {
@@ -165,6 +176,126 @@ fn record_name(practice: &Measured) -> String {
 /// `.`, so two practices never share an id (`a-b` and `c` against `a` and `b-c`).
 fn question_id(practice: &Measured) -> String {
     format!("{QUESTION_PREFIX}{}.{}", practice.pack, practice.practice)
+}
+
+/// The id of the question about targets outside the approved plan: the question id of the
+/// practice and `.targets`. It has three `.` parts, so it is never the id of a practice.
+fn targets_question_id(practice: &Measured) -> String {
+    format!("{}{TARGETS_SUFFIX}", question_id(practice))
+}
+
+/// A target outside the approved plan, with the changed files that raise it.
+type Outside = (String, Vec<String>);
+
+/// The targets that the change gives the measurement of `practice` and that the approved plan
+/// does not: not a target of a record, not a target that `measure.targets` gives for a file that
+/// the approved spec plans to change, and not a target that a judgment drops. `None` when the
+/// run has no readable spec, or when there is no such target.
+fn outside_targets(
+    ctx: &CheckCtx,
+    practice: &Measured,
+    base: &str,
+    records: (&BTreeSet<String>, &BTreeSet<String>),
+    dropped: &BTreeSet<String>,
+) -> Result<Option<Vec<Outside>>, Refusal> {
+    let Some(planned) = crate::practice_records::planned_files(ctx.top, ctx.folder) else {
+        return Ok(None);
+    };
+    let approved = measure_run::planned_targets(&practice.measure, &planned);
+    let changes = measure_run::changes_between(ctx.top, base, "HEAD").map_err(refusal)?;
+    let (added, extra) = records;
+    let outside: Vec<Outside> = measure_run::raised_by(&practice.measure, &changes)
+        .into_iter()
+        .filter(|(target, _)| {
+            !approved.contains_key(target)
+                && !added.contains(target)
+                && !extra.contains(target)
+                && !dropped.contains(target)
+        })
+        .map(|(target, files)| (target, files.into_iter().collect()))
+        .collect();
+    Ok((!outside.is_empty()).then_some(outside))
+}
+
+/// What the owner chose for the extra targets of a practice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OwnerChoice {
+    Skip,
+    Run,
+    Ask,
+}
+
+/// The owner's answer to the targets question `id` about exactly the targets of `outside`. A
+/// question that asked about other targets, or no answer yet, asks again, and the mark of the
+/// question moves to these targets.
+fn targets_choice(ctx: &CheckCtx, id: &str, outside: &[Outside]) -> Result<OwnerChoice, Refusal> {
+    let names: Vec<&str> = outside.iter().map(|(target, _)| target.as_str()).collect();
+    let path = ctx.state_dir.join(TARGETS_ASKED_FILE);
+    let mut all: Map<String, Value> = std::fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    let since = all
+        .get(id)
+        .filter(|entry| entry["targets"] == json!(names))
+        .and_then(|entry| entry["answers"].as_u64())
+        .and_then(|answers| usize::try_from(answers).ok());
+    let Some(since) = since else {
+        all.insert(
+            id.to_owned(),
+            json!({"targets": names, "answers": ctx.answers.len()}),
+        );
+        std::fs::write(&path, format!("{:#}\n", Value::Object(all))).map_err(|error| {
+            Refusal::new(
+                STEP,
+                format!("Cannot write {TARGETS_ASKED_FILE} in the run folder: {error}."),
+                "Make the run folder writable, then call done.",
+            )
+        })?;
+        return Ok(OwnerChoice::Ask);
+    };
+    let last = ctx
+        .answers
+        .iter()
+        .skip(since)
+        .rfind(|answer| answer.question == id)
+        .map(|answer| answer.text.trim().to_lowercase());
+    Ok(match last.as_deref() {
+        Some(SKIP_TARGETS) => OwnerChoice::Skip,
+        Some(RUN_TARGETS) => OwnerChoice::Run,
+        _ => OwnerChoice::Ask,
+    })
+}
+
+/// The question about targets outside the approved plan: each target with up to
+/// [`SHOWN_FILES`] files that raised it, then a count of the rest.
+fn targets_question(practice: &Measured, id: &str, outside: &[Outside]) -> Question {
+    let code = |text: &str| format!("`{}`", text.replace('`', "'"));
+    let items: Vec<String> = outside
+        .iter()
+        .map(|(target, files)| {
+            let shown: Vec<String> = files.iter().take(SHOWN_FILES).map(|f| code(f)).collect();
+            let more = files.len().saturating_sub(SHOWN_FILES);
+            let mut item = format!("{} (raised by {}", code(target), shown.join(", "));
+            if more > 0 {
+                item.push_str(&format!(" and {more} more"));
+            }
+            item.push(')');
+            item
+        })
+        .collect();
+    Question {
+        id: id.to_owned(),
+        text: format!(
+            "The changed files raise targets of practice `{}/{}` that the approved plan does not cover: {}. Skip them and measure only the approved targets, run them too, or stop the run?",
+            practice.pack,
+            practice.practice,
+            items.join("; ")
+        ),
+        options: vec![SKIP_TARGETS.into(), RUN_TARGETS.into(), "stop".into()],
+        ..Default::default()
+    }
 }
 
 /// One `measure` statement of the chain.
@@ -845,6 +976,30 @@ fn run(ctx: &CheckCtx, phase: Phase) -> Result<Outcome, Refusal> {
             .iter()
             .flat_map(|entry| entry.dropped.iter().map(|drop| drop.target.clone()))
             .collect();
+        // Targets outside the approved plan need the owner's choice before any measurement
+        // runs. A report-only practice asks nobody, and `static-checks` leaves the choice to
+        // this step.
+        let mut skipped: Vec<Outside> = Vec::new();
+        if phase == Phase::Closing
+            && !report
+            && let Some(outside) =
+                outside_targets(ctx, practice, &base_commit, (&added, &extra), &dropped)?
+        {
+            let targets_id = targets_question_id(practice);
+            match targets_choice(ctx, &targets_id, &outside)? {
+                OwnerChoice::Skip => skipped = outside,
+                OwnerChoice::Run => {}
+                OwnerChoice::Ask => {
+                    asks.push(targets_question(practice, &targets_id, &outside));
+                    continue;
+                }
+            }
+        }
+        let left_out: BTreeSet<String> = dropped
+            .iter()
+            .cloned()
+            .chain(skipped.iter().map(|(target, _)| target.clone()))
+            .collect();
         let ran = measure_run::measure_with(
             ctx.top,
             &base_commit,
@@ -852,7 +1007,7 @@ fn run(ctx: &CheckCtx, phase: Phase) -> Result<Outcome, Refusal> {
             practice.files.as_ref(),
             &added,
             &extra,
-            &dropped,
+            &left_out,
         )
         .map_err(refusal)?;
         if !report
@@ -875,7 +1030,7 @@ fn run(ctx: &CheckCtx, phase: Phase) -> Result<Outcome, Refusal> {
             ctx,
             &st,
             &repo,
-            (practice, used.as_deref(), &added, &applied),
+            (practice, used.as_deref(), &added, &applied, &skipped),
             &base_commit,
             ran,
         )? {
@@ -1042,7 +1197,13 @@ fn sign(
     ctx: &CheckCtx,
     st: &crate::state::RunState,
     repo: &crate::git::Repo,
-    (practice, used, added, applied): (&Measured, Option<&str>, &BTreeSet<String>, &[Applied]),
+    (practice, used, added, applied, skipped): (
+        &Measured,
+        Option<&str>,
+        &BTreeSet<String>,
+        &[Applied],
+        &[Outside],
+    ),
     base: &str,
     ran: Ran,
 ) -> Result<Option<Latest>, Refusal> {
@@ -1068,6 +1229,20 @@ fn sign(
         "added": added,
     });
     let mut files = Vec::new();
+    if !skipped.is_empty() {
+        // The owner's choice to leave out targets outside the approved plan, with the files
+        // that raised each one. The gate checks each skip again.
+        record["skipped"] = json!(
+            skipped
+                .iter()
+                .map(|(target, files)| json!({
+                    "target": target,
+                    "files": files,
+                    "choice": SKIP_TARGETS,
+                }))
+                .collect::<Vec<_>>()
+        );
+    }
     if !applied.is_empty() {
         record["dropped"] = json!(
             applied

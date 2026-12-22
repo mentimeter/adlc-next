@@ -1671,6 +1671,129 @@ fn a_measure_step_proves_a_practice_and_asks_the_owner_when_it_does_not_pass() {
     }
 }
 
+/// Writes one observation for each target in `ADLC_MEASURE_TARGETS`: a pass when
+/// `docs/product.txt` says `good`, a failure when not.
+const PER_TARGET_SCRIPT: &str = r#"if grep -q good docs/product.txt; then p=1; f=0; else p=0; f=1; fi
+obs=""
+while read -r t; do
+  [ -z "$t" ] && continue
+  obs="$obs${obs:+,}{\"target\":\"$t\",\"labels\":{\"k\":\"$t\"},\"passed\":$p,\"failed\":$f,\"skipped\":0,\"errored\":0}"
+done < "$ADLC_MEASURE_TARGETS"
+printf '{"schema":"adlc.measurement/1","observations":[%s]}' "$obs" > "$ADLC_MEASURE_OUT"
+"#;
+
+#[test]
+fn a_target_outside_the_approved_plan_asks_the_owner_before_the_measurement() {
+    if signing_fixture::isolated(
+        "signals::a_target_outside_the_approved_plan_asks_the_owner_before_the_measurement",
+    ) {
+        return;
+    }
+    // (name, whether `build` also changes a file that the plan does not name, the owner's
+    // answer, the measured targets, the skipped targets)
+    type Row<'a> = (&'a str, bool, &'a str, &'a [&'a str], &'a [&'a str]);
+    let rows: &[Row] = &[
+        ("no extra target", false, "", &["area:a"], &[]),
+        ("skip them", true, "skip them", &["area:a"], &["batch:core"]),
+        ("run them", true, "run them", &["area:a", "batch:core"], &[]),
+        ("stop", true, "stop", &[], &[]),
+    ];
+    for (name, extra_file, owner, measured, skipped) in rows {
+        let at_start = json!({"verdicts": [
+            {"signal": "behavior-change", "verdict": "none", "reason": "docs"},
+            {"signal": "unclear-request", "verdict": "none", "reason": "clear"}
+        ]});
+        let at_done = json!({"verdicts": [
+            {"signal": "behavior-change", "verdict": "none", "reason": "docs"}
+        ]});
+        let label = format!("signals-measure-outside-{}", name.replace(' ', "-"));
+        let mut r = Run::with_judge(&label, at_start.clone());
+        r.judge = std::cell::RefCell::new(HarnessJudge::answering([at_start, at_done]));
+        r.table = "builtin";
+        commit_measure_pack(&r, PER_TARGET_SCRIPT, "bad\n");
+        // The plan names `docs/product.txt` only. A file under `docs/chat/` raises `batch:core`.
+        let file = r.repo.join("tools/sample-pack/pack.json");
+        let pack = std::fs::read_to_string(&file).unwrap().replace(
+            r#""targets": [{"paths": ["docs/**"], "run": ["area:a"]}]"#,
+            r#""targets": [{"paths": ["docs/product.txt"], "run": ["area:a"]}, {"paths": ["docs/chat/**"], "run": ["batch:core"]}]"#,
+        );
+        std::fs::write(&file, pack).unwrap();
+        r.commit_all();
+        let (id, done) = start_measure_run(&r);
+        let at_build = || {
+            std::fs::write(r.repo.join("docs/product.txt"), "good\n").unwrap();
+            std::fs::write(r.repo.join("evals/proof.txt"), "new proof\n").unwrap();
+            let _ = std::fs::remove_file(r.repo.join("evals/old.txt"));
+            if *extra_file {
+                std::fs::create_dir_all(r.repo.join("docs/chat")).unwrap();
+                std::fs::write(r.repo.join("docs/chat/prompt.md"), "snapshot\n").unwrap();
+            }
+            r.commit_all();
+        };
+        let done = advance_to_measure(&r, &id, done, &at_build);
+        assert_eq!(done["step"], "measure", "{name}: {done}");
+        let mut done = r.call(&["done"]);
+        if *extra_file {
+            // The question names the extra target and the file that raised it, and no
+            // measurement runs before the answer.
+            assert_eq!(done["step"], "measure", "{name}: {done}");
+            let question = &done["questions"][0];
+            assert_eq!(
+                question["id"], "measure-sample.proof.targets",
+                "{name}: {done}"
+            );
+            assert_eq!(
+                question["options"],
+                json!(["skip them", "run them", "stop"]),
+                "{name}: {done}"
+            );
+            let text = question["text"].as_str().unwrap();
+            assert!(text.contains("`batch:core`"), "{name}: {text}");
+            assert!(text.contains("`docs/chat/prompt.md`"), "{name}: {text}");
+            assert!(!text.contains("`area:a`"), "{name}: {text}");
+            assert!(measure_statements(&r, &id).is_empty(), "{name}: {done}");
+            // The run waits for the owner: another done measures nothing.
+            let again = r.call(&["done"]);
+            assert_eq!(
+                again["ask"]["id"], "measure-sample.proof.targets",
+                "{name}: {again}"
+            );
+            assert!(measure_statements(&r, &id).is_empty(), "{name}: {again}");
+            let answered = r.call(&["answer", "measure-sample.proof.targets", owner]);
+            assert_eq!(answered["ok"], true, "{name}: {answered}");
+            if *owner == "stop" {
+                assert_eq!(answered["status"], "stopped", "{name}: {answered}");
+                assert!(measure_statements(&r, &id).is_empty(), "{name}");
+                continue;
+            }
+            done = r.call(&["done"]);
+        }
+        assert_eq!(done["ok"], true, "{name}: {done}");
+        assert_ne!(done["step"], "measure", "{name}: {done}");
+        let statements = measure_statements(&r, &id);
+        assert_eq!(statements.len(), 1, "{name}: {done}");
+        assert_eq!(statements[0]["predicate"]["result"], "pass", "{name}");
+        let entry: adlc_evidence::EvidenceRef =
+            serde_json::from_value(statements[0]["predicate"]["evidence"][0].clone()).unwrap();
+        let bytes = adlc_evidence::read_evidence(&r.repo, &id, &entry)
+            .unwrap()
+            .unwrap();
+        let record: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(record["targets"], json!(measured), "{name}: {record}");
+        let expected_skips: Vec<Value> = skipped
+            .iter()
+            .map(|target| {
+                json!({"target": target, "files": ["docs/chat/prompt.md"], "choice": "skip them"})
+            })
+            .collect();
+        if expected_skips.is_empty() {
+            assert!(record.get("skipped").is_none(), "{name}: {record}");
+        } else {
+            assert_eq!(record["skipped"], json!(expected_skips), "{name}: {record}");
+        }
+    }
+}
+
 /// The gate on the head of the run, with the signature check of every commit answered "valid".
 fn gate_report(r: &Run, base: &str, mode: adlc_gate::Mode) -> adlc_gate::Report {
     struct Host;

@@ -901,9 +901,12 @@ fn appendix_planned_paths(spec: &adlc_ticket::spec::Spec) -> Vec<String> {
     paths
 }
 
-/// Files that the spec plans to change need a record for each active practice that owns them.
+/// The files that the spec plans to change, and `records`, the paths of the practice records.
 /// References in checks, links and `Unchanged:` entries do not say that a file will change.
-fn planned_file_problems(spec: &adlc_ticket::spec::Spec, checked: &[Coverage]) -> Vec<Problem> {
+fn planned_paths(
+    spec: &adlc_ticket::spec::Spec,
+    records: impl IntoIterator<Item = String>,
+) -> BTreeSet<String> {
     let mut paths: BTreeSet<String> = appendix_planned_paths(spec).into_iter().collect();
     let named = spec
         .changed_test_paths()
@@ -919,7 +922,44 @@ fn planned_file_problems(spec: &adlc_ticket::spec::Spec, checked: &[Coverage]) -
         }));
     }
     // A record is itself a planned file, including for another practice with overlapping globs.
-    paths.extend(checked.iter().flat_map(|entry| entry.paths.iter().cloned()));
+    paths.extend(records);
+    paths
+}
+
+/// The files that the approved plan of the run plans to change: the same list that the record
+/// check at the planning steps uses. `None` when the run has no readable spec, such as a run on
+/// the `minimal` path.
+pub(crate) fn planned_files(top: &Path, folder: &str) -> Option<BTreeSet<String>> {
+    let dir = top.join(format!(".adlc/changes/{folder}"));
+    let spec = std::fs::read_to_string(dir.join("spec.md"))
+        .ok()
+        .and_then(|text| adlc_ticket::spec::parse(&text).ok())?;
+    let records: Vec<String> = std::fs::read(dir.join(FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|file| file.get("practices").cloned())
+        .and_then(|list| list.as_array().cloned())
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.get("records").and_then(Value::as_array).cloned())
+        .flatten()
+        .filter_map(|record| {
+            record
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .collect();
+    Some(planned_paths(&spec, records))
+}
+
+/// Files that the spec plans to change need a record for each active practice that owns them.
+/// References in checks, links and `Unchanged:` entries do not say that a file will change.
+fn planned_file_problems(spec: &adlc_ticket::spec::Spec, checked: &[Coverage]) -> Vec<Problem> {
+    let paths = planned_paths(
+        spec,
+        checked.iter().flat_map(|entry| entry.paths.iter().cloned()),
+    );
     let mut problems = Vec::new();
     for entry in checked {
         let Some(files) = &entry.practice.files else {

@@ -7,7 +7,7 @@
 //! was not made by the rules of the base. The check is pure: no command, no model, no clock.
 use crate::external::Measure;
 use crate::measure_judgment::decide;
-use crate::measure_run::{Changes, judged_candidates, run_targets};
+use crate::measure_run::{Changes, judged_candidates, raised_by, run_targets};
 use crate::measure_verdict::{Trial, verdict};
 use adlc_evidence::measure::{BaseMode, Measurement};
 use serde_json::Value;
@@ -123,21 +123,82 @@ fn dropped_targets(facts: &Facts<'_>, full: &[String]) -> Result<BTreeSet<String
     Ok(dropped)
 }
 
+/// The owner's choice that leaves out targets outside the approved plan.
+pub const SKIP_CHOICE: &str = "skip them";
+
+/// The targets that the record says the owner skipped, when each skip is allowed. A skip is
+/// allowed when a `measure.targets` entry of the base pack gives the target for the change, no
+/// record of the plan gives it, a judgment does not drop it, each file that the record names
+/// raises it, and the choice is the owner's `skip them`.
+fn skipped_targets(
+    facts: &Facts<'_>,
+    full: &[String],
+    dropped: &BTreeSet<String>,
+) -> Result<BTreeSet<String>, String> {
+    let items = match facts.record.get("skipped") {
+        None | Some(Value::Null) => return Ok(BTreeSet::new()),
+        Some(Value::Array(items)) => items,
+        Some(_) => return Err("the record's `skipped` is not a list".into()),
+    };
+    let raised = raised_by(facts.measure, facts.changed);
+    let mut skipped = BTreeSet::new();
+    for item in items {
+        let (Some(target), Some(files), Some(choice)) = (
+            item["target"].as_str(),
+            strings(item.get("files")),
+            item["choice"].as_str(),
+        ) else {
+            return Err("an item of the record's `skipped` is not valid".into());
+        };
+        if choice != SKIP_CHOICE {
+            return Err(format!(
+                "the record skips `{target}` with the choice `{choice}`, and only `{SKIP_CHOICE}` skips a target"
+            ));
+        }
+        if !full.iter().any(|known| known == target) {
+            return Err(format!(
+                "the record skips `{target}`, which is not a target"
+            ));
+        }
+        if facts.added.contains(target) || facts.extra.contains(target) {
+            return Err(format!(
+                "the record skips `{target}`, which a record of the plan gives"
+            ));
+        }
+        if dropped.contains(target) {
+            return Err(format!(
+                "the record skips `{target}`, which a judgment also drops"
+            ));
+        }
+        let raisers = raised.get(target).cloned().unwrap_or_default();
+        if files.is_empty() || files.iter().any(|file| !raisers.contains(file)) {
+            return Err(format!(
+                "the record skips `{target}` for files that do not raise it"
+            ));
+        }
+        if !skipped.insert(target.to_owned()) {
+            return Err(format!("the record skips `{target}` twice"));
+        }
+    }
+    Ok(skipped)
+}
+
 /// `Ok` when the record is what the base pack's rules give for this change. `Err` names the
 /// difference, for the gate's finding.
 pub fn check(facts: &Facts<'_>) -> Result<(), String> {
     let full = run_targets(facts.measure, facts.changed, facts.added, facts.extra);
     let dropped = dropped_targets(facts, &full)?;
+    let skipped = skipped_targets(facts, &full, &dropped)?;
     let targets: Vec<String> = full
         .iter()
-        .filter(|target| !dropped.contains(*target))
+        .filter(|target| !dropped.contains(*target) && !skipped.contains(*target))
         .cloned()
         .collect();
     let mut recorded = strings(facts.record.get("targets")).ok_or("the record has no `targets`")?;
     recorded.sort();
     if recorded != targets {
         return Err(format!(
-            "the record measured the targets [{}], and the base pack and the records give [{}] after the dropped targets",
+            "the record measured the targets [{}], and the base pack and the records give [{}] after the dropped and skipped targets",
             recorded.join(", "),
             targets.join(", ")
         ));

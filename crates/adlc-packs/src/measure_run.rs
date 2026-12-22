@@ -16,7 +16,7 @@ use crate::{
 use adlc_evidence::measure::{BaseMode, MAX_NAME_CHARS, MAX_RESULT_BYTES, Measurement};
 use adlc_paths::glob;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
     path::{Path, PathBuf},
     time::Duration,
@@ -232,6 +232,55 @@ pub fn targets_of(measure: &Measure, changed: &Changes, added: &BTreeSet<String>
         targets.extend(entry_targets(entry, changed));
     }
     targets.into_iter().collect()
+}
+
+/// The targets that the `measure.targets` entries give for the change, each with the changed
+/// paths that raise it. A literal `run` target is raised by every changed path that the entry
+/// matches, `{files}` by the path itself while the change keeps it, and `{added}` by the path
+/// itself when the change adds it. Records add no target here.
+pub fn raised_by(measure: &Measure, changed: &Changes) -> BTreeMap<String, BTreeSet<String>> {
+    let mut raised: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for entry in &measure.targets {
+        for path in changed.paths.iter().filter(|path| entry.matches(path)) {
+            for run in &entry.run {
+                let target = if run == FILES_TARGET {
+                    if changed.deleted.contains(path) {
+                        continue;
+                    }
+                    path
+                } else if run == ADDED_TARGET {
+                    if !changed.added.contains(path) {
+                        continue;
+                    }
+                    path
+                } else {
+                    run
+                };
+                raised
+                    .entry(target.clone())
+                    .or_default()
+                    .insert(path.clone());
+            }
+        }
+    }
+    raised
+}
+
+/// The targets that the files that a plan names give, each with the files that raise it. A
+/// planned file may be new, so `{files}` and `{added}` both give the file itself.
+pub fn planned_targets(
+    measure: &Measure,
+    planned: &BTreeSet<String>,
+) -> BTreeMap<String, BTreeSet<String>> {
+    let paths: Vec<String> = planned.iter().cloned().collect();
+    raised_by(
+        measure,
+        &Changes {
+            paths,
+            added: planned.clone(),
+            ..Default::default()
+        },
+    )
 }
 
 /// The targets that one `judge` entry may have judged (contract §11.2, "A judgment per target").

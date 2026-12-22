@@ -62,6 +62,8 @@ pub(crate) enum Match {
     Exact(&'static str),
     /// The id starts with this text and has more after it.
     Prefix(&'static str),
+    /// The id starts with the first text, ends with the second, and has more between them.
+    Between(&'static str, &'static str),
     /// A planner question: `D` and a number.
     Planner,
     /// Only at a reopened `plan-approval` step: the inner rule.
@@ -85,6 +87,9 @@ impl Match {
             }),
             Self::Exact(text) => id == text,
             Self::Prefix(prefix) => id.len() > prefix.len() && id.starts_with(prefix),
+            Self::Between(start, end) => {
+                id.len() > start.len() + end.len() && id.starts_with(start) && id.ends_with(end)
+            }
             Self::Planner => crate::answer_choice::is_planner_question(id),
             Self::Reopened(rule) => at.reopened && rule.matches(id, steps, at),
         }
@@ -104,6 +109,15 @@ pub(crate) const QUESTIONS: &[(&str, Match)] = &[
     (
         "advisory-<id>",
         Match::Prefix(crate::advisory_step::QUESTION_PREFIX),
+    ),
+    // Targets of a measurement outside the approved plan. It comes before the entry of a
+    // failed measurement, whose prefix it shares.
+    (
+        "measure-<pack>.<practice>.targets",
+        Match::Between(
+            crate::measure_step::QUESTION_PREFIX,
+            crate::measure_step::TARGETS_SUFFIX,
+        ),
     ),
     // A measurement that failed or could not finish.
     (
