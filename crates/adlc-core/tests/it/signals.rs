@@ -735,7 +735,17 @@ fn signal_start_local_exclude_vectors() {
             case.at()
         );
     }
-    assert_eq!(ran, if cfg!(unix) { 17 } else { 16 });
+    assert_eq!(ran, if cfg!(unix) { 18 } else { 17 });
+}
+
+/// The path of `folder` under the repository `top`, with `/` separators.
+fn folder_name(top: &std::path::Path, folder: &std::path::Path) -> String {
+    folder
+        .strip_prefix(top)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .replace('\\', "/")
 }
 
 /// The bytes of a vector's ignore file: its `content`, or a rule that ignores everything.
@@ -831,7 +841,8 @@ fn tool_owned_case(case: &adlc_conformance::vectors::Case) {
 }
 
 /// A tool writes a self-ignoring ignore file after start, as a hook manager does during a
-/// package install. It counts as a change, and the refusal asks the owner. With an answer,
+/// package install. In a folder with a tracked file, it counts as a change, and the refusal
+/// asks the owner. With an answer,
 /// the owner accepts the files and a later file that they hide still counts. Without one, a
 /// committed ignore rule for the folder clears the refusal.
 fn new_ignore_file_case(case: &adlc_conformance::vectors::Case) {
@@ -863,6 +874,35 @@ fn new_ignore_file_case(case: &adlc_conformance::vectors::Case) {
     std::fs::write(&hook, "synthetic hook\n").unwrap();
     let expect = case.get("expect");
     let done = r.call(&["done"]);
+    // In a folder where git tracks no file, the core takes the ignore file and the file that
+    // it hides into the baseline at once, with their hashes, and names them.
+    if let Some(wanted) = expect.get("noticeIncludes").and_then(Value::as_str) {
+        assert_eq!(done["ok"], true, "{}: {done}", case.at());
+        assert!(
+            done["notice"]
+                .as_str()
+                .is_some_and(|notice| notice.contains(wanted)),
+            "{}: {done}",
+            case.at()
+        );
+        let id = done["run"].as_str().unwrap();
+        let baseline: Value = serde_json::from_slice(
+            &std::fs::read(
+                r.repo
+                    .join(format!(".git/adlc-next/runs/{id}/ignore-baseline.json")),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let hidden = format!("{}/{}", folder_name(&r.repo, folder), case.str("hidden"));
+        assert!(
+            baseline["ignoreFiles"][case.str("after")].is_string()
+                && baseline["hidden"][hidden.as_str()].is_string(),
+            "{}: {baseline}",
+            case.at()
+        );
+        return;
+    }
     assert_eq!(
         done["refusal"]["code"],
         expect["code"],

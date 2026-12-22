@@ -1796,6 +1796,20 @@ pub const SPECS: &[Spec] = &[
             Some("ignore-file-new") if v["after"].is_null() => {
                 Err("ignore-file-new vectors need after".into())
             }
+            // A file in a folder where git tracks no file joins the baseline with no question.
+            Some("ignore-file-new") if !v["expect"]["noticeIncludes"].is_null() => {
+                if !v["answer"].is_null() || !v["later"].is_null() {
+                    return Err(
+                        "ignore-file-new vectors with expect.noticeIncludes take no answer and no later"
+                            .into(),
+                    );
+                }
+                check_fields(
+                    &v["expect"],
+                    &[req("noticeIncludes", Ty::NonEmptyStr)],
+                    "expect",
+                )
+            }
             Some("ignore-file-new") if v["answer"].is_null() != v["later"].is_null() => {
                 Err("ignore-file-new vectors need answer and later together".into())
             }

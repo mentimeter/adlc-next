@@ -4550,6 +4550,11 @@ added lines in the tests of the run base.
   a file that is not a test or test data refuses the step with cause `code-changed`. So does a test file of the run base
   that is a symlink, or that `built.json` names when the checked tree is unknown. The message names the first 20 such
   files.
+- The core's own record commits do not count (§7.2, "Folded run files"). Before it compares, mutation reads the
+  commits at the top of `HEAD` that have the shape of a record commit: one parent, the run's `run-record.json` added or
+  changed as a regular file, and only deleted run files that a record folds besides it. It stops at the first commit
+  of another shape. A path of those commits takes its state at `HEAD` only when `built.json` holds its state before one
+  of them. Any other path counts.
 - A changed test is linted as a new test (see "Mutation: new-test lint") and runs every mutant again (see "Mutation:
   carry-over").
 
@@ -14908,6 +14913,10 @@ run file, so the branch has this shape from the start (see "When the core writes
   `the_record_commit_folds_the_run_files_deletes_them_and_undo_brings_them_back` in
   [`run_record.rs`](../crates/adlc-core/src/run_record.rs) pins the commit.
 - So a run that stops or is abandoned after any step leaves no other run file on the branch.
+- A later check never counts the record commit as a change of the run's step. `mutation` applies it to `built.json`
+  before it compares (§5, "Mutation"). `the_record_commit_after_static_checks_does_not_stop_mutation` in
+  [mutation_step.rs](../crates/adlc-core/tests/it/mutation_step.rs) pins the sequence from `static-checks` through the
+  record commit to `mutation`.
 - When the checkout's copy of a folded file, in the working tree or the index, differs from the branch tip, the core
   makes no commit. A finish refuses `run-record-write`, and the next action commits or restores the file.
 - `runFiles` joins the record as one more optional key, and the version stays 2.
@@ -23695,16 +23704,24 @@ Rules:
 #### Ignore files written after start
 
 A tool can write a self-ignoring ignore file after `start`, for example a hook manager during a package install. When
-its folder is [tool-owned](#folders-that-tools-own), it does not count. Otherwise the baseline does not hold it, so it
-counts as a change, and the core asks the owner about it instead of the agent.
+its folder is [tool-owned](#folders-that-tools-own), it does not count. Otherwise the baseline does not hold it.
 
-The core asks when all of these hold at `done`:
+The rules below apply when all of these hold at `done`:
 
 - every change is an untracked ignore file in the top-level repository;
 - no such file matches the step's write list, so the agent could not commit it at this step;
 - no such file is under `.adlc/changes/`.
 
-Then `done` refuses `uncommitted-changes`, adds no try, and opens a handover with the options `accept` and `stop`:
+When git tracks no file in the folder of each such ignore file, none of them counts. An install wrote them, and they
+cannot hide a change to a tracked file:
+
+- The core adds each ignore file and each file that it hides to `ignore-baseline.json` with its hash, as `accept` does
+  below. It asks nothing.
+- The reply's `notice` names the files, and the run log gets an `ignore-accepted` event.
+- A new or changed file that they hide still counts.
+
+Otherwise the files count as a change, and the core asks the owner about them instead of the agent. `done` refuses
+`uncommitted-changes`, adds no try, and opens a handover with the options `accept` and `stop`:
 
 | Part | Rule |
 |---|---|

@@ -8,6 +8,10 @@
 //! once whether to accept them for this run. On `accept`, the core adds them, and the
 //! files they hide, to the run's ignore baseline with their hashes.
 //!
+//! An ignore file in a folder where git tracks no file needs no question either. An install
+//! wrote it, and a new or changed file that it hides still counts: the core adds it and the
+//! files it hides to the baseline at once, and the reply names it.
+//!
 //! A folder that a tool owns needs no question (contract §9.2, "Folders that tools own").
 //! The clean check drops it and calls [`seen`]. The reply of the request then names each
 //! folder once, and the run folder keeps the list for the run report.
@@ -24,6 +28,8 @@ pub(crate) const OWNED_FILE: &str = "tool-owned.json";
 thread_local! {
     /// The tool-owned folders that the clean checks of this request dropped.
     static SEEN: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
+    /// The ignore files that the clean checks of this request added to the baseline.
+    static ACCEPTED: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
 }
 
 /// Notes the tool-owned `folders` that a clean check dropped, for [`take_notice`].
@@ -44,10 +50,17 @@ pub(crate) fn recorded(dir: &Path) -> Vec<String> {
 /// without a new folder, it gives `None`.
 pub(crate) fn take_notice(repo: &Repo) -> Option<String> {
     let seen = SEEN.with(|seen| std::mem::take(&mut *seen.borrow_mut()));
+    let accepted = ACCEPTED.with(|accepted| std::mem::take(&mut *accepted.borrow_mut()));
+    let accepted = (!accepted.is_empty()).then(|| {
+        let files: Vec<&str> = accepted.iter().map(String::as_str).collect();
+        accepted_notice(&files)
+    });
     if seen.is_empty() {
-        return None;
+        return accepted;
     }
-    let dir = run_dir(repo)?;
+    let Some(dir) = run_dir(repo) else {
+        return accepted;
+    };
     let mut listed: BTreeSet<String> = recorded(&dir).into_iter().collect();
     let new: Vec<&str> = seen
         .iter()
@@ -55,14 +68,27 @@ pub(crate) fn take_notice(repo: &Repo) -> Option<String> {
         .map(String::as_str)
         .collect();
     if new.is_empty() {
-        return None;
+        return accepted;
     }
     let notice = owned_notice(&new);
     listed.extend(seen.iter().cloned());
     let bytes = serde_json::to_vec_pretty(&listed).expect("a folder list is plain JSON");
     // The list only feeds the run report. A failed write names the folders again later.
-    std::fs::write(dir.join(OWNED_FILE), bytes).ok()?;
-    Some(notice)
+    if std::fs::write(dir.join(OWNED_FILE), bytes).is_err() {
+        return accepted;
+    }
+    Some(match accepted {
+        Some(accepted) => format!("{notice} {accepted}"),
+        None => notice,
+    })
+}
+
+/// The notice that names ignore files that the core added to the run's baseline.
+pub(crate) fn accepted_notice(files: &[&str]) -> String {
+    format!(
+        "These ignore files do not count as the run's changes, because they appeared after start in a folder where git tracks no file: {}. The core keeps them, and the files they hide, out of this run's changes while their bytes stay the same. A new or changed file that they hide still counts.",
+        crate::statements::list_paths(files)
+    )
 }
 
 /// The notice that names tool-owned folders.
@@ -101,15 +127,26 @@ fn run_dir(repo: &Repo) -> Option<std::path::PathBuf> {
     Some(state::run_dir(&repo.common_dir, &run.run))
 }
 
-/// The refusal for `changed` at `step` when every change is a new untracked ignore file
-/// in the top-level repository, outside `may_write` and outside run files. Saves the files
-/// and their hashes for the owner question. `None` leaves the usual refusal.
+/// What [`check`] found.
+#[derive(Debug)]
+pub(crate) enum Found {
+    /// The owner is asked: the refusal for the step.
+    Ask(Refusal),
+    /// The core added the files to the run's baseline. The caller checks the tree again.
+    Accepted,
+}
+
+/// What to do for `changed` at `step` when every change is a new untracked ignore file in the
+/// top-level repository, outside `may_write` and outside run files. When git tracks no file in
+/// the folder of each one, the core adds the files and the files they hide to the run's
+/// baseline. Otherwise it saves the files and their hashes for the owner question. `None`
+/// leaves the usual refusal.
 pub(crate) fn check(
     repo: &Repo,
     step: &str,
     changed: &[String],
     may_write: &[String],
-) -> Result<Option<Refusal>, Refusal> {
+) -> Result<Option<Found>, Refusal> {
     if changed.is_empty() || matches!(step, "start" | "rebase" | "reopen") {
         return Ok(None);
     }
@@ -137,16 +174,60 @@ pub(crate) fn check(
         return Ok(None);
     }
     let files = inner::candidates(&repo.top, changed).map_err(refusal)?;
+    if in_untracked_folders(repo, changed)? {
+        let mut baseline = inner::saved(&dir).unwrap_or_else(inner::Baseline::empty);
+        baseline.accept(&repo.top, &files).map_err(refusal)?;
+        inner::save(&dir, &baseline).map_err(refusal)?;
+        let _ = state::append_log(
+            &dir,
+            &serde_json::json!({
+                "ts": crate::engine::now_millis(),
+                "event": "ignore-accepted",
+                "step": step,
+                "files": changed,
+            }),
+        );
+        ACCEPTED.with(|accepted| accepted.borrow_mut().extend(changed.iter().cloned()));
+        return Ok(Some(Found::Accepted));
+    }
     save(&dir, step, &files)?;
     let paths: Vec<&str> = changed.iter().map(String::as_str).collect();
-    Ok(Some(Refusal::new(
+    Ok(Some(Found::Ask(Refusal::new(
         "uncommitted-changes",
         format!(
             "Cannot record `{step}`: ignore files appeared after start, outside this step's write list: {}.",
             crate::statements::list_paths(&paths)
         ),
         NEXT,
-    )))
+    ))))
+}
+
+/// Whether each ignore file of `paths` is in a folder below the top where git tracks no file.
+/// Such a file cannot hide a change to a tracked file.
+fn in_untracked_folders(repo: &Repo, paths: &[String]) -> Result<bool, Refusal> {
+    let reader = adlc_evidence::GitReader::open(&repo.top)
+        .map_err(|error| Refusal::new("evidence", error.message, error.next))?;
+    for path in paths {
+        let Some((folder, _)) = path.rsplit_once('/') else {
+            return Ok(false);
+        };
+        let out = reader
+            .command()
+            .args(["ls-files", "-z", "--cached", "--", &format!("{folder}/")])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|error| {
+                Refusal::new(
+                    "evidence",
+                    format!("Cannot list the tracked files in {folder}: {error}."),
+                    "Check that git runs in this checkout, then call done again.",
+                )
+            })?;
+        if !out.status.success() || !out.stdout.is_empty() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn save(dir: &Path, step: &str, files: &Candidates) -> Result<(), Refusal> {

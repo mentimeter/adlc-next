@@ -868,3 +868,64 @@ fn changed_code_without_mutants_continues_without_asking() {
         }
     }
 }
+
+/// After `static-checks` passes, the core folds the committed run files into the run record
+/// and deletes them in its own commit. Mutation reads that commit as the core's, not as a
+/// change of the step, and runs (contract §7.2, "Folded run files").
+#[test]
+fn the_record_commit_after_static_checks_does_not_stop_mutation() {
+    let mut s = building("mutation-after-record-commit");
+    let file = s.top.join("src/lib.rs");
+    let source = std::fs::read_to_string(&file).unwrap().replace(
+        "    if weight_kg > 30 {",
+        "    if weight_kg == 0 {\n        return 0;\n    }\n    if weight_kg > 30 {",
+    );
+    std::fs::write(file, source).unwrap();
+    assert_eq!(s.done()["step"], "static-checks");
+    let folder = adlc_evidence::run_folder::name(&s.run, None);
+    std::fs::write(
+        s.top.join(format!(".adlc/changes/{folder}/premortem.json")),
+        r#"{"risks":[{"text":"A synthetic risk."}]}"#,
+    )
+    .unwrap();
+    for args in [
+        vec!["add", "--all"],
+        vec![
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "--quiet",
+            "--no-gpg-sign",
+            "-m",
+            "work",
+        ],
+    ] {
+        assert!(
+            adlc_conformance::test_env::git()
+                .args(args)
+                .current_dir(&s.top)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    assert_eq!(s.done()["step"], "mutation");
+    let log = std::fs::read_to_string(s.state().join("log.jsonl")).unwrap();
+    assert!(
+        log.lines().any(|line| {
+            let event: Value = serde_json::from_str(line).unwrap();
+            event["event"] == "run-record"
+                && event["step"] == "static-checks"
+                && event["outcome"] == "written"
+        }),
+        "{log}"
+    );
+    // Mutation ran when it saved its totals. A refusal before the run saves none.
+    let reply = s.done();
+    assert!(
+        s.state().join("mutation/totals.json").is_file(),
+        "mutation must run: {reply}"
+    );
+}
