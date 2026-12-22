@@ -689,8 +689,11 @@ fn output_key(repo: &Path, args: &[&str]) -> Option<Key> {
 }
 
 /// Whether `options` of `ls-tree` only choose which entries of the tree it lists and how
-/// it prints them.
+/// it prints them. A last `--end-of-options` only marks the object id as no option.
 fn listing(options: &[&str]) -> bool {
+    let options = options
+        .strip_suffix(&["--end-of-options"])
+        .unwrap_or(options);
     options.contains(&"-z")
         && options
             .iter()
@@ -1092,7 +1095,7 @@ mod tests {
         let repo = crate::git::fixtures::Repo::empty();
         let oid = "a".repeat(40);
         let spec = format!("{oid}:.adlc/config.json");
-        let rows: [(&str, &[&str], bool); 13] = [
+        let rows: [(&str, &[&str], bool); 15] = [
             ("blob at a path", &["cat-file", "blob", &spec], true),
             ("show of a path", &["show", &spec], true),
             (
@@ -1129,6 +1132,23 @@ mod tests {
             (
                 "a ref",
                 &["cat-file", "blob", "HEAD:.adlc/config.json"],
+                false,
+            ),
+            (
+                "listing after the end of options",
+                &[
+                    "ls-tree",
+                    "-r",
+                    "-z",
+                    "--name-only",
+                    "--end-of-options",
+                    &oid,
+                ],
+                true,
+            ),
+            (
+                "end of options before an option",
+                &["ls-tree", "--end-of-options", "-z", &oid],
                 false,
             ),
             (
