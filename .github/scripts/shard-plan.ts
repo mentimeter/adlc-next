@@ -7,6 +7,7 @@
 //   enough for the listed tests to take about TARGET_SECONDS a shard, at most <max>.
 //
 // Every shard runs `filter` with the same list and timings, so each one computes the same plan.
+// The tests of each TOGETHER set go to one shard.
 // The shard coverage check proves afterwards that each listed test ran exactly once.
 import { readFileSync } from "node:fs";
 import { junitTests, listTests, readShards } from "./shard-coverage.ts";
@@ -46,20 +47,41 @@ function median(values: number[]): number {
   return sorted[Math.floor(sorted.length / 2)];
 }
 
-// Longest-first: each test goes to the shard with the least time so far. Ties go to the lower
-// shard and the lower identity, so the plan depends only on its inputs.
-export function plan(tests: string[], timings: Timings, shards: number): string[][] {
+// Sets of tests that copy one template, which the first of them builds. Each shard has its own
+// disk, so a set split over shards builds the template once in each shard. The plan puts each set
+// in one shard. A test group in .config/nextest.toml with the same tests runs them one at a time,
+// so only the first one waits for the build.
+export const TOGETHER: RegExp[] = [
+  // scoped_review_fixed in crates/adlc-core/tests/it/run_passes_gate.rs; test group review-fixed-template.
+  /^adlc-core::it run_passes_gate::(chat_reopen_by_the_owners_relayed_words|chat_reopen_needs_the_requesting_chats_page_and_binds_the_round|feedback_round_reopens_a_certified_run_and_passes_gate|reopen_recover_vectors_pass)$/,
+];
+
+// Longest-first: each test, or each set of `together`, goes to the shard with the least time so
+// far. A set weighs the time of all its tests. Ties go to the lower shard and the lower identity,
+// so the plan depends only on its inputs.
+export function plan(tests: string[], timings: Timings, shards: number, together: RegExp[] = TOGETHER): string[][] {
   if (!Number.isSafeInteger(shards) || shards < 1) throw new Error(`Invalid shard count ${shards}.`);
   const fallback = median(tests.flatMap((test) => timings.has(test) ? [timings.get(test)!] : []));
-  const weighted = tests.map((test) => ({ test, seconds: timings.get(test) ?? fallback }));
+  const units = new Map<string, string[]>();
+  for (const test of tests) {
+    const set = together.findIndex((pattern) => pattern.test(test));
+    // A space never starts a test identity, so a set's key never names a test.
+    const key = set < 0 ? test : ` ${set}`;
+    units.set(key, [...(units.get(key) ?? []), test]);
+  }
+  const weighted = [...units.values()].map((members) => {
+    members.sort();
+    const seconds = members.reduce((sum, test) => sum + (timings.get(test) ?? fallback), 0);
+    return { test: members[0], members, seconds };
+  });
   weighted.sort((a, b) => b.seconds - a.seconds || (a.test < b.test ? -1 : a.test > b.test ? 1 : 0));
   const loads = new Array<number>(shards).fill(0);
   const result: string[][] = Array.from({ length: shards }, () => []);
-  for (const { test, seconds } of weighted) {
+  for (const { members, seconds } of weighted) {
     let least = 0;
     for (let index = 1; index < shards; index++) if (loads[index] < loads[least]) least = index;
     loads[least] += seconds;
-    result[least].push(test);
+    result[least].push(...members);
   }
   return result;
 }

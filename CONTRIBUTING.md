@@ -67,6 +67,9 @@ nextest runs each test in its own process. A test costs its setup every time, so
   each test runs in a new process.
 - Tests that need the same slow fixture copy one template.
   [`template::prepared`](crates/adlc-evidence/tests/support/template.rs) builds it once for each test binary.
+  - Each CI shard has its own disk, so it builds the template again. To build it once, add the tests to `TOGETHER`
+    in [shard-plan.ts](.github/scripts/shard-plan.ts) and to a test group with one thread in
+    [nextest.toml](.config/nextest.toml).
 - Check the wording of a message in one test. Other tests check its code.
 
 ### Pull request titles
