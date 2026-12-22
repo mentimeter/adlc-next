@@ -22089,6 +22089,12 @@ broad step. The core denies one only when its text, quoted text included, holds:
 A workdir in a `.git` folder is denied too. A path outside the worktree, a `..` segment, a home path and a path that
 starts with a variable pass: writes outside the worktree are allowed ("Writes outside the worktree").
 
+An argument of a command that only reads does not get the `.git` check. These commands are `ls`, `git status` and
+`git rev-parse`, named as plain words without a folder. An option before the `git` subcommand, such as `-c`, ends the
+exception. A redirect target is never an argument, so `ls a > .git/x` is still denied. When the core denies a line for
+an unknown part and for a risk, it names each in its own sentence. Vectors `tool-before.minimal-read-only-git-chain`
+and `tool-before.minimal-unknown-part-and-git-name-two-sentences` pin this rule.
+
 Narrow steps and protected files keep their own rules. A tool that is not the shell tool gets the check of "Tools that
 run what the guard cannot read". See "Unlisted programs" for the steps that are not broad.
 

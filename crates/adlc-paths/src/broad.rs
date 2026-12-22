@@ -300,6 +300,17 @@ pub(crate) fn risk(command: &str, workdir: Option<&str>, root: &str) -> Option<S
     scan_risk(&mask_quoted_globs(command), workdir, root).map(|why| unmask_globs(&why))
 }
 
+/// Whether the arguments of the current command only name paths that it reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadOnly {
+    No,
+    /// `git`: the next word decides. Only `status` and `rev-parse` read. An option before the
+    /// subcommand, such as `-c`, can run a program, so it ends the exemption.
+    GitSubcommand,
+    /// `ls`, `git status` or `git rev-parse`.
+    Yes,
+}
+
 fn scan_risk(command: &str, workdir: Option<&str>, root: &str) -> Option<String> {
     if let Some(risk) = workdir_risk(workdir, root) {
         return Some(risk);
@@ -341,6 +352,8 @@ fn scan_risk(command: &str, workdir: Option<&str>, root: &str) -> Option<String>
         let mut wrapped = false;
         let mut command_lookup = false;
         let mut previous = "";
+        // The arguments of a command that only reads, such as `ls .git`, are not written.
+        let mut read_only = ReadOnly::No;
         for (at, piece) in pieces.iter().enumerate() {
             let word = match piece {
                 Piece::Boundary => {
@@ -361,6 +374,7 @@ fn scan_risk(command: &str, workdir: Option<&str>, root: &str) -> Option<String>
                     wrapped = false;
                     command_lookup = false;
                     previous = "";
+                    read_only = ReadOnly::No;
                     continue;
                 }
                 Piece::Quote => {
@@ -428,7 +442,24 @@ fn scan_risk(command: &str, workdir: Option<&str>, root: &str) -> Option<String>
             {
                 return Some(format!("contains a link command `{word}`"));
             }
-            for path in path_pieces(word) {
+            let redirect_target = pieces[..at]
+                .iter()
+                .rev()
+                .find(|piece| !matches!(piece, Piece::Quote))
+                .is_some_and(|piece| matches!(piece, Piece::Redirect));
+            if !command_position && read_only == ReadOnly::GitSubcommand {
+                read_only = if matches!(word, "status" | "rev-parse") {
+                    ReadOnly::Yes
+                } else {
+                    ReadOnly::No
+                };
+            }
+            let read_only_argument =
+                !command_position && read_only == ReadOnly::Yes && !redirect_target;
+            for path in path_pieces(word)
+                .into_iter()
+                .filter(|_| !read_only_argument)
+            {
                 for cwd in &directories {
                     if let Some(risk) = path_risk(
                         path,
@@ -522,6 +553,12 @@ fn scan_risk(command: &str, workdir: Option<&str>, root: &str) -> Option<String>
                     if !matches!(program, "find" | "gfind" | "bfs") {
                         program = name;
                     }
+                    // Only the program itself, not a file of the same name, only reads.
+                    read_only = match word {
+                        "ls" => ReadOnly::Yes,
+                        "git" => ReadOnly::GitSubcommand,
+                        _ => ReadOnly::No,
+                    };
                     wrapper = "";
                     command_position = false;
                 }

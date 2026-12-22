@@ -1942,7 +1942,7 @@ fn broad_denial(ctx: &StepContext, why: &str, risk: &str) -> Decision {
     };
     deny(
         format!(
-            "Cannot find what this shell command writes ({why}), and it {risk}; step `{}` never writes in `.git`.",
+            "Cannot find what this shell command writes ({why}). The line also {risk}, and step `{}` never writes in `.git`.",
             ctx.step
         ),
         next.into(),
