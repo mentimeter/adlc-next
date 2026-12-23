@@ -311,44 +311,48 @@ pub(crate) fn search(
     terms: &[Term],
     is_test: &dyn Fn(&str) -> bool,
 ) -> Result<Hints, Refusal> {
+    search_with(top, terms, is_test, &mut |path| head_text(top, path))
+}
+
+/// [`search`] with the reader of a committed test file injected. `read` returns the file
+/// text, or `None` when the file cannot be read.
+fn search_with(
+    top: &Path,
+    terms: &[Term],
+    is_test: &dyn Fn(&str) -> bool,
+    read: &mut dyn FnMut(&str) -> Result<Option<String>, Refusal>,
+) -> Result<Hints, Refusal> {
     let mut hints = Hints::default();
-    let mut names: Vec<&str> = terms.iter().map(|t| t.name.as_str()).collect();
-    names.sort_unstable();
-    names.dedup();
-    let candidates = files_with(top, &names, is_test)?;
-    // Read each candidate once for every term.
+    let names: Vec<&str> = terms.iter().map(|t| t.name.as_str()).collect();
+    let found = files_with(top, &names, is_test)?;
     let mut contents: std::collections::HashMap<String, Option<String>> =
         std::collections::HashMap::new();
-    for file in &candidates {
-        let object = format!("HEAD:{file}");
-        let output = crate::git::git_input(top, &["show", &object], &[])?;
-        let text = output
-            .status
-            .success()
-            .then(|| String::from_utf8_lossy(&output.stdout).into_owned());
-        contents.insert(file.clone(), text);
-    }
-    for term in terms {
-        let mut files: Vec<String> = candidates
-            .iter()
-            .filter(
-                |file| match contents.get(*file).and_then(Option::as_deref) {
-                    Some(text) => text.contains(&term.name),
-                    None => true,
-                },
-            )
-            .filter(|file| term.files.is_empty() || term.files.contains(*file))
-            .cloned()
-            .collect();
+    for (term, mut files) in terms.iter().zip(found) {
+        if !term.files.is_empty() {
+            files.retain(|file| term.files.contains(file));
+        }
         if term.kind != Kind::Flag {
             if files.len() > MAX_CANDIDATE_FILES {
                 hints.common.push(term.name.clone());
                 continue;
             }
-            files.retain(|file| match contents.get(file).and_then(Option::as_deref) {
-                Some(text) => holds(file, text, term),
-                None => true,
-            });
+            let mut held = Vec::new();
+            for file in files {
+                let text = if let Some(cached) = contents.get(&file) {
+                    cached.clone()
+                } else {
+                    let text = read(&file)?;
+                    contents.insert(file.clone(), text.clone());
+                    text
+                };
+                match text {
+                    Some(text) if holds(&file, &text, term) => held.push(file),
+                    Some(_) => {}
+                    // A file that cannot be read counts as holding the name.
+                    None => held.push(file),
+                }
+            }
+            files = held;
         }
         if files.len() > MAX_TERM_FILES {
             hints.common.push(term.name.clone());
@@ -359,6 +363,16 @@ pub(crate) fn search(
         }
     }
     Ok(hints)
+}
+
+/// The text of the committed test file `path` at `HEAD`.
+fn head_text(top: &Path, path: &str) -> Result<Option<String>, Refusal> {
+    let object = format!("HEAD:{path}");
+    let output = crate::git::git_input(top, &["show", &object], &[])?;
+    Ok(output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned()))
 }
 
 /// Whether the text of the test file `path` holds `term`:
@@ -420,22 +434,26 @@ fn import_line(code_line: &str) -> bool {
         || (line.starts_with('}') && words(line, "from").next().is_some())
 }
 
-/// The test files committed at `HEAD` that hold any of `names`, in one grep.
+/// The test files committed at `HEAD` that hold each of `names`, from one grep that
+/// prints matching lines. One list per name, in the order of `names`.
 fn files_with(
     top: &Path,
     names: &[&str],
     is_test: &dyn Fn(&str) -> bool,
-) -> Result<Vec<String>, Refusal> {
+) -> Result<Vec<Vec<String>>, Refusal> {
+    let mut found: Vec<std::collections::BTreeSet<String>> =
+        vec![std::collections::BTreeSet::new(); names.len()];
     let mut args: Vec<&str> = vec![
         "-c",
         "core.quotePath=false",
         "grep",
         "-z",
-        "-l",
         "-I",
         "-F",
         "--no-color",
         "--no-textconv",
+        "--no-line-number",
+        "--no-column",
     ];
     for name in names {
         args.push("-e");
@@ -445,15 +463,44 @@ fn files_with(
     let output = crate::git::git_input(top, &args, &[])?;
     // Exit 1 means no match; any other failure, such as no commit yet, finds nothing.
     if !output.status.success() {
-        return Ok(Vec::new());
+        return Ok(vec![Vec::new(); names.len()]);
     }
-    Ok(output
-        .stdout
-        .split(|byte| *byte == 0)
-        .filter_map(|entry| std::str::from_utf8(entry).ok())
-        .filter_map(|entry| entry.strip_prefix("HEAD:"))
-        .filter(|path| !path.is_empty() && is_test(path))
-        .map(str::to_string)
+    let mut bytes: &[u8] = &output.stdout;
+    while let Some(nul) = bytes.iter().position(|b| *b == 0) {
+        let path_bytes = &bytes[..nul];
+        bytes = &bytes[nul + 1..];
+        let newline = bytes.iter().position(|b| *b == b'\n');
+        let line_bytes = match newline {
+            Some(end) => {
+                let line = &bytes[..end];
+                bytes = &bytes[end + 1..];
+                line
+            }
+            None => {
+                let line = bytes;
+                bytes = &[];
+                line
+            }
+        };
+        let Some(path) = std::str::from_utf8(path_bytes)
+            .ok()
+            .and_then(|entry| entry.strip_prefix("HEAD:"))
+        else {
+            continue;
+        };
+        if path.is_empty() || !is_test(path) {
+            continue;
+        }
+        let line = String::from_utf8_lossy(line_bytes);
+        for (index, name) in names.iter().enumerate() {
+            if line.contains(name) {
+                found[index].insert(path.to_string());
+            }
+        }
+    }
+    Ok(found
+        .into_iter()
+        .map(|set| set.into_iter().collect())
         .collect())
 }
 
@@ -800,5 +847,186 @@ mod tests {
         assert!(is_check_line("Check 12: `x`"));
         assert!(is_check_line("- Check 1: `scripts/verify_rows.sh`"));
         assert!(!is_check_line("Check the `legacy_rows` flag: it goes"));
+    }
+
+    /// A name that more than `MAX_CANDIDATE_FILES` test files hold is common and costs no
+    /// read. Other names keep the same hints as before, and one grep finds every name.
+    #[test]
+    fn common_names_are_not_read_and_other_hints_stay_the_same() {
+        let top = crate::testutil::temp_repo("affected-common");
+        let tests = top.join("tests");
+        std::fs::create_dir_all(&tests).unwrap();
+        for n in 0..=100 {
+            std::fs::write(
+                tests.join(format!("common_{n}.rs")),
+                "fn shared_name() {}\n",
+            )
+            .unwrap();
+        }
+        std::fs::write(tests.join("rare.rs"), "fn rare_name() {}\n").unwrap();
+        std::fs::write(
+            tests.join("both.rs"),
+            "fn shared_name() {}\nfn rare_name() {}\n",
+        )
+        .unwrap();
+        std::fs::write(tests.join("flag.rs"), "run(&[\"--legacy-rows\"]);\n").unwrap();
+        std::fs::write(tests.join("overlap.rs"), "let x = write_all_rows();\n").unwrap();
+        std::fs::write(tests.join("crlf.rs"), "fn rare_crlf() {}\r\n").unwrap();
+        std::fs::write(tests.join("latin1.rs"), b"fn rare_latin() {}\n// \xe9\n").unwrap();
+        std::fs::write(tests.join("bound.rs"), "fn bound_name() {}\n").unwrap();
+        std::fs::create_dir_all(top.join(".adlc/changes/x")).unwrap();
+        std::fs::write(
+            top.join(".adlc/changes/x/hidden.rs"),
+            "fn rare_hidden() {}\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(top.join("src")).unwrap();
+        std::fs::write(top.join("src/lib.rs"), "fn rare_outside() {}\n").unwrap();
+        crate::testutil::git(&top, &["add", "-A"]).unwrap();
+        crate::testutil::git(&top, &["commit", "-q", "-m", "tests"]).unwrap();
+        let terms = vec![
+            Term {
+                name: "shared_name".into(),
+                kind: Kind::Symbol,
+                files: vec![],
+            },
+            Term {
+                name: "rare_name".into(),
+                kind: Kind::Symbol,
+                files: vec![],
+            },
+            Term {
+                name: "--legacy-rows".into(),
+                kind: Kind::Flag,
+                files: vec![],
+            },
+            Term {
+                name: "write_all".into(),
+                kind: Kind::Symbol,
+                files: vec![],
+            },
+            Term {
+                name: "all_rows".into(),
+                kind: Kind::Symbol,
+                files: vec![],
+            },
+            Term {
+                name: "rare_crlf".into(),
+                kind: Kind::Symbol,
+                files: vec![],
+            },
+            Term {
+                name: "rare_latin".into(),
+                kind: Kind::Symbol,
+                files: vec![],
+            },
+            Term {
+                name: "bound_name".into(),
+                kind: Kind::Symbol,
+                files: vec!["tests/bound.rs".into()],
+            },
+            Term {
+                name: "rare_hidden".into(),
+                kind: Kind::Symbol,
+                files: vec![],
+            },
+            Term {
+                name: "rare_outside".into(),
+                kind: Kind::Symbol,
+                files: vec![],
+            },
+        ];
+        let mut reads = Vec::new();
+        let hints = search_with(&top, &terms, &rust_test, &mut |path| {
+            reads.push(path.to_string());
+            head_text(&top, path)
+        })
+        .unwrap();
+        assert!(hints.common.contains(&"shared_name".to_string()));
+        assert!(
+            !hints
+                .files
+                .keys()
+                .any(|path| path.starts_with("tests/common_"))
+        );
+        assert!(!reads.iter().any(|path| path.starts_with("tests/common_")));
+        assert!(
+            hints
+                .files
+                .get("tests/rare.rs")
+                .unwrap()
+                .contains(&"rare_name".to_string())
+        );
+        assert!(
+            hints
+                .files
+                .get("tests/overlap.rs")
+                .unwrap()
+                .contains(&"write_all".to_string())
+        );
+        assert!(
+            hints
+                .files
+                .get("tests/overlap.rs")
+                .unwrap()
+                .contains(&"all_rows".to_string())
+        );
+        assert!(
+            hints
+                .files
+                .get("tests/crlf.rs")
+                .unwrap()
+                .contains(&"rare_crlf".to_string())
+        );
+        assert!(
+            hints
+                .files
+                .get("tests/latin1.rs")
+                .unwrap()
+                .contains(&"rare_latin".to_string())
+        );
+        assert!(
+            hints
+                .files
+                .get("tests/bound.rs")
+                .unwrap()
+                .contains(&"bound_name".to_string())
+        );
+        assert!(
+            !hints
+                .files
+                .keys()
+                .any(|path| path.contains("hidden") || path.contains("outside"))
+        );
+        // A flag costs no read, and a name found in a file is read once even when two terms
+        // share the file.
+        assert!(!reads.iter().any(|path| path == "tests/flag.rs"));
+        assert_eq!(
+            reads.iter().filter(|path| *path == "tests/both.rs").count(),
+            1
+        );
+        // An unreadable file counts only for the names the grep found in it.
+        let hints = search_with(&top, &terms, &rust_test, &mut |path| {
+            if path == "tests/overlap.rs" {
+                Ok(None)
+            } else {
+                head_text(&top, path)
+            }
+        })
+        .unwrap();
+        assert!(
+            hints
+                .files
+                .get("tests/overlap.rs")
+                .unwrap()
+                .contains(&"write_all".to_string())
+        );
+        assert!(
+            hints
+                .files
+                .get("tests/overlap.rs")
+                .unwrap()
+                .contains(&"all_rows".to_string())
+        );
     }
 }
