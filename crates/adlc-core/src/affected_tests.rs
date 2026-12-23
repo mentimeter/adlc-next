@@ -312,23 +312,43 @@ pub(crate) fn search(
     is_test: &dyn Fn(&str) -> bool,
 ) -> Result<Hints, Refusal> {
     let mut hints = Hints::default();
+    let mut names: Vec<&str> = terms.iter().map(|t| t.name.as_str()).collect();
+    names.sort_unstable();
+    names.dedup();
+    let candidates = files_with(top, &names, is_test)?;
+    // Read each candidate once for every term.
+    let mut contents: std::collections::HashMap<String, Option<String>> =
+        std::collections::HashMap::new();
+    for file in &candidates {
+        let object = format!("HEAD:{file}");
+        let output = crate::git::git_input(top, &["show", &object], &[])?;
+        let text = output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).into_owned());
+        contents.insert(file.clone(), text);
+    }
     for term in terms {
-        let mut files = files_with(top, &term.name, is_test)?;
-        if !term.files.is_empty() {
-            files.retain(|file| term.files.contains(file));
-        }
+        let mut files: Vec<String> = candidates
+            .iter()
+            .filter(
+                |file| match contents.get(*file).and_then(Option::as_deref) {
+                    Some(text) => text.contains(&term.name),
+                    None => true,
+                },
+            )
+            .filter(|file| term.files.is_empty() || term.files.contains(*file))
+            .cloned()
+            .collect();
         if term.kind != Kind::Flag {
             if files.len() > MAX_CANDIDATE_FILES {
                 hints.common.push(term.name.clone());
                 continue;
             }
-            let mut held = Vec::new();
-            for file in files {
-                if file_holds(top, &file, term)? {
-                    held.push(file);
-                }
-            }
-            files = held;
+            files.retain(|file| match contents.get(file).and_then(Option::as_deref) {
+                Some(text) => holds(file, text, term),
+                None => true,
+            });
         }
         if files.len() > MAX_TERM_FILES {
             hints.common.push(term.name.clone());
@@ -411,35 +431,13 @@ fn import_line(code_line: &str) -> bool {
         || (line.starts_with('}') && words(line, "from").next().is_some())
 }
 
-/// The test files committed at `HEAD` that hold `term`. The result is cached for the
-/// process per repository and `HEAD` commit, so a probe right after a check runs one grep
-/// per term instead of two.
+/// The test files committed at `HEAD` that hold any of `names`, in one grep.
 fn files_with(
     top: &Path,
-    term: &str,
+    names: &[&str],
     is_test: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<String>, Refusal> {
-    use std::sync::{LazyLock, Mutex};
-    type Cache = std::collections::HashMap<String, (String, Vec<String>)>;
-    static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(|| Mutex::new(Cache::new()));
-    let head = crate::git::git_input(top, &["rev-parse", "--verify", "HEAD"], &[])
-        .ok()
-        .filter(|out| out.status.success())
-        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
-        .unwrap_or_default();
-    let key = format!("{}::{term}", top.display());
-    if !head.is_empty()
-        && let Ok(cache) = CACHE.lock()
-        && let Some((cached_head, files)) = cache.get(&key)
-        && *cached_head == head
-    {
-        return Ok(files
-            .iter()
-            .filter(|path| is_test(path))
-            .cloned()
-            .collect::<Vec<_>>());
-    }
-    let args = [
+    let mut args: Vec<&str> = vec![
         "-c",
         "core.quotePath=false",
         "grep",
@@ -449,32 +447,25 @@ fn files_with(
         "-F",
         "--no-color",
         "--no-textconv",
-        "-e",
-        term,
-        "HEAD",
-        "--",
-        ".",
-        ":(exclude).adlc",
     ];
+    for name in names {
+        args.push("-e");
+        args.push(name);
+    }
+    args.extend(["HEAD", "--", ".", ":(exclude).adlc"]);
     let output = crate::git::git_input(top, &args, &[])?;
     // Exit 1 means no match; any other failure, such as no commit yet, finds nothing.
     if !output.status.success() {
         return Ok(Vec::new());
     }
-    let files: Vec<String> = output
+    Ok(output
         .stdout
         .split(|byte| *byte == 0)
         .filter_map(|entry| std::str::from_utf8(entry).ok())
         .filter_map(|entry| entry.strip_prefix("HEAD:"))
-        .filter(|path| !path.is_empty())
+        .filter(|path| !path.is_empty() && is_test(path))
         .map(str::to_string)
-        .collect();
-    if !head.is_empty()
-        && let Ok(mut cache) = CACHE.lock()
-    {
-        cache.insert(key, (head, files.clone()));
-    }
-    Ok(files.into_iter().filter(|path| is_test(path)).collect())
+        .collect())
 }
 
 /// Refuse a plan that neither lists nor keeps each test file that the search finds.
