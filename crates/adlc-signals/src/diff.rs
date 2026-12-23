@@ -12,7 +12,13 @@ pub use snapshot::{DiffSnapshot, PlainSnapshot, read_diff_snapshot};
 
 /// Reads two committed trees only. No index, worktree, filters or submodule programs.
 pub fn diff_between(top: &Path, base: &str, head: &str) -> io::Result<Diff> {
-    diff_between_matching(top, base, head, |_| true)
+    diff_between_with(top, base, head, |_| true, false)
+}
+
+/// Like [`diff_between`], but folds renames with `-M`. The gate uses it so a pure move
+/// counts as a rename and reaches the shared move rule.
+pub fn diff_between_renames(top: &Path, base: &str, head: &str) -> io::Result<Diff> {
+    diff_between_with(top, base, head, |_| true, true)
 }
 
 /// One git read of committed objects for [`diff_between_matching`].
@@ -50,6 +56,16 @@ pub fn diff_between_matching(
     head: &str,
     include: impl Fn(&str) -> bool,
 ) -> io::Result<Diff> {
+    diff_between_with(top, base, head, include, false)
+}
+
+fn diff_between_with(
+    top: &Path,
+    base: &str,
+    head: &str,
+    include: impl Fn(&str) -> bool,
+    renames: bool,
+) -> io::Result<Diff> {
     let top = absolute_top(top)?;
     let top = top.as_path();
     // Each read names objects by full id once `base` and `head` are full ids,
@@ -71,11 +87,15 @@ pub fn diff_between_matching(
         &format!("{head}^{{commit}}"),
     ])?)
     .map_err(io::Error::other)?;
-    let raw = read(&[
+    let args = [
         "diff",
         "--no-ext-diff",
         "--no-textconv",
-        "--no-renames",
+        if renames {
+            "--find-renames"
+        } else {
+            "--no-renames"
+        },
         "--ignore-submodules=none",
         "--raw",
         "--no-abbrev",
@@ -83,7 +103,8 @@ pub fn diff_between_matching(
         base.trim(),
         head.trim(),
         "--",
-    ])?;
+    ];
+    let raw = read(&args)?;
     let mut fields = raw.split(|b| *b == 0).filter(|b| !b.is_empty());
     let mut files = vec![];
     while let Some(header) = fields.next() {
@@ -94,23 +115,40 @@ pub fn diff_between_matching(
                 "Invalid raw diff; repair the clone and retry.",
             ));
         }
-        let path = String::from_utf8(
+        let first = String::from_utf8(
             fields
                 .next()
                 .ok_or_else(|| io::Error::other("Missing diff path; retry."))?
                 .to_vec(),
         )
         .map_err(io::Error::other)?;
-        if !include(&path) {
+        let (path, from) = if parts[4].starts_with('R') {
+            (
+                String::from_utf8(
+                    fields
+                        .next()
+                        .ok_or_else(|| io::Error::other("Missing rename path; retry."))?
+                        .to_vec(),
+                )
+                .map_err(io::Error::other)?,
+                Some(first),
+            )
+        } else {
+            (first, None)
+        };
+        if !include(&path) && from.as_deref().is_none_or(|from| !include(from)) {
             continue;
         }
         let before = parts[0].trim_start_matches(':');
         let after = parts[1];
-        let status = match parts[4] {
-            "A" => Status::Added,
-            "D" => Status::Deleted,
-            _ if before != after && parts[2] == parts[3] => Status::ModeOnly,
-            _ => Status::Modified,
+        let status = match from {
+            Some(from) => Status::Renamed { from },
+            None => match parts[4] {
+                "A" => Status::Added,
+                "D" => Status::Deleted,
+                _ if before != after && parts[2] == parts[3] => Status::ModeOnly,
+                _ => Status::Modified,
+            },
         };
         let submodule = before == "160000" || after == "160000";
         let blob = |mode: &str, oid: &str| -> io::Result<Option<Vec<u8>>> {
@@ -122,20 +160,22 @@ pub fn diff_between_matching(
                 Ok(Some(read(&["cat-file", "blob", oid])?))
             }
         };
-        let old = blob(before, parts[2])?;
-        let new = blob(after, parts[3])?;
+        let old_bytes = blob(before, parts[2])?;
+        let new_bytes = blob(after, parts[3])?;
+        let same_bytes = old_bytes.is_some() && old_bytes == new_bytes;
         let binary = submodule
-            || old
+            || old_bytes
                 .iter()
-                .chain(new.iter())
+                .chain(new_bytes.iter())
                 .any(|b| b.contains(&0) || std::str::from_utf8(b).is_err());
         let mode_changed = match status {
             Status::Added => after == "100755" || after == "120000",
             Status::Deleted => before == "100755" || before == "120000",
             _ => before != after,
         };
-        let old = old.and_then(|b| side_text(&path, b, before == "120000"));
-        let new = new.and_then(|b| side_text(&path, b, after == "120000"));
+        let old_path = status.renamed_from().unwrap_or(&path);
+        let old = old_bytes.and_then(|b| side_text(old_path, b, before == "120000"));
+        let new = new_bytes.and_then(|b| side_text(&path, b, after == "120000"));
         files.push(FileChange {
             path,
             status,
@@ -147,6 +187,7 @@ pub fn diff_between_matching(
             old_link: before == "120000",
             new_link: after == "120000",
             generated: false,
+            same_bytes,
         });
     }
     Ok(Diff {
@@ -362,6 +403,7 @@ pub fn generated_paths(
                 old_link: false,
                 new_link: false,
                 generated: false,
+                same_bytes: false,
             })
             .collect(),
     };
@@ -1238,6 +1280,7 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
                 old_link: false,
                 new_link,
                 generated: false,
+                same_bytes: false,
             });
             continue;
         }
@@ -1282,6 +1325,7 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
         if status == Status::Modified && old_mode != new_mode && old_bytes == new_bytes {
             status = Status::ModeOnly;
         }
+        let same_bytes = old_bytes.is_some() && old_bytes == new_bytes;
         let binary = old_bytes
             .iter()
             .chain(new_bytes.iter())
@@ -1306,6 +1350,7 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
             old_link: old_mode == "120000",
             new_link,
             generated: false,
+            same_bytes,
         });
     }
     let mut untracked = git(&["ls-files", "--others", "-z"])?;
@@ -1354,6 +1399,7 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
                 old_link: false,
                 new_link: false,
                 generated: false,
+                same_bytes: false,
             });
             continue;
         }
@@ -1373,6 +1419,7 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
             old_link: false,
             new_link,
             generated: false,
+            same_bytes: false,
         });
     }
     Ok(Diff {

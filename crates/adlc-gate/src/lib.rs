@@ -116,7 +116,7 @@ fn verify_scoped(
     let checked = (|| {
         let merge = git::merge_base(&view.path, &view.base, &view.head)?;
         let mut diff =
-            adlc_signals::diff_between(&view.path, &merge, &view.head).map_err(|_| {
+            adlc_signals::diff_between_renames(&view.path, &merge, &view.head).map_err(|_| {
                 git::error(
                     "Cannot read the committed diff; fetch base and head objects.",
                     git::HISTORY_NEXT,

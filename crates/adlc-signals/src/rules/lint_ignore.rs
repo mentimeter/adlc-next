@@ -140,6 +140,7 @@ mod tests {
             old_link: false,
             new_link: false,
             generated: false,
+            same_bytes: false,
         };
         let test = || file("src/fee.test.ts", Status::Added, None, Some(line));
         let production = || file("src/fee.ts", Status::Modified, Some("run();\n"), Some(line));

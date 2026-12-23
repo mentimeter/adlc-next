@@ -29,6 +29,7 @@ fn file_change(file: &Value) -> FileChange {
         old_link: false,
         new_link: false,
         generated: file["generated"].as_bool().unwrap_or(false),
+        same_bytes: false,
     }
 }
 

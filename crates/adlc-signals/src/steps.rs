@@ -404,20 +404,31 @@ pub fn bounded_scope(
     {
         return false;
     }
-    let file_name = |path: &str| path.rsplit('/').next().unwrap_or(path).to_owned();
+    let at_base: Vec<bool> = paths.iter().map(|path| exists_at_base(path)).collect();
+    fn file_name(path: &str) -> &str {
+        path.rsplit('/').next().unwrap_or(path)
+    }
     let mut moves: Vec<(&String, &String)> = Vec::new();
-    for path in paths {
-        if exists_at_base(path) {
+    for (index, path) in paths.iter().enumerate() {
+        if at_base[index] {
             continue;
         }
         let name = file_name(path);
-        if let Some(from) = paths.iter().find(|other| {
-            *other != path
-                && exists_at_base(other)
-                && file_name(other) == name
-                && !moves.iter().any(|(_, used)| used == other)
-        }) {
-            moves.push((path, from));
+        if let Some(other) = paths
+            .iter()
+            .zip(&at_base)
+            .enumerate()
+            .filter(|(other_index, _)| *other_index != index)
+            .find_map(|(_, (other, &exists))| {
+                (exists
+                    && file_name(other) == name
+                    && crate::production_path(other, rules, is_test)
+                        == crate::production_path(path, rules, is_test)
+                    && !moves.iter().any(|(_, used)| *used == other))
+                .then_some(other)
+            })
+        {
+            moves.push((path, other));
         }
     }
     let change = |path: &String| {
@@ -438,6 +449,7 @@ pub fn bounded_scope(
             old_link: false,
             new_link: false,
             generated: false,
+            same_bytes: moved.is_some(),
         }
     };
     let mut diff = crate::Diff {
@@ -453,7 +465,7 @@ pub fn bounded_scope(
     one_module(&counts, &diff, rules, is_test)
 }
 
-/// One counted module, or none when the diff holds a pure move (see [`crate::pure_move`]).
+/// One counted module, or none when the diff holds a pure move (contract §5, "Run levels").
 fn one_module(
     counts: &crate::WideCounts,
     diff: &crate::Diff,

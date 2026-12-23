@@ -227,7 +227,10 @@ fn bounded_scope(top: &Path, base: Option<&str>, paths: &[String], rules: &RepoR
                 }
                 && top.join(path).parent().is_some_and(Path::is_dir)
         },
-        |path| crate::git::git_read(top, &["cat-file", "-e", &format!("{base}:{path}")]).is_ok(),
+        |path| {
+            crate::git::git_read(top, &["ls-tree", "-z", base, "--", path])
+                .is_ok_and(|tree| tree.starts_with("100644 ") || tree.starts_with("100755 "))
+        },
     )
 }
 
@@ -2905,11 +2908,14 @@ fn reopens_approval(
     st: &RunState,
     table: &StepTable,
     run: &RunSignals,
-    derived: &[String],
+    derived: &adlc_signals::steps::RunSteps,
 ) -> Result<bool, Refusal> {
     let steps = &run.derived.steps;
+    let covered_sections = crate::planning::covered_plan(&repo.top, &st.run)
+        .ok()
+        .is_some_and(|plan| plan.changed_tests.is_some() || plan.outside_states.is_some());
     if table.index_of("plan-approval").is_none()
-        || !derived.iter().any(|id| id == "plan-approval")
+        || (!derived.steps.iter().any(|id| id == "plan-approval") && !covered_sections)
         || !steps
             .iter()
             .take(st.open + 1)
@@ -2920,6 +2926,16 @@ fn reopens_approval(
             .any(|id| id == "plan-approval")
     {
         return Ok(false);
+    }
+    // A full or deep size needs a person's approval of the plan, also when the run reached
+    // that size after a light plan was approved by policy (contract §5, "Run levels").
+    let needs_person = adlc_signals::steps::size_requirements(&derived.size)
+        .is_none_or(|requirements| requirements.steps.contains(&"plan-approval"));
+    if needs_person {
+        let digest = crate::planning::covered_plan(&repo.top, &st.run)?.hash();
+        if !crate::planning::person_approval_covers(&repo.top, &st.run, &digest)? {
+            return Ok(true);
+        }
     }
     // A policy decision that a capped or floor path, changed since, no longer covers
     // reopens the approval, so a person sees it before the end gate does.
@@ -4236,7 +4252,9 @@ pub(crate) fn after_with_eval(
         &adlc_signals::retract::fresh_hints(&ticket["signals"], &run.signals, &run.retracted),
         &run.signals,
     );
-    plan_added.extend(adlc_signals::plan_rules(&question_ids, &[]));
+    if matches!(step, "plan" | "questions") {
+        plan_added.extend(adlc_signals::plan_rules(&question_ids, &[]));
+    }
     // Late diff signals that arrive when `plan-approval` is the closing step live in
     // `signals.json` and later statements, never in `ticket.json` (contract §5, "Signals after
     // approval"): rewriting `ticket.json` from them can flip `tests.required` and invalidate the
@@ -4314,10 +4332,14 @@ pub(crate) fn after_with_eval(
         || covered
             .as_ref()
             .is_some_and(|plan| plan.changed_tests.is_some() || plan.outside_states.is_some());
+    let decisions_ok = ticket["decisions"]
+        .as_array()
+        .is_some_and(|decisions| decisions.is_empty() || owner_decision);
     let plan_ungated = mode.is_none()
         && covered.is_some()
         && !retracted_now(&run)
         && !run.signals.practices().any(|practice| practice.plan)
+        && decisions_ok
         && run.derived.steps.iter().all(|id| match id.as_str() {
             "questions" => owner_decision,
             "plan-approval" => plan_asks,
@@ -4487,7 +4509,7 @@ pub(crate) fn after_with_eval(
     if !matches!(step, "plan" | "questions" | "plan-approval") {
         log_added_after_approval(repo, st, &dir, &run, &earlier);
     }
-    if reopens_approval(repo, st, table, &run, &derived.steps)? {
+    if reopens_approval(repo, st, table, &run, &derived)? {
         log_reopened_approval(&dir);
         run.derived
             .steps
@@ -5028,6 +5050,7 @@ mod existing_test_change_tests {
                 old_link: false,
                 new_link: false,
                 generated: false,
+                same_bytes: false,
             }],
         }
     }

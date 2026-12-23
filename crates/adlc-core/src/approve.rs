@@ -1969,8 +1969,7 @@ pub(crate) fn github_approvable(
     let Some((covered, _, signals)) = approvable_plan(repo, st, table)? else {
         return Ok(None);
     };
-    // The plan's sections add gates for a light run only; they never stand in the way of the
-    // retroactive approval.
+    // The retroactive approval compares the signal gates only, not the plan's section gates.
     let gates = approval_gates_of(&signals, false, false);
     Ok(
         (gates.as_deref() == Some(&[adlc_signals::gates::RETROACTIVE.to_string()][..])

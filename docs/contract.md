@@ -2259,7 +2259,8 @@ The core and the gate read the same table, [`level_effect`](../crates/adlc-signa
 A behavior change can be `light` when it has no signal with a level effect. At
 `plan`, each scope entry must name a concrete file, and the counted scope must cover one module, or none when every
 counted file is a move. The diff confirms the
-limit when it has at most 50 counted lines in at most one module and no `wide-change`. A repository can set the line limit
+limit when it has at most 50 counted lines in one module, or in no module when the diff is a pure move, and no
+`wide-change`. A repository can set the line limit
 within a fixed bound ("Level limits" below). The gate checks the scope against the
 committed trees and the diff again. A plan that names a CODEOWNERS edit still needs approval before build. The
 new-path exception applies to a CODEOWNERS change first found in the diff.
@@ -2912,7 +2913,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 |---|---|---|---|
 | `minimal` | Makes the change and commits it | The signals of the diff; new ones add steps; done requires a clean tree | No signal, or only signals that add no step other than `advisory-check`, and `review` for `existing-test-change` |
 | `plan` | Writes and commits the ticket and the spec | Rule checks: fields present, each done-when line has a check, checks can run and none repeats the test command or only lists a file that the run writes; no changed path in an evidence folder; run folder clean after core updates | Any signal |
-| `questions` | Relays the core's questions, each option's effect, the recommended answer and reason; submits the answers; commits plan files | Each planner question has exactly one recommended answer and a one-line reason; every answer is linked to a spec change or marked no change; run folder clean after core updates | `unclear-request`, `owner-decision`, or the planner needs a decision |
+| `questions` | Relays the core's questions, each option's effect, the recommended answer and reason; submits the answers; commits plan files | Each planner question has exactly one recommended answer and a one-line reason; every answer is linked to a spec change or marked no change; run folder clean after core updates | `owner-decision` |
 | `plan-approval` | Shows the approval request; relays the owner's approval or requested changes; commits any changed plan files | A person's `plan-approval` statement, from the terminal or chat, whose digest matches the covered text; run folder clean after core updates | `full` and `deep` levels, and approval signals; technical ones go to an engineer when the owner is not one |
 | `premortem` | Calls `done`; dispatches the premortem subagent when the core names one and commits its answer | A typed answer of at most 3 items, each an ambiguity or a failure cause; the core keeps the items for the builder | `behavior-change` except a light change, `sensitive-code`, `wide-change-deep` |
 | `design-loop` | Builds, shows a preview, takes tweaks, repeats | The owner says it looks right | Not built yet. `ui-change` |
@@ -3207,7 +3208,7 @@ The rules approve the plan only when all of these hold:
 
 - The run has at least one signal that adds `plan-approval`, or its covered plan has a `## Changed tests` or an
   `## Outside states` section.
-- The run level is `light` or `quick`. A `full` or `deep` run needs a person's approval, and a rules approval never
+- The run level is `light`. A `full` or `deep` run needs a person's approval, and a rules approval never
   stands for it (§5, "Run levels").
 - For each such signal, the human gate `planApproval.<signal>` has the value `policy` in the run's effective table,
   or the value `grant` with a valid grant that names it (§12, "Run grants"). `gate-policy-change` maps to
@@ -3614,7 +3615,8 @@ that holds the reason.
 
 #### `test-first`: outside states
 
-Before `test-first` can pass, each state in `## Outside states` must do one of these:
+Before `test-first` can pass, and on a `light` run before `review` can open when the run has no `test-first`,
+each state in `## Outside states` must do one of these:
 
 - name a test file changed in the committed diff, which matches a pack's `testFiles` or `test.dataFiles` globs,
 - give a reason it cannot happen.
@@ -15338,7 +15340,7 @@ A reader that finds no file reads the copy in the record of the run folder, with
 |---|---|
 | `premortem-cover.json` | The `build` step of a feedback round checks the cover record there, as it checks a file |
 | `mutation.json` | The `mutation` step keeps the folded explanations. A new `mutation.json` adds to them, and its own explanation of a mutant comes first |
-| `questions.json` | Plan checks, the shown-question check, the `unclear-request` signal, the lost-path check of a move onto a newer base, the question ids of the start context and of a retroactive run, the agent's own questions and the plain-words hint |
+| `questions.json` | Plan checks, the shown-question check, the `owner-decision` signal, the lost-path check of a move onto a newer base, the question ids of the start context and of a retroactive run, the agent's own questions and the plain-words hint |
 
 The helpers are [`run_data::folds`, `folded_value` and `read_run_file`](../crates/adlc-evidence/src/run_data.rs).
 

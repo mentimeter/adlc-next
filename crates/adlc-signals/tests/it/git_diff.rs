@@ -2006,6 +2006,7 @@ fn generated_marks_come_from_the_base_only() {
                 old_link: false,
                 new_link: false,
                 generated: false,
+                same_bytes: false,
             }],
             ..Diff::default()
         };

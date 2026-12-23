@@ -27,8 +27,8 @@ pub use diff::read_diff;
 pub use diff::{DiffSnapshot, PlainSnapshot, read_diff_snapshot};
 pub use diff::{UNREADABLE_PREFIX_BYTES, mostly_unreadable};
 pub use diff::{
-    WorkingFileError, diff_between, diff_between_matching, generated_or_vendored, generated_paths,
-    manifests, mark_generated,
+    WorkingFileError, diff_between, diff_between_matching, diff_between_renames,
+    generated_or_vendored, generated_paths, manifests, mark_generated,
 };
 pub use rules::class_only::class_only;
 pub use rules::non_production::{non_production, test_support};
@@ -36,7 +36,7 @@ pub use rules::{Removed, RemovedName, code_file, definitions, removed, test_like
 pub use rules::{
     ScopeFacts, WideCounts, config_unavailable, dependency_only, diff_rules, done_when_list,
     ignored, in_scope_text, legacy_wide_change, manifest_dirs, paths_raising, plan_rules,
-    planner_signals, production_path, pure_move, request_paths, request_rules, request_scan_paths,
+    planner_signals, production_path, request_paths, request_rules, request_scan_paths,
     scope_files, scope_path_signals, scope_paths, spec_path_signals, spec_scan_paths, wide_change,
     wide_counts, wide_signals, without_judge,
 };
@@ -932,6 +932,8 @@ pub struct FileChange {
     pub new_link: bool,
     /// The run's base marks the path `linguist-generated`. A `.gitattributes` file never is.
     pub generated: bool,
+    /// The bytes on both sides of the change are exactly equal. A pure move needs this.
+    pub same_bytes: bool,
 }
 #[derive(Debug, Clone, Default)]
 pub struct Diff {

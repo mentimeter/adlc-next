@@ -262,8 +262,12 @@ pub fn pure_move(file: &FileChange, repo: &RepoRules, is_test: &dyn Fn(&str) -> 
     let Some(from) = file.status.renamed_from() else {
         return false;
     };
-    file.old.is_some()
-        && file.old == file.new
+    let same_bytes = if file.binary {
+        file.same_bytes
+    } else {
+        file.old.is_some() && file.old == file.new
+    };
+    same_bytes
         && !file.generated
         && !(file.mode_changed || file.symlink_changed || file.old_link || file.new_link)
         && production_path(from, repo, is_test)
@@ -423,6 +427,7 @@ mod tests {
             old_link: false,
             new_link: false,
             generated: false,
+            same_bytes: false,
         };
         assert_eq!(changed_lines(&file(&old, &new)), 8);
         // Moved and replaced lines count on both sides.
@@ -472,6 +477,7 @@ mod tests {
             old_link: false,
             new_link: false,
             generated: false,
+            same_bytes: false,
         };
         // A pure move counts nothing; an edit, a mode change or a path that is not production
         // code makes it count both sides.
@@ -525,6 +531,7 @@ mod tests {
             old_link: false,
             new_link: false,
             generated,
+            same_bytes: false,
         };
         let manifests = BTreeSet::new();
         let mut legacy_rules = RepoRules::default();

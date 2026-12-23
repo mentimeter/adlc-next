@@ -569,7 +569,7 @@ fn bounded_history(
             else {
                 return false;
             };
-            let Ok(mut diff) = adlc_signals::diff_between(top, base, commit) else {
+            let Ok(mut diff) = adlc_signals::diff_between_renames(top, base, commit) else {
                 return false;
             };
             adlc_signals::mark_generated(top, base, &mut diff);
@@ -622,7 +622,7 @@ fn ceiling_history(
             else {
                 return false;
             };
-            let Ok(diff) = adlc_signals::diff_between(top, base, commit) else {
+            let Ok(diff) = adlc_signals::diff_between_renames(top, base, commit) else {
                 return false;
             };
             let paths = diff.files.iter().flat_map(|file| {
@@ -672,7 +672,7 @@ fn historical_deep(
             .digest
             .git_commit
             .as_str();
-        let mut diff = adlc_signals::diff_between(top, base, commit).ok()?;
+        let mut diff = adlc_signals::diff_between_renames(top, base, commit).ok()?;
         adlc_signals::mark_generated(top, base, &mut diff);
         let manifests = adlc_signals::manifests(top, base, &diff);
         let outcome = adlc_signals::diff_rules(&diff, &policy.rules);
@@ -872,7 +872,7 @@ pub(crate) fn check(
     let wide_test = |path: &str| packs.iter().any(|p| p.is_test(path));
     let diff_bounded =
         adlc_signals::steps::bounded_diff(diff, &policy.rules, &wide_test, manifests.as_ref());
-    // adlc-lint-ignore run-data-reference -- the gate reads the committed plan at the head, as before this change
+    // adlc-lint-ignore run-data-reference -- the gate reads the committed plan at the head
     let covered = git::file(top, head, &format!(".adlc/changes/{folder}/spec.md"))
         .ok()
         .flatten()
@@ -880,6 +880,10 @@ pub(crate) fn check(
         .and_then(|text| adlc_ticket::spec::parse(&text).ok())
         .map(|spec| adlc_ticket::approval::covered_ticket(&spec, ticket));
     let plan_read = covered.is_some();
+    let practice_plan = git::file(top, head, &format!(".adlc/changes/{folder}/practices.json"))
+        .ok()
+        .flatten()
+        .is_some();
     let (changed_tests, outside_states) = covered.as_ref().map_or((false, false), |covered| {
         (
             covered.changed_tests.is_some(),
@@ -898,6 +902,7 @@ pub(crate) fn check(
         _ => false,
     };
     let light_plan = plan_read
+        && !practice_plan
         && !statements
             .iter()
             .any(|s| light_forbids(s.predicate.step.as_str()))
@@ -955,13 +960,16 @@ pub(crate) fn check(
         signals.clone()
     };
     let bounded = bounded || ceiling.is_some();
-    let required = required_steps_for_size(
+    let mut required = required_steps_for_size(
         &level_signals,
         ticket,
         existing,
         bounded,
         recorded_size.as_deref(),
     )?;
+    if (changed_tests || outside_states) && !required.iter().any(|step| step == "plan-approval") {
+        required.push("plan-approval".into());
+    }
     let verification = match (&policy.signing.signer, &policy.signing.domain) {
         _ if eval => Verify::Unsigned,
         (Signer::Git, Some(domain)) => Verify::Host(host, domain),
