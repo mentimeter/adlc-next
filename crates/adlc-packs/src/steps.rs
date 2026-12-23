@@ -3838,6 +3838,18 @@ fn failed_tests_first(ctx: &Ctx, reruns: &mut Reruns) -> Result<Option<PackError
         );
         crate::trace::cause("test-failed");
         let mut next = FAILED_FIRST_NEXT.to_owned();
+        if matches!(ran.exit, Exit::Code(_))
+            && let Some((targets, rerun)) = crate::test_targets::cargo_failed_rerun(
+                &named.command,
+                ran.stderr.as_deref(),
+                &output,
+            )
+        {
+            next.push_str(&format!(
+                " To reproduce the failure quickly, rerun only the failed test targets {} with `{rerun}`.",
+                backticked(&targets)
+            ));
+        }
         if !failed.tests.is_empty() && failed.tests.iter().any(|name| before.contains(name)) {
             next.push_str(crate::failed_tests::BASE_FAILURE_NEXT);
         }
