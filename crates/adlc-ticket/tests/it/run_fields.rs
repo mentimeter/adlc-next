@@ -349,7 +349,7 @@ fn a_recorded_answer_asks_for_no_ticket_write_at_a_reopened_approval() {
 
 #[test]
 fn an_answer_can_link_to_a_new_changed_tests_section() {
-    use adlc_ticket::plan::{CheckError, Stage, check_decisions, check_plan, check_step};
+    use adlc_ticket::plan::{Stage, check_decisions, check_plan, check_step};
     let (_dir, original) = ticket();
     let top = original.parent().unwrap();
     let run = "T-00000000000000000000000000";
