@@ -2490,6 +2490,29 @@ fn checked_done_reads_once_and_runs_the_check_without_live_batches() {
     // still requested exactly once across the whole request, not once per batch.
     fixture::assert_batch_trace_phases(&trace, &expected, 3);
     let events = trace_events(&trace);
+    // The core's own git starts of this `done`, without the children of git itself. The
+    // config scan and the remote list outlive the check boundary while no config file changes
+    // (contract §9.2, "Config reads within a request").
+    let own = events
+        .iter()
+        .filter(|event| event["event"] == "start")
+        .filter(|event| !event["sid"].as_str().unwrap_or_default().contains('/'))
+        .count();
+    assert!(own <= 49, "build: one done starts git {own} times");
+    assert_eq!(
+        starts(&events, |args| args.iter().any(|arg| arg
+            .as_str()
+            .is_some_and(|arg| arg.starts_with("^(filter")))),
+        1,
+        "build: the filter and hook scan outlives the check boundary"
+    );
+    assert_eq!(
+        starts(&events, |args| args
+            .last()
+            .is_some_and(|arg| arg == "remote")),
+        1,
+        "build: the remote list outlives the check boundary"
+    );
     assert_eq!(
         starts(&events, |args| args
             .iter()

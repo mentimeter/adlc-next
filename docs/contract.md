@@ -18526,6 +18526,20 @@ The readers apply these rules:
 - The list of remote names (`git remote`) follows the same rule. In one read phase, each repository gets at most one
   list, which every check for a remote named `origin` reuses. The helper is `reuse_remotes` in
   [`memo.rs`](../crates/adlc-evidence/src/memo.rs).
+
+**Config reads within a request.** The scan and the remote list can outlive a check boundary
+([`config_stamp`](../crates/adlc-evidence/src/memo.rs)):
+
+- When the core reads one, it notes each config file that git reads for the repository: the shared `config`,
+  `config.worktree`, the global files and the system file. It keeps the size, the change time and the file id of each
+  file, or that the file is missing.
+- After a check boundary, the core uses the kept answer only when each file has the same note. Otherwise it reads
+  again.
+- A config file that includes another file (`[include]` or `[includeIf]`), or a `GIT_CONFIG` setting, keeps the old
+  rule: the answer ends with its read phase. So does a file that the core cannot read, and Windows.
+- `config_snapshots_last_until_the_next_check_boundary` in [`memo.rs`](../crates/adlc-evidence/src/memo.rs) and
+  `checked_done_reads_once_and_runs_the_check_without_live_batches` in
+  [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs) pin it.
 - The scan uses trusted git and runs no clone program.
 - Working-tree readers also disable config-defined hooks (`hook.<name>`), hook files and `core.fsmonitor`.
 - The clean check and the review snapshot pin the stat settings. They take `core.autocrlf` from the person's system or
