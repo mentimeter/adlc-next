@@ -36,6 +36,15 @@
       "id": "approval-fb4965cb2ab6",
       "kind": "approval",
       "source": "owner"
+    },
+    {
+      "answer": "stop",
+      "answeredAt": 1798057648536,
+      "id": "stop",
+      "kind": "stop",
+      "reason": "The owner stopped this run.",
+      "source": "owner",
+      "step": "test-first"
     }
   ],
   "run": "T-01MAJ6VA7MSGV0NS58FA4BN1JS",
