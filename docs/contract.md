@@ -3102,7 +3102,7 @@ The owner can confirm `skip-team-review` in chat or use `--without-team-review` 
 failure in the review state.
 
 When the core opened a draft pull request, the `pull-request` step names that pull request. The agent updates its
-description with `gh pr edit --body-file` and marks it ready with `gh pr ready`, instead of `gh pr create`. The early
+title and description with `gh pr edit --title … --body-file` and marks it ready with `gh pr ready`, instead of `gh pr create`. The early
 draft before review works the same way (§6, "`pull-request`: the early draft").
 
 The covered plan becomes visible on the host before the code. A repository that must not show the plan keeps the
@@ -8153,11 +8153,13 @@ After a `done` that leaves `review` open, or `second-opinion` when the run has n
    with a stack base (§3, "The stack base") opens it against the parent branch while HEAD still carries the parent's
    tip. The `pull-request` instruction then names `gh pr create --base <parent branch>` the same way.
 
-The interim title is the plan title. A run without a `plan` step uses the first valid title of this list:
+The interim title is the pull request title of the ticket (`pullRequestTitle`), then the plan title. The team review
+draft takes the same two titles, then `Plan review`. A run without a `plan` step uses the first valid title of this list:
 
-1. the plan title;
-2. the title of the linked issue or ticket, from `issue.md`;
-3. the first line of the request, when it has at most 100 characters and is not only an issue reference.
+1. the pull request title;
+2. the plan title;
+3. the title of the linked issue or ticket, from `issue.md`;
+4. the first line of the request, when it has at most 100 characters and is not only an issue reference.
 
 A title is valid when it holds no CI-skip marker and matches the repository's `pullRequest.titlePattern` (§12). The
 interim description has the shape of the final description. No model writes
@@ -8208,7 +8210,7 @@ the pull request ready, with `gh pr create --draft` only when personal `pullRequ
 a draft applies (see below).
 
 At `pull-request`, the instruction names the draft. The agent writes the title and the description by the guide, and
-runs `gh pr edit <number> --body-file <body file>`. Then personal `pullRequest.draft` decides: `false` names
+runs `gh pr edit <number> --title "…" --body-file <body file>`. Then personal `pullRequest.draft` decides: `false` names
 `gh pr ready <number>`, and `true` leaves the draft. An open design change always leaves the draft (§6, "Review:
 design changes"). So does a step that failed only in tests that fail the same way on the run base (§6, "Tests that
 fail the same way on the run base"). The check of the step refuses a description that still holds the banner, with the
@@ -23716,7 +23718,7 @@ These changes raise `trust-root-change` under §5 instead:
 The gate does not act on the spec title or the spec's Appendix, including `### Checks`. These ticket fields are
 record-only:
 
-- `title`, `request`, `scope`, `size`, `tests` and `links`.
+- `title`, `pullRequestTitle`, `request`, `scope`, `size`, `tests` and `links`.
 - signal `from` and `reason`.
 - decision `question`, `by`, `specSection`, `confirms` and `noChange`.
 

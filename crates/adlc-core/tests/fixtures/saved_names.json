@@ -4,6 +4,7 @@
     "id",
     "judge",
     "links",
+    "pullRequestTitle",
     "request",
     "retractions",
     "retroactive",

@@ -1560,6 +1560,17 @@ pub fn plan_title(top: &std::path::Path, run: &str) -> Option<String> {
     plan.ticket["title"].as_str().map(str::to_string)
 }
 
+/// The ticket's pull request title, when the plan wrote a non-empty one.
+pub fn pull_request_title(top: &std::path::Path, run: &str) -> Option<String> {
+    let folder = crate::state::folder_at(top, run);
+    let plan = plan::check_plan(top, run, &folder, &Lookup::from_env(top)).ok()?;
+    plan.ticket["pullRequestTitle"]
+        .as_str()
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .map(str::to_string)
+}
+
 pub fn approval_statement(
     top: &std::path::Path,
     run: &str,
