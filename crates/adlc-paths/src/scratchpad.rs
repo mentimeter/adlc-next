@@ -79,6 +79,7 @@ pub fn allows(
 /// The start of the names of the core's own files and folders in the system temp folder,
 /// such as its locks, signer folders and mutant worker copies. The temp rule never allows
 /// a path with such a part.
+#[cfg(unix)]
 const CORE_TEMP_PREFIX: &str = "adlc-";
 
 /// The system temp folders that the guard knows: the one that the core process sees

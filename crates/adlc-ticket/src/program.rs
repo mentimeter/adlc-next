@@ -246,10 +246,12 @@ impl<'a> Lookup<'a> {
 pub const LOGIN_PATH_VARIABLE: &str = "ADLC_NEXT_LOGIN_PATH";
 
 /// The longest time the core waits for the login shell to print its `PATH`.
+#[cfg(unix)]
 const LOGIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The mark around the `PATH` that the login shell prints, so that text from its startup files
 /// does not count.
+#[cfg(unix)]
 const LOGIN_MARK: &str = "__ADLC_NEXT_LOGIN_PATH__";
 
 /// The `PATH` of the person's login shell, read once per process: [`LOGIN_PATH_VARIABLE`] when
