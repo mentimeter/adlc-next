@@ -767,7 +767,7 @@ fn elapsed(age: u64) -> String {
     }
 }
 
-fn clock_cell(row: &Row, now: u64) -> (String, u64) {
+pub(crate) fn clock_cell(row: &Row, now: u64) -> (String, u64) {
     let done = row.state == State::Done;
     let age = if done {
         row.times
@@ -790,11 +790,11 @@ fn clock_cell(row: &Row, now: u64) -> (String, u64) {
 
 /// The run's age: from `started` to now for an open run, and to `finished` for a done run.
 /// `--` when `started` is unknown, or when a done run has no finish time.
-fn run_time_cell(row: &Row, now: u64) -> String {
-    let end = if row.state == State::Done {
-        row.times.finished
-    } else {
-        Some(now)
+pub(crate) fn run_time_cell(row: &Row, now: u64) -> String {
+    let end = match row.state {
+        State::Done => row.times.finished,
+        State::Stopped => Some(row.times.stopped.unwrap_or(row.times.last_event)),
+        _ => Some(now),
     };
     match end {
         Some(end) if row.times.started != 0 => elapsed(end.saturating_sub(row.times.started)),
@@ -806,7 +806,7 @@ fn known_step(row: &Row) -> bool {
     row.step.is_some() && !row.steps.is_empty() && row.progress.total > 0
 }
 
-fn percentage(row: &Row) -> Option<u128> {
+pub(crate) fn percentage(row: &Row) -> Option<u128> {
     if !known_step(row) {
         return None;
     }

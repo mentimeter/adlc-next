@@ -145,6 +145,19 @@ impl Model {
         self.serve = Some(serve);
     }
 
+    /// A model whose owner set `session.titleRule` to `rule`, from the start.
+    #[allow(dead_code)]
+    pub fn with_title_rule(self, rule: &str) -> Self {
+        let settings = self.repo.join(".git/personal/settings.json");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        std::fs::write(
+            &settings,
+            json!({"session": {"titleRule": rule}}).to_string(),
+        )
+        .unwrap();
+        self.with_personal_settings()
+    }
+
     pub fn with_personal_settings(mut self) -> Self {
         self.serve = None;
         self.personal_settings = true;
@@ -360,14 +373,16 @@ fn assert_packet_shape(reply: &Value, step: &str, position: [u64; 2], titled: bo
             "{reply}"
         );
     }
-    // The packet's phase label is the label of the session title.
-    if let Some(label) = reply["stepPhase"]["label"].as_str()
+    // The default session title names the phase key of the packet's phase, such as P1.
+    if let Some(key) = reply["stepPhase"]["label"]
+        .as_str()
+        .and_then(|label| label.split_whitespace().next())
         && titled
     {
         assert!(
             reply["sessionTitle"]
                 .as_str()
-                .is_some_and(|title| title.contains(label)),
+                .is_some_and(|title| title.contains(key)),
             "{reply}"
         );
     }

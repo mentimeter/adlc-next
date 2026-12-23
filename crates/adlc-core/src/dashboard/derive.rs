@@ -116,6 +116,42 @@ pub(super) fn undo_stopped(st: &RunState) -> bool {
             .is_some_and(|stop| stop["policy"] == "undo")
 }
 
+/// How the run is going (contract §7, "Dashboard", "Health"). A stop by the owner or the leader chat
+/// is not a problem; any other stop is. At the current step, a counted refusal or a failure that
+/// repeats after a retry is a warning, until the next `done` passes.
+pub fn health(st: &RunState, state: State, step: Option<&str>) -> super::Health {
+    use super::Health;
+    match state {
+        State::Failed => return Health::Error,
+        State::Stopped => {
+            let by = st.stopped.as_ref().and_then(|stop| stop["by"].as_str());
+            return if matches!(by, Some("owner" | "leader") | None) {
+                Health::Ok
+            } else {
+                Health::Error
+            };
+        }
+        State::Done | State::Abandoned | State::Starting => return Health::Ok,
+        _ => {}
+    }
+    let Some(step) = step else {
+        return Health::Ok;
+    };
+    let refused = st
+        .counted_refusal
+        .as_ref()
+        .is_some_and(|refusal| refusal.step == step);
+    let repeats = st
+        .retried
+        .as_ref()
+        .is_some_and(|retried| retried.step == step);
+    if refused || repeats {
+        Health::Warning
+    } else {
+        Health::Ok
+    }
+}
+
 pub fn classify(st: &RunState, facts: &LogFacts, now: u64) -> Option<State> {
     match st.status {
         RunStatus::Stopped if undo_stopped(st) => return Some(State::Failed),

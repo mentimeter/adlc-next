@@ -70,6 +70,37 @@ pub fn named_by_environment() -> bool {
     std::env::var_os("ADLC_NEXT_REPOS").is_some_and(|path| !path.is_empty())
 }
 
+/// Whether `path` is in a temporary folder, such as the folders of test and eval runs.
+pub fn temporary(path: &Path) -> bool {
+    let mut roots = vec![
+        PathBuf::from("/tmp"),
+        PathBuf::from("/private/tmp"),
+        PathBuf::from("/var/folders"),
+        PathBuf::from("/private/var/folders"),
+        std::env::temp_dir(),
+    ];
+    if let Ok(real) = std::env::temp_dir().canonicalize() {
+        roots.push(real);
+    }
+    roots.iter().any(|root| path.starts_with(root))
+}
+
+/// Whether `list` is the personal list in the state folder, such as
+/// `~/.local/state/adlc/repos.json`.
+pub fn personal(list: &Path) -> bool {
+    state_folder()
+        .and_then(|folder| std::path::absolute(folder.join("repos.json")).ok())
+        .map(crate::git::plain_path)
+        .is_some_and(|own| own == list)
+}
+
+/// Whether `list` keeps `common_dir`. The personal list leaves out repositories in temporary
+/// folders: they belong to tests and evals, not to the owner's work. Any other list keeps every
+/// repository.
+pub fn kept(common_dir: &Path, list: &Path) -> bool {
+    !temporary(common_dir) || !personal(list)
+}
+
 /// Adds `common_dir` to the list in the personal state folder. An invalid list is archived
 /// next to it, then replaced.
 pub fn add_at(path: &Path, common_dir: &Path) -> io::Result<()> {
@@ -265,6 +296,34 @@ mod tests {
         }
         assert_eq!(fs::read(&list).unwrap(), original);
         assert!(!suffixed(&list, ".lock").exists());
+    }
+
+    #[test]
+    fn the_personal_list_keeps_no_repository_in_a_temporary_folder() {
+        let Some(own) = state_folder()
+            .and_then(|folder| std::path::absolute(folder.join("repos.json")).ok())
+            .map(crate::git::plain_path)
+        else {
+            return;
+        };
+        let other = PathBuf::from("/synthetic/other/repos.json");
+        let temp = std::env::temp_dir().join("synthetic-eval/.git");
+        // (shared git folder, the personal list, kept)
+        for (path, is_own, expected) in [
+            (PathBuf::from("/synthetic/home/work/repo/.git"), true, true),
+            (PathBuf::from("/tmp/synthetic-eval/.git"), true, false),
+            (
+                PathBuf::from("/private/var/folders/xy/T/synthetic-eval/.git"),
+                true,
+                false,
+            ),
+            (temp.clone(), true, false),
+            (temp, false, true),
+            (PathBuf::from("/tmp/synthetic-eval/.git"), false, true),
+        ] {
+            let list = if is_own { &own } else { &other };
+            assert_eq!(super::kept(&path, list), expected, "{path:?} {list:?}");
+        }
     }
 
     #[test]

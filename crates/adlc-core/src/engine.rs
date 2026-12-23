@@ -26,7 +26,7 @@ mod done;
 pub(crate) mod handover;
 mod kept_forward;
 pub(crate) mod leader_wait;
-mod notifier;
+pub(crate) mod notifier;
 pub(crate) mod owner_ask;
 mod packet;
 mod remote;

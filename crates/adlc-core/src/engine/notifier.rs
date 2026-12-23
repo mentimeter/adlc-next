@@ -1,7 +1,6 @@
-//! Notifications describe persisted run transitions, not packet reads.
-use super::{
-    Adoption, HANDOVER_PREFIX, Repo, RunState, RunStatus, WaitingFor, now_millis, persist, state,
-};
+//! Notifications for the end of a run: one when the run finishes, and one when it stops abruptly.
+//! Waiting is not notified: the harness shows its own notifications for questions.
+use super::{Adoption, Repo, RunState, RunStatus, now_millis, persist, state};
 use crate::refusal::Refusal;
 use crate::settings::{first_title_line, scrub_title, short_title, title_chars};
 use serde_json::{Value, json};
@@ -17,97 +16,51 @@ const TOOL_INSTRUCTION: &str = "Call the tool whose name ends in openchamber_not
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Moment {
-    Planning,
-    Intent,
-    Approval,
-    TeamReview,
-    Handover,
-    Owner,
-    Engineer,
     Finished,
+    Stopped,
 }
 
 impl Moment {
-    fn current(dir: &Path, st: &RunState) -> Option<Self> {
+    fn current(st: &RunState) -> Option<Self> {
         match st.status {
-            RunStatus::Stopped => return None,
-            RunStatus::Finished => return Some(Self::Finished),
-            RunStatus::Open => {}
+            RunStatus::Finished => Some(Self::Finished),
+            RunStatus::Stopped => Some(Self::Stopped),
+            RunStatus::Open => None,
         }
-        if !matches!(st.waiting_for, WaitingFor::Owner | WaitingFor::Engineer) {
-            return None;
-        }
-        let has = |prefix| st.questions.iter().any(|q| q.id.starts_with(prefix));
-        Some(if has(HANDOVER_PREFIX) {
-            Self::Handover
-        } else if has("approval-") {
-            if crate::team_review::stored(dir)
-                .is_some_and(|r| r.open_for(st) && r.blocks_approval())
-            {
-                Self::TeamReview
-            } else {
-                Self::Approval
-            }
-        } else if st
-            .retroactive
-            .as_ref()
-            .is_some_and(|work| work["intent"]["source"] == "none")
-            && st.questions.iter().any(|q| q.id == "D1")
-        {
-            Self::Intent
-        } else if has("change-") || st.questions.iter().any(|q| q.recommended.is_some()) {
-            Self::Planning
-        } else if st.waiting_for == WaitingFor::Engineer {
-            Self::Engineer
-        } else {
-            Self::Owner
-        })
     }
 
     fn message(self) -> (&'static str, &'static str) {
         match self {
-            Self::Planning => (
-                "planning-question",
-                "waits for your answer to a planning question",
-            ),
-            Self::Intent => ("intent-question", "waits for your answer about intent"),
-            Self::Approval => ("plan-approval", "waits for plan approval"),
-            Self::TeamReview => ("team-review", "waits for team review"),
-            Self::Handover => ("handover", "waits for a handover"),
-            Self::Owner => ("owner-question", "waits for your answer"),
-            Self::Engineer => ("engineer", "waits for an engineer"),
             Self::Finished => ("finished", "finished"),
+            Self::Stopped => ("stopped", "stopped"),
         }
     }
 }
 
-pub(super) struct Transition {
+/// A run end that may notify. `before` records the moment before a request changes the run, and
+/// `persist` saves the state, logs the request and sends one notification when the run ends.
+pub(crate) struct Transition {
     enabled: bool,
     moment: Option<Moment>,
-    questions: Vec<String>,
 }
 
 impl Transition {
-    pub(super) fn start(enabled: bool) -> Self {
+    pub(crate) fn start(enabled: bool) -> Self {
         Self {
             enabled,
             moment: None,
-            questions: vec![],
         }
     }
 
-    pub(super) fn before(dir: &Path, st: &RunState, enabled: bool) -> Self {
+    pub(crate) fn before(st: &RunState, enabled: bool) -> Self {
         let mut before = Self::start(enabled && !st.eval);
         if before.enabled {
-            before.moment = Moment::current(dir, st);
-            if before.moment.is_some() {
-                before.questions = st.questions.iter().map(|q| q.id.clone()).collect();
-            }
+            before.moment = Moment::current(st);
         }
         before
     }
 
-    pub(super) fn persist(
+    pub(crate) fn persist(
         self,
         repo: &Repo,
         dir: &Path,
@@ -117,18 +70,13 @@ impl Transition {
         adopted: Option<Adoption>,
     ) -> Result<(), Refusal> {
         let moment = (self.enabled && !st.eval)
-            .then(|| Moment::current(dir, st))
+            .then(|| Moment::current(st))
             .flatten()
-            .filter(|moment| {
-                // Answering a subset does not open a new wait. A new question
-                // or a switch from team review to owner approval does.
-                self.moment != Some(*moment)
-                    || st.questions.iter().any(|q| !self.questions.contains(&q.id))
-            });
+            .filter(|moment| self.moment != Some(*moment));
         let Some(moment) = moment else {
             return persist(dir, st, request, reply, adopted);
         };
-        let (moment, suffix) = moment.message();
+        let (moment_name, suffix) = moment.message();
         let folder = repo.top.file_name().unwrap_or_default().to_string_lossy();
         let title = format!(
             "adlc-next: {}",
@@ -151,7 +99,7 @@ impl Transition {
             .unwrap_or_else(|| first_title_line(&st.request));
         let source = notification_subject(source);
         let text = short_title(format!("{source} {suffix}").trim_start());
-        st.last_notified_moment = Some(moment.into());
+        st.last_notified_moment = Some(moment_name.into());
         // The harness shows the notification itself, or the agent calls the harness's
         // notification tool (contract §12, "Notifications").
         let tool = st.capabilities.get("notifications") != Some(&true)
@@ -183,13 +131,13 @@ impl Transition {
             pending.notification = Some(state::PendingNotification {
                 title: title.clone(),
                 text: text.clone(),
-                moment: moment.into(),
+                moment: moment_name.into(),
                 harness,
             });
         }
         persist(dir, st, request, reply, adopted)?;
         let sent = harness || send(&title, &text);
-        audit(dir, moment, sent);
+        audit(dir, moment_name, sent);
         Ok(())
     }
 }

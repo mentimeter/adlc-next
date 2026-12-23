@@ -682,10 +682,18 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         }
         "dashboard" | "dash" => {
             let mut open_number = None;
+            let mut port: u16 = 0;
             let mut args = rest.iter();
             while let Some(arg) = args.next() {
                 match arg.as_str() {
-                    "--once" | "--json" | "--all" | "--ascii" => {}
+                    "--once" | "--json" | "--all" | "--ascii" | "--web" | "--cli" | "--no-open" => {
+                    }
+                    "--port" => {
+                        port = args
+                            .next()
+                            .and_then(|n| n.parse::<u16>().ok())
+                            .ok_or_else(|| usage("Use --port with a port number."))?;
+                    }
                     "--open" if open_number.is_none() => {
                         open_number = Some(
                             args.next()
@@ -696,7 +704,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                     }
                     _ => {
                         return Err(usage(
-                            "Use adlc-next dashboard [--once] [--json] [--all] [--ascii] [--open N], without --session or --run.",
+                            "Use adlc-next dashboard [--web | --cli | --once | --json] [--all] [--ascii] [--port N] [--no-open] [--open N], without --session or --run.",
                         ));
                     }
                 }
@@ -707,7 +715,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                     && rest.iter().any(|arg| arg == "--once" || arg == "--json"))
             {
                 return Err(usage(
-                    "Use adlc-next dashboard [--once] [--json] [--all] [--ascii] [--open N], without --session or --run; --open cannot be combined with --once or --json.",
+                    "Use adlc-next dashboard [--web | --cli | --once | --json] [--all] [--ascii] [--port N] [--no-open] [--open N], without --session or --run; --open cannot be combined with --once or --json.",
                 ));
             }
             let cwd = std::env::current_dir().map_err(|_| usage("Run from a folder that exists. Use adlc-next dashboard [--once] [--json] [--all] [--ascii]."))?;
@@ -756,7 +764,35 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                             }
                         });
                     }
-                    if !rest.iter().any(|arg| arg == "--once" || arg == "--json")
+                    let snapshot_only = rest.iter().any(|arg| arg == "--once" || arg == "--json");
+                    let cli_view = rest.iter().any(|arg| arg == "--cli");
+                    let web_view = rest.iter().any(|arg| arg == "--web")
+                        || (!cli_view
+                            && terminal
+                            && std::env::var("TERM").ok().as_deref() != Some("dumb"));
+                    if !snapshot_only && web_view {
+                        return Ok(
+                            match adlc_core::dashboard::web::run(
+                                adlc_core::dashboard::web::Options {
+                                    cwd: cwd.clone(),
+                                    list: list.clone(),
+                                    all: rest.iter().any(|arg| arg == "--all"),
+                                    port,
+                                    open_browser: !rest.iter().any(|arg| arg == "--no-open"),
+                                    eval: eval.clone(),
+                                },
+                            ) {
+                                Ok(()) => 0,
+                                Err(error) => {
+                                    eprintln!(
+                                        "Cannot run the web dashboard: {error}. Retry, or use --cli for the terminal view."
+                                    );
+                                    1
+                                }
+                            },
+                        );
+                    }
+                    if !snapshot_only
                         && adlc_core::dashboard::live::available(
                             io::stdin().is_terminal(),
                             io::stdout().is_terminal(),
@@ -827,16 +863,23 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             }
         }
         "settings" => {
-            if !matches!(rest.as_slice(), [] | [_, _, _]) || (!rest.is_empty() && rest[0] != "set")
-            {
-                return Err(usage("Use settings or settings set <key> <value>."));
+            let known = match rest.as_slice() {
+                [] => true,
+                [action, _, _] => action == "set",
+                [action, _] => action == "unset",
+                _ => false,
+            };
+            if !known {
+                return Err(usage(
+                    "Use settings, settings set <key> <value> or settings unset <key>.",
+                ));
             }
             let cwd =
                 std::env::current_dir().map_err(|_| usage("Run from a folder that exists."))?;
-            let result = if rest.is_empty() {
-                adlc_core::settings::list(&cwd)
-            } else {
-                adlc_core::settings::set(&cwd, &rest[1], &rest[2])
+            let result = match rest.as_slice() {
+                [] => adlc_core::settings::list(&cwd),
+                [_, key] => adlc_core::settings::unset(&cwd, key),
+                _ => adlc_core::settings::set(&cwd, &rest[1], &rest[2]),
             };
             let reply = result.unwrap_or_else(|error| error.for_owner().to_json());
             println!("{reply}");

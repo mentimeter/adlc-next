@@ -607,8 +607,8 @@ fn rust_fixture_one_builder_session_runs_from_test_first_to_mutation() {
     let title = planned["sessionTitle"]
         .as_str()
         .expect("main session title");
-    assert!(title.contains("P4 Build"), "{planned}");
-    assert!(!title.contains("P3 Test"), "{planned}");
+    assert!(title.contains("P4"), "{planned}");
+    assert!(!title.contains("P3"), "{planned}");
     assert!(!title.contains("Tests + code"), "{planned}");
     assert!(
         planned["dispatch"]["brief"]
@@ -697,8 +697,8 @@ fn second_signal_keeps_two_builder_dispatches() {
     let title = planned["sessionTitle"]
         .as_str()
         .expect("main session title");
-    assert!(title.contains("P3 Test"), "{planned}");
-    assert!(!title.contains("P4 Build"), "{planned}");
+    assert!(title.contains("P3"), "{planned}");
+    assert!(!title.contains("P4"), "{planned}");
     assert!(
         !planned["dispatch"]["brief"]
             .as_str()

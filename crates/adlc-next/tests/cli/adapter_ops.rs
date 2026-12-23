@@ -333,7 +333,7 @@ fn undo_preserves_other_runs_guard_and_ordinary_stopped_titles() {
     assert!(
         title["sessionTitle"]
             .as_str()
-            .is_some_and(|title| title.contains("Stopped")),
+            .is_some_and(|title| title.starts_with("⚠️")),
         "{title}"
     );
 }
@@ -1200,7 +1200,7 @@ fn away_partial_injected_turn() {
 }
 
 #[test]
-fn away_partial_failure_notifies_a_new_wait() {
+fn away_partial_failure_sends_no_wait_notification() {
     use support::model::{Call, Model};
     let mut model = Model::builtin("away-partial-notify").with_personal_settings();
     model.replay(vec![Call::write(
@@ -1260,13 +1260,7 @@ fn away_partial_failure_notifies_a_new_wait() {
             .contains("Away answers could not be taken:"),
         "{reply}"
     );
-    assert!(
-        reply["notification"]["text"]
-            .as_str()
-            .unwrap()
-            .contains("waits for your answer to a planning question"),
-        "{reply}"
-    );
+    assert!(reply.get("notification").is_none(), "{reply}");
     let state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(state["waiting_for"], "owner");
     assert!(
@@ -1373,7 +1367,7 @@ fn a_stale_wake_after_the_owner_answer_is_silent_and_spends_no_nudge() {
     let reply = model.one(Call::send_with("turn-ended", json!({"wake":true})));
     assert_eq!(
         reply,
-        json!({"id":reply["id"],"ok":true,"nudge":null,"sessionTitle":"P1 Plan · Export rows"})
+        json!({"id":reply["id"],"ok":true,"nudge":null,"sessionTitle":"P1 · Export rows"})
     );
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
@@ -2282,7 +2276,7 @@ fn turn_ended_retries_a_nudge_after_a_log_failure() {
 }
 
 /// A pending notification of an ended turn is recovered, through the harness and on the
-/// desktop.
+/// desktop. A waiting run carries no notification; a stop in the same turn would.
 #[cfg(unix)]
 #[test]
 fn turn_ended_recovers_pending_notifications() {
@@ -2333,21 +2327,20 @@ fn pending_turn_notification(harness: bool) {
         stub.expect(&model.repo, &[]);
         let path = dir.join("state.json");
         let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        let pending = state["pending_turns"]["s-1"][0].clone();
-        let text = "Synthetic change waits for a handover";
-        let payload = json!({"title":Stub::title(&model.repo),"text":text});
+        let mut pending = state["pending_turns"]["s-1"][0].clone();
         assert!(pending["reply"]["nudge"].is_string(), "{pending}");
         assert!(pending["request"]["id"].is_string(), "{pending}");
-        assert_eq!(
-            pending["notification"],
-            json!({"title":payload["title"],"text":text,"moment":"handover","harness":harness}),
-            "{pending}"
-        );
+        // A waiting run does not notify, so the pending turn carries none.
+        assert!(pending["notification"].is_null(), "{pending}");
+        // A stop in the same turn would carry one; inject it to check recovery delivery.
+        let text = "Synthetic change stopped";
+        let payload = json!({"title":Stub::title(&model.repo),"text":text});
+        pending["notification"] =
+            json!({"title":payload["title"],"text":text,"moment":"stopped","harness":harness});
         if harness {
-            assert_eq!(pending["reply"]["notification"], payload, "{pending}");
-        } else {
-            assert!(pending["reply"]["notification"].is_null(), "{pending}");
+            pending["reply"]["notification"] = payload.clone();
         }
+        state["pending_turns"]["s-1"][0] = pending.clone();
         std::fs::remove_dir(&log).unwrap();
         std::fs::rename(&backup, &log).unwrap();
         if scenario == "logged" {
@@ -2359,8 +2352,8 @@ fn pending_turn_notification(harness: bool) {
             .unwrap();
         } else if scenario == "stale" {
             state["turn_epoch"] = json!(state["turn_epoch"].as_u64().unwrap() + 1);
-            std::fs::write(&path, state.to_string()).unwrap();
         }
+        std::fs::write(&path, state.to_string()).unwrap();
         model.replay(vec![Call::Restart {
             session: "s-1".into(),
         }]);
@@ -2385,12 +2378,12 @@ fn pending_turn_notification(harness: bool) {
             stub.expect(&model.repo, &[text]);
             assert_eq!(
                 events(model.log(run)),
-                vec![("handover".into(), scenario == "missing")]
+                vec![("stopped".into(), scenario == "missing")]
             );
         } else {
             stub.expect(&model.repo, &[]);
             if harness && scenario == "missing" {
-                assert_eq!(events(model.log(run)), vec![("handover".into(), true)]);
+                assert_eq!(events(model.log(run)), vec![("stopped".into(), true)]);
             } else if scenario != "missing" {
                 assert!(events(model.log(run)).is_empty());
             }
@@ -2983,7 +2976,7 @@ fn turn_ended_does_not_undo_concurrent_adoption() {
     assert_eq!(saved, adopted, "the nudge overwrote saved progress");
     assert_eq!(
         reply,
-        json!({"ok":true,"nudge":null,"sessionTitle":"P1 Plan · Synthetic change"})
+        json!({"ok":true,"nudge":null,"sessionTitle":"P1 · Synthetic change"})
     );
 }
 /// A turn end is silent when the state or the whole folder of a discovered run disappears.
@@ -3613,12 +3606,13 @@ fn quick_turn_ends_wait_for_the_spacing_wake() {
     assert_eq!(state.nudges.get("plan"), Some(&3));
 }
 
-/// The first real start with `notify.waiting` unset asks once; with the setting on and the
-/// harness's notification tool, a handover carries the call (contract §12, "Notifications").
+/// The first real start with `notify.waiting` unset asks once; with the setting on, a finished
+/// run carries the harness's notification or tool call, and a wait carries none (contract §12,
+/// "Notifications").
 #[cfg(unix)]
 #[test]
 fn notifications_ask_once_and_use_the_harness_tool() {
-    use support::model::{Call, Model};
+    use support::model::{Call, Model, note_path};
     use support::notifier::{SETTINGS, Stub};
 
     // name, settings file text (None: no file), whether start asks
@@ -3670,13 +3664,14 @@ fn notifications_ask_once_and_use_the_harness_tool() {
         }
     }
 
-    // With the tool and no harness notifications, the handover carries the call instruction,
-    // and the core runs no notifier.
-    for (name, capabilities, instruction) in [
-        ("the tool", json!({"notifyTool":true}), true),
-        ("no tool", json!({}), false),
+    // A finished run goes to the harness's own notifications, else the agent calls the harness
+    // tool, else the core runs a notifier. A waiting run sends nothing.
+    for (name, capabilities, notification) in [
+        ("the harness", json!({"notifications":true}), Some(false)),
+        ("the tool", json!({"notifyTool":true}), Some(true)),
+        ("no tool", json!({}), None),
     ] {
-        let mut model = Model::builtin(&format!("notify-tool-{}", name.replace(' ', "-")))
+        let mut model = Model::new(&format!("notify-finish-{}", name.replace(' ', "-")))
             .with_personal_settings();
         let stub = Stub::new(&model.repo, true, "");
         model = model.with_env(vec![(stub.env().0, stub.env().1.into())]);
@@ -3686,22 +3681,36 @@ fn notifications_ask_once_and_use_the_harness_tool() {
         ));
         assert_eq!(started["ok"], true, "{name}: {started}");
         assert!(started["notifyQuestion"].is_null(), "{name}: {started}");
-        let mut handover = Value::Null;
-        for _ in 0..4 {
-            handover = model.one(Call::send("turn-ended"));
+        // A wait does not notify, whatever the channel.
+        let waited = model.one(Call::send("turn-ended"));
+        assert!(waited.get("notification").is_none(), "{name}: {waited}");
+        let run = started["run"].as_str().unwrap();
+        let mut last = Value::Null;
+        for step in ["stub-one", "stub-two", "stub-three"] {
+            last = model
+                .replay(vec![
+                    Call::write(note_path(run, step), "finished\n"),
+                    Call::send("done"),
+                ])
+                .remove(0);
+            assert_eq!(last["ok"], true, "{name}: {last}");
         }
         assert_eq!(
-            handover["notification"]["instruction"].is_string(),
-            instruction,
-            "{name}: {handover}"
+            last["notification"]["instruction"].is_string(),
+            notification == Some(true),
+            "{name}: {last}"
         );
         assert_eq!(
-            handover["notification"].is_object(),
-            instruction,
-            "{name}: {handover}"
+            last["notification"].is_object(),
+            notification.is_some(),
+            "{name}: {last}"
         );
-        let text = "Synthetic change waits for a handover";
-        let sent: &[&str] = if instruction { &[] } else { &[text] };
+        let text = "Synthetic change finished";
+        if notification.is_some() {
+            assert_eq!(last["notification"]["title"], Stub::title(&model.repo));
+            assert_eq!(last["notification"]["text"], text);
+        }
+        let sent: &[&str] = if notification.is_some() { &[] } else { &[text] };
         stub.expect(&model.repo, sent);
     }
 }

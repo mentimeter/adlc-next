@@ -73,11 +73,9 @@ pub(crate) fn tail(
     if let Some(rule) = &facts.title_rule {
         text.push_str(&format!("\nRepository title rule: {rule}"));
     }
-    if !settings.pull_request_title_rule.is_empty() {
-        text.push_str(&format!(
-            "\nTitle rule: {}",
-            settings.pull_request_title_rule
-        ));
+    if let Some(sentence) = crate::settings::title_rule_sentence(&settings.pull_request_title_rule)
+    {
+        text.push_str(&format!("\n{sentence}"));
     }
     Ok(text)
 }
@@ -2021,6 +2019,11 @@ mod tests {
             pull_request_title_rule: "Start with a verb".into(),
             ..Settings::default()
         };
+        let template = Settings {
+            pull_request_title_rule: "{type}({scope}): {title-50} {emoji}".into(),
+            ..Settings::default()
+        };
+        let placeholder_line = "\nTitle rule: {type}({scope}): {title-50} {emoji}. Fill the placeholders best effort: {type} is the commit type, such as feat or fix; {scope} is the commit scope, such as dashboard; {emoji} is a random emoji for the change; {ticket-id} is the ticket id, such as REB-1234; {title-N} is a short title of at most N characters.";
         let rows: &[(&str, &str, &Settings, &str)] = &[
             (
                 "both rules",
@@ -2040,6 +2043,7 @@ mod tests {
                 &owner,
                 "\nTitle rule: Start with a verb",
             ),
+            ("owner template only", "{}", &template, placeholder_line),
         ];
         for (name, config, settings, end) in rows {
             let pull = PullRun::new(Some(config), "{}", "fix: x", "Body");

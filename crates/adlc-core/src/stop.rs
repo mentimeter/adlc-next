@@ -1,6 +1,5 @@
 //! Person-only run stopping from the terminal or a confirmed chat prompt.
 use crate::{
-    engine::persist,
     git::Repo,
     refusal::Refusal,
     state::{self, RunState, RunStatus},
@@ -320,6 +319,11 @@ fn stop_locked(
     ended_check: Option<(Value, Option<String>)>,
 ) -> Result<Value, Refusal> {
     let mut st = state::load(&repo.common_dir, run)?;
+    let notify = !st.eval
+        && crate::settings::Settings::load()
+            .map(|settings| settings.with_run(&st.overrides).notify_waiting)
+            .unwrap_or(false);
+    let notifications = crate::engine::notifier::Transition::before(&st, notify);
     let decision = match &source {
         StopSource::Signed { decision } => Some(*decision),
         _ => None,
@@ -413,7 +417,7 @@ fn stop_locked(
     if let Some(pending) = confirmation {
         crate::confirm::check_generation(repo, pending)?;
     }
-    if let Err(error) = persist(dir, &st, &request, &reply, None) {
+    if let Err(error) = notifications.persist(repo, dir, &mut st, &request, &mut reply, None) {
         // A relayed or remote stop must say that the stop is saved even when its log entry is not.
         if (words.is_some()
             || matches!(
@@ -503,6 +507,55 @@ pub(crate) fn require_open(st: &RunState) -> Result<(), Refusal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stop sends one notification when the owner turned notifications on, and names the run
+    /// folder and the scrubbed request, then `stopped`.
+    #[test]
+    fn a_stop_notifies_the_owner_when_notifications_are_on() {
+        struct Yes;
+        impl Confirm for Yes {
+            fn confirm(&mut self, _: &str) -> bool {
+                true
+            }
+        }
+        let top = crate::testutil::temp_repo("stop-notifies");
+        let settings = top.join("personal-settings.json");
+        std::fs::write(&settings, r#"{"notify":{"waiting":true}}"#).unwrap();
+        let _guard = crate::settings::test_settings(&settings);
+        let engine = crate::engine::Engine::new(top.to_path_buf(), crate::steps::stubs())
+            .with_settings(Some(settings.clone()));
+        let started = engine.handle(&json!({
+            "op":"start","session":"owner","request":"Add a note",
+            "capabilities":{"notifications":true}
+        }));
+        assert_eq!(started["ok"], true, "{started}");
+        let run = started["run"].as_str().unwrap();
+        let repo = crate::git::discover(&top).unwrap();
+        let stopped = stop(&repo, Some(run), &mut Yes).unwrap();
+        assert_eq!(stopped["status"], "stopped", "{stopped}");
+        let folder = top.file_name().unwrap().to_str().unwrap();
+        assert_eq!(
+            stopped["notification"],
+            json!({"title": format!("adlc-next: {folder}"), "text": "Add a note stopped"})
+        );
+        let dir = state::run_dir(&repo.common_dir, run);
+        let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
+        let notified: Vec<Value> = log
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|entry| entry["event"] == "notified")
+            .collect();
+        assert_eq!(notified.len(), 1, "{notified:?}");
+        assert_eq!(notified[0]["moment"], "stopped");
+        assert_eq!(notified[0]["sent"], true);
+        assert_eq!(
+            state::load(&repo.common_dir, run)
+                .unwrap()
+                .last_notified_moment
+                .as_deref(),
+            Some("stopped")
+        );
+    }
 
     /// The sessions that a stop names to end: the dispatch record's bound child, the builder
     /// and the planner, each once, never the root session or the stopper.

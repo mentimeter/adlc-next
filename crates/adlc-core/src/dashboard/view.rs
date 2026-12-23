@@ -1733,6 +1733,7 @@ fn pending_row(pending: &Pending, now: u64) -> Row {
         branch_url: None,
         run_part: None,
         placeholder: Some(placeholder.into()),
+        health: super::Health::Ok,
     }
 }
 

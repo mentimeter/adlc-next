@@ -49,11 +49,8 @@ pub(crate) fn lines(top: &Path, dir: &Path, settings: &Settings) -> String {
             pattern.as_str()
         ));
     }
-    if !settings.commit_subject_rule.is_empty() {
-        text.push_str(&format!(
-            "\nCommit subject rule: {}",
-            settings.commit_subject_rule
-        ));
+    if let Some(sentence) = crate::settings::commit_rule_sentence(&settings.commit_subject_rule) {
+        text.push_str(&format!("\n{sentence}"));
     }
     text
 }
@@ -472,12 +469,14 @@ mod tests {
     fn the_lines_name_the_pattern_then_the_owner_rule() {
         let (repo, dir, _) = run(r#"{"commit":{"subjectPattern":"^feat: "}}"#);
         let owner = Settings {
-            commit_subject_rule: "Name the ticket".into(),
+            commit_subject_rule: "{type}({scope}): {title-50} {ticket-id}".into(),
             ..Settings::default()
         };
         let text = lines(&repo, &dir, &owner);
         let pattern = text.find("commit.subjectPattern").unwrap();
-        let rule = text.find("Commit subject rule: Name the ticket").unwrap();
+        let rule = text
+            .find("Commit subject template: {type}({scope}): {title-50} {ticket-id}")
+            .unwrap();
         assert!(pattern < rule, "{text}");
         let (repo, dir, _) = run("{}");
         assert!(lines(&repo, &dir, &Settings::default()).is_empty());
