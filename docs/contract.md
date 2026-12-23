@@ -12236,13 +12236,13 @@ operation holds the run, the stop is refused at once instead of waiting, and the
   like the away answer line. On a failure, the line names the failure.
 - Neither `status` nor the dashboard calls the host.
 
-**Columns.** The columns are a state symbol, `#`, Repo, Branch, Request, Phase, Started at, In step, Run time and Cost.
+**Columns.** The columns are a state symbol, `#`, Repo, Branch, Request, Phase, Started at, In step and Run time.
 Headers are capitalised. They are styled only on a capable terminal: bold in table output, dimmed in the live view.
 
 The Repo header reads `Repository` when the column has ten cells, else `Repo`.
 
 In the live view, the expand mark and a space, or the row's mark, come before the state symbol. Session replaces
-Request and comes after the time columns (Started at, In step and Run time), before Cost. Session shows the OpenCode
+Request and is the last column, after the time columns (Started at, In step and Run time). Session shows the OpenCode
 session name. Without a known name, it shows the start of the request. It takes one line and is cut at the end with
 the shortening mark. The width rules for Request apply to Session.
 
@@ -12256,8 +12256,6 @@ the shortening mark. The width rules for Request apply to Session.
   In step, Phase and `#`, in that order, when Repo fits alongside the state symbol and Branch. Otherwise they drop
   these columns only when the remaining columns do not fit. Space freed by a dropped column goes to Repo, up to 12
   cells, and then to Request.
-- Cost appears only when Request keeps at least seven cells, the width of its header. Cost gives way before Request
-  drops below that width.
 - Repo is cut at the end with `…`. In ASCII mode the mark is `~`.
 - A long Request wraps onto at most three lines of its row. Words move to the next line, and a word wider than the
   column breaks inside. Text past the third line is dropped, and the last text line ends with the same mark. The
@@ -12422,21 +12420,6 @@ does not guess a link from the branch name. JSON does not carry the page.
 A harness can show a timer of its own that counts something else, such as the time since the owner's last message. So
 In step, Run time and a harness timer can all show different values.
 
-**The Cost column.**
-
-- It shows `session.cost` in US dollars, rounded to cents, with a comma between thousands. An example is
-  `$1,200.43`.
-- When `session.costPartial` is true, the cell ends with `+`, such as `$2.41+` (§7.2, "`status`: usage", the
-  lower-bound form). `costPartial` is true while the run is open and an OpenCode child session holds it. The child's
-  spend so far is not in the cost of the session that `--open` opens. A Claude Code session's cost already holds its
-  subagents' spend, so a Claude Code row never has it. The field is absent when it is false.
-- It shows `N/A` when the cost is unknown. This includes a run without a session and a dashboard without an OpenCode
-  server. A cost of $1,000,000,000 or more also shows `N/A`.
-- The cells and the header are right-aligned. The widest cell sets the column width. The header takes at least four
-  cells.
-- It is the lifetime cost of the session that `--open` opens, as OpenCode reports it. It is not the run's cost.
-  `status` gives the run's usage.
-
 **Groups.**
 
 - Nonempty groups have titles with their counts. A blank line comes before each heading. Table output dims the
@@ -12460,7 +12443,7 @@ In step, Run time and a harness timer can all show different values.
    "times":{"started":1999999900000,"lastEvent":1999999990000,"stepSince":1999999950000,
             "waitingSince":null,"finished":null},
    "questions":[],"handover":null,"harness":"opencode",
-   "session":{"holder":"child","open":"root","gone":null,"busy":null,"cost":null,"costPartial":true},
+   "session":{"holder":"child","open":"root","gone":null,"busy":null},
    "folder":"/sample","open":{"command":["opencode","--session","root"],"cwd":"/sample"}}]}
 ```
 
@@ -12473,7 +12456,7 @@ A row has more fields that appear only when they apply:
 - `runningCheck` is the same field that `status` gives (§7.2, "`status`: a running check"). It shows what a running
   `done` call checks now.
 - `session.title` and `session.tokens` are the name and the token total of a Claude Code session ("Claude Code
-  session name, cost, tokens and activity" below).
+  session name, tokens and activity" below).
 
 | Threshold | Value |
 |---|---|
@@ -12504,10 +12487,10 @@ The fields follow these rules:
   `opencode --session <session.open>`. For a Claude Code run, it is `claude --resume <session.open>`. It is also null
   for a Claude Code run whose session id is not 1 to 128 ASCII letters, digits, `_` and `-`, or starts with `-`, and
   for a Claude Code cloud session, which runs in a container that this computer cannot open.
-- For an OpenCode run, `cost`, `gone` and `busy` come from a running OpenCode server. Without one, they are null. For
+- For an OpenCode run, `gone` and `busy` come from a running OpenCode server. Without one, they are null. For
   a Claude Code run, they come from the session's own files. Each one is about the session that `--open` opens.
 
-**Claude Code session name, cost, tokens and activity.** The dashboard reads the files of the Claude Code session that
+**Claude Code session name, tokens and activity.** The dashboard reads the files of the Claude Code session that
 `--open` opens. It never asks the OpenCode server about it. Every failure leaves the field null.
 
 - The session-start record names the transcript (§8, "The session model under Claude Code"). With no record, or a
@@ -12520,8 +12503,6 @@ The fields follow these rules:
 - `session.title` is the last `customTitle` of a `custom-title` line, which the person gave. Without one, it is the
   last `aiTitle` of an `ai-title` line or `summary` of a `summary` line. The ends are trimmed. An empty name counts as
   unknown. The live view shows it as it shows an OpenCode session name.
-- `cost` is the last `totalCostUSD` of a `cost-state` line, as a number or as decimal text, when it is finite and zero
-  or more.
 - `session.tokens` is the sum of `input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens` and
   `output_tokens` of the `message.usage` of each main-thread `assistant` line. A line with `isSidechain: true` belongs
   to a subagent and does not count. The parts of one message share `message.id`, and only the last part counts. The
@@ -12529,7 +12510,7 @@ The fields follow these rules:
 - `busy` comes from the hook stamps (§8, "Claude Code activity stamps"). It is true when the last tool call is newer
   than the last turn end and at most 30 minutes old. Otherwise it is false. With no stamp, it is null.
 
-**OpenCode session cost, name and activity.** Every failure leaves `cost`, `gone` and `busy` null and the name
+**OpenCode session name and activity.** Every failure leaves `gone` and `busy` null and the name
 unknown. The dashboard then works as without a server.
 
 - The dashboard reads only `$XDG_STATE_HOME/opencode/service.json`, or `$HOME/.local/state/opencode/service.json`
@@ -12547,7 +12528,6 @@ unknown. The dashboard then works as without a server.
 - `GET /api/info` must answer 200 with a string `version` and the registered `pid`. Otherwise there is no server.
 - For each distinct `session.open`, it sends `GET /api/session/<id>`. The id must have only ASCII letters, digits,
   `_` and `-`, must not start with `-`, and must be at most 512 bytes.
-- `cost` is `data.cost` of a 200 reply when that is a finite number of zero or more. Any other reply sets nothing.
 - The session name is `data.title` of the same reply when it is text. Control characters become spaces, and the
   ends are trimmed. An empty name counts as unknown. Only the live view shows the name. JSON does not include it.
 - `gone` is false after a 200 reply whose `data` is an object. It is true after a 404 reply whose JSON body has
@@ -12563,7 +12543,7 @@ When to read:
 
 - `--once` and `--json` read the server before they print. `--open` does not read it.
 - The live view reads the server in the background, once per refresh at most. Keys and redraws do not wait for it.
-  It keeps the last known cost and name of a session when a later reply has none. It clears all costs and names
+  It keeps the last known name of a session when a later reply has none. It clears all names
   when it finds no server.
 
 Paths follow these rules:
@@ -13308,8 +13288,8 @@ Model time follows these rules:
   it.
 
 **The lower-bound form.** A value with an unknown part shows as the known part, then `+`. An example is `$2.41+`: the
-real cost is at least $2.41. All surfaces use this one form: `costText`, the dashboard's Cost column, `stats`, and the
-run report's run time section (§6, "`pull-request`: artifacts"). `costText` and the dashboard show US dollars with a comma between
+real cost is at least $2.41. All surfaces use this one form: `costText`, `stats`, and the
+run report's run time section (§6, "`pull-request`: artifacts"). `costText` shows US dollars with a comma between
 thousands and with cents. The core makes the text; an adapter shows it as it is.
 
 - While a dispatch of the run has `no-usage-reported`, the harness part is not complete. So `costUsd` is not complete,

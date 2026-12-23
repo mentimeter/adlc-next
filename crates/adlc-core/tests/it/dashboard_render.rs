@@ -981,7 +981,6 @@ fn unknown_schedule_has_blank_step_cell() {
     ] {
         let text = render::table(&view, 120, style);
         assert!(!text.contains("unknown step"));
-        let header = text.lines().next().unwrap();
         let rows: Vec<_> = text
             .lines()
             .filter(|line| {

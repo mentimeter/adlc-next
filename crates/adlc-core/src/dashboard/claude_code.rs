@@ -1,9 +1,9 @@
-//! Session name, activity, cost and token use of Claude Code sessions, for the dashboard.
+//! Session name, activity and token use of Claude Code sessions, for the dashboard.
 //! Best effort: every failure means "unknown" and never stops the dashboard.
 //!
 //! - The session-start record names the session's transcript and whether the session runs
 //!   in a Claude Code cloud container ([`crate::launch_env`]).
-//! - The transcript gives the session name, the cost and the token use. A missing transcript
+//! - The transcript gives the session name and the token use. A missing transcript
 //!   means the session is gone.
 //! - The hook stamps give whether the session is busy ([`crate::claude_code::activity`]).
 use serde_json::Value;
@@ -24,8 +24,6 @@ pub const RESUME_FLAG: &str = "--resume";
 pub struct Summary {
     /// The last name that the person gave the session, else the last name that Claude Code made.
     pub title: Option<String>,
-    /// The session's cost in US dollars, when Claude Code wrote one.
-    pub cost: Option<f64>,
     /// Input, cache and output tokens of the session's own assistant messages.
     pub tokens: Option<u64>,
 }
@@ -123,7 +121,6 @@ fn cached_summary(path: &Path, session: &str, meta: &std::fs::Metadata) -> Optio
 ///   line end, and a line of another session are skipped.
 /// - A `custom-title` line names the session as the person named it. An `ai-title` or a
 ///   `summary` line names it as Claude Code named it. The last name of the first kind wins.
-/// - A `cost-state` line gives the session's cost in `totalCostUSD`. The last one wins.
 /// - Each main-thread `assistant` line gives the usage of its message. Claude Code writes a
 ///   message in parts that share `message.id`, so the last part of each message counts.
 pub fn summary_in(bytes: &[u8], session: &str) -> Summary {
@@ -131,7 +128,6 @@ pub fn summary_in(bytes: &[u8], session: &str) -> Summary {
     let complete = text.rfind('\n').map_or("", |end| &text[..end]);
     let mut person_title = None;
     let mut made_title = None;
-    let mut cost = None;
     let mut usage: BTreeMap<String, u64> = BTreeMap::new();
     let mut unnamed = 0usize;
     for line in complete.split('\n') {
@@ -155,13 +151,6 @@ pub fn summary_in(bytes: &[u8], session: &str) -> Summary {
             Some("custom-title") => person_title = text_of("customTitle").or(person_title),
             Some("ai-title") => made_title = text_of("aiTitle").or(made_title),
             Some("summary") => made_title = text_of("summary").or(made_title),
-            Some("cost-state") => {
-                cost = entry["totalCostUSD"]
-                    .as_f64()
-                    .or_else(|| entry["totalCostUSD"].as_str()?.parse().ok())
-                    .filter(|cost| cost.is_finite() && *cost >= 0.0)
-                    .or(cost);
-            }
             Some("assistant") if entry["isSidechain"] != true => {
                 let message = &entry["message"];
                 let Some(tokens) = message_tokens(&message["usage"]) else {
@@ -181,7 +170,6 @@ pub fn summary_in(bytes: &[u8], session: &str) -> Summary {
     }
     Summary {
         title: person_title.or(made_title),
-        cost,
         tokens: (!usage.is_empty()).then(|| usage.values().sum()),
     }
 }

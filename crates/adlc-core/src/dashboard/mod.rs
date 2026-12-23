@@ -214,11 +214,6 @@ pub struct Session {
     pub open: String,
     pub gone: Option<bool>,
     pub busy: Option<bool>,
-    pub cost: Option<f64>,
-    /// True when `cost` is a lower bound of the spend for the run: the run is open and an
-    /// OpenCode child session holds it, so its spend so far is not in the open session's cost.
-    #[serde(rename = "costPartial", skip_serializing_if = "std::ops::Not::not")]
-    pub cost_partial: bool,
     /// The session name. Claude Code sessions only: the live view gets OpenCode names from
     /// the OpenCode server.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -686,8 +681,6 @@ pub(crate) fn row(
     let mut session = Session {
         holder: st.session.clone(),
         open: open_session.clone(),
-        // A Claude Code session's cost already holds the spend of its subagents.
-        cost_partial: !claude && st.status == RunStatus::Open && open_session != st.session,
         ..Session::default()
     };
     let mut remote = false;
@@ -700,7 +693,6 @@ pub(crate) fn row(
             remote = info.remote;
             session.gone = info.gone;
             session.busy = info.busy;
-            session.cost = info.summary.cost;
             session.title = info.summary.title;
             session.tokens = info.summary.tokens;
         }
@@ -875,7 +867,7 @@ pub(crate) fn worktrees(common: &Path) -> Vec<(PathBuf, Option<String>)> {
     result
 }
 
-/// Fill `session.cost`, `gone` and `busy` of OpenCode runs when a compatible OpenCode server
+/// Fill `session.gone` and `session.busy` of OpenCode runs when a compatible OpenCode server
 /// runs; otherwise leave them null. Claude Code runs get them from their own files.
 pub fn enrich_from_opencode(view: &mut Dashboard) {
     if let Some(infos) = opencode::load(&opencode::session_ids(&view.runs)) {
