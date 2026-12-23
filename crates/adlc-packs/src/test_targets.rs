@@ -457,7 +457,17 @@ fn with_packages(command: &str, owners: &[String]) -> Option<String> {
 ///   and the text of literals do not count. Such a module is a shared support module.
 pub(crate) fn module_of<'a>(top: &Path, file: &'a str) -> Option<(&'a str, String, String)> {
     let (dir, target, module, users) = module_users(top, file)?;
-    users.is_empty().then_some((dir, target, module))
+    (!users.named).then_some((dir, target, module))
+}
+
+/// The users of a test module (see [`module_users`]).
+pub(crate) struct Users {
+    /// The modules that use it, by name.
+    pub(crate) modules: Vec<String>,
+    /// Whether a file in the target's folder names the module in its code: the rule of
+    /// [`module_of`]. A module that only counts as a user because the core cannot read it in
+    /// full does not set it.
+    pub(crate) named: bool,
 }
 
 /// The crate folder, the test target, the module name and the users of a test module file
@@ -471,7 +481,7 @@ pub(crate) fn module_of<'a>(top: &Path, file: &'a str) -> Option<(&'a str, Strin
 pub(crate) fn module_users<'a>(
     top: &Path,
     file: &'a str,
-) -> Option<(&'a str, String, String, Vec<String>)> {
+) -> Option<(&'a str, String, String, Users)> {
     let (dir, rest) = match file.split_once("/tests/") {
         Some((dir, rest)) if !dir.contains("/tests/") => (dir, rest),
         _ => ("", file.strip_prefix("tests/")?),
@@ -513,6 +523,11 @@ pub(crate) fn module_users<'a>(
     // module that holds it.
     const FILES: usize = 512;
     let (own, main_file) = (folder.join(module_file), folder.join("main.rs"));
+    // Whether the code `text` names `module` as a local path.
+    let names = |text: &str, module: &str| {
+        text.lines().any(|line| names_module(line, module)) || names_module_in_group(text, module)
+    };
+    let mut direct = false;
     let declared_at = path_modules(
         &folder,
         &std::fs::read_to_string(folder.join("main.rs")).ok()?,
@@ -546,6 +561,9 @@ pub(crate) fn module_users<'a>(
         }) {
             opaque.insert(name.clone());
         }
+        if path.starts_with(&folder) && names(&code, module) {
+            direct = true;
+        }
         modules.entry(name.clone()).or_default().push(code);
     }
     let mut folders = vec![folder.clone()];
@@ -568,6 +586,9 @@ pub(crate) fn module_users<'a>(
                 if reaches {
                     opaque.insert(name.clone());
                 }
+                if names(&text, module) {
+                    direct = true;
+                }
                 modules.entry(name).or_default().push(text);
             }
         }
@@ -579,12 +600,7 @@ pub(crate) fn module_users<'a>(
             if name == module || users.contains(name) {
                 continue;
             }
-            if opaque.contains(name)
-                || texts.iter().any(|text| {
-                    text.lines().any(|line| names_module(line, &used))
-                        || names_module_in_group(text, &used)
-                })
-            {
+            if opaque.contains(name) || texts.iter().any(|text| names(text, &used)) {
                 users.insert(name.clone());
                 named.push(name.clone());
             }
@@ -594,7 +610,10 @@ pub(crate) fn module_users<'a>(
         dir,
         target.to_string(),
         module.to_string(),
-        users.into_iter().collect(),
+        Users {
+            modules: users.into_iter().collect(),
+            named: direct,
+        },
     ))
 }
 

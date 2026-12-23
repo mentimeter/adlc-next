@@ -1787,9 +1787,11 @@ fn standalone_test_module(top: &Path, path: &str) -> Option<StandaloneTestModule
 /// `shared`, a module that other modules use gives `None`.
 fn test_modules(top: &Path, path: &str, shared: bool) -> Option<Vec<StandaloneTestModule>> {
     let (dir, target, module, users) = crate::test_targets::module_users(top, path)?;
-    if !shared && !users.is_empty() {
+    if !shared && users.named {
         return None;
     }
+    // Without `shared`, the module stands alone, as for test selection.
+    let users = if shared { users.modules } else { Vec::new() };
     let root = top.join(dir);
     let manifest = std::fs::read_to_string(root.join("Cargo.toml")).ok()?;
     let package = crate::test_targets::manifest_package(&manifest)?;
