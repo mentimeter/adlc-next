@@ -3380,9 +3380,13 @@ Tool setup, §11). Next to each `setup.packageFile` of the base, the core copies
 folder into the export, unless the base tracks that folder. In the TypeScript pack, this is `node_modules` next to each
 `package.json`.
 
-- The copy is a real copy. A write by the test command into the export's dependency folder never reaches the
-  checkout.
+- The copy is a real copy: a platform clone where one exists (APFS `clonefile`), otherwise a file copy. A write by the
+  test command into the export's dependency folder never reaches the checkout.
+- Tool cache folders inside a dependency folder are not copied: `.vitest-cache`, `.next` and the `localCaches`
+  names of the built-in packs, except dependency folders such as `node_modules`.
 - Each export gets a fresh copy. The copy from Run A does not carry over to Run B.
+- After a run, the core compares each base file's inode, size, mtime and ctime with the values after the write, and
+  compares the bytes when any differ.
 - The dependencies are the ones installed in the checkout, not the ones that the base would install.
 - Relative links that stay inside the export are copied as links.
 - An absolute link to a path in the checkout becomes a relative link to the same path in the export. The checkout path

@@ -94,7 +94,7 @@ impl Drop for Temp {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::{Temp, private_dir};
+    use super::{Temp, file_matches, private_dir, stamp};
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
@@ -105,7 +105,71 @@ mod tests {
         let metadata = std::fs::metadata(path).unwrap();
         assert!(metadata.is_dir());
         assert_eq!(metadata.permissions().mode() & 0o7777, 0o700);
+        let file = path.join("file");
+        std::fs::write(&file, b"same").unwrap();
+        let stored = stamp(&file);
+        assert!(file_matches(stored, &file, b"same"));
+        std::fs::write(&file, b"same").unwrap();
+        assert!(file_matches(stored, &file, b"same"));
+        std::fs::write(&file, b"diff").unwrap();
+        assert!(!file_matches(stored, &file, b"same"));
+        std::fs::write(&file, b"other").unwrap();
+        assert!(!file_matches(stored, &file, b"same"));
+        std::fs::remove_file(&file).unwrap();
+        assert!(!file_matches(stored, &file, b"same"));
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    len: u64,
+    #[cfg(unix)]
+    mtime: i64,
+    #[cfg(unix)]
+    mtime_nsec: i64,
+    #[cfg(unix)]
+    ctime: i64,
+    #[cfg(unix)]
+    ctime_nsec: i64,
+}
+
+/// Cheap change stamp of `path`. A changed stamp falls back to comparing the bytes.
+fn stamp(path: &Path) -> Option<Stamp> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::symlink_metadata(path).ok()?;
+        Some(Stamp {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            len: meta.len(),
+            mtime: meta.mtime(),
+            mtime_nsec: meta.mtime_nsec(),
+            ctime: meta.ctime(),
+            ctime_nsec: meta.ctime_nsec(),
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Whether `path` still holds `expected`. An equal stamp proves it without reading the file;
+/// any other case compares the bytes.
+fn file_matches(stored: Option<Stamp>, path: &Path, expected: &[u8]) -> bool {
+    if let Some(stored) = stored
+        && stamp(path) == Some(stored)
+    {
+        return true;
+    }
+    std::fs::read(path).is_ok_and(|bytes| bytes == expected)
 }
 
 struct Entry {
@@ -345,6 +409,7 @@ pub(crate) struct Tree {
     commit: String,
     object_format: String,
     remote_refs: RemoteRefs,
+    stamps: std::sync::Mutex<BTreeMap<String, Stamp>>,
 }
 impl Tree {
     pub(crate) fn new(
@@ -412,6 +477,7 @@ impl Tree {
             commit: base_commit.into(),
             object_format: format.trim().into(),
             remote_refs,
+            stamps: std::sync::Mutex::new(BTreeMap::new()),
         };
         tree.init_tree()?;
         for (path, entry) in &tree.base {
@@ -574,8 +640,14 @@ impl Tree {
                 })
             } else {
                 no_links(&self.path(), path)?;
-                std::fs::read(full)
-                    .is_ok_and(|bytes| self.blob(entry).is_ok_and(|expected| bytes == expected))
+                let stored = self
+                    .stamps
+                    .lock()
+                    .ok()
+                    .and_then(|stamps| stamps.get(path).copied());
+                self.blob(entry).is_ok_and(|expected| {
+                    file_matches(stored, &full, expected)
+                })
             };
             if !same {
                 return Err(error(format!(
@@ -625,6 +697,11 @@ impl Tree {
                 std::fs::Permissions::from_mode(if entry.mode == "100755" { 0o755 } else { 0o644 }),
             )
             .map_err(|e| error(e.to_string()))?;
+        }
+        if let Some(stamp) = stamp(&full)
+            && let Ok(mut stamps) = self.stamps.lock()
+        {
+            stamps.insert(path.to_owned(), stamp);
         }
         Ok(())
     }
