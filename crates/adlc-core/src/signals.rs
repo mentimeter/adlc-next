@@ -227,6 +227,7 @@ fn bounded_scope(top: &Path, base: Option<&str>, paths: &[String], rules: &RepoR
                 }
                 && top.join(path).parent().is_some_and(Path::is_dir)
         },
+        |path| crate::git::git_read(top, &["cat-file", "-e", &format!("{base}:{path}")]).is_ok(),
     )
 }
 
@@ -4304,16 +4305,24 @@ pub(crate) fn after_with_eval(
     }
     let mut derived = derive_run_steps(&run.signals, table, mode, &st.overrides)?;
     let candidate = run.derived.size == "light";
+    // A light run holds `questions` and `plan-approval` only for a low-risk cause: an owner
+    // decision, `## Changed tests` or `## Outside states` (contract §5, "Run levels"). Any other
+    // reason for a plan or a question keeps the run off the light path.
+    let covered = crate::planning::covered_plan(&repo.top, &st.run).ok();
+    let owner_decision = run.signals.contains(SignalId::OwnerDecision);
+    let plan_asks = owner_decision
+        || covered
+            .as_ref()
+            .is_some_and(|plan| plan.changed_tests.is_some() || plan.outside_states.is_some());
     let plan_ungated = mode.is_none()
-        && question_ids.is_empty()
+        && covered.is_some()
         && !retracted_now(&run)
-        && !run
-            .derived
-            .steps
-            .iter()
-            .any(|id| id == "plan-approval" || id == "questions")
-        && crate::planning::covered_plan(&repo.top, &st.run)
-            .is_ok_and(|plan| plan.changed_tests.is_none() && plan.outside_states.is_none());
+        && !run.signals.practices().any(|practice| practice.plan)
+        && run.derived.steps.iter().all(|id| match id.as_str() {
+            "questions" => owner_decision,
+            "plan-approval" => plan_asks,
+            _ => true,
+        });
     let rules = config(&repo.top)
         .ok()
         .and_then(|text| RepoRules::from_config_json(text.as_deref()).ok())
