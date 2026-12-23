@@ -138,12 +138,51 @@ pub struct RepositoryCheck {
     /// The path globs of which a changed path must match one. `None` runs the check for
     /// every change.
     pub paths: Option<Vec<String>>,
-    /// `"kind": "format"`: the check also runs at `test-first` on the changed test files that
-    /// it matches, and refuses a test file that its output names.
-    pub format: bool,
+    /// `"kind"`: a format or lint check also runs at `test-first` on the changed test files
+    /// that it matches, and refuses a test file that its output names. `None` runs the check
+    /// only at `static-checks`.
+    pub kind: Option<RepositoryCheckKind>,
+}
+
+/// The `kind` of a repository check (contract §11.1, "Repository checks").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepositoryCheckKind {
+    /// `"format"`: it runs with the format checks at `test-first`.
+    Format,
+    /// `"lint"`: it runs after the pack checks at `test-first`.
+    Lint,
+}
+
+impl RepositoryCheckKind {
+    /// The text of the kind in `.adlc/config.json`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Format => "format",
+            Self::Lint => "lint",
+        }
+    }
+
+    /// The kind that `text` names, or `None` for an unknown kind.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "format" => Some(Self::Format),
+            "lint" => Some(Self::Lint),
+            _ => None,
+        }
+    }
 }
 
 impl RepositoryCheck {
+    /// Whether the check has `"kind": "format"`.
+    pub fn is_format(&self) -> bool {
+        self.kind == Some(RepositoryCheckKind::Format)
+    }
+
+    /// Whether the check has `"kind": "lint"`.
+    pub fn is_lint(&self) -> bool {
+        self.kind == Some(RepositoryCheckKind::Lint)
+    }
+
     /// `repository/<name>`.
     pub fn key(&self) -> String {
         format!("{REPOSITORY_CHECK_PACK}/{}", self.name)
@@ -179,7 +218,7 @@ fn repository_check_error(message: String) -> PackError {
     PackError::new(
         format!(".adlc/config.json: {message}"),
         format!(
-            "Set repositoryChecks to a list of at most {REPOSITORY_CHECKS} {{name, command}} entries, each with an optional nonempty paths list of relative path globs and an optional kind \"format\", then call done."
+            "Set repositoryChecks to a list of at most {REPOSITORY_CHECKS} {{name, command}} entries, each with an optional nonempty paths list of relative path globs and an optional kind \"format\" or \"lint\", then call done."
         ),
     )
 }
@@ -266,20 +305,23 @@ pub fn repository_checks_from(text: &str) -> Result<Vec<RepositoryCheck>, PackEr
                 Some(globs)
             }
         };
-        let format = match entry.get("kind") {
-            None => false,
-            Some(kind) if kind == "format" => true,
-            Some(_) => {
-                return Err(error(format!(
-                    "{field}.kind must be \"format\", the only kind a repository check accepts."
-                )));
-            }
+        let kind = match entry.get("kind") {
+            None => None,
+            Some(kind) => Some(
+                kind.as_str()
+                    .and_then(RepositoryCheckKind::parse)
+                    .ok_or_else(|| {
+                        error(format!(
+                            "{field}.kind must be \"format\" or \"lint\", the only kinds a repository check accepts."
+                        ))
+                    })?,
+            ),
         };
         checks.push(RepositoryCheck {
             name: name.to_owned(),
             command: command.to_owned(),
             paths,
-            format,
+            kind,
         });
     }
     Ok(checks)

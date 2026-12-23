@@ -25,6 +25,7 @@
       {
         "endsWith": ["vitest", "run"], "args": ["related", "{file}", "--run", "--bail=1", "--isolate"], "requireTest": true,
         "scriptOptions": ["--passWithNoTests", "--silent", "--no-color"],
+        "build": { "args": ["related", "{files}", "--run", "--passWithNoTests"], "buildFiles": ["**/vitest.config.*", "**/vitest.workspace.*", "**/vite.config.*"] },
         "recheck": { "args": ["run", "{file}", "--isolate"], "project": ["--project", "{project}"] },
         "switch": {
           "files": ["run", "{files}", "--isolate"],
@@ -34,6 +35,7 @@
       {
         "endsWith": ["jest"], "args": ["--findRelatedTests", "{file}", "--bail"], "requireTest": true,
         "scriptOptions": ["--passWithNoTests", "--silent", "--ci", "--colors"],
+        "build": { "args": ["--findRelatedTests", "{files}", "--passWithNoTests"], "buildFiles": ["**/jest.config.*", "**/babel.config.*"] },
         "switch": {
           "files": ["--runTestsByPath", "{files}"],
           "check": { "command": "node node_modules/typescript/bin/tsc --noEmit", "args": ["--pretty", "false"], "error": ": error TS" }

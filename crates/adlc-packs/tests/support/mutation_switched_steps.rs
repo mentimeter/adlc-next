@@ -115,6 +115,7 @@ impl Switched {
         pack.syntax_check = Some("git diff --no-index --quiet -- .git/green .git/green".into());
         pack.mutation.related = vec![RelatedForm {
             leave_out: None,
+            build: None,
             switch: Some(Switch {
                 env: vec![("SWITCHED_DIR".into(), "{dir}".into())],
                 list: vec!["list".into()],

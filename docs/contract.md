@@ -3568,6 +3568,16 @@ usually broken, for example a `tsc` override that prints its usage text. The che
   `doctor_run_static_checks_dry_runs_overrides_and_names_a_broken_one_contract` in
   [`doctor_pack_tools.rs`](../crates/adlc-core/tests/support/doctor_pack_tools.rs).
 
+After the pack static checks, `test-first` runs each repository check with `"kind": "lint"` (§11.1, "Repository
+checks") from the run's config. `{files}` expands to the changed test files that its `paths` match and that still
+exist. Without `paths`, it expands to all of them. A check that matches no such file does not run.
+
+- The core refuses the step when the check fails and its output names a changed test file, as for a pack check with
+  `testFirst: {}`: no error is allowed. The refusal names the check, the command and the lines. The next action
+  names the command.
+- A check that fails with no line that names a changed test file passes `test-first`. `static-checks` runs it again.
+- A check whose program is missing does not refuse `test-first`; `static-checks` reports it.
+
 #### `test-first`: lint
 
 The Rust and TypeScript packs run `security-lint` on changed tests at `test-first`. The Ruby pack has no lint rules of
@@ -4157,8 +4167,16 @@ The core reads a **complete report** from each run, or none ([`report`](../crate
 - The Cargo pack names each failed test by its target and its name (§11.1, "Rerun of failed tests by name"). The
   target names the package and the test binary, such as `-p shipping --test api` or `-p core --lib`. Each failure
   list, summary and target line of the output agrees with these names.
-- A command that stops at its first failed target can skip the targets after it. Such a command qualifies only when it
-  names one package with `-p` and one integration test target with `--test`, and no other target.
+- A command that stops at its first failed target can skip the targets after it. Such a command gives a complete
+  report of its own only when it names one package with `-p` and one integration test target with `--test`, and no
+  other target. A command with one `--test` target and no `-p` hid no target either, but the core cannot tell its
+  package, so it verifies nothing. For any other `cargo test` command without `--no-fail-fast` and without a `--`
+  argument, the core runs the command once more on the checked tree with `--no-fail-fast` after its `test` word. Its log is
+  `output/<step>/<id>-complete.log`. That run must give a complete report that holds each failed test of the first
+  run. The core then compares it with a run of the same `--no-fail-fast` command on the run base, and the record names
+  that command. `no_fail_fast` in [`base_failures.rs`](../crates/adlc-packs/src/base_failures.rs) and the fail-fast
+  rows of `a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_recorded` in
+  [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs) pin it.
 - Each failed test has its output block, from `---- <name> stdout ----` to the next block or list, with at least one
   failure line. A test that the output names twice gives no report.
 
@@ -4242,8 +4260,7 @@ The pinning tests are `a_test_that_fails_the_same_way_on_the_base_records_a_fail
 #### Build failure: fix or continue
 
 When a build failure remains and reaches `handover-build` (on an unchanged repeat, a repeat after a retry, a builder's
-`--test-report`, tests that failed before the change, or exhausted tries after the automatic retry on a signal-driven
-run), the core does not leave the owner with only `retry` or `stop`
+`--test-report` or tests that failed before the change), the core does not leave the owner with only `retry` or `stop`
 ([`test_report.rs`](../crates/adlc-core/src/test_report.rs)).
 
 - **`fix` (explicit scope).** The handover names the explicit scope (the failing test names, their tracked files, or
@@ -4270,6 +4287,37 @@ run), the core does not leave the owner with only `retry` or `stop`
 The pinning test is `build_failure_surfaces_exact_base_ci_and_offers_fix_and_continue_through_safe_phases` in
 [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs), and the `statements.build-failure-continued-*`
 vectors in [`statements.jsonl`](../conformance/vectors/evidence/statements.jsonl) pin the statement.
+
+#### Build failure: the core goes on
+
+A failure at `build` that the agent cannot fix within its automatic rounds does not stop the run and asks the owner
+nothing. The core records the failure and goes on through the steps that are safe, so the owner gets a draft pull
+request with the failure at the top ([`engine.rs`](../crates/adlc-core/src/engine.rs)).
+
+The rule applies when all of these hold:
+
+- A counted refusal at `build` reaches a round limit (§7.2, "Rules for `done`: an unresolved end"). Only a cause that
+  gets automatic rounds counts. A handover that always waits for the owner still waits.
+- The run is signal-driven and has steps after `build`.
+- It is no eval run, and no human gate policy settles the handover.
+
+Then the core does what the owner's `continue` does ("Build failure: fix or continue"), with no question:
+
+- It checks that the checkout is clean, saves `built.json`, and records a `build` statement with result `fail` and one
+  `build-failure-continued` evidence entry. The summary says that the core chose to go on.
+- It logs `build-continued` with `by: "core"`, and opens the next step.
+- The refusal keeps the code and the message of the last check. Its next action tells the agent to show the owner one
+  message word for word, to wait for no reply, and to call `next`.
+- The message names the reached limit, says that the gate stays red and that the pull request stays a draft, and
+  names the move for a fix that reaches the default branch: `adlc-next move --run <id>`. It asks nothing.
+
+When the core cannot record the failure, such as on a checkout that is not clean, the run ends as "Rules for `done`:
+an unresolved end" says. Nothing gets weaker: `build` has no pass, the gate stays red (§10, "Continued build
+failures"), and `pull-request` keeps the pull request a draft.
+
+`a_build_failure_at_the_round_limit_goes_on_with_no_owner_question` in
+[`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs) pins the statement, the log event, the open
+step and the message.
 
 #### Static checks that failed on the base
 
@@ -6482,8 +6530,12 @@ Packs are data. The TypeScript, Rust and Python forms live in each pack's `pack.
   tests". `package` has `manifest`, `table` and `key`, as for a form with `package`. `dependencies` lists at least one
   place with a `table`, such as `project.optional-dependencies`, and an optional `key`. Each part of a table name is a
   plain name. Without `key`, each array of the table counts. `each` holds `{dir}` once. A form with `leaveOut` has no
-  `package`, no placeholder in `args`, and no `dependents`, `sameBuild`, `recheck`, `scriptOptions`, `coverage` or
-  `switch`.
+  `package`, no placeholder in `args`, and no `dependents`, `sameBuild`, `recheck`, `scriptOptions`, `coverage`,
+  `switch` or `build`.
+- `mutation.related[].build`, for a form without `package`. `args` holds the words after the runner that run the
+  tests related to changed files, with `{files}` once, as its own word, for the files. The optional `buildFiles` list
+  holds globs of the files that a related run cannot trace, relative to the repository root, with `/`. See "Related
+  test selection", "Runner-related changes".
 - `mutation.related[].recheck`, with `args` and an optional `project` word list. `args` contains `{file}` once, as its
   own word, for the killing file as the runner reports it. `project` contains `{project}` once, as its own word. A form
   with `package` has no `recheck`.
@@ -9166,13 +9218,16 @@ The [reopen vectors](../conformance/vectors/feedback/reopen.jsonl) pin the item 
 
 #### Set up a repository: `adlc-next init`
 
-`adlc-next init [--learn-ci [--unsigned]] [--verify-ci] [--apply-proposals]` adds missing repository settings (§12).
-It reads the root manifests and git identity. It also proposes signal settings and the `storybook` practice.
+`adlc-next init [--learn-ci [--unsigned]] [--verify-ci] [--apply-proposals] [--agent-checks <file>]` adds missing
+repository settings (§12). It reads the root manifests and git identity. It also proposes signal settings, repository
+checks (§11.1, "Repository check proposals") and the `storybook` practice.
 
 - It reports the packs it detects.
 - Without `--apply-proposals`, it shows the proposals without applying them. After review, the owner can run
   `init --apply-proposals` to apply the available proposals. Init detects them again on that run, so review any changes
   to the source files and tracked paths before applying.
+- With `--agent-checks <file>`, it checks the agent's repository check proposals in the file (§11.1, "Repository check
+  proposals"). A file that it cannot read refuses `init-config`.
 - Outside a git working tree, it refuses `no-repo` and names the next action.
 - Any other argument is a usage error.
 - With `--learn-ci`, it also adds the learn job workflow. With `--unsigned` as well, the workflow has no signing job.
@@ -9232,18 +9287,20 @@ line with the `start` notice. Any other probe result adds no line.
 A repository formatter can rewrite the run's `spec.md` after the owner approved it. A change of whitespace only still
 voids the approval. So `.adlc/changes/` must stay out of each formatter.
 
-[`formatter_ignore.rs`](../crates/adlc-core/src/formatter_ignore.rs) finds these formatters at the repository root:
+The core finds a formatter by its repository format check, a repository check with `"kind": "format"` (§11.1,
+"Repository checks"). It never finds a formatter by its name or its config files.
+[`formatter_ignore.rs`](../crates/adlc-core/src/formatter_ignore.rs) tests each format check in the working tree's
+`.adlc/config.json`:
 
-| Formatter | Turned on by | Ignores run documents when |
-|---|---|---|
-| Prettier | a `.prettierrc` or `prettier.config` file, or a `prettier` key in `package.json` | a line of `.prettierignore` is `.adlc` or `.adlc/changes`, with an optional leading `/` or `**/` and an optional trailing `/` or `/**` |
-| Biome | `biome.json` or `biome.jsonc` | the config holds `.adlc` |
+1. It writes a sample `spec.md` with extra spaces and blank lines in a new folder under `.adlc/changes/`.
+2. It runs each format check whose `paths` match the sample, or that has no `paths`. `{files}` expands to the sample.
+3. It removes the sample and its folder in every case.
 
-- `doctor` prints one `formatter: note: <formatter> (<config>) does not ignore .adlc/changes/, … Fix: …` line for each
-  such formatter. The line does not fail doctor.
-- `init` appends `.adlc/changes/` to `.prettierignore` once, and creates the file when it is missing. It prints
-  `.prettierignore: added .adlc/changes/ (…)`. A second `init` writes nothing.
-- `init` does not edit a Biome config. It prints the `doctor` line instead.
+- When a check fails and its output names the sample, `doctor` and `init` print one line that starts with
+  `formatter: note: format check repository/<name>`. The line names the command. The fix asks the owner to keep `.adlc/changes/` out of the check, by its `paths` or by the formatter's own
+  ignore list. The line does not fail `doctor` or `init`.
+- A check that passes, that fails without naming the sample, or that cannot run gives no line.
+- A repository without a format check gets no line. `init` writes no formatter file.
 
 [`formatter-ignore.jsonl`](../conformance/vectors/planning/formatter-ignore.jsonl) holds the cases.
 
@@ -10067,6 +10124,21 @@ then switch to the new core at their next request ("Restart", below). From anoth
 machine, the owner can sign the install of a release for the machine that holds a run, on the core's page in a chat
 on their own clone (§7.2, "Remote decisions from chat") or with `adlc-next update --remote` (§7.1, "Act on a run from
 another machine").
+
+**Open runs.** A newer build can take an open run back to a changed step, or refuse it (§13, "Moving a run to a
+newer step table" and "Going back to a changed step"). So before it replaces the binary, update asks the new build what
+it does with each open run of the repository in the working folder, and warns about it
+([`update_preview.rs`](../crates/adlc-core/src/update_preview.rs)).
+
+- Update runs the new build with the hidden verb `__open-runs`. The new build prints one entry for each open run:
+  `same`, `carry`, `back` with the step that opens again, or `refuse`. It reads the runs and changes nothing.
+- Update prints one line for each run that goes back a step or that the new build refuses. A `back` line says that the
+  checks of that step and of each later step run again, that the commits stay and that the owner is asked nothing. A
+  `refuse` line says to finish the run before the update, or to stop it and start a new run after it.
+- Update asks nothing more and goes on. A new build that does not know the verb, or that fails, gives no line.
+- `the_new_build_names_what_it_does_with_each_open_run` in [`cli.rs`](../crates/adlc-core/tests/it/cli.rs) and the
+  preview check of `step_table_vectors_pass` in
+  [`step_table_vectors.rs`](../crates/adlc-core/tests/it/step_table_vectors.rs) pin the answer and the lines.
 
 **Idle worktrees.** After a successful install, and before doctor, `adlc-next update` removes the idle managed
 worktrees (§7.1, "New work in a worktree") of the repository that holds its working folder.
@@ -12859,7 +12931,7 @@ cannot compute the SHA-256 of the agent's build.
 1. `DIGEST` is the re-pin digest from the refusal, `sha256:` and 64 lowercase hex digits. Each `--address` is
    `NAME=scheme://host[:port]` from the refusal: a proxy variable and its new address, without credentials, path or
    query. Any other form is a usage error, and nothing is written. The command does not read the agent's values, so
-   the owner reads the refusal first. It cannot accept an offer that changes `NO_PROXY` or `no_proxy`.
+   the owner reads the refusal first. A changed `NO_PROXY` or `no_proxy` needs no `--address`: the digest binds it.
 2. It shows the run, the repository, the re-pin question id, the new proxy addresses and the digest. It says that
    the old address is held only as a digest and cannot be shown, that the core offers a re-pin only for a new proxy
    scheme, host or port, and that the CA variables and the curl program stay pinned.
@@ -17388,8 +17460,8 @@ recognized blocker (§6, "Mutation: continue after a blocker").
 - The rule applies when a counted refusal uses up the tries at a step after planning at a round limit. Only a cause
   that gets automatic rounds ends the run. Every handover in
   the list "These handovers always wait for the owner" above still waits for the owner. At `build` on a signal-driven
-  run with remaining safe phases, the core opens `handover-build` with `fix`, `continue`, `retry` and `stop` instead
-  of ending without a choice (§6, "Build failure: fix or continue").
+  run with remaining safe phases, the core goes on with the failure recorded instead of ending the run (§6, "Build
+  failure: the core goes on").
 - A human gate policy that settles `handover` gets its one retry first (§12, "Repository `humanGates`"). The run ends
   when the tries run out after that retry. An eval run keeps its `handover` policy (§7.5).
 - The core opens no question. It first writes `unresolved` to the run log, with `by: "core"`, `step`, `code`,
@@ -21231,7 +21303,12 @@ itself. So the core pins them.
 | `ADLC_NEXT_NOTIFIER` | The program that shows owner notifications. | SHA-256 |
 
 The core holds a set variable as the SHA-256 of its value, or as `true` for a secret. It never holds a key or a token.
-An unset or empty variable is left out, so a variable that was unset at start must stay unset. The core ignores a
+An unset or empty variable is left out, so a variable that was unset at start must stay unset.
+
+`NO_PROXY` and `no_proxy` only name the hosts that skip a proxy. So when neither the pin nor the call holds
+`HTTPS_PROXY`, `https_proxy`, `ALL_PROXY` or `all_proxy`, a change to them is no route change, and the run goes on. A
+harness restart often changes them. `a_changed_no_proxy_carries_without_a_proxy_and_joins_the_offer_with_one` in
+[`routes.rs`](../crates/adlc-core/src/routes.rs) pins this and the re-pin offer below. The core ignores a
 name outside this table in a run pin from an older core.
 
 A **secret** is a variable held as presence: a key or a token. A secret is a credential. It proves who calls, and the
@@ -21309,9 +21386,10 @@ a new start.
 **The offer.** A `route-changed` refusal of `next`, `done`, `answer` or `approve` offers a re-pin only when all of
 these hold:
 
-- every changed variable is `HTTPS_PROXY`, `https_proxy`, `ALL_PROXY` or `all_proxy`;
-- the pin and the call hold that variable in parts, so its scheme, host or port changed. A proxy that was added,
-  removed or held whole gets no offer;
+- every changed variable is `HTTPS_PROXY`, `https_proxy`, `ALL_PROXY`, `all_proxy`, `NO_PROXY` or `no_proxy`;
+- the pin and the call hold each changed proxy variable in parts, so its scheme, host or port changed. A proxy that
+  was added, removed or held whole gets no offer. A changed `NO_PROXY` or `no_proxy` joins the offer only when the pin
+  and the call hold a proxy variable in parts;
 - the pin holds `curl-program`, so it comes from this core;
 - the run is open and real, not eval.
 
@@ -26920,7 +26998,8 @@ Repository `test.selection` sets how `build` picks its test commands. The value 
 
 - `"configured"`: `build` runs the selected test commands of "Scoped test commands".
 - `"related"`: `build` runs only the tests that relate to the change. It never falls back to a broad command. For a
-  change to Rust files, the related tests are whole packages ("Rust changes").
+  change to Rust files, the related tests are whole packages ("Rust changes"). For a change to TypeScript files, they
+  are the tests that the runner relates to the files ("Runner-related changes").
 
 The run reads the key from `.adlc/config.json` at the run base only. A `test.command` that the owner adds later at
 `test-first` does not change it ([`related_selection`](../crates/adlc-packs/src/config.rs)). Another value refuses
@@ -27006,6 +27085,31 @@ that names its path. So the core counts these packages for each data file
   scope. A covered test file or a file of test-first still needs a command. When the plan then has no command at all,
   the core asks an agent.
 - The rules for a program and for a left-out package that reaches outside its folder apply to these packages too.
+
+**Runner-related changes.** For a selected command whose pack has no package form, the core then tries the build form of
+the pack's related form ([`build_command`](../crates/adlc-packs/src/related_build.rs)). It selects the command itself
+when all of these hold:
+
+- Each file that the command's scope covers exists and has a related plan by the rules of "Mutation: related tests".
+  So package scripts and workspace options follow those rules, and a file outside the folder that the command names
+  has no plan.
+- The related form has a `build` form ("Packs are data" in "Mutation: related tests").
+- No file is test support, such as a file under `__mocks__/`, and no file matches the form's `build.buildFiles`, such
+  as a runner config.
+- The plans of the files have the same words before and after the file.
+
+The command is then the words before the file, the form's `build.args` with one word for each file in place of
+`{files}`, and the kept words. A word of `build.args` that the kept words already hold is left out. The command lists
+the covered test files and the files of test-first, with the reason `changed files and the tests that the runner
+relates to them`.
+
+- The TypeScript pack has a build form for Vitest, `related <files> --run --passWithNoTests`, and for Jest,
+  `--findRelatedTests <files> --passWithNoTests`. A change with no related test then passes. The check still refuses
+  when every command that lists a file of test-first reports zero tests ("Test counts").
+- A scope that the core derived ("Scoped test commands", rule 8) comes from `test.command`. When the derived command
+  has no related plan, the core makes the command from `test.command` for the files of that scope.
+- The runner traces imports. "Paths built at run time" adds the tests that read a changed file in another way.
+- The commands are `verified: false`, as for "Rust changes".
 
 **Other changes.** Otherwise, before any done-when check or test command runs, the core asks an agent for a plan:
 
@@ -27241,6 +27345,7 @@ zero tests. The run report counts both (§6, "`pull-request`: artifacts").
 | Cargo | `cargo test`, as in "Cargo test targets at `test-first`" | One `--test <name>` per target, and `-- <module>::` filters for test modules of a target |
 | cargo-nextest | `cargo nextest run` with known package, feature, profile and output options | One `-E` filterset per target: `package(=<p>) & kind(=test) & binary(=<t>)`, and `test(/^<module>::/)` for test modules |
 | Vitest, Jest | `vitest run` or `jest`, directly or through a plain `package.json` script | The changed test files |
+| Vitest, Jest | A pnpm script with more than one workspace filter | `pnpm --dir <folder>`, the narrowed script of the one filtered package that holds every changed test file |
 | Node test runner | `node --test` with known options | The changed test files |
 | RSpec | `rspec` or `bin/rspec`, directly or through `bundle exec` | The changed test files |
 | Rails | `rails test` or `bin/rails test`, directly or through `bundle exec` | The changed test files |
@@ -27250,6 +27355,18 @@ zero tests. The run report counts both (§6, "`pull-request`: artifacts").
 
 A command with an option that the pack does not know gets no narrowing. A narrowed command proves nothing by its
 form: Playwright can still run the tests of dependency projects, and nextest can still build other binaries.
+
+A test file runs only in its own package. So a pnpm command with several `--filter` options narrows to one package
+([`one_filter`](../crates/adlc-packs/src/mutation/workspace.rs)) when all of these hold:
+
+- Each filter, other than `!{.}`, is a plain package name or a `./` folder of exactly one package, as in "Mutation:
+  related tests". Each filter word comes before the script name, and the command has no folder option.
+- Exactly one filtered package holds every changed test file, and no deeper package holds one of them. That package is
+  not the root package.
+
+The narrowed command runs the script in that package's folder with `--dir`. Otherwise the command gets no narrowing,
+and "Runner-related changes" or an agent's plan selects the tests. Mutation still runs the selected command for such a
+script, with the reason `the test command names more than one workspace filter`.
 
 The pinning tests are `check_accepts_literal_quoted_characters` in
 [`config_commands.rs`](../crates/adlc-packs/tests/it/config_commands.rs),
@@ -27264,6 +27381,12 @@ The pinning tests are `check_accepts_literal_quoted_characters` in
 [`related_results.rs`](../crates/adlc-packs/src/related_results.rs),
 `related_runners_select_files_or_refuse_ambiguous_commands` in
 [`related_runners.rs`](../crates/adlc-packs/src/related_runners.rs),
+`js_test_targets_narrows_vitest_and_jest_and_keeps_test_runner_plan` in
+[`test_targets.rs`](../crates/adlc-packs/src/test_targets.rs),
+`build_relates_typescript_changes_through_the_pack_or_says_why` in
+[`mutation_script_unit.rs`](../crates/adlc-packs/tests/support/mutation_script_unit.rs),
+`a_build_form_names_its_files_once_and_has_no_package` in
+[`typescript_pack.rs`](../crates/adlc-packs/tests/it/typescript_pack.rs),
 `nextest_selection_is_targeted_or_refused` in [`related_cargo.rs`](../crates/adlc-packs/src/related_cargo.rs),
 `tests_that_build_a_path_at_run_time_reach_the_changed_file`, `the_scan_names_the_tests_that_no_command_runs` and
 `a_gap_record_reads_back_only_in_its_own_shape` in [`related_reach.rs`](../crates/adlc-packs/src/related_reach.rs) and
@@ -27299,7 +27422,7 @@ own rules.
 |---|---|---|
 | None | The kept commands | `same tree` |
 | Only test files and test data files that still exist | The kept commands, then the pack's narrowed command for those files ("Supported narrowing") | `extended` |
-| Any other file, at a review rerun, with the source `deterministic` | The commands that `build` selects itself for the change now ("Changes to tests only", "Rust changes", "Paths built at run time"). The step checks them as below. No file is extended or carried, and the selected tree is the tree now. When the core cannot select them, as the next row | `selected again` |
+| Any other file, at a review rerun, with the source `deterministic` | The commands that `build` selects itself for the change now ("Changes to tests only", "Rust changes", "Runner-related changes", "Paths built at run time"). The step checks them as below. No file is extended or carried, and the selected tree is the tree now. When the core cannot select them, as the next row | `selected again` |
 | Any other file, at a review rerun | The kept commands and the narrowed commands. The other files are listed in `carried`, and the next `build` selects again | `carried` |
 | Any other file, at mutation | No kept selection | — |
 
@@ -27671,7 +27794,7 @@ cannot add, remove or change its own checks.
 | `name` | Required. 1 to 64 ASCII letters, digits, `-` or `_`, unique in the list. The check's key is `repository/<name>`. |
 | `command` | Required. A nonempty command. It runs without a shell, as the static commands do. |
 | `paths` | Optional. A nonempty list of relative path globs, as in `test.scopes`. |
-| `kind` | Optional. The only value is `"format"`. It makes the entry a format check. |
+| `kind` | Optional. `"format"` makes the entry a format check. `"lint"` makes it a lint check. Any other value is refused. |
 
 - The core refuses an unknown field, a wrong type, a repeated name, a bad glob and a command that the runner refuses.
   The plan step and `init` check the file in the working tree in the same way.
@@ -27683,14 +27806,83 @@ cannot add, remove or change its own checks.
 - A check that fails refuses `static-checks` as a pack check does, with the check's key, its command and its output
   tail. A check that also fails on the run base goes to the owner (§6, "Static checks that failed on the base").
 - A missing program is a setup error. The core does not preflight the tools of a repository check.
-- A format check also runs at `test-first` (§6, "`test-first`: format checks"). Other repository checks do not run
+- A format check also runs at `test-first` (§6, "`test-first`: format checks"). A lint check also runs at
+  `test-first`, after the pack static checks (§6, "`test-first`: static checks"). Other repository checks do not run
   at `test-first`. No repository check runs beside build's tests or in mutation.
 
 The pinning tests are `repository_checks_run_for_matching_paths_and_base_failures_go_to_the_owner` and
-`a_repository_format_check_runs_at_test_first_on_the_test_files_it_matches` in
+`a_repository_format_or_lint_check_runs_at_test_first_on_the_test_files_it_matches` in
 [`repository_check_step.rs`](../crates/adlc-packs/tests/support/repository_check_step.rs) and
 `check_refuses_static_check_overrides_the_runner_refuses` in
 [`config_commands.rs`](../crates/adlc-packs/tests/it/config_commands.rs).
+
+#### Repository check proposals
+
+`init` proposes `repositoryChecks` entries from what the repository already runs.
+[`repository_check_proposals.rs`](../crates/adlc-core/src/repository_check_proposals.rs) holds the rules. The kind of an
+entry comes from the names that the repository uses, never from the name of a tool.
+
+**Sources.** `init` reads these sources in this order:
+
+| Source | Entries | Command |
+| --- | --- | --- |
+| The `run:` steps of the jobs in `.github/workflows` that run on `pull_request` or `merge_group` | A step whose script holds a check name, or whose `name:` holds one of the words `format`, `formatting`, `formatter`, `fmt` (format) or `lint`, `linting`, `linter`, `lints` (lint), but not words of both kinds | The script, when it is one line that the runner accepts |
+| The `scripts` of the root `package.json` | A script with a check name whose text has no `--write` or `--fix` word | `<package manager> run <script>` |
+| The targets of the root `Makefile`, the recipes of the root `justfile` and the tasks of the root `Rakefile` | A target with a check name | `make <target>`, `just <recipe>`, `rake <task>` |
+
+- A **check name** is split at `:`, `-`, `_` and `.`. It has exactly one part `format` or `fmt` (format) or `lint`
+  (lint). Each other part is `check`, `ci`, `all` or `verify`. So `format:check` and `fmt` are format names, and
+  `lint:fix` and `lint-staged` are not check names.
+- When a source has a name of one kind with a part `check`, `ci`, `all` or `verify`, `init` leaves out the names of
+  the same kind without one. A plain `format` script often rewrites files.
+- `init` skips a CI step that runs the tests by the rules of "Detect broad tests in CI". It skips an entry that a check
+  already covers: the leading words of the command of a static check of a pack in use, of a `staticChecks` entry or
+  of a present repository check appear in its command, with `run` ignored. It skips an entry whose command repeats an
+  earlier one.
+- The entry's name is the script, target or recipe name, with each character other than ASCII letters, digits, `-` and
+  `_` changed to `-`. A CI step gives the name of its kind. A name that the config or an earlier proposal has gets
+  `-2`, `-3` and so on.
+
+**The format check test.** `init` tests each format entry by running it. It picks the tracked files outside hidden
+folders and run data that the entry's `paths` match, or all of them without `paths`. For each of the three most
+common file extensions among them, it takes the first such file and does these steps:
+
+1. It copies the file to a new file `adlc-probe-<pid>-<n>-<name>` in the same folder.
+2. It runs the command with `{files}` set to the copy. The command must pass.
+3. It adds three newlines to the end of the copy and runs the command again. The command must fail, and its output
+   must name the copy.
+4. It removes the copy in every case.
+
+- The entry keeps `"kind": "format"` when one file passes the test.
+- Otherwise `init` proposes it without `kind` and says why. A program that is missing, or a command that runs longer
+  than 120 seconds, skips the test and says so.
+- A command that changes tracked files during the test gets no `kind`. The line names the files, because `init` cannot
+  undo the change.
+- A lint entry keeps `"kind": "lint"` without a test.
+
+**Output.** Each entry gives one line
+`proposal: repositoryChecks += <entry> (from <source>; review and apply; not written)`. `init --apply-proposals`
+appends the entries to `repositoryChecks`. A second `init` finds the entries covered and proposes nothing.
+
+**Agent proposals.** A CI step that the rules cannot sort gives one line that starts with `agent: `. The line names the
+workflow file, the job and the step, and asks the agent for `repositoryChecks` entries.
+
+- These steps get no line: a step that runs the tests, a step that a check covers, a step whose words hold `install`,
+  whose second word is `ci` or whose first word is `echo`, and a step whose script an earlier line already names.
+- The agent writes `{"repositoryChecks": [...]}` to a file and runs `adlc-next init --agent-checks <file>`. The
+  harness adapters only forward the line and the answer.
+- The core checks each entry as an entry of `.adlc/config.json` (§11.1, "Repository checks"). It refuses an entry with
+  an unknown `kind`, a bad glob or a command that the runner refuses, an entry whose name the config or an earlier
+  proposal has, and a format entry that fails the format check test. Each refusal is one line
+  `agent proposal <index>: refused: <why> Fix: <next action>`.
+- A file that is not an object with only a `repositoryChecks` list gives one `agent proposals: refused:` line.
+- An entry that passes gives a proposal line `(from the agent; …)`. `--apply-proposals` writes it.
+
+**doctor.** For each CI step of a pull-request job that the rules sort as a format or lint check and that no check
+covers, `doctor` prints one `repository-checks: note:` line. The fix asks the owner to run `init` and apply its
+proposal. `doctor` does not run the format check test.
+
+[`repository-check-proposals.jsonl`](../conformance/vectors/planning/repository-check-proposals.jsonl) holds the cases.
 
 #### Nearest package
 
@@ -29704,9 +29896,11 @@ warning (§7.1), not a refusal. Runs of the current repository still appear.
 
 - It keeps present test, signing and model settings. It keeps present pack and signal settings unless the owner applies
   a proposal with `--apply-proposals`.
-- It never writes gate, policy, static checks or review settings.
+- It never writes gate, policy, static checks or review settings. It writes `repositoryChecks` only when the owner
+  applies a proposal with `--apply-proposals`. It appends to the list and keeps the present entries.
 - It edits the root `.gitignore` only for the run-document lines of §7.1.
-- It edits `.prettierignore` only to add `.adlc/changes/` (§7.1, "Formatters and run documents").
+- It edits no formatter file. It runs the repository format checks on a sample run document and reports a check that
+  names it (§7.1, "Formatters and run documents").
 - With `--learn-ci`, it creates `.github/workflows/adlc-learn.yml` when the file is missing (§7.1). With `--unsigned`
   as well, the file has no signing job and holds the unsigned mark. It never changes a present file, and it refuses
   a `.github` or `workflows` folder that is a symlink.
@@ -29798,6 +29992,8 @@ refuses these without changing them:
   backslash, a glob character, `~`, `#`, `!` or a newline, when a quote never closes, when it names no program, or
   when its program is an absolute path or leaves the repository. A refused move writes nothing and changes no config:
   the owner writes the command as one program and its arguments, then runs `init` again.
+- It proposes `repositoryChecks` entries for the repository's own format and lint checks (§11.1, "Repository check
+  proposals").
 - Init does not propose `signals.behavior-change.nonProduction` paths.
 
 #### Repository `test` settings
@@ -29975,6 +30171,31 @@ branch after `done` (§9.1, "The run branch at done").
 - Any other value adds `branchPush` with `ok: false` and the fix to each `done` reply, and pushes nothing.
 - Each push can start workflows that run on a push to the run branch. Teams that want no such runs from local
   sessions keep the default.
+
+#### Repository `setup.command`
+
+A run can stop because a tool or a dependency is not installed in a new checkout, such as a new cloud machine. A
+repository can name the command that sets the checkout up, so the core runs it and the run goes on
+([`trusted_setup.rs`](../crates/adlc-core/src/trusted_setup.rs)).
+
+- `setup` is an object with one key, `command`: a command of one line, at most 1000 bytes, such as
+  `{"setup": {"command": "pnpm install --frozen-lockfile"}}`. Any other shape refuses `config`.
+- The core reads it only from `.adlc/config.json` at the run base. A run cannot add or change it: a key that is only in
+  the run's own commits does not run.
+- The core runs the command before the checks of the first `done` at `base-proof`, `test-first`, `build`,
+  `static-checks` or `mutation`, in the checkout's top folder, with a time limit of 20 minutes. Its log is
+  `output/setup.log` in the run folder. The command runs as a check command does: no shell, one program and its
+  arguments.
+- It runs once for each checkout. The core records the SHA-256 of the command in the clone's `adlc-next/setup` folder,
+  in one file for each checkout path. A changed command runs again. A new clone or worktree runs it again.
+- The run log gets `setup-ran` with `by: "core"` and the digest of the command.
+- A failed command refuses `setup` with the end of its output and counts as a try. The next `done` runs it again.
+- A run base without the key, or one that the core cannot read, runs nothing.
+
+The command never makes a check pass. It only prepares the checkout, and every check runs as before.
+`the_setup_of_the_run_base_runs_once_for_each_checkout`, `a_failed_setup_refuses_and_runs_again` and
+`only_one_setup_command_of_one_line_is_read` in [`trusted_setup.rs`](../crates/adlc-core/src/trusted_setup.rs) pin
+the rules.
 
 #### Repository `signals`
 

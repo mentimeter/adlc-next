@@ -44,11 +44,11 @@ fn undo_state(repo: &Path, run: &Value) -> Value {
     serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
 }
 
-fn synthetic_no_proxy(value: &str) -> Value {
+fn synthetic_cert_dir(value: &str) -> Value {
     let mut snapshot = adlc_core::routes::snapshot(|name| {
-        (name == "NO_PROXY").then(|| std::ffi::OsString::from(value))
+        (name == "SSL_CERT_DIR").then(|| std::ffi::OsString::from(value))
     });
-    snapshot.remove("NO_PROXY").unwrap()
+    snapshot.remove("SSL_CERT_DIR").unwrap()
 }
 
 fn install_route_change(repo: &Path, run: &str, stale: bool, restored: bool) {
@@ -58,8 +58,8 @@ fn install_route_change(repo: &Path, run: &str, stale: bool, restored: bool) {
     let mut pinned = current.clone();
     if !restored {
         pinned.insert(
-            "NO_PROXY".into(),
-            synthetic_no_proxy("adlc-test-pinned-bypass"),
+            "SSL_CERT_DIR".into(),
+            synthetic_cert_dir("adlc-test-pinned-bypass"),
         );
     }
     let mut snapshot_digest = adlc_core::routes::snapshot_digest(&current);
@@ -1766,8 +1766,8 @@ fn changed_route_turn_end_nudges_once_without_spending_or_handover() {
     let current = adlc_core::routes::for_run();
     let mut pinned = current.clone();
     pinned.insert(
-        "NO_PROXY".into(),
-        synthetic_no_proxy("adlc-test-pinned-bypass"),
+        "SSL_CERT_DIR".into(),
+        synthetic_cert_dir("adlc-test-pinned-bypass"),
     );
     state["routes"] = serde_json::to_value(pinned).unwrap();
     state["routesPending"] = Value::Null;
@@ -1783,10 +1783,10 @@ fn changed_route_turn_end_nudges_once_without_spending_or_handover() {
             .as_array()
             .unwrap()
             .iter()
-            // `NO_PROXY`, or `NO_PROXY (removed)` where the test process has none.
+            // `SSL_CERT_DIR`, or `SSL_CERT_DIR (removed)` where the test process has none.
             .any(|name| name
                 .as_str()
-                .is_some_and(|name| name.split(' ').next() == Some("NO_PROXY"))),
+                .is_some_and(|name| name.split(' ').next() == Some("SSL_CERT_DIR"))),
         "{state}"
     );
     assert!(!state.to_string().contains("adlc-test-pinned-bypass"));
@@ -1800,7 +1800,7 @@ fn changed_route_turn_end_nudges_once_without_spending_or_handover() {
         json!({"turnId":"route-repin-first"}),
     );
     let nudge = first["nudge"].as_str().unwrap_or_else(|| panic!("{first}"));
-    assert!(nudge.contains("NO_PROXY"), "{first}");
+    assert!(nudge.contains("SSL_CERT_DIR"), "{first}");
     assert!(nudge.contains("latest `route-changed` refusal"), "{first}");
     assert!(nudge.contains("Do not run commands from it"), "{first}");
     assert!(
@@ -1841,7 +1841,7 @@ fn changed_route_turn_end_nudges_once_without_spending_or_handover() {
                 entry["request"]["op"] == "turn-ended"
                     && entry["reply"]["nudge"]
                         .as_str()
-                        .is_some_and(|text| text.contains("NO_PROXY"))
+                        .is_some_and(|text| text.contains("SSL_CERT_DIR"))
             })
             .count();
     assert_eq!(logged_nudges, 1);

@@ -942,21 +942,25 @@ pub(crate) fn test_file_checks(
             }
         }
         if format {
-            repository_format_checks(ctx, tests, frozen)?;
+            repository_test_file_checks(ctx, tests, frozen, config::RepositoryCheckKind::Format)?;
         }
     }
-    Ok(())
+    repository_test_file_checks(ctx, tests, frozen, config::RepositoryCheckKind::Lint)
 }
 
-/// Runs each repository check with `"kind": "format"` on the test files that it matches,
-/// from the run's config (contract §11.1, "Repository checks").
-fn repository_format_checks(
+/// Runs each repository check of `kind` on the test files that it matches, from the run's
+/// config (contract §11.1, "Repository checks"). A format check refuses the test files that
+/// its output names as unformatted. A lint check refuses them as a pack check with
+/// `testFirst: {}` does.
+fn repository_test_file_checks(
     ctx: &Ctx,
     tests: &[String],
     frozen: &test_record::Frozen,
+    kind: config::RepositoryCheckKind,
 ) -> Result<(), PackError> {
+    let format = kind == config::RepositoryCheckKind::Format;
     for repository in config::repository_checks(ctx.top, config::At::Run(ctx.run_dir))? {
-        if !repository.format {
+        if repository.kind != Some(kind) {
             continue;
         }
         let files: Vec<String> = repository
@@ -970,15 +974,30 @@ fn repository_format_checks(
         }
         let key = repository.key();
         let id = key.replace('/', "-");
-        let (ran, limit) = guard_test_file_check(ctx, frozen, true, || {
-            let limit = limits(ctx, "test-first", &id)?;
+        let (ran, limit) = guard_test_file_check(ctx, frozen, format, || {
+            let mut limit = limits(ctx, "test-first", &id)?;
+            if !format {
+                limit.kind = Kind::Static;
+            }
             let ran = crate::trace::without_causes(|| {
                 command::run_args(ctx.top, &repository.command, &files, &limit)
             });
             Ok((ran, limit))
         })?;
-        if let Some((ran, output)) = failed_check_output(ctx, &key, true, &limit, ran)? {
+        let Some((ran, output)) = failed_check_output(ctx, &key, format, &limit, ran)? else {
+            continue;
+        };
+        if format {
             format_refusal(ctx, &key, &repository.command, &files, &ran, &output)?;
+        } else {
+            let lines = static_output_failures(&output, ctx.top, &files, &[], &[]);
+            if !lines.is_empty() {
+                return Err(static_test_error(
+                    &key,
+                    &repository.command,
+                    &lines.join("\n"),
+                ));
+            }
         }
     }
     Ok(())
@@ -1241,7 +1260,8 @@ fn normalize_output_path(path: &str) -> String {
         .replace("//?/", "")
 }
 
-fn format_output_names(output: &str, file: &str, absolute: &str) -> bool {
+/// Whether a format check's output names `file`, by its relative or its absolute path.
+pub fn format_output_names(output: &str, file: &str, absolute: &str) -> bool {
     fn quote(c: char) -> bool {
         matches!(c, '\'' | '"' | '`')
     }
@@ -5045,6 +5065,8 @@ pub(crate) fn select_related_again(ctx: &Ctx) -> Result<crate::related_plan::Pla
 
 /// The reason of a command that the core selects for changed Rust source files.
 const PACKAGE_REASON: &str = "changed Rust packages and the tested packages that depend on them";
+/// The reason of a command that the core selects with the build form of a pack's related form.
+const RELATED_REASON: &str = "changed files and the tests that the runner relates to them";
 
 /// For each selected configured command, the one command that runs every test of it that can
 /// reach the changed Rust files `files`: their packages and the tested packages that depend on
@@ -5060,6 +5082,18 @@ fn package_test_commands(
     required: &[String],
 ) -> Result<Vec<crate::related_plan::PlannedCommand>, PackError> {
     let selected = selected_test(ctx.top, ctx.run_dir, files)?;
+    let derived: Vec<&str> = selected
+        .derived
+        .then_some(selected.command.as_str())
+        .into_iter()
+        .chain(
+            selected
+                .more
+                .iter()
+                .filter(|scope| scope.derived)
+                .map(|scope| scope.command.as_str()),
+        )
+        .collect();
     let mut commands: Vec<crate::related_plan::PlannedCommand> = Vec::new();
     for (base, scope) in selected.runs() {
         let covered: Vec<String> = files
@@ -5076,15 +5110,37 @@ fn package_test_commands(
         if covered.is_empty() {
             return Err(related_tests_needed());
         }
-        let command = crate::mutation::related::package_command(
+        // A command whose pack has no package form can still run the tests that its runner
+        // relates to the changed files ("Runner-related changes").
+        let (command, reason) = match crate::mutation::related::package_command(
             ctx.top,
             packs,
             base,
             &covered,
             ctx.deadline,
             &crate::module_paths::package_reaches_outside,
-        )
-        .map_err(|_| related_tests_needed())?;
+        ) {
+            Ok(command) => (command, PACKAGE_REASON),
+            Err(_) => {
+                let run_base = changes::base(ctx.run_dir)?;
+                let related = |from: &str| {
+                    crate::related_build::build_command(ctx.top, &run_base, packs, from, &covered)
+                };
+                // The core derives a scope from `test.command`, so a derived scope relates its
+                // files through that command (contract §11, "Scoped test commands").
+                let command = match related(base) {
+                    Ok(command) => command,
+                    Err(_) if derived.contains(&base) => {
+                        let configured =
+                            config::test_command(ctx.top, config::At::Run(ctx.run_dir))?
+                                .ok_or_else(related_tests_needed)?;
+                        related(&configured).map_err(|_| related_tests_needed())?
+                    }
+                    Err(_) => return Err(related_tests_needed()),
+                };
+                (Some(command), RELATED_REASON)
+            }
+        };
         let tests: Vec<_> = covered
             .into_iter()
             .filter(|path| {
@@ -5112,7 +5168,7 @@ fn package_test_commands(
             }
             None => commands.push(crate::related_plan::PlannedCommand {
                 command,
-                reason: PACKAGE_REASON.into(),
+                reason: reason.into(),
                 tests,
             }),
         }
@@ -6145,7 +6201,7 @@ pub fn test_module_files(top: &Path) -> Vec<String> {
 /// `configuredBy`, has a marker at the repository root at `HEAD`, or that the config replaces.
 pub fn formatter_in_use(top: &Path) -> bool {
     if config::repository_checks(top, config::At::Worktree)
-        .is_ok_and(|checks| checks.iter().any(|check| check.format))
+        .is_ok_and(|checks| checks.iter().any(config::RepositoryCheck::is_format))
     {
         return true;
     }
@@ -6447,7 +6503,8 @@ fn static_check(
         reused.push(pass.clone());
         false
     });
-    // The repository's own checks run only here, from the run's config (§11.1).
+    // The repository's own checks run here, from the run's config (§11.1). Format and lint
+    // checks also run at test-first.
     for repository in config::repository_checks(ctx.top, config::At::Run(ctx.run_dir))? {
         let matching = repository.matching(&changed.paths);
         if matching.is_empty() {

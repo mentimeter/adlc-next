@@ -1924,6 +1924,9 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
         for line in crate::formatter_ignore::doctor_lines(&repo.top) {
             writeln!(out, "{line}")?;
         }
+        for line in crate::repository_check_proposals::doctor_lines(&repo.top) {
+            writeln!(out, "{line}")?;
+        }
         for line in setup_hint_lines(&repo.top) {
             writeln!(out, "{line}")?;
         }

@@ -49,11 +49,34 @@ function median(values: number[]): number {
 
 // Sets of tests that copy one template, which the first of them builds. Each shard has its own
 // disk, so a set split over shards builds the template once in each shard. The plan puts each set
-// in one shard. A test group in .config/nextest.toml with the same tests runs them one at a time,
-// so only the first one waits for the build.
+// in one shard. Tests of a set that start together wait for one build. A test group in
+// .config/nextest.toml with some of the tests runs those one at a time, so only the first of
+// them waits.
 export const TOGETHER: RegExp[] = [
-  // scoped_review_fixed in crates/adlc-core/tests/it/run_passes_gate.rs; test group review-fixed-template.
-  /^adlc-core::it run_passes_gate::(chat_reopen_by_the_owners_relayed_words|chat_reopen_needs_the_requesting_chats_page_and_binds_the_round|feedback_round_reopens_a_certified_run_and_passes_gate|reopen_recover_vectors_pass)$/,
+  // The templates of scoped_mutation_open, scoped_review_open and scoped_review_fixed with the default config, in
+  // crates/adlc-core/tests/it/run_passes_gate.rs. Each template is built from the one before it. The four reopen
+  // tests are in the test group review-fixed-template.
+  new RegExp("^adlc-core::it run_passes_gate::(" + [
+    "chat_reopen_by_the_owners_relayed_words",
+    "chat_reopen_needs_the_requesting_chats_page_and_binds_the_round",
+    "feedback_round_reopens_a_certified_run_and_passes_gate",
+    "reopen_recover_vectors_pass",
+    "fresh_mutation_exhaustion_defers_recognized_blockers",
+    "mutation_added_tests_finish_without_rebuilding_and_pass_verify",
+    "mutation_blocker_preflight_protects_source_and_evidence",
+    "mutation_without_mutants_passes_with_a_notice_after_a_failing_test",
+    "review_fix_reruns_the_checks_on_the_final_head",
+    "review_rechecks_when_the_mutation_evidence_cannot_be_trusted",
+    "review_without_a_fix_reruns_only_the_checks_it_needs",
+    "signal_driven_mutation_runaway_continues_without_owner_question",
+    "signal_driven_mutation_runaway_guards_preflight_and_unsafe_handovers",
+  ].join("|") + ")$"),
+  // The template of scoped_review_open with the config that pushes the run branch, in the same file.
+  new RegExp("^adlc-core::it run_passes_gate::(" + [
+    "a_feedback_round_adopts_only_a_mechanical_conflict_resolution",
+    "an_edited_conflict_resolution_takes_a_resolution_round_and_passes_gate",
+    "an_update_merge_on_origin_during_review_closes_on_a_merge_that_passes_gate",
+  ].join("|") + ")$"),
 ];
 
 // Longest-first: each test, or each set of `together`, goes to the shard with the least time so

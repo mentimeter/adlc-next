@@ -168,6 +168,15 @@
                   "each": { "$ref": "#/$defs/words" }
                 }
               },
+              "build": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["args"],
+                "properties": {
+                  "args": { "$ref": "#/$defs/words" },
+                  "buildFiles": { "$ref": "#/$defs/words" }
+                }
+              },
               "dependents": {
                 "type": "object",
                 "additionalProperties": false,

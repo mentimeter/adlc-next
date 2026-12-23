@@ -1715,16 +1715,45 @@ pub const SPECS: &[Spec] = &[
         fields: &[
             // The files at the repository root: path to text.
             req("files", Ty::Obj),
+            // The `repositoryChecks` entries of `.adlc/config.json`.
+            req("checks", Ty::List),
             req("expect", Ty::Obj),
         ],
         check: |v| {
             check_fields(
                 &v["expect"],
                 &[
-                    // The formatters that `doctor` reports, `prettier` or `biome`.
+                    // The names of the repository checks that `doctor` and `init` report.
                     req("report", Ty::StrList),
-                    // `init` adds the ignore line to `.prettierignore`.
-                    req("initWrites", Ty::Bool),
+                ],
+                "expect",
+            )
+        },
+    },
+    Spec {
+        file: "planning/repository-check-proposals.jsonl",
+        id_prefix: "repository-check-proposals.",
+        fields: &[
+            // The files of the repository, all tracked: path to text.
+            req("files", Ty::Obj),
+            // The `.adlc/config.json` before init, besides what init adds.
+            opt("config", Ty::Obj),
+            // The agent's answer that `init --agent-checks` reads.
+            opt("agentChecks", Ty::Obj),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    // The repositoryChecks entries that init proposes, in order.
+                    req("proposals", Ty::List),
+                    // The number of agent instructions.
+                    req("agentLines", Ty::Count),
+                    // The number of refused agent entries.
+                    req("refused", Ty::Count),
+                    // The number of doctor notes before init applies the proposals.
+                    req("doctor", Ty::Count),
                 ],
                 "expect",
             )

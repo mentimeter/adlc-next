@@ -139,18 +139,31 @@ the pack checks:
 - A run reads the list from the base branch. An open run picks up a change to the list at its next check
   ([the run's config](contract.md#the-runs-config)).
 
-A format check is a repository check with `"kind": "format"`. Use it to run the repository's formatter, whatever
-the tool is:
+`kind` is optional. It tells the core that the check runs the repository's formatter or linter, whatever the tool is:
 
 ```json
 { "repositoryChecks": [
-    { "name": "format", "kind": "format", "command": "npx prettier --check {files}", "paths": ["**/*.ts"] } ] }
+    { "name": "format", "kind": "format", "command": "npx prettier --check {files}", "paths": ["**/*.ts"] },
+    { "name": "lint", "kind": "lint", "command": "npx eslint {files}", "paths": ["**/*.ts"] } ] }
 ```
 
-- `kind` is optional. `"format"` is the only value.
-- A format check also runs at `test-first`, on the changed test files that `paths` matches. A test file that its
-  output names is refused as unformatted.
-- With a format check, the `test-first` brief asks the agent to format the test files before it commits them.
+| `kind` | What it adds |
+| --- | --- |
+| `"format"` | The check also runs at `test-first`, before the test command, on the changed test files that `paths` matches. A test file that its output names is refused as unformatted. The `test-first` brief asks the agent to format the test files before it commits them. |
+| `"lint"` | The check also runs at `test-first`, after the pack checks, on the changed test files that `paths` matches. A test file that its output names is refused. |
+
+- A check without `kind` runs only at `static-checks`. Any other value of `kind` is refused.
+- `adlc-next init` proposes format and lint checks from your CI workflows, `package.json` scripts, `Makefile`,
+  `justfile` and `Rakefile`. It tests each format check by running it on a copy of a tracked file. Run
+  `adlc-next init --apply-proposals` to write the proposals. See
+  [the contract](contract.md#repository-check-proposals).
+- For a CI step that `init` cannot sort, `init` asks the agent to propose entries. The agent passes its answer with
+  `adlc-next init --agent-checks <file>`, and `init` checks each entry before it proposes it.
+- At `test-first`, a check whose program is missing does not refuse the step. `static-checks` reports it.
+- `doctor` and `init` run each format check on a sample run document in `.adlc/changes/`. When the output names it,
+  they print a `formatter: note:` line: the formatter can rewrite an approved `spec.md`. Keep `.adlc/changes/` out
+  of the check with `paths` or with the formatter's own ignore list. See
+  [the contract](contract.md#formatters-and-run-documents).
 
 When a static check fails, the core runs it on the base branch too. When it fails there in the same way, the run
 asks you instead of the agent. The agent cannot fix a failure that the change did not cause. See
@@ -398,6 +411,7 @@ the alias prefix in `models.virtualFamilies`. Each alias under it is then its ow
 | `rounds.perCause` | The automatic agent rounds after planning for one cause, from 1 to 50. The default is 2. Each round gives the agent new tries in place of an owner question. The core reads it from the run base. See [the automatic retry](contract.md#rules-for-done-the-automatic-retry). |
 | `rounds.perRun` | The automatic agent rounds in one run, from 1 to 50. The default is 8. At the limit, the run ends with a report and no question. The core reads it from the run base. |
 | `rounds.maxCostUsd` | The run's cost in US dollars at which the core gives no more automatic rounds, a number above 0. There is no default. The core checks it only when the harness reports the whole cost; otherwise the end report says that the cost was not known. The core reads it from the run base. |
+| `setup.command` | A setup command of one line, such as a dependency install. The core reads it from the run base and runs it once for each checkout, before the first step that runs the project's commands. A failure refuses as a setup problem. See [the setup command](contract.md#repository-setupcommand). |
 | `pullRequest.titlePattern` | A regular expression of at most 200 characters that each pull request title must match. The core reads it from the run base. See [the title and commit subjects](contract.md#pull-request-the-title-and-commit-subjects). |
 | `pullRequest.titleRule` | A team rule for pull request titles, one line of at most 200 characters, for example "Name the area in the scope". It wins over a personal title rule. The core reads it from the run base. See [the title and commit subjects](contract.md#pull-request-the-title-and-commit-subjects). |
 | `commit.subjectPattern` | A regular expression of at most 200 characters that the subject of each commit of a run must match. `done` refuses a commit that breaks it before the commit leaves the machine. Merge commits are exempt. The core reads it from the run base. See [the title and commit subjects](contract.md#pull-request-the-title-and-commit-subjects). |

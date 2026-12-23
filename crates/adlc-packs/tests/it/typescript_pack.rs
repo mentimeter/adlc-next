@@ -931,3 +931,54 @@ fn a_repository_turns_on_per_test_results_for_the_typescript_pack() {
         Verdict::Pass
     );
 }
+
+/// Each row: a wrong `build` of the first related form of the TypeScript pack, and the case it pins.
+#[test]
+fn a_build_form_names_its_files_once_and_has_no_package() {
+    let text = String::from_utf8(
+        adlc_packs::manifest::builtin_file("typescript", "pack.json")
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(adlc_packs::manifest::parse("typescript", &text).is_ok());
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let rust = String::from_utf8(
+        adlc_packs::manifest::builtin_file("rust", "pack.json")
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    let mut with_package: serde_json::Value = serde_json::from_str(&rust).unwrap();
+    with_package["mutation"]["related"][0]["build"] = json!({"args": ["{files}"]});
+    let rows = [
+        (json!({"args": ["related"]}), "no {files}"),
+        (json!({"args": ["{files}", "{files}"]}), "{files} twice"),
+        (
+            json!({"args": ["{file}", "{files}"]}),
+            "another placeholder",
+        ),
+        (
+            json!({"args": ["{files}"], "buildFiles": ["/vitest.config.*"]}),
+            "an absolute glob",
+        ),
+    ];
+    for (wrong, why) in rows {
+        let mut value = value.clone();
+        value["mutation"]["related"][0]["build"] = wrong;
+        let error = adlc_packs::manifest::parse("typescript", &value.to_string())
+            .expect_err(why)
+            .message;
+        assert!(
+            error.contains("only a form without package has build"),
+            "{why}: {error}"
+        );
+    }
+    let error = adlc_packs::manifest::parse("rust", &with_package.to_string())
+        .expect_err("a form with package")
+        .message;
+    assert!(
+        error.contains("only a form without package has build"),
+        "{error}"
+    );
+}

@@ -110,6 +110,10 @@ const HARNESSES: Values = Values::Fixed(&["claude-code", "opencode"]);
 
 pub const COMPLETE_VERB: &str = "__complete";
 
+/// The hidden verb that an older core's `adlc-next update` runs on the new build: it prints
+/// what the new build does with each open run of the repository.
+pub const OPEN_RUNS_VERB: &str = "__open-runs";
+
 /// The shells that `completion` prints a script for.
 pub const SHELLS: &[&str] = &["zsh", "bash", "fish"];
 
@@ -579,14 +583,17 @@ pub const VERBS: &[Verb] = &[
             flag("--unsigned"),
             flag("--verify-ci"),
             flag("--apply-proposals"),
+            valued("--agent-checks", Values::Free),
         ],
         args: &[],
-        help: "  init [--learn-ci [--unsigned]] [--verify-ci] [--apply-proposals]
+        help: "  init [--learn-ci [--unsigned]] [--verify-ci] [--apply-proposals] [--agent-checks <file>]
                           add missing repository test, signing and model settings;
                           --learn-ci also adds the weekly learn job to CI, which signs its learn
                           statements unless --unsigned; --verify-ci also adds a CI job that
                           checks each pull request's certificate with the newest public release;
-                          --apply-proposals applies the detected signal proposals and writes the Storybook practice",
+                          --apply-proposals applies the detected signal and repository check
+                          proposals and writes the Storybook practice; --agent-checks checks the
+                          agent's repositoryChecks proposals in <file> and proposes the valid ones",
     },
     Verb {
         name: "settings",
@@ -623,6 +630,13 @@ pub const VERBS: &[Verb] = &[
         flags: &[],
         args: &[Values::Fixed(SHELLS)],
         help: "  completion zsh|bash|fish  print the shell completion script",
+    },
+    Verb {
+        name: OPEN_RUNS_VERB,
+        aliases: &[],
+        flags: &[],
+        args: &[],
+        help: "",
     },
     Verb {
         name: COMPLETE_VERB,

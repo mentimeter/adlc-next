@@ -108,6 +108,14 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     if verb == "__complete" {
         return Ok(crate::completion::run(rest));
     }
+    // An older core's `adlc-next update` asks the new build what it does with each open run.
+    // It reads and writes nothing else.
+    if verb == "__open-runs" {
+        let table = step_table().map_err(|refusal| Usage(refusal.message))?;
+        let cwd = std::env::current_dir().map_err(|e| Usage(e.to_string()))?;
+        println!("{}", crate::update_preview::open_runs(&cwd, &table));
+        return Ok(0);
+    }
     if rest.as_slice() == ["--help"] {
         if verb == "confirm" {
             println!("confirm is an adlc_next tool action, not a command-line verb.\n");
@@ -1403,12 +1411,24 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             use crate::learn::ci::Signing;
             let init_usage = || {
                 usage(
-                    "Use adlc-next init, with --apply-proposals to apply setup proposals, --learn-ci [--unsigned] to add the learn job and --verify-ci to add the pull request verify job.",
+                    "Use adlc-next init, with --apply-proposals to apply setup proposals, --agent-checks <file> to check the agent's repository check proposals, --learn-ci [--unsigned] to add the learn job and --verify-ci to add the pull request verify job.",
                 )
             };
             let (mut learn, mut unsigned, mut verify_ci, mut apply_proposals) =
                 (false, false, false, false);
-            for flag in &rest {
+            let mut agent_checks = None;
+            let mut flags = rest.iter();
+            while let Some(flag) = flags.next() {
+                if flag == "--agent-checks" {
+                    let file = flags.next().ok_or_else(init_usage)?;
+                    if agent_checks
+                        .replace(std::path::PathBuf::from(file))
+                        .is_some()
+                    {
+                        return Err(init_usage());
+                    }
+                    continue;
+                }
                 let seen = match flag.as_str() {
                     "--learn-ci" => &mut learn,
                     "--unsigned" => &mut unsigned,
@@ -1430,7 +1450,10 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 &mut io::stdout().lock(),
                 learn_ci,
                 verify_ci,
-                apply_proposals,
+                crate::init::Proposing {
+                    apply: apply_proposals,
+                    agent_checks,
+                },
             ));
         }
         other => return Err(usage(&format!("`{other}` is not a verb."))),

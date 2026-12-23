@@ -216,6 +216,63 @@ fn evaluate(files: &BTreeMap<String, Result<String, String>>, command: Option<&s
     found
 }
 
+/// One `run:` step of a job that runs on pull requests.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullRequestStep {
+    /// The workflow file, from the repository root.
+    pub file: String,
+    pub job: String,
+    /// The step's `name:`, or its one-based number in the job.
+    pub step: String,
+    /// The step's `name:`, when it has one.
+    pub name: Option<String>,
+    /// The `run:` script.
+    pub script: String,
+    /// Whether the script runs the tests, by the rules of [`detect`].
+    pub runs_tests: bool,
+}
+
+/// The `run:` steps of the jobs that run on pull requests or in the merge queue, in file, job
+/// and step order (contract §11.1, "Repository check proposals"). `command` is the test
+/// command of the repository, when it has one. A workflow that the reader cannot read, a
+/// reusable workflow and a job that calls one give no steps.
+pub fn pull_request_steps(top: &Path, command: Option<&str>) -> Vec<PullRequestStep> {
+    let runners = runners(command);
+    let mut found = Vec::new();
+    for (path, text) in workflow_files(top) {
+        let Ok(workflow) = text.and_then(|text| parse(&text)) else {
+            continue;
+        };
+        let triggers = Triggers::of(&workflow);
+        if !triggers.pull_request && !triggers.merge_group {
+            continue;
+        }
+        let Some(Node::Map(jobs)) = workflow.get("jobs") else {
+            continue;
+        };
+        for (id, job) in jobs {
+            let Some(Node::Seq(steps)) = job.get("steps") else {
+                continue;
+            };
+            for (index, step) in steps.iter().enumerate() {
+                let Some(script) = step.get("run").and_then(Node::as_str) else {
+                    continue;
+                };
+                let name = step.get("name").and_then(Node::as_str).map(str::to_owned);
+                found.push(PullRequestStep {
+                    file: path.clone(),
+                    job: id.clone(),
+                    step: name.clone().unwrap_or_else(|| (index + 1).to_string()),
+                    name,
+                    script: script.to_owned(),
+                    runs_tests: runs_tests(script, &runners),
+                });
+            }
+        }
+    }
+    found
+}
+
 fn dedupe(names: &mut Vec<String>) {
     let mut seen = std::collections::BTreeSet::new();
     names.retain(|name| seen.insert(name.clone()));

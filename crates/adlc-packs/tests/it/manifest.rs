@@ -209,6 +209,7 @@ fn mutation_manifest_accepts_literal_related_forms_and_added_test_globs() {
             json!({"package":{"manifest":"unit.toml","table":"unit","key":"name"},"dependencies":[{"table":"a b"}],"each":["{dir}"]}),
         ),
         ("/mutation/related/2/leaveOut/dependencies", json!([])),
+        ("/mutation/related/2/build", json!({"args":["{files}"]})),
         (
             "/mutation/related/2/leaveOut",
             json!({"package":{"manifest":"a/unit.toml","table":"unit","key":"name"},"dependencies":[{"table":"unit"}],"each":["{dir}"]}),
