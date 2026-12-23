@@ -99,6 +99,7 @@ mod second_opinion;
 mod serve;
 mod serve_native_question;
 mod session_learnings;
+mod settings_isolation;
 mod settle_question_vectors;
 mod signals;
 mod signals_adapter;
