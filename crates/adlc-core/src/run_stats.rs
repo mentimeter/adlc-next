@@ -1033,12 +1033,19 @@ fn rounds_html(stats: &Value) -> String {
 /// section has neither.
 fn review_html(stats: &Value) -> String {
     let mut rows = String::new();
+    // The totals of the five counts, in the order of the table's columns.
+    let mut totals = [0u64; 5];
     for step in stats["findings"].as_array().into_iter().flatten() {
         let name = escape(&one_line(step["step"].as_str().unwrap_or_default(), 40));
         for reviewer in step["reviewers"].as_array().into_iter().flatten() {
             let id = escape(&one_line(reviewer["id"].as_str().unwrap_or_default(), 40));
-            let cells: String = ["raised", "confirmed", "dismissed", "notFixed", "followUps"]
-                .map(|key| format!("<td class=\"num\">{}</td>", n(reviewer, key)))
+            let counts = ["raised", "confirmed", "dismissed", "notFixed", "followUps"]
+                .map(|key| n(reviewer, key));
+            for (total, count) in totals.iter_mut().zip(counts) {
+                *total += count;
+            }
+            let cells: String = counts
+                .map(|count| format!("<td class=\"num\">{count}</td>"))
                 .concat();
             rows.push_str(&format!("<tr><td>{name}</td><td>{id}</td>{cells}</tr>"));
         }
@@ -1049,9 +1056,23 @@ fn review_html(stats: &Value) -> String {
     }
     let mut text = "<section><h2>🔍 Review</h2>".to_owned();
     if !rows.is_empty() {
-        text.push_str("<div class=\"table\"><table><thead><tr><th>Review step</th><th>Reviewer</th><th class=\"num\">Raised</th><th class=\"num\">Confirmed</th><th class=\"num\">Dismissed</th><th class=\"num\">Not fixed</th><th class=\"num\">Follow-ups</th></tr></thead><tbody>");
+        // One line with the totals, then the table by step and reviewer, folded.
+        let [raised, confirmed, dismissed, not_fixed, follow_ups] = totals;
+        let mut parts = vec![format!("<strong>{raised} raised</strong>")];
+        for (count, what) in [
+            (confirmed, "confirmed"),
+            (dismissed, "dismissed"),
+            (not_fixed, "not fixed"),
+            (follow_ups, "follow-ups"),
+        ] {
+            if count > 0 {
+                parts.push(format!("{count} {what}"));
+            }
+        }
+        text.push_str(&format!("<p>{}</p>", parts.join(" · ")));
+        text.push_str("<details><summary>By step and reviewer</summary><div class=\"details-body\"><div class=\"table\"><table><thead><tr><th>Review step</th><th>Reviewer</th><th class=\"num\">Raised</th><th class=\"num\">Confirmed</th><th class=\"num\">Dismissed</th><th class=\"num\">Not fixed</th><th class=\"num\">Follow-ups</th></tr></thead><tbody>");
         text.push_str(&rows);
-        text.push_str("</tbody></table></div>");
+        text.push_str("</tbody></table></div></div></details>");
     }
     if scope.is_object() {
         text.push_str(&format!(
